@@ -5,7 +5,7 @@
 // whose update lands sends it. A receiver can still see a repeat (a slow answer we gave up on), which is why every
 // delivery carries the same webhook-id on each try.
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { publicJob } from "./jobs.js";
+import { presentJob } from "./bridge.js";
 import { apiEnabled } from "./router.js";
 import { liveSecrets, newWebhookSecret, nextStep, signedHeaders } from "./webhooks.js";
 
@@ -14,12 +14,14 @@ export type DispatchDeps = {
   env?: Env; now?: () => number; fetch?: typeof fetch; log?: (line: string) => void;
   /** Refuses an address that is not https or not on the public internet (checked again at every send). */
   safeUrl?: (url: string) => Promise<unknown>;
+  /** A job as the receiver sees it (default: the public shape, with links to its files). */
+  present?: (job: any) => Promise<Record<string, unknown>>;
 };
 const SEND_TIMEOUT_MS = 10_000, BATCH = 20;
 
 /** The JSON a receiver gets. */
-export function webhookBody(delivery: { id: string; event: string; created_at: string }, job: any): string {
-  return JSON.stringify({ id: delivery.id, type: delivery.event, created_at: delivery.created_at, data: { job: publicJob(job) } });
+export function webhookBody(delivery: { id: string; event: string; created_at: string }, shownJob: Record<string, unknown>): string {
+  return JSON.stringify({ id: delivery.id, type: delivery.event, created_at: delivery.created_at, data: { job: shownJob } });
 }
 
 /** One pass: every delivery that is due is tried once. Returns how many were sent, retried and given up on. */
@@ -52,7 +54,7 @@ export async function deliverDue(sb: SupabaseClient, deps: DispatchDeps = {}): P
           w = again.data;
         }
         await safeUrl(d.url);
-        const body = webhookBody(d, job.data);
+        const body = webhookBody(d, await (deps.present ?? ((j: any) => presentJob(sb, j, { now })))(job.data));
         const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), SEND_TIMEOUT_MS);
         try {
           const r = await f(d.url, { method: "POST", body, redirect: "manual", signal: ctl.signal, headers: { "content-type": "application/json", "user-agent": "Clone8-Webhooks/1", ...signedHeaders(liveSecrets(w, now()), d.id, body, now()) } });

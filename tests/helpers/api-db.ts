@@ -16,6 +16,10 @@ export async function apiDb(t: any) {
     CREATE TABLE auth.users(id uuid PRIMARY KEY, email text);
     GRANT USAGE ON SCHEMA public, auth TO anon, authenticated, service_role;
     INSERT INTO auth.users VALUES ${Object.entries(USERS).map(([id, u]) => `('${id}','${u.email}')`).join(",")};
+    -- the Studio's own tables, with only the columns the API's hand-off reads or writes
+    CREATE TABLE public.studio_collections(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL, name text, kind text, status text DEFAULT 'ready', source jsonb DEFAULT '{}', job_id uuid, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now());
+    CREATE TABLE public.studio_assets(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL, kind text, name text, object_key text, bytes bigint, status text DEFAULT 'ready', probe jsonb, collection_id uuid, created_at timestamptz DEFAULT now());
+    CREATE TABLE public.studio_jobs(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL, tool text NOT NULL, status text NOT NULL DEFAULT 'queued', asset_id uuid, options jsonb NOT NULL DEFAULT '{}', credits_reserved integer NOT NULL CHECK(credits_reserved >= 0), credits_charged integer, progress jsonb NOT NULL DEFAULT '{}', outputs jsonb NOT NULL DEFAULT '[]', error_code text, notified_at timestamptz, push_notified_at timestamptz, hidden_at timestamptz, created_at timestamptz DEFAULT now(), finished_at timestamptz, updated_at timestamptz DEFAULT now());
   `);
   const sql = await readFile(API_MIGRATION, "utf8");
   await db.exec(sql);
@@ -82,6 +86,8 @@ export function supabaseLike(db: PGlite, rpc: (fn: string, args: Record<string, 
       lte(c: string, v: unknown) { st.filters.push({ sql: `t.${ident(c)} <= ?`, value: v }); return b; },
       gte(c: string, v: unknown) { st.filters.push({ sql: `t.${ident(c)} >= ?`, value: v }); return b; },
       is(c: string, v: null) { if (v !== null) throw new Error("is() only with null"); st.filters.push({ sql: `t.${ident(c)} IS NULL` }); return b; },
+      not(c: string, op: string, v: null) { if (op !== "is" || v !== null) throw new Error("not() only as not(col, 'is', null)"); st.filters.push({ sql: `t.${ident(c)} IS NOT NULL` }); return b; },
+      in(c: string, vs: unknown[]) { st.filters.push({ sql: `t.${ident(c)}::text = ANY(string_to_array(?, ','))`, value: vs.map(String).join(",") }); return b; },
       order(c: string, o: any = {}) { st.order.push(`t.${ident(c)} ${o.ascending === false ? "DESC" : "ASC"}`); return b; },
       limit(n: number) { st.limit = Math.floor(n); return b; },
       maybeSingle: () => one(false),
@@ -93,6 +99,7 @@ export function supabaseLike(db: PGlite, rpc: (fn: string, args: Record<string, 
   return {
     from: builder,
     rpc: async (fn: string, args: Record<string, unknown>) => { try { return { data: await rpc(ident(fn), args), error: null }; } catch (e: any) { return { data: null, error: { message: String(e?.message ?? e) } }; } },
+    storage: { from: (bucket: string) => ({ createSignedUrl: async (key: string, seconds: number) => ({ data: { signedUrl: `https://storage.test/${bucket}/${key}?for=${seconds}` }, error: null }) }) },
     auth: { admin: { getUserById: async (id: string) => ({ data: { user: USERS[id] ? { email: USERS[id].email, email_confirmed_at: "2026-01-01T00:00:00Z" } : null }, error: null }) } },
   };
 }

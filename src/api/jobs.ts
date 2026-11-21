@@ -59,7 +59,7 @@ export function checkRequest(endpointId: unknown, rawInput: unknown): Checked {
   switch (endpoint.id) {
     case "captions": {
       noExtras(rawInput, ["source_url", "file_id", "duration_seconds", "style", "language"]);
-      const d = seconds(rawInput.duration_seconds, 1, 3 * 3600, "duration_seconds");
+      const d = seconds(rawInput.duration_seconds, 1, 900, "duration_seconds");   // the Captions tool takes up to 15 minutes
       const language = rawInput.language === undefined || rawInput.language === null ? "auto" : String(rawInput.language);
       if (!/^(auto|[a-z]{2}(-[A-Z]{2})?)$/.test(language)) throw bad("invalid_input", "language must be auto or a code such as en or pt-BR");
       // the look's name is checked against the Captions tool's own list when the job is handed to it
@@ -71,7 +71,7 @@ export function checkRequest(endpointId: unknown, rawInput: unknown): Checked {
     }
     case "clips": {
       noExtras(rawInput, ["source_url", "file_id", "duration_seconds", "count", "length", "format", "captions", "quality"]);
-      const d = seconds(rawInput.duration_seconds, 60, 10 * 3600, "duration_seconds");
+      const d = seconds(rawInput.duration_seconds, 120, 3 * 3600, "duration_seconds");   // the Clips tool takes 2 minutes to 3 hours
       const count = whole(rawInput.count, 1, 20, 8, "count");
       input = {
         ...source(rawInput), duration_seconds: d, count,
@@ -147,7 +147,7 @@ export function publicJob(j: any): Record<string, unknown> {
     quote_usd: usdText(Number(j.quoted_micros ?? 0)),
     held_usd: usdText(Number(j.reserved_micros ?? 0)),
     charged_usd: done ? usdText(Number(j.charged_micros ?? 0)) : null,
-    input: j.request ?? {},
+    input: Object.fromEntries(Object.entries(j.request ?? {}).filter(([k]) => !k.startsWith("_"))),   // keys we add for ourselves start with "_"
     output: j.status === "done" ? (j.result ?? null) : null,
     units: j.units ?? null,
     error: j.error_code ? { code: j.error_code, message: j.error_message ?? null } : null,

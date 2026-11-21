@@ -1,8 +1,9 @@
 -- Clone8 API (dev.clone8.io), core tables. docs/api/PLAN.md section 8.2.
 --
--- Additive only: new tables and new functions with the api_ prefix. Nothing here reads or changes the Studio's
--- credit ledger, its jobs or its functions. The API has its own wallet in US dollars, kept as whole
--- micro-dollars (1 USD = 1,000,000), because a Studio credit has no fixed dollar value.
+-- Additive only: new tables and new functions with the api_ prefix. No Studio table or function is altered, and the
+-- Studio's credit ledger is never read or written. One function (api_hand_off) INSERTS a row into studio_jobs with
+-- zero credits, which is how an API job reaches the Studio's own workers. The API has its own wallet in US dollars,
+-- kept as whole micro-dollars (1 USD = 1,000,000), because a Studio credit has no fixed dollar value.
 --
 -- Money rules, the same shape as the credit ledger:
 --   * the balance is the sum of api_ledger.delta_micros for a workspace;
@@ -66,6 +67,9 @@ CREATE TABLE IF NOT EXISTS public.api_jobs(
   charged_micros bigint CHECK(charged_micros IS NULL OR charged_micros >= 0),
   units jsonb,                                -- what was made: clips, seconds, minutes
   studio_job_id uuid,                         -- the internal job, once started (no foreign key: the Studio owns that table)
+  worker text,                                -- the server preparing it (fetching its file, handing it over)
+  lease_until timestamptz,                    -- that server's hold; past it, another server may take the job over
+  attempts integer NOT NULL DEFAULT 0,
   idempotency_key text CHECK(idempotency_key IS NULL OR idempotency_key ~ '^[\x21-\x7E]{1,255}$'),
   request_hash text CHECK(request_hash IS NULL OR request_hash ~ '^[a-f0-9]{64}$'),
   webhook_url text CHECK(webhook_url IS NULL OR (webhook_url ~ '^https://' AND length(webhook_url) <= 2000)),
@@ -77,6 +81,7 @@ CREATE TABLE IF NOT EXISTS public.api_jobs(
   finished_at timestamptz,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE public.api_jobs ADD COLUMN IF NOT EXISTS worker text, ADD COLUMN IF NOT EXISTS lease_until timestamptz, ADD COLUMN IF NOT EXISTS attempts integer NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS api_jobs_workspace ON public.api_jobs(workspace_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS api_jobs_open ON public.api_jobs(status, created_at) WHERE status IN ('queued', 'running');
 CREATE UNIQUE INDEX IF NOT EXISTS api_jobs_idempotency ON public.api_jobs(workspace_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
@@ -326,6 +331,62 @@ BEGIN
 END $$;
 
 -- ---------------------------------------------------------------------------------------------------
+-- Handing live jobs to the Studio's workers
+-- ---------------------------------------------------------------------------------------------------
+
+-- Take the next live job to prepare: the oldest waiting job of a workspace that is under its "jobs at once" limit, or
+-- a job whose preparation died (its hold ran out). A job whose preparation died three times is failed here and its
+-- money given back. Safe with several servers: rows are skipped while another server holds them, and the limit is
+-- re-checked under the workspace's lock.
+CREATE OR REPLACE FUNCTION public.api_release_next(p_worker text) RETURNS public.api_jobs
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE j public.api_jobs; d public.api_jobs; running integer;
+BEGIN
+  FOR d IN SELECT * FROM public.api_jobs
+            WHERE mode = 'live' AND status = 'running' AND studio_job_id IS NULL AND lease_until < now() AND attempts >= 3
+            ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 20 LOOP
+    PERFORM public.api_settle_job(d.id, 'failed', 0, NULL, NULL, 'could_not_start', 'The job could not be started. Nothing was charged.');
+  END LOOP;
+  SELECT q.* INTO j FROM public.api_jobs q
+   WHERE q.mode = 'live' AND (
+           (q.status = 'queued' AND (SELECT count(*) FROM public.api_jobs r WHERE r.workspace_id = q.workspace_id AND r.mode = 'live' AND r.status = 'running')
+                                    < (public.api_capacity(q.workspace_id)->>'limit')::integer)
+        OR (q.status = 'running' AND q.studio_job_id IS NULL AND q.lease_until < now() AND q.attempts < 3))
+   ORDER BY q.created_at FOR UPDATE SKIP LOCKED LIMIT 1;
+  IF j.id IS NULL THEN RETURN NULL; END IF;
+  IF j.status = 'queued' THEN
+    PERFORM public.api_lock_workspace(j.workspace_id);
+    SELECT count(*) INTO running FROM public.api_jobs WHERE workspace_id = j.workspace_id AND mode = 'live' AND status = 'running';
+    IF running >= (public.api_capacity(j.workspace_id)->>'limit')::integer THEN RETURN NULL; END IF;
+  END IF;
+  UPDATE public.api_jobs SET status = 'running', worker = left(p_worker, 80), lease_until = now() + interval '15 minutes', attempts = attempts + 1,
+    started_at = COALESCE(started_at, now()), updated_at = now() WHERE id = j.id RETURNING * INTO j;
+  RETURN j;
+END $$;
+
+-- Put a prepared API job into the Studio's queue, as its workspace owner's job with zero credits (the API charges in
+-- dollars, when the job ends). It carries the marks that keep it out of the app's job list and its finished-job
+-- notices. Calling it again for the same API job returns the Studio job it already has.
+CREATE OR REPLACE FUNCTION public.api_hand_off(p_job uuid, p_tool text, p_asset uuid, p_options jsonb) RETURNS public.api_jobs
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE j public.api_jobs; w public.api_workspaces; sid uuid;
+BEGIN
+  SELECT * INTO j FROM public.api_jobs WHERE id = p_job FOR UPDATE;
+  IF j.id IS NULL THEN RAISE EXCEPTION 'job_not_found'; END IF;
+  IF j.studio_job_id IS NOT NULL THEN RETURN j; END IF;
+  IF j.status <> 'running' OR j.mode <> 'live' THEN RAISE EXCEPTION 'job_not_running'; END IF;
+  SELECT * INTO w FROM public.api_workspaces WHERE id = j.workspace_id;
+  IF p_asset IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.studio_assets WHERE id = p_asset AND user_id = w.owner_user_id AND status = 'ready') THEN
+    RAISE EXCEPTION 'asset_not_ready';
+  END IF;
+  INSERT INTO public.studio_jobs(user_id, tool, asset_id, options, credits_reserved, notified_at, push_notified_at, hidden_at)
+    VALUES (w.owner_user_id, p_tool, p_asset, COALESCE(p_options, '{}'::jsonb) || jsonb_build_object('via', 'api', 'api_job_id', j.id), 0, now(), now(), now())
+    RETURNING id INTO sid;
+  UPDATE public.api_jobs SET studio_job_id = sid, lease_until = NULL, updated_at = now() WHERE id = j.id RETURNING * INTO j;
+  RETURN j;
+END $$;
+
+-- ---------------------------------------------------------------------------------------------------
 -- Requests per minute
 -- ---------------------------------------------------------------------------------------------------
 
@@ -347,11 +408,13 @@ REVOKE ALL ON FUNCTION public.api_balance(uuid), public.api_lock_workspace(uuid)
   public.api_spent_this_month(uuid, uuid), public.api_capacity(uuid),
   public.api_create_job(uuid, uuid, text, text, jsonb, bigint, text, text, text), public.api_start_job(uuid, uuid),
   public.api_settle_job(uuid, text, bigint, jsonb, jsonb, text, text), public.api_cancel_job(uuid, uuid),
+  public.api_release_next(text), public.api_hand_off(uuid, text, uuid, jsonb),
   public.api_rate_hit(uuid, integer, integer) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.api_balance(uuid), public.api_lock_workspace(uuid), public.api_grant(uuid, bigint, text, text, text),
   public.api_spent_this_month(uuid, uuid), public.api_capacity(uuid),
   public.api_create_job(uuid, uuid, text, text, jsonb, bigint, text, text, text), public.api_start_job(uuid, uuid),
   public.api_settle_job(uuid, text, bigint, jsonb, jsonb, text, text), public.api_cancel_job(uuid, uuid),
+  public.api_release_next(text), public.api_hand_off(uuid, text, uuid, jsonb),
   public.api_rate_hit(uuid, integer, integer) TO service_role;
 
 COMMIT;

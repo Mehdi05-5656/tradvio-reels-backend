@@ -23,6 +23,7 @@ import { cleanScopes, hashKey, hasScope, keyUsable, newKey, parseKey, KEY_MODES,
 import { ENDPOINTS, endpointById, publicPrices, usdText, usdToMicros, TOPUP_MIN_USD, type Endpoint } from "./pricing.js";
 import { ApiError, checkRequest, idempotencyKey, publicJob, requestHash, sampleResult } from "./jobs.js";
 import { newWebhookSecret, ROTATION_OVERLAP_MS } from "./webhooks.js";
+import { presentJob } from "./bridge.js";
 
 type Env = Record<string, string | undefined>;
 export const apiEnabled = (env: Env = process.env) => env.STUDIO_API_ENABLED === "true";
@@ -239,7 +240,7 @@ export function registerApi(app: Express, sbFn: () => SupabaseClient, deps: ApiD
     (res.locals as any).jobId = r.data.id;
     return r.data;
   };
-  app.get(`${V1}/jobs/:id`, h(async (req, res) => { res.json({ job: publicJob(await jobOf(res, req.params.id)) }); }));
+  app.get(`${V1}/jobs/:id`, h(async (req, res) => { res.json({ job: await presentJob(sbFn(), await jobOf(res, req.params.id), { now }) }); }));
   app.post(`${V1}/jobs/:id/cancel`, h(async (req, res) => {
     const j = await jobOf(res, req.params.id);
     res.json({ job: publicJob(await rpc<any>(sbFn(), "api_cancel_job", { p_workspace: j.workspace_id, p_job: j.id })) });
