@@ -112,6 +112,8 @@ import { registerStoryExam } from "./studio-story-exam.js";
 import { registerAnime } from "./studio-anime-show.js";
 import { registerFeedback } from "./studio-feedback.js";
 import { registerAdStudio } from "./studio-adstudio-routes.js";
+import { registerApi } from "./api/router.js";
+import { startApiWebhookLoop } from "./api/dispatcher.js";
 import compression from "compression";
 import { startStallWatch } from "./stall-watch.js";
 import WebSocket from "ws";
@@ -268,6 +270,8 @@ async function main() {
   registerAnime(app, getSb); // Anime Studio: shows, the series the director writes, cast and voices (off unless STUDIO_ANIME_ENABLED; admins only unless _OPEN)
   registerFeedback(app, getSb); // thumbs up or down on a finished anime generation, and what was wrong (studio-feedback.ts)
   registerAdStudio(app, getSb); // Brand Studio: brands, storyboards, the film order (off unless STUDIO_ADSTUDIO_ENABLED; admins only unless _OPEN)
+  registerApi(app, getSb); // the Clone8 API (docs/api/PLAN.md): /v1 with API keys and the developer portal's routes; off unless STUDIO_API_ENABLED, owner-only unless STUDIO_API_OPEN
+  startApiWebhookLoop(getSb); // the API's signed webhooks for finished jobs; off with the API
 
   // Sprint 3.3: background ingestion worker (setInterval poller).
   // Disabled by setting INGESTION_WORKER_DISABLED=1 (e.g. in tests).
