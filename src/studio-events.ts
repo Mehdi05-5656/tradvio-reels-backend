@@ -7,7 +7,7 @@ import { phCapture } from "./posthog.js";
 import { costFromEvent, recordCost } from "./studio-costs.js";
 
 export type EventKind = "claude" | "vendor" | "page" | "checkout" | "email" | "feature";
-export type StudioEvent = { user_id?: string | null; kind: EventKind; name: string; usd?: number | null; props?: Record<string, any> };
+export type StudioEvent = { user_id?: string | null; kind: EventKind; name: string; usd?: number | null; props?: Record<string, any>; /** kept in our table only, never sent on to product analytics (words a person typed) */ own?: Record<string, any> };
 
 let sink: (() => SupabaseClient) | null = null;
 let buffer: Array<StudioEvent & { created_at: string }> = [];
@@ -31,7 +31,7 @@ export function recordEvent(e: StudioEvent) {
   if (!sink || !e?.kind || !e.name) return;
   if (buffer.length >= MAX_BUFFER) return;
   const usd = e.usd != null && Number.isFinite(Number(e.usd)) ? Math.round(Number(e.usd) * 1e6) / 1e6 : null;
-  buffer.push({ user_id: e.user_id && UUID.test(e.user_id) ? e.user_id : null, kind: e.kind, name: String(e.name).slice(0, 80), usd, props: e.props ?? {}, created_at: new Date().toISOString() });
+  buffer.push({ user_id: e.user_id && UUID.test(e.user_id) ? e.user_id : null, kind: e.kind, name: String(e.name).slice(0, 80), usd, props: { ...(e.props ?? {}), ...(e.own ?? {}) }, created_at: new Date().toISOString() });
   if (!timer) timer = setTimeout(() => { timer = null; void flushEvents(); }, FLUSH_MS);
 }
 

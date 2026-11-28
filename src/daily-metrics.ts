@@ -11,11 +11,15 @@
 //   - on ("all", ""), the day's activity as well: new subscriptions and their dollars, renewals, plan changes, top-ups,
 //     cancels (reasons, hours since paying), runs and failures by tool, credits charged, what the day cost us by
 //     supplier, and (for yesterday only) how many people pay now.
+//   - step 3 (blind-spots.ts): source and campaign cuts (where the sign-up came from, by the same name as the site's
+//     visits), the site's visits on all / valued / geo / source / campaign / site_page, the answers to the "why"
+//     questions, and what cancellers had left (credits, last tool).
 // Our own accounts are left out (isInternalEmail). Switch: STUDIO_DAILY_METRICS=off.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isInternalEmail } from "./studio-admin-auth.js";
 import { ptDay, ptDayBounds } from "./proxy-reconcile.js";
 import { loadTests, refreshTests, testCuts, type TestRow } from "./tests-registry.js";
+import { sourceOf, campaignOf } from "./blind-spots.js";
 
 type Env = Record<string, string | undefined>;
 export const VALUED = new Set(["US", "CA", "GB", "AU", "NZ", "IE", "DE", "FR", "NL", "BE", "LU", "AT", "CH", "SE", "NO", "DK", "FI", "IS", "ES", "PT", "IT"]);
@@ -25,12 +29,13 @@ export const SIM_LAUNCH = "2026-11-24T06:35:00Z";
 export const TRACKER_START = "2026-11-12";
 export const RECOMPUTE_DAYS = 7;
 
-export type Person = { user_id: string; created_at: string; country: string | null; role: string | null; heard: string | null };
+export type Person = { user_id: string; created_at: string; country: string | null; role: string | null; heard: string | null; /** where the sign-up came from (blind-spots.ts sourceOf / campaignOf) */ source?: string | null; campaign?: string | null };
+export type Visit = { event: string; entry: boolean; path: string; country: string | null; ref: string | null; utm_source: string | null; utm_campaign: string | null; utm_content: string | null };
 export type Ev = { user_id: string | null; kind: string; name: string; created_at: string; props?: any };
 export type DayInput = {
   day: string; people: Person[]; events: Ev[]; /** the registry's tests (tests-registry.ts): each adds its groups as cuts */ tests?: TestRow[]; /** first subscription payment per person (their ledger grant) */ paidAt: Map<string, string>;
   activity?: { invoices: Array<{ reason: string; cents: number }>; dayEvents: Ev[]; jobs: Array<{ tool: string; status: string; credits_charged: number | null; error_code: string | null }>;
-    costs: Array<{ provider: string; usd: number }>; payersNow?: { paying: number; set_to_cancel: number; comped: number } | null };
+    costs: Array<{ provider: string; usd: number }>; /** clone8.io pages opened and presses into the app (studio_site_visits) */ visits?: Visit[]; payersNow?: { paying: number; set_to_cancel: number; comped: number } | null };
 };
 export type Row = { day: string; cut: string; value: string; metrics: Record<string, any> };
 
@@ -61,9 +66,10 @@ export function computeDay(inp: DayInput): Row[] {
   for (const f of facts) {
     put("all", "", f); put("valued", VALUED.has(f.p.country ?? "") ? "yes" : "no", f); put("geo", geoOf(f.p.country), f);
     put("role", f.p.role ?? "?", f); put("heard", f.p.heard ?? "?", f); put("first_tool", f.first_tool, f); put("ab", abOf(f.p), f);
+    put("source", f.p.source ?? null, f); put("campaign", f.p.campaign ?? null, f);
     // the cuts that matter most, inside the countries that buy
     for (const [cut, value] of testCuts(inp.tests ?? [], f.p, { valued: VALUED.has(f.p.country ?? ""), role: f.p.role ?? "?", first_tool: f.first_tool })) put(cut, value, f);
-    if (VALUED.has(f.p.country ?? "")) { put("valued_role", f.p.role ?? "?", f); put("valued_first_tool", f.first_tool, f); put("valued_ab", abOf(f.p), f); put("valued_heard", f.p.heard ?? "?", f); }
+    if (VALUED.has(f.p.country ?? "")) { put("valued_role", f.p.role ?? "?", f); put("valued_first_tool", f.first_tool, f); put("valued_ab", abOf(f.p), f); put("valued_heard", f.p.heard ?? "?", f); put("valued_source", f.p.source ?? null, f); put("valued_campaign", f.p.campaign ?? null, f); }
   }
   const rows: Row[] = [];
   const n = (l: typeof facts, k: "opened_tool" | "saw_plans" | "checkout" | "declined" | "paid" | "paid_15m" | "paid_day0" | "back_next_day") => l.filter((f) => f[k]).length;
@@ -74,6 +80,22 @@ export function computeDay(inp: DayInput): Row[] {
   }
   if (!rows.some((r) => r.cut === "all")) rows.push({ day: inp.day, cut: "all", value: "", metrics: { signups: 0, opened_tool: 0, saw_plans: 0, checkout: 0, declined: 0, paid: 0, paid_15m: 0, paid_day0: 0, back_next_day: 0 } });
   const a = inp.activity;
+  // the site's visits go on the same lines as the sign-ups they led to (a source with visits and no sign-up gets a line)
+  if (a?.visits?.length) {
+    const line = (cut: string, value: string | null) => {
+      if (value == null) return null;
+      let r = rows.find((x) => x.cut === cut && x.value === value);
+      if (!r) { r = { day: inp.day, cut, value, metrics: { signups: 0, opened_tool: 0, saw_plans: 0, checkout: 0, declined: 0, paid: 0, paid_15m: 0, paid_day0: 0, back_next_day: 0 } }; rows.push(r); }
+      return r.metrics;
+    };
+    for (const v of a.visits) {
+      const valued = VALUED.has(v.country ?? ""), key = v.event === "to_app" ? "site_to_app" : v.entry ? "site_visits" : null;
+      const add = (m: Record<string, any> | null) => { if (!m) return; if (v.event === "view") m.site_views = (m.site_views ?? 0) + 1; if (key) m[key] = (m[key] ?? 0) + 1; };
+      add(line("all", "")); add(line("valued", valued ? "yes" : "no")); add(line("geo", geoOf(v.country)));
+      add(line("site_page", v.path)); if (valued) add(line("valued_site_page", v.path));
+      if (key) { add(line("source", sourceOf(v))); add(line("campaign", campaignOf(v))); if (valued) { add(line("valued_source", sourceOf(v))); add(line("valued_campaign", campaignOf(v))); } }
+    }
+  }
   if (a) {
     const m = rows.find((r) => r.cut === "all")!.metrics;
     const inv = (reason: string) => a.invoices.filter((i) => i.reason === reason);
@@ -89,6 +111,13 @@ export function computeDay(inp: DayInput): Row[] {
     m.cancel_hours_after_paying = cancels.map((e) => { const s = Date.parse(e.props?.started ?? ""); return Number.isFinite(s) ? Math.round((Date.parse(e.created_at) - s) / 3600_000) : null; }).filter((x) => x !== null);
     const reasons: Record<string, number> = {}; for (const e of ev("plan_cancel_reason")) bump(reasons, String(e.props?.feedback ?? "none"));
     m.cancel_reasons = reasons; m.cancels_undone = ev("plan_cancel_undone").length;
+    // what cancellers had when they cancelled (recorded with the cancel since step 3), and the "why" answers
+    m.cancel_credits_left = cancels.map((e) => e.props?.credits_left).filter((x) => typeof x === "number");
+    const lastTool: Record<string, number> = {}; for (const e of cancels) if ("last_tool" in (e.props ?? {})) bump(lastTool, String(e.props.last_tool ?? "none"));
+    m.cancel_last_tool = lastTool;
+    const whys: Record<string, Record<string, number>> = {};
+    for (const e of a.dayEvents) if (e.name.startsWith("why_")) bump((whys[e.name.slice(4)] ??= {}), String(e.props?.answer ?? "?"));
+    m.why = whys;
     const runs: Record<string, number> = {}, failed: Record<string, number> = {}, why: Record<string, number> = {};
     for (const j of a.jobs) { bump(runs, j.tool); if (j.status === "failed") { bump(failed, j.tool); bump(why, `${j.tool}:${j.error_code ?? "unknown"}`); } }
     m.runs = runs; m.runs_failed = failed; m.failure_reasons = why; m.credits_charged = a.jobs.reduce((s, j) => s + (Number(j.credits_charged) || 0), 0);
@@ -120,7 +149,8 @@ export async function internalIds(sb: SupabaseClient, env: Env): Promise<Set<str
 export async function loadDay(sb: SupabaseClient, day: string, internal: Set<string>, o: { latest?: boolean } = {}): Promise<DayInput> {
   const { from, to } = ptDayBounds(day);
   const cust = await all<any>((a, b) => sb.from("studio_customers").select("user_id,created_at,country,onboarding,owner_pass").gte("created_at", from).lt("created_at", to).order("created_at").range(a, b));
-  const people: Person[] = cust.filter((c) => !internal.has(c.user_id) && !c.owner_pass).map((c) => ({ user_id: c.user_id, created_at: c.created_at, country: c.country ?? null, role: c.onboarding?.role ?? null, heard: c.onboarding?.heard ?? null }));
+  const people: Person[] = cust.filter((c) => !internal.has(c.user_id) && !c.owner_pass).map((c) => ({ user_id: c.user_id, created_at: c.created_at, country: c.country ?? null, role: c.onboarding?.role ?? null, heard: c.onboarding?.heard ?? null,
+    source: sourceOf(c.onboarding?.attribution), campaign: campaignOf(c.onboarding?.attribution) }));
   const ids = people.map((p) => p.user_id); const events: Ev[] = []; const paidAt = new Map<string, string>();
   for (let i = 0; i < ids.length; i += 80) {
     const chunk = ids.slice(i, i + 80);
@@ -131,10 +161,13 @@ export async function loadDay(sb: SupabaseClient, day: string, internal: Set<str
   const keep = (u: string | null) => !u || !internal.has(u);
   const [inv, dayEvents, jobs, costs] = await Promise.all([
     all<any>((a, b) => sb.from("studio_stripe_events").select("payload").eq("type", "invoice.paid").gte("received_at", from).lt("received_at", to).range(a, b)),
-    all<Ev>((a, b) => sb.from("studio_events").select("user_id,kind,name,created_at,props").in("name", ["plan", "topup", "payment_declined", "plan_cancel", "plan_cancel_reason", "plan_cancel_undone"]).gte("created_at", from).lt("created_at", to).order("created_at").range(a, b)),
+    all<Ev>((a, b) => sb.from("studio_events").select("user_id,kind,name,created_at,props").in("name", ["plan", "topup", "payment_declined", "plan_cancel", "plan_cancel_reason", "plan_cancel_undone", "why_plans_exit", "why_topup", "why_extra_account"]).gte("created_at", from).lt("created_at", to).order("created_at").range(a, b)),
     all<any>((a, b) => sb.from("studio_jobs").select("user_id,tool,status,credits_charged,error_code").gte("created_at", from).lt("created_at", to).range(a, b)),
     all<any>((a, b) => sb.from("studio_costs").select("user_id,provider,usd").gte("spent_at", from).lt("spent_at", to).range(a, b)),
   ]);
+  // the site's visits (the table arrives with step 3: before its migration, none)
+  let visits: Visit[] = [];
+  try { visits = await all<Visit>((a, b) => sb.from("studio_site_visits").select("event,entry,path,country,ref,utm_source,utm_campaign,utm_content").gte("created_at", from).lt("created_at", to).order("id").range(a, b)); } catch { visits = []; }
   // who pays now (owner, Nov 28 2026: the number that matches Stripe leaves out plans set to cancel): a real Stripe or
   // Apple subscription that will renew; apart from those set to cancel (paid, ending) and comped plans (no subscription)
   let payersNow: { paying: number; set_to_cancel: number; comped: number } | null = null;
@@ -144,7 +177,7 @@ export async function loadDay(sb: SupabaseClient, day: string, internal: Set<str
   }
   return { day, people, events, paidAt, activity: {
     invoices: inv.map((s) => ({ reason: String(s.payload?.data?.object?.billing_reason ?? ""), cents: Number(s.payload?.data?.object?.amount_paid) || 0 })),
-    dayEvents: dayEvents.filter((e) => keep(e.user_id)), jobs: jobs.filter((j) => keep(j.user_id)), costs, payersNow } };
+    dayEvents: dayEvents.filter((e) => keep(e.user_id)), jobs: jobs.filter((j) => keep(j.user_id)), costs, visits, payersNow } };
 }
 
 export async function writeDay(sb: SupabaseClient, day: string, internal: Set<string>, o: { latest?: boolean; tests?: TestRow[] } = {}): Promise<number> {

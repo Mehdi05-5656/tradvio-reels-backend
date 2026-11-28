@@ -35,6 +35,7 @@ import { phCapture } from "./posthog.js";
 import { checkUnsubscribeToken } from "./studio-mail.js";
 import { finishedRecord, managedFit, partialRecord, signupInsights } from "./studio-onboarding.js";
 import { recordEvent, recordPageViews } from "./studio-events.js";
+import { registerBlindSpots, cancelContext } from "./blind-spots.js";
 import { isStudioAdmin } from "./studio-admin-auth.js";
 import { noteCountry } from "./studio-geo.js";
 import { captionsEnabled, quoteCaptions, registerCaptions } from "./studio-caption-video.js";
@@ -523,7 +524,8 @@ export async function applyStripeEvent(sb: SupabaseClient, stripe: StripeLike, e
     if (!userId) return "subscription for unknown customer";
     await applySubscription(sb, userId, obj);
     const cancel = cancelChange(event);
-    if (cancel) recordEvent({ user_id: userId, kind: "feature", name: cancel.name, props: { ...cancel.props, plan: s.plan?.id ?? null, interval: s.interval, subscription: s.id, started: iso(obj?.start_date) } });
+    // a scheduled cancel also says what the person had at that moment: credits left, last tool, runs in 30 days
+    if (cancel) recordEvent({ user_id: userId, kind: "feature", name: cancel.name, props: { ...cancel.props, plan: s.plan?.id ?? null, interval: s.interval, subscription: s.id, started: iso(obj?.start_date), ...(cancel.name === "plan_cancel" ? await cancelContext(sb, userId) : {}) } });
     // A plan that has ended frees its self-serve posting profile (linked network tokens and a provider plan slot).
     let social = "";
     if (["canceled", "incomplete_expired"].includes(String(s.status))) {
@@ -645,6 +647,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
     return u;
   };
   registerPlanChange(app, { sbFn, stripe, env, dashboard, requireUser, fail, log });
+  registerBlindSpots(app, sbFn, { env, requireUser }); // the site's visit beacon and the "why" answers (blind-spots.ts)
   registerApple(app, { sbFn, env, requireUser, fail, log });
   registerMobile(app, { sbFn, env, stripeOrNull, requireUser, fail, log });
   registerDevices(app, { sbFn, requireUser, fail });
