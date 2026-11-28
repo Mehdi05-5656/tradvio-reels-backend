@@ -88,7 +88,7 @@ export const CLONE8_SKILLS: OfficialSkill[] = [
   },
   {
     slug: "character-pack", bring: "A photo of you or your pet", gets: ["The characters you pick: action figure, 3D cartoon, plush, comic hero, anime", "Shown together as a set"], title: "Character pack", line: "Turn one photo into a set: action figure, 3D cartoon, plush, comic hero.", category: "characters", kind: "skill", minutes: 5,
-    example: "@Clone8 /character-pack from my photo: <link>", cover: pic("action-figure"), related: ["thumbnail-set"],
+    example: "@Clone8 /character-pack from my photo: <link>", cover: pic("action-figure-r4"), related: ["thumbnail-set"],
     instructions: `1. ${GET_PHOTO("a photo of the person (their own) or their pet")}
 2. Offer the character presets (from clone8_presets): Action figure, 3D cartoon, Plush toy, Comic hero, Painted anime; for a pet, Pet CEO and Royal portrait. Let them pick.
 3. Price every pick together, show the total, and make them on the person's yes. Follow each with clone8_job and show them as a set.`,
@@ -114,7 +114,7 @@ export const CLONE8_SKILLS: OfficialSkill[] = [
   },
   {
     slug: "fashion-drop", bring: "One photo of the garment", gets: ["On a model, a flat-lay and a detail shot, the garment kept exact", "A 5-second runway walk, if you want it"], title: "Fashion drop", line: "One garment photo in: an on-model look, a flat-lay and a runway clip.", category: "ads", kind: "use_case", minutes: 8,
-    example: "@Clone8 /fashion-drop for this jacket: <link>", cover: clip("main-character"), related: ["try-on-haul", "product-ad", "beauty-launch"],
+    example: "@Clone8 /fashion-drop for this jacket: <link>", cover: clip("main-character-r4"), related: ["try-on-haul", "product-ad", "beauty-launch"],
     instructions: `1. ${GET_PHOTO("a clear photo of the garment on its own")}
 2. Make three pictures with Kling Image 4.0's "Edit a picture" mode (clone8_models for the id), each keeping the garment's colour, cut and logo exactly: (a) worn by an AI-made model in a clean studio, full body; (b) a styled flat-lay with two matching accessories on linen; (c) worn on a city street at golden hour. Never put the garment on a real person's photo unless it is the person themselves.
 3. Price the three together, make them on the person's yes, and follow each with clone8_job.
@@ -145,7 +145,7 @@ export const CLONE8_SKILLS: OfficialSkill[] = [
   },
   {
     slug: "try-on-haul", bring: "A photo of each garment, up to three", gets: ["One AI-made model wearing every outfit in the same room", "A 5-second clip per outfit, if you want them"], title: "Try-on haul", line: "Three outfits on the same AI model, ready for a haul video.", category: "ugc", kind: "use_case", minutes: 8,
-    example: "@Clone8 /try-on-haul with these three tops: <links>", cover: clip("runway-walk"), related: ["fashion-drop", "ugc-unboxing"],
+    example: "@Clone8 /try-on-haul with these three tops: <links>", cover: clip("runway-walk-r4"), related: ["fashion-drop", "ugc-unboxing"],
     instructions: `1. ${GET_PHOTO("a photo of each garment (up to three)")}
 2. First make one AI-made model with a picture model (Clone8 Portrait or Seedream 5.0 Pro, "Picture from words"): a friendly creator in a bright bedroom, mirror selfie framing. Show it and ask the person to keep it or try again (priced first).
 3. For each garment, use Kling Image 4.0 "Edit a picture" with the model's picture and the garment to dress the same model, same room and pose. Price all together; make them on the person's yes.
@@ -161,7 +161,7 @@ export const CLONE8_SKILLS: OfficialSkill[] = [
   },
   {
     slug: "ugc-hook-test", bring: "One photo of your product", gets: ["Three hooks in three styles, free", "Three 5-second opening shots to test", "Posted on different days, if you want"], title: "Three-hook UGC test", line: "The same product with three different opening hooks, to test which stops the scroll.", category: "ugc", kind: "use_case", minutes: 10,
-    example: "@Clone8 /ugc-hook-test for my water bottle that keeps ice for 24 hours", cover: clip("unboxing"), related: ["ad-hooks", "product-reaction"],
+    example: "@Clone8 /ugc-hook-test for my water bottle that keeps ice for 24 hours", cover: clip("ugc-hook", "9:16"), related: ["ad-hooks", "product-reaction"],
     instructions: `1. Ask for the product photo (clone8_add_media or clone8_library) and who it is for.
 2. Write three hooks in different styles (a surprising claim, a problem, a challenge), one line each. Free.
 3. For each hook, make a 5-second vertical opening shot with Kling 4.0 (from the product photo, "Video from a picture") that shows the hook happening. Price the three together and make them on the person's yes.
@@ -230,7 +230,7 @@ export const CLONE8_SKILLS: OfficialSkill[] = [
   },
   {
     slug: "brand-mascot", bring: "Your brand and its colours", gets: ["Two mascot tries to pick from", "A character sheet: front, side, back and three faces", "A 5-second intro clip"], title: "Brand mascot", line: "A friendly mascot for your brand, in a character sheet and an intro clip.", category: "characters", kind: "use_case", minutes: 8,
-    example: "@Clone8 /brand-mascot for a coffee shop called Bean There", cover: pic("cartoon-3d"), related: ["character-pack", "one-character-five-looks"],
+    example: "@Clone8 /brand-mascot for a coffee shop called Bean There", cover: pic("cartoon-3d-r4"), related: ["character-pack", "one-character-five-looks"],
     instructions: `1. Agree the mascot: what it is (an animal, an object, a creature), its personality and the brand's colours. Free.
 2. Make the mascot with a picture model ("Picture from words"; Seedream 5.0 Pro or Clone8 Portrait): front view, friendly, simple shapes, on white. Offer two tries priced together; let the person pick.
 3. From the picked one, make a character sheet with Kling Image 4.0 "Edit a picture" (front, side, back, three expressions) and a 5-second intro clip with Kling 4.0 "Video from a picture" (a wave and a bounce). Price both together; make them on the person's yes.`,
@@ -244,7 +244,7 @@ export const CLONE8_SKILLS: OfficialSkill[] = [
   },
   {
     slug: "one-character-five-looks", bring: "A photo of you", gets: ["You in five looks: anime, 3D cartoon, comic, plush and action figure", "Your favourite moving, if you want it"], title: "One character, five looks", line: "The same person in five styles: anime, 3D cartoon, comic, plush and action figure.", category: "characters", kind: "skill", minutes: 6,
-    example: "@Clone8 /one-character-five-looks from my photo: <link>", cover: pic("anime-still"), related: ["character-pack", "pet-star"],
+    example: "@Clone8 /one-character-five-looks from my photo: <link>", cover: pic("anime-still-r4"), related: ["character-pack", "pet-star"],
     instructions: `1. ${GET_PHOTO("a photo of the person (their own), face clearly visible")}
 2. Run five presets on it: "anime-still", "cartoon-3d", "comic-panel", "plush" and "action-figure" (it asks for a name on the box). Price all five together; make them on the person's yes.
 3. Show them as a grid and offer to make the favourite move with Kling 4.0 "Video from a picture", priced first.`,

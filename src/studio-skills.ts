@@ -113,6 +113,8 @@ export type SkillView = {
   by: "clone8" | "community"; author: string; mine: boolean; visibility: "public" | "private"; state: "live" | "held" | "removed"; note: string | null;
   runs: number | null; saves: number | null; saved: boolean;
   cover: { poster_url: string | null; clip_url: string | null; aspect: string | null } | null; related: string[]; created_at: string | null;
+  /** what you bring and what you get, in a customer's words (Clone8's own skills; community skills have none) */
+  bring?: string | null; gets?: string[];
   /** only on one skill's own page or for a chat that runs it */
   instructions?: string;
 };
