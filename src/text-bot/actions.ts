@@ -180,7 +180,7 @@ export function summary(n: number, ats: Array<number | null>, caps: string[], sl
 const handle = (a: Account) => `${a.platform}${a.username ? ` @${a.username}` : ""}`;
 
 export async function preparePost(ctx: Ctx, a: { videos: VideoRef[]; account_ids?: string[]; group?: string | null; platforms?: string[]; caption?: string | null; captions_by_account?: Record<string, string>;
-  when?: "now" | string | null; minutes_from_yes?: number | null; spacing_minutes?: number | null; youtube_title?: string | null; youtube_visibility?: string | null; autoreply?: AutoReplyIn | null }): Promise<Pending> {
+  when?: "now" | string | null; minutes_from_yes?: number | null; spacing_minutes?: number | null; youtube_title?: string | null; youtube_visibility?: string | null; autoreply?: AutoReplyIn | null; project?: string | null }): Promise<Pending> {
   const given = (Array.isArray(a.videos) ? a.videos : []).filter((v) => (v.asset_id && UUID.test(v.asset_id)) || (v.job_id && UUID.test(v.job_id) && v.output_key));
   const videos = given.slice(0, MAX_TEXT_VIDEOS);
   // past 50 by text: the question says so (the rest are never dropped without a word)
@@ -237,6 +237,10 @@ export async function preparePost(ctx: Ctx, a: { videos: VideoRef[]; account_ids
     ...(perAccount.length ? { captions_by_account: Object.fromEntries(perAccount) } : {}), ...(gap ? { spacing_minutes: gap } : {}),
     ...(ytTitle || ytSee ? { options: { youtube: { ...(ytTitle ? { title: ytTitle } : {}), ...(ytSee ? { visibility: ytSee } : {}) } } } : {}),
     ...(at ? { schedule_at: new Date(at).toISOString() } : {}) };
+  // the Post page's project for these accounts (named, or the one project made for exactly them): its Up next shows
+  // only its own posts, so a texted schedule without it looked empty there (owner, Nov 29 2026)
+  const proj = await projectFor(ctx, accounts, a.project ?? null);
+  if (proj) body.project_id = proj.id;
   // an auto-reply that goes with the posts (the website's own "auto-reply" on a post): set up as each one goes out
   const ar = a.autoreply ? await autoReplyFor(ctx, a.autoreply, accounts, videos.length) : null;
   if (ar) body.autoreply = ar.spec;
@@ -265,9 +269,10 @@ export async function preparePost(ctx: Ctx, a: { videos: VideoRef[]; account_ids
       ...(hasYouTube ? [`YouTube: ${ytTitle ? `title "${ytTitle}", ` : ""}${ytSee ?? "public"}.`] : []),
       ...(viaGroup ? ["The group's own sign-off and spacing are not added by text yet."] : []),
       ...(ar ? ar.lines : []),
+      ...(proj ? [`In your "${short(proj.name, 40)}" project on the Post page.`] : []),
       ...(big ? ["Reply LIST to see every post with its caption (optional)."] : []),
       anyNow ? "It can't be pulled back once it is out." : "A time can shift a little later to keep 30 minutes between posts on one account."];
-    return put(ctx, { kind: "post", credits: 0, posts: videos.length * accounts.length, own: [...mine, ...(ar?.own ?? [])], steps: [{ method: "POST", path: "/api/studio/social/posts", body, save: "posts", label: "post" }],
+    return put(ctx, { kind: "post", credits: 0, posts: videos.length * accounts.length, own: [...mine, ...(ar?.own ?? []), ...(proj ? [short(proj.name, 40)] : [])], steps: [{ method: "POST", path: "/api/studio/social/posts", body, save: "posts", label: "post" }],
       checks: [{ kind: "accounts_linked", account_ids: accounts.map((x) => x.id!) }], meta: { minutes_from_yes: rel, ...(full ? { full } : {}) }, body: lines2.join("\n") });
   }
   const lines = [
@@ -279,9 +284,10 @@ export async function preparePost(ctx: Ctx, a: { videos: VideoRef[]; account_ids
     ...(hasYouTube ? [`YouTube: ${ytTitle ? `title "${ytTitle}", ` : ""}${ytSee ?? "public"}.`] : []),
     ...(viaGroup ? ["The group's own sign-off and spacing are not added by text yet."] : []),
     ...(ar ? ar.lines : []),
+    ...(proj ? [`In your "${short(proj.name, 40)}" project on the Post page.`] : []),
     at || rel ? "A time can shift a little later to keep 30 minutes between posts on one account." : "It can't be pulled back once it is out.",
   ];
-  return put(ctx, { kind: "post", credits: 0, posts: videos.length * accounts.length, own: [...mine, ...(ar?.own ?? [])], steps: [{ method: "POST", path: "/api/studio/social/posts", body, save: "posts", label: "post" }],
+  return put(ctx, { kind: "post", credits: 0, posts: videos.length * accounts.length, own: [...mine, ...(ar?.own ?? []), ...(proj ? [short(proj.name, 40)] : [])], steps: [{ method: "POST", path: "/api/studio/social/posts", body, save: "posts", label: "post" }],
     checks: [{ kind: "accounts_linked", account_ids: accounts.map((x) => x.id!) }], meta: { minutes_from_yes: rel }, body: lines.join("\n") });
 }
 
@@ -432,6 +438,19 @@ async function waitingPost(ctx: Ctx, id: string): Promise<any> {
 const postWho = (p: any): string => (Array.isArray(p.options?.accounts) && p.options.accounts.length ? p.options.accounts.map((x: any) => `${x.platform}${x.username ? ` @${x.username}` : ""}`).join(", ") : (p.platforms ?? []).join(", "));
 
 export type PostChange = { post_id: string; new_time?: string | null; minutes_from_yes?: number | null; caption?: string | null; youtube_title?: string | null };
+/** The posting project these posts belong in: the one named, else the one project whose accounts include all of these
+ *  (preferring one made for exactly them). None when it is unclear. */
+async function projectFor(ctx: Ctx, accounts: Account[], named: string | null): Promise<{ id: string; name: string } | null> {
+  const r = await ctx.api.call("GET", "/api/studio/post-projects").catch(() => null);
+  const all: any[] = r?.status === 200 && Array.isArray(r.json?.projects) ? r.json.projects : [];
+  if (named) { const want = named.trim().toLowerCase(); const hit = all.filter((p) => String(p.name).toLowerCase() === want); if (hit.length === 1) return { id: String(hit[0].id), name: String(hit[0].name) }; }
+  const ids = accounts.map((x) => String(x.id));
+  const fits = all.filter((p) => Array.isArray(p.account_ids) && p.account_ids.length && ids.every((id) => p.account_ids.map(String).includes(id)));
+  const exact = fits.filter((p) => p.account_ids.length === ids.length);
+  const pick = exact.length === 1 ? exact[0] : fits.length === 1 ? fits[0] : null;
+  return pick ? { id: String(pick.id), name: String(pick.name) } : null;
+}
+
 /** Change one or several waiting posts in ONE question ("put all 5 today": every post that moves, each from → to). */
 export async function preparePostChange(ctx: Ctx, a: PostChange & { changes?: PostChange[] | null }): Promise<Pending> {
   const list: PostChange[] = Array.isArray(a.changes) && a.changes.length ? a.changes : a.post_id ? [a] : [];
@@ -602,7 +621,7 @@ export async function execute(api: Api, p: Pending, o: { now: number; timezone: 
       const times = posts.filter((x) => x.schedule_at).map((x) => when(x.schedule_at, o.timezone, o.now));
       const failed = posts.filter((x) => x.status === "failed");
       out.text = [posts.length ? (times.length ? `Scheduled: ${[...new Set(times)].slice(0, 8).join(", ")}${times.length > 8 ? ", …" : ""}.` : "On its way. Each network takes a minute or two.") : "Nothing was sent.",
-        r.json?.queued ? `${num(r.json.queued)} more are being sent in the background.` : "", failed.length ? `${failed.length} did not go out: ${short(failed[0].error, 120)}` : "", skipped.length ? `Left out: ${skipped.map((x) => `${short(x.platform ?? x.group ?? "an account", 30)} (${short(x.reason, 30)})`).join(", ")}.` : "", autoReplyLine(r.json?.autoreply, !!s.body?.autoreply, !!r.json?.queued)].filter(Boolean).join(" ");
+        r.json?.queued ? (typeof r.json.queued === "number" ? `${num(r.json.queued)} more are being sent in the background.` : "They are being sent to the network in the background; each shows on the Post page once it's there.") : "", failed.length ? `${failed.length} did not go out: ${short(failed[0].error, 120)}` : "", skipped.length ? `Left out: ${skipped.map((x) => `${short(x.platform ?? x.group ?? "an account", 30)} (${short(x.reason, 30)})`).join(", ")}.` : "", autoReplyLine(r.json?.autoreply, !!s.body?.autoreply, !!r.json?.queued)].filter(Boolean).join(" ");
     }
     if (p.kind === "edit" && s.method === "POST") out.project = { id: p.meta?.project_id, asset_id: p.meta?.asset_id ?? null, job_id: p.meta?.job_id ?? null, rev: Number(p.meta?.rev) || 0, name: String(p.meta?.name ?? "your clip") };
     if (p.kind === "post_change") { const at = r.json?.post?.schedule_at; if (at) moved.push(when(at, o.timezone, o.now)); out.text = p.steps.length === 1 ? `Changed.${at ? ` It now goes out ${moved[0]}.` : ""}` : `Changed all ${p.steps.length}.${moved.length ? ` New times: ${moved.join(", ")}.` : ""}`; }

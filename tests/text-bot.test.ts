@@ -1025,3 +1025,21 @@ test("post times come back in the person's own time (today / tomorrow / the day)
   const r = shape("posts", { posts: [mk("2026-11-29T18:45:00.000Z"), mk("2026-11-30T16:30:00.000Z"), mk("2026-12-02T23:30:00.000Z")] }, { _tz: "America/Los_Angeles", _now: now });
   assert.deepEqual(r.waiting.map((x: any) => x.local), ["today 10:45 AM", "tomorrow 8:30 AM", "Wed, Dec 2, 3:30 PM"]);
 });
+
+test("texted posts go into the account's own Post page project (else its Up next looks empty), and the queued line reads right", async () => {
+  const api = mockApi(), now = Date.parse("2026-11-29T16:00:00Z");
+  api.data.projects = [{ id: "proj-ig", name: "alexwilltry", account_ids: [IDS.insta] }, { id: "proj-tt", name: "alexwilltry", account_ids: [IDS.tiktok] }, { id: "proj-both", name: "both", account_ids: [IDS.tiktok, IDS.insta] }];
+  const p = await preparePost(ctxOf(api, { now, timezone: "America/Los_Angeles" }), { videos: [{ asset_id: IDS.clipA, when: "2026-11-29T12:30:00-08:00" }], account_ids: [IDS.tiktok] });
+  assert.equal(p.steps[0].body.project_id, "proj-tt", "the one made for exactly this account");
+  assert.match(p.question, /In your "alexwilltry" project on the Post page\./);
+  const named = await preparePost(ctxOf(api, { now }), { videos: [{ asset_id: IDS.clipA }], account_ids: [IDS.tiktok], project: "both" });
+  assert.equal(named.steps[0].body.project_id, "proj-both");
+  api.data.projects = [];
+  const none = await preparePost(ctxOf(api, { now }), { videos: [{ asset_id: IDS.clipA }], account_ids: [IDS.tiktok] });
+  assert.equal(none.steps[0].body.project_id, undefined);
+  // a background send says so in words (it said "null more are being sent")
+  const orig = api.act.bind(api);
+  (api as any).act = async (c: string, m: any, path: string, b: any) => (path === "/api/studio/social/posts" ? { status: 201, json: { posts: [{ id: "x", status: "scheduled", schedule_at: "2026-11-29T20:30:00Z" }], queued: true } } : orig(c, m, path, b));
+  const out = await execute(api as any, p, { now, timezone: "America/Los_Angeles" });
+  assert.ok(!/null/.test(out.text), out.text); assert.match(out.text, /in the background/);
+});
