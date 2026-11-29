@@ -10,7 +10,7 @@ import { REPLY_NETWORKS } from "../social-zernio.js";
 
 export class ActionError extends Error { constructor(public code: string, message: string) { super(message); } }
 export type VideoRef = { asset_id?: string; job_id?: string; output_key?: string; /** this video's own time and caption (else the post's) */ when?: string | null; caption?: string | null };
-export type Ctx = { api: Api; store: PendingStore; spend: Spend | undefined; now: number; timezone: string; dailyCredits: number; maxActionCredits: number; rand?: () => number;
+export type Ctx = { /** set while a post is prepared: why a named project was not used */ projectNote?: string; api: Api; store: PendingStore; spend: Spend | undefined; now: number; timezone: string; dailyCredits: number; maxActionCredits: number; rand?: () => number;
   /** what the person TYPED lately (taps and system notes left out), so "this is mine to use" can be checked against their own words */
   recentUserText: string[];
   /** a library file's name by its id, from the account's own records (never from the AI) */
@@ -269,7 +269,7 @@ export async function preparePost(ctx: Ctx, a: { videos: VideoRef[]; account_ids
       ...(hasYouTube ? [`YouTube: ${ytTitle ? `title "${ytTitle}", ` : ""}${ytSee ?? "public"}.`] : []),
       ...(viaGroup ? ["The group's own sign-off and spacing are not added by text yet."] : []),
       ...(ar ? ar.lines : []),
-      ...(proj ? [`In your "${short(proj.name, 40)}" project on the Post page.`] : []),
+      ...(proj ? [`In your "${short(proj.name, 40)}" project on the Post page.`] : ctx.projectNote ? [ctx.projectNote] : []),
       ...(big ? ["Reply LIST to see every post with its caption (optional)."] : []),
       anyNow ? "It can't be pulled back once it is out." : "A time can shift a little later to keep 30 minutes between posts on one account."];
     return put(ctx, { kind: "post", credits: 0, posts: videos.length * accounts.length, own: [...mine, ...(ar?.own ?? []), ...(proj ? [short(proj.name, 40)] : [])], steps: [{ method: "POST", path: "/api/studio/social/posts", body, save: "posts", label: "post" }],
@@ -284,7 +284,7 @@ export async function preparePost(ctx: Ctx, a: { videos: VideoRef[]; account_ids
     ...(hasYouTube ? [`YouTube: ${ytTitle ? `title "${ytTitle}", ` : ""}${ytSee ?? "public"}.`] : []),
     ...(viaGroup ? ["The group's own sign-off and spacing are not added by text yet."] : []),
     ...(ar ? ar.lines : []),
-    ...(proj ? [`In your "${short(proj.name, 40)}" project on the Post page.`] : []),
+    ...(proj ? [`In your "${short(proj.name, 40)}" project on the Post page.`] : ctx.projectNote ? [ctx.projectNote] : []),
     at || rel ? "A time can shift a little later to keep 30 minutes between posts on one account." : "It can't be pulled back once it is out.",
   ];
   return put(ctx, { kind: "post", credits: 0, posts: videos.length * accounts.length, own: [...mine, ...(ar?.own ?? []), ...(proj ? [short(proj.name, 40)] : [])], steps: [{ method: "POST", path: "/api/studio/social/posts", body, save: "posts", label: "post" }],
@@ -440,12 +440,18 @@ const postWho = (p: any): string => (Array.isArray(p.options?.accounts) && p.opt
 export type PostChange = { post_id: string; new_time?: string | null; minutes_from_yes?: number | null; caption?: string | null; youtube_title?: string | null };
 /** The posting project these posts belong in: the one named, else the one project whose accounts include all of these
  *  (preferring one made for exactly them). None when it is unclear. */
-async function projectFor(ctx: Ctx, accounts: Account[], named: string | null): Promise<{ id: string; name: string } | null> {
+async function projectFor(ctx: Ctx, accounts: Account[], named: string | null): Promise<{ id: string; name: string; note?: string } | null> {
   const r = await ctx.api.call("GET", "/api/studio/post-projects").catch(() => null);
   const all: any[] = r?.status === 200 && Array.isArray(r.json?.projects) ? r.json.projects : [];
-  if (named) { const want = named.trim().toLowerCase(); const hit = all.filter((p) => String(p.name).toLowerCase() === want); if (hit.length === 1) return { id: String(hit[0].id), name: String(hit[0].name) }; }
   const ids = accounts.map((x) => String(x.id));
-  const fits = all.filter((p) => Array.isArray(p.account_ids) && p.account_ids.length && ids.every((id) => p.account_ids.map(String).includes(id)));
+  const covers = (p: any) => Array.isArray(p.account_ids) && p.account_ids.length > 0 && ids.every((id) => p.account_ids.map(String).includes(id));
+  // a project they named is used only if it posts to these accounts (else its Up next would show another account's posts)
+  if (named) {
+    const want = named.trim().toLowerCase(), hit = all.filter((p) => String(p.name).toLowerCase() === want && covers(p));
+    if (hit.length === 1) return { id: String(hit[0].id), name: String(hit[0].name) };
+    if (!all.some((p) => String(p.name).toLowerCase() === want && covers(p)) && all.some((p) => String(p.name).toLowerCase() === want)) ctx.projectNote = `Your "${short(named, 40)}" project doesn't post to ${accounts.map(handle).join(", ")}, so these aren't filed in it.`;
+  }
+  const fits = all.filter(covers);
   const exact = fits.filter((p) => p.account_ids.length === ids.length);
   const pick = exact.length === 1 ? exact[0] : fits.length === 1 ? fits[0] : null;
   return pick ? { id: String(pick.id), name: String(pick.name) } : null;

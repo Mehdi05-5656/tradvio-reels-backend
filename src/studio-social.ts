@@ -4,7 +4,7 @@
 //
 // Status flow of a post row: queued (a big batch, sent in the background) → sending → scheduled → posted | partial | failed, or canceled. The provider's webhook moves
 // it; a loop reads back any post the webhook left behind, so a missed delivery never strands a row.
-import { projectFor } from "./studio-post-projects.js";
+import { autoProjectFor, projectFor } from "./studio-post-projects.js";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { SOCIAL_ACCOUNTS, SOCIAL_SEAT_USD, MAX_SOCIAL_EXTRA } from "./studio-pricing.js";
 import type { Express, Request, Response } from "express";
@@ -571,7 +571,7 @@ export async function createPosts(sb: SupabaseClient, p: SocialProvider, u: stri
   if (c.error) throw c.error;
   if (!hasPlanAccess(c.data)) throw new SocialError("subscription_required", "Posting to your socials comes with a plan", 409);
   // sent from a project on the Post page: its posts carry it (its own Up next / Posted); only the person's own
-  const projectId = b.project_id ? await projectFor(sb, u, b.project_id).catch(() => null) : null;
+  let projectId = b.project_id ? await projectFor(sb, u, b.project_id).catch(() => null) : null;
   const pr = await sb.from("studio_social_profiles").select("provider,profile_key,accounts").eq("user_id", u).maybeSingle();
   if (pr.error) throw pr.error;
   const prof = pr.data as { provider?: string; profile_key: string; accounts: SocialAccount[] } | null;
@@ -841,6 +841,9 @@ export async function createPosts(sb: SupabaseClient, p: SocialProvider, u: stri
   const spec: AutoReplySpec | null = b.autoreply && typeof b.autoreply === "object"
     ? { keywords: Array.isArray(b.autoreply.keywords) ? b.autoreply.keywords.map(String) : [], dm_message: typeof b.autoreply.dm_message === "string" ? b.autoreply.dm_message : undefined, button: b.autoreply.button ?? null, comment_reply: typeof b.autoreply.comment_reply === "string" ? b.autoreply.comment_reply : undefined, ...(b.autoreply.dm === false ? { dm: false } : {}) }
     : b.autoreply === null ? null : ((plan.flatMap((r) => r.groups).map((g) => g.defaults?.autoreply).find(Boolean) as AutoReplySpec | undefined) ?? null);
+  // no project named: the one for exactly these accounts, made if there is none, so the posts show in a project's Up
+  // next (owner, Nov 29 2026). `auto_project: false` keeps them out of any project.
+  if (!projectId && b.auto_project !== false) projectId = await autoProjectFor(sb, u, plan.flatMap((r) => r.targets.map((t) => ({ id: t.id ?? null, platform: t.platform, username: t.username ?? null }))), log);
   const sends = plan.reduce((n, r) => n + r.targets.length, 0);
   const background = sends > SYNC_SENDS || b.background === true;
   const batchId = randomUUID();
@@ -1018,14 +1021,18 @@ export function sendsOf(r: { platforms?: string[] | null; options?: any }): Arra
 const resultKey = (r: { platform: string; account_id?: string | null }) => (r.account_id ? `acct:${r.account_id}` : `net:${r.platform}`);
 
 /** Post rows for the page, each with its video's poster (output posters sit next to the file; uploads keep theirs). */
+/** Pieces of at most `n`, for reads that put every id in the request's address. */
+const chunks = <T>(xs: T[], n: number): T[][] => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n));
 export async function withPostPosters(sb: SupabaseClient, u: string, rows: SocialPostRow[]) {
   const assetIds = [...new Set(rows.map((x) => x.asset_id).filter(Boolean))] as string[];
-  const ar = assetIds.length ? await sb.from("studio_assets").select("id,probe").eq("user_id", u).in("id", assetIds) : { data: [] as any[] };
-  const assetPoster = new Map(((ar.data ?? []) as any[]).map((a) => [a.id, a.probe?.poster_key ?? null]));
+  // read in pieces of 100: all of a big schedule's ids in one address (~415 for 370 videos) failed the read, and every
+  // card lost its picture (owner, Nov 29 2026); a piece that fails costs only its own pictures
+  const reads = await Promise.all(chunks(assetIds, 100).map((ids) => sb.from("studio_assets").select("id,probe").eq("user_id", u).in("id", ids).then((r) => r, () => ({ data: [] as any[], error: null }))));
+  const assetPoster = new Map(reads.flatMap((r: any) => (r.data ?? []) as any[]).map((a) => [a.id, a.probe?.poster_key ?? null]));
   const posterOf = (x: SocialPostRow) => (x.output_key ? x.output_key.replace(/\.mp4$/i, ".jpg") : x.asset_id ? assetPoster.get(x.asset_id) ?? null : null);
   const keys = [...new Set(rows.map(posterOf).filter(Boolean))] as string[];
-  const signed = keys.length ? await sb.storage.from("studio-outputs").createSignedUrls(keys, 900) : { data: [] as any[] };
-  const urls = new Map(((signed.data ?? []) as any[]).filter((x) => !x.error).map((x) => [x.path, x.signedUrl]));
+  const signs = await Promise.all(chunks(keys, 200).map((ks) => sb.storage.from("studio-outputs").createSignedUrls(ks, 900).then((r) => r, () => ({ data: [] as any[], error: null }))));
+  const urls = new Map(signs.flatMap((s: any) => (s.data ?? []) as any[]).filter((x) => !x.error).map((x) => [x.path, x.signedUrl]));
   return rows.map((x) => publicPost(x, posterOf(x) ? urls.get(posterOf(x)!) ?? null : null));
 }
 

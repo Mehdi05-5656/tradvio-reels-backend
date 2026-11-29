@@ -166,3 +166,35 @@ export async function projectFor(sb: SupabaseClient, u: string, raw: unknown): P
   const r = await sb.from("studio_post_projects").select("id").eq("id", id).eq("user_id", u).maybeSingle();
   return r.error || !r.data ? null : String(r.data.id);
 }
+
+const NET_NAME: Record<string, string> = { tiktok: "TikTok", instagram: "Instagram", youtube: "YouTube", facebook: "Facebook", threads: "Threads", linkedin: "LinkedIn", twitter: "X", x: "X", pinterest: "Pinterest", bluesky: "Bluesky" };
+/** The project for a set of accounts posted to together (owner, Nov 29 2026: "depending on what accounts you group,
+ *  auto make a project, so the user's life is easier"): the person's project for exactly these accounts, else a new one
+ *  named after them, with its Library folder, like one made on the page. Null when the plan's project count is full or
+ *  anything fails (the posts then go out without a project, as before). Accounts are matched as a set, in any order. */
+export async function autoProjectFor(sb: SupabaseClient, u: string, targets: Array<{ id: string | null; platform: string; username: string | null }>, log: (s: string) => void = () => undefined): Promise<string | null> {
+  try {
+    const accs = [...new Map(targets.filter((t) => t.id).map((t) => [String(t.id), t])).values()];
+    if (!accs.length) return null;
+    const key = accs.map((a) => String(a.id)).sort().join("|");
+    const r = await sb.from("studio_post_projects").select("id,name,account_ids,group_ids").eq("user_id", u).limit(MAX_PROJECTS + 5);
+    if (r.error) return null;
+    const rows = (r.data ?? []) as Array<{ id: string; name: string; account_ids: string[] | null; group_ids: string[] | null }>;
+    const same = rows.find((p) => [...(p.account_ids ?? [])].map(String).sort().join("|") === key);
+    if (same) return String(same.id);
+    if (rows.length >= MAX_PROJECTS) return null;
+    // its name: the handle (or handles); the network is added when that name is already a project's
+    const handle = (a: (typeof accs)[number]) => a.username || NET_NAME[a.platform] || a.platform;
+    let name = cleanName(accs.map(handle).join(" + ").slice(0, 60));
+    if (rows.some((p) => p.name.toLowerCase() === name.toLowerCase())) name = cleanName(`${accs.map(handle).join(" + ")} (${[...new Set(accs.map((a) => NET_NAME[a.platform] ?? a.platform))].join(" + ")})`.slice(0, 60));
+    const own = await owned(sb, u);
+    const ids = accs.map((a) => String(a.id)).filter((x) => own.accounts.has(x));
+    if (ids.length !== accs.length) return null;
+    const folder = await sb.from("studio_collections").insert({ user_id: u, name, kind: "folder", status: "ready", source: { project: true, auto: true } }).select("id").single();
+    if (folder.error) return null;
+    const ins = await sb.from("studio_post_projects").insert({ user_id: u, name, color: COLORS[rows.length % COLORS.length], account_ids: ids, group_ids: [], collection_id: folder.data.id, tray: { nets: ids, gids: [], dist: "all" }, video_count: 0, position: rows.length }).select("id").single();
+    if (ins.error) { await sb.from("studio_collections").delete().eq("id", folder.data.id).eq("user_id", u); return null; }
+    log(`[projects] ${u} new project "${name}" for ${ids.length} account(s)`);
+    return String(ins.data.id);
+  } catch { return null; }
+}

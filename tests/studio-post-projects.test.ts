@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import express from "express";
-import { cleanName, projectFor, registerPostProjects } from "../src/studio-post-projects.js";
+import { autoProjectFor, cleanName, projectFor, registerPostProjects } from "../src/studio-post-projects.js";
 
 const ANN = "11111111-1111-4111-8111-111111111111", BOB = "22222222-2222-4222-8222-222222222222";
 const G1 = "99999999-0000-4000-8000-000000000001";
@@ -114,4 +114,25 @@ test("a post's project: only the person's own", async () => {
   assert.equal(await projectFor(sb, ANN, "aaaaaaaa-0000-4000-8000-000000000001"), "aaaaaaaa-0000-4000-8000-000000000001");
   assert.equal(await projectFor(sb, BOB, "aaaaaaaa-0000-4000-8000-000000000001"), null);
   assert.equal(await projectFor(sb, ANN, "nope"), null);
+});
+
+test("posts sent without a project go to the project for exactly those accounts, made when there is none (owner, Nov 29 2026)", async () => {
+  const sb = fakeSb({ studio_social_profiles: [{ user_id: ANN, accounts: [{ id: "ig1", platform: "instagram", username: "alexwilltry_" }, { id: "tt1", platform: "tiktok", username: "alexwilltry" }] }], studio_social_groups: [],
+    studio_post_projects: [{ id: "p-ig", user_id: ANN, name: "alexwilltry", account_ids: ["ig1"], group_ids: [] }] });
+  const tt = { id: "tt1", platform: "tiktok", username: "alexwilltry" }, ig = { id: "ig1", platform: "instagram", username: "alexwilltry_" };
+  // exactly these accounts: the project that has them
+  assert.equal(await autoProjectFor(sb, ANN, [ig]), "p-ig");
+  // none for TikTok yet: one is made, named after the account (the network added, the name being taken), with its folder
+  const made = await autoProjectFor(sb, ANN, [tt, tt]);
+  const row = sb.tables.studio_post_projects.find((p: any) => p.id === made);
+  assert.deepEqual([row.name, row.account_ids, row.user_id], ["alexwilltry (TikTok)", ["tt1"], ANN]);
+  assert.ok(sb.tables.studio_collections.some((c: any) => c.id === row.collection_id && c.kind === "folder"));
+  // the next send to it finds it again (no second project); both accounts together make their own
+  assert.equal(await autoProjectFor(sb, ANN, [tt]), made);
+  const both = await autoProjectFor(sb, ANN, [tt, ig]);
+  assert.equal(sb.tables.studio_post_projects.find((p: any) => p.id === both).name, "alexwilltry + alexwilltry_");
+  assert.equal(await autoProjectFor(sb, ANN, [ig, tt]), both, "the same set in another order");
+  // another person's account, or no account ids: none
+  assert.equal(await autoProjectFor(sb, ANN, [{ id: "zz", platform: "tiktok", username: "x" }]), null);
+  assert.equal(await autoProjectFor(sb, ANN, [{ id: null, platform: "tiktok", username: null }]), null);
 });
