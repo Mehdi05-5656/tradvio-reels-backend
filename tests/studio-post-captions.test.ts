@@ -290,7 +290,7 @@ test("Smart post: brief from the notes only (unwatched refused), answers become 
     const an = await s.call("POST", "/api/studio/social/smart/answer", { text: "3 a day weekdays from tomorrow, casual, comment clone8", context: { videos: 21, today: "2026-11-23" } });
     assert.deepEqual(an.body.schedule, { per_day: 3, window_start: null, window_end: null, every_minutes: null, jitter_minutes: null, end: null, days: [1, 2, 3, 4, 5], start: "tomorrow", times: ["09:00", "18:30"], now: false });
     assert.deepEqual([an.body.heard, an.body.ask], [null, null], "nothing heard or asked back when the reader gave none");
-    assert.deepEqual(an.body.autoreply, { on: true, keyword: "clone8", link: null }, "keyword cleaned; a non-web link dropped");
+    assert.deepEqual(an.body.autoreply, { on: true, keyword: "clone8", link: null, dm: null, reply: null, dm_message: null }, "keyword cleaned; a non-web link dropped");
     assert.equal(an.body.caption.mode, "line_video");
     assert.deepEqual(an.body.networks, { mode: "custom", how: "TikTok short, no hashtags" });
     assert.equal((await s.call("POST", "/api/studio/social/smart/answer", { text: "  " })).body.error, "nothing_said");
@@ -304,6 +304,11 @@ test("Smart post: brief from the notes only (unwatched refused), answers become 
     const bad = await s.call("POST", "/api/studio/social/smart/answer", { text: "12 a day between 9 and 10", context: {} });
     assert.deepEqual([bad.body.schedule.per_day, bad.body.schedule.jitter_minutes, bad.body.schedule.every_minutes, bad.body.schedule.end], [null, null, null, null], "out-of-range values are dropped");
     assert.equal(bad.body.ask, "12 a day between 9 and 10 AM doesn't fit: a wider span, or fewer a day?");
+    // the auto-reply's DM-or-reply and its words; a caption note only when it is about captions
+    reply = { ...reply, schedule: { ...reply.schedule, per_day: null, jitter_minutes: null, every_minutes: null, end: "" }, ask: "", autoreply: { on: true, keyword: "CLIP", link: null, dm: false, reply: "  It's in my bio {{first_name}} 🔗 ", dm_message: "" }, writer_note: "  " };
+    const ar = await s.call("POST", "/api/studio/social/smart/answer", { text: "no dm, just reply that it's in my bio", context: {} });
+    assert.deepEqual(ar.body.autoreply, { on: true, keyword: "CLIP", link: null, dm: false, reply: "It's in my bio {{first_name}} 🔗", dm_message: null });
+    assert.equal(ar.body.writer_note, null, "feedback is not a caption note");
   } finally { s.close(); }
 });
 

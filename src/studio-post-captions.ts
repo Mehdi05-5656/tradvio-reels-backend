@@ -157,7 +157,7 @@ const BRIEF_SCHEMA = {
   },
 };
 const ANSWER_SCHEMA = {
-  type: "object", additionalProperties: false, required: ["caption", "networks", "schedule", "autoreply", "trial", "unclear", "heard", "ask"],
+  type: "object", additionalProperties: false, required: ["caption", "networks", "schedule", "autoreply", "trial", "unclear", "heard", "ask", "writer_note"],
   properties: {
     networks: { type: "object", additionalProperties: false, required: ["mode", "how"], properties: {
       mode: { type: "string", enum: ["fit", "same", "custom", "unchanged"], description: "fit: each network its own version written for it; same: the same caption everywhere; custom: they said how each network should differ; unchanged: not said" },
@@ -178,7 +178,11 @@ const ANSWER_SCHEMA = {
       start: { anyOf: [{ type: "string" }, { type: "null" }], description: "'today', 'tomorrow' or a date YYYY-MM-DD; null if not said" },
       times: { anyOf: [{ type: "array", items: { type: "string" } }, { type: "null" }], description: "Times of day HH:MM (24 h) if they named any; null otherwise" },
       now: { type: "boolean", description: "true only if they want everything posted now (spaced out)" } } },
-    autoreply: { type: "object", additionalProperties: false, required: ["on", "keyword", "link"], properties: { on: { anyOf: [{ type: "boolean" }, { type: "null" }] }, keyword: { anyOf: [{ type: "string" }, { type: "null" }] }, link: { anyOf: [{ type: "string" }, { type: "null" }] } } },
+    autoreply: { type: "object", additionalProperties: false, required: ["on", "keyword", "link", "dm", "reply", "dm_message"], properties: { on: { anyOf: [{ type: "boolean" }, { type: "null" }] }, keyword: { anyOf: [{ type: "string" }, { type: "null" }] }, link: { anyOf: [{ type: "string" }, { type: "null" }] },
+      dm: { anyOf: [{ type: "boolean" }, { type: "null" }], description: "true if they want commenters sent a DM, false if only a public reply under the comment ('no DM', 'just reply'); null if not said" },
+      reply: { type: "string", description: "The public reply under the comment, in their words, if they gave it (may use {{first_name}}); \"\" otherwise" },
+      dm_message: { type: "string", description: "The DM's text, in their words, if they gave it (may use {{first_name}}); \"\" otherwise" } } },
+    writer_note: { type: "string", description: "Only instructions for how the captions should be written (tone, words to use or avoid, emojis, length, a line to add). \"\" when what they said is not about captions: a question, a complaint or feedback about this chat, or a setting already captured above" },
     trial: { anyOf: [{ type: "boolean" }, { type: "null" }] },
     unclear: { type: "array", items: { type: "string" }, description: "Anything they asked for that these settings cannot do, in a few words each" },
     heard: { type: "string", description: "One short sentence, in plain words, of what you understood (e.g. '12 a day from 8 AM to 7 PM, about an hour apart, each a few minutes off the hour')" },
@@ -315,6 +319,7 @@ export function registerPostCaptions(app: Express, sbFn: () => SupabaseClient, d
         `What they said: """${said}"""`,
         ctx.networks ? `Networks posted to: ${String(ctx.networks).slice(0, 80)}.` : "",
         ctx.question ? `They were answering: ${String(ctx.question).slice(0, 300)}` : "",
+        "Auto-reply: whether a DM goes out (autoreply.dm) is separate from the public reply under the comment (autoreply.reply); put their exact words for either. Feedback about this chat (e.g. 'you didn't ask me ...') is not a caption note: leave writer_note empty and, if it points at something missing, ask about it.",
         "Times: a span ('from 8am to 7pm') goes in window_start/window_end; a gap ('every hour') in every_minutes; posts a day in per_day (work it out from the span and gap when they give those: 8 AM to 7 PM every hour is 12); 'give or take N minutes', 'not exactly', 'random-ish' goes in jitter_minutes. Exact clock times they list go in times. Posts a day can be up to 24. Ask back (ask) only when something needed is missing or contradicts itself; otherwise ask is \"\".",
         "Turn it into settings. Leave anything they did not mention as null / 'unchanged'. networks: only when they say whether captions should differ between networks (TikTok, Instagram, YouTube...) or be the same. Never invent a link or keyword they did not give; if they give a comment word without a link, keyword is that word and link null.",
       ].filter(Boolean).join("\n\n");
@@ -327,7 +332,9 @@ export function registerPostCaptions(app: Express, sbFn: () => SupabaseClient, d
         caption: { mode: ["video", "line", "line_video", "own", "unchanged"].includes(c.mode) ? c.mode : "unchanged", line: c.line ? String(c.line).slice(0, 300) : null, keep_words: c.keep_words === true, style: c.style ? String(c.style).slice(0, 200) : null },
         networks: { mode: ["fit", "same", "custom"].includes(out.networks?.mode) ? out.networks.mode : "unchanged", how: out.networks?.mode === "custom" && out.networks?.how ? String(out.networks.how).slice(0, 300) : null },
         schedule: { per_day: int(s.per_day, 1, 24), window_start: hhmm(s.window_start), window_end: hhmm(s.window_end), every_minutes: int(s.every_minutes, 5, 720), jitter_minutes: int(s.jitter_minutes, 1, 30), end: typeof s.end === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s.end) ? s.end : null, days: Array.isArray(s.days) ? [...new Set(s.days.map(Number).filter((d: number) => Number.isInteger(d) && d >= 0 && d <= 6))] : null, start: typeof s.start === "string" && /^(today|tomorrow|\d{4}-\d{2}-\d{2})$/.test(s.start) ? s.start : null, times: times && times.length ? times : null, now: s.now === true },
-        autoreply: { on: typeof a.on === "boolean" ? a.on : null, keyword: a.keyword ? String(a.keyword).replace(/[^\p{L}\p{N}_-]/gu, "").slice(0, 30) || null : null, link: a.link && /^https?:\/\/\S+$/i.test(String(a.link)) ? String(a.link).slice(0, 500) : null },
+        autoreply: { on: typeof a.on === "boolean" ? a.on : null, keyword: a.keyword ? String(a.keyword).replace(/[^\p{L}\p{N}_-]/gu, "").slice(0, 30) || null : null, link: a.link && /^https?:\/\/\S+$/i.test(String(a.link)) ? String(a.link).slice(0, 500) : null,
+          dm: typeof a.dm === "boolean" ? a.dm : null, reply: typeof a.reply === "string" && a.reply.trim() ? a.reply.trim().slice(0, 500) : null, dm_message: typeof a.dm_message === "string" && a.dm_message.trim() ? a.dm_message.trim().slice(0, 1000) : null },
+        writer_note: typeof out.writer_note === "string" && out.writer_note.trim() ? out.writer_note.trim().slice(0, 300) : null,
         trial: typeof out.trial === "boolean" ? out.trial : null,
         unclear: (Array.isArray(out.unclear) ? out.unclear : []).map((x: any) => String(x).slice(0, 120)).filter(Boolean).slice(0, 4),
         heard: typeof out.heard === "string" ? out.heard.slice(0, 240) : null,
