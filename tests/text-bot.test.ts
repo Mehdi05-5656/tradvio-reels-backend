@@ -250,6 +250,34 @@ test("a post is named by the account's own title, shows everything sent, and is 
   assert.equal(many.posts, 12); assert.ok(many.question.endsWith("Reply YES to go ahead, or NO."));
 });
 
+test("a big texted plan: a summary by day with three captions, every post one LIST away, checked like the question; more than 50 said", async () => {
+  const api = mockApi();
+  const day = (d: number, h: number) => new Date(Date.UTC(2026, 11, 1 + d, h, 0)).toISOString();
+  const vids = Array.from({ length: 30 }, (_, i) => ({ asset_id: IDS.clipA, when: day(Math.floor(i / 3), 9 + (i % 3) * 4), caption: `Part ${i + 1} of the story` }));
+  const p = await preparePost(ctxOf(api, { now: Date.UTC(2026, 10, 30), timezone: "UTC" }), { videos: vids, account_ids: [IDS.tiktok] });
+  assert.match(p.question, /30 scheduled over 10 days, Tue, Dec 1 to Thu, Dec 10:/);
+  assert.match(p.question, /  Tue, Dec 1: 9:00 AM, 1:00 PM, 5:00 PM/);
+  assert.match(p.question, /…and 5 more days, up to 3 a day\./);
+  assert.match(p.question, /Captions: each its own\. The first three:\n  1\. "Part 1 of the story"/);
+  assert.ok(!/Part 4 of the story/.test(p.question), "the question is a summary");
+  assert.match(p.question, /Reply LIST to read every caption, then YES\./, "captions that differ: read before the YES");
+  assert.equal(p.meta?.mustList, true);
+  assert.ok(p.question.length < 1200, `short (${p.question.length})`);
+  assert.match(String(p.meta?.full), /Every post \(30\):\n1\. "/); assert.match(String(p.meta?.full), /Part 30 of the story/);
+  // twelve or fewer: listed one by one as before
+  const few = await preparePost(ctxOf(api, { now: Date.UTC(2026, 10, 30), timezone: "UTC" }), { videos: vids.slice(0, 12), account_ids: [IDS.tiktok] });
+  assert.match(few.question, /12\. "/); assert.equal(few.meta?.full, undefined);
+  // past 50: said, not dropped without a word
+  const lots = await preparePost(ctxOf(api, { now: Date.UTC(2026, 10, 30), timezone: "UTC" }), { videos: Array.from({ length: 53 }, (_, i) => ({ ...vids[i % 30] })), account_ids: [IDS.tiktok] });
+  assert.equal(lots.posts, 50); assert.match(lots.question, /Only the first 50 are in this one \(3 more you named are not in it\)/);
+  // one caption on all of them: a summary, LIST offered, a YES needs no LIST
+  const same = await preparePost(ctxOf(api, { now: Date.UTC(2026, 10, 30), timezone: "UTC" }), { videos: vids.map((v) => ({ ...v, caption: "Same words" })), account_ids: [IDS.tiktok] });
+  assert.match(same.question, /Caption on all 30: "Same words"/); assert.match(same.question, /Reply LIST to see every post with its caption\./); assert.equal(same.meta?.mustList, false);
+  // LIST reads as LIST
+  for (const w of ["LIST", "list", "show all", "see every post", "full list"]) assert.deepEqual(classify(w), { kind: "list" }, w);
+  assert.equal(classify("list my posts").kind, "text");
+});
+
 // A brain that does what the test tells it, so whole chats can be checked without an AI.
 function botWith(script: (st: ChatState, text: string, api: ReturnType<typeof mockApi>, o?: { tap?: boolean }) => Promise<TurnResult>, o: { failSend?: (text: string) => boolean } = {}) {
   const api = mockApi(), sent: Array<{ text: string; buttons?: string[] }> = [], state = emptyState(); let clock = Date.now(), saves = 0;
@@ -305,6 +333,35 @@ test("a whole chat: nobody but the owner, nothing without the YES, nothing twice
   assert.equal(st.muted, true); assert.match(b.sent.at(-1)!.text, /won.t message you on my own/);
   await b.bot.handle({ chat: "1", from: "1", text: "", private: true });
   assert.match(b.sent.at(-1)!.text, /text, links, videos and pictures/);
+});
+
+test("LIST shows every post of the big question waiting, which stays: YES still releases it", async () => {
+  const day = (d: number, h: number) => new Date(Date.UTC(2026, 11, 1 + d, h, 0)).toISOString();
+  const bigTurn = async (st: ChatState, _t: string, api: any): Promise<TurnResult> => ({ text: "", usd: 0, rounds: 1, pending: await preparePost(ctxOf(api, { store: st.pending, spend: st.spend, timezone: "UTC" }), { videos: Array.from({ length: 20 }, (_, i) => ({ asset_id: IDS.clipA, when: day(Math.floor(i / 2), 10 + i % 2), caption: `Clip ${i + 1}` })), account_ids: [IDS.tiktok] }) });
+  const b = botWith(bigTurn), code = pairCode(b.state);
+  await b.bot.handle({ chat: "1", from: "1", text: `/start ${code}`, private: true });
+  b.sent.length = 0;
+  await b.bot.handle({ chat: "1", from: "1", text: "post these 20 over ten days", private: true });
+  const st = chatOf(b.state, "1"), p = st.pending.live!;
+  assert.match(b.sent.at(-1)!.text, /Reply LIST to read every caption, then YES/); assert.ok(!/Clip 20/.test(b.sent.at(-1)!.text));
+  b.tick(5000);
+  await b.bot.handle({ chat: "1", from: "1", text: "LIST", private: true });
+  assert.match(b.sent.at(-1)!.text, /Every post \(20\):/); assert.match(b.sent.at(-1)!.text, /Clip 20/);
+  assert.equal(st.pending.live?.id, p.id, "the question still waits");
+  assert.equal(b.api.acts.length, 0);
+  await b.bot.handle({ chat: "1", from: "1", text: "yes", private: true });
+  assert.equal(b.api.acts.length, 1, "YES after LIST releases it");
+  // a YES (typed or tapped) before LIST: told to read the captions first, nothing released, the question stays
+  await b.bot.handle({ chat: "1", from: "1", text: "post these 20 again", private: true });
+  const q2 = st.pending.live!; b.tick(5000);
+  await b.bot.handle({ chat: "1", from: "1", text: `y:${q2.id}`, private: true, tap: true });
+  assert.match(b.sent.at(-1)!.text, /Read every caption first: reply LIST, then YES/); assert.equal(b.api.acts.length, 1); assert.equal(st.pending.live?.id, q2.id);
+  await b.bot.handle({ chat: "1", from: "1", text: "yes", private: true });
+  assert.match(b.sent.at(-1)!.text, /Read every caption first/); assert.equal(b.api.acts.length, 1);
+  await b.bot.handle({ chat: "1", from: "1", text: "list", private: true });
+  await b.bot.handle({ chat: "1", from: "1", text: "yes", private: true });
+  assert.equal(b.api.acts.length, 2);
+  assert.ok(st.pending.past.every((x) => x.meta?.full == null), "old questions keep no full list");
 });
 
 test("talking about something else withdraws the waiting question, so a later yes can't release it", async () => {

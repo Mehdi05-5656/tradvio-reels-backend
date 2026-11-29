@@ -8,7 +8,7 @@
 // file only keeps projects, their boards and their counts.
 import type { Express, Request, Response } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { boardRows } from "./studio-post-cleanup.js";
+import { BOARD_MAX_CHARS, boardBytes, boardRows } from "./studio-post-cleanup.js";
 
 export const MAX_PROJECTS = 50;
 const COLORS = ["teal", "violet", "amber", "rose", "sky", "lime", "orange", "fuchsia", "slate"];
@@ -83,7 +83,7 @@ export function registerPostProjects(app: Express, sbFn: () => SupabaseClient, d
       let tray: any = {};
       if (b.from_tray === true) {
         // the board as the page has it (sent with the request), else as last saved
-        if (b.tray && typeof b.tray === "object" && JSON.stringify(b.tray).length <= 500_000) tray = b.tray;
+        if (b.tray && typeof b.tray === "object" && boardBytes(b.tray) <= BOARD_MAX_CHARS) tray = b.tray;
         else { const t = await sb.from("studio_post_drafts").select("id,payload").eq("user_id", u).eq("kind", "tray").maybeSingle(); if (t.data?.payload) tray = t.data.payload; }
         // it posts to the project's accounts, never to whatever All had picked
         tray = { ...tray, nets: accounts, gids: groups, dist: "all" };
@@ -150,7 +150,7 @@ export function registerPostProjects(app: Express, sbFn: () => SupabaseClient, d
       const sb = sbFn();
       const cur = await mine(sb, u, req.params.id, "id");
       const payload = req.body?.payload && typeof req.body.payload === "object" ? req.body.payload : {};
-      if (JSON.stringify(payload).length > 500_000) throw new ProjectError("board_too_large", "That board is too large to keep; post or remove some videos", 413);
+      if (boardBytes(payload) > BOARD_MAX_CHARS) throw new ProjectError("board_too_large", "That board is too large to keep; post or remove some videos", 413);
       const upd = await sb.from("studio_post_projects").update({ tray: payload, video_count: boardRows(payload).length, updated_at: new Date().toISOString() }).eq("id", cur.id).eq("user_id", u).select("id,updated_at").single();
       if (upd.error) throw upd.error;
       res.json({ ok: true, updated_at: upd.data.updated_at });

@@ -147,11 +147,44 @@ export async function prepareJob(ctx: Ctx, a: { tool: string; asset_id?: string 
 // Posting
 // ---------------------------------------------------------------------------------------------------
 type Account = { id?: string; platform: string; username: string | null; refresh_required?: boolean };
+/** Videos one texted plan takes (the AI's tool takes no more). */
+export const MAX_TEXT_VIDEOS = 50;
+/** Above this many posts, the question is a summary and LIST shows every post. */
+export const LIST_FROM = 12;
+/** A big plan in a few lines: the days and their times (the first five), the rest counted; three captions. */
+export function summary(n: number, ats: Array<number | null>, caps: string[], slot: (i: number) => string, ctx: { timezone?: string | null; now?: number }): string[] {
+  const tz = ctx.timezone || "UTC";
+  const day = (t: number) => new Date(t).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: tz });
+  const hm = (t: number) => new Date(t).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: tz });
+  const timed = ats.map((t, i) => ({ t, i })).filter((x): x is { t: number; i: number } => x.t != null).sort((a, b) => a.t - b.t);
+  const days = new Map<string, number[]>();
+  for (const x of timed) { const k = day(x.t); days.set(k, [...(days.get(k) ?? []), x.t]); }
+  const out: string[] = [];
+  const untimed = ats.filter((t) => t == null).length;
+  if (untimed) out.push(`${untimed} ${untimed === 1 ? "goes" : "go"} ${slot(ats.findIndex((t) => t == null))}${untimed > 1 ? ", then spaced out" : ""}.`);
+  if (days.size) {
+    const keys = [...days.keys()];
+    out.push(`${timed.length} scheduled over ${keys.length} day${keys.length === 1 ? "" : "s"}, ${keys[0]} to ${keys[keys.length - 1]}:`);
+    for (const k of keys.slice(0, 5)) out.push(`  ${k}: ${days.get(k)!.map(hm).join(", ")}`);
+    if (keys.length > 5) { const rest = keys.slice(5), most = Math.max(...rest.map((k) => days.get(k)!.length)); out.push(`  …and ${rest.length} more day${rest.length === 1 ? "" : "s"}, up to ${most} a day.`); }
+  }
+  const written = caps.filter((c) => c.trim());
+  if (!written.length) out.push("No captions.");
+  else if (new Set(written).size === 1 && written.length === n) out.push(`Caption on all ${n}: "${written[0]}"`);
+  else {
+    out.push(`Captions: ${written.length === n ? `each its own` : `${written.length} of ${n} have one`}. The first three:`);
+    caps.map((c, i) => ({ c, i })).filter((x) => x.c.trim()).slice(0, 3).forEach((x) => out.push(`  ${x.i + 1}. "${x.c.split("\n")[0].slice(0, 120)}"`));
+  }
+  return out;
+}
 const handle = (a: Account) => `${a.platform}${a.username ? ` @${a.username}` : ""}`;
 
 export async function preparePost(ctx: Ctx, a: { videos: VideoRef[]; account_ids?: string[]; group?: string | null; platforms?: string[]; caption?: string | null; captions_by_account?: Record<string, string>;
   when?: "now" | string | null; minutes_from_yes?: number | null; spacing_minutes?: number | null; youtube_title?: string | null; youtube_visibility?: string | null; autoreply?: AutoReplyIn | null }): Promise<Pending> {
-  const videos = (Array.isArray(a.videos) ? a.videos : []).filter((v) => (v.asset_id && UUID.test(v.asset_id)) || (v.job_id && UUID.test(v.job_id) && v.output_key)).slice(0, 50);
+  const given = (Array.isArray(a.videos) ? a.videos : []).filter((v) => (v.asset_id && UUID.test(v.asset_id)) || (v.job_id && UUID.test(v.job_id) && v.output_key));
+  const videos = given.slice(0, MAX_TEXT_VIDEOS);
+  // past 50 by text: the question says so (the rest are never dropped without a word)
+  const leftOut = given.length - videos.length;
   if (!videos.length) throw new ActionError("no_video", "Say which video: a library file (asset_id) or a result (job_id and output_key) from find or item");
   // each video is named from the account's own records: a video the account does not have cannot be posted, and the
   // title in the question is the real one, whatever the AI called it
@@ -221,19 +254,28 @@ export async function preparePost(ctx: Ctx, a: { videos: VideoRef[]; account_ids
       : rel ? `${rel + i * gap} minutes after your YES` : i === 0 || !gap ? "now" : `${i * gap} minutes after the first`;
     const list = videos.map((_, i) => `${i + 1}. "${names[i]}", ${slot(i)}${(own[i].caption ?? caption) ? `\n   Caption: "${own[i].caption ?? caption}"` : "\n   No caption."}`);
     const anyNow = own.every((x) => x.at == null) && !at && !rel;
-    const lines2 = [`Post ${videos.length === 1 ? "this video" : `these ${videos.length} videos`} to ${accounts.map(handle).join(", ")}:`, ...list,
+    // a big plan (owner, Nov 29 2026): the question is a summary (the days and their times, three captions); every post
+    // with its caption is one reply away (LIST), and the full list is checked like the question before it can be asked
+    const big = videos.length > LIST_FROM;
+    const full = big ? [`Every post (${videos.length}):`, ...list].join("\n") : null;
+    // captions that differ are read in full before the YES (the question shows three): LIST first
+    const capsOf = own.map((x) => (x.caption ?? caption ?? "").trim()).filter(Boolean), mustList = big && new Set(capsOf).size > 1;
+    const lines2 = [`Post ${videos.length === 1 ? "this video" : `these ${videos.length} videos`} to ${accounts.map(handle).join(", ")}:`, ...(big ? summary(videos.length, own.map((x) => x.at), own.map((x) => x.caption ?? caption ?? ""), slot, ctx) : list),
+      ...(leftOut ? [`Only the first ${MAX_TEXT_VIDEOS} are in this one (${leftOut} more you named are not in it). Text again for the rest, or post big batches on the Post page: https://app.clone8.io/#studio/publish`] : []),
       ...perAccount.map(([id, c]) => `${handle(accounts.find((x) => x.id === id)!)} gets its own caption on every one: "${c}"`),
       ...(hasYouTube ? [`YouTube: ${ytTitle ? `title "${ytTitle}", ` : ""}${ytSee ?? "public"}.`] : []),
       ...(viaGroup ? ["The group's own sign-off and spacing are not added by text yet."] : []),
       ...(ar ? ar.lines : []),
+      ...(big ? [mustList ? "Reply LIST to read every caption, then YES." : "Reply LIST to see every post with its caption."] : []),
       anyNow ? "It can't be pulled back once it is out." : "A time can shift a little later to keep 30 minutes between posts on one account."];
     return put(ctx, { kind: "post", credits: 0, posts: videos.length * accounts.length, own: [...mine, ...(ar?.own ?? [])], steps: [{ method: "POST", path: "/api/studio/social/posts", body, save: "posts", label: "post" }],
-      checks: [{ kind: "accounts_linked", account_ids: accounts.map((x) => x.id!) }], meta: { minutes_from_yes: rel }, body: lines2.join("\n") });
+      checks: [{ kind: "accounts_linked", account_ids: accounts.map((x) => x.id!) }], meta: { minutes_from_yes: rel, ...(full ? { full, mustList } : {}) }, body: lines2.join("\n") });
   }
   const lines = [
     `${at || rel ? "Schedule" : "Post"} ${videos.length === 1 ? `"${names[0]}"` : `${videos.length} videos: ${names.slice(0, 6).map((n) => `"${n}"`).join(", ")}${names.length > 6 ? `, and ${names.length - 6} more` : ""}`}`,
     `to ${accounts.map(handle).join(", ")}`, `${at || rel ? "for " : ""}${whenWords}${videos.length > 1 && gap ? `, ${gap} minutes apart` : ""}.`,
     caption ? `Caption: "${caption}"` : "No caption.",
+    ...(leftOut ? [`Only the first ${MAX_TEXT_VIDEOS} are in this one (${leftOut} more you named are not in it). Text again for the rest, or post big batches on the Post page: https://app.clone8.io/#studio/publish`] : []),
     ...perAccount.map(([id, c]) => `${handle(accounts.find((x) => x.id === id)!)} gets its own caption: "${c}"`),
     ...(hasYouTube ? [`YouTube: ${ytTitle ? `title "${ytTitle}", ` : ""}${ytSee ?? "public"}.`] : []),
     ...(viaGroup ? ["The group's own sign-off and spacing are not added by text yet."] : []),

@@ -9,6 +9,10 @@ import type { Express, Request, Response } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { deleteAssets } from "./studio-library.js";
 
+/** How large a saved board may be (bytes of JSON, under the 5 MB request limit): several hundred videos with their captions. */
+export const BOARD_MAX_CHARS = 4_500_000;
+/** A board's size in bytes (emoji and other scripts count more than one). */
+export const boardBytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v ?? {}), "utf8");
 /** Every video on a saved board: the page in view and its other pages. */
 export function boardRows(payload: any): any[] {
   const rows = Array.isArray(payload?.rows) ? payload.rows : [];

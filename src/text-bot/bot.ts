@@ -68,7 +68,8 @@ export function makeBot(d: BotDeps) {
 
   const ask = async (st: ChatState, p: Pending) => {
     // a question the person could not read in full must not be answerable: if the wording check would blank it, it is dropped
-    const hit = blanked(p.question, p.own);
+    // a big plan's full list (one reply away) is checked too: what LIST shows must be as safe as the question
+    const hit = blanked(p.question, p.own) ?? (p.meta?.full ? blanked(String(p.meta.full), p.own) : null);
     if (hit) { decline(st.pending); d.log("pending_unsafe", { id: p.id, hit }); await say(st, "I couldn't set that one up from here. Start it in the app: https://app.clone8.io"); return; }
     await d.out.text(st.chat, p.question, [{ label: "Yes, go ahead", data: `y:${p.id}` }, { label: "No", data: `n:${p.id}` }], p.own);
     // only now, with the question in the chat, can a reply release it
@@ -146,7 +147,7 @@ export function makeBot(d: BotDeps) {
         if (tap[1] === "n") { const p = st.pending.live?.id === tap[2] ? decline(st.pending) : null; if (p) { d.log("declined", { id: p.id }); note(st, `The person said no to: ${p.question.split("\n")[0]}`); } await say(st, p ? "Okay, left as it was." : "That one is no longer waiting."); return; }
         const r = claim(st.pending, { id: tap[2] }, t);
         if (r.ok) return await release(st, r.pending, "tap");
-        await say(st, r.why === "need_count" && r.pending ? `This one is large. ${howToAnswer(r.pending)}` : r.why === "expired" ? "That question ran out of time (10 minutes). Ask me again and I'll set it up." : "That one is no longer waiting. Ask me again if you still want it.");
+        await say(st, r.why === "must_list" ? "Read every caption first: reply LIST, then YES." : r.why === "need_count" && r.pending ? `This one is large. ${howToAnswer(r.pending)}` : r.why === "expired" ? "That question ran out of time (10 minutes). Ask me again and I'll set it up." : "That one is no longer waiting. Ask me again if you still want it.");
         return;
       }
       if (m.tap) return; // a tap that is none of ours
@@ -214,11 +215,18 @@ export function makeBot(d: BotDeps) {
         if (r.ok) return await release(st, r.pending, "text");
         const p = r.pending;
         if (r.why === "too_many") d.log("pending_wrong_codes", { id: p?.id ?? null });
-        await say(st, r.why === "expired" ? "That question ran out of time (10 minutes). Ask me again and I'll set it up." : "Nothing is waiting for a YES right now.");
+        await say(st, r.why === "must_list" ? "Read every caption first: reply LIST, then YES." : r.why === "expired" ? "That question ran out of time (10 minutes). Ask me again and I'll set it up." : "Nothing is waiting for a YES right now.");
         return;
       }
       // "cancel" with nothing waiting reads as "stop texting me": honoured as STOP
       if (gate.kind === "cancel" && !st.pending.live) { st.muted = true; d.log("muted", { from: m.from, by: "cancel" }); await d.out.text(m.chat, "Okay. I won't message you on my own (results, updates) until you say RESUME. If you text me, I'll still answer that message."); return; }
+      // LIST: every post of the big question waiting, and the question stays (YES still answers it)
+      if (gate.kind === "list" && st.pending.live?.meta?.full) {
+        st.history.push({ role: "user", text: m.text, at: t });
+        st.pending.live.meta.listed = true;
+        await say(st, `${String(st.pending.live.meta.full)}\n\nReply YES to go ahead, or NO.`, undefined, st.pending.live.own);
+        return;
+      }
       if ((gate.kind === "no" || gate.kind === "cancel") && st.pending.live) {
         st.history.push({ role: "user", text: m.text, at: t });
         const p = decline(st.pending)!; d.log("declined", { id: p.id }); note(st, `The person said no to: ${p.question.split("\n")[0]}`);

@@ -941,9 +941,19 @@ async function sendRow(sb: SupabaseClient, p: SocialProvider, profileKey: string
 const draining = new Set<string>();
 /** Send a queued batch in order. Each row is claimed (queued to sending) before it goes, so two senders never send
  *  the same row; the provider's idempotency key is the row id, so a crash mid-send cannot post twice either. */
-export async function drainBatch(sb: SupabaseClient, p: SocialProvider, u: string, batchId: string, ctx: { env?: Record<string, string | undefined>; log?: (s: string) => void; fetch?: typeof fetch } = {}): Promise<number> {
-  if (draining.has(batchId)) return 0;
+/** One person's queued batches, one after another (a board of hundreds is sent as several batches, Nov 29 2026):
+ *  never two senders for one person at once, so the posting service is not hit twice over and an auto-reply is set
+ *  up once (the second batch finds the first one's rule). */
+const userChains = new Map<string, Promise<number>>();
+export function drainBatch(sb: SupabaseClient, p: SocialProvider, u: string, batchId: string, ctx: { env?: Record<string, string | undefined>; log?: (s: string) => void; fetch?: typeof fetch } = {}): Promise<number> {
+  if (draining.has(batchId)) return Promise.resolve(0);
   draining.add(batchId);
+  const prev = userChains.get(u) ?? Promise.resolve(0);
+  const run: Promise<number> = prev.catch(() => 0).then(() => drainNow(sb, p, u, batchId, ctx)).finally(() => { draining.delete(batchId); if (userChains.get(u) === run) userChains.delete(u); });
+  userChains.set(u, run);
+  return run;
+}
+async function drainNow(sb: SupabaseClient, p: SocialProvider, u: string, batchId: string, ctx: { env?: Record<string, string | undefined>; log?: (s: string) => void; fetch?: typeof fetch }): Promise<number> {
   const env = ctx.env ?? process.env, log = ctx.log ?? ((s: string) => console.log(s));
   let n = 0;
   try {
@@ -964,7 +974,6 @@ export async function drainBatch(sb: SupabaseClient, p: SocialProvider, u: strin
     if (spec && done.some((m) => m.provider_post_id && m.status !== "failed")) await attachAutoReplies(sb, u, done, spec, { env, log, via: String(done[0]?.options?.via ?? "publish") });
     if (n) { log(`[social] batch ${batchId}: sent ${n} queued post(s) for ${u}`); recordEvent({ user_id: u, kind: "feature", name: "social_batch_sent", props: { posts: n, failed: done.filter((d) => d.status === "failed").length } }); }
   } catch (e: any) { log(`[social] batch ${batchId} stopped: ${String(e?.message ?? e).slice(0, 160)}`); }
-  finally { draining.delete(batchId); }
   return n;
 }
 

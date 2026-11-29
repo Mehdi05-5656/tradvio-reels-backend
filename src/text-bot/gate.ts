@@ -5,7 +5,7 @@
 export type Inbound =
   | { kind: "start"; code: string | null }
   | { kind: "yes"; code: string | null; count: number | null }
-  | { kind: "no" } | { kind: "cancel" } | { kind: "stop" } | { kind: "help" } | { kind: "pause" } | { kind: "resume" }
+  | { kind: "no" } | { kind: "cancel" } | { kind: "stop" } | { kind: "help" } | { kind: "pause" } | { kind: "resume" } | { kind: "list" }
   | { kind: "text"; text: string };
 
 const norm = (s: string) => s.normalize("NFKC").replace(/[\u200b-\u200d\ufeff]/g, "").trim();
@@ -27,6 +27,8 @@ export function classify(raw: string): Inbound {
   if (/^\/?(?:cancel|cancel (?:it|that|this))$/.test(low)) return { kind: "cancel" };
   if (/^\/?(?:help|\?|commands|what can you do)$/.test(low)) return { kind: "help" };
   if (/^(?:\/pause|\/mute|mute)$/.test(low)) return { kind: "pause" };
+  // a big question's every post (the question stays: YES still answers it)
+  if (/^\/?(?:list|show (?:me )?(?:all|every ?(?:post|one)|the list)|see (?:all|every ?(?:post|one)|the list)|full list|all posts)$/.test(low)) return { kind: "list" };
   if (/^\/?(?:resume|unmute)$/.test(low)) return { kind: "resume" };
   return { kind: "text", text };
 }
@@ -64,10 +66,12 @@ export function newCode(store: PendingStore, rand: () => number = Math.random): 
   return store.last_code === "KM" ? "KP" : "KM";
 }
 
+/** A question kept for the record without its full list of posts (the chat's saved state stays small). */
+const slim = (p: Pending): Pending => (p.meta?.full ? { ...p, meta: { ...p.meta, full: undefined } } : p);
 const retire = (store: PendingStore, status: Pending["status"]) => {
   if (!store.live) return;
   store.live.status = status;
-  store.past = [store.live, ...store.past].slice(0, 50);
+  store.past = [slim(store.live), ...store.past].slice(0, 50);
   store.live = null;
 };
 
@@ -82,7 +86,7 @@ export function setPending(store: PendingStore, p: Omit<Pending, "code" | "creat
 
 export type ClaimResult =
   | { ok: true; pending: Pending; why?: undefined }
-  | { ok: false; why: "nothing" | "expired" | "no_code" | "wrong_code" | "need_count" | "wrong_count" | "too_many"; pending?: Pending };
+  | { ok: false; why: "nothing" | "expired" | "no_code" | "wrong_code" | "need_count" | "wrong_count" | "too_many" | "must_list"; pending?: Pending };
 /** Wrong codes a question takes before it is withdrawn (a code is 2 of 19 letters: guessing must not pay). */
 export const MAX_WRONG = 3;
 
@@ -98,8 +102,11 @@ export function claim(store: PendingStore, by: { code?: string | null; count?: n
   // writes withdraws it (bot.ts), so a "yes" can only ever mean the question right above it. A tapped button must still
   // be this question's own.
   if (by.id != null && by.id !== p.id) return { ok: false, why: "wrong_code", pending: p };
+  // a big plan whose captions differ: every caption is read (LIST) before a YES can release it (captions are read in
+  // full before a YES, the rule since Nov 26; the question shows only three)
+  if (p.meta?.mustList && !p.meta?.listed) return { ok: false, why: "must_list", pending: p };
   p.status = "claimed";
-  store.past = [p, ...store.past].slice(0, 50);
+  store.past = [slim(p), ...store.past].slice(0, 50);
   store.live = null;
   return { ok: true, pending: p };
 }
