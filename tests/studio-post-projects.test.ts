@@ -59,7 +59,7 @@ test("projects: made with a Library folder, only the person's own accounts kept,
   const tables: Record<string, any[]> = {
     studio_social_profiles: [{ user_id: ANN, accounts: [{ id: "acc-ig", platform: "instagram" }, { id: "acc-tt", platform: "tiktok" }] }],
     studio_social_groups: [{ id: G1, user_id: ANN }],
-    studio_post_drafts: [{ id: "t1", user_id: ANN, kind: "tray", payload: { rows: [{ key: "a:1" }, { key: "a:2" }], nets: ["acc-ig"] } }],
+    studio_post_drafts: [{ id: "t1", user_id: ANN, kind: "tray", payload: { rows: [{ key: "a:1" }, { key: "a:2" }], later: [[{ key: "a:9" }]], page: 0, nets: ["acc-ig"] } }],
     studio_social_posts: [],
   };
   const sb = fakeSb(tables);
@@ -68,21 +68,24 @@ test("projects: made with a Library folder, only the person's own accounts kept,
     const made = await s.call("POST", "/api/studio/post-projects", { name: "Block Town", color: "violet", account_ids: ["acc-ig", "someone-else"], group_ids: [G1, "not-a-uuid"], from_tray: true });
     assert.equal(made.status, 201);
     const p = made.body.project;
-    assert.deepEqual([p.name, p.color, p.account_ids, p.group_ids, p.videos], ["Block Town", "violet", ["acc-ig"], [G1], 2]);
+    assert.deepEqual([p.name, p.color, p.account_ids, p.group_ids, p.videos], ["Block Town", "violet", ["acc-ig"], [G1], 3], "the board's other pages count too");
     const folder = tables.studio_collections.find((c) => c.id === p.collection_id);
     assert.deepEqual([folder.name, folder.kind, folder.source.project], ["Block Town", "folder", true]);
-    assert.deepEqual(tables.studio_post_drafts[0].payload.rows, [], "the general board starts empty");
+    assert.deepEqual([tables.studio_post_drafts[0].payload.rows, tables.studio_post_drafts[0].payload.later], [[], []], "the general board starts empty (its other pages moved too)");
+    assert.deepEqual(tables.studio_post_projects[0].tray.later, [[{ key: "a:9" }]], "the project has every page");
     assert.deepEqual(tables.studio_post_drafts[0].payload.nets, ["acc-ig"], "its other settings kept");
     assert.deepEqual([tables.studio_post_projects[0].tray.nets, tables.studio_post_projects[0].tray.gids], [["acc-ig"], [G1]], "the moved board posts to the project's accounts, not All's");
 
     tables.studio_social_posts.push({ user_id: ANN, project_id: p.id, status: "scheduled" }, { user_id: ANN, project_id: p.id, status: "posted" }, { user_id: ANN, project_id: null, status: "posted" });
     const list = await s.call("GET", "/api/studio/post-projects");
-    assert.deepEqual([list.body.projects.length, list.body.projects[0].up_next, list.body.projects[0].posted, list.body.projects[0].videos], [1, 1, 1, 2]);
+    assert.deepEqual([list.body.projects.length, list.body.projects[0].up_next, list.body.projects[0].posted, list.body.projects[0].videos], [1, 1, 1, 3]);
     assert.equal(list.body.projects[0].tray, undefined, "the list never carries the boards");
 
     assert.equal((await s.call("PUT", `/api/studio/post-projects/${p.id}/tray`, { payload: { rows: [{ key: "a:3" }] } })).status, 200);
     assert.deepEqual((await s.call("GET", `/api/studio/post-projects/${p.id}`)).body.project.tray.rows, [{ key: "a:3" }]);
     assert.equal((await s.call("GET", "/api/studio/post-projects")).body.projects[0].videos, 1, "the count follows the board");
+    assert.equal((await s.call("PUT", `/api/studio/post-projects/${p.id}/tray`, { payload: { rows: [{ key: "a:3" }], later: [[{ key: "a:4" }, { key: "a:5" }]] } })).status, 200);
+    assert.equal((await s.call("GET", "/api/studio/post-projects")).body.projects[0].videos, 3, "and its other pages");
     assert.equal((await s.call("GET", `/api/studio/post-projects/${p.id}`, undefined, BOB)).status, 404, "someone else's project");
     assert.equal((await s.call("PUT", `/api/studio/post-projects/${p.id}/tray`, { payload: {} }, BOB)).status, 404);
 

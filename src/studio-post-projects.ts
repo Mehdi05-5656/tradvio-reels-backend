@@ -8,6 +8,7 @@
 // file only keeps projects, their boards and their counts.
 import type { Express, Request, Response } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { boardRows } from "./studio-post-cleanup.js";
 
 export const MAX_PROJECTS = 50;
 const COLORS = ["teal", "violet", "amber", "rose", "sky", "lime", "orange", "fuchsia", "slate"];
@@ -87,11 +88,11 @@ export function registerPostProjects(app: Express, sbFn: () => SupabaseClient, d
         // it posts to the project's accounts, never to whatever All had picked
         tray = { ...tray, nets: accounts, gids: groups, dist: "all" };
       }
-      const videos = Array.isArray(tray?.rows) ? tray.rows.length : 0;
+      const videos = boardRows(tray).length;
       const ins = await sb.from("studio_post_projects").insert({ user_id: u, name, color: cleanColor(b.color), account_ids: accounts, group_ids: groups, collection_id: folder.data.id, tray, video_count: videos, position: Number(n.count ?? 0) }).select(FIELDS).single();
       if (ins.error) { await sb.from("studio_collections").delete().eq("id", folder.data.id).eq("user_id", u); throw ins.error; }
       // the board moved into the project: the general one starts empty (accounts and settings kept)
-      if (b.from_tray === true && tray?.rows?.length) await sb.from("studio_post_drafts").update({ payload: { ...tray, rows: [] }, updated_at: new Date().toISOString() }).eq("user_id", u).eq("kind", "tray");
+      if (b.from_tray === true && videos) await sb.from("studio_post_drafts").update({ payload: { ...tray, rows: [], later: [], page: 0 }, updated_at: new Date().toISOString() }).eq("user_id", u).eq("kind", "tray");
       res.status(201).json({ project: { ...ins.data, videos, up_next: 0, posted: 0 } });
     } catch (e) { fail(res, e); }
   });
@@ -150,7 +151,7 @@ export function registerPostProjects(app: Express, sbFn: () => SupabaseClient, d
       const cur = await mine(sb, u, req.params.id, "id");
       const payload = req.body?.payload && typeof req.body.payload === "object" ? req.body.payload : {};
       if (JSON.stringify(payload).length > 500_000) throw new ProjectError("board_too_large", "That board is too large to keep; post or remove some videos", 413);
-      const upd = await sb.from("studio_post_projects").update({ tray: payload, video_count: Array.isArray(payload.rows) ? payload.rows.length : 0, updated_at: new Date().toISOString() }).eq("id", cur.id).eq("user_id", u).select("id,updated_at").single();
+      const upd = await sb.from("studio_post_projects").update({ tray: payload, video_count: boardRows(payload).length, updated_at: new Date().toISOString() }).eq("id", cur.id).eq("user_id", u).select("id,updated_at").single();
       if (upd.error) throw upd.error;
       res.json({ ok: true, updated_at: upd.data.updated_at });
     } catch (e) { fail(res, e); }
