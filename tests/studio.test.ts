@@ -264,6 +264,18 @@ test("routes: gate, plans, checkout, webhook idempotency, jobs and assets", asyn
   const up = await s.call("POST", "/api/studio/assets/upload-url", { name: "clip.mp4", size: 1234, type: "video/mp4" }, { "x-test-user": ANN });
   assert.equal(up.status, 200); assert.match(up.body.key, new RegExp(`^${ANN}/[0-9a-f-]{36}\\.mp4$`));
   assert.equal((await s.call("POST", "/api/studio/assets/upload-url", { name: "x.exe", size: 10, type: "" }, { "x-test-user": ANN })).body.error, "invalid_file");
+  // the same video into a named collection: uploaded again for the Library's import, handed back when the Post page asks to reuse
+  (tables.studio_collections ??= []).push({ id: "c0c0c0c0-0000-4000-8000-00000000c0c0", user_id: ANN, name: "Summer", kind: "folder" });
+  tables.studio_assets.push({ id: "dddddddd-0000-4000-8000-00000000dddd", user_id: ANN, kind: "video", name: "kept.mp4", bytes: 777, status: "ready", collection_id: null, object_key: `${ANN}/kept.mp4`, created_at: new Date().toISOString() });
+  const intoFolder = { name: "kept.mp4", size: 777, type: "video/mp4", collection_id: "c0c0c0c0-0000-4000-8000-00000000c0c0" };
+  const again = await s.call("POST", "/api/studio/assets/upload-url", intoFolder, { "x-test-user": ANN });
+  assert.equal(again.status, 200); assert.equal(again.body.existing, undefined, "an import into a folder uploads again (as before)");
+  const reused = await s.call("POST", "/api/studio/assets/upload-url", { ...intoFolder, reuse: true }, { "x-test-user": ANN });
+  assert.equal(reused.body.asset_id, "dddddddd-0000-4000-8000-00000000dddd", "asked to reuse: the copy already kept, nothing stored twice");
+  assert.equal(reused.body.existing?.id, "dddddddd-0000-4000-8000-00000000dddd");
+  assert.equal(reused.body.token, undefined, "no upload slot is made");
+  assert.equal((await s.call("POST", "/api/studio/assets/upload-url", { ...intoFolder, size: 778, reuse: true }, { "x-test-user": ANN })).body.existing, undefined, "another size is another file");
+  tables.studio_assets = tables.studio_assets.filter((a: any) => !(a.name === "kept.mp4"));
   // Plan limits (studio-limits.ts): Ann is on Creator (4,000 files, 30 GB, 40 jobs an hour). Fill the library, then the hour.
   const kept = tables.studio_assets.length;
   for (let i = 0; i < 4000; i++) tables.studio_assets.push({ id: `${i}`, user_id: ANN, kind: "video", status: i % 2 ? "ready" : "uploading", bytes: 1 });

@@ -1092,9 +1092,12 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
         if (!c.data) throw new StudioError("collection_not_found", "No such collection", 404);
         collectionId = c.data.id;
       }
-      // The same file again (same name, size and kind, ready, not into a named collection): hand back the copy already
-      // kept. People drop the same photo into chat after chat; each copy used to become another "character".
-      if (!collectionId) {
+      // The same file again (same name, size and kind, ready): hand back the copy already kept. People drop the same photo
+      // into chat after chat; each copy used to become another "character". An upload into a named collection (the
+      // Library's import puts each file in its folder) uploads again, unless the caller asks to reuse: the Post page puts
+      // a video already kept onto its board wherever it is kept, instead of storing it twice (owner, Nov 28 2026). The
+      // copy kept stays where it is.
+      if (!collectionId || req.body?.reuse === true) {
         const same = await sb.from("studio_assets").select("id,kind,name,bytes,status,probe,created_at,collection_id").eq("user_id", u).eq("kind", k.kind).eq("name", name).eq("bytes", size).eq("status", "ready").order("created_at", { ascending: false }).limit(1);
         if (!same.error && same.data?.length) return res.json({ asset_id: same.data[0].id, existing: (await withPosterUrls(sb, same.data))[0] });
       }
