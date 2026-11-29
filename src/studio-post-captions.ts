@@ -19,7 +19,7 @@ import { randomUUID } from "node:crypto";
 import type { Express, Request, Response } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { creditsForCost, creditValueFloor, logClaudeCost, type PlanLike } from "./studio-pricing.js";
-import { allowCaption, draftCaption, notedKeys, readNote, resolveVideo, videoKey, type CaptionDeps, type CaptionDraft, type VideoNote, type VideoRef } from "./studio-captions.js";
+import { allowCaption, captionLimitText, draftCaption, notedKeys, readNote, resolveVideo, videoKey, type CaptionDeps, type CaptionDraft, type VideoNote, type VideoRef } from "./studio-captions.js";
 import { SocialError, isSocialPlatform } from "./social-provider.js";
 import { claimJob } from "./studio-leases.js";
 import { studioFail } from "./studio-fail.js";
@@ -285,7 +285,7 @@ export function registerPostCaptions(app: Express, sbFn: () => SupabaseClient, d
       if (!videos.length) throw new SocialError("no_videos", "Add the videos first", 400);
       const notes = (await Promise.all(videos.map((v) => readNote(s, u, videoKey(v))))).map((n, i) => ({ n, i })).filter((x): x is { n: VideoNote; i: number } => !!x.n);
       if (!notes.length) throw new SocialError("watch_needed", "The videos have not been watched yet", 402);
-      if (!allowCaption(u)) throw new SocialError("caption_rate_limited", "That is a lot for one hour; try again soon", 429);
+      if (!allowCaption(u)) throw new SocialError("caption_rate_limited", captionLimitText(u), 429);
       const platforms = (Array.isArray(req.body?.platforms) ? req.body.platforms : []).map(String).filter(isSocialPlatform);
       const text = [
         `${videos.length} videos the creator is about to post${platforms.length ? ` to ${platforms.join(", ")}` : ""}. Notes on each (from someone who watched them):`,
@@ -311,7 +311,8 @@ export function registerPostCaptions(app: Express, sbFn: () => SupabaseClient, d
     try {
       const said = String(req.body?.text ?? "").trim().slice(0, 1500);
       if (!said) throw new SocialError("nothing_said", "Say what you would like", 400);
-      if (!allowCaption(u)) throw new SocialError("caption_rate_limited", "That is a lot for one hour; try again soon", 429);
+      // the setup chat's answers have their own count: talking never uses up the captions
+      if (!allowCaption(u, Date.now(), "chat")) throw new SocialError("caption_rate_limited", "That is a lot of answers for one hour; try again soon", 429);
       const ctx = req.body?.context ?? {};
       const text = [
         `The creator is posting ${Number(ctx.videos) || "some"} videos. Today is ${String(ctx.today ?? new Date().toISOString().slice(0, 10)).slice(0, 10)} (${String(ctx.timezone ?? "").slice(0, 40)}).`,
