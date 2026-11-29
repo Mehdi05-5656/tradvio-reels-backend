@@ -3,12 +3,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import express from "express";
 import { campaignOf, cancelContext, registerBlindSpots, sourceOf, visitInput, whyInput } from "../src/blind-spots.js";
-import { computeDay, type DayInput, type Person, type Visit } from "../src/daily-metrics.js";
+import { computeDay, firstDayToWrite, TRACKER_START, type DayInput, type Person, type Visit } from "../src/daily-metrics.js";
 import { flushEvents, initEvents, resetEventsForTests } from "../src/studio-events.js";
 
 test("a visit and a sign-up get the same source name; our own site is not a source", () => {
   assert.equal(sourceOf({ utm_source: "ig" }), "instagram"); assert.equal(sourceOf({ ref: "l.instagram.com" }), "instagram");
-  assert.equal(sourceOf({ ref: "m.youtube.com" }), "youtube"); assert.equal(sourceOf({ ref: "t.co" }), "x"); assert.equal(sourceOf({ ref: "google.co.uk" }), "google");
+  assert.equal(sourceOf({ ref: "m.youtube.com" }), "youtube"); assert.equal(sourceOf({ ref: "t.co" }), "x"); assert.equal(sourceOf({ ref: "google.co.uk" }), "google"); assert.equal(sourceOf({ ref: "com.google.android.googlequicksearchbox" }), "google", "the Google app on Android");
+  assert.equal(sourceOf({ ref: "search.yahoo.com" }), "yahoo");
   assert.equal(sourceOf({ utm_source: "chatgpt.com" }), "chatgpt"); assert.equal(sourceOf({ ref: "clone8.io" }), "direct"); assert.equal(sourceOf(null), "direct");
   assert.equal(sourceOf({ ref: "someblog.net" }), "someblog.net"); assert.equal(sourceOf({ utm_source: "ig", ref: "google.com" }), "instagram", "the tag wins over the referrer");
   assert.equal(campaignOf({ utm_source: "ig", utm_campaign: "Clone8Clips", utm_content: "link_in_bio" }), "instagram · clone8clips · link_in_bio");
@@ -95,4 +96,12 @@ test("the routes: a visit is stored without an address or id, bots and floods ar
     await flushEvents();
     assert.deepEqual(events.map((e) => [e.user_id, e.kind, e.name, e.props]), [[U, "feature", "why_plans_exit", { answer: "price", text: "half the price and I am in" }]]);
   } finally { server.close(); resetEventsForTests(); }
+});
+
+test("a run writes the nightly window, or everything once when the table is empty or its oldest day lacks the source lines", () => {
+  assert.equal(firstDayToWrite(null, null, "2026-11-21"), TRACKER_START, "empty table");
+  assert.equal(firstDayToWrite("2026-11-12", "2026-11-20", "2026-11-21"), TRACKER_START, "source lines start later than the table: refill once");
+  assert.equal(firstDayToWrite("2026-11-12", null, "2026-11-21"), TRACKER_START, "no source line at all");
+  assert.equal(firstDayToWrite("2026-11-12", "2026-11-12", "2026-11-21"), "2026-11-21", "complete: the window only");
+  assert.equal(firstDayToWrite("2026-11-12", undefined, "2026-11-21"), "2026-11-21", "the check could not be read: never a surprise full rewrite");
 });

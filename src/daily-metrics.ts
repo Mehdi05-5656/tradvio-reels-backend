@@ -190,6 +190,14 @@ export async function writeDay(sb: SupabaseClient, day: string, internal: Set<st
 
 const daysBetween = (a: string, b: string) => { const out: string[] = []; for (let t = Date.parse(`${a}T12:00:00Z`); t <= Date.parse(`${b}T12:00:00Z`); t += 86400_000) out.push(new Date(t).toISOString().slice(0, 10)); return out; };
 
+/** The first day a run writes: everything when the table is empty or its oldest day lacks the newest cut (source);
+ *  otherwise the nightly window. `oldestSource` undefined = could not be read (keep to the window). */
+export function firstDayToWrite(oldestDay: string | null, oldestSource: string | null | undefined, windowStart: string): string {
+  if (!oldestDay) return TRACKER_START;
+  if (oldestSource !== undefined && (oldestSource ?? "9999-12-31") > String(oldestDay)) return TRACKER_START;
+  return windowStart;
+}
+
 /** Hourly check: once after 01:00 PT each day (and once on start), writes yesterday and the RECOMPUTE_DAYS before it;
  *  the first time the table is empty, everything from TRACKER_START. */
 export function startDailyMetrics(sbFn: () => SupabaseClient, deps: { env?: Env; now?: () => number; log?: (l: string) => void } = {}): ReturnType<typeof setInterval> | null {
@@ -205,7 +213,10 @@ export function startDailyMetrics(sbFn: () => SupabaseClient, deps: { env?: Env;
       const sb = sbFn();
       const had = await sb.from("studio_daily_metrics").select("day").eq("cut", "all").order("day", { ascending: true }).limit(1);
       if (had.error) throw had.error; // the table is not there yet: say so and try again next hour
-      const first = (had.data ?? []).length ? ptDay(now(), 1 + RECOMPUTE_DAYS) : TRACKER_START;
+      // a cut added later (source, Nov 28 2026) is missing from the days outside the nightly window: when the oldest
+      // day has no source line, everything is written again once
+      const old = await sb.from("studio_daily_metrics").select("day").eq("cut", "source").order("day", { ascending: true }).limit(1);
+      const first = firstDayToWrite((had.data ?? [])[0]?.day ?? null, old.error ? undefined : old.data?.[0]?.day ?? null, ptDay(now(), 1 + RECOMPUTE_DAYS));
       const days = daysBetween(first < TRACKER_START ? TRACKER_START : first, yesterday);
       const internal = await internalIds(sb, env); let rows = 0;
       const tests = await loadTests(sb);

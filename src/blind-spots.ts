@@ -23,7 +23,7 @@ type Env = Record<string, string | undefined>;
 const SOURCES: Array<[RegExp, string]> = [
   [/^(ig|insta|instagram)$|(^|\.)instagram\.com$/, "instagram"], [/^(tt|tiktok)$|(^|\.)tiktok\.com$/, "tiktok"],
   [/^(yt|youtube)$|(^|\.)youtube\.com$|^youtu\.be$/, "youtube"], [/^(fb|facebook|meta)$|(^|\.)facebook\.com$|^fb\.(com|me)$/, "facebook"],
-  [/^(x|twitter)$|^t\.co$|(^|\.)(x|twitter)\.com$/, "x"], [/(^|\.)google\.[a-z.]{2,6}$|^google$/, "google"], [/(^|\.)bing\.com$/, "bing"],
+  [/^(x|twitter)$|^t\.co$|(^|\.)(x|twitter)\.com$/, "x"], [/(^|\.)google\.[a-z.]{2,6}$|^google$|^com\.google\.android\.googlequicksearchbox$/, "google"], [/(^|\.)bing\.com$/, "bing"], [/(^|\.)yahoo\.com$/, "yahoo"], [/(^|\.)duckduckgo\.com$/, "duckduckgo"],
   [/^chatgpt$|(^|\.)(chatgpt|openai)\.com$/, "chatgpt"], [/(^|\.)reddit\.com$|^reddit$/, "reddit"], [/(^|\.)(discord\.com|discord\.gg|discordapp\.com)$|^discord$/, "discord"],
   [/(^|\.)whop\.com$|^whop$/, "whop"], [/(^|\.)linktr\.ee$|(^|\.)beacons\.ai$/, "link page"],
 ];
