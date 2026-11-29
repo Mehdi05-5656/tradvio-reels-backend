@@ -20,7 +20,7 @@ import { isAdmin } from "./auth.js";
 import { communityEnabled } from "./studio-community.js";
 import { checkUpload, checkJobRate, hasPlanAccess } from "./studio-limits.js";
 import { STUDIO_TRENDS, trendById, trendClipUrl, trendPosterUrl } from "./studio-trends.js";
-import { instrumentsEnabled, publicInstrument, quoteInstrument, InstrumentError, type InstrumentQuote } from "./studio-instruments.js";
+import { instrumentsEnabled, presetFromCredits, publicInstrument, quoteInstrument, InstrumentError, type InstrumentQuote } from "./studio-instruments.js";
 import { registerMediaLink } from "./studio-media-link.js";
 import { registerSkills } from "./studio-skills.js";
 import { registerConnectorsMe } from "./studio-mcp-social.js";
@@ -1240,7 +1240,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       const admin = req.query.preview === "1" && (await isStudioAdmin(req, sbFn(), env).catch(() => false));
       const models = new Map(instrumentsEnabled(env, { preview: admin }).map((m) => [m.id, m]));
       res.setHeader("Cache-Control", admin ? "private, no-store" : "public, max-age=300");
-      res.json({ presets: presetsOffered(new Set(models.keys()), { admin, open: env.STUDIO_INSTRUMENTS_PREVIEW_OPEN === "true" }).map((p) => publicPreset(p, models.get(p.endpoint) ?? null)) });
+      res.json({ presets: presetsOffered(new Set(models.keys()), { admin, open: env.STUDIO_INSTRUMENTS_PREVIEW_OPEN === "true" }).map((p) => publicPreset(p, models.get(p.endpoint) ?? null, presetFromCredits(p, PLANS, env, { preview: admin }))) });
     } catch (e) { fail(res, e); }
   });
   /** The person's assets as signed URLs for an instrument quote or estimate (10 minutes is plenty for an estimate). */

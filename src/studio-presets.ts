@@ -294,7 +294,7 @@ export function presetsOffered(offered: Set<string>, opts: { admin?: boolean; op
   return PRESETS.filter((p) => offered.has(p.endpoint) && (opts.admin || !!p.example));
 }
 /** What the page gets: never the recipe. */
-export function publicPreset(p: Preset, model: { family: string; title: string } | null) {
+export function publicPreset(p: Preset, model: { family: string; title: string } | null, fromCredits: number | null = null) {
   return { id: p.id, title: p.title, line: p.line, output: p.output, endpoint: p.endpoint, model: model?.family ?? null, inputs: p.inputs, choose: p.choose ?? [], text: p.text ?? null,
-    groups: p.groups, example: p.example ?? null, added: p.added, draft: !p.example };
+    groups: p.groups, example: p.example ?? null, added: p.added, draft: !p.example, from_credits: fromCredits };
 }

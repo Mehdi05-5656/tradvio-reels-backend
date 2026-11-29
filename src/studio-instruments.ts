@@ -24,7 +24,7 @@ import { HF_BASE, billedUsdOf, higgsfieldAuth, RecastError, makePoster, probeSec
 import { toJpeg } from "./studio-characters.js";
 import { creditValueFloor, creditsForCost, higgsfieldDiscount, marginForSecond, seedanceDiscount, MARGIN_TARGET, type PlanLike } from "./studio-pricing.js";
 import { claimJob } from "./studio-leases.js";
-import { withRecipe } from "./studio-presets.js";
+import { presetChoices, withRecipe, type Preset } from "./studio-presets.js";
 import { withLookRecipe } from "./studio-product-looks.js";
 import { finishLookVideo } from "./studio-products.js";
 import { addHookVoice, hookStillRecipe, restoreHookVoice, withHookRecipe } from "./studio-hooks.js";
@@ -322,6 +322,22 @@ export function instrumentCredits(usd: number, plans: PlanLike[], env: Record<st
 export type InstrumentQuote = { tool: "instrument"; credits: number; options: { endpoint: string; params: Record<string, any>; inputs: Record<string, string | string[]>; usd: number; cost_usd?: number | null; priced_by: "estimate" | "table"; units: number; output: "video" | "image" | "audio" | "text"; /** a preset run: its id (the runner adds its recipe) and its name */ preset?: string; preset_title?: string }; summary: string };
 
 /** Validate, price and describe one instrument request. `signInputs` turns the person's assets into URLs for the estimate. */
+/** A preset's starting price, before any upload (UI audit round 8, Nov 29 2026: the preset page showed no price until a
+ *  photo was added, while a model page says "from N credits"). It is the list table for the preset's recipe at the
+ *  default choices; a real quote never goes under the list table (see quoteInstrument), so this is a true "from".
+ *  Null when the model has no table price (it is then shown after the photo, as before). */
+export function presetFromCredits(p: Preset, plans: PlanLike[], env: Record<string, string | undefined> = process.env, opts: { preview?: boolean } = {}): number | null {
+  try {
+    const inst = instrumentById(p.endpoint, env, opts);
+    if (!inst) return null;
+    // the words on a text preset do not change its price: priced with the field's own example
+    const params = validateParams(inst, withRecipe(p.id, presetChoices(p, p.text ? { text: p.text.placeholder } : {})));
+    const usd = tableUsd(inst, params, null);
+    if (usd == null) return null;
+    return instrumentCredits(usd, plans, env, { inst, seconds: inst.output === "video" && !inst.pricing ? tableUnits(inst, params, null) : null });
+  } catch { return null; }
+}
+
 export async function quoteInstrument(deps: InstrumentDeps, plans: PlanLike[], raw: any, resolveAssets: (ids: string[]) => Promise<Map<string, { url: string; kind: string; seconds: number | null }>>, opts: { preview?: boolean } = {}): Promise<InstrumentQuote> {
   const env = deps.env ?? process.env;
   const inst = instrumentById(raw?.endpoint, env, opts);
