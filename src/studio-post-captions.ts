@@ -157,7 +157,7 @@ const BRIEF_SCHEMA = {
   },
 };
 const ANSWER_SCHEMA = {
-  type: "object", additionalProperties: false, required: ["caption", "networks", "schedule", "autoreply", "trial", "unclear"],
+  type: "object", additionalProperties: false, required: ["caption", "networks", "schedule", "autoreply", "trial", "unclear", "heard", "ask"],
   properties: {
     networks: { type: "object", additionalProperties: false, required: ["mode", "how"], properties: {
       mode: { type: "string", enum: ["fit", "same", "custom", "unchanged"], description: "fit: each network its own version written for it; same: the same caption everywhere; custom: they said how each network should differ; unchanged: not said" },
@@ -166,8 +166,14 @@ const ANSWER_SCHEMA = {
       mode: { type: "string", enum: ["video", "line", "line_video", "own", "unchanged"], description: "video: write each from its video; line: variants of their line only; line_video: their line worked into captions about each video; own: they write; unchanged: they did not say" },
       line: { anyOf: [{ type: "string" }, { type: "null" }] }, keep_words: { type: "boolean" },
       style: { anyOf: [{ type: "string" }, { type: "null" }], description: "How the captions should sound, in a few words, if they said (e.g. 'casual, lowercase, no hashtags')" } } },
-    schedule: { type: "object", additionalProperties: false, required: ["per_day", "days", "start", "times", "now"], properties: {
-      per_day: { anyOf: [{ type: "integer" }, { type: "null" }] },
+    schedule: { type: "object", additionalProperties: false, required: ["per_day", "days", "start", "times", "now", "window_start", "window_end", "every_minutes", "jitter_minutes", "end"], properties: {
+      per_day: { anyOf: [{ type: "integer" }, { type: "null" }], description: "Posts a day if they said a number (1 to 24), or how many their window and interval make (8 AM to 7 PM every hour = 12)" },
+      // (plain types with "" / 0 for "not said": strict schemas allow at most 16 nullable (union) fields in all)
+      window_start: { type: "string", description: "The first post's time of day HH:MM (24 h) when they gave a span ('from 8am', 'between 9 and 5'); \"\" otherwise" },
+      window_end: { type: "string", description: "The last post's time of day HH:MM (24 h) of that span ('to 7pm', 'until 10pm'); \"\" otherwise" },
+      every_minutes: { type: "integer", description: "The gap between posts in a day if they gave one ('every hour' = 60, 'every 90 minutes' = 90); 0 otherwise" },
+      jitter_minutes: { type: "integer", description: "How far each time may move either way so posts don't land on exact clock times ('give or take 7 minutes' = 7, 'not exactly on the hour' or 'randomize a bit' without a number = 5); 0 if they did not ask" },
+      end: { type: "string", description: "The last day YYYY-MM-DD if they gave one ('until the 20th', 'over two weeks'); \"\" otherwise" },
       days: { anyOf: [{ type: "array", items: { type: "integer" } }, { type: "null" }], description: "Weekdays to post, 0 = Sunday ... 6 = Saturday; null if not said" },
       start: { anyOf: [{ type: "string" }, { type: "null" }], description: "'today', 'tomorrow' or a date YYYY-MM-DD; null if not said" },
       times: { anyOf: [{ type: "array", items: { type: "string" } }, { type: "null" }], description: "Times of day HH:MM (24 h) if they named any; null otherwise" },
@@ -175,6 +181,8 @@ const ANSWER_SCHEMA = {
     autoreply: { type: "object", additionalProperties: false, required: ["on", "keyword", "link"], properties: { on: { anyOf: [{ type: "boolean" }, { type: "null" }] }, keyword: { anyOf: [{ type: "string" }, { type: "null" }] }, link: { anyOf: [{ type: "string" }, { type: "null" }] } } },
     trial: { anyOf: [{ type: "boolean" }, { type: "null" }] },
     unclear: { type: "array", items: { type: "string" }, description: "Anything they asked for that these settings cannot do, in a few words each" },
+    heard: { type: "string", description: "One short sentence, in plain words, of what you understood (e.g. '12 a day from 8 AM to 7 PM, about an hour apart, each a few minutes off the hour')" },
+    ask: { type: "string", description: "Only if something needed is missing or contradicts itself (e.g. 12 a day but only 9 to 10 AM): one short question back to them; \"\" when it is clear" },
   },
 };
 async function askClaude(env: Record<string, string | undefined>, f: typeof fetch, schema: any, system: string, text: string, log: (s: string) => void, u: string, what: string) {
@@ -306,18 +314,24 @@ export function registerPostCaptions(app: Express, sbFn: () => SupabaseClient, d
         ctx.current ? `What is set now: ${JSON.stringify(ctx.current).slice(0, 1500)}` : "",
         `What they said: """${said}"""`,
         ctx.networks ? `Networks posted to: ${String(ctx.networks).slice(0, 80)}.` : "",
+        ctx.question ? `They were answering: ${String(ctx.question).slice(0, 300)}` : "",
+        "Times: a span ('from 8am to 7pm') goes in window_start/window_end; a gap ('every hour') in every_minutes; posts a day in per_day (work it out from the span and gap when they give those: 8 AM to 7 PM every hour is 12); 'give or take N minutes', 'not exactly', 'random-ish' goes in jitter_minutes. Exact clock times they list go in times. Posts a day can be up to 24. Ask back (ask) only when something needed is missing or contradicts itself; otherwise ask is \"\".",
         "Turn it into settings. Leave anything they did not mention as null / 'unchanged'. networks: only when they say whether captions should differ between networks (TikTok, Instagram, YouTube...) or be the same. Never invent a link or keyword they did not give; if they give a comment word without a link, keyword is that word and link null.",
       ].filter(Boolean).join("\n\n");
       const out = deps.brief ? await deps.brief({ text, answer: true }) : await askClaude(env, f, ANSWER_SCHEMA, "You turn what a creator says about how to post a batch of videos into settings. Be literal; do not add what they did not ask for.", text, log, u, "smart_answer");
       const c = out.caption ?? {}, s = out.schedule ?? {}, a = out.autoreply ?? {};
-      const times = Array.isArray(s.times) ? s.times.map(String).filter((t: string) => /^([01]?\d|2[0-3]):[0-5]\d$/.test(t)).map((t: string) => t.padStart(5, "0")).slice(0, 8) : null;
+      const hhmm = (t: any) => (typeof t === "string" && /^([01]?\d|2[0-3]):[0-5]\d$/.test(t) ? t.padStart(5, "0") : null);
+      const times = Array.isArray(s.times) ? s.times.map(hhmm).filter(Boolean).slice(0, 24) as string[] : null;
+      const int = (x: any, lo: number, hi: number) => (Number.isInteger(x) && x >= lo && x <= hi ? x : null);
       res.json({
         caption: { mode: ["video", "line", "line_video", "own", "unchanged"].includes(c.mode) ? c.mode : "unchanged", line: c.line ? String(c.line).slice(0, 300) : null, keep_words: c.keep_words === true, style: c.style ? String(c.style).slice(0, 200) : null },
         networks: { mode: ["fit", "same", "custom"].includes(out.networks?.mode) ? out.networks.mode : "unchanged", how: out.networks?.mode === "custom" && out.networks?.how ? String(out.networks.how).slice(0, 300) : null },
-        schedule: { per_day: Number.isInteger(s.per_day) && s.per_day > 0 && s.per_day <= 8 ? s.per_day : null, days: Array.isArray(s.days) ? [...new Set(s.days.map(Number).filter((d: number) => Number.isInteger(d) && d >= 0 && d <= 6))] : null, start: typeof s.start === "string" && /^(today|tomorrow|\d{4}-\d{2}-\d{2})$/.test(s.start) ? s.start : null, times: times && times.length ? times : null, now: s.now === true },
+        schedule: { per_day: int(s.per_day, 1, 24), window_start: hhmm(s.window_start), window_end: hhmm(s.window_end), every_minutes: int(s.every_minutes, 5, 720), jitter_minutes: int(s.jitter_minutes, 1, 30), end: typeof s.end === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s.end) ? s.end : null, days: Array.isArray(s.days) ? [...new Set(s.days.map(Number).filter((d: number) => Number.isInteger(d) && d >= 0 && d <= 6))] : null, start: typeof s.start === "string" && /^(today|tomorrow|\d{4}-\d{2}-\d{2})$/.test(s.start) ? s.start : null, times: times && times.length ? times : null, now: s.now === true },
         autoreply: { on: typeof a.on === "boolean" ? a.on : null, keyword: a.keyword ? String(a.keyword).replace(/[^\p{L}\p{N}_-]/gu, "").slice(0, 30) || null : null, link: a.link && /^https?:\/\/\S+$/i.test(String(a.link)) ? String(a.link).slice(0, 500) : null },
         trial: typeof out.trial === "boolean" ? out.trial : null,
         unclear: (Array.isArray(out.unclear) ? out.unclear : []).map((x: any) => String(x).slice(0, 120)).filter(Boolean).slice(0, 4),
+        heard: typeof out.heard === "string" ? out.heard.slice(0, 240) : null,
+        ask: typeof out.ask === "string" && out.ask.trim() ? out.ask.trim().slice(0, 240) : null,
       });
     } catch (e) { fail(res, e); }
   });
