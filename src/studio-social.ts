@@ -843,7 +843,8 @@ export async function createPosts(sb: SupabaseClient, p: SocialProvider, u: stri
     : b.autoreply === null ? null : ((plan.flatMap((r) => r.groups).map((g) => g.defaults?.autoreply).find(Boolean) as AutoReplySpec | undefined) ?? null);
   // no project named: the one for exactly these accounts, made if there is none, so the posts show in a project's Up
   // next (owner, Nov 29 2026). `auto_project: false` keeps them out of any project.
-  if (!projectId && b.auto_project !== false) projectId = await autoProjectFor(sb, u, plan.flatMap((r) => r.targets.map((t) => ({ id: t.id ?? null, platform: t.platform, username: t.username ?? null }))), log);
+  // (a project_id that is not theirs or no longer there: left out of any project, as before)
+  if (!projectId && !b.project_id && b.auto_project !== false) projectId = await autoProjectFor(sb, u, plan.flatMap((r) => r.targets.map((t) => ({ id: t.id ?? null, platform: t.platform, username: t.username ?? null }))), log);
   const sends = plan.reduce((n, r) => n + r.targets.length, 0);
   const background = sends > SYNC_SENDS || b.background === true;
   const batchId = randomUUID();

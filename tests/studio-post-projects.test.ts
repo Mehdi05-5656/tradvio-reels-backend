@@ -132,6 +132,18 @@ test("posts sent without a project go to the project for exactly those accounts,
   const both = await autoProjectFor(sb, ANN, [tt, ig]);
   assert.equal(sb.tables.studio_post_projects.find((p: any) => p.id === both).name, "alexwilltry + alexwilltry_");
   assert.equal(await autoProjectFor(sb, ANN, [ig, tt]), both, "the same set in another order");
+  // one account of the pair: the exact one-account project wins over the pair's
+  assert.equal(await autoProjectFor(sb, ANN, [tt]), made);
+  // a project made for a group counts the group's accounts; one project covering them all is used
+  sb.tables.studio_social_profiles[0].accounts.push({ id: "yt1", platform: "youtube", username: "alex" });
+  sb.tables.studio_social_groups.push({ id: G1, user_id: ANN, account_ids: ["yt1", "tt1"] });
+  sb.tables.studio_post_projects.push({ id: "p-group", user_id: ANN, name: "Group A", account_ids: [], group_ids: [G1] });
+  assert.equal(await autoProjectFor(sb, ANN, [{ id: "yt1", platform: "youtube", username: "alex" }, tt]), "p-group", "the group's own project");
+  assert.equal(await autoProjectFor(sb, ANN, [{ id: "yt1", platform: "youtube", username: "alex" }]), "p-group", "the one project covering it");
+  // two sends at once: one project
+  const fresh = fakeSb({ studio_social_profiles: [{ user_id: BOB, accounts: [{ id: "x1", platform: "tiktok", username: "bob" }] }], studio_social_groups: [], studio_post_projects: [] });
+  const two = await Promise.all([autoProjectFor(fresh, BOB, [{ id: "x1", platform: "tiktok", username: "bob" }]), autoProjectFor(fresh, BOB, [{ id: "x1", platform: "tiktok", username: "bob" }])]);
+  assert.equal(two[0], two[1]); assert.equal(fresh.tables.studio_post_projects.length, 1);
   // another person's account, or no account ids: none
   assert.equal(await autoProjectFor(sb, ANN, [{ id: "zz", platform: "tiktok", username: "x" }]), null);
   assert.equal(await autoProjectFor(sb, ANN, [{ id: null, platform: "tiktok", username: null }]), null);
