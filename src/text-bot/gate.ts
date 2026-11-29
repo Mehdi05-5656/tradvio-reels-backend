@@ -4,7 +4,7 @@
 
 export type Inbound =
   | { kind: "start"; code: string | null }
-  | { kind: "yes"; code: string | null; count: number | null }
+  | { kind: "yes"; code: string | null; count: number | null; /** "list, yes": the full list is sent too */ list?: boolean }
   | { kind: "no" } | { kind: "cancel" } | { kind: "stop" } | { kind: "help" } | { kind: "pause" } | { kind: "resume" } | { kind: "list" }
   | { kind: "text"; text: string };
 
@@ -27,8 +27,9 @@ export function classify(raw: string): Inbound {
   if (/^\/?(?:cancel|cancel (?:it|that|this))$/.test(low)) return { kind: "cancel" };
   if (/^\/?(?:help|\?|commands|what can you do)$/.test(low)) return { kind: "help" };
   if (/^(?:\/pause|\/mute|mute)$/.test(low)) return { kind: "pause" };
-  // a big question's every post (the question stays: YES still answers it)
-  if (/^\/?(?:list|show (?:me )?(?:all|every ?(?:post|one)|the list)|see (?:all|every ?(?:post|one)|the list)|full list|all posts)$/.test(low)) return { kind: "list" };
+  // a big question's every post (the question stays: YES still answers it); "list, yes" goes ahead (the list comes too)
+  if (/^\/?(?:list|listen|lsit|lis|show (?:me )?(?:all|every ?(?:post|one)|the list)|see (?:all|every ?(?:post|one)|the list)|full list|all posts|show list)$/.test(low)) return { kind: "list" };
+  if (/^\/?(?:list|show (?:me )?(?:the )?list)[\s,.&+-]+(?:then |and )?(?:yes|y|yep|yeah|confirm)$|^(?:yes|y|yep|yeah)[\s,.&+-]+(?:and )?(?:list|show (?:me )?(?:the )?list)$/.test(low)) return { kind: "yes", code: null, count: null, list: true };
   if (/^\/?(?:resume|unmute)$/.test(low)) return { kind: "resume" };
   return { kind: "text", text };
 }
@@ -102,9 +103,7 @@ export function claim(store: PendingStore, by: { code?: string | null; count?: n
   // writes withdraws it (bot.ts), so a "yes" can only ever mean the question right above it. A tapped button must still
   // be this question's own.
   if (by.id != null && by.id !== p.id) return { ok: false, why: "wrong_code", pending: p };
-  // a big plan whose captions differ: every caption is read (LIST) before a YES can release it (captions are read in
-  // full before a YES, the rule since Nov 26; the question shows only three)
-  if (p.meta?.mustList && !p.meta?.listed) return { ok: false, why: "must_list", pending: p };
+  // (a big plan's LIST is there to read every post; it is never required: YES goes ahead, owner Nov 29 2026)
   p.status = "claimed";
   store.past = [slim(p), ...store.past].slice(0, 50);
   store.live = null;

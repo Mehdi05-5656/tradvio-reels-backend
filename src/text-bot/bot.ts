@@ -147,7 +147,7 @@ export function makeBot(d: BotDeps) {
         if (tap[1] === "n") { const p = st.pending.live?.id === tap[2] ? decline(st.pending) : null; if (p) { d.log("declined", { id: p.id }); note(st, `The person said no to: ${p.question.split("\n")[0]}`); } await say(st, p ? "Okay, left as it was." : "That one is no longer waiting."); return; }
         const r = claim(st.pending, { id: tap[2] }, t);
         if (r.ok) return await release(st, r.pending, "tap");
-        await say(st, r.why === "must_list" ? "Read every caption first: reply LIST, then YES." : r.why === "need_count" && r.pending ? `This one is large. ${howToAnswer(r.pending)}` : r.why === "expired" ? "That question ran out of time (10 minutes). Ask me again and I'll set it up." : "That one is no longer waiting. Ask me again if you still want it.");
+        await say(st, r.why === "need_count" && r.pending ? `This one is large. ${howToAnswer(r.pending)}` : r.why === "expired" ? "That question ran out of time (10 minutes). Ask me again and I'll set it up." : "That one is no longer waiting. Ask me again if you still want it.");
         return;
       }
       if (m.tap) return; // a tap that is none of ours
@@ -211,16 +211,20 @@ export function makeBot(d: BotDeps) {
         // a YES typed before the question was on screen was meant for something else (it crossed in the chat)
         if (m.at && live.shown_at && m.at < live.shown_at + 1500) { d.log("yes_before_question", { id: live.id }); await say(st, "A new question just came in above. Read it and reply YES if it's right, or NO."); return; }
         st.history.push({ role: "user", text: m.text, at: t });
+        // "list, yes": every post is shown, then it goes ahead
+        if ((gate as any).list && live.meta?.full && t <= live.expires_at) await say(st, String(live.meta.full), undefined, live.own);
         const r = claim(st.pending, { code: gate.code, count: gate.count }, t);
         if (r.ok) return await release(st, r.pending, "text");
         const p = r.pending;
         if (r.why === "too_many") d.log("pending_wrong_codes", { id: p?.id ?? null });
-        await say(st, r.why === "must_list" ? "Read every caption first: reply LIST, then YES." : r.why === "expired" ? "That question ran out of time (10 minutes). Ask me again and I'll set it up." : "Nothing is waiting for a YES right now.");
+        await say(st, r.why === "expired" ? "That question ran out of time (10 minutes). Ask me again and I'll set it up." : "Nothing is waiting for a YES right now.");
         return;
       }
       // "cancel" with nothing waiting reads as "stop texting me": honoured as STOP
       if (gate.kind === "cancel" && !st.pending.live) { st.muted = true; d.log("muted", { from: m.from, by: "cancel" }); await d.out.text(m.chat, "Okay. I won't message you on my own (results, updates) until you say RESUME. If you text me, I'll still answer that message."); return; }
       // LIST: every post of the big question waiting, and the question stays (YES still answers it)
+      // LIST on a short question: it is all there already; sent again (never read as something else, which would withdraw it)
+      if (gate.kind === "list" && st.pending.live && !st.pending.live.meta?.full) { await d.out.text(st.chat, st.pending.live.question, [{ label: "Yes, go ahead", data: `y:${st.pending.live.id}` }, { label: "No", data: `n:${st.pending.live.id}` }], st.pending.live.own); return; }
       if (gate.kind === "list" && st.pending.live?.meta?.full) {
         st.history.push({ role: "user", text: m.text, at: t });
         st.pending.live.meta.listed = true;

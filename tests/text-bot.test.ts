@@ -260,8 +260,7 @@ test("a big texted plan: a summary by day with three captions, every post one LI
   assert.match(p.question, /…and 5 more days, up to 3 a day\./);
   assert.match(p.question, /Captions: each its own\. The first three:\n  1\. "Part 1 of the story"/);
   assert.ok(!/Part 4 of the story/.test(p.question), "the question is a summary");
-  assert.match(p.question, /Reply LIST to read every caption, then YES\./, "captions that differ: read before the YES");
-  assert.equal(p.meta?.mustList, true);
+  assert.match(p.question, /Reply LIST to see every post with its caption \(optional\)\./, "LIST offered, never required");
   assert.ok(p.question.length < 1200, `short (${p.question.length})`);
   assert.match(String(p.meta?.full), /Every post \(30\):\n1\. "/); assert.match(String(p.meta?.full), /Part 30 of the story/);
   // twelve or fewer: listed one by one as before
@@ -272,7 +271,7 @@ test("a big texted plan: a summary by day with three captions, every post one LI
   assert.equal(lots.posts, 50); assert.match(lots.question, /Only the first 50 are in this one \(3 more you named are not in it\)/);
   // one caption on all of them: a summary, LIST offered, a YES needs no LIST
   const same = await preparePost(ctxOf(api, { now: Date.UTC(2026, 10, 30), timezone: "UTC" }), { videos: vids.map((v) => ({ ...v, caption: "Same words" })), account_ids: [IDS.tiktok] });
-  assert.match(same.question, /Caption on all 30: "Same words"/); assert.match(same.question, /Reply LIST to see every post with its caption\./); assert.equal(same.meta?.mustList, false);
+  assert.match(same.question, /Caption on all 30: "Same words"/); assert.match(same.question, /Reply LIST to see every post with its caption \(optional\)\./);
   // LIST reads as LIST
   for (const w of ["LIST", "list", "show all", "see every post", "full list"]) assert.deepEqual(classify(w), { kind: "list" }, w);
   assert.equal(classify("list my posts").kind, "text");
@@ -343,7 +342,7 @@ test("LIST shows every post of the big question waiting, which stays: YES still 
   b.sent.length = 0;
   await b.bot.handle({ chat: "1", from: "1", text: "post these 20 over ten days", private: true });
   const st = chatOf(b.state, "1"), p = st.pending.live!;
-  assert.match(b.sent.at(-1)!.text, /Reply LIST to read every caption, then YES/); assert.ok(!/Clip 20/.test(b.sent.at(-1)!.text));
+  assert.match(b.sent.at(-1)!.text, /Reply LIST to see every post/); assert.ok(!/Clip 20/.test(b.sent.at(-1)!.text));
   b.tick(5000);
   await b.bot.handle({ chat: "1", from: "1", text: "LIST", private: true });
   assert.match(b.sent.at(-1)!.text, /Every post \(20\):/); assert.match(b.sent.at(-1)!.text, /Clip 20/);
@@ -351,16 +350,27 @@ test("LIST shows every post of the big question waiting, which stays: YES still 
   assert.equal(b.api.acts.length, 0);
   await b.bot.handle({ chat: "1", from: "1", text: "yes", private: true });
   assert.equal(b.api.acts.length, 1, "YES after LIST releases it");
-  // a YES (typed or tapped) before LIST: told to read the captions first, nothing released, the question stays
+  // owner, Nov 29 2026: LIST is optional; a YES (typed or tapped) without it goes ahead
   await b.bot.handle({ chat: "1", from: "1", text: "post these 20 again", private: true });
   const q2 = st.pending.live!; b.tick(5000);
   await b.bot.handle({ chat: "1", from: "1", text: `y:${q2.id}`, private: true, tap: true });
-  assert.match(b.sent.at(-1)!.text, /Read every caption first: reply LIST, then YES/); assert.equal(b.api.acts.length, 1); assert.equal(st.pending.live?.id, q2.id);
-  await b.bot.handle({ chat: "1", from: "1", text: "yes", private: true });
-  assert.match(b.sent.at(-1)!.text, /Read every caption first/); assert.equal(b.api.acts.length, 1);
-  await b.bot.handle({ chat: "1", from: "1", text: "list", private: true });
-  await b.bot.handle({ chat: "1", from: "1", text: "yes", private: true });
-  assert.equal(b.api.acts.length, 2);
+  assert.equal(b.api.acts.length, 2, "a tapped YES goes ahead without LIST");
+  await b.bot.handle({ chat: "1", from: "1", text: "post these 20 again", private: true }); b.tick(5000);
+  await b.bot.handle({ chat: "1", from: "1", text: "YES", private: true });
+  assert.equal(b.api.acts.length, 3, "a typed YES too");
+  // "LIST, YES": every post is shown, and it goes ahead
+  await b.bot.handle({ chat: "1", from: "1", text: "post these 20 again", private: true }); b.tick(5000);
+  await b.bot.handle({ chat: "1", from: "1", text: "LIST, YES", private: true });
+  assert.ok(b.sent.some((x) => /Every post \(20\):/.test(x.text))); assert.equal(b.api.acts.length, 4);
+  // LIST on a short question sends it again and keeps it (never withdraws it)
+  const small = botWith(swapTurn); small.state.owner = "1";
+  await small.bot.handle({ chat: "1", from: "1", text: "swap it", private: true }); const sq = chatOf(small.state, "1").pending.live!; small.tick(5000);
+  await small.bot.handle({ chat: "1", from: "1", text: "list", private: true });
+  assert.equal(chatOf(small.state, "1").pending.live?.id, sq.id); assert.match(small.sent.at(-1)!.text, /Reply YES to go ahead/);
+  // "LISTEN" (a typo) shows the list and keeps the question
+  await b.bot.handle({ chat: "1", from: "1", text: "post these 20 again", private: true }); const q5 = st.pending.live!; b.tick(5000);
+  await b.bot.handle({ chat: "1", from: "1", text: "LISTEN", private: true });
+  assert.match(b.sent.at(-1)!.text, /Every post \(20\):/); assert.equal(st.pending.live?.id, q5.id);
   assert.ok(st.pending.past.every((x) => x.meta?.full == null), "old questions keep no full list");
 });
 
@@ -987,4 +997,31 @@ test("auto-reply replace, review fixes: what it replaces is exact; a failed paus
   const out3 = await execute(api as any, full, { now, timezone: "America/Los_Angeles" });
   assert.equal(out3.ok, false); assert.match(out3.text, /as they were/);
   assert.ok(api.data.autoreplies.filter((r: any) => ["every", "onepost"].includes(r.id)).every((r: any) => r.active), "turned back on");
+});
+
+test("the posts lookup reads as many waiting posts as asked (the first 50, then the next), per account", async () => {
+  const { shape } = await import("../src/text-bot/shape.js");
+  const posts = Array.from({ length: 371 }, (_, i) => ({ id: `p${i}`, status: "scheduled", schedule_at: new Date(Date.UTC(2026, 10, 29) + i * 3600_000).toISOString(), asset_id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`, caption: `c${i}`, platforms: ["instagram"], options: { accounts: [{ platform: "instagram", username: "alexwilltry_" }] } }));
+  const first = shape("posts", { posts }, { account: "alexwilltry_", limit: 50 });
+  assert.equal(first.waiting.length, 50); assert.equal(first.waiting_matching, 371); assert.equal(first.next_from, 50); assert.equal(first.waiting[49].id, "p49");
+  const next = shape("posts", { posts }, { account: "alexwilltry_", limit: 50, from: 50 });
+  assert.equal(next.waiting[0].id, "p50");
+  assert.equal(shape("posts", { posts }, { limit: 500 }).waiting.length, 50, "50 at most at a time");
+  // the whole way to the AI: shaped, links marked, and the page fits whole in what the AI is given for this lookup
+  const { markMedia } = await import("../src/text-bot/brain.js");
+  const full = posts.map((p) => ({ ...p, caption: "Comment \"Clone8\" and I'll send you the link, it's the easiest way to make money right now", poster_url: "https://example.supabase.co/storage/v1/object/sign/studio-outputs/" + "x".repeat(200), results: [] }));
+  const seen = markMedia(shape("posts", { posts: full }, { account: "alexwilltry_", limit: 50, _tz: "America/Los_Angeles", _now: Date.parse("2026-11-29T15:39:00Z") }), []);
+  assert.equal(seen.waiting.length, 50, "not cut at 30"); assert.ok(!seen.waiting.some((x: any) => typeof x === "string"));
+  assert.ok(JSON.stringify(seen).length < 24_000, `fits: ${JSON.stringify(seen).length}`);
+  // a day is the person's own day: 6 PM Pacific on Dec 1 is Dec 2 in UTC
+  const late = [{ id: "late", status: "scheduled", schedule_at: "2026-12-02T02:00:00.000Z", platforms: ["instagram"] }];
+  assert.equal(shape("posts", { posts: late }, { day: "2026-12-01", _tz: "America/Los_Angeles" }).waiting?.length, 1);
+});
+
+test("post times come back in the person's own time (today / tomorrow / the day), never left to convert", async () => {
+  const { shape } = await import("../src/text-bot/shape.js");
+  const now = Date.parse("2026-11-29T15:39:00Z"); // Sunday 7:39 AM Pacific
+  const mk = (iso: string) => ({ id: iso, status: "scheduled", schedule_at: iso, platforms: ["instagram"] });
+  const r = shape("posts", { posts: [mk("2026-11-29T18:45:00.000Z"), mk("2026-11-30T16:30:00.000Z"), mk("2026-12-02T23:30:00.000Z")] }, { _tz: "America/Los_Angeles", _now: now });
+  assert.deepEqual(r.waiting.map((x: any) => x.local), ["today 10:45 AM", "tomorrow 8:30 AM", "Wed, Dec 2, 3:30 PM"]);
 });

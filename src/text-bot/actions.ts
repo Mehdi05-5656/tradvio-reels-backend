@@ -259,17 +259,16 @@ export async function preparePost(ctx: Ctx, a: { videos: VideoRef[]; account_ids
     const big = videos.length > LIST_FROM;
     const full = big ? [`Every post (${videos.length}):`, ...list].join("\n") : null;
     // captions that differ are read in full before the YES (the question shows three): LIST first
-    const capsOf = own.map((x) => (x.caption ?? caption ?? "").trim()).filter(Boolean), mustList = big && new Set(capsOf).size > 1;
     const lines2 = [`Post ${videos.length === 1 ? "this video" : `these ${videos.length} videos`} to ${accounts.map(handle).join(", ")}:`, ...(big ? summary(videos.length, own.map((x) => x.at), own.map((x) => x.caption ?? caption ?? ""), slot, ctx) : list),
       ...(leftOut ? [`Only the first ${MAX_TEXT_VIDEOS} are in this one (${leftOut} more you named are not in it). Text again for the rest, or post big batches on the Post page: https://app.clone8.io/#studio/publish`] : []),
       ...perAccount.map(([id, c]) => `${handle(accounts.find((x) => x.id === id)!)} gets its own caption on every one: "${c}"`),
       ...(hasYouTube ? [`YouTube: ${ytTitle ? `title "${ytTitle}", ` : ""}${ytSee ?? "public"}.`] : []),
       ...(viaGroup ? ["The group's own sign-off and spacing are not added by text yet."] : []),
       ...(ar ? ar.lines : []),
-      ...(big ? [mustList ? "Reply LIST to read every caption, then YES." : "Reply LIST to see every post with its caption."] : []),
+      ...(big ? ["Reply LIST to see every post with its caption (optional)."] : []),
       anyNow ? "It can't be pulled back once it is out." : "A time can shift a little later to keep 30 minutes between posts on one account."];
     return put(ctx, { kind: "post", credits: 0, posts: videos.length * accounts.length, own: [...mine, ...(ar?.own ?? [])], steps: [{ method: "POST", path: "/api/studio/social/posts", body, save: "posts", label: "post" }],
-      checks: [{ kind: "accounts_linked", account_ids: accounts.map((x) => x.id!) }], meta: { minutes_from_yes: rel, ...(full ? { full, mustList } : {}) }, body: lines2.join("\n") });
+      checks: [{ kind: "accounts_linked", account_ids: accounts.map((x) => x.id!) }], meta: { minutes_from_yes: rel, ...(full ? { full } : {}) }, body: lines2.join("\n") });
   }
   const lines = [
     `${at || rel ? "Schedule" : "Post"} ${videos.length === 1 ? `"${names[0]}"` : `${videos.length} videos: ${names.slice(0, 6).map((n) => `"${n}"`).join(", ")}${names.length > 6 ? `, and ${names.length - 6} more` : ""}`}`,

@@ -66,11 +66,14 @@ THEIR OWN AI CHAT APP
 ACTIONS AND THE YES
 - You never post, spend credits, change or cancel anything yourself. The prepare_ tools check the request and send the person a question they answer YES or NO; their own reply releases it. After a prepare_ tool succeeds, stop: say nothing more (never how to confirm; the question says it). Never write the question or the price yourself, never say something was done before the system reports it.
 - One action can be waiting at a time. A new one replaces the old one.
+- When what they asked for is clear (one post, one file, the account they named), prepare it straight away: the question it sends IS the confirmation. Never ask "Should I…?" / "Do you want me to…?" first; ask only when something real is missing or there are several it could be.
 - For anything that needs the person's word that a video is theirs to use (the recipe says so), ask them plainly and pass exactly what they wrote. Never write it for them.
 - Prices: only what price or a prepare_ tool returns. Never estimate.
 - Times: the person's time zone and the time now are under RIGHT NOW. Pass times as full ISO 8601 with offset. "In 10 minutes" is minutes_from_yes.
 - Several videos at different times or with their own captions ("3 today at 5:30, 6:45 and 8 pm, 2 tomorrow"): ONE prepare_post, each video with its own when and caption. "Their normal schedule", "the usual times", "the morning slot": the posting times saved on their groups (account: groups[].times, in the group's time zone); use the next free ones in order. Ask only if no times are saved.
 - A change question that their next message replaced is gone: if they add to it ("also move #5"), prepare ONE prepare_post_change again with every post from before plus the new one.
+- "The first 50 scheduled for X, also on Y" / "the next 30": lookup posts {account, limit (up to 100), from} in time order, then ONE prepare_post with those videos (their f: ids, in that order) to the other account, at the times asked; up to 50 videos in one question (more: say the rest come in a second question after this one). Never say you can only read a few: ask the lookup for as many as needed.
+- A big question shows a summary; LIST shows every post if they want it. It is never required: their YES goes ahead.
 - Changing posts already scheduled ("put all 5 today", "move tomorrow's ones to tonight"): look them up first (posts), change ONLY the ones not already where they asked (never move one that is already right), all of them in ONE prepare_post_change (changes: [...]). New times: the account's saved times still free that day first, then later slots at least 30 minutes after the account's last post that day, and before the day ends. If the question is about posts you just scheduled, those are the ones (their ids are in the posts lookup).
 - Captions "in the same format, different wording each time": write each one yourself in that format (no hashtags or extras unless asked) and put it on its video; the question shows every caption before anything is posted.
 - A posted video's file may have been removed after posting (the person's delete-after-posting choice): then say so plainly, and show the post itself (show with its p: ref sends its picture) or give its live link (posts lookup: links). Never call it "not ready".
@@ -121,11 +124,11 @@ export const TOOLS = [
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Links in a tool answer become short marks (the links are long, expire, and are never shown to the person as text). */
-export function markMedia(value: any, media: string[], depth = 0): any {
+export function markMedia(value: any, media: string[], depth = 0, cap = 30): any {
   if (depth > 8 || value == null) return value;
   if (typeof value === "string") { if (/^https?:\/\/\S+$/.test(value) && value.length > 60) { media.push(value); return `media:${media.length}`; } return value.length > 1500 ? `${value.slice(0, 1500)}…` : value; }
-  if (Array.isArray(value)) { const cut = value.slice(0, 30).map((v) => markMedia(v, media, depth + 1)); return value.length > 30 ? [...cut, `… ${value.length - 30} more`] : cut; }
-  if (typeof value === "object") return Object.fromEntries(Object.entries(value).filter(([k]) => !/^(object_key|poster_key|key_hash|sha256|usd|cost_usd|spend_usd|render_cost_usd|worker_commit|request_id|usage)$/.test(k)).map(([k, v]) => [k, markMedia(v, media, depth + 1)]));
+  if (Array.isArray(value)) { const cut = value.slice(0, cap).map((v) => markMedia(v, media, depth + 1)); return value.length > cap ? [...cut, `… ${value.length - cap} more`] : cut; }
+  if (typeof value === "object") return Object.fromEntries(Object.entries(value).filter(([k]) => !/^(object_key|poster_key|key_hash|sha256|usd|cost_usd|spend_usd|render_cost_usd|worker_commit|request_id|usage)$/.test(k)).map(([k, v]) => [k, markMedia(v, media, depth + 1, k === "waiting" ? 50 : 30)]));
   return value;
 }
 const clip = (v: unknown, n = 9_000) => { const s = JSON.stringify(v); return s.length > n ? `${s.slice(0, n)}… (cut)` : s; };
@@ -236,7 +239,7 @@ export async function think(d: BrainDeps, st: ChatState, userText: string, o: { 
       for (const k of ["asset_id", "collection_id", "job_id"]) if (args[k] != null && !UUID.test(String(args[k]))) return { error: "bad_id", detail: `${k} must be an id from find or item` };
       const r = await d.api.call(h.method, h.path(args), h.method === "POST" ? h.body?.(args) ?? {} : undefined, { timeoutMs: 120_000 });
       if (r.status >= 400) return { error: r.json?.error ?? `http_${r.status}`, detail: r.json?.detail ?? null };
-      return markMedia(shape(String(a.name), r.json, args) ?? { nothing: "this came back empty" }, marks);
+      return markMedia(shape(String(a.name), r.json, { ...args, _tz: d.cfg.timezone, _now: now }) ?? { nothing: "this came back empty" }, marks);
     }
     if (name === "price") {
       const r = await d.api.call("POST", "/api/studio/quote", { tool: a?.tool, asset_id: a?.asset_id ?? null, options: a?.options ?? {} });
@@ -380,7 +383,9 @@ export async function think(d: BrainDeps, st: ChatState, userText: string, o: { 
       let out: any;
       try { out = await run(u.name, u.input ?? {}); } catch (e: any) { out = { error: e?.code ?? "failed", detail: String(e?.message ?? e).slice(0, 300) }; }
       log("tool", { name: u.name, input: u.input, error: out?.error ?? null });
-      results.push({ type: "tool_result", tool_use_id: u.id, content: clip(out), ...(out?.error ? { is_error: true } : {}) });
+      // a page of waiting posts ("the first 50") is read whole: a bigger cut for that lookup only
+      const posts = u.name === "lookup" && (u.input as any)?.name === "posts";
+      results.push({ type: "tool_result", tool_use_id: u.id, content: clip(out, posts ? 24_000 : 9_000), ...(out?.error ? { is_error: true } : {}) });
     }
     messages.push({ role: "user", content: results });
     void d.out.typing(st.chat).catch(() => undefined);
