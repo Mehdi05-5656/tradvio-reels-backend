@@ -9,7 +9,8 @@
 import type { Express, Request, Response } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isStudioAdmin } from "./studio-admin-auth.js";
-import { applyAll, duration, fromClipDoc, problems, type CompositionDoc, type GenOp, type Op } from "./composition.js";
+import { applyAll, duration, fromClipDoc, mergeTakes, problems, type CompositionDoc, type GenOp, type Op } from "./composition.js";
+import { applyJobs, startGen, waitingJobs } from "./studios-gen-run.js";
 import { quoteGen, GenError, type Res, type Speed } from "./studios-gen.js";
 import { PLANS } from "./studio.js";
 import { exportProject, resumeExports, EXPORTS_PER_DAY } from "./studios-export.js";
@@ -44,10 +45,13 @@ export function compositionOf(p: { composition: CompositionDoc | null; doc: any 
 export function checkWhole(current: CompositionDoc, raw: unknown): CompositionDoc {
   const d = raw as CompositionDoc;
   if (!d || typeof d !== "object" || d.v !== 2 || d.kind !== "composition" || !Array.isArray(d.tracks)) throw new StudiosError("bad_doc", "That is not a video project");
-  if (JSON.stringify(d.media) !== JSON.stringify(current.media)) throw new StudiosError("bad_media", "A save can't change which files the project uses", 422);
+  const own = (m: CompositionDoc["media"]) => JSON.stringify(Object.fromEntries(Object.entries(m ?? {}).filter(([k]) => !k.startsWith("take_"))));
+  if (own(d.media) !== own(current.media)) throw new StudiosError("bad_media", "A save can't change which files the project uses", 422);
   if (JSON.stringify(d.canvas) !== JSON.stringify(current.canvas)) throw new StudiosError("bad_doc", "A save can't change the frame", 422);
   if (JSON.stringify(d).length > 400_000) throw new StudiosError("too_big", "That project is too big to save", 413);
-  return applySave(d, []);
+  // AI takes are the server's: their files and progress always come from what is stored
+  const merged = mergeTakes({ ...d, media: Object.fromEntries(Object.entries(d.media).filter(([k]) => !k.startsWith("take_"))) }, current);
+  return applySave(merged, []);
 }
 
 /** Apply a save's ops to the stored composition; the result must still render (composition.ts problems). */
@@ -59,7 +63,7 @@ export function applySave(current: CompositionDoc, ops: Op[]): CompositionDoc {
   return next;
 }
 
-const COLS = "id,asset_id,job_id,tool,doc,composition,composition_rev,preview_key,updated_at,export_state,export_error,exported_at,exported_rev,export_asset_id,export_day,export_count";
+const COLS = "id,user_id,asset_id,job_id,tool,source_key,doc,ai_doc,composition,composition_rev,preview_key,updated_at,export_state,export_error,exported_at,exported_rev,export_asset_id,export_day,export_count";
 
 export function registerStudios(app: Express, sbFn: () => SupabaseClient, deps: { env?: Record<string, string | undefined>; log?: (l: string) => void } = {}) {
   const env = deps.env ?? process.env;
@@ -87,6 +91,17 @@ export function registerStudios(app: Express, sbFn: () => SupabaseClient, deps: 
     if (!r.data) throw new StudiosError("project_not_found", "No such project", 404);
     return r.data as any;
   };
+  /** Takes still waiting: their jobs read, the project updated (no revision bump), the new doc returned. */
+  const syncTakes = async (sb: SupabaseClient, p: any): Promise<any> => {
+    const comp = compositionOf(p), wait = waitingJobs(comp);
+    if (!wait.length) return p;
+    const j = await sb.from("studio_jobs").select("id,status,outputs,error").eq("user_id", p.user_id ?? "").in("id", wait);
+    if (j.error || !j.data) return p;
+    const next = applyJobs(comp, j.data as any[]);
+    if (!next) return p;
+    const up = await sb.from("studio_projects").update({ composition: next }).eq("id", p.id).eq("composition_rev", p.composition_rev).select(COLS).maybeSingle();
+    return up.data ?? p;
+  };
   const view = async (sb: SupabaseClient, p: any) => {
     let preview_url: string | null = null;
     if (p.preview_key) { const s = await sb.storage.from("studio-outputs").createSignedUrl(p.preview_key, 3600); preview_url = s.data?.signedUrl ?? null; }
@@ -104,7 +119,7 @@ export function registerStudios(app: Express, sbFn: () => SupabaseClient, deps: 
 
   app.get("/api/studio/studios/:id", async (req, res) => {
     const u = await gate(req, res); if (!u) return;
-    try { const sb = sbFn(); res.json(await view(sb, await load(sb, u, req.params.id))); } catch (e) { fail(res, e); }
+    try { const sb = sbFn(); res.json(await view(sb, await syncTakes(sb, await load(sb, u, req.params.id)))); } catch (e) { fail(res, e); }
   });
 
   app.put("/api/studio/studios/:id", async (req, res) => {
@@ -145,6 +160,21 @@ export function registerStudios(app: Express, sbFn: () => SupabaseClient, deps: 
         .eq("id", p.id).eq("user_id", u).select(COLS).maybeSingle();
       if (up.error) throw up.error;
       void exportProject(sb, p.id, { env, log });
+      res.status(202).json(await view(sb, up.data));
+    } catch (e) { fail(res, e); }
+  });
+
+  // Generate: a paid AI edit of one piece (studios-gen-run.ts); credits held by the job, refunded if it fails
+  app.post("/api/studio/studios/:id/generate", async (req, res) => {
+    const u = await gate(req, res); if (!u) return;
+    try {
+      const sb = sbFn();
+      const p = await load(sb, u, req.params.id);
+      const { comp } = await startGen(sb, p, compositionOf(p), req.body ?? {}, PLANS, { env, log });
+      // server-owned: the revision is not bumped; a save that lands in between is merged next time (mergeTakes)
+      let up = await sb.from("studio_projects").update({ composition: comp }).eq("id", p.id).eq("composition_rev", p.composition_rev).select(COLS).maybeSingle();
+      if (!up.data) { const fresh = await load(sb, u, p.id); const merged = mergeTakes(compositionOf(fresh), comp); up = await sb.from("studio_projects").update({ composition: merged }).eq("id", p.id).select(COLS).maybeSingle(); }
+      if (up.error) throw up.error;
       res.status(202).json(await view(sb, up.data));
     } catch (e) { fail(res, e); }
   });

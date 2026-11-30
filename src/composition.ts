@@ -375,6 +375,75 @@ export function duckAt(speech: Array<[number, number]>, t: number, duckDb: numbe
   return 1 - (1 - low) * depth;
 }
 
+// ---- generated takes ----------------------------------------------------------------------------------------------
+
+/** The media id a finished take is stored under in doc.media. */
+export const takeMedia = (versionId: string) => `take_${versionId}`;
+
+/** A clip's layout seen from a later start in the same recording: its path keeps lining up with the picture when the
+ *  item starts at `start` (after a split) or plays a take that begins at 0 but stands for `start`..`start+len`. */
+export function clipFrom(clip: EditDoc, sourceStart: number, playedFrom: number): EditDoc {
+  const shift = sourceStart - playedFrom; // where the played file's 0 sits in the recording
+  return { ...clip, trim: { ...clip.trim, in: clip.trim.in - shift, out: clip.trim.out - shift } };
+}
+
+/** The doc as it plays: every video item with a picked, finished take plays that take's file instead of its range. */
+export function resolveTakes(doc: CompositionDoc): CompositionDoc {
+  let changed = false;
+  const tracks = doc.tracks.map((tr) => {
+    if (tr.kind !== 'video' && tr.kind !== 'overlay') return tr;
+    const items = (tr.items as Array<VideoItem | ImageItem>).map((it) => {
+      if (it.type !== 'video' || !it.gen?.take) return it;
+      const v = it.gen.versions.find((x) => x.id === it.gen!.take && x.state === 'done');
+      const m = v ? doc.media[takeMedia(v.id)] : null;
+      if (!v || !m) return it;
+      changed = true;
+      const len = Math.min(it.out - it.in, m.seconds || it.out - it.in);
+      return { ...it, media: takeMedia(v.id), in: 0, out: len, clip: it.clip ? clipFrom(it.clip, it.in, 0) : undefined };
+    });
+    return { ...tr, items } as Track;
+  });
+  return changed ? { ...doc, tracks } : doc;
+}
+
+/** Every AI take in a doc, by its id, with the item that carries it. */
+function takesOf(doc: CompositionDoc): Map<string, { item: string; v: GenVersion }> {
+  const out = new Map<string, { item: string; v: GenVersion }>();
+  for (const tr of doc.tracks) for (const it of tr.items as Item[]) if (it.type === 'video' && it.gen) for (const v of it.gen.versions) out.set(v.id, { item: it.id, v });
+  return out;
+}
+
+/** Bring the server's view of the AI takes (their progress, finished files, a take picked for the person when the
+ *  first one finished) into a doc the person is editing, without touching their edits. Takes are server-owned: the
+ *  server never bumps the save revision for them, and every save is merged with them. */
+export function mergeTakes(local: CompositionDoc, server: CompositionDoc): CompositionDoc {
+  const sv = takesOf(server);
+  if (!sv.size) return local;
+  const media = { ...local.media };
+  let changed = false;
+  for (const [k, m] of Object.entries(server.media)) if (k.startsWith('take_') && JSON.stringify(media[k]) !== JSON.stringify(m)) { media[k] = m; changed = true; }
+  const serverItem = new Map<string, VideoItem>();
+  for (const tr of server.tracks) for (const it of tr.items as Item[]) if (it.type === 'video') serverItem.set(it.id, it);
+  const tracks = local.tracks.map((tr) => {
+    if (tr.kind !== 'video' && tr.kind !== 'overlay') return tr;
+    const items = (tr.items as Array<VideoItem | ImageItem>).map((it) => {
+      if (it.type !== 'video') return it;
+      const mine = it.gen?.versions ?? [];
+      const fresh = mine.map((v) => sv.get(v.id)?.v ?? v);
+      // takes started on this item that this screen has not seen yet (started from another tab, or just now)
+      const theirs = serverItem.get(it.id)?.gen;
+      for (const v of theirs?.versions ?? []) if (!fresh.some((x) => x.id === v.id)) fresh.push(v);
+      if (!fresh.length) return it;
+      const take = it.gen?.take ?? theirs?.take ?? null;
+      const next = { ...it, gen: { versions: fresh, take } };
+      if (JSON.stringify(next.gen) !== JSON.stringify(it.gen)) { changed = true; return next; }
+      return it;
+    });
+    return { ...tr, items } as Track;
+  });
+  return changed ? { ...local, media, tracks } : local;
+}
+
 // ---- opening today's projects ------------------------------------------------------------------------------------
 
 /** A live single-clip project as a composition: one main item that carries the clip's layout, captions as a track. */

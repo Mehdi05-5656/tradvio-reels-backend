@@ -6,7 +6,7 @@
 // in as one ASS filter (libass, the caption engine's renderer). Music and effects are laid at their times and dip
 // under speech by the same rule the browser preview plays (composition.ts duckAt). Pure: the arguments are built from
 // the doc and the media facts alone, so they are tested; the runner that calls ffmpeg lives elsewhere.
-import { end, length, mainTrack, type AudioItem, type CompositionDoc, type Ease, type Keyframe, type VideoItem } from "./composition.js";
+import { end, length, mainTrack, resolveTakes, type AudioItem, type CompositionDoc, type Ease, type Keyframe, type VideoItem } from "./composition.js";
 import { ENC, layoutGraph } from "./edit-render.js";
 
 export type MediaFacts = { path: string; w: number; h: number; fps: number | null; has_audio: boolean };
@@ -46,8 +46,11 @@ function itemPicture(it: VideoItem, i: number, inLabel: string, facts: MediaFact
   const steps: string[] = [];
   let body: string;
   if (it.clip) {
-    // a clip made by a Clone8 tool: its own layout graph, relabelled
-    const lay = layoutGraph(it.clip, { w: facts.w, h: facts.h, fps: facts.fps });
+    // a clip made by a Clone8 tool: its own layout graph, relabelled. The stream starts at the item's `in`, while the
+    // clip's crop path counts from the clip's own start: move the path by the difference (after a split, or for a take).
+    const off = it.in - it.clip.trim.in;
+    const clip = Math.abs(off) > 1e-6 ? { ...it.clip, layout: { ...it.clip.layout, path: it.clip.layout.path.map((g) => ({ ...g, start: g.start - off, end: g.end - off })) } } : it.clip;
+    const lay = layoutGraph(clip, { w: facts.w, h: facts.h, fps: facts.fps });
     body = lay.graph.replaceAll("[0:v]", `[${inLabel}]`).replace(/\[v\]$/, `[lay${i}]`);
     steps.push(`[lay${i}]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}`);
   } else {
@@ -97,12 +100,14 @@ export type RenderPlan = { args: string[]; seconds: number; frame: { w: number; 
  */
 export function compositionArgs(doc: CompositionDoc, media: Record<string, MediaFacts>, out: string, opts: { speech?: Array<[number, number]>; assFilter?: string | null; level?: number } = {}): RenderPlan {
   const W = even(doc.canvas.w), H = even(doc.canvas.h), fps = Math.min(60, Math.max(12, Math.round(doc.canvas.fps || 30)));
-  const main = mainTrack(doc)?.items ?? [];
+  // a picked AI take plays its own picture; the sound stays the original range's (an edit may come back silent)
+  const main = mainTrack(resolveTakes(doc))?.items ?? [];
+  const heard = mainTrack(doc)?.items ?? [];
   if (!main.length) throw new Error("nothing on the main track");
   const audioItems = (doc.tracks.find((t) => t.kind === "audio")?.items ?? []) as AudioItem[];
 
   // every media file once, as an input
-  const ids = [...new Set([...main.map((i) => i.media), ...audioItems.map((a) => a.media)])];
+  const ids = [...new Set([...main.map((i) => i.media), ...heard.map((i) => i.media), ...audioItems.map((a) => a.media)])];
   const index = new Map(ids.map((id, k) => [id, k]));
   const inputs: string[] = [];
   for (const id of ids) { const m = media[id]; if (!m) throw new Error(`missing media ${id}`); inputs.push("-i", m.path); }
@@ -114,9 +119,10 @@ export function compositionArgs(doc: CompositionDoc, media: Record<string, Media
     g.push(`[${k}:v]trim=start=${f3(it.in)}:end=${f3(it.out)},setpts=PTS-STARTPTS[t${i}]`);
     g.push(itemPicture(it, i, `t${i}`, m, W, H, fps));
     const len = length(it);
-    if (m.has_audio) {
-      const tempo = atempoChain(it.speed);
-      g.push(`[${k}:a]atrim=start=${f3(it.in)}:end=${f3(it.out)},asetpts=PTS-STARTPTS${tempo ? "," + tempo : ""},volume=${f3(it.volume)},aformat=sample_rates=44100:channel_layouts=stereo,apad=whole_dur=${f3(len)},atrim=end=${f3(len)}[a${i}]`);
+    const h = heard[i] ?? it, ka = index.get(h.media)!, ma = media[h.media];
+    if (ma?.has_audio) {
+      const tempo = atempoChain(h.speed);
+      g.push(`[${ka}:a]atrim=start=${f3(h.in)}:end=${f3(h.in + len * h.speed)},asetpts=PTS-STARTPTS${tempo ? "," + tempo : ""},volume=${f3(h.volume)},aformat=sample_rates=44100:channel_layouts=stereo,apad=whole_dur=${f3(len)},atrim=end=${f3(len)}[a${i}]`);
     } else {
       g.push(`anullsrc=r=44100:cl=stereo,atrim=end=${f3(len)}[a${i}]`);
     }

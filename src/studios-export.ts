@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { mainTrack, type CompositionDoc, type TextItem, type VideoItem } from "./composition.js";
+import { mainTrack, resolveTakes, type CompositionDoc, type TextItem, type VideoItem } from "./composition.js";
 import { compositionArgs, type MediaFacts } from "./studios-render.js";
 import { FONTS, type FontInfo } from "./caption-engine.js";
 import { ffmpeg, probeLocal } from "./studio-clips.js";
@@ -130,7 +130,7 @@ export async function exportProject(sb: SupabaseClient, id: string, deps: Export
       dir = await mkdtemp(join(tmpdir(), "studios-"));
 
       // every file the timeline plays, fetched once
-      const used = new Set<string>([...(mainTrack(comp)?.items ?? []).map((i) => i.media), ...comp.tracks.filter((t) => t.kind === "audio").flatMap((t) => (t.items as any[]).map((a) => a.media))]);
+      const used = new Set<string>([...(mainTrack(comp)?.items ?? []).map((i) => i.media), ...(mainTrack(resolveTakes(comp))?.items ?? []).map((i) => i.media), ...comp.tracks.filter((t) => t.kind === "audio").flatMap((t) => (t.items as any[]).map((a) => a.media))]);
       const media: Record<string, MediaFacts> = {};
       for (const mid of used) {
         const m = comp.media[mid];
