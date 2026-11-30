@@ -48,3 +48,16 @@ test("a whole-doc save after an undo keeps the project's files and frame", async
   assert.throws(() => checkWhole(cur, { ...edited, canvas: { ...edited.canvas, w: 4000 } }), (e: any) => e.code === "bad_doc");
   assert.throws(() => checkWhole(cur, { v: 1 }), (e: any) => e.code === "bad_doc");
 });
+
+test("a take sync reads only columns studio_jobs has", async () => {
+  const { TAKE_JOB_COLS } = await import("../src/studio-studios.js");
+  const { readFileSync, readdirSync } = await import("node:fs");
+  // every column named in a CREATE TABLE or ADD COLUMN for studio_jobs across the migrations
+  const sql = readdirSync("migrations").map((f) => readFileSync(`migrations/${f}`, "utf8")).join("\n");
+  const create = /CREATE TABLE IF NOT EXISTS public\.studio_jobs\s*\(([\s\S]*?)\n\);/.exec(sql)?.[1] ?? "";
+  const cols = new Set([...create.matchAll(/^\s*([a-z_]+)\s+[a-z]/gm)].map((m) => m[1]));
+  for (const m of sql.matchAll(/ALTER TABLE public\.studio_jobs[\s\S]*?;/g)) for (const c of m[0].matchAll(/ADD COLUMN (?:IF NOT EXISTS )?([a-z_]+)/g)) cols.add(c[1]);
+  assert.ok(cols.size > 5, "studio_jobs columns found");
+  for (const c of TAKE_JOB_COLS.split(",")) assert.ok(cols.has(c), `studio_jobs has no column ${c}`);
+  assert.ok(!cols.has("error"));
+});
