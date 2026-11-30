@@ -82,6 +82,17 @@ export const SHOP_QUALITIES: ShopQuality[] = [
 ];
 export const qualityById = (id: unknown) => SHOP_QUALITIES.find((q) => q.id === id) ?? SHOP_QUALITIES[1];
 export const SHOP_LIMITS = { refs: 4, photos_kept: 5, variants: 6, source_seconds: 90, words: 60 };
+/** Words a person says naturally in `seconds` (about 2.4 a second, leaving room to breathe and show the product). */
+export const wordBudget = (seconds: number) => Math.floor(seconds * 2.4);
+/** A spoken line cut back to whole sentences inside the budget (never mid-sentence). */
+export function fitLine(line: string, seconds: number): string {
+  const max = wordBudget(seconds), words = line.split(/\s+/).filter(Boolean);
+  if (words.length <= max) return line;
+  const sentences = line.match(/[^.!?]+[.!?]+["\u201d]?\s*/g) ?? [line];
+  let out = "";
+  for (const x of sentences) { const next = (out + x).trim(); if (next.split(/\s+/).length > max) break; out = next + " "; }
+  return out.trim() || words.slice(0, max).join(" ");
+}
 
 /** What a run costs us and what it sells for (the provider's rate card, at Seedance's margin, the 50 % floor). */
 export function shopPrice(plans: PlanLike[], quality: ShopQuality, seconds: number, withVideo: boolean, env: Env = process.env): { usd: number; credits: number } {
@@ -181,16 +192,17 @@ const VARIANT_SCHEMA = {
     line: { type: "string", description: "what the person says, presenter voice ('this…', 'look at…'), never claiming they used it for weeks; empty when nobody speaks" },
     person: { type: "string", description: "who is on screen: age range, look, hair, clothes and colours, in one sentence; 'hands only' for POV and unboxing. Never a doctor, nurse, lab coat, scrubs, uniform, or a real or famous person" },
     setting: { type: "string", description: "the real place, in one sentence, different for every variant" },
-    beats: { type: "array", minItems: 2, maxItems: 8, items: { type: "object", additionalProperties: false, required: ["from", "to", "shot"], properties: { from: { type: "number" }, to: { type: "number" }, shot: { type: "string", description: "framing + what happens, one sentence" } } } },
+    beats: { type: "array", description: "2-6 beats that cover the whole length", items: { type: "object", additionalProperties: false, required: ["from", "to", "shot"], properties: { from: { type: "number" }, to: { type: "number" }, shot: { type: "string", description: "framing + what happens, one sentence" } } } },
     caption: { type: "string", description: "the TikTok caption: one short line that makes people tap the product, then 3-5 hashtags including #tiktokshop" },
     sound: { type: "string", description: "the real sounds heard (room tone, the product's own sounds); never music" },
   },
 };
+// Structured output takes no minItems/maxItems (Claude refuses them, seen Nov 30 2026): counts are capped in code.
 const PLAN_SCHEMA = {
   type: "object", additionalProperties: false, required: ["read", "variants"],
   properties: {
     read: { type: "string", description: "for a remake: the winning video in 2-3 sentences (what happens, why it works); otherwise empty" },
-    variants: { type: "array", minItems: 1, maxItems: SHOP_LIMITS.variants, items: VARIANT_SCHEMA },
+    variants: { type: "array", description: "exactly the number of variants asked for", items: VARIANT_SCHEMA },
   },
 };
 /** Beats cleaned to the length: in order, inside 0..seconds, the last one ending exactly at the end. */
@@ -213,7 +225,8 @@ export function cleanBeats(raw: any, seconds: number): Beat[] {
 const UNIFORM = /\b(doctor|dr\.|physician|nurse|surgeon|dentist|pharmacist|dermatologist|lab ?coat|scrubs|stethoscope|clinic(al)?|medical professional|white coat)\b/gi;
 export function cleanVariant(raw: any, seconds: number, format: ShopFormat): ShopVariant {
   const person = clean(raw?.person, 300).replace(UNIFORM, "").replace(/\s+/g, " ").trim() || (format.id === "pov" || format.id === "unbox" ? "hands only" : "a friendly person in everyday clothes");
-  const line = clean(raw?.line, 320) || null;
+  const said = clean(raw?.line, 320);
+  const line = said ? fitLine(said, seconds) : null;
   return {
     title: clean(raw?.title, 40) || format.title,
     hook: clean(raw?.hook, 70).replace(/[#@]/g, ""),
@@ -248,7 +261,7 @@ export async function planVariants(deps: Deps & { claude?: (body: any) => Promis
     f.colour ? `Main colour: ${f.colour}.` : null, f.label_text ? `Label words: ${f.label_text}.` : null,
     `Format: ${p.format.title}. ${p.format.recipe}`,
     p.cast ? `The person is always ${p.cast.name} (${p.cast.line}); describe their clothes and the place, not their face.` : null,
-    `Length: exactly ${p.seconds} seconds. Write ${n} variant${n === 1 ? "" : "s"}.`,
+    `Length: exactly ${p.seconds} seconds. Write ${n} variant${n === 1 ? "" : "s"}. A spoken line has at most ${wordBudget(p.seconds)} words.`,
     p.notes ? `The seller's notes (follow them unless they break a rule): ${p.notes}` : null,
   ].filter(Boolean).join("\n") });
   if (p.source) {
@@ -269,18 +282,19 @@ export async function planVariants(deps: Deps & { claude?: (body: any) => Promis
 // The prompt (ours, built on the server from the plan; never more than 2,500 characters)
 // ---------------------------------------------------------------------------------------------------
 export function compilePrompt(v: ShopVariant, facts: ProductFacts, format: ShopFormat, seconds: number, o: { remake: boolean; withVideo: boolean; cast: boolean; refs: number }): string {
+  const end = (t: string) => t.trim().replace(/[.;,\s]+$/, "");
   const product = [facts.name, facts.colour ? `(${facts.colour})` : null, facts.label_text ? `with the label "${facts.label_text.slice(0, 80)}"` : null].filter(Boolean).join(" ");
-  const who = o.cast ? `The person is the one in the first reference image: keep their face, hair and build exactly. They wear: ${v.person}.` : v.person === "hands only" ? "Only hands and forearms are seen, natural skin, no rings or nail art that hides the product." : `Person: ${v.person}.`;
+  const who = o.cast ? `The person is the one in the first reference image: keep their face, hair and build exactly. They wear: ${end(v.person.replace(/^[A-Z][a-z]+,\s*/, ""))}.` : v.person === "hands only" ? "Only hands and forearms are seen, natural skin, no rings or nail art that hides the product." : `Person: ${end(v.person)}.`;
   const refs = o.cast ? `the other ${Math.max(1, o.refs)} reference image${o.refs === 1 ? "" : "s"}` : `the ${o.refs > 1 ? `${o.refs} reference images` : "reference image"}`;
   const head = `Create a ${seconds}-second, 9:16 photorealistic smartphone UGC video${o.remake && o.withVideo ? " matching the reference video's shot order, framing and quick hard cuts" : ", handheld, with quick hard cuts between beats"}. ${format.id === "remake" ? "" : format.recipe}`;
   const keep = `Preserve the EXACT product from ${refs}: ${product}. Same shape, size, proportions, colour, material, label text and count in every shot; never invent text, logos, glow or extra products.`;
   const beats = v.beats.map((b) => `${b.from.toFixed(1)}-${b.to.toFixed(1)}s: ${b.shot}`).join("\n");
   const said = v.line ? `Spoken to camera, in a natural, upbeat American voice, clearly: "${v.line}"` : "Nobody speaks.";
-  const tail = `Sound: ${v.sound}; no music, no narration other than the spoken line. Natural practical movement, realistic contact and gravity, consistent product geometry. No captions, no subtitles, no on-screen text, no watermark, no end card.`;
-  const parts = [head.trim(), who, `Setting: ${v.setting}.`, keep, beats, said, tail];
+  const tail = `Sound: ${end(v.sound)}; no music, no narration other than the spoken line. Natural practical movement, realistic contact and gravity, consistent product geometry. No captions, no subtitles, no on-screen text, no watermark, no end card.`;
+  const parts = [head.trim(), who, `Setting: ${end(v.setting)}.`, keep, beats, said, tail];
   let text = parts.join("\n\n");
   // over the limit: shorten the beats' words first, then the rest
-  if (text.length > 2500) text = [head.trim(), who, `Setting: ${v.setting}.`, keep, v.beats.map((b) => `${b.from.toFixed(1)}-${b.to.toFixed(1)}s: ${b.shot.slice(0, 140)}`).join("\n"), said, tail].join("\n\n");
+  if (text.length > 2500) text = [head.trim(), who, `Setting: ${end(v.setting)}.`, keep, v.beats.map((b) => `${b.from.toFixed(1)}-${b.to.toFixed(1)}s: ${b.shot.slice(0, 140)}`).join("\n"), said, tail].join("\n\n");
   return text.slice(0, 2500);
 }
 

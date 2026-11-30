@@ -122,3 +122,15 @@ test("the overlay: the hook for its first seconds and the AI note, TikTok's text
   assert.equal(done, false, "a missing file never throws, the clip is kept as it is");
   assert.ok(args.includes("-vf"));
 });
+
+test("spoken lines fit their length: whole sentences inside about 2.4 words a second; prompt punctuation is clean", async () => {
+  const { fitLine, wordBudget } = await import("../src/studio-tiktok-shop.js");
+  assert.equal(wordBudget(12), 28); assert.equal(wordBudget(15), 36);
+  const long = "Look at this. It's a fleece hood that pulls up over your head, face and neck. Here's the drawstring, here's the little M patch, and it just cinches down like this. Fleece outside, sherpa lining inside.";
+  const fit = fitLine(long, 12);
+  assert.ok(fit.split(/\s+/).length <= 28); assert.match(fit, /^Look at this\. It's a fleece hood/); assert.match(fit, /\.$/);
+  assert.equal(fitLine("Short and sweet.", 10), "Short and sweet.");
+  const v = cleanVariant({ ...variant, person: "Lena, a woman in her 30s, black vest.", setting: "a truck cab.", sound: "wind.", line: long }, 12, formatById("presenter")!);
+  const p = compilePrompt(v, facts, formatById("presenter")!, 12, { remake: false, withVideo: false, cast: true, refs: 2 });
+  assert.doesNotMatch(p, /\.\./); assert.match(p, /They wear: a woman in her 30s, black vest\./); assert.match(p, /Sound: wind; no music/);
+});
