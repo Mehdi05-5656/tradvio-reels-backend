@@ -38,3 +38,13 @@ test("a save applies the ops with the shared engine and refuses a result that wo
   const broken = { ...upload(), media: {} };
   assert.throws(() => applySave(broken, []), (e: any) => e.code === "bad_result" && e.status === 422);
 });
+
+test("a whole-doc save after an undo keeps the project's files and frame", async () => {
+  const { checkWhole } = await import("../src/studio-studios.js");
+  const cur = upload();
+  const edited = applySave(cur, [{ op: "split", item: "v1", t: 5 }]);
+  assert.equal(mainTrack(checkWhole(cur, edited)).items.length, 2);
+  assert.throws(() => checkWhole(cur, { ...edited, media: { ...edited.media, m2: { key: "someone-else/file.mp4", seconds: 9, width: 1, height: 1, fps: 30, has_audio: true } } }), (e: any) => e.code === "bad_media");
+  assert.throws(() => checkWhole(cur, { ...edited, canvas: { ...edited.canvas, w: 4000 } }), (e: any) => e.code === "bad_doc");
+  assert.throws(() => checkWhole(cur, { v: 1 }), (e: any) => e.code === "bad_doc");
+});

@@ -38,6 +38,17 @@ export function compositionOf(p: { composition: CompositionDoc | null; doc: any 
   return fromClipDoc(p.doc);
 }
 
+/** A whole doc sent after an undo past the last save: it must be a composition over exactly the stored media (a person
+ *  can rearrange, never point at a file the project did not already have), and it must still render. */
+export function checkWhole(current: CompositionDoc, raw: unknown): CompositionDoc {
+  const d = raw as CompositionDoc;
+  if (!d || typeof d !== "object" || d.v !== 2 || d.kind !== "composition" || !Array.isArray(d.tracks)) throw new StudiosError("bad_doc", "That is not a video project");
+  if (JSON.stringify(d.media) !== JSON.stringify(current.media)) throw new StudiosError("bad_media", "A save can't change which files the project uses", 422);
+  if (JSON.stringify(d.canvas) !== JSON.stringify(current.canvas)) throw new StudiosError("bad_doc", "A save can't change the frame", 422);
+  if (JSON.stringify(d).length > 400_000) throw new StudiosError("too_big", "That project is too big to save", 413);
+  return applySave(d, []);
+}
+
 /** Apply a save's ops to the stored composition; the result must still render (composition.ts problems). */
 export function applySave(current: CompositionDoc, ops: Op[]): CompositionDoc {
   const next = applyAll(current, ops);
@@ -78,7 +89,15 @@ export function registerStudios(app: Express, sbFn: () => SupabaseClient, deps: 
   const view = async (sb: SupabaseClient, p: any) => {
     let preview_url: string | null = null;
     if (p.preview_key) { const s = await sb.storage.from("studio-outputs").createSignedUrl(p.preview_key, 3600); preview_url = s.data?.signedUrl ?? null; }
-    return { id: p.id, asset_id: p.asset_id, tool: p.tool, rev: p.composition_rev, composition: compositionOf(p), preview_url, updated_at: p.updated_at };
+    // every file the project uses, as a link the browser can play (the main recording through its light preview copy)
+    const comp = compositionOf(p), media_urls: Record<string, string> = {};
+    for (const [mid, m] of Object.entries(comp.media)) {
+      if (mid === "m1" && preview_url) { media_urls[mid] = preview_url; continue; }
+      if (!m.key) continue;
+      const s = await sb.storage.from(m.bucket === "studio-uploads" ? "studio-uploads" : "studio-outputs").createSignedUrl(m.key, 3600);
+      if (s.data?.signedUrl) media_urls[mid] = s.data.signedUrl;
+    }
+    return { id: p.id, asset_id: p.asset_id, tool: p.tool, rev: p.composition_rev, composition: comp, preview_url, media_urls, updated_at: p.updated_at };
   };
 
   app.get("/api/studio/studios/:id", async (req, res) => {
@@ -92,8 +111,8 @@ export function registerStudios(app: Express, sbFn: () => SupabaseClient, deps: 
       const sb = sbFn(), body = req.body ?? {};
       const p = await load(sb, u, req.params.id);
       if (Number(body.rev) !== p.composition_rev) return res.status(409).json({ error: "stale_revision", detail: "This video was changed somewhere else", project: await view(sb, p) });
-      const ops = checkOps(body.ops);
-      const next = applySave(compositionOf(p), ops);
+      const ops = checkOps(body.ops ?? []);
+      const next = body.composition != null ? checkWhole(compositionOf(p), body.composition) : applySave(compositionOf(p), ops);
       const rev = p.composition_rev + 1;
       const up = await sb.from("studio_projects").update({ composition: next, composition_rev: rev, updated_at: new Date().toISOString() })
         .eq("id", p.id).eq("user_id", u).eq("composition_rev", p.composition_rev).select(COLS).maybeSingle();
@@ -103,6 +122,7 @@ export function registerStudios(app: Express, sbFn: () => SupabaseClient, deps: 
       const surface = ["studios", "assistant", "connector", "batch"].includes(body.surface) ? body.surface : "studios";
       const rows = ops.slice(0, 50).map((o) => ({ user_id: u, project_id: p.id, session: typeof body.session === "string" ? body.session.slice(0, 64) : null, device, surface,
         op: `studios.${o.op}`, from_value: null, to_value: o as any, at_s: null, rev, ctx: { tool: p.tool, kind: "composition" } }));
+      if (body.composition != null) rows.push({ user_id: u, project_id: p.id, session: typeof body.session === "string" ? body.session.slice(0, 64) : null, device, surface, op: "studios.undo_save", from_value: null, to_value: null, at_s: null, rev, ctx: { tool: p.tool, kind: "composition" } });
       if (rows.length) { const e = await sb.from("studio_edit_events").insert(rows); if (e.error) log(`[studios] edit events not kept for ${p.id}: ${String(e.error.message).slice(0, 120)}`); }
       res.json(await view(sb, up.data));
     } catch (e) { fail(res, e); }
