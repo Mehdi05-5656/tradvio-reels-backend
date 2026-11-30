@@ -42,7 +42,10 @@ export function shape(name: string, j: any, args: Record<string, any> = {}): any
       const d = (t: number) => new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(new Date(t)), t = Date.parse(iso);
       const hm = new Date(t).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: tz });
       const dd = Math.round((Date.parse(d(t)) - Date.parse(d(now0))) / 86_400_000);
-      return dd === 0 ? `today ${hm}` : dd === 1 ? `tomorrow ${hm}` : `${new Date(t).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: tz })}, ${hm}`;
+      const date = new Date(t).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: tz });
+      // before 5 AM "today" and "tomorrow" are read both ways: the date goes with them
+      const early = Number(new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", hourCycle: "h23" }).format(new Date(now0))) < 5;
+      return dd === 0 ? `today${early ? ` (${date})` : ""} ${hm}` : dd === 1 ? `tomorrow${early ? ` (${date})` : ""} ${hm}` : `${date}, ${hm}`;
     };
     // a waiting post in few words (a page of 50 must fit): no picture link, live links or status (all are waiting)
     const slimPost = (p: any) => lean({ id: p.id, when: day(p.schedule_at) ?? "now", local: local(p.schedule_at), to: who(p), caption: short(p.caption, 100), video: p.asset_id ? `f:${p.asset_id}` : p.job_id ? `r:${p.job_id}` : undefined, auto_reply: p.options?.autoreply?.keywords ?? p.options?.autoreply?.keyword, sending: p.status === "sending" || undefined });

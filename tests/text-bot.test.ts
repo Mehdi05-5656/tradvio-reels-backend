@@ -1043,3 +1043,29 @@ test("texted posts go into the account's own Post page project (else its Up next
   const out = await execute(api as any, p, { now, timezone: "America/Los_Angeles" });
   assert.ok(!/null/.test(out.text), out.text); assert.match(out.text, /in the background/);
 });
+
+test("weekly review Nov 30: a caption-only change says the caption was saved, not 'New times'; before 5 AM today/tomorrow carry the date", async () => {
+  const { when } = await import("../src/text-bot/actions.js");
+  const { shape } = await import("../src/text-bot/shape.js");
+  const api = mockApi(), now = Date.parse("2026-11-26T14:00:00Z"), tz = "America/Los_Angeles";
+  const mk = (n: number) => ({ ...api.data.posts[0], id: `00000000-0000-4000-8000-00000000009${n}`, caption: `Comment GO ${n}`, schedule_at: "2026-11-27T18:45:00.000Z", updated_at: "u" });
+  api.data.posts.push(mk(1), mk(2));
+  const caps = await preparePostChange(ctxOf(api, { now, timezone: tz, recentUserText: ['put "GO" in quotes'] }), { post_id: "", changes: [{ post_id: mk(1).id, caption: 'Comment "GO" 1' }, { post_id: mk(2).id, caption: 'Comment "GO" 2' }] } as any);
+  const out = await execute(api as any, caps, { now, timezone: tz });
+  assert.equal(out.text, "Changed all 2. New captions saved on 2."); assert.ok(!/New times/.test(out.text));
+  const one = await preparePostChange(ctxOf(api, { now, timezone: tz }), { post_id: mk(1).id, new_time: "2026-11-26T20:00:00-08:00" });
+  assert.equal((await execute(api as any, one, { now, timezone: tz })).text, "Changed. It now goes out today 8:00 PM.");
+  // 12:46 AM Friday Nov 27 Pacific: "tomorrow" names Saturday's date; in the afternoon it stays short
+  const late = Date.parse("2026-11-27T08:46:00Z");
+  assert.equal(when("2026-11-28T18:45:00Z", tz, late), "tomorrow (Sat, Nov 28) 10:45 AM");
+  assert.equal(when("2026-11-27T18:45:00Z", tz, late), "today (Fri, Nov 27) 10:45 AM");
+  assert.equal(when("2026-11-27T18:45:00Z", tz, now), "tomorrow 10:45 AM");
+  const s = shape("posts", { posts: [mk(1)] }, { _tz: tz, _now: late });
+  assert.equal(s.waiting[0].local, "today (Fri, Nov 27) 10:45 AM");
+  assert.equal(shape("posts", { posts: [mk(1)] }, { _tz: tz, _now: now }).waiting[0].local, "tomorrow 10:45 AM");
+});
+
+test("weekly review Nov 30: the instructions count waiting posts from the lookup's total and give the pricing link when there is no plan", () => {
+  assert.match(SYSTEM, /waiting_matching \(or waiting_total\), never by counting/);
+  assert.match(SYSTEM, /https:\/\/app\.clone8\.io\/#studio\/pricing/);
+});

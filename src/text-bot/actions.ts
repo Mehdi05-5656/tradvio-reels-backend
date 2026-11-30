@@ -25,12 +25,17 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const short = (v: unknown, n: number) => { const s = String(v ?? "").replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim(); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
 const num = (v: unknown): number | null => { const n = Number(v); return typeof v !== "boolean" && v !== null && v !== "" && Number.isFinite(n) ? n : null; };
 export const today = (now: number, tz: string) => new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(now));
+/** between midnight and 5 AM where the person is */
+export const smallHours = (now: number, tz: string) => Number(new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", hourCycle: "h23" }).format(new Date(now))) < 5;
 export function when(iso: string | number, tz: string, now = Date.now()): string {
   const d = new Date(iso), day = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" });
   const t = new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" }).format(d);
   const dd = day.format(d), t0 = day.format(new Date(now)), t1 = day.format(new Date(now + 86400_000));
-  const label = dd === t0 ? "today" : dd === t1 ? "tomorrow" : new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "short", month: "short", day: "numeric" }).format(d);
-  return `${label} ${t}`;
+  const date = new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "short", month: "short", day: "numeric" }).format(d);
+  const label = dd === t0 ? "today" : dd === t1 ? "tomorrow" : date;
+  // after midnight "tomorrow" is read both ways (a customer at 12:46 AM meant the day just begun), so before 5 AM the
+  // question names the date too
+  return label !== date && smallHours(now, tz) ? `${label} (${date}) ${t}` : `${label} ${t}`;
 }
 const refusal = (r: Reply): string => short(r.json?.detail ?? r.json?.message ?? r.json?.error ?? `Clone8 answered ${r.status}`, 300);
 const BIG_POSTS = 10, BIG_CREDITS = 500;
@@ -630,7 +635,14 @@ export async function execute(api: Api, p: Pending, o: { now: number; timezone: 
         r.json?.queued ? (typeof r.json.queued === "number" ? `${num(r.json.queued)} more are being sent in the background.` : "They are being sent to the network in the background; each shows on the Post page once it's there.") : "", failed.length ? `${failed.length} did not go out: ${short(failed[0].error, 120)}` : "", skipped.length ? `Left out: ${skipped.map((x) => `${short(x.platform ?? x.group ?? "an account", 30)} (${short(x.reason, 30)})`).join(", ")}.` : "", autoReplyLine(r.json?.autoreply, !!s.body?.autoreply, !!r.json?.queued)].filter(Boolean).join(" ");
     }
     if (p.kind === "edit" && s.method === "POST") out.project = { id: p.meta?.project_id, asset_id: p.meta?.asset_id ?? null, job_id: p.meta?.job_id ?? null, rev: Number(p.meta?.rev) || 0, name: String(p.meta?.name ?? "your clip") };
-    if (p.kind === "post_change") { const at = r.json?.post?.schedule_at; if (at) moved.push(when(at, o.timezone, o.now)); out.text = p.steps.length === 1 ? `Changed.${at ? ` It now goes out ${moved[0]}.` : ""}` : `Changed all ${p.steps.length}.${moved.length ? ` New times: ${moved.join(", ")}.` : ""}`; }
+    if (p.kind === "post_change") {
+      // what the reply says is what changed: a new caption alone is not "New times" (a customer's caption fix, Nov 27 2026)
+      const retimed = !!body?.schedule_at, at = retimed ? r.json?.post?.schedule_at : null;
+      moved.push(at ? when(at, o.timezone, o.now) : "");
+      const times = moved.filter(Boolean), caps = p.steps.filter((x) => typeof x.body?.caption === "string").length, titles = p.steps.filter((x) => typeof x.body?.youtube_title === "string").length;
+      const also = [caps ? (caps === 1 ? "New caption saved." : `New captions saved on ${caps}.`) : "", titles ? (titles === 1 ? "New YouTube title saved." : `New YouTube titles saved on ${titles}.`) : ""].filter(Boolean).join(" ");
+      out.text = [p.steps.length === 1 ? `Changed.${times[0] ? ` It now goes out ${times[0]}.` : ""}` : `Changed all ${p.steps.length}.${times.length ? ` New times: ${times.join(", ")}.` : ""}`, also].filter(Boolean).join(" ");
+    }
   }
   if (!out.text) out.text = p.kind === "job" ? `Started: ${p.meta?.summary ?? "your run"}. I'll send it here when it's ready.` : p.kind === "post_cancel" ? `Cancelled ${p.steps.length === 1 ? "it" : `all ${p.steps.length}`}.` : p.kind === "edit" ? "Saved. Making the edited clip now; I'll send it here when it's ready (usually under a minute)." : p.kind === "job_cancel" ? "Cancelled; the credits are back." : p.kind === "caption_read" ? "Watching now; ask me for the captions in a minute." : p.kind === "autoreply" ? `The auto-reply is on.${p.meta?.paused ? ` The old ${p.meta.paused === 1 ? "one is" : `${p.meta.paused} are`} paused.` : ""}` : p.kind === "autoreply_switch" ? (Number(p.meta?.n) > 1 ? `${p.meta?.on ? "All back on" : "Paused all"} ${p.meta?.n}.` : p.meta?.on ? "It's back on." : "Paused.") : "Done.";
   return out;

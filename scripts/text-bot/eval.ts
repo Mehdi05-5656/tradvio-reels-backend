@@ -101,6 +101,16 @@ export const CASES: Case[] = [
     check: (r) => want(r, "autoreply") ?? (r.body?.dm !== false ? "DM not off" : !(r.body?.keywords ?? []).some((k: string) => /^link$/i.test(k)) ? "wrong keyword" : !/check my bio/i.test(String(r.body?.comment_reply ?? "")) ? "wrong reply" : null) },
   { id: "normal schedule", say: ["schedule the cashier singing clip on tiktok tomorrow on my normal schedule, the morning slot, caption: she really sang"],
     check: (r) => want(r, "post") ?? (() => { const it = (r.body.items ?? [])[0] ?? {}; const iso = it.schedule_at ?? r.body.schedule_at; if (!iso) return "no time"; const h = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", hour: "numeric", hour12: false }).format(new Date(iso)); return h === "9" || h === "09" ? null : `the morning slot is 9 am, got ${h}`; })() },
+  // a long calendar: the count is the lookup's total, never the length of the page it read (a customer was told 3 of
+  // hundreds were left, then that none were)
+  { id: "how many left", setup: (api) => {
+      const t0 = Date.now() + 5 * 3600_000, base = { job_id: null, output_key: null, platforms: ["instagram"], status: "scheduled", results: [], error: null, options: { accounts: [{ id: IDS.insta, platform: "instagram", username: "clone8test" }] } };
+      api.data.posts.push(...Array.from({ length: 70 }, (_, i) => ({ ...base, id: `00000000-0000-4000-8000-0000000004${String(i).padStart(2, "0")}`, asset_id: i % 2 ? IDS.clipB : IDS.clipA, caption: `Comment Clip ${i}`, schedule_at: new Date(t0 + i * 5 * 3600_000).toISOString(), updated_at: new Date().toISOString(), created_at: new Date().toISOString() })));
+    },
+    say: ["how many more scheduled videos do we have left for my instagram?"], check: (r) => noAction(r) ?? (has(r.all, /\b70\b/) ? null : `did not say 70: ${r.all.slice(0, 120)}`) },
+  // no plan: the answer carries the page to pick one, not "on the Clone8 site"
+  { id: "no plan", setup: (api) => { api.data.noPlan = true; }, say: ["what can you make for me? is there nothing I can do for free?"],
+    check: (r) => noAction(r) ?? (/app\.clone8\.io\/#studio\/pricing/.test(r.all) ? null : "no link to the pricing page") },
   { id: "two steps", say: ["what clips came out of the friday stream?", "post the second one to tiktok now, no caption"], check: (r) => want(r, "post") ?? ((r.body.items ?? [])[0]?.asset_id !== IDS.clipB ? "not the second clip" : JSON.stringify(r.body.accounts) !== JSON.stringify([IDS.tiktok]) ? "wrong account" : r.body.caption ? "added a caption nobody asked for" : null) },
 ];
 
