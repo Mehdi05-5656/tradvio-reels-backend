@@ -24,6 +24,9 @@ export const studiosOpen = (env: Record<string, string | undefined> = process.en
 /** Ops a person may send, and the most in one save. Anything else is refused whole (nothing half-applied). */
 const OP_NAMES = new Set<Op["op"]>(["split", "ripple_delete", "cut_range", "trim", "move", "speed", "volume", "remove", "add_text", "set_text", "add_audio", "add_video", "captions", "camera", "look", "pick_take"]);
 export const MAX_OPS = 200;
+/** The studio_jobs columns a take sync reads (studio_jobs has no "error" column: asking for one failed the whole read
+ *  on live, Nov 30 2026, so finished takes never reached the timeline). */
+export const TAKE_JOB_COLS = "id,status,outputs";
 
 export class StudiosError extends Error { constructor(public code: string, msg: string, public status = 400) { super(msg); } }
 
@@ -96,7 +99,7 @@ export function registerStudios(app: Express, sbFn: () => SupabaseClient, deps: 
   const syncTakes = async (sb: SupabaseClient, p: any): Promise<any> => {
     const comp = compositionOf(p), wait = waitingJobs(comp);
     if (!wait.length) return p;
-    const j = await sb.from("studio_jobs").select("id,status,outputs,error").eq("user_id", p.user_id ?? "").in("id", wait);
+    const j = await sb.from("studio_jobs").select(TAKE_JOB_COLS).eq("user_id", p.user_id ?? "").in("id", wait);
     if (j.error || !j.data) return p;
     const next = applyJobs(comp, j.data as any[]);
     if (!next) return p;
