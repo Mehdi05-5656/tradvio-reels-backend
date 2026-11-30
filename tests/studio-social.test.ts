@@ -359,9 +359,14 @@ test("captions: frames and speech go to Claude with a JSON schema (no forced too
   await assert.rejects(draftCaption(sb, ANN, { job_id: JOB, output_key: "x", platforms: [] }, { env: {}, fetch: fetchFn }), (e: any) => e.code === "captions_off");
   const t0 = 1_000_000;
   // 300 an hour: a batch read once, then re-written from the notes (Nov 23 2026)
-  for (let i = 0; i < 300; i++) assert.equal(allowCaption("rate-user", t0 + i), true);
-  assert.equal(allowCaption("rate-user", t0 + 301), false);
-  assert.equal(allowCaption("rate-user", t0 + 3600_001 + 301), true, "the hour rolls over");
+  for (let i = 0; i < 1000; i++) assert.equal(allowCaption("rate-user", t0 + i), true);
+  assert.equal(allowCaption("rate-user", t0 + 1001), false, "a 371-video board fits; 1,000 an hour is the wall");
+  assert.equal(allowCaption("rate-user", t0 + 1001, "chat"), true, "the chat's answers are counted apart");
+  const { captionWaitMinutes, captionLimitText } = await import("../src/studio-captions.js");
+  assert.equal(captionWaitMinutes("rate-user", t0 + 1001), 60);
+  assert.equal(captionWaitMinutes("rate-user", t0 + 30 * 60_000), 30);
+  assert.match(captionLimitText("rate-user", t0 + 30 * 60_000), /1,000 an hour.*about 30 min/);
+  assert.equal(allowCaption("rate-user", t0 + 3600_001 + 1001), true, "the hour rolls over");
 });
 
 test("routes: a send the service never answers is kept as unconfirmed, never sent again; a TikTok-only delivery merges", async () => {

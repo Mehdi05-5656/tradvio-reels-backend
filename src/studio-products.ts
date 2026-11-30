@@ -19,12 +19,12 @@ import { claudeJson } from "./studio-clips.js";
 import { checkUpload } from "./studio-limits.js";
 import { toJpeg } from "./studio-characters.js";
 import { safeUrl } from "./text-bot/intake.js";
-import { fetchTikTokShopProduct, isTikTokShopUrl, ShopError } from "./studio-shop.js";
+import { fetchTikTokShopProduct, imageSize, isTikTokShopUrl, ShopError } from "./studio-shop.js";
 import { productResults } from "./studio-product-results.js";
 import { command } from "./video-render.js";
 import { soundEffect, replaceAudio } from "./studio-eleven.js";
 import { recordCost } from "./studio-costs.js";
-import { CATEGORY_LABEL, LookError, PRODUCT_CATEGORIES, fitsCategory, lookById, lookChoices, lookRequest, lookSfx, looksFor, publicLook, type ProductCategory, type ProductFacts } from "./studio-product-looks.js";
+import { CATEGORY_LABEL, LookError, PRODUCT_CATEGORIES, fitsCategory, lookById, lookChoices, lookOffered, lookRequest, lookSfx, looksFor, publicLook, type ProductCategory, type ProductFacts } from "./studio-product-looks.js";
 
 type Deps = { env?: Record<string, string | undefined>; log?: (line: string) => void; fetch?: typeof fetch };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -184,6 +184,8 @@ export function readShopPage(html: string, base: string): { image: string | null
   title = title ?? meta("og:title") ?? (/<title[^>]*>([^<]+)<\/title>/i.exec(html)?.[1] ?? null);
   text = text ?? meta("og:description") ?? meta("description");
   price = price ?? (meta("product:price:amount") ? `${meta("product:price:amount")}${meta("product:price:currency") ? ` ${meta("product:price:currency")}` : ""}` : null);
+  // TikTok Shop's page carries no JSON-LD; its price sits in the page data as "real_price":"$71.49" (seen Nov 26 2026)
+  if (price == null) { const m = html.match(/"real_price":"([^"]{1,24})"/); if (m) price = m[1]; }
   if (image) { try { image = new URL(decode(image), base).toString(); } catch { image = null; } }
   return { image, title: title ? decode(title).trim() : null, text: text ? decode(text).trim() : null, price };
 }
@@ -206,7 +208,7 @@ export async function storeImage(sb: SupabaseClient, u: string, bytes: Buffer, n
 /** The request and what the job keeps, for a look on a product. Admin-only until looks have examples. */
 export async function lookQuoteRequest(sb: SupabaseClient, u: string, options: any, o: { admin: boolean }) {
   const look = lookById(options?.look);
-  if (!look || (!look.example && !o.admin)) throw new LookError("look_unknown", "That look is not offered", 404);
+  if (!look || !lookOffered(look, o.admin)) throw new LookError("look_unknown", "That look is not offered", 404);
   const productId = String(options?.product ?? "");
   if (!UUID_RE.test(productId)) throw new LookError("look_input_required", "Add your product first");
   const a = await sb.from("studio_assets").select("id,probe,status,kind").eq("id", productId).eq("user_id", u).maybeSingle();
@@ -339,17 +341,29 @@ export function registerProducts(app: Express, sbFn: () => SupabaseClient, deps:
     if (!safeUrl(url)) return res.status(400).json({ error: "product_link_invalid", detail: "Paste the full https link to the product page" });
     try {
       const f = deps.fetch ?? fetch;
-      // TikTok Shop blocks plain reads: its product comes through our scraping vendor (studio-shop.ts), Shop-safe on
-      if (isTikTokShopUrl(url)) {
-        const shop = await fetchTikTokShopProduct(d, url, u);
-        const pic = await getSafe(f, shop.images[0], IMAGE_MAX, "image/*");
-        if (!pic || !/^image\/(jpeg|png|webp)/i.test(pic.type)) throw new ProductError("product_link_no_picture", "We couldn't download the product picture from that listing. Upload a photo of it instead.", 422);
-        const sb = sbFn();
-        const id = await storeImage(sb, u, pic.bytes, shop.title ?? "TikTok Shop product");
-        const img = await loadImage(sb, u, id);
-        const facts = normalFacts({ ...(await describeProduct(d, { bytes: img.bytes, mediaType: img.mediaType }, { title: shop.title, text: shop.text }, u)), source_url: url, price: shop.price, shop: true });
-        await saveFacts(sb, u, img.row, facts);
-        return res.status(201).json({ product: await listOne(sb, { ...img.row, probe: { ...(img.row.probe ?? {}), product: facts } }) });
+      // TikTok Shop: our scraping vendor first (price, shop); if it can't read the listing, TikTok's own page often can
+      const tiktok = isTikTokShopUrl(url);
+      if (tiktok) {
+        let shop: Awaited<ReturnType<typeof fetchTikTokShopProduct>> | null = null;
+        try { shop = await fetchTikTokShopProduct(d, url, u); }
+        catch (e) { if (!(e instanceof ShopError)) throw e; console.warn(`[products] TikTok Shop vendor read failed (${e.code}); trying the page itself`); }
+        // the first real product photo: a shop logo or a thumbnail is small (live: the logo came first once)
+        let pic: Awaited<ReturnType<typeof getSafe>> = null;
+        for (const src of (shop?.images ?? []).slice(0, 5)) {
+          const got = await getSafe(f, src, IMAGE_MAX, "image/*");
+          if (!got || !/^image\/(jpeg|png|webp)/i.test(got.type)) continue;
+          const size = imageSize(got.bytes);
+          if (size && Math.min(size.w, size.h) < 400) continue;
+          pic = got; break;
+        }
+        if (shop && pic && /^image\/(jpeg|png|webp)/i.test(pic.type)) {
+          const sb = sbFn();
+          const id = await storeImage(sb, u, pic.bytes, shop.title ?? "TikTok Shop product");
+          const img = await loadImage(sb, u, id);
+          const facts = normalFacts({ ...(await describeProduct(d, { bytes: img.bytes, mediaType: img.mediaType }, { title: shop.title, text: shop.text }, u)), source_url: url, price: shop.price, shop: true });
+          await saveFacts(sb, u, img.row, facts);
+          return res.status(201).json({ product: await listOne(sb, { ...img.row, probe: { ...(img.row.probe ?? {}), product: facts } }) });
+        }
       }
       const page = await getSafe(f, url, PAGE_MAX, "text/html,application/xhtml+xml");
       if (!page || !/html/i.test(page.type)) throw new ProductError("product_link_unreadable", "That page didn't let us read it. Save a photo of the product and upload it instead.", 422);
@@ -360,7 +374,7 @@ export function registerProducts(app: Express, sbFn: () => SupabaseClient, deps:
       const sb = sbFn();
       const id = await storeImage(sb, u, pic.bytes, shop.title ?? "Product");
       const img = await loadImage(sb, u, id);
-      const facts = { ...(await describeProduct(d, { bytes: img.bytes, mediaType: img.mediaType }, { title: shop.title, text: shop.text }, u)), source_url: page.url, price: shop.price };
+      const facts = { ...(await describeProduct(d, { bytes: img.bytes, mediaType: img.mediaType }, { title: shop.title, text: shop.text }, u)), source_url: page.url, price: shop.price, ...(tiktok || isTikTokShopUrl(page.url) ? { shop: true } : {}) };
       await saveFacts(sb, u, img.row, normalFacts(facts));
       res.status(201).json({ product: await listOne(sb, { ...img.row, probe: { ...(img.row.probe ?? {}), product: normalFacts(facts) } }) });
     } catch (e) { fail(res, e); }

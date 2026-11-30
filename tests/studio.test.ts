@@ -264,6 +264,18 @@ test("routes: gate, plans, checkout, webhook idempotency, jobs and assets", asyn
   const up = await s.call("POST", "/api/studio/assets/upload-url", { name: "clip.mp4", size: 1234, type: "video/mp4" }, { "x-test-user": ANN });
   assert.equal(up.status, 200); assert.match(up.body.key, new RegExp(`^${ANN}/[0-9a-f-]{36}\\.mp4$`));
   assert.equal((await s.call("POST", "/api/studio/assets/upload-url", { name: "x.exe", size: 10, type: "" }, { "x-test-user": ANN })).body.error, "invalid_file");
+  // the same video into a named collection: uploaded again for the Library's import, handed back when the Post page asks to reuse
+  (tables.studio_collections ??= []).push({ id: "c0c0c0c0-0000-4000-8000-00000000c0c0", user_id: ANN, name: "Summer", kind: "folder" });
+  tables.studio_assets.push({ id: "dddddddd-0000-4000-8000-00000000dddd", user_id: ANN, kind: "video", name: "kept.mp4", bytes: 777, status: "ready", collection_id: null, object_key: `${ANN}/kept.mp4`, created_at: new Date().toISOString() });
+  const intoFolder = { name: "kept.mp4", size: 777, type: "video/mp4", collection_id: "c0c0c0c0-0000-4000-8000-00000000c0c0" };
+  const again = await s.call("POST", "/api/studio/assets/upload-url", intoFolder, { "x-test-user": ANN });
+  assert.equal(again.status, 200); assert.equal(again.body.existing, undefined, "an import into a folder uploads again (as before)");
+  const reused = await s.call("POST", "/api/studio/assets/upload-url", { ...intoFolder, reuse: true }, { "x-test-user": ANN });
+  assert.equal(reused.body.asset_id, "dddddddd-0000-4000-8000-00000000dddd", "asked to reuse: the copy already kept, nothing stored twice");
+  assert.equal(reused.body.existing?.id, "dddddddd-0000-4000-8000-00000000dddd");
+  assert.equal(reused.body.token, undefined, "no upload slot is made");
+  assert.equal((await s.call("POST", "/api/studio/assets/upload-url", { ...intoFolder, size: 778, reuse: true }, { "x-test-user": ANN })).body.existing, undefined, "another size is another file");
+  tables.studio_assets = tables.studio_assets.filter((a: any) => !(a.name === "kept.mp4"));
   // Plan limits (studio-limits.ts): Ann is on Creator (4,000 files, 30 GB, 40 jobs an hour). Fill the library, then the hour.
   const kept = tables.studio_assets.length;
   for (let i = 0; i < 4000; i++) tables.studio_assets.push({ id: `${i}`, user_id: ANN, kind: "video", status: i % 2 ? "ready" : "uploading", bytes: 1 });
@@ -399,7 +411,8 @@ test("routes: the trends catalog, the styles catalog through the key, and a swap
   assert.deepEqual([plans.body.tools.swap, plans.body.tools.restyle, plans.body.tools.trend, plans.body.tools.character], [true, true, true, true], "the suite opens with the key");
   assert.ok(plans.body.costs.character_image >= 4);
   const trends = await call("GET", "/api/studio/trends");
-  assert.equal(trends.body.trends[0].id, "thumbs-up"); assert.match(trends.body.trends[0].video_url, /^https:\/\/app\.clone8\.io\/trends\/thumbs-up\.mp4$/);
+  assert.equal(trends.body.trends[0].id, "thumbs-up"); assert.match(trends.body.trends[0].video_url, /^https:\/\/n0vjuejp1iev9hnr\.public\.blob\.vercel-storage\.com\/trends\/thumbs-up\.mp4$/, "the clip from the demo store (the app dropped them)");
+  assert.ok(trends.body.trends.every((t: any) => !t.draft), "a draft trend is not listed for someone who is not an admin");
   const styles = await call("GET", "/api/studio/styles"); await call("GET", "/api/studio/styles");
   assert.equal(styles.body.styles[0].name, "Knitted Yarn World"); assert.equal(styleCalls, 1, "the catalog is cached");
   const job = await call("POST", "/api/studio/jobs", { tool: "swap", asset_id: ASSET, options: { model: "full", character: "noah", prompt: "a tabby cat" } }, { "x-test-user": ANN });

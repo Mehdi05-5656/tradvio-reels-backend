@@ -8,6 +8,7 @@
 //
 // Drafts keep what someone is putting together across pages and devices; the tray is the one draft that collects
 // videos from anywhere ("Add to tray") until they are posted.
+import { BOARD_MAX_CHARS } from "./studio-post-cleanup.js";
 import { claudeBody } from "./claude-body.js";
 import type { Express, Request, Response } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -227,7 +228,8 @@ export function registerPostGroups(app: Express, sbFn: () => SupabaseClient, dep
   // Drafts: what someone is putting together. The tray (kind "tray") is one per person: videos added from anywhere.
   const cleanPayload = (v: any) => {
     const s = JSON.stringify(v ?? {});
-    if (s.length > 400_000) throw new SocialError("draft_too_large", "That draft is too large to save");
+    // a board of several hundred videos with their written captions (owner, Nov 29 2026: ~370) fits; the body limit is 5 MB
+    if (Buffer.byteLength(s, "utf8") > BOARD_MAX_CHARS) throw new SocialError("draft_too_large", "That board is too large to save; post or remove some videos");
     return JSON.parse(s);
   };
   app.get("/api/studio/post-drafts", async (req, res) => {

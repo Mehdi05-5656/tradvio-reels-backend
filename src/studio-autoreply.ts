@@ -486,9 +486,14 @@ async function noteWaiting(sb: SupabaseClient, u: string, posts: PostIn[], accou
   if (!ids.length || (!waitIds.size && !posts.some((p) => p.options?.autoreply_wait))) return;
   const now = new Date().toISOString();
   // read the options fresh (a webhook may have written results since) and change only autoreply_wait
-  const cur = await sb.from("studio_social_posts").select("id,options").eq("user_id", u).in("id", ids);
-  if (cur.error) { log(`[autoreply] could not note waiting auto-replies for ${u}: ${String(cur.error.message).slice(0, 120)}`); return; }
-  for (const row of (cur.data ?? []) as Array<{ id: string; options: any }>) {
+  // (in pieces of 100: a big batch's ids in one address fail the read)
+  const got: Array<{ id: string; options: any }> = [];
+  for (let i = 0; i < ids.length; i += 100) {
+    const cur = await sb.from("studio_social_posts").select("id,options").eq("user_id", u).in("id", ids.slice(i, i + 100));
+    if (cur.error) { log(`[autoreply] could not note waiting auto-replies for ${u}: ${String(cur.error.message).slice(0, 120)}`); return; }
+    got.push(...((cur.data ?? []) as Array<{ id: string; options: any }>));
+  }
+  for (const row of got) {
     const post = posts.find((p) => p.id === row.id); if (!post) continue;
     const prev: AutoReplyWait | undefined = row.options?.autoreply_wait;
     const mine = accountsOf(post);

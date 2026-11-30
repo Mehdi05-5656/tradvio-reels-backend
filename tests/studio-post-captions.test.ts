@@ -273,10 +273,11 @@ test("routes: quote, batch (credits held only for unwatched videos, job hidden a
 test("Smart post: brief from the notes only (unwatched refused), answers become clean settings", async () => {
   const sb = fakeSb({ studio_assets: assets(), studio_video_notes: [{ user_id: ANN, video: `a:${A1}`, note: SEEN }] });
   const seen: any[] = [];
+  let reply: any = null;
   const s = await serve(sb, { brief: async (b: any) => {
     seen.push(b);
     return b.answer
-      ? { caption: { mode: "line_video", line: 'Comment "clone8"', keep_words: false, style: "casual" }, networks: { mode: "custom", how: "TikTok short, no hashtags" }, schedule: { per_day: 3, days: [1, 2, 3, 4, 5, 9], start: "tomorrow", times: ["9:00", "25:00", "18:30"], now: false }, autoreply: { on: true, keyword: '"clone8"!', link: "javascript:alert(1)" }, trial: null, unclear: [] }
+      ? reply ?? { caption: { mode: "line_video", line: 'Comment "clone8"', keep_words: false, style: "casual" }, networks: { mode: "custom", how: "TikTok short, no hashtags" }, schedule: { per_day: 3, days: [1, 2, 3, 4, 5, 9], start: "tomorrow", times: ["9:00", "25:00", "18:30"], now: false }, autoreply: { on: true, keyword: '"clone8"!', link: "javascript:alert(1)" }, trial: null, unclear: [] }
       : { summary: "Cat clips", kinds: [{ label: "cats", count: 2 }], samples: [{ style: "Hook", caption: "the cat chose violence" }], lines: ['Comment "clone8" for the link'] };
   } });
   try {
@@ -287,11 +288,27 @@ test("Smart post: brief from the notes only (unwatched refused), answers become 
     assert.match(seen[0].text, /Video 1: A cat knocks a cup/);
     assert.match(seen[0].text, /The FIRST video in full/);
     const an = await s.call("POST", "/api/studio/social/smart/answer", { text: "3 a day weekdays from tomorrow, casual, comment clone8", context: { videos: 21, today: "2026-11-23" } });
-    assert.deepEqual(an.body.schedule, { per_day: 3, days: [1, 2, 3, 4, 5], start: "tomorrow", times: ["09:00", "18:30"], now: false });
-    assert.deepEqual(an.body.autoreply, { on: true, keyword: "clone8", link: null }, "keyword cleaned; a non-web link dropped");
+    assert.deepEqual(an.body.schedule, { per_day: 3, window_start: null, window_end: null, every_minutes: null, jitter_minutes: null, end: null, days: [1, 2, 3, 4, 5], start: "tomorrow", times: ["09:00", "18:30"], now: false });
+    assert.deepEqual([an.body.heard, an.body.ask], [null, null], "nothing heard or asked back when the reader gave none");
+    assert.deepEqual(an.body.autoreply, { on: true, keyword: "clone8", link: null, dm: null, reply: null, dm_message: null }, "keyword cleaned; a non-web link dropped");
     assert.equal(an.body.caption.mode, "line_video");
     assert.deepEqual(an.body.networks, { mode: "custom", how: "TikTok short, no hashtags" });
     assert.equal((await s.call("POST", "/api/studio/social/smart/answer", { text: "  " })).body.error, "nothing_said");
+    // the owner's own words (Nov 29 2026): 12 a day, 8 AM to 7 PM, an hour apart, give or take 7 minutes; the question is passed on
+    reply = { caption: { mode: "unchanged", line: null, keep_words: false, style: null }, networks: { mode: "unchanged", how: null }, schedule: { per_day: 12, window_start: "8:00", window_end: "19:00", every_minutes: 60, jitter_minutes: 7, end: null, days: null, start: null, times: null, now: false }, autoreply: { on: null, keyword: null, link: null }, trial: null, unclear: [], heard: "12 a day from 8 AM to 7 PM, about an hour apart, each a few minutes off", ask: null };
+    const o = await s.call("POST", "/api/studio/social/smart/answer", { text: "i want to post 12 times a day, starting around 8am to the end of the day around 7pm, every hour apart but not exactly, give or take 7 minutes", context: { videos: 371, question: "When should they go out?" } });
+    assert.deepEqual(o.body.schedule, { per_day: 12, window_start: "08:00", window_end: "19:00", every_minutes: 60, jitter_minutes: 7, end: null, days: null, start: null, times: null, now: false }, "12 a day kept (it was capped at 8), the span, the gap and the give-or-take");
+    assert.match(o.body.heard, /12 a day/); assert.equal(o.body.ask, null);
+    assert.match(seen.at(-1).text, /They were answering: When should they go out\?/);
+    reply = { ...reply, schedule: { ...reply.schedule, per_day: 99, jitter_minutes: 90, every_minutes: 1, end: "soon" }, ask: "  12 a day between 9 and 10 AM doesn't fit: a wider span, or fewer a day?  " };
+    const bad = await s.call("POST", "/api/studio/social/smart/answer", { text: "12 a day between 9 and 10", context: {} });
+    assert.deepEqual([bad.body.schedule.per_day, bad.body.schedule.jitter_minutes, bad.body.schedule.every_minutes, bad.body.schedule.end], [null, null, null, null], "out-of-range values are dropped");
+    assert.equal(bad.body.ask, "12 a day between 9 and 10 AM doesn't fit: a wider span, or fewer a day?");
+    // the auto-reply's DM-or-reply and its words; a caption note only when it is about captions
+    reply = { ...reply, schedule: { ...reply.schedule, per_day: null, jitter_minutes: null, every_minutes: null, end: "" }, ask: "", autoreply: { on: true, keyword: "CLIP", link: null, dm: false, reply: "  It's in my bio {{first_name}} 🔗 ", dm_message: "" }, writer_note: "  " };
+    const ar = await s.call("POST", "/api/studio/social/smart/answer", { text: "no dm, just reply that it's in my bio", context: {} });
+    assert.deepEqual(ar.body.autoreply, { on: true, keyword: "CLIP", link: null, dm: false, reply: "It's in my bio {{first_name}} 🔗", dm_message: null });
+    assert.equal(ar.body.writer_note, null, "feedback is not a caption note");
   } finally { s.close(); }
 });
 

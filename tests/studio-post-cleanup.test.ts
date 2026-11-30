@@ -35,10 +35,10 @@ test("delete after posting: an upload whose posts all went out goes; one still w
       { user_id: ANN, asset_id: "a4", status: "posted", updated_at: at },
       { user_id: ANN, asset_id: "old", status: "posted", updated_at: new Date(now - 10 * 86400_000).toISOString() },
       { user_id: BOB, asset_id: "b1", status: "posted", updated_at: at },
-      { user_id: ANN, asset_id: "onboard", status: "posted", updated_at: at },
+      { user_id: ANN, asset_id: "onboard", status: "posted", updated_at: at }, { user_id: ANN, asset_id: "onpage2", status: "posted", updated_at: at },
     ],
-    studio_assets: [asset("a1"), asset("a2"), asset("a3"), asset("a4", ANN, "clipset"), asset("old"), asset("b1", BOB), asset("onboard")],
-    studio_post_drafts: [{ user_id: ANN, kind: "draft", payload: { rows: [{ pick: { asset_id: "onboard" } }] } }],
+    studio_assets: [asset("a1"), asset("a2"), asset("a3"), asset("a4", ANN, "clipset"), asset("old"), asset("b1", BOB), asset("onboard"), asset("onpage2")],
+    studio_post_drafts: [{ user_id: ANN, kind: "draft", payload: { rows: [{ pick: { asset_id: "onboard" } }] } }, { user_id: ANN, kind: "tray", payload: { rows: [], later: [[{ pick: { asset_id: "onpage2" } }]] } }],
     studio_post_projects: [],
     studio_collections: [{ id: "clipset", user_id: ANN, kind: "clips" }],
     studio_social_prefs: [{ user_id: BOB, delete_after_post: false }],
@@ -58,6 +58,7 @@ test("delete after posting: an upload whose posts all went out goes; one still w
   assert.equal(st("old"), "ready", "only recent posts are looked at");
   assert.equal(st("b1"), "ready", "turned off");
   assert.equal(st("onboard"), "ready", "a draft (or the tray, or a project board) still holds it");
+  assert.equal(st("onpage2"), "ready", "a board's later page holds it too");
   assert.deepEqual(sb.removed, [`${ANN}/a1.mp4`]);
   assert.equal(await sweepPosted(sb, () => {}, now, ENV), 0, "nothing twice");
 });

@@ -20,7 +20,7 @@ import { isAdmin } from "./auth.js";
 import { communityEnabled } from "./studio-community.js";
 import { checkUpload, checkJobRate, hasPlanAccess } from "./studio-limits.js";
 import { STUDIO_TRENDS, trendById, trendClipUrl, trendPosterUrl } from "./studio-trends.js";
-import { instrumentsEnabled, publicInstrument, quoteInstrument, InstrumentError, type InstrumentQuote } from "./studio-instruments.js";
+import { instrumentsEnabled, presetFromCredits, publicInstrument, quoteInstrument, InstrumentError, type InstrumentQuote } from "./studio-instruments.js";
 import { registerMediaLink } from "./studio-media-link.js";
 import { registerSkills } from "./studio-skills.js";
 import { registerConnectorsMe } from "./studio-mcp-social.js";
@@ -35,6 +35,7 @@ import { phCapture } from "./posthog.js";
 import { checkUnsubscribeToken } from "./studio-mail.js";
 import { finishedRecord, managedFit, partialRecord, signupInsights } from "./studio-onboarding.js";
 import { recordEvent, recordPageViews } from "./studio-events.js";
+import { registerBlindSpots, cancelContext } from "./blind-spots.js";
 import { isStudioAdmin } from "./studio-admin-auth.js";
 import { noteCountry } from "./studio-geo.js";
 import { captionsEnabled, quoteCaptions, registerCaptions } from "./studio-caption-video.js";
@@ -523,7 +524,8 @@ export async function applyStripeEvent(sb: SupabaseClient, stripe: StripeLike, e
     if (!userId) return "subscription for unknown customer";
     await applySubscription(sb, userId, obj);
     const cancel = cancelChange(event);
-    if (cancel) recordEvent({ user_id: userId, kind: "feature", name: cancel.name, props: { ...cancel.props, plan: s.plan?.id ?? null, interval: s.interval, subscription: s.id, started: iso(obj?.start_date) } });
+    // a scheduled cancel also says what the person had at that moment: credits left, last tool, runs in 30 days
+    if (cancel) recordEvent({ user_id: userId, kind: "feature", name: cancel.name, props: { ...cancel.props, plan: s.plan?.id ?? null, interval: s.interval, subscription: s.id, started: iso(obj?.start_date), ...(cancel.name === "plan_cancel" ? await cancelContext(sb, userId) : {}) } });
     // A plan that has ended frees its self-serve posting profile (linked network tokens and a provider plan slot).
     let social = "";
     if (["canceled", "incomplete_expired"].includes(String(s.status))) {
@@ -645,6 +647,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
     return u;
   };
   registerPlanChange(app, { sbFn, stripe, env, dashboard, requireUser, fail, log });
+  registerBlindSpots(app, sbFn, { env, requireUser }); // the site's visit beacon and the "why" answers (blind-spots.ts)
   registerApple(app, { sbFn, env, requireUser, fail, log });
   registerMobile(app, { sbFn, env, stripeOrNull, requireUser, fail, log });
   registerDevices(app, { sbFn, requireUser, fail });
@@ -680,10 +683,12 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
     res.json({ categories: KAGE_PRESET_CATEGORIES, presets: KAGE_PRESETS, max_variants: KAGE_MAX_VARIANTS, material: kageMotionMaterialOn(env) });
   });
 
-  app.get("/api/studio/trends", (_req, res) => {
-    res.setHeader("Cache-Control", "private, max-age=300");
+  app.get("/api/studio/trends", async (req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
     const base = env.STUDIO_PRESET_BASE ?? env.DASHBOARD_URL ?? "https://app.clone8.io";
-    res.json({ trends: STUDIO_TRENDS.map((t) => ({ ...t, video_url: trendClipUrl(base, t.id), poster_url: trendPosterUrl(base, t.id) })) });
+    // drafts (a new trend not yet run end to end) only for the owner's admin accounts
+    const admin = STUDIO_TRENDS.some((t) => t.draft) ? await isStudioAdmin(req, sbFn(), env).catch(() => false) : false;
+    res.json({ trends: STUDIO_TRENDS.filter((t) => !t.draft || admin).map((t) => ({ ...t, video_url: trendClipUrl(base, t.id, env), poster_url: trendPosterUrl(base, t.id) })) });
   });
 
   // Higgsfield's restyle presets, fetched with our key and cached for an hour. Empty without a key, never an error.
@@ -1087,9 +1092,12 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
         if (!c.data) throw new StudioError("collection_not_found", "No such collection", 404);
         collectionId = c.data.id;
       }
-      // The same file again (same name, size and kind, ready, not into a named collection): hand back the copy already
-      // kept. People drop the same photo into chat after chat; each copy used to become another "character".
-      if (!collectionId) {
+      // The same file again (same name, size and kind, ready): hand back the copy already kept. People drop the same photo
+      // into chat after chat; each copy used to become another "character". An upload into a named collection (the
+      // Library's import puts each file in its folder) uploads again, unless the caller asks to reuse: the Post page puts
+      // a video already kept onto its board wherever it is kept, instead of storing it twice (owner, Nov 28 2026). The
+      // copy kept stays where it is.
+      if (!collectionId || req.body?.reuse === true) {
         const same = await sb.from("studio_assets").select("id,kind,name,bytes,status,probe,created_at,collection_id").eq("user_id", u).eq("kind", k.kind).eq("name", name).eq("bytes", size).eq("status", "ready").order("created_at", { ascending: false }).limit(1);
         if (!same.error && same.data?.length) return res.json({ asset_id: same.data[0].id, existing: (await withPosterUrls(sb, same.data))[0] });
       }
@@ -1232,7 +1240,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       const admin = req.query.preview === "1" && (await isStudioAdmin(req, sbFn(), env).catch(() => false));
       const models = new Map(instrumentsEnabled(env, { preview: admin }).map((m) => [m.id, m]));
       res.setHeader("Cache-Control", admin ? "private, no-store" : "public, max-age=300");
-      res.json({ presets: presetsOffered(new Set(models.keys()), { admin }).map((p) => publicPreset(p, models.get(p.endpoint) ?? null)) });
+      res.json({ presets: presetsOffered(new Set(models.keys()), { admin, open: env.STUDIO_INSTRUMENTS_PREVIEW_OPEN === "true" }).map((p) => publicPreset(p, models.get(p.endpoint) ?? null, presetFromCredits(p, PLANS, env, { preview: admin }))) });
     } catch (e) { fail(res, e); }
   });
   /** The person's assets as signed URLs for an instrument quote or estimate (10 minutes is plenty for an estimate). */
@@ -1264,7 +1272,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
         return q;
       }
       const preset = body?.options?.preset != null ? presetById(body.options.preset) : null;
-      if (body?.options?.preset != null && (!preset || (!preset.example && !o.owner))) throw new PresetError("preset_unknown", "That preset is not offered", 404);
+      if (body?.options?.preset != null && (!preset || (!o.owner && (!preset.example || env.STUDIO_INSTRUMENTS_PREVIEW_OPEN !== "true")))) throw new PresetError("preset_unknown", "That preset is not offered", 404);
       if (!preset) return await quoteInstrument({ env, log }, PLANS, body?.options, resolveAssets(sb, u), { preview: o.owner });
       const req = presetRequest(preset, body.options);
       const q: InstrumentQuote = await quoteInstrument({ env, log }, PLANS, req, resolveAssets(sb, u), { preview: o.owner });
@@ -1277,6 +1285,8 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
     if (String(body?.tool ?? "") === "splitscreen") return quoteSplit(env, await loadAsset(sb, u, body?.asset_id), body?.options, { owner: o.owner });
     if (String(body?.tool ?? "") === "reshoot") return quoteReshoot(env, PLANS, await loadAsset(sb, u, body?.asset_id), body?.options, { owner: o.owner });
     if (String(body?.tool ?? "") === "blueprint_versions") return quoteBlueprints(env, PLANS, await loadAsset(sb, u, body?.asset_id), body?.options, { owner: o.owner });
+    // a trend still being tested is the owner's to run (studio-trends.ts: draft)
+    if (String(body?.tool ?? "") === "trend" && trendById(body?.options?.trend_id)?.draft && !o.owner) throw new StudioError("trend_required", "Pick a trend");
     const asset = await loadAsset(sb, u, body?.asset_id);
     if (String(body?.tool ?? "") === "clips" && !asset && isStreamLink(body?.options?.url)) return quoteStreamClips({ env, log, userId: u }, PLANS, body?.options, { owner: o.owner }); // Live Clips
     if (String(body?.tool ?? "") === "clips") {

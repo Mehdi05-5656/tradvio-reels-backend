@@ -25,9 +25,30 @@ export function shape(name: string, j: any, args: Record<string, any> = {}): any
     const all: any[] = j.posts ?? [], waiting = all.filter((p) => ["scheduled", "queued", "sending"].includes(p.status)), rest = all.filter((p) => !waiting.includes(p));
     // a day or an account asked for: only those, so a long calendar is not read to answer about tomorrow
     const on = typeof args.day === "string" ? args.day.slice(0, 10) : null, acct = typeof args.account === "string" ? args.account.toLowerCase().replace(/^@/, "") : null;
-    const keep = (p: any) => (!on || String(p.schedule_at ?? p.created_at ?? "").slice(0, 10) === on) && (!acct || who(p).toLowerCase().includes(acct));
+    // the day asked for is the person's own day (a 6 PM post in Pacific time is the next day in UTC)
+    const tz0 = typeof args._tz === "string" ? args._tz : null;
+    const dayOf = (iso: string) => { if (!tz0) return iso.slice(0, 10); try { return new Intl.DateTimeFormat("en-CA", { timeZone: tz0 }).format(new Date(iso)); } catch { return iso.slice(0, 10); } };
+    const keep = (p: any) => (!on || dayOf(String(p.schedule_at ?? p.created_at ?? "")) === on) && (!acct || who(p).toLowerCase().includes(acct));
     const w = waiting.filter(keep);
-    return lean({ times_are: "UTC; convert to the person's time zone", waiting_total: waiting.length, waiting: w.slice(0, 40).map(post), ...(w.length > 40 ? { more_waiting: w.length - 40 } : {}), recent: rest.filter(keep).slice(0, args.recent === false ? 0 : 8).map(post) });
+    // as many as asked for, in time order ("the first 50": limit 50; the next ones: from 50)
+    const from = Math.max(0, Math.round(Number(args.from) || 0)), limit = Math.min(Math.max(Math.round(Number(args.limit) || 40), 1), 50);
+    // (the waiting list is not cut at 25 like other lists: "the first 50" must come back whole)
+    // each post's time in the person's own words ("today 2:15 PM", "Mon, Dec 1, 8:30 AM"): converting UTC by hand made
+    // "Sunday" into "tomorrow" on a Sunday morning (owner's chat, Nov 29 2026)
+    const tz = typeof args._tz === "string" ? args._tz : null, now0 = Number(args._now) || Date.now();
+    const local = (iso: unknown): string | undefined => { try { return local0(iso); } catch { return undefined; } };
+    const local0 = (iso: unknown): string | undefined => {
+      if (!tz || typeof iso !== "string" || !Number.isFinite(Date.parse(iso))) return undefined;
+      const d = (t: number) => new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(new Date(t)), t = Date.parse(iso);
+      const hm = new Date(t).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: tz });
+      const dd = Math.round((Date.parse(d(t)) - Date.parse(d(now0))) / 86_400_000);
+      return dd === 0 ? `today ${hm}` : dd === 1 ? `tomorrow ${hm}` : `${new Date(t).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: tz })}, ${hm}`;
+    };
+    // a waiting post in few words (a page of 50 must fit): no picture link, live links or status (all are waiting)
+    const slimPost = (p: any) => lean({ id: p.id, when: day(p.schedule_at) ?? "now", local: local(p.schedule_at), to: who(p), caption: short(p.caption, 100), video: p.asset_id ? `f:${p.asset_id}` : p.job_id ? `r:${p.job_id}` : undefined, auto_reply: p.options?.autoreply?.keywords ?? p.options?.autoreply?.keyword, sending: p.status === "sending" || undefined });
+    const page = w.slice(from, from + limit).map(slimPost);
+    const rest0 = lean({ times_are: tz ? "local: the person's own time (use it as is); when: UTC" : "UTC; convert to the person's time zone", waiting_total: waiting.length, ...(acct || on ? { waiting_matching: w.length } : {}), ...(from ? { from } : {}), ...(w.length > from + limit ? { more_waiting: w.length - from - limit, next_from: from + limit } : {}), recent: rest.filter(keep).slice(0, args.recent === false ? 0 : 8).map(post) }) ?? {};
+    return { ...rest0, waiting: page.filter((x) => x !== undefined) };
   }
   if (name === "socials") return lean({ linked: (j.accounts ?? []).map((a: any) => ({ id: a.id, network: a.platform, handle: a.username, needs_relink: a.refresh_required || undefined, followers: a.followers })), groups: (j.groups ?? []).map((g: any) => ({ name: g.name, account_ids: g.account_ids, missing: g.missing || undefined, times: g.defaults?.times, days: g.defaults?.days, time_zone: g.defaults?.timezone, per_day: g.defaults?.per_day })), posts_today: j.usage_today, per_account_daily: j.per_account_daily, allowance: j.allowance ? { accounts_in_plan: j.allowance.total } : undefined });
   if (name === "plans") return lean({ plans: (j.plans ?? []).map((p: any) => ({ id: p.id, name: p.name, monthly_usd: p.monthly_usd, annual_usd_per_month: p.annual_usd_per_month, credits: p.credits, runs_at_once: p.parallel, hd_clips: p.hd_clips || undefined, includes: (p.features ?? []).slice(0, 8).map((f: any) => short(f, 90)) })), open_features: Object.entries(j.tools ?? {}).filter(([, v]) => v === true).map(([k]) => k) });

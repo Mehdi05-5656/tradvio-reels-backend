@@ -19,7 +19,7 @@ import { randomUUID } from "node:crypto";
 import type { Express, Request, Response } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { creditsForCost, creditValueFloor, logClaudeCost, type PlanLike } from "./studio-pricing.js";
-import { allowCaption, draftCaption, notedKeys, readNote, resolveVideo, videoKey, type CaptionDeps, type CaptionDraft, type VideoNote, type VideoRef } from "./studio-captions.js";
+import { allowCaption, captionLimitText, draftCaption, notedKeys, readNote, resolveVideo, videoKey, type CaptionDeps, type CaptionDraft, type VideoNote, type VideoRef } from "./studio-captions.js";
 import { SocialError, isSocialPlatform } from "./social-provider.js";
 import { claimJob } from "./studio-leases.js";
 import { studioFail } from "./studio-fail.js";
@@ -157,7 +157,7 @@ const BRIEF_SCHEMA = {
   },
 };
 const ANSWER_SCHEMA = {
-  type: "object", additionalProperties: false, required: ["caption", "networks", "schedule", "autoreply", "trial", "unclear"],
+  type: "object", additionalProperties: false, required: ["caption", "networks", "schedule", "autoreply", "trial", "unclear", "heard", "ask", "writer_note"],
   properties: {
     networks: { type: "object", additionalProperties: false, required: ["mode", "how"], properties: {
       mode: { type: "string", enum: ["fit", "same", "custom", "unchanged"], description: "fit: each network its own version written for it; same: the same caption everywhere; custom: they said how each network should differ; unchanged: not said" },
@@ -166,15 +166,27 @@ const ANSWER_SCHEMA = {
       mode: { type: "string", enum: ["video", "line", "line_video", "own", "unchanged"], description: "video: write each from its video; line: variants of their line only; line_video: their line worked into captions about each video; own: they write; unchanged: they did not say" },
       line: { anyOf: [{ type: "string" }, { type: "null" }] }, keep_words: { type: "boolean" },
       style: { anyOf: [{ type: "string" }, { type: "null" }], description: "How the captions should sound, in a few words, if they said (e.g. 'casual, lowercase, no hashtags')" } } },
-    schedule: { type: "object", additionalProperties: false, required: ["per_day", "days", "start", "times", "now"], properties: {
-      per_day: { anyOf: [{ type: "integer" }, { type: "null" }] },
+    schedule: { type: "object", additionalProperties: false, required: ["per_day", "days", "start", "times", "now", "window_start", "window_end", "every_minutes", "jitter_minutes", "end"], properties: {
+      per_day: { anyOf: [{ type: "integer" }, { type: "null" }], description: "Posts a day if they said a number (1 to 24), or how many their window and interval make (8 AM to 7 PM every hour = 12)" },
+      // (plain types with "" / 0 for "not said": strict schemas allow at most 16 nullable (union) fields in all)
+      window_start: { type: "string", description: "The first post's time of day HH:MM (24 h) when they gave a span ('from 8am', 'between 9 and 5'); \"\" otherwise" },
+      window_end: { type: "string", description: "The last post's time of day HH:MM (24 h) of that span ('to 7pm', 'until 10pm'); \"\" otherwise" },
+      every_minutes: { type: "integer", description: "The gap between posts in a day if they gave one ('every hour' = 60, 'every 90 minutes' = 90); 0 otherwise" },
+      jitter_minutes: { type: "integer", description: "How far each time may move either way so posts don't land on exact clock times ('give or take 7 minutes' = 7, 'not exactly on the hour' or 'randomize a bit' without a number = 5); 0 if they did not ask" },
+      end: { type: "string", description: "The last day YYYY-MM-DD if they gave one ('until the 20th', 'over two weeks'); \"\" otherwise" },
       days: { anyOf: [{ type: "array", items: { type: "integer" } }, { type: "null" }], description: "Weekdays to post, 0 = Sunday ... 6 = Saturday; null if not said" },
       start: { anyOf: [{ type: "string" }, { type: "null" }], description: "'today', 'tomorrow' or a date YYYY-MM-DD; null if not said" },
       times: { anyOf: [{ type: "array", items: { type: "string" } }, { type: "null" }], description: "Times of day HH:MM (24 h) if they named any; null otherwise" },
       now: { type: "boolean", description: "true only if they want everything posted now (spaced out)" } } },
-    autoreply: { type: "object", additionalProperties: false, required: ["on", "keyword", "link"], properties: { on: { anyOf: [{ type: "boolean" }, { type: "null" }] }, keyword: { anyOf: [{ type: "string" }, { type: "null" }] }, link: { anyOf: [{ type: "string" }, { type: "null" }] } } },
+    autoreply: { type: "object", additionalProperties: false, required: ["on", "keyword", "link", "dm", "reply", "dm_message"], properties: { on: { anyOf: [{ type: "boolean" }, { type: "null" }] }, keyword: { anyOf: [{ type: "string" }, { type: "null" }] }, link: { anyOf: [{ type: "string" }, { type: "null" }] },
+      dm: { anyOf: [{ type: "boolean" }, { type: "null" }], description: "true if they want commenters sent a DM, false if only a public reply under the comment ('no DM', 'just reply'); null if not said" },
+      reply: { type: "string", description: "The public reply under the comment, in their words, if they gave it (may use {{first_name}}); \"\" otherwise" },
+      dm_message: { type: "string", description: "The DM's text, in their words, if they gave it (may use {{first_name}}); \"\" otherwise" } } },
+    writer_note: { type: "string", description: "Only instructions for how the captions should be written (tone, words to use or avoid, emojis, length, a line to add). \"\" when what they said is not about captions: a question, a complaint or feedback about this chat, or a setting already captured above" },
     trial: { anyOf: [{ type: "boolean" }, { type: "null" }] },
     unclear: { type: "array", items: { type: "string" }, description: "Anything they asked for that these settings cannot do, in a few words each" },
+    heard: { type: "string", description: "One short sentence, in plain words, of what you understood (e.g. '12 a day from 8 AM to 7 PM, about an hour apart, each a few minutes off the hour')" },
+    ask: { type: "string", description: "Only if something needed is missing or contradicts itself (e.g. 12 a day but only 9 to 10 AM): one short question back to them; \"\" when it is clear" },
   },
 };
 async function askClaude(env: Record<string, string | undefined>, f: typeof fetch, schema: any, system: string, text: string, log: (s: string) => void, u: string, what: string) {
@@ -273,7 +285,7 @@ export function registerPostCaptions(app: Express, sbFn: () => SupabaseClient, d
       if (!videos.length) throw new SocialError("no_videos", "Add the videos first", 400);
       const notes = (await Promise.all(videos.map((v) => readNote(s, u, videoKey(v))))).map((n, i) => ({ n, i })).filter((x): x is { n: VideoNote; i: number } => !!x.n);
       if (!notes.length) throw new SocialError("watch_needed", "The videos have not been watched yet", 402);
-      if (!allowCaption(u)) throw new SocialError("caption_rate_limited", "That is a lot for one hour; try again soon", 429);
+      if (!allowCaption(u)) throw new SocialError("caption_rate_limited", captionLimitText(u), 429);
       const platforms = (Array.isArray(req.body?.platforms) ? req.body.platforms : []).map(String).filter(isSocialPlatform);
       const text = [
         `${videos.length} videos the creator is about to post${platforms.length ? ` to ${platforms.join(", ")}` : ""}. Notes on each (from someone who watched them):`,
@@ -299,25 +311,35 @@ export function registerPostCaptions(app: Express, sbFn: () => SupabaseClient, d
     try {
       const said = String(req.body?.text ?? "").trim().slice(0, 1500);
       if (!said) throw new SocialError("nothing_said", "Say what you would like", 400);
-      if (!allowCaption(u)) throw new SocialError("caption_rate_limited", "That is a lot for one hour; try again soon", 429);
+      // the setup chat's answers have their own count: talking never uses up the captions
+      if (!allowCaption(u, Date.now(), "chat")) throw new SocialError("caption_rate_limited", "That is a lot of answers for one hour; try again soon", 429);
       const ctx = req.body?.context ?? {};
       const text = [
         `The creator is posting ${Number(ctx.videos) || "some"} videos. Today is ${String(ctx.today ?? new Date().toISOString().slice(0, 10)).slice(0, 10)} (${String(ctx.timezone ?? "").slice(0, 40)}).`,
         ctx.current ? `What is set now: ${JSON.stringify(ctx.current).slice(0, 1500)}` : "",
         `What they said: """${said}"""`,
         ctx.networks ? `Networks posted to: ${String(ctx.networks).slice(0, 80)}.` : "",
+        ctx.question ? `They were answering: ${String(ctx.question).slice(0, 300)}` : "",
+        "Auto-reply: whether a DM goes out (autoreply.dm) is separate from the public reply under the comment (autoreply.reply); put their exact words for either. Feedback about this chat (e.g. 'you didn't ask me ...') is not a caption note: leave writer_note empty and, if it points at something missing, ask about it.",
+        "Times: a span ('from 8am to 7pm') goes in window_start/window_end; a gap ('every hour') in every_minutes; posts a day in per_day (work it out from the span and gap when they give those: 8 AM to 7 PM every hour is 12); 'give or take N minutes', 'not exactly', 'random-ish' goes in jitter_minutes. Exact clock times they list go in times. Posts a day can be up to 24. Ask back (ask) only when something needed is missing or contradicts itself; otherwise ask is \"\".",
         "Turn it into settings. Leave anything they did not mention as null / 'unchanged'. networks: only when they say whether captions should differ between networks (TikTok, Instagram, YouTube...) or be the same. Never invent a link or keyword they did not give; if they give a comment word without a link, keyword is that word and link null.",
       ].filter(Boolean).join("\n\n");
       const out = deps.brief ? await deps.brief({ text, answer: true }) : await askClaude(env, f, ANSWER_SCHEMA, "You turn what a creator says about how to post a batch of videos into settings. Be literal; do not add what they did not ask for.", text, log, u, "smart_answer");
       const c = out.caption ?? {}, s = out.schedule ?? {}, a = out.autoreply ?? {};
-      const times = Array.isArray(s.times) ? s.times.map(String).filter((t: string) => /^([01]?\d|2[0-3]):[0-5]\d$/.test(t)).map((t: string) => t.padStart(5, "0")).slice(0, 8) : null;
+      const hhmm = (t: any) => (typeof t === "string" && /^([01]?\d|2[0-3]):[0-5]\d$/.test(t) ? t.padStart(5, "0") : null);
+      const times = Array.isArray(s.times) ? s.times.map(hhmm).filter(Boolean).slice(0, 24) as string[] : null;
+      const int = (x: any, lo: number, hi: number) => (Number.isInteger(x) && x >= lo && x <= hi ? x : null);
       res.json({
         caption: { mode: ["video", "line", "line_video", "own", "unchanged"].includes(c.mode) ? c.mode : "unchanged", line: c.line ? String(c.line).slice(0, 300) : null, keep_words: c.keep_words === true, style: c.style ? String(c.style).slice(0, 200) : null },
         networks: { mode: ["fit", "same", "custom"].includes(out.networks?.mode) ? out.networks.mode : "unchanged", how: out.networks?.mode === "custom" && out.networks?.how ? String(out.networks.how).slice(0, 300) : null },
-        schedule: { per_day: Number.isInteger(s.per_day) && s.per_day > 0 && s.per_day <= 8 ? s.per_day : null, days: Array.isArray(s.days) ? [...new Set(s.days.map(Number).filter((d: number) => Number.isInteger(d) && d >= 0 && d <= 6))] : null, start: typeof s.start === "string" && /^(today|tomorrow|\d{4}-\d{2}-\d{2})$/.test(s.start) ? s.start : null, times: times && times.length ? times : null, now: s.now === true },
-        autoreply: { on: typeof a.on === "boolean" ? a.on : null, keyword: a.keyword ? String(a.keyword).replace(/[^\p{L}\p{N}_-]/gu, "").slice(0, 30) || null : null, link: a.link && /^https?:\/\/\S+$/i.test(String(a.link)) ? String(a.link).slice(0, 500) : null },
+        schedule: { per_day: int(s.per_day, 1, 24), window_start: hhmm(s.window_start), window_end: hhmm(s.window_end), every_minutes: int(s.every_minutes, 5, 720), jitter_minutes: int(s.jitter_minutes, 1, 30), end: typeof s.end === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s.end) ? s.end : null, days: Array.isArray(s.days) ? [...new Set(s.days.map(Number).filter((d: number) => Number.isInteger(d) && d >= 0 && d <= 6))] : null, start: typeof s.start === "string" && /^(today|tomorrow|\d{4}-\d{2}-\d{2})$/.test(s.start) ? s.start : null, times: times && times.length ? times : null, now: s.now === true },
+        autoreply: { on: typeof a.on === "boolean" ? a.on : null, keyword: a.keyword ? String(a.keyword).replace(/[^\p{L}\p{N}_-]/gu, "").slice(0, 30) || null : null, link: a.link && /^https?:\/\/\S+$/i.test(String(a.link)) ? String(a.link).slice(0, 500) : null,
+          dm: typeof a.dm === "boolean" ? a.dm : null, reply: typeof a.reply === "string" && a.reply.trim() ? a.reply.trim().slice(0, 500) : null, dm_message: typeof a.dm_message === "string" && a.dm_message.trim() ? a.dm_message.trim().slice(0, 1000) : null },
+        writer_note: typeof out.writer_note === "string" && out.writer_note.trim() ? out.writer_note.trim().slice(0, 300) : null,
         trial: typeof out.trial === "boolean" ? out.trial : null,
         unclear: (Array.isArray(out.unclear) ? out.unclear : []).map((x: any) => String(x).slice(0, 120)).filter(Boolean).slice(0, 4),
+        heard: typeof out.heard === "string" ? out.heard.slice(0, 240) : null,
+        ask: typeof out.ask === "string" && out.ask.trim() ? out.ask.trim().slice(0, 240) : null,
       });
     } catch (e) { fail(res, e); }
   });

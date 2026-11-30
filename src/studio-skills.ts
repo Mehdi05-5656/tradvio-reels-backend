@@ -113,6 +113,8 @@ export type SkillView = {
   by: "clone8" | "community"; author: string; mine: boolean; visibility: "public" | "private"; state: "live" | "held" | "removed"; note: string | null;
   runs: number | null; saves: number | null; saved: boolean;
   cover: { poster_url: string | null; clip_url: string | null; aspect: string | null } | null; related: string[]; created_at: string | null;
+  /** what you bring and what you get, in a customer's words (Clone8's own skills; community skills have none) */
+  bring?: string | null; gets?: string[];
   /** only on one skill's own page or for a chat that runs it */
   instructions?: string;
 };
@@ -121,7 +123,7 @@ const COLS = "id,slug,user_id,author_name,title,line,category,instructions,examp
 
 export function officialView(s: OfficialSkill, saved: boolean, withSteps = false): SkillView {
   return { slug: s.slug, title: s.title, line: s.line, category: s.category, kind: s.kind, minutes: s.minutes, example: s.example, by: "clone8", author: "Clone8", mine: false, visibility: "public", state: "live", note: null,
-    runs: null, saves: null, saved, cover: { poster_url: s.cover.poster, clip_url: s.cover.clip ?? null, aspect: s.cover.aspect ?? null }, related: s.related, created_at: null, ...(withSteps ? { instructions: s.instructions } : {}) };
+    runs: null, saves: null, saved, cover: { poster_url: s.cover.poster, clip_url: s.cover.clip ?? null, aspect: s.cover.aspect ?? null }, related: s.related, created_at: null, bring: s.bring ?? null, gets: s.gets ?? [], ...(withSteps ? { instructions: s.instructions } : {}) };
 }
 function rowView(r: Row, viewer: string, saved: boolean, urls: Map<string, string>, withSteps = false): SkillView {
   const cover = r.cover_key ? { poster_url: (r.cover_poster_key && urls.get(r.cover_poster_key)) || (r.cover_kind === "image" ? urls.get(r.cover_key) ?? null : null), clip_url: r.cover_kind === "video" ? urls.get(r.cover_key) ?? null : null, aspect: null } : null;
@@ -160,12 +162,14 @@ export async function coverFromJob(sb: SupabaseClient, user: string, jobId: stri
 
 /** A message that starts with a skill's command ("/product-ad for my drink"): the skill's steps, framed for the Studio
  *  Chat assistant (studio-assistant.ts), which plans with its own tools and never starts without the person's click.
- *  null when the message names no skill this person may run. Until STUDIO_SKILLS_OPEN only the owner's account. */
+ *  null when the message names no skill this person may run. The skills by Clone8 run for everyone; a member's skill
+ *  only once STUDIO_SKILLS_OPEN (or on the owner's account). */
 export async function skillForChat(sb: SupabaseClient, user: string, text: string, env: Env = process.env): Promise<string | null> {
   const m = /^\s*\/([a-z0-9]+(?:-[a-z0-9]+)*)(?=\s|$)/i.exec(text); if (!m) return null;
   const slug = m[1].toLowerCase();
-  if (!skillsOpen(env)) { const c = await sb.from("studio_customers").select("owner_pass").eq("user_id", user).maybeSingle(); if (c.error || !c.data?.owner_pass) return null; }
+  // the skills by Clone8 run for everyone; a member's skill only once skills are open (or on the owner's account)
   const off = officialSkill(slug);
+  if (!off && !skillsOpen(env)) { const c = await sb.from("studio_customers").select("owner_pass").eq("user_id", user).maybeSingle(); if (c.error || !c.data?.owner_pass) return null; }
   let s: { title: string; instructions: string; by: string } | null = off ? { title: off.title, instructions: off.instructions, by: "Clone8" } : null;
   if (!s) {
     const r = await sb.from("studio_skills").select("user_id,author_name,title,instructions,visibility,state").eq("slug", slug).maybeSingle();
