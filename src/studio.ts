@@ -160,7 +160,10 @@ export function toolsEnabled(env: Record<string, string | undefined> = process.e
     // Live Clips: past Twitch/Kick broadcasts into clips (the owner sees it when switched on; everyone when open).
     live_clips: liveClipsOpen(env),
     // the editor (editor thread): the owner opens it while STUDIO_EDITOR_ENABLED is on; everyone with a plan once STUDIO_EDITOR_OPEN
-    editor: /^(1|true|yes|on)$/i.test(String(env.STUDIO_EDITOR_ENABLED ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_EDITOR_OPEN ?? "")) };
+    editor: /^(1|true|yes|on)$/i.test(String(env.STUDIO_EDITOR_ENABLED ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_EDITOR_OPEN ?? "")),
+    // Editing Studios (docs/editing-studios/PLAN.md): the owner's Edit buttons open it while switched on; everyone's once open
+    editing_studios_on: /^(1|true|yes|on)$/i.test(String(env.STUDIO_EDITING_STUDIOS_ENABLED ?? "")),
+    editing_studios: /^(1|true|yes|on)$/i.test(String(env.STUDIO_EDITING_STUDIOS_ENABLED ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_EDITING_STUDIOS_OPEN ?? "")) };
 }
 
 // ---------------------------------------------------------------------------------------------------

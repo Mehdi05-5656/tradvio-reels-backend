@@ -82,6 +82,7 @@ import { registerLiveClips } from "./studio-live-clips.js";
 import { registerAffiliates } from "./studio-affiliates.js";
 import { registerTracker } from "./tracker-routes.js";
 import { registerEditor } from "./studio-editor.js";
+import { registerStudios } from "./studio-studios.js";
 import { flushCosts, initCosts, registerStudioCosts } from "./studio-costs.js";
 import { registerContentPerf, startContentPerfLoop } from "./studio-content-perf-routes.js";
 import { stopGracefully, watchSuccessor } from "./studio-leases.js";
@@ -151,6 +152,7 @@ async function main() {
   registerStudioAdmin(app, getSb); // the owner's Studio admin panel (support@clone8.io only)
   registerCommunity(app, getSb); // Community: the shared library of generative films (off unless STUDIO_COMMUNITY_ENABLED)
   registerEditor(app, getSb); // the editor: a clip's project, saving edits, re-rendering (off unless STUDIO_EDITOR_ENABLED; paying plans)
+  registerStudios(app, getSb); // Editing Studios: multi-track projects, ops, quotes (off unless STUDIO_EDITING_STUDIOS_ENABLED; owner-only unless _OPEN)
   registerLiveClips(app, getSb); // Live Clips: the Streams page and link lookups (off unless STUDIO_LIVE_CLIPS_ENABLED; owner-only unless STUDIO_LIVE_CLIPS_OPEN)
   registerStudioCosts(app, getSb); // the admin panel's Money tab: what Clone8 paid, by vendor, tool and step
   registerContentPerf(app, getSb); // the admin panel's Content tab: the organic accounts posting for Clone8 (STUDIO_CONTENT_PERF_ENABLED)
