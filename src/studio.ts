@@ -164,7 +164,10 @@ export function toolsEnabled(env: Record<string, string | undefined> = process.e
     editor: /^(1|true|yes|on)$/i.test(String(env.STUDIO_EDITOR_ENABLED ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_EDITOR_OPEN ?? "")),
     // Editing Studios (docs/editing-studios/PLAN.md): the owner's Edit buttons open it while switched on; everyone's once open
     editing_studios_on: /^(1|true|yes|on)$/i.test(String(env.STUDIO_EDITING_STUDIOS_ENABLED ?? "")),
-    editing_studios: /^(1|true|yes|on)$/i.test(String(env.STUDIO_EDITING_STUDIOS_ENABLED ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_EDITING_STUDIOS_OPEN ?? "")) };
+    editing_studios: /^(1|true|yes|on)$/i.test(String(env.STUDIO_EDITING_STUDIOS_ENABLED ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_EDITING_STUDIOS_OPEN ?? "")),
+    // TikTok Shop Content Studio (docs/tiktok-shop/PLAN.md): the owner sees it while switched on; everyone once open
+    tiktok_shop_on: shopStudioEnabled(env),
+    tiktok_shop: shopStudioOpen(env) };
 }
 
 // ---------------------------------------------------------------------------------------------------
