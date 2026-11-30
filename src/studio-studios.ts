@@ -9,8 +9,9 @@
 import type { Express, Request, Response } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isStudioAdmin } from "./studio-admin-auth.js";
-import { applyAll, duration, fromClipDoc, mergeTakes, problems, type CompositionDoc, type GenOp, type Op } from "./composition.js";
+import { applyAll, duration, fromClipDoc, mergeTakes, problems, serverOwned, type CompositionDoc, type GenOp, type Op } from "./composition.js";
 import { applyJobs, startGen, waitingJobs } from "./studios-gen-run.js";
+import { addLibraryMedia, openForAsset, OpenError } from "./studios-open.js";
 import { quoteGen, GenError, type Res, type Speed } from "./studios-gen.js";
 import { PLANS } from "./studio.js";
 import { exportProject, resumeExports, EXPORTS_PER_DAY } from "./studios-export.js";
@@ -21,7 +22,7 @@ export const studiosOn = (env: Record<string, string | undefined> = process.env)
 export const studiosOpen = (env: Record<string, string | undefined> = process.env) => studiosOn(env) && on(env, "STUDIO_EDITING_STUDIOS_OPEN");
 
 /** Ops a person may send, and the most in one save. Anything else is refused whole (nothing half-applied). */
-const OP_NAMES = new Set<Op["op"]>(["split", "ripple_delete", "cut_range", "trim", "move", "speed", "volume", "remove", "add_text", "set_text", "add_audio", "camera", "look", "pick_take"]);
+const OP_NAMES = new Set<Op["op"]>(["split", "ripple_delete", "cut_range", "trim", "move", "speed", "volume", "remove", "add_text", "set_text", "add_audio", "add_video", "camera", "look", "pick_take"]);
 export const MAX_OPS = 200;
 
 export class StudiosError extends Error { constructor(public code: string, msg: string, public status = 400) { super(msg); } }
@@ -45,12 +46,12 @@ export function compositionOf(p: { composition: CompositionDoc | null; doc: any 
 export function checkWhole(current: CompositionDoc, raw: unknown): CompositionDoc {
   const d = raw as CompositionDoc;
   if (!d || typeof d !== "object" || d.v !== 2 || d.kind !== "composition" || !Array.isArray(d.tracks)) throw new StudiosError("bad_doc", "That is not a video project");
-  const own = (m: CompositionDoc["media"]) => JSON.stringify(Object.fromEntries(Object.entries(m ?? {}).filter(([k]) => !k.startsWith("take_"))));
+  const own = (m: CompositionDoc["media"]) => JSON.stringify(Object.fromEntries(Object.entries(m ?? {}).filter(([k]) => !serverOwned(k))));
   if (own(d.media) !== own(current.media)) throw new StudiosError("bad_media", "A save can't change which files the project uses", 422);
   if (JSON.stringify(d.canvas) !== JSON.stringify(current.canvas)) throw new StudiosError("bad_doc", "A save can't change the frame", 422);
   if (JSON.stringify(d).length > 400_000) throw new StudiosError("too_big", "That project is too big to save", 413);
   // AI takes are the server's: their files and progress always come from what is stored
-  const merged = mergeTakes({ ...d, media: Object.fromEntries(Object.entries(d.media).filter(([k]) => !k.startsWith("take_"))) }, current);
+  const merged = mergeTakes({ ...d, media: Object.fromEntries(Object.entries(d.media).filter(([k]) => !serverOwned(k))) }, current);
   return applySave(merged, []);
 }
 
@@ -63,7 +64,7 @@ export function applySave(current: CompositionDoc, ops: Op[]): CompositionDoc {
   return next;
 }
 
-const COLS = "id,user_id,asset_id,job_id,tool,source_key,doc,ai_doc,composition,composition_rev,preview_key,updated_at,export_state,export_error,exported_at,exported_rev,export_asset_id,export_day,export_count";
+const COLS = "id,user_id,asset_id,job_id,tool,source_key,preview_state,doc,ai_doc,composition,composition_rev,preview_key,updated_at,export_state,export_error,exported_at,exported_rev,export_asset_id,export_day,export_count";
 
 export function registerStudios(app: Express, sbFn: () => SupabaseClient, deps: { env?: Record<string, string | undefined>; log?: (l: string) => void } = {}) {
   const env = deps.env ?? process.env;
@@ -81,7 +82,7 @@ export function registerStudios(app: Express, sbFn: () => SupabaseClient, deps: 
     return u;
   };
   const fail = (res: Response, err: any) => {
-    if (err instanceof StudiosError || err instanceof GenError) return res.status((err as any).status ?? 400).json({ error: err.code, detail: err.message });
+    if (err instanceof StudiosError || err instanceof GenError || err instanceof OpenError) return res.status((err as any).status ?? 400).json({ error: err.code, detail: err.message });
     console.error("[studios]", err); return res.status(500).json({ error: "studios_failed", detail: String(err?.message ?? err).slice(0, 200) });
   };
   const load = async (sb: SupabaseClient, u: string, id: string) => {
@@ -104,6 +105,8 @@ export function registerStudios(app: Express, sbFn: () => SupabaseClient, deps: 
   };
   const view = async (sb: SupabaseClient, p: any) => {
     let preview_url: string | null = null;
+    // a library video opened here for the first time: its light copy for the browser, made once (the editor's)
+    if (p.source_key && !p.preview_key && (p.preview_state ?? "none") === "none") void import("./studio-editor.js").then((ed) => ed.makePreview(sb, p.id, { env, log })).catch(() => undefined);
     if (p.preview_key) { const s = await sb.storage.from("studio-outputs").createSignedUrl(p.preview_key, 3600); preview_url = s.data?.signedUrl ?? null; }
     // every file the project uses, as a link the browser can play (the main recording through its light preview copy)
     const comp = compositionOf(p), media_urls: Record<string, string> = {};
@@ -114,8 +117,28 @@ export function registerStudios(app: Express, sbFn: () => SupabaseClient, deps: 
       if (s.data?.signedUrl) media_urls[mid] = s.data.signedUrl;
     }
     const exp = { state: p.export_state ?? "idle", error: p.export_error ?? null, at: p.exported_at ?? null, rev: p.exported_rev ?? null, asset_id: p.export_asset_id ?? null };
-    return { id: p.id, asset_id: p.asset_id, tool: p.tool, rev: p.composition_rev, composition: comp, preview_url, media_urls, export: exp, updated_at: p.updated_at };
+    return { id: p.id, asset_id: p.asset_id, tool: p.tool, rev: p.composition_rev, composition: comp, preview_url, preview_state: p.preview_state ?? null, media_urls, export: exp, updated_at: p.updated_at };
   };
+
+  // a library video's project (made the first time it is opened here): the page opens #studio/editing?asset=<id>
+  app.post("/api/studio/studios/open", async (req, res) => {
+    const u = await gate(req, res); if (!u) return;
+    try { const sb = sbFn(); const id = await openForAsset(sb, u, String(req.body?.asset_id ?? "")); res.json(await view(sb, await syncTakes(sb, await load(sb, u, id)))); } catch (e) { fail(res, e); }
+  });
+
+  // a library file added to a project (server-owned media); the page then places it with add_video / add_audio
+  app.post("/api/studio/studios/:id/media", async (req, res) => {
+    const u = await gate(req, res); if (!u) return;
+    try {
+      const sb = sbFn();
+      const p = await load(sb, u, req.params.id);
+      const { comp, media_id } = await addLibraryMedia(sb, u, compositionOf(p), String(req.body?.asset_id ?? ""));
+      let up = await sb.from("studio_projects").update({ composition: comp }).eq("id", p.id).eq("composition_rev", p.composition_rev).select(COLS).maybeSingle();
+      if (!up.data) { const fresh = await load(sb, u, p.id); up = await sb.from("studio_projects").update({ composition: mergeTakes(compositionOf(fresh), comp) }).eq("id", p.id).select(COLS).maybeSingle(); }
+      if (up.error) throw up.error;
+      res.json({ media_id, project: await view(sb, up.data) });
+    } catch (e) { fail(res, e); }
+  });
 
   app.get("/api/studio/studios/:id", async (req, res) => {
     const u = await gate(req, res); if (!u) return;

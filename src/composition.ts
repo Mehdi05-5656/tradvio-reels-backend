@@ -66,6 +66,7 @@ export type Op =
   | { op: 'add_text'; text: string; at: number; dur: number; style?: string; box?: Box; anim?: TextItem['anim'] }
   | { op: 'set_text'; item: string; text?: string; style?: string; box?: Box; dur?: number; anim?: TextItem['anim'] }
   | { op: 'add_audio'; media: string; at: number; in?: number; out?: number; gain?: number; duck?: boolean }
+  | { op: 'add_video'; media: string; in?: number; out?: number }
   | { op: 'camera'; item: string; move: CameraMove | null; from?: number; to?: number }
   | { op: 'look'; item: string; preset: string | null; intensity?: number }
   | { op: 'pick_take'; item: string; version: string | null };
@@ -235,6 +236,16 @@ export function apply(doc: CompositionDoc, op: Op): CompositionDoc {
       const item: AudioItem = { id: nextId(d, 'a'), type: 'audio', media: op.media, in: r3(inn), out: r3(out), at: r3(Math.max(0, op.at)), gain: op.gain ?? 0.6, duck: op.duck ?? true, fade: 0.5 };
       return withItems(d, track, [...(track.items as Item[]), item]);
     }
+    case 'add_video': {
+      // another video from the library, joined at the end of the main track
+      const media = doc.media[op.media];
+      if (!media || !media.width) return doc;
+      const main = mainTrack(doc);
+      const inn = clamp(op.in ?? 0, 0, media.seconds - MIN_ITEM);
+      const out = clamp(op.out ?? media.seconds, inn + MIN_ITEM, media.seconds);
+      const item: VideoItem = { id: nextId(doc, 'v'), type: 'video', media: op.media, in: r3(inn), out: r3(out), at: 0, speed: 1, volume: 1 };
+      return withItems(doc, main, [...main.items, item]);
+    }
     case 'camera': {
       const f = findItem(doc, op.item);
       if (!f || f.item.type !== 'video') return doc;
@@ -377,6 +388,11 @@ export function duckAt(speech: Array<[number, number]>, t: number, duckDb: numbe
 
 // ---- generated takes ----------------------------------------------------------------------------------------------
 
+/** Media the server adds (finished AI takes, files added from the library): a person's save can never name new ones. */
+export const serverOwned = (mediaId: string) => mediaId.startsWith('take_') || mediaId.startsWith('lib_');
+/** The media id a library file added to the project is stored under. */
+export const libMedia = (assetId: string) => `lib_${assetId.replace(/-/g, '').slice(0, 12)}`;
+
 /** The media id a finished take is stored under in doc.media. */
 export const takeMedia = (versionId: string) => `take_${versionId}`;
 
@@ -418,10 +434,10 @@ function takesOf(doc: CompositionDoc): Map<string, { item: string; v: GenVersion
  *  server never bumps the save revision for them, and every save is merged with them. */
 export function mergeTakes(local: CompositionDoc, server: CompositionDoc): CompositionDoc {
   const sv = takesOf(server);
-  if (!sv.size) return local;
+  if (!sv.size && !Object.keys(server.media).some((k) => serverOwned(k) && !local.media[k])) return local;
   const media = { ...local.media };
   let changed = false;
-  for (const [k, m] of Object.entries(server.media)) if (k.startsWith('take_') && JSON.stringify(media[k]) !== JSON.stringify(m)) { media[k] = m; changed = true; }
+  for (const [k, m] of Object.entries(server.media)) if (serverOwned(k) && JSON.stringify(media[k]) !== JSON.stringify(m)) { media[k] = m; changed = true; }
   const serverItem = new Map<string, VideoItem>();
   for (const tr of server.tracks) for (const it of tr.items as Item[]) if (it.type === 'video') serverItem.set(it.id, it);
   const tracks = local.tracks.map((tr) => {
