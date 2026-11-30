@@ -77,6 +77,10 @@ export async function marginTick(sb: SupabaseClient, deps: MailDeps & { now?: ()
 export function startMarginWatch(sbFn: () => SupabaseClient, deps: MailDeps & { everyMs?: number } = {}): ReturnType<typeof setInterval> | null {
   const env = deps.env ?? process.env; if (env.STUDIO_MARGIN_WATCH === "off") return null;
   const every = deps.everyMs ?? 15 * MIN; let since = Date.now() - 35 * MIN;
-  const t = setInterval(() => { const now = Date.now(); void marginTick(sbFn(), { ...deps, since, now: () => now }).finally(() => { since = now - 20 * MIN; }); }, every); t.unref?.();
+  const tick = () => { const now = Date.now(); void marginTick(sbFn(), { ...deps, since, now: () => now }).finally(() => { since = now - 20 * MIN; }); };
+  const t = setInterval(tick, every); t.unref?.();
+  // a first look 90 s after the server starts (frequent deploys restart the clock); the window reaches back 35 minutes,
+  // so a run that finished across a restart is still judged (one twice at worst: an email, never a change)
+  const first = setTimeout(tick, Math.min(every, 90_000)); first.unref?.();
   return t;
 }
