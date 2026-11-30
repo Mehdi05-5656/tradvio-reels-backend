@@ -6,7 +6,7 @@
 // in as one ASS filter (libass, the caption engine's renderer). Music and effects are laid at their times and dip
 // under speech by the same rule the browser preview plays (composition.ts duckAt). Pure: the arguments are built from
 // the doc and the media facts alone, so they are tested; the runner that calls ffmpeg lives elsewhere.
-import { end, length, mainTrack, resolveTakes, type AudioItem, type CompositionDoc, type Ease, type Keyframe, type VideoItem } from "./composition.js";
+import { end, length, mainTrack, resolveTakes, takeMedia, type AudioItem, type CompositionDoc, type Ease, type EditLayer, type Keyframe, type VideoItem } from "./composition.js";
 import { ENC, layoutGraph } from "./edit-render.js";
 
 export type MediaFacts = { path: string; w: number; h: number; fps: number | null; has_audio: boolean };
@@ -106,8 +106,10 @@ export function compositionArgs(doc: CompositionDoc, media: Record<string, Media
   if (!main.length) throw new Error("nothing on the main track");
   const audioItems = (doc.tracks.find((t) => t.kind === "audio")?.items ?? []) as AudioItem[];
 
+  // AI edits stacked as layers: each visible layer with a picked take whose file is here, lowest lane first
+  const layers = ((doc.layers ?? []) as Array<EditLayer & { skip?: number }>).filter((l) => !l.hidden && l.gen.take && media[takeMedia(l.gen.take)]).sort((a, b) => a.lane - b.lane || a.from - b.from);
   // every media file once, as an input
-  const ids = [...new Set([...main.map((i) => i.media), ...heard.map((i) => i.media), ...audioItems.map((a) => a.media)])];
+  const ids = [...new Set([...main.map((i) => i.media), ...heard.map((i) => i.media), ...audioItems.map((a) => a.media), ...layers.map((l) => takeMedia(l.gen.take!))])];
   const index = new Map(ids.map((id, k) => [id, k]));
   const inputs: string[] = [];
   for (const id of ids) { const m = media[id]; if (!m) throw new Error(`missing media ${id}`); inputs.push("-i", m.path); }
@@ -130,7 +132,14 @@ export function compositionArgs(doc: CompositionDoc, media: Record<string, Media
   g.push(`${main.map((_, i) => `[v${i}][a${i}]`).join("")}concat=n=${main.length}:v=1:a=1[mv][ma]`);
 
   let video = "mv";
-  if (opts.assFilter) { g.push(`[mv]${opts.assFilter}[vt]`); video = "vt"; }
+  // each layer's take laid over its own seconds of the picture (the sound stays the timeline's)
+  layers.forEach((l, j) => {
+    const k = index.get(takeMedia(l.gen.take!))!, len = l.to - l.from, skip = l.skip ?? 0;
+    g.push(`[${k}:v]trim=start=${f3(skip)}:end=${f3(skip + len)},setpts=PTS-STARTPTS+${f3(l.from)}/TB,scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},fps=${fps},setsar=1,format=yuv420p[ly${j}]`);
+    g.push(`[${video}][ly${j}]overlay=eof_action=pass:enable='between(t,${f3(l.from)},${f3(l.to - 0.001)})'[lo${j}]`);
+    video = `lo${j}`;
+  });
+  if (opts.assFilter) { g.push(`[${video}]${opts.assFilter}[vt]`); video = "vt"; }
 
   // music and effects: cut, faded, placed, ducked under speech, then mixed with the main sound
   const duck = duckExpr(opts.speech ?? [], doc.duck_db);

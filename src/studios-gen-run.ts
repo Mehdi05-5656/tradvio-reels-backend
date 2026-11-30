@@ -9,27 +9,35 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ffmpeg, probeLocal } from "./studio-clips.js";
-import { mainTrack, takeMedia, type CompositionDoc, type GenOp, type GenVersion, type Item, type Track, type VideoItem } from "./composition.js";
+import { applyAll, duration, layersBelow, mainTrack, takeMedia, type CompositionDoc, type EditLayer, type GenOp, type GenVersion, type Item, type Track, type VideoItem } from "./composition.js";
+import { compositionArgs, type MediaFacts } from "./studios-render.js";
+import { hasAudio } from "./studios-export.js";
 import { ENGINES, genBody, genPrompt, quoteGen, sendFps, GenError, type Res, type Speed } from "./studios-gen.js";
 import type { PlanLike } from "./studio-pricing.js";
 
 export const MAX_RUNNING_TAKES = 3;
 const GEN_OPS = new Set<GenOp>(["brush", "swap", "location", "relight", "remove", "restyle"]);
 
-export type GenRequest = { item: string; op: string; ask: string; speed?: string; res?: string };
+export type GenRequest = { item?: string; layer?: string; op: string; ask: string; speed?: string; res?: string };
 export type GenDeps = { env?: Record<string, string | undefined>; log?: (l: string) => void; run?: (args: string[]) => Promise<unknown> };
 
-/** Check a Generate request against the doc: a known op, a real ask, a piece of the main track, not too many running. */
-export function checkGen(comp: CompositionDoc, req: GenRequest): { item: VideoItem; op: GenOp; ask: string; speed: Speed; res: Res } {
+/** Every version in the doc: on pieces (older projects) and on layers. */
+const allVersions = (comp: CompositionDoc) => [...(mainTrack(comp)?.items ?? []).flatMap((i) => i.gen?.versions ?? []), ...(comp.layers ?? []).flatMap((l) => l.gen.versions)];
+
+/** Check a Generate request against the doc: a known op, a real ask, a layer (or a piece of the main track, for
+ *  projects made before layers), not too many running. */
+export function checkGen(comp: CompositionDoc, req: GenRequest): { item: VideoItem | null; layer: EditLayer | null; op: GenOp; ask: string; speed: Speed; res: Res } {
   const op = String(req.op) as GenOp;
   if (!GEN_OPS.has(op)) throw new GenError("op_unavailable", "This edit is not available yet");
   const ask = String(req.ask ?? "").trim().replace(/\s+/g, " ").slice(0, 500);
   if (ask.length < 3) throw new GenError("ask_missing", "Say what should change");
-  const item = (mainTrack(comp)?.items ?? []).find((i) => i.id === req.item);
-  if (!item) throw new GenError("item_missing", "Pick a piece of the video first");
-  const running = (mainTrack(comp)?.items ?? []).flatMap((i) => i.gen?.versions ?? []).filter((v) => v.state === "queued" || v.state === "running").length;
+  const layer = req.layer ? (comp.layers ?? []).find((l) => l.id === req.layer) ?? null : null;
+  const item = !layer && req.item ? (mainTrack(comp)?.items ?? []).find((i) => i.id === req.item) ?? null : null;
+  if (req.layer && !layer) throw new GenError("item_missing", "That edit is not in the project any more");
+  if (!layer && !item) throw new GenError("item_missing", "Put your range on the timeline first");
+  const running = allVersions(comp).filter((v) => v.state === "queued" || v.state === "running").length;
   if (running >= MAX_RUNNING_TAKES) throw new GenError("too_many_takes", `Wait for one of your ${MAX_RUNNING_TAKES} AI edits to finish first`);
-  return { item, op, ask, speed: req.speed === "fast" ? "fast" : "standard", res: req.res === "1080p" ? "1080p" : "720p" };
+  return { item, layer, op, ask, speed: req.speed === "fast" ? "fast" : "standard", res: req.res === "1080p" ? "1080p" : "720p" };
 }
 
 /** Add a version to one item (server-owned: the save revision is not touched). */
@@ -37,8 +45,30 @@ export function withVersion(comp: CompositionDoc, itemId: string, v: GenVersion,
   const tracks = comp.tracks.map((tr) => tr.kind !== "video" ? tr : ({ ...tr, items: tr.items.map((it) => it.id !== itemId ? it : { ...it, gen: { versions: (it.gen?.versions ?? []).some((x) => x.id === v.id) ? it.gen!.versions.map((x) => (x.id === v.id ? v : x)) : [...(it.gen?.versions ?? []), v], take: it.gen?.take ?? null } }) } as Track));
   return { ...comp, tracks, media: media ? { ...comp.media, [media.id]: media.m } : comp.media };
 }
+/** Add a version to one layer (server-owned, like a piece's). */
+export function withLayerVersion(comp: CompositionDoc, layerId: string, v: GenVersion, media?: { id: string; m: CompositionDoc["media"][string] }): CompositionDoc {
+  const layers = (comp.layers ?? []).map((l) => l.id !== layerId ? l : { ...l, gen: { versions: l.gen.versions.some((x) => x.id === v.id) ? l.gen.versions.map((x) => (x.id === v.id ? v : x)) : [...l.gen.versions, v], take: l.gen.take } });
+  return { ...comp, layers, media: media ? { ...comp.media, [media.id]: media.m } : comp.media };
+}
+/** The picture a layer is made from: the timeline over [from, to) with only the layers below its lane, as its own
+ *  short doc (no text, captions or music). Pure, so it is tested. */
+export function windowDoc(comp: CompositionDoc, L: EditLayer): CompositionDoc {
+  const total = duration(comp);
+  const main = comp.tracks.filter((t) => t.kind === "video");
+  let d: CompositionDoc = { ...comp, tracks: main, layers: [] };
+  const ops: any[] = [];
+  if (L.to < total - 1e-3) ops.push({ op: "cut_range", from: L.to, to: total });
+  if (L.from > 1e-3) ops.push({ op: "cut_range", from: 0, to: L.from });
+  d = applyAll(d, ops);
+  const below = layersBelow(comp, L.lane).filter((b) => !b.hidden && b.from < L.to && L.from < b.to).map((b) => {
+    const from = Math.max(b.from, L.from), to = Math.min(b.to, L.to);
+    // a layer cut at the window's start begins later inside its take: its versions' files start at its own from
+    return { ...b, from: from - L.from, to: to - L.from, skip: from - b.from } as EditLayer & { skip: number };
+  });
+  return { ...d, layers: below };
+}
 const nextVersionId = (comp: CompositionDoc) => {
-  const used = new Set((mainTrack(comp)?.items ?? []).flatMap((i) => (i.gen?.versions ?? []).map((v) => v.id)));
+  const used = new Set(allVersions(comp).map((v) => v.id));
   let n = 1; while (used.has(`g${n}`)) n++; return `g${n}`;
 };
 
@@ -53,8 +83,8 @@ export function fileOf(p: { user_id: string; source_key: string | null; doc: any
 
 /** Start a paid AI edit: cut the range, start an instrument job holding the credits, record the version. */
 export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc, raw: GenRequest, plans: PlanLike[], deps: GenDeps = {}): Promise<{ comp: CompositionDoc; version: GenVersion }> {
-  const { item, op, ask, speed, res } = checkGen(comp, raw);
-  const seconds = item.out - item.in;
+  const { item, layer, op, ask, speed, res } = checkGen(comp, raw);
+  const seconds = layer ? layer.to - layer.from : item!.out - item!.in;
   const q = quoteGen(op, seconds, plans, { res, speed });
   const engine = ENGINES[q.engine];
   if (engine.provider !== "higgsfield") throw new GenError("op_unavailable", "This edit is not available yet");
@@ -62,16 +92,32 @@ export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc,
   const vid = nextVersionId(comp);
   let dir: string | null = null, url: string;
   try {
-    const f = fileOf(p, comp, item.media);
-    const dl = await sb.storage.from(f.bucket).download(f.key);
-    if (dl.error || !dl.data) throw new GenError("source_missing", "The file for this piece could not be read");
     dir = await mkdtemp(join(tmpdir(), "studios-gen-"));
-    const src = join(dir, "src.mp4"), cut = join(dir, "range.mp4");
-    await writeFile(src, Buffer.from(await dl.data.arrayBuffer()));
+    const cut = join(dir, "range.mp4");
+    const fetchTo = async (mediaId: string, file: string) => {
+      const f = fileOf(p, comp, mediaId);
+      const dl = await sb.storage.from(f.bucket).download(f.key);
+      if (dl.error || !dl.data) throw new GenError("source_missing", "The file for this piece could not be read");
+      await writeFile(file, Buffer.from(await dl.data.arrayBuffer()));
+    };
+    let src: string, from: number;
+    if (layer) {
+      // a layer is made from the picture under it: its window of the timeline, with the layers below, rendered
+      const w = windowDoc(comp, layer);
+      const used = new Set<string>([...(mainTrack(w)?.items ?? []).map((i) => i.media), ...(w.layers ?? []).filter((l) => l.gen.take).map((l) => takeMedia(l.gen.take!))]);
+      const facts: Record<string, MediaFacts> = {};
+      for (const mid of used) { if (!comp.media[mid] && mid !== "m1") continue; const file = join(dir, `${mid}.mp4`); await fetchTo(mid, file); const i = await probeLocal(file); facts[mid] = { path: file, w: i.w, h: i.h, fps: i.fps, has_audio: await hasAudio(file) }; }
+      src = join(dir, "window.mp4");
+      const plan = compositionArgs({ ...w, media: comp.media }, facts, src, { level: -16 });
+      await run(plan.args);
+      from = 0;
+    } else {
+      src = join(dir, "src.mp4"); await fetchTo(item!.media, src); from = item!.in;
+    }
     const info = await probeLocal(src);
     // the range at its own rate (24-30 fps), the sound kept, at most 1280 on the long side
     const scale = Math.max(info.w, info.h) > 1280 ? (info.w >= info.h ? ",scale=1280:-2" : ",scale=-2:1280") : "";
-    await run(["-v", "error", "-nostdin", "-y", "-ss", item.in.toFixed(3), "-i", src, "-t", seconds.toFixed(3), "-vf", `fps=${sendFps(info.fps)}${scale},format=yuv420p`, "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", cut]);
+    await run(["-v", "error", "-nostdin", "-y", "-ss", from.toFixed(3), "-i", src, "-t", seconds.toFixed(3), "-vf", `fps=${sendFps(info.fps)}${scale},format=yuv420p`, "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", cut]);
     const key = `${p.user_id}/studios/${p.id}/range-${vid}-${Date.now()}.mp4`;
     const up = await sb.storage.from("studio-outputs").upload(key, await readFile(cut), { contentType: "video/mp4", upsert: true });
     if (up.error) throw up.error;
@@ -82,7 +128,7 @@ export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc,
 
   const prompt = genPrompt(op, ask, true);
   const options = { endpoint: engine.endpoint, params: genBody(q.engine, url, prompt, q), inputs: {}, usd: q.usd, cost_usd: q.usd, priced_by: "table", units: q.seconds, output: "video",
-    studios: { project_id: p.id, item: item.id, version: vid, op } };
+    studios: { project_id: p.id, ...(layer ? { layer: layer.id } : { item: item!.id }), version: vid, op } };
   const r = await sb.rpc("studio_create_job", { p_user: p.user_id, p_tool: "instrument", p_asset: null, p_options: options, p_credits: q.credits });
   if (r.error) {
     const m = String(r.error.message ?? "");
@@ -93,9 +139,9 @@ export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc,
   }
   const jobId = String((r.data as any)?.id ?? "");
   if (!jobId) throw new GenError("job_failed", "The edit could not be started");
-  const version: GenVersion = { id: vid, op, params: { ask, speed, res }, range: { in: item.in, out: item.out }, quality: "final", job_id: jobId, key: null, state: "queued", credits: q.credits };
-  (deps.log ?? (() => undefined))(`[studios] generate ${JSON.stringify({ project: p.id, item: item.id, version: vid, op, engine: q.engine, seconds: q.seconds, credits: q.credits, job: jobId })}`);
-  return { comp: withVersion(comp, item.id, version), version };
+  const version: GenVersion = { id: vid, op, params: { ask, speed, res }, range: layer ? { in: 0, out: seconds } : { in: item!.in, out: item!.out }, quality: "final", job_id: jobId, key: null, state: "queued", credits: q.credits };
+  (deps.log ?? (() => undefined))(`[studios] generate ${JSON.stringify({ project: p.id, ...(layer ? { layer: layer.id, lane: layer.lane } : { item: item!.id }), version: vid, op, engine: q.engine, seconds: q.seconds, credits: q.credits, job: jobId })}`);
+  return { comp: layer ? withLayerVersion(comp, layer.id, version) : withVersion(comp, item!.id, version), version };
 }
 
 /** Bring running takes up to date from their jobs. Returns the new doc, or null when nothing changed. A finished take
@@ -118,8 +164,22 @@ export function applyJobs(comp: CompositionDoc, jobs: Array<{ id: string; status
     if (cur && !cur.gen?.take) next = { ...next, tracks: next.tracks.map((tr) => tr.kind !== "video" ? tr : ({ ...tr, items: tr.items.map((x) => x.id === it.id ? { ...x, gen: { ...x.gen!, take: v.id } } : x) } as Track)) };
     changed = true;
   }
+  for (const L of comp.layers ?? []) for (const v of L.gen.versions) {
+    if (v.state === "done" || v.state === "failed" || !v.job_id) continue;
+    const j = byId.get(v.job_id); if (!j) continue;
+    if (j.status === "running" && v.state === "queued") { next = withLayerVersion(next, L.id, { ...v, state: "running" }); changed = true; continue; }
+    if (j.status === "failed" || j.status === "canceled" || j.status === "cancelled") { next = withLayerVersion(next, L.id, { ...v, state: "failed" }); changed = true; continue; }
+    if (j.status !== "done") continue;
+    const out = (Array.isArray(j.outputs) ? j.outputs : []).find((o: any) => o?.kind === "video" && o.key);
+    if (!out) { next = withLayerVersion(next, L.id, { ...v, state: "failed" }); changed = true; continue; }
+    next = withLayerVersion(next, L.id, { ...v, state: "done", key: out.key }, { id: takeMedia(v.id), m: { key: out.key, bucket: "studio-outputs", seconds: Number(out.duration) || v.range.out - v.range.in, width: comp.canvas.w, height: comp.canvas.h, fps: 24, has_audio: false } });
+    // the first finished version of a layer is shown at once
+    const cur = (next.layers ?? []).find((x) => x.id === L.id);
+    if (cur && !cur.gen.take) next = { ...next, layers: (next.layers ?? []).map((x) => (x.id === L.id ? { ...x, gen: { ...x.gen, take: v.id } } : x)) };
+    changed = true;
+  }
   return changed ? next : null;
 }
 
 /** The job ids of takes still waiting. */
-export const waitingJobs = (comp: CompositionDoc) => (mainTrack(comp)?.items ?? []).flatMap((i: Item) => (i.type === "video" ? i.gen?.versions ?? [] : [])).filter((v) => (v.state === "queued" || v.state === "running") && v.job_id).map((v) => v.job_id!);
+export const waitingJobs = (comp: CompositionDoc) => [...(mainTrack(comp)?.items ?? []).flatMap((i: Item) => (i.type === "video" ? i.gen?.versions ?? [] : [])), ...(comp.layers ?? []).flatMap((l) => l.gen.versions)].filter((v) => (v.state === "queued" || v.state === "running") && v.job_id).map((v) => v.job_id!);
