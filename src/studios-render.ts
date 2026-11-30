@@ -9,6 +9,9 @@
 import { end, length, mainTrack, resolveTakes, takeMedia, type AudioItem, type CompositionDoc, type Ease, type EditLayer, type Keyframe, type VideoItem } from "./composition.js";
 import { ENC, layoutGraph } from "./edit-render.js";
 
+/** How long an AI layer eases in and out at its edges (the app's editor plays the same: EditingStudios LAYER_EASE). */
+export const LAYER_EASE = 0.25;
+
 export type MediaFacts = { path: string; w: number; h: number; fps: number | null; has_audio: boolean };
 const f3 = (n: number) => (Math.round(n * 1000) / 1000).toString();
 const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
@@ -137,7 +140,10 @@ export function compositionArgs(doc: CompositionDoc, media: Record<string, Media
     // a take covers only its real length (it can come back ~0.125 s short): past it, the picture below shows
     const real = doc.media[takeMedia(l.gen.take!)]?.seconds || l.to - l.from;
     const k = index.get(takeMedia(l.gen.take!))!, len = Math.max(0.04, Math.min(l.to - l.from, real - (l.skip ?? 0))), skip = l.skip ?? 0;
-    g.push(`[${k}:v]trim=start=${f3(skip)}:end=${f3(skip + len)},setpts=PTS-STARTPTS+${f3(l.from)}/TB,scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},fps=${fps},setsar=1,format=yuv420p[ly${j}]`);
+    // it eases in and out over LAYER_EASE at its edges (as the editor plays it), never at the video's very start or end
+    const ein = l.from > 1e-3 ? `,fade=t=in:st=${f3(l.from)}:d=${LAYER_EASE}:alpha=1` : "";
+    const eout = l.from + len < seconds - 1e-3 ? `,fade=t=out:st=${f3(l.from + len - LAYER_EASE)}:d=${LAYER_EASE}:alpha=1` : "";
+    g.push(`[${k}:v]trim=start=${f3(skip)}:end=${f3(skip + len)},setpts=PTS-STARTPTS+${f3(l.from)}/TB,scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},fps=${fps},setsar=1,format=yuva420p${ein}${eout}[ly${j}]`);
     g.push(`[${video}][ly${j}]overlay=eof_action=pass:enable='between(t,${f3(l.from)},${f3(l.from + len - 0.001)})'[lo${j}]`);
     video = `lo${j}`;
   });
