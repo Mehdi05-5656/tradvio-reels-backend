@@ -201,12 +201,14 @@ test("events: buffered and written in one insert; page views bounded per person;
   recordEvent({ kind: "page", name: "home" }); // before init: dropped
   const inserted: any[] = [];
   initEvents(() => ({ from: (t: string) => ({ insert: async (rows: any[]) => { assert.equal(t, "studio_events"); inserted.push(...rows); return { error: null }; } }) }) as any);
-  assert.equal(recordPageViews(A, [{ page: "swap" }, { page: "nope" }, { page: "admin", tab: "money<script>" }]), 2);
+  assert.equal(recordPageViews(A, [{ page: "swap" }, { page: "Not A Page!" }, { page: "admin", tab: "money<script>" }]), 2, "a malformed name is dropped");
+  // pages shipped after the list was written are kept too (Nov 28 2026: Studios, Skills, Connect... showed zero views)
+  assert.equal(recordPageViews(B, [{ page: "studios" }, { page: "skills" }, { page: "connectors" }, { page: "town" }, { page: "live" }, { page: "x".repeat(40) }]), 5);
   assert.equal(recordPageViews(A, Array.from({ length: 40 }, () => ({ page: "home" }))), 20, "20 a request");
   assert.equal(recordPageViews(A, Array.from({ length: 20 }, () => ({ page: "home" }))), 8, "30 a minute");
   logClaudeCost(undefined, "caption", "claude-opus-5-5", { input_tokens: 1_000_000, output_tokens: 0 }, A);
   recordEvent({ kind: "email", name: "receipt", user_id: "not-a-uuid" });
-  assert.equal(await flushEvents(), 32);
+  assert.equal(await flushEvents(), 37);
   const claude = inserted.find((r) => r.kind === "claude");
   assert.deepEqual([claude.user_id, claude.name, claude.usd], [A, "caption", 4]);
   assert.equal(inserted.find((r) => r.name === "admin").props.tab, "moneyscript");
@@ -415,4 +417,22 @@ test("a job's measured cost wins over its estimate, failed or not; Stories, Moti
   assert.equal(row("stunts").label, "Stunts"); assert.equal(row("stunts").cost_usd, 0.6);
   assert.equal(row("kage_motion").jobs, 0, "a Story is not counted under Kage");
   assert.ok(m.notes.some((n: string) => /measured cost/.test(n)));
+});
+
+test("runs made on us (a remake or re-run of a failed or short run, 0 credits) are tagged and kept out of the margin; their cost is totalled apart", async () => {
+  const { isOnUs } = await import("../src/studio-admin.js");
+  const d = data();
+  const sold = adminLog(d, {}, ENV);
+  d.jobs.push({ id: "rm1", user_id: A, tool: "kage_motion", status: "done", options: { story: {}, cost_usd: 1.1, via: "remake", remake_of: "x" }, credits_reserved: 0, credits_charged: 0, outputs: [], progress: {}, created_at: ago(1) } as any);
+  d.jobs.push({ id: "rr1", user_id: A, tool: "kage_motion", status: "done", options: { story: {}, cost_usd: 0.73, via: "connector", rerun_of: "y" }, credits_reserved: 0, credits_charged: 0, outputs: [], progress: {}, created_at: ago(1) } as any);
+  const log = adminLog(d, {}, ENV);
+  const rm = log.rows.find((r) => r.id === "rm1")!, rr = log.rows.find((r) => r.id === "rr1")!;
+  assert.ok(rm.on_us && rr.on_us, "both tagged");
+  assert.equal(rm.profit_usd, null); assert.equal(rm.margin, null); assert.equal(rm.cost_usd, 1.1, "the cost stays visible");
+  assert.equal(log.totals.cost_usd, sold.totals.cost_usd, "not in the margin's cost");
+  assert.equal(log.totals.margin, sold.totals.margin);
+  assert.deepEqual(log.totals.on_us, { jobs: 2, cost_usd: 1.83 });
+  assert.equal(isOnUs({ options: { via: "remake" }, credits_charged: 50 }), false, "a charged run is a sale, whatever it is called");
+  assert.equal(isOnUs({ options: { via: "tool" }, credits_charged: 0 }), false, "an ordinary run that charged nothing is not on us");
+  assert.match(adminLogCsv(d, {}, ENV).split("\r\n")[0], /,on_us$/);
 });

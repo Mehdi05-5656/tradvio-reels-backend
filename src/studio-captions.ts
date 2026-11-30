@@ -18,7 +18,11 @@ import { testWinners } from "./studio-caption-tests.js";
 export const CAPTION_MODEL = "claude-opus-5-5";
 /** Writing from a saved note (no frames): text only, so a smaller model does it (Nov 23 2026). */
 export const CAPTION_TEXT_MODEL = "claude-sonnet-5-5";
-const FRAMES = 5, PER_HOUR = 300; // "Write all" on a batch of uploads, then re-writes from the saved notes
+const FRAMES = 5;
+/** Captions one person can have written in a rolling hour, and the setup chat's own answers (counted apart, so talking
+ *  to the chat never uses up the captions). 300 stopped a 371-video board at 298 (Nov 29 2026); a caption from a saved
+ *  note or a sentence costs about $0.007, so 1,000 is ~$7 an hour at most: a wall against a loop, not against a board. */
+export const CAPTION_LIMITS = { caption: 1000, chat: 200 } as const;
 
 /** A video the person can post: one of their uploads, or one output of a finished job. */
 export type VideoRef = { asset_id?: string; job_id?: string; output_key?: string };
@@ -131,13 +135,22 @@ export function cleanTags(raw: any, _platform: string): string[] {
   return [...new Set(out)].slice(0, 5);
 }
 
-const hourly = new Map<string, number[]>();
-/** Thirty drafts an hour per person: generous for real use, a wall against a loop. */
-export function allowCaption(u: string, now = Date.now()): boolean {
-  const recent = (hourly.get(u) ?? []).filter((t) => now - t < 3600_000);
-  if (recent.length >= PER_HOUR) { hourly.set(u, recent); return false; }
-  recent.push(now); hourly.set(u, recent); return true;
+const hourly = { caption: new Map<string, number[]>(), chat: new Map<string, number[]>() };
+/** One more caption (or chat answer) this rolling hour, or false at the limit. */
+export function allowCaption(u: string, now = Date.now(), kind: keyof typeof CAPTION_LIMITS = "caption"): boolean {
+  const m = hourly[kind], recent = (m.get(u) ?? []).filter((t) => now - t < 3600_000);
+  if (recent.length >= CAPTION_LIMITS[kind]) { m.set(u, recent); return false; }
+  recent.push(now); m.set(u, recent); return true;
 }
+/** Whole minutes until the next one is allowed again (at least 1). */
+export function captionWaitMinutes(u: string, now = Date.now(), kind: keyof typeof CAPTION_LIMITS = "caption"): number {
+  const recent = (hourly[kind].get(u) ?? []).filter((t) => now - t < 3600_000);
+  if (recent.length < CAPTION_LIMITS[kind]) return 0;
+  return Math.max(1, Math.ceil((Math.min(...recent) + 3600_000 - now) / 60_000));
+}
+/** The refusal at the limit, saying when more can be written. */
+export const captionLimitText = (u: string, now = Date.now()) =>
+  `The caption writer's limit of ${CAPTION_LIMITS.caption.toLocaleString("en-US")} an hour was reached; the rest can be written in about ${captionWaitMinutes(u, now)} min`;
 
 /** FRAMES evenly spaced JPEGs (512 px wide) from a local video, as base64. */
 export async function videoFrames(video: string): Promise<string[]> {
@@ -293,7 +306,7 @@ export async function draftCaption(sb: SupabaseClient, u: string, req: DraftRequ
   const saved = lineOnly || mode === "always" ? null : await readNote(sb, u, key);
   const watch = !lineOnly && (mode === "always" || (!saved && mode === "auto"));
   if (!lineOnly && !watch && !saved) throw new SocialError("watch_needed", "This video has not been watched yet; writing from it costs credits", 402);
-  if (!allowCaption(u)) throw new SocialError("caption_rate_limited", "That is a lot of captions for one hour; write this one by hand or try again soon", 429);
+  if (!allowCaption(u)) throw new SocialError("caption_rate_limited", captionLimitText(u), 429);
 
   const platforms = req.platforms;
   const accounts = (req.accounts ?? []).filter((a) => a && a.id && platforms.includes(a.platform)).slice(0, 12);

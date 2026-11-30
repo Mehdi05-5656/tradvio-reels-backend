@@ -8,6 +8,7 @@
 // file only keeps projects, their boards and their counts.
 import type { Express, Request, Response } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { BOARD_MAX_CHARS, boardBytes, boardRows } from "./studio-post-cleanup.js";
 
 export const MAX_PROJECTS = 50;
 const COLORS = ["teal", "violet", "amber", "rose", "sky", "lime", "orange", "fuchsia", "slate"];
@@ -82,16 +83,16 @@ export function registerPostProjects(app: Express, sbFn: () => SupabaseClient, d
       let tray: any = {};
       if (b.from_tray === true) {
         // the board as the page has it (sent with the request), else as last saved
-        if (b.tray && typeof b.tray === "object" && JSON.stringify(b.tray).length <= 500_000) tray = b.tray;
+        if (b.tray && typeof b.tray === "object" && boardBytes(b.tray) <= BOARD_MAX_CHARS) tray = b.tray;
         else { const t = await sb.from("studio_post_drafts").select("id,payload").eq("user_id", u).eq("kind", "tray").maybeSingle(); if (t.data?.payload) tray = t.data.payload; }
         // it posts to the project's accounts, never to whatever All had picked
         tray = { ...tray, nets: accounts, gids: groups, dist: "all" };
       }
-      const videos = Array.isArray(tray?.rows) ? tray.rows.length : 0;
+      const videos = boardRows(tray).length;
       const ins = await sb.from("studio_post_projects").insert({ user_id: u, name, color: cleanColor(b.color), account_ids: accounts, group_ids: groups, collection_id: folder.data.id, tray, video_count: videos, position: Number(n.count ?? 0) }).select(FIELDS).single();
       if (ins.error) { await sb.from("studio_collections").delete().eq("id", folder.data.id).eq("user_id", u); throw ins.error; }
       // the board moved into the project: the general one starts empty (accounts and settings kept)
-      if (b.from_tray === true && tray?.rows?.length) await sb.from("studio_post_drafts").update({ payload: { ...tray, rows: [] }, updated_at: new Date().toISOString() }).eq("user_id", u).eq("kind", "tray");
+      if (b.from_tray === true && videos) await sb.from("studio_post_drafts").update({ payload: { ...tray, rows: [], later: [], page: 0 }, updated_at: new Date().toISOString() }).eq("user_id", u).eq("kind", "tray");
       res.status(201).json({ project: { ...ins.data, videos, up_next: 0, posted: 0 } });
     } catch (e) { fail(res, e); }
   });
@@ -149,8 +150,8 @@ export function registerPostProjects(app: Express, sbFn: () => SupabaseClient, d
       const sb = sbFn();
       const cur = await mine(sb, u, req.params.id, "id");
       const payload = req.body?.payload && typeof req.body.payload === "object" ? req.body.payload : {};
-      if (JSON.stringify(payload).length > 500_000) throw new ProjectError("board_too_large", "That board is too large to keep; post or remove some videos", 413);
-      const upd = await sb.from("studio_post_projects").update({ tray: payload, video_count: Array.isArray(payload.rows) ? payload.rows.length : 0, updated_at: new Date().toISOString() }).eq("id", cur.id).eq("user_id", u).select("id,updated_at").single();
+      if (boardBytes(payload) > BOARD_MAX_CHARS) throw new ProjectError("board_too_large", "That board is too large to keep; post or remove some videos", 413);
+      const upd = await sb.from("studio_post_projects").update({ tray: payload, video_count: boardRows(payload).length, updated_at: new Date().toISOString() }).eq("id", cur.id).eq("user_id", u).select("id,updated_at").single();
       if (upd.error) throw upd.error;
       res.json({ ok: true, updated_at: upd.data.updated_at });
     } catch (e) { fail(res, e); }
@@ -164,4 +165,66 @@ export async function projectFor(sb: SupabaseClient, u: string, raw: unknown): P
   if (!UUID.test(id)) return null;
   const r = await sb.from("studio_post_projects").select("id").eq("id", id).eq("user_id", u).maybeSingle();
   return r.error || !r.data ? null : String(r.data.id);
+}
+
+const NET_NAME: Record<string, string> = { tiktok: "TikTok", instagram: "Instagram", youtube: "YouTube", facebook: "Facebook", threads: "Threads", linkedin: "LinkedIn", twitter: "X", x: "X", pinterest: "Pinterest", bluesky: "Bluesky" };
+/** The project for a set of accounts posted to together (owner, Nov 29 2026: "depending on what accounts you group,
+ *  auto make a project, so the user's life is easier"). In order: the person's project for exactly these accounts (its
+ *  groups' accounts counted); else the one project that posts to all of them; else a new one named after them, with its
+ *  Library folder, like one made on the page. Five project slots stay free for ones made by hand. Null when nothing fits
+ *  and no new one can be made, or anything fails (the posts then go out without a project, as before). */
+const autoLocks = new Map<string, Promise<unknown>>();
+export async function autoProjectFor(sb: SupabaseClient, u: string, targets: Array<{ id: string | null; platform: string; username: string | null }>, log: (s: string) => void = () => undefined): Promise<string | null> {
+  // one at a time per person in this process (two sends at once must not make two projects); across processes, a
+  // second project made for the same accounts is noticed and folded back below
+  const prev = autoLocks.get(u) ?? Promise.resolve();
+  const run = prev.then(() => autoProject(sb, u, targets, log), () => autoProject(sb, u, targets, log));
+  autoLocks.set(u, run.catch(() => undefined));
+  return run;
+}
+async function autoProject(sb: SupabaseClient, u: string, targets: Array<{ id: string | null; platform: string; username: string | null }>, log: (s: string) => void): Promise<string | null> {
+  try {
+    const accs = [...new Map(targets.filter((t) => t.id).map((t) => [String(t.id), t])).values()];
+    if (!accs.length || accs.length > 30) return null;
+    const want = accs.map((a) => String(a.id));
+    const key = (ids: string[]) => [...new Set(ids.map(String))].sort().join("|");
+    const [r, g] = await Promise.all([
+      sb.from("studio_post_projects").select("id,name,account_ids,group_ids,created_at").eq("user_id", u).limit(MAX_PROJECTS + 5),
+      sb.from("studio_social_groups").select("id,account_ids").eq("user_id", u),
+    ]);
+    if (r.error) return null;
+    const groupAccounts = new Map(((g.data ?? []) as any[]).map((x) => [String(x.id), ((x.account_ids ?? []) as string[]).map(String)]));
+    const rows = (r.data ?? []) as Array<{ id: string; name: string; account_ids: string[] | null; group_ids: string[] | null; created_at?: string }>;
+    const reach = (p: (typeof rows)[number]) => [...new Set([...(p.account_ids ?? []).map(String), ...(p.group_ids ?? []).flatMap((gid) => groupAccounts.get(String(gid)) ?? [])])];
+    const exact = rows.filter((p) => key(reach(p)) === key(want));
+    if (exact.length) return String(exact.sort((a, b) => String(a.created_at ?? "").localeCompare(String(b.created_at ?? "")))[0].id);
+    const covering = rows.filter((p) => { const has = new Set(reach(p)); return has.size > 0 && want.every((id) => has.has(id)); });
+    if (covering.length === 1) return String(covering[0].id);
+    if (covering.length > 1) return null; // which one is unclear: none
+    if (rows.length >= MAX_PROJECTS - 5) return null;
+    // its name: the handle(s); the network added when that name is taken; a number after that
+    const handle = (a: (typeof accs)[number]) => a.username || NET_NAME[a.platform] || a.platform;
+    const taken = new Set(rows.map((p) => p.name.toLowerCase()));
+    const base = accs.map(handle).join(" + ").slice(0, 44);
+    const nets = [...new Set(accs.map((a) => NET_NAME[a.platform] ?? a.platform))].join(" + ").slice(0, 12);
+    let name = cleanName(base);
+    if (taken.has(name.toLowerCase())) name = cleanName(`${base} (${nets})`);
+    for (let n = 2; taken.has(name.toLowerCase()) && n < 60; n++) name = cleanName(`${base} (${nets}) ${n}`);
+    const own = await owned(sb, u);
+    if (!want.every((x) => own.accounts.has(x))) return null;
+    const folder = await sb.from("studio_collections").insert({ user_id: u, name, kind: "folder", status: "ready", source: { project: true, auto: true } }).select("id").single();
+    if (folder.error) return null;
+    const ins = await sb.from("studio_post_projects").insert({ user_id: u, name, color: COLORS[rows.length % COLORS.length], account_ids: want, group_ids: [], collection_id: folder.data.id, tray: { nets: want, gids: [], dist: "all", auto: true }, video_count: 0, position: rows.length }).select("id,created_at").single();
+    if (ins.error) { await sb.from("studio_collections").delete().eq("id", folder.data.id).eq("user_id", u); return null; }
+    // another server made one for the same accounts at the same moment: keep the older one, drop ours
+    const again = await sb.from("studio_post_projects").select("id,account_ids,group_ids,created_at,collection_id").eq("user_id", u).limit(MAX_PROJECTS + 5);
+    const twins = ((again.data ?? []) as any[]).filter((p) => !(p.group_ids ?? []).length && key(p.account_ids ?? []) === key(want)).sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)) || String(a.id).localeCompare(String(b.id)));
+    if (twins.length > 1 && String(twins[0].id) !== String(ins.data.id)) {
+      await sb.from("studio_post_projects").delete().eq("id", ins.data.id).eq("user_id", u);
+      await sb.from("studio_collections").delete().eq("id", folder.data.id).eq("user_id", u);
+      return String(twins[0].id);
+    }
+    log(`[projects] ${u} new project "${name}" for ${want.length} account(s)`);
+    return String(ins.data.id);
+  } catch { return null; }
 }

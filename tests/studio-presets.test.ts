@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PRESETS, presetById, presetChoices, presetRequest, presetsOffered, publicPreset, withRecipe, PresetError } from "../src/studio-presets.js";
-import { instrumentsEnabled, instrumentById, validateParams, validateInputs, quoteInstrument } from "../src/studio-instruments.js";
+import { instrumentsEnabled, instrumentById, validateParams, validateInputs, quoteInstrument, presetFromCredits } from "../src/studio-instruments.js";
 import { PLANS } from "../src/studio.js";
 
 const ENV = { HIGGSFIELD_API_KEY: "id:secret", STUDIO_INSTRUMENTS_ENABLED: "true" };
@@ -34,8 +34,9 @@ test("a person's line is cleaned and fills the prompt; only the settings a prese
   const full = withRecipe("action-figure", c);
   assert.match(full.prompt, /"Captain Alex the Great a"/);
   assert.equal(full.resolution, "2k");
+  // (no preset opens a setting since the Halo ones moved to Kling 4.0, Nov 26 2026: whatever is sent stays the recipe's)
   const walk = withRecipe("walk-away", { aspect_ratio: "16:9", duration: 30 });
-  assert.equal(walk.aspect_ratio, "16:9", "a chosen setting");
+  assert.equal(walk.aspect_ratio, undefined, "a setting it does not open is not taken");
   assert.equal(walk.duration, 5, "a setting it does not open stays the recipe's");
   assert.deepEqual(withRecipe("no-such-preset", { a: 1 }), { a: 1 }, "not a preset: the params as they are");
 });
@@ -57,10 +58,11 @@ test("the page never gets a recipe; a preset without an example is for admins on
   }
   const all = new Set(instrumentsEnabled(ENV, { preview: true }).map((m) => m.id));
   assert.equal(presetsOffered(all, { admin: true }).length, PRESETS.length);
-  assert.equal(presetsOffered(all).length, PRESETS.filter((p) => p.example).length, "only presets with a real example");
+  assert.equal(presetsOffered(all, { open: true }).length, PRESETS.filter((p) => p.example).length, "only presets with a real example");
   const publicOnly = new Set(instrumentsEnabled(ENV).map((m) => m.id));
   assert.ok(!publicOnly.has("kling-video/v4.0/image-to-video"), "the new models are preview-only until opened");
-  assert.equal(presetsOffered(publicOnly, { admin: true }).length, 0, "every phase-1 preset sits on a new model");
+  assert.equal(presetsOffered(publicOnly).length, 0, "customers see no preset until the preview models open, not even one on a public model");
+  assert.equal(presetsOffered(all).length, 0, "closed means closed");
 });
 
 test("the new models are preview-only: listed and quoted for admins, opened for all by STUDIO_INSTRUMENTS_PREVIEW_OPEN", async () => {
@@ -74,4 +76,19 @@ test("the new models are preview-only: listed and quoted for admins, opened for 
   assert.equal(q.options.endpoint, "clone8/halo/text-to-video");
   assert.equal(q.options.priced_by, "table");
   assert.equal(q.options.usd, 0.4);
+});
+
+test("a preset's starting price is its list price, for every offered preset, text ones included", async () => {
+  const env = { ...ENV, STUDIO_INSTRUMENTS_PREVIEW_OPEN: "true" };
+  const priced = PRESETS.filter((p) => instrumentById(p.endpoint, env, { preview: true }));
+  for (const p of priced) {
+    const from = presetFromCredits(p, PLANS, env, { preview: true });
+    assert.ok(from != null && from > 0, `${p.id} has a starting price`);
+  }
+  // the same number a quote gives when the platform has no estimate (table pricing), so "from" is never above a quote
+  const p = presetById("magazine-cover")!;
+  const deps = { env, log: () => undefined, fetch: (async () => { throw new Error("offline"); }) as any };
+  const q = await quoteInstrument(deps as any, PLANS, presetRequest(p, { inputs: { image_urls: [IMG] }, params: { text: "VOGUE-ISH" } }), async () => new Map([[IMG, { url: "https://x/y.jpg", kind: "image", seconds: null }]]), { preview: true });
+  assert.equal(presetFromCredits(p, PLANS, env, { preview: true }), q.credits);
+  assert.equal(publicPreset(p, null, 8).from_credits, 8);
 });

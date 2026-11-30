@@ -9,11 +9,22 @@ import type { Express, Request, Response } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { deleteAssets } from "./studio-library.js";
 
+/** How large a saved board may be (bytes of JSON, under the 5 MB request limit): several hundred videos with their captions. */
+export const BOARD_MAX_CHARS = 4_500_000;
+/** A board's size in bytes (emoji and other scripts count more than one). */
+export const boardBytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v ?? {}), "utf8");
+/** Every video on a saved board: the page in view and its other pages. */
+export function boardRows(payload: any): any[] {
+  const rows = Array.isArray(payload?.rows) ? payload.rows : [];
+  const later = Array.isArray(payload?.later) ? payload.later.filter(Array.isArray).flat() : [];
+  return [...rows, ...later];
+}
 const KEEP_FOR = ["scheduled", "queued", "sending", "failed", "partial"];
 /** Uploads a board or draft still holds (the tray, saved drafts, every project's board): never deleted. */
 export async function heldOnBoards(sb: SupabaseClient, u: string): Promise<Set<string>> {
   const out = new Set<string>();
-  const add = (payload: any) => { for (const r of Array.isArray(payload?.rows) ? payload.rows : []) { const id = r?.pick?.asset_id; if (typeof id === "string") out.add(id); } };
+  // the page in view (rows) and the board's other pages (later: past 200 videos, one array per page)
+  const add = (payload: any) => { for (const r of boardRows(payload)) { const id = r?.pick?.asset_id; if (typeof id === "string") out.add(id); } };
   const [d, p] = await Promise.all([
     sb.from("studio_post_drafts").select("payload").eq("user_id", u).limit(200),
     sb.from("studio_post_projects").select("tray").eq("user_id", u).limit(100),

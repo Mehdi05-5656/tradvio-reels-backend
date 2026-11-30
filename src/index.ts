@@ -35,7 +35,12 @@ import { registerByoReport } from "./studio-byo-report.js";
 import { registerClipsHealth, startClipsWatch } from "./clips-watch.js";
 import { startProxyReconcile } from "./proxy-reconcile.js";
 import { startCostOverheads } from "./cost-overheads.js";
+import { startCheckoutWatch } from "./checkout-watch.js";
+import { startDailyMetrics } from "./daily-metrics.js";
+import { refreshTrackerSheet } from "./tracker-sheet.js";
 import { registerFailures, startFailureWatch } from "./failure-watch.js";
+import { startByoParkWatch } from "./byo-park-watch.js";
+import { startMarginWatch } from "./margin-watch.js";
 import { startSourceCheck } from "./source-check.js";
 import { startRecastLoop } from "./studio-recast.js";
 import { startCharacterLoop } from "./studio-characters.js";
@@ -75,6 +80,7 @@ import { registerStudioAdmin } from "./studio-admin.js";
 import { registerCommunity } from "./studio-community.js";
 import { registerLiveClips } from "./studio-live-clips.js";
 import { registerAffiliates } from "./studio-affiliates.js";
+import { registerTracker } from "./tracker-routes.js";
 import { registerEditor } from "./studio-editor.js";
 import { registerStudios } from "./studio-studios.js";
 import { flushCosts, initCosts, registerStudioCosts } from "./studio-costs.js";
@@ -151,6 +157,7 @@ async function main() {
   registerStudioCosts(app, getSb); // the admin panel's Money tab: what Clone8 paid, by vendor, tool and step
   registerContentPerf(app, getSb); // the admin panel's Content tab: the organic accounts posting for Clone8 (STUDIO_CONTENT_PERF_ENABLED)
   registerAffiliates(app, getSb); // the admin panel's Affiliate links tab, the site's click beacon and the sign-up claim (STUDIO_AFFILIATES_ENABLED)
+  registerTracker(app, getSb); // the admin panel's Tracker tab: the daily numbers and the tests registry, owner only (tracker-routes.ts)
   registerStoryExam(app, getSb, { plans: PLANS }); // the Stories practice exam (admin only; STORY_MASTER_PLAN.md phase 0)
   registerAssistant(app, getSb); // Studio assistant: chat that plans and runs Studio jobs; off without ANTHROPIC_API_KEY
   registerAutomations(app, getSb); // Studio automations: saved plans run again on new files
@@ -186,7 +193,11 @@ async function main() {
   startClipsWatch(getSb); // emails the owner when a Clips run fails on our side, falls back, loses margin or sticks; a daily summary at 07:00 PT
   startProxyReconcile(getSb); // squares the YouTube proxy's cost with IPRoyal's own daily count (off without IPROYAL_API_TOKEN)
   startCostOverheads(getSb); // Stripe's real fees and the fixed monthly bills, a row each per day (cost-overheads.ts)
+  startCheckoutWatch(getSb); // how each Stripe checkout ended and why cards were declined, hourly, read-only (checkout-watch.ts)
+  startDailyMetrics(getSb, { after: async (sb, internal) => { await refreshTrackerSheet(sb, internal); } }); // the daily tracker, then the same numbers as a Google Sheet (tracker-sheet.ts); before: the daily tracker: each Pacific day's funnel, sales, cancels, runs and cost in studio_daily_metrics (daily-metrics.ts)
   startFailureWatch(getSb); // emails the owner about every customer failure in any tool (with the full reason and repeats); a daily summary at 07:30 PT
+  startByoParkWatch(getSb); // films written in the person's own Claude that were parked: emails them to continue, expires them after 7 days (credits back)
+  startMarginWatch(getSb); // any paid run of any feature (Clips aside: clips-watch) that ends under the 50 % margin floor is emailed to the owner
   startSourceCheck(); // every Clips source (Twitch, Kick, YouTube) walked from this server every 6 hours; the owner is emailed when one fails (src/source-check.ts)
   startAssistantLoop(getSb); // Studio assistant runs: chains one job per confirmed step
   startSocialLoop(getSb); // reads back post statuses the social webhook left behind

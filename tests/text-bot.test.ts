@@ -250,6 +250,33 @@ test("a post is named by the account's own title, shows everything sent, and is 
   assert.equal(many.posts, 12); assert.ok(many.question.endsWith("Reply YES to go ahead, or NO."));
 });
 
+test("a big texted plan: a summary by day with three captions, every post one LIST away, checked like the question; more than 50 said", async () => {
+  const api = mockApi();
+  const day = (d: number, h: number) => new Date(Date.UTC(2026, 11, 1 + d, h, 0)).toISOString();
+  const vids = Array.from({ length: 30 }, (_, i) => ({ asset_id: IDS.clipA, when: day(Math.floor(i / 3), 9 + (i % 3) * 4), caption: `Part ${i + 1} of the story` }));
+  const p = await preparePost(ctxOf(api, { now: Date.UTC(2026, 10, 30), timezone: "UTC" }), { videos: vids, account_ids: [IDS.tiktok] });
+  assert.match(p.question, /30 scheduled over 10 days, Tue, Dec 1 to Thu, Dec 10:/);
+  assert.match(p.question, /  Tue, Dec 1: 9:00 AM, 1:00 PM, 5:00 PM/);
+  assert.match(p.question, /…and 5 more days, up to 3 a day\./);
+  assert.match(p.question, /Captions: each its own\. The first three:\n  1\. "Part 1 of the story"/);
+  assert.ok(!/Part 4 of the story/.test(p.question), "the question is a summary");
+  assert.match(p.question, /Reply LIST to see every post with its caption \(optional\)\./, "LIST offered, never required");
+  assert.ok(p.question.length < 1200, `short (${p.question.length})`);
+  assert.match(String(p.meta?.full), /Every post \(30\):\n1\. "/); assert.match(String(p.meta?.full), /Part 30 of the story/);
+  // twelve or fewer: listed one by one as before
+  const few = await preparePost(ctxOf(api, { now: Date.UTC(2026, 10, 30), timezone: "UTC" }), { videos: vids.slice(0, 12), account_ids: [IDS.tiktok] });
+  assert.match(few.question, /12\. "/); assert.equal(few.meta?.full, undefined);
+  // past 50: said, not dropped without a word
+  const lots = await preparePost(ctxOf(api, { now: Date.UTC(2026, 10, 30), timezone: "UTC" }), { videos: Array.from({ length: 53 }, (_, i) => ({ ...vids[i % 30] })), account_ids: [IDS.tiktok] });
+  assert.equal(lots.posts, 50); assert.match(lots.question, /Only the first 50 are in this one \(3 more you named are not in it\)/);
+  // one caption on all of them: a summary, LIST offered, a YES needs no LIST
+  const same = await preparePost(ctxOf(api, { now: Date.UTC(2026, 10, 30), timezone: "UTC" }), { videos: vids.map((v) => ({ ...v, caption: "Same words" })), account_ids: [IDS.tiktok] });
+  assert.match(same.question, /Caption on all 30: "Same words"/); assert.match(same.question, /Reply LIST to see every post with its caption \(optional\)\./);
+  // LIST reads as LIST
+  for (const w of ["LIST", "list", "show all", "see every post", "full list"]) assert.deepEqual(classify(w), { kind: "list" }, w);
+  assert.equal(classify("list my posts").kind, "text");
+});
+
 // A brain that does what the test tells it, so whole chats can be checked without an AI.
 function botWith(script: (st: ChatState, text: string, api: ReturnType<typeof mockApi>, o?: { tap?: boolean }) => Promise<TurnResult>, o: { failSend?: (text: string) => boolean } = {}) {
   const api = mockApi(), sent: Array<{ text: string; buttons?: string[] }> = [], state = emptyState(); let clock = Date.now(), saves = 0;
@@ -305,6 +332,46 @@ test("a whole chat: nobody but the owner, nothing without the YES, nothing twice
   assert.equal(st.muted, true); assert.match(b.sent.at(-1)!.text, /won.t message you on my own/);
   await b.bot.handle({ chat: "1", from: "1", text: "", private: true });
   assert.match(b.sent.at(-1)!.text, /text, links, videos and pictures/);
+});
+
+test("LIST shows every post of the big question waiting, which stays: YES still releases it", async () => {
+  const day = (d: number, h: number) => new Date(Date.UTC(2026, 11, 1 + d, h, 0)).toISOString();
+  const bigTurn = async (st: ChatState, _t: string, api: any): Promise<TurnResult> => ({ text: "", usd: 0, rounds: 1, pending: await preparePost(ctxOf(api, { store: st.pending, spend: st.spend, timezone: "UTC" }), { videos: Array.from({ length: 20 }, (_, i) => ({ asset_id: IDS.clipA, when: day(Math.floor(i / 2), 10 + i % 2), caption: `Clip ${i + 1}` })), account_ids: [IDS.tiktok] }) });
+  const b = botWith(bigTurn), code = pairCode(b.state);
+  await b.bot.handle({ chat: "1", from: "1", text: `/start ${code}`, private: true });
+  b.sent.length = 0;
+  await b.bot.handle({ chat: "1", from: "1", text: "post these 20 over ten days", private: true });
+  const st = chatOf(b.state, "1"), p = st.pending.live!;
+  assert.match(b.sent.at(-1)!.text, /Reply LIST to see every post/); assert.ok(!/Clip 20/.test(b.sent.at(-1)!.text));
+  b.tick(5000);
+  await b.bot.handle({ chat: "1", from: "1", text: "LIST", private: true });
+  assert.match(b.sent.at(-1)!.text, /Every post \(20\):/); assert.match(b.sent.at(-1)!.text, /Clip 20/);
+  assert.equal(st.pending.live?.id, p.id, "the question still waits");
+  assert.equal(b.api.acts.length, 0);
+  await b.bot.handle({ chat: "1", from: "1", text: "yes", private: true });
+  assert.equal(b.api.acts.length, 1, "YES after LIST releases it");
+  // owner, Nov 29 2026: LIST is optional; a YES (typed or tapped) without it goes ahead
+  await b.bot.handle({ chat: "1", from: "1", text: "post these 20 again", private: true });
+  const q2 = st.pending.live!; b.tick(5000);
+  await b.bot.handle({ chat: "1", from: "1", text: `y:${q2.id}`, private: true, tap: true });
+  assert.equal(b.api.acts.length, 2, "a tapped YES goes ahead without LIST");
+  await b.bot.handle({ chat: "1", from: "1", text: "post these 20 again", private: true }); b.tick(5000);
+  await b.bot.handle({ chat: "1", from: "1", text: "YES", private: true });
+  assert.equal(b.api.acts.length, 3, "a typed YES too");
+  // "LIST, YES": every post is shown, and it goes ahead
+  await b.bot.handle({ chat: "1", from: "1", text: "post these 20 again", private: true }); b.tick(5000);
+  await b.bot.handle({ chat: "1", from: "1", text: "LIST, YES", private: true });
+  assert.ok(b.sent.some((x) => /Every post \(20\):/.test(x.text))); assert.equal(b.api.acts.length, 4);
+  // LIST on a short question sends it again and keeps it (never withdraws it)
+  const small = botWith(swapTurn); small.state.owner = "1";
+  await small.bot.handle({ chat: "1", from: "1", text: "swap it", private: true }); const sq = chatOf(small.state, "1").pending.live!; small.tick(5000);
+  await small.bot.handle({ chat: "1", from: "1", text: "list", private: true });
+  assert.equal(chatOf(small.state, "1").pending.live?.id, sq.id); assert.match(small.sent.at(-1)!.text, /Reply YES to go ahead/);
+  // "LISTEN" (a typo) shows the list and keeps the question
+  await b.bot.handle({ chat: "1", from: "1", text: "post these 20 again", private: true }); const q5 = st.pending.live!; b.tick(5000);
+  await b.bot.handle({ chat: "1", from: "1", text: "LISTEN", private: true });
+  assert.match(b.sent.at(-1)!.text, /Every post \(20\):/); assert.equal(st.pending.live?.id, q5.id);
+  assert.ok(st.pending.past.every((x) => x.meta?.full == null), "old questions keep no full list");
 });
 
 test("talking about something else withdraws the waiting question, so a later yes can't release it", async () => {
@@ -930,4 +997,49 @@ test("auto-reply replace, review fixes: what it replaces is exact; a failed paus
   const out3 = await execute(api as any, full, { now, timezone: "America/Los_Angeles" });
   assert.equal(out3.ok, false); assert.match(out3.text, /as they were/);
   assert.ok(api.data.autoreplies.filter((r: any) => ["every", "onepost"].includes(r.id)).every((r: any) => r.active), "turned back on");
+});
+
+test("the posts lookup reads as many waiting posts as asked (the first 50, then the next), per account", async () => {
+  const { shape } = await import("../src/text-bot/shape.js");
+  const posts = Array.from({ length: 371 }, (_, i) => ({ id: `p${i}`, status: "scheduled", schedule_at: new Date(Date.UTC(2026, 10, 29) + i * 3600_000).toISOString(), asset_id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`, caption: `c${i}`, platforms: ["instagram"], options: { accounts: [{ platform: "instagram", username: "alexwilltry_" }] } }));
+  const first = shape("posts", { posts }, { account: "alexwilltry_", limit: 50 });
+  assert.equal(first.waiting.length, 50); assert.equal(first.waiting_matching, 371); assert.equal(first.next_from, 50); assert.equal(first.waiting[49].id, "p49");
+  const next = shape("posts", { posts }, { account: "alexwilltry_", limit: 50, from: 50 });
+  assert.equal(next.waiting[0].id, "p50");
+  assert.equal(shape("posts", { posts }, { limit: 500 }).waiting.length, 50, "50 at most at a time");
+  // the whole way to the AI: shaped, links marked, and the page fits whole in what the AI is given for this lookup
+  const { markMedia } = await import("../src/text-bot/brain.js");
+  const full = posts.map((p) => ({ ...p, caption: "Comment \"Clone8\" and I'll send you the link, it's the easiest way to make money right now", poster_url: "https://example.supabase.co/storage/v1/object/sign/studio-outputs/" + "x".repeat(200), results: [] }));
+  const seen = markMedia(shape("posts", { posts: full }, { account: "alexwilltry_", limit: 50, _tz: "America/Los_Angeles", _now: Date.parse("2026-11-29T15:39:00Z") }), []);
+  assert.equal(seen.waiting.length, 50, "not cut at 30"); assert.ok(!seen.waiting.some((x: any) => typeof x === "string"));
+  assert.ok(JSON.stringify(seen).length < 24_000, `fits: ${JSON.stringify(seen).length}`);
+  // a day is the person's own day: 6 PM Pacific on Dec 1 is Dec 2 in UTC
+  const late = [{ id: "late", status: "scheduled", schedule_at: "2026-12-02T02:00:00.000Z", platforms: ["instagram"] }];
+  assert.equal(shape("posts", { posts: late }, { day: "2026-12-01", _tz: "America/Los_Angeles" }).waiting?.length, 1);
+});
+
+test("post times come back in the person's own time (today / tomorrow / the day), never left to convert", async () => {
+  const { shape } = await import("../src/text-bot/shape.js");
+  const now = Date.parse("2026-11-29T15:39:00Z"); // Sunday 7:39 AM Pacific
+  const mk = (iso: string) => ({ id: iso, status: "scheduled", schedule_at: iso, platforms: ["instagram"] });
+  const r = shape("posts", { posts: [mk("2026-11-29T18:45:00.000Z"), mk("2026-11-30T16:30:00.000Z"), mk("2026-12-02T23:30:00.000Z")] }, { _tz: "America/Los_Angeles", _now: now });
+  assert.deepEqual(r.waiting.map((x: any) => x.local), ["today 10:45 AM", "tomorrow 8:30 AM", "Wed, Dec 2, 3:30 PM"]);
+});
+
+test("texted posts go into the account's own Post page project (else its Up next looks empty), and the queued line reads right", async () => {
+  const api = mockApi(), now = Date.parse("2026-11-29T16:00:00Z");
+  api.data.projects = [{ id: "proj-ig", name: "alexwilltry", account_ids: [IDS.insta] }, { id: "proj-tt", name: "alexwilltry", account_ids: [IDS.tiktok] }, { id: "proj-both", name: "both", account_ids: [IDS.tiktok, IDS.insta] }];
+  const p = await preparePost(ctxOf(api, { now, timezone: "America/Los_Angeles" }), { videos: [{ asset_id: IDS.clipA, when: "2026-11-29T12:30:00-08:00" }], account_ids: [IDS.tiktok] });
+  assert.equal(p.steps[0].body.project_id, "proj-tt", "the one made for exactly this account");
+  assert.match(p.question, /In your "alexwilltry" project on the Post page\./);
+  const named = await preparePost(ctxOf(api, { now }), { videos: [{ asset_id: IDS.clipA }], account_ids: [IDS.tiktok], project: "both" });
+  assert.equal(named.steps[0].body.project_id, "proj-both");
+  api.data.projects = [];
+  const none = await preparePost(ctxOf(api, { now }), { videos: [{ asset_id: IDS.clipA }], account_ids: [IDS.tiktok] });
+  assert.equal(none.steps[0].body.project_id, undefined);
+  // a background send says so in words (it said "null more are being sent")
+  const orig = api.act.bind(api);
+  (api as any).act = async (c: string, m: any, path: string, b: any) => (path === "/api/studio/social/posts" ? { status: 201, json: { posts: [{ id: "x", status: "scheduled", schedule_at: "2026-11-29T20:30:00Z" }], queued: true } } : orig(c, m, path, b));
+  const out = await execute(api as any, p, { now, timezone: "America/Los_Angeles" });
+  assert.ok(!/null/.test(out.text), out.text); assert.match(out.text, /in the background/);
 });

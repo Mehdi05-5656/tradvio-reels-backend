@@ -10,7 +10,7 @@ import { REPLY_NETWORKS } from "../social-zernio.js";
 
 export class ActionError extends Error { constructor(public code: string, message: string) { super(message); } }
 export type VideoRef = { asset_id?: string; job_id?: string; output_key?: string; /** this video's own time and caption (else the post's) */ when?: string | null; caption?: string | null };
-export type Ctx = { api: Api; store: PendingStore; spend: Spend | undefined; now: number; timezone: string; dailyCredits: number; maxActionCredits: number; rand?: () => number;
+export type Ctx = { /** set while a post is prepared: why a named project was not used */ projectNote?: string; api: Api; store: PendingStore; spend: Spend | undefined; now: number; timezone: string; dailyCredits: number; maxActionCredits: number; rand?: () => number;
   /** what the person TYPED lately (taps and system notes left out), so "this is mine to use" can be checked against their own words */
   recentUserText: string[];
   /** a library file's name by its id, from the account's own records (never from the AI) */
@@ -147,11 +147,44 @@ export async function prepareJob(ctx: Ctx, a: { tool: string; asset_id?: string 
 // Posting
 // ---------------------------------------------------------------------------------------------------
 type Account = { id?: string; platform: string; username: string | null; refresh_required?: boolean };
+/** Videos one texted plan takes (the AI's tool takes no more). */
+export const MAX_TEXT_VIDEOS = 50;
+/** Above this many posts, the question is a summary and LIST shows every post. */
+export const LIST_FROM = 12;
+/** A big plan in a few lines: the days and their times (the first five), the rest counted; three captions. */
+export function summary(n: number, ats: Array<number | null>, caps: string[], slot: (i: number) => string, ctx: { timezone?: string | null; now?: number }): string[] {
+  const tz = ctx.timezone || "UTC";
+  const day = (t: number) => new Date(t).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: tz });
+  const hm = (t: number) => new Date(t).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: tz });
+  const timed = ats.map((t, i) => ({ t, i })).filter((x): x is { t: number; i: number } => x.t != null).sort((a, b) => a.t - b.t);
+  const days = new Map<string, number[]>();
+  for (const x of timed) { const k = day(x.t); days.set(k, [...(days.get(k) ?? []), x.t]); }
+  const out: string[] = [];
+  const untimed = ats.filter((t) => t == null).length;
+  if (untimed) out.push(`${untimed} ${untimed === 1 ? "goes" : "go"} ${slot(ats.findIndex((t) => t == null))}${untimed > 1 ? ", then spaced out" : ""}.`);
+  if (days.size) {
+    const keys = [...days.keys()];
+    out.push(`${timed.length} scheduled over ${keys.length} day${keys.length === 1 ? "" : "s"}, ${keys[0]} to ${keys[keys.length - 1]}:`);
+    for (const k of keys.slice(0, 5)) out.push(`  ${k}: ${days.get(k)!.map(hm).join(", ")}`);
+    if (keys.length > 5) { const rest = keys.slice(5), most = Math.max(...rest.map((k) => days.get(k)!.length)); out.push(`  …and ${rest.length} more day${rest.length === 1 ? "" : "s"}, up to ${most} a day.`); }
+  }
+  const written = caps.filter((c) => c.trim());
+  if (!written.length) out.push("No captions.");
+  else if (new Set(written).size === 1 && written.length === n) out.push(`Caption on all ${n}: "${written[0]}"`);
+  else {
+    out.push(`Captions: ${written.length === n ? `each its own` : `${written.length} of ${n} have one`}. The first three:`);
+    caps.map((c, i) => ({ c, i })).filter((x) => x.c.trim()).slice(0, 3).forEach((x) => out.push(`  ${x.i + 1}. "${x.c.split("\n")[0].slice(0, 120)}"`));
+  }
+  return out;
+}
 const handle = (a: Account) => `${a.platform}${a.username ? ` @${a.username}` : ""}`;
 
 export async function preparePost(ctx: Ctx, a: { videos: VideoRef[]; account_ids?: string[]; group?: string | null; platforms?: string[]; caption?: string | null; captions_by_account?: Record<string, string>;
-  when?: "now" | string | null; minutes_from_yes?: number | null; spacing_minutes?: number | null; youtube_title?: string | null; youtube_visibility?: string | null; autoreply?: AutoReplyIn | null }): Promise<Pending> {
-  const videos = (Array.isArray(a.videos) ? a.videos : []).filter((v) => (v.asset_id && UUID.test(v.asset_id)) || (v.job_id && UUID.test(v.job_id) && v.output_key)).slice(0, 50);
+  when?: "now" | string | null; minutes_from_yes?: number | null; spacing_minutes?: number | null; youtube_title?: string | null; youtube_visibility?: string | null; autoreply?: AutoReplyIn | null; project?: string | null }): Promise<Pending> {
+  const given = (Array.isArray(a.videos) ? a.videos : []).filter((v) => (v.asset_id && UUID.test(v.asset_id)) || (v.job_id && UUID.test(v.job_id) && v.output_key));
+  const videos = given.slice(0, MAX_TEXT_VIDEOS);
+  // past 50 by text: the question says so (the rest are never dropped without a word)
+  const leftOut = given.length - videos.length;
   if (!videos.length) throw new ActionError("no_video", "Say which video: a library file (asset_id) or a result (job_id and output_key) from find or item");
   // each video is named from the account's own records: a video the account does not have cannot be posted, and the
   // title in the question is the real one, whatever the AI called it
@@ -204,6 +237,10 @@ export async function preparePost(ctx: Ctx, a: { videos: VideoRef[]; account_ids
     ...(perAccount.length ? { captions_by_account: Object.fromEntries(perAccount) } : {}), ...(gap ? { spacing_minutes: gap } : {}),
     ...(ytTitle || ytSee ? { options: { youtube: { ...(ytTitle ? { title: ytTitle } : {}), ...(ytSee ? { visibility: ytSee } : {}) } } } : {}),
     ...(at ? { schedule_at: new Date(at).toISOString() } : {}) };
+  // the Post page's project for these accounts (named, or the one project made for exactly them): its Up next shows
+  // only its own posts, so a texted schedule without it looked empty there (owner, Nov 29 2026)
+  const proj = await projectFor(ctx, accounts, a.project ?? null);
+  if (proj) body.project_id = proj.id;
   // an auto-reply that goes with the posts (the website's own "auto-reply" on a post): set up as each one goes out
   const ar = a.autoreply ? await autoReplyFor(ctx, a.autoreply, accounts, videos.length) : null;
   if (ar) body.autoreply = ar.spec;
@@ -221,26 +258,36 @@ export async function preparePost(ctx: Ctx, a: { videos: VideoRef[]; account_ids
       : rel ? `${rel + i * gap} minutes after your YES` : i === 0 || !gap ? "now" : `${i * gap} minutes after the first`;
     const list = videos.map((_, i) => `${i + 1}. "${names[i]}", ${slot(i)}${(own[i].caption ?? caption) ? `\n   Caption: "${own[i].caption ?? caption}"` : "\n   No caption."}`);
     const anyNow = own.every((x) => x.at == null) && !at && !rel;
-    const lines2 = [`Post ${videos.length === 1 ? "this video" : `these ${videos.length} videos`} to ${accounts.map(handle).join(", ")}:`, ...list,
+    // a big plan (owner, Nov 29 2026): the question is a summary (the days and their times, three captions); every post
+    // with its caption is one reply away (LIST), and the full list is checked like the question before it can be asked
+    const big = videos.length > LIST_FROM;
+    const full = big ? [`Every post (${videos.length}):`, ...list].join("\n") : null;
+    // captions that differ are read in full before the YES (the question shows three): LIST first
+    const lines2 = [`Post ${videos.length === 1 ? "this video" : `these ${videos.length} videos`} to ${accounts.map(handle).join(", ")}:`, ...(big ? summary(videos.length, own.map((x) => x.at), own.map((x) => x.caption ?? caption ?? ""), slot, ctx) : list),
+      ...(leftOut ? [`Only the first ${MAX_TEXT_VIDEOS} are in this one (${leftOut} more you named are not in it). Text again for the rest, or post big batches on the Post page: https://app.clone8.io/#studio/publish`] : []),
       ...perAccount.map(([id, c]) => `${handle(accounts.find((x) => x.id === id)!)} gets its own caption on every one: "${c}"`),
       ...(hasYouTube ? [`YouTube: ${ytTitle ? `title "${ytTitle}", ` : ""}${ytSee ?? "public"}.`] : []),
       ...(viaGroup ? ["The group's own sign-off and spacing are not added by text yet."] : []),
       ...(ar ? ar.lines : []),
+      ...(proj ? [`In your "${short(proj.name, 40)}" project on the Post page.`] : ctx.projectNote ? [ctx.projectNote] : []),
+      ...(big ? ["Reply LIST to see every post with its caption (optional)."] : []),
       anyNow ? "It can't be pulled back once it is out." : "A time can shift a little later to keep 30 minutes between posts on one account."];
-    return put(ctx, { kind: "post", credits: 0, posts: videos.length * accounts.length, own: [...mine, ...(ar?.own ?? [])], steps: [{ method: "POST", path: "/api/studio/social/posts", body, save: "posts", label: "post" }],
-      checks: [{ kind: "accounts_linked", account_ids: accounts.map((x) => x.id!) }], meta: { minutes_from_yes: rel }, body: lines2.join("\n") });
+    return put(ctx, { kind: "post", credits: 0, posts: videos.length * accounts.length, own: [...mine, ...(ar?.own ?? []), ...(proj ? [short(proj.name, 40)] : [])], steps: [{ method: "POST", path: "/api/studio/social/posts", body, save: "posts", label: "post" }],
+      checks: [{ kind: "accounts_linked", account_ids: accounts.map((x) => x.id!) }], meta: { minutes_from_yes: rel, ...(full ? { full } : {}) }, body: lines2.join("\n") });
   }
   const lines = [
     `${at || rel ? "Schedule" : "Post"} ${videos.length === 1 ? `"${names[0]}"` : `${videos.length} videos: ${names.slice(0, 6).map((n) => `"${n}"`).join(", ")}${names.length > 6 ? `, and ${names.length - 6} more` : ""}`}`,
     `to ${accounts.map(handle).join(", ")}`, `${at || rel ? "for " : ""}${whenWords}${videos.length > 1 && gap ? `, ${gap} minutes apart` : ""}.`,
     caption ? `Caption: "${caption}"` : "No caption.",
+    ...(leftOut ? [`Only the first ${MAX_TEXT_VIDEOS} are in this one (${leftOut} more you named are not in it). Text again for the rest, or post big batches on the Post page: https://app.clone8.io/#studio/publish`] : []),
     ...perAccount.map(([id, c]) => `${handle(accounts.find((x) => x.id === id)!)} gets its own caption: "${c}"`),
     ...(hasYouTube ? [`YouTube: ${ytTitle ? `title "${ytTitle}", ` : ""}${ytSee ?? "public"}.`] : []),
     ...(viaGroup ? ["The group's own sign-off and spacing are not added by text yet."] : []),
     ...(ar ? ar.lines : []),
+    ...(proj ? [`In your "${short(proj.name, 40)}" project on the Post page.`] : ctx.projectNote ? [ctx.projectNote] : []),
     at || rel ? "A time can shift a little later to keep 30 minutes between posts on one account." : "It can't be pulled back once it is out.",
   ];
-  return put(ctx, { kind: "post", credits: 0, posts: videos.length * accounts.length, own: [...mine, ...(ar?.own ?? [])], steps: [{ method: "POST", path: "/api/studio/social/posts", body, save: "posts", label: "post" }],
+  return put(ctx, { kind: "post", credits: 0, posts: videos.length * accounts.length, own: [...mine, ...(ar?.own ?? []), ...(proj ? [short(proj.name, 40)] : [])], steps: [{ method: "POST", path: "/api/studio/social/posts", body, save: "posts", label: "post" }],
     checks: [{ kind: "accounts_linked", account_ids: accounts.map((x) => x.id!) }], meta: { minutes_from_yes: rel }, body: lines.join("\n") });
 }
 
@@ -391,6 +438,25 @@ async function waitingPost(ctx: Ctx, id: string): Promise<any> {
 const postWho = (p: any): string => (Array.isArray(p.options?.accounts) && p.options.accounts.length ? p.options.accounts.map((x: any) => `${x.platform}${x.username ? ` @${x.username}` : ""}`).join(", ") : (p.platforms ?? []).join(", "));
 
 export type PostChange = { post_id: string; new_time?: string | null; minutes_from_yes?: number | null; caption?: string | null; youtube_title?: string | null };
+/** The posting project these posts belong in: the one named, else the one project whose accounts include all of these
+ *  (preferring one made for exactly them). None when it is unclear. */
+async function projectFor(ctx: Ctx, accounts: Account[], named: string | null): Promise<{ id: string; name: string; note?: string } | null> {
+  const r = await ctx.api.call("GET", "/api/studio/post-projects").catch(() => null);
+  const all: any[] = r?.status === 200 && Array.isArray(r.json?.projects) ? r.json.projects : [];
+  const ids = accounts.map((x) => String(x.id));
+  const covers = (p: any) => Array.isArray(p.account_ids) && p.account_ids.length > 0 && ids.every((id) => p.account_ids.map(String).includes(id));
+  // a project they named is used only if it posts to these accounts (else its Up next would show another account's posts)
+  if (named) {
+    const want = named.trim().toLowerCase(), hit = all.filter((p) => String(p.name).toLowerCase() === want && covers(p));
+    if (hit.length === 1) return { id: String(hit[0].id), name: String(hit[0].name) };
+    if (!all.some((p) => String(p.name).toLowerCase() === want && covers(p)) && all.some((p) => String(p.name).toLowerCase() === want)) ctx.projectNote = `Your "${short(named, 40)}" project doesn't post to ${accounts.map(handle).join(", ")}, so these aren't filed in it.`;
+  }
+  const fits = all.filter(covers);
+  const exact = fits.filter((p) => p.account_ids.length === ids.length);
+  const pick = exact.length === 1 ? exact[0] : fits.length === 1 ? fits[0] : null;
+  return pick ? { id: String(pick.id), name: String(pick.name) } : null;
+}
+
 /** Change one or several waiting posts in ONE question ("put all 5 today": every post that moves, each from → to). */
 export async function preparePostChange(ctx: Ctx, a: PostChange & { changes?: PostChange[] | null }): Promise<Pending> {
   const list: PostChange[] = Array.isArray(a.changes) && a.changes.length ? a.changes : a.post_id ? [a] : [];
@@ -561,7 +627,7 @@ export async function execute(api: Api, p: Pending, o: { now: number; timezone: 
       const times = posts.filter((x) => x.schedule_at).map((x) => when(x.schedule_at, o.timezone, o.now));
       const failed = posts.filter((x) => x.status === "failed");
       out.text = [posts.length ? (times.length ? `Scheduled: ${[...new Set(times)].slice(0, 8).join(", ")}${times.length > 8 ? ", …" : ""}.` : "On its way. Each network takes a minute or two.") : "Nothing was sent.",
-        r.json?.queued ? `${num(r.json.queued)} more are being sent in the background.` : "", failed.length ? `${failed.length} did not go out: ${short(failed[0].error, 120)}` : "", skipped.length ? `Left out: ${skipped.map((x) => `${short(x.platform ?? x.group ?? "an account", 30)} (${short(x.reason, 30)})`).join(", ")}.` : "", autoReplyLine(r.json?.autoreply, !!s.body?.autoreply, !!r.json?.queued)].filter(Boolean).join(" ");
+        r.json?.queued ? (typeof r.json.queued === "number" ? `${num(r.json.queued)} more are being sent in the background.` : "They are being sent to the network in the background; each shows on the Post page once it's there.") : "", failed.length ? `${failed.length} did not go out: ${short(failed[0].error, 120)}` : "", skipped.length ? `Left out: ${skipped.map((x) => `${short(x.platform ?? x.group ?? "an account", 30)} (${short(x.reason, 30)})`).join(", ")}.` : "", autoReplyLine(r.json?.autoreply, !!s.body?.autoreply, !!r.json?.queued)].filter(Boolean).join(" ");
     }
     if (p.kind === "edit" && s.method === "POST") out.project = { id: p.meta?.project_id, asset_id: p.meta?.asset_id ?? null, job_id: p.meta?.job_id ?? null, rev: Number(p.meta?.rev) || 0, name: String(p.meta?.name ?? "your clip") };
     if (p.kind === "post_change") { const at = r.json?.post?.schedule_at; if (at) moved.push(when(at, o.timezone, o.now)); out.text = p.steps.length === 1 ? `Changed.${at ? ` It now goes out ${moved[0]}.` : ""}` : `Changed all ${p.steps.length}.${moved.length ? ` New times: ${moved.join(", ")}.` : ""}`; }

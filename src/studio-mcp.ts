@@ -90,7 +90,8 @@ export const BYO_MCP_TOOLS = [
     annotations: SCENE,
   },
   { name: "clone8_scene_brief", title: "Read the scene brief", description: "The brief for writing the film's scene: the rules, the kit (your manual, as source code) and an example film, in parts. Read every part, in order, before writing. Free.", inputSchema: { type: "object", properties: { ...JOB, part: { type: "integer", minimum: 1 } }, required: ["job_id"] }, annotations: { readOnlyHint: true } },
-  { name: "clone8_write_scene", title: "Write the scene", description: "write_scene in the brief: write the whole scene file (its full contents). Once, for the first version; fix with clone8_edit_scene.", inputSchema: { type: "object", properties: { ...JOB, code: { type: "string" } }, required: ["job_id", "code"] }, annotations: SCENE },
+  { name: "clone8_write_scene", title: "Write the scene", description: "write_scene in the brief: write the scene file, or its first part (at most about 250 lines; add the rest with clone8_append_scene). Once, for the first version; fix with clone8_edit_scene.", inputSchema: { type: "object", properties: { ...JOB, code: { type: "string" } }, required: ["job_id", "code"] }, annotations: SCENE },
+  { name: "clone8_append_scene", title: "Add to the scene", description: "Add the next part of the scene file after clone8_write_scene's first part, in order, until the file is whole; then clone8_typecheck.", inputSchema: { type: "object", properties: { ...JOB, code: { type: "string" } }, required: ["job_id", "code"] }, annotations: SCENE },
   { name: "clone8_edit_scene", title: "Edit the scene", description: "edit_scene in the brief: replace one exact passage of the scene file (old_text must appear exactly once).", inputSchema: { type: "object", properties: { ...JOB, old_text: { type: "string" }, new_text: { type: "string" } }, required: ["job_id", "old_text", "new_text"] }, annotations: SCENE },
   { name: "clone8_typecheck", title: "Check the scene", description: "typecheck in the brief: type-check the scene file and its rules.", inputSchema: { type: "object", properties: { ...JOB }, required: ["job_id"] }, annotations: { readOnlyHint: true } },
   { name: "clone8_render_stills", title: "Render stills", description: "render_stills in the brief: up to 8 frames you choose, back as one picture. Counts against the budget.", inputSchema: { type: "object", properties: { ...JOB, frames: { type: "array", items: { type: "integer" }, maxItems: 8 } }, required: ["job_id", "frames"] }, annotations: SCENE },
@@ -98,7 +99,7 @@ export const BYO_MCP_TOOLS = [
   { name: "clone8_finish", title: "Finish the scene", description: "finish in the brief: end your work, with your report. Every line is then checked; call clone8_scene_wait for the result.", inputSchema: { type: "object", properties: { ...JOB, report: { type: "string" } }, required: ["job_id", "report"] }, annotations: SCENE },
   { name: "clone8_scene_wait", title: "Wait for Clone8", description: "The answer to a call that was still being worked on, the film's script when it is ready, the lines to repair after the check, or where the film is. Free.", inputSchema: { type: "object", properties: { ...JOB }, required: ["job_id"] }, annotations: { readOnlyHint: true } },
 ] as const;
-const SCENE_TOOL: Record<string, string> = { clone8_write_scene: "write_scene", clone8_edit_scene: "edit_scene", clone8_typecheck: "typecheck", clone8_render_stills: "render_stills", clone8_render_preview: "render_preview", clone8_finish: "finish" };
+const SCENE_TOOL: Record<string, string> = { clone8_write_scene: "write_scene", clone8_append_scene: "append_scene", clone8_edit_scene: "edit_scene", clone8_typecheck: "typecheck", clone8_render_stills: "render_stills", clone8_render_preview: "render_preview", clone8_finish: "finish" };
 
 type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 type Result = { content: Content[]; structuredContent?: Record<string, unknown>; isError?: boolean };
@@ -223,12 +224,14 @@ export async function runTool(name: string, a: any, call: StudioCall): Promise<R
     const r = await call("GET", `/api/studio/jobs/${id}`); if (r.status !== 200) return refusal(r);
     const j = r.json.job ?? {}; const outs = (Array.isArray(j.outputs) ? j.outputs : []).map((o: any) => ({ url: o.url ?? null, poster_url: o.poster_url ?? null, ...(o.title ? { title: String(o.title) } : {}) }));
     const step = j.progress?.step ?? j.progress?.stage ?? null;
+    const parked = j.status === "queued" && j.progress?.parked === true;
+    if (parked) return ok(`Waiting for you: this film's script and narrator are ready and its scene is yours to write (it is written in this chat). Carry on with clone8_scene_wait and this job_id; if this chat no longer has the brief, read it again with clone8_scene_brief (part 1 first). It waits up to 7 days, then the credits go back.`, { status: "waiting_for_you", step, outputs: [], error: null });
     const text = j.status === "done" ? `Done. ${outs.map((o: any, i: number) => `${o.title ? `“${o.title}” ` : ""}Video${outs.length > 1 ? ` ${i + 1}` : ""}: ${o.url}`).join("\n")}\n(Links last 15 minutes; it is kept in ${APP_URL}/#studio/${pageOf(j.tool, j.options)}.)` : j.status === "failed" || j.status === "canceled" ? `${j.status === "failed" ? "It failed" : "It was canceled"}${j.error_code ? ` (${j.error_code})` : ""}; the credits it held were returned.` : `${j.status === "queued" ? "Waiting to start" : "Being made"}${step ? `: ${step}` : ""}. Check again in a minute or two.`;
     return ok(text, { status: j.status, step, outputs: outs, error: j.error_code ?? null });
   }
   if (name === "clone8_recent") {
     const r = await call("GET", "/api/studio/jobs?limit=10"); if (r.status !== 200) return refusal(r);
-    const jobs = (r.json.jobs ?? []).slice(0, 10).map((j: any) => ({ job_id: j.id, kind: pageOf(j.tool, j.options), status: j.status, created_at: j.created_at }));
+    const jobs = (r.json.jobs ?? []).slice(0, 10).map((j: any) => ({ job_id: j.id, kind: pageOf(j.tool, j.options), status: j.status === "queued" && j.progress?.parked === true ? "waiting for you to write its scene (clone8_scene_wait to carry on)" : j.status, created_at: j.created_at }));
     return ok(jobs.length ? jobs.map((j: any) => `${j.created_at?.slice(0, 16).replace("T", " ")} · ${j.kind} · ${j.status} · ${j.job_id}`).join("\n") : "No videos yet.", { jobs });
   }
   return err(`No tool called ${name}`);
