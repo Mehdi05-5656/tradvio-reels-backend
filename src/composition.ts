@@ -129,6 +129,8 @@ export function topLayerAt(doc: CompositionDoc, t: number): { layer: EditLayer; 
     const v = L.gen.versions.find((x) => x.id === L.gen.take && x.state === 'done');
     const m = v ? takeMedia(v.id) : null;
     if (!v || !m || !doc.media[m]) continue;
+    // a take can come back a little shorter than its range (~0.125 s): past its last frame the layer below shows
+    if (doc.media[m].seconds > 0 && t - L.from > doc.media[m].seconds - 1e-3) continue;
     if (!best || L.lane > best.layer.lane) best = { layer: L, media: m, src: r3(t - L.from) };
   }
   return best;
