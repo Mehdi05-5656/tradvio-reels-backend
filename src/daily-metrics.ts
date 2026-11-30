@@ -14,12 +14,18 @@
 //   - step 3 (blind-spots.ts): source and campaign cuts (where the sign-up came from, by the same name as the site's
 //     visits), the site's visits on all / valued / geo / source / campaign / site_page, the answers to the "why"
 //     questions, and what cancellers had left (credits, last tool).
+//   - step 5 (tracker-runs.ts): one "feature" line per feature (runs, people, done / failed by whose side, credits,
+//     what they are worth, our cost and how much of it is an estimate, margins, run time); on ("all", "") the people
+//     who ran something, runs done and failed by side, all money in (plans, top-ups, packs, extra accounts) and the
+//     estimated part of the day's cost. Test re-runs (options.via = "test-rerun") are not runs.
 // Our own accounts are left out (isInternalEmail). Switch: STUDIO_DAILY_METRICS=off.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isInternalEmail } from "./studio-admin-auth.js";
 import { ptDay, ptDayBounds } from "./proxy-reconcile.js";
 import { loadTests, refreshTests, testCuts, type TestRow } from "./tests-registry.js";
 import { sourceOf, campaignOf } from "./blind-spots.js";
+import { byFeature, featureStats, isMetered, isTestRerun, runsOf, type CostRow } from "./tracker-runs.js";
+import { paymentsFrom, type Payment } from "./studio-admin.js";
 
 type Env = Record<string, string | undefined>;
 export const VALUED = new Set(["US", "CA", "GB", "AU", "NZ", "IE", "DE", "FR", "NL", "BE", "LU", "AT", "CH", "SE", "NO", "DK", "FI", "IS", "ES", "PT", "IT"]);
@@ -34,8 +40,9 @@ export type Visit = { event: string; entry: boolean; path: string; country: stri
 export type Ev = { user_id: string | null; kind: string; name: string; created_at: string; props?: any };
 export type DayInput = {
   day: string; people: Person[]; events: Ev[]; /** the registry's tests (tests-registry.ts): each adds its groups as cuts */ tests?: TestRow[]; /** first subscription payment per person (their ledger grant) */ paidAt: Map<string, string>;
-  activity?: { invoices: Array<{ reason: string; cents: number }>; dayEvents: Ev[]; jobs: Array<{ tool: string; status: string; credits_charged: number | null; error_code: string | null }>;
-    costs: Array<{ provider: string; usd: number }>; /** clone8.io pages opened and presses into the app (studio_site_visits) */ visits?: Visit[]; payersNow?: { paying: number; set_to_cancel: number; comped: number } | null };
+  activity?: { invoices: Array<{ reason: string; cents: number }>; dayEvents: Ev[]; jobs: Array<{ tool: string; status: string; credits_charged: number | null; error_code: string | null; [k: string]: any }>;
+    costs: Array<{ provider: string; usd: number; basis?: string | null }>; /** the ledger's rows for the day's runs, whenever they were spent */ jobCosts?: CostRow[]; /** the plan of each person who ran something */ customers?: any[];
+    /** all money in that day (studio-admin.ts paymentsFrom) */ payments?: Payment[]; /** clone8.io pages opened and presses into the app (studio_site_visits) */ visits?: Visit[]; payersNow?: { paying: number; set_to_cancel: number; comped: number } | null };
 };
 export type Row = { day: string; cut: string; value: string; metrics: Record<string, any> };
 
@@ -49,7 +56,7 @@ const abOf = (p: Person) => (Date.parse(p.created_at) < Date.parse(SIM_LAUNCH) ?
 const bump = (o: Record<string, number>, k: string, n = 1) => { o[k] = Math.round(((o[k] ?? 0) + n) * 1e6) / 1e6; };
 
 /** The day's rows, from what was read. Pure. */
-export function computeDay(inp: DayInput): Row[] {
+export function computeDay(inp: DayInput, env: Env = process.env): Row[] {
   const byUser = new Map<string, Ev[]>();
   for (const e of inp.events) if (e.user_id) { const l = byUser.get(e.user_id) ?? []; l.push(e); byUser.set(e.user_id, l); }
   const facts = inp.people.map((p) => {
@@ -124,6 +131,17 @@ export function computeDay(inp: DayInput): Row[] {
     const cost: Record<string, number> = {}; for (const c of a.costs) bump(cost, c.provider, Number(c.usd) || 0);
     m.cost_usd = Math.round(Object.values(cost).reduce((s, x) => s + x, 0) * 100) / 100;
     m.cost_by_supplier = Object.fromEntries(Object.entries(cost).map(([k, v]) => [k, Math.round(v * 100) / 100]));
+    m.cost_estimated_usd = Math.round(a.costs.filter((c) => !isMetered(c.basis)).reduce((s, c) => s + (Number(c.usd) || 0), 0) * 100) / 100;
+    // step 5: each feature's line, and the day's totals that come from the same runs
+    const lines = runsOf(a.jobs.filter((j) => j.id && j.created_at), a.jobCosts ?? [], a.customers ?? [], env);
+    for (const [feature, list] of byFeature(lines)) rows.push({ day: inp.day, cut: "feature", value: feature, metrics: featureStats(list) });
+    const st = featureStats(lines);
+    m.runners = st.people; m.runs_done = st.done; m.runs_failed_ours = st.failed_ours; m.runs_failed_theirs = st.failed_theirs;
+    if (a.payments) {
+      const of = (...kinds: string[]) => Math.round(a.payments!.filter((p) => kinds.includes(p.kind)).reduce((s, p) => s + p.usd, 0) * 100) / 100;
+      m.topups_usd = of("topup", "auto_topup", "pack"); m.topups_paid = a.payments.filter((p) => ["topup", "auto_topup", "pack"].includes(p.kind)).length;
+      m.seats_usd = of("seat"); m.revenue_usd = Math.round(a.payments.reduce((s, p) => s + p.usd, 0) * 100) / 100;
+    }
     if (a.payersNow != null) { m.payers_now = a.payersNow.paying; m.payers_set_to_cancel = a.payersNow.set_to_cancel; m.comped_plans = a.payersNow.comped; }
   }
   return rows;
@@ -146,7 +164,7 @@ export async function internalIds(sb: SupabaseClient, env: Env): Promise<Set<str
   return out;
 }
 
-export async function loadDay(sb: SupabaseClient, day: string, internal: Set<string>, o: { latest?: boolean } = {}): Promise<DayInput> {
+export async function loadDay(sb: SupabaseClient, day: string, internal: Set<string>, o: { latest?: boolean; env?: Env } = {}): Promise<DayInput> {
   const { from, to } = ptDayBounds(day);
   const cust = await all<any>((a, b) => sb.from("studio_customers").select("user_id,created_at,country,onboarding,owner_pass").gte("created_at", from).lt("created_at", to).order("created_at").range(a, b));
   const people: Person[] = cust.filter((c) => !internal.has(c.user_id) && !c.owner_pass).map((c) => ({ user_id: c.user_id, created_at: c.created_at, country: c.country ?? null, role: c.onboarding?.role ?? null, heard: c.onboarding?.heard ?? null,
@@ -159,12 +177,20 @@ export async function loadDay(sb: SupabaseClient, day: string, internal: Set<str
     for (const l of led) if (!paidAt.has(l.user_id)) paidAt.set(l.user_id, l.created_at);
   }
   const keep = (u: string | null) => !u || !internal.has(u);
-  const [inv, dayEvents, jobs, costs] = await Promise.all([
-    all<any>((a, b) => sb.from("studio_stripe_events").select("payload").eq("type", "invoice.paid").gte("received_at", from).lt("received_at", to).range(a, b)),
+  const [paid, dayEvents, jobsAll, costs, autoTopups] = await Promise.all([
+    all<any>((a, b) => sb.from("studio_stripe_events").select("id,type,received_at,payload").in("type", ["invoice.paid", "checkout.session.completed"]).gte("received_at", from).lt("received_at", to).range(a, b)),
     all<Ev>((a, b) => sb.from("studio_events").select("user_id,kind,name,created_at,props").in("name", ["plan", "topup", "payment_declined", "plan_cancel", "plan_cancel_reason", "plan_cancel_undone", "why_plans_exit", "why_topup", "why_extra_account"]).gte("created_at", from).lt("created_at", to).order("created_at").range(a, b)),
-    all<any>((a, b) => sb.from("studio_jobs").select("user_id,tool,status,credits_charged,error_code").gte("created_at", from).lt("created_at", to).range(a, b)),
-    all<any>((a, b) => sb.from("studio_costs").select("user_id,provider,usd").gte("spent_at", from).lt("spent_at", to).range(a, b)),
+    all<any>((a, b) => sb.from("studio_jobs").select("id,user_id,tool,status,options,credits_reserved,credits_charged,attempts,progress,outputs,error_code,created_at,started_at,finished_at").gte("created_at", from).lt("created_at", to).order("created_at").range(a, b)),
+    all<any>((a, b) => sb.from("studio_costs").select("user_id,provider,usd,basis").gte("spent_at", from).lt("spent_at", to).range(a, b)),
+    all<any>((a, b) => sb.from("studio_credit_ledger").select("user_id,delta,reason,ref,note,created_at").eq("reason", "grant").like("ref", "pi_%").gte("created_at", from).lt("created_at", to).range(a, b)),
   ]);
+  const inv = paid.filter((e) => e.type === "invoice.paid");
+  // the day's runs: ours and test re-runs left out; what the ledger holds for them, and each runner's plan
+  const jobs = jobsAll.filter((j) => keep(j.user_id) && !isTestRerun(j));
+  const jobCosts: CostRow[] = [], customers: any[] = [];
+  const jobIds = jobs.map((j) => String(j.id)), runners = [...new Set(jobs.map((j) => String(j.user_id)))];
+  for (let i = 0; i < jobIds.length; i += 80) jobCosts.push(...await all<CostRow>((a, b) => sb.from("studio_costs").select("job_id,provider,basis,usd").in("job_id", jobIds.slice(i, i + 80)).order("id").range(a, b)));
+  for (let i = 0; i < runners.length; i += 80) customers.push(...await all<any>((a, b) => sb.from("studio_customers").select("user_id,plan_id,status,billing_interval").in("user_id", runners.slice(i, i + 80)).range(a, b)));
   // the site's visits (the table arrives with step 3: before its migration, none)
   let visits: Visit[] = [];
   try { visits = await all<Visit>((a, b) => sb.from("studio_site_visits").select("event,entry,path,country,ref,utm_source,utm_campaign,utm_content").gte("created_at", from).lt("created_at", to).order("id").range(a, b)); } catch { visits = []; }
@@ -177,11 +203,17 @@ export async function loadDay(sb: SupabaseClient, day: string, internal: Set<str
   }
   return { day, people, events, paidAt, activity: {
     invoices: inv.map((s) => ({ reason: String(s.payload?.data?.object?.billing_reason ?? ""), cents: Number(s.payload?.data?.object?.amount_paid) || 0 })),
-    dayEvents: dayEvents.filter((e) => keep(e.user_id)), jobs: jobs.filter((j) => keep(j.user_id)), costs, visits, payersNow } };
+    dayEvents: dayEvents.filter((e) => keep(e.user_id)), jobs, costs, jobCosts, customers, payments: paymentsFrom(paid, autoTopups, [], o.env ?? process.env).payments, visits, payersNow } };
 }
 
-export async function writeDay(sb: SupabaseClient, day: string, internal: Set<string>, o: { latest?: boolean; tests?: TestRow[] } = {}): Promise<number> {
-  const rows = computeDay({ ...(await loadDay(sb, day, internal, o)), tests: o.tests }).map((r) => ({ ...r, computed_at: new Date().toISOString() }));
+export async function writeDay(sb: SupabaseClient, day: string, internal: Set<string>, o: { latest?: boolean; tests?: TestRow[]; env?: Env } = {}): Promise<number> {
+  const rows = computeDay({ ...(await loadDay(sb, day, internal, o)), tests: o.tests }, o.env ?? process.env).map((r) => ({ ...r, computed_at: new Date().toISOString() }));
+  // who paid on a day is read once, the night after it: a later rewrite of that day keeps the number it had
+  if (!o.latest) {
+    const was = await sb.from("studio_daily_metrics").select("metrics").eq("day", day).eq("cut", "all").limit(1);
+    const old = (was.data ?? [])[0]?.metrics, m = rows.find((r) => r.cut === "all")?.metrics;
+    if (m && old) for (const k of ["payers_now", "payers_set_to_cancel", "comped_plans"]) if (old[k] != null) m[k] = old[k];
+  }
   // a group that no longer exists for the day (nobody left in it) must not keep an old row
   const del = await sb.from("studio_daily_metrics").delete().eq("day", day); if (del.error) throw del.error;
   for (let i = 0; i < rows.length; i += 500) { const ins = await sb.from("studio_daily_metrics").insert(rows.slice(i, i + 500)); if (ins.error) throw ins.error; }
@@ -200,29 +232,35 @@ export function firstDayToWrite(oldestDay: string | null, oldestSource: string |
 
 /** Hourly check: once after 01:00 PT each day (and once on start), writes yesterday and the RECOMPUTE_DAYS before it;
  *  the first time the table is empty, everything from TRACKER_START. */
-export function startDailyMetrics(sbFn: () => SupabaseClient, deps: { env?: Env; now?: () => number; log?: (l: string) => void } = {}): ReturnType<typeof setInterval> | null {
+export function startDailyMetrics(sbFn: () => SupabaseClient, deps: { env?: Env; now?: () => number; log?: (l: string) => void; /** runs once the night's numbers are written (the Google Sheet); tried again each hour until it returns */ after?: (sb: SupabaseClient, internal: Set<string>) => Promise<void> } = {}): ReturnType<typeof setInterval> | null {
   const env = deps.env ?? process.env, log = deps.log ?? ((l: string) => console.log(l)), now = deps.now ?? Date.now;
   if (env.STUDIO_DAILY_METRICS === "off") return null;
-  let doneFor = "", busy = false;
+  let doneFor = "", afterFor = "", busy = false;
   const run = async () => {
     if (busy) return; busy = true;
     try {
       const yesterday = ptDay(now(), 1);
       const hour = Number(new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", hour: "2-digit", hourCycle: "h23" }).format(new Date(now())));
-      if (doneFor === yesterday || hour < 1) return;
+      if (hour < 1) return;
       const sb = sbFn();
+      if (doneFor === yesterday) {
+        if (deps.after && afterFor !== yesterday) { await deps.after(sb, await internalIds(sb, env)); afterFor = yesterday; }
+        return;
+      }
       const had = await sb.from("studio_daily_metrics").select("day").eq("cut", "all").order("day", { ascending: true }).limit(1);
       if (had.error) throw had.error; // the table is not there yet: say so and try again next hour
       // a cut added later (source, Nov 28 2026) is missing from the days outside the nightly window: when the oldest
       // day has no source line, everything is written again once
-      const old = await sb.from("studio_daily_metrics").select("day").eq("cut", "source").order("day", { ascending: true }).limit(1);
+      // (step 5, Nov 29 2026: the same for the day's runners, written on every day's "all" line)
+      const old = await sb.from("studio_daily_metrics").select("day").eq("cut", "all").not("metrics->runners", "is", null).order("day", { ascending: true }).limit(1);
       const first = firstDayToWrite((had.data ?? [])[0]?.day ?? null, old.error ? undefined : old.data?.[0]?.day ?? null, ptDay(now(), 1 + RECOMPUTE_DAYS));
       const days = daysBetween(first < TRACKER_START ? TRACKER_START : first, yesterday);
       const internal = await internalIds(sb, env); let rows = 0;
       const tests = await loadTests(sb);
-      for (const d of days) rows += await writeDay(sb, d, internal, { latest: d === yesterday, tests });
+      for (const d of days) rows += await writeDay(sb, d, internal, { latest: d === yesterday, tests, env });
       const read = await refreshTests(sb, tests).catch((e: any) => { log(`[daily-metrics] tests not read: ${String(e?.message ?? e).slice(0, 160)}`); return 0; });
       doneFor = yesterday; log(`[daily-metrics] ${JSON.stringify({ days: days.length, from: days[0], to: yesterday, rows, tests: read })}`);
+      if (deps.after) { await deps.after(sb, internal); afterFor = yesterday; }
     } catch (e: any) { log(`[daily-metrics] failed: ${String(e?.message ?? e).slice(0, 200)}`); }
     finally { busy = false; }
   };
