@@ -27,6 +27,7 @@ import { claimJob } from "./studio-leases.js";
 import { presetChoices, withRecipe, type Preset } from "./studio-presets.js";
 import { withLookRecipe } from "./studio-product-looks.js";
 import { finishLookVideo } from "./studio-products.js";
+import { finishShopVideo } from "./studio-tiktok-shop.js";
 import { addHookVoice, hookStillRecipe, restoreHookVoice, withHookRecipe } from "./studio-hooks.js";
 import { runAdJob } from "./studio-ads.js";
 
@@ -281,6 +282,7 @@ export type InstrumentDeps = { fetch?: typeof fetch; env?: Record<string, string
   /** a product look's finishing step (sound + product check); tests replace it */
   finishLook?: (sb: any, deps: any, job: any, file: string, seconds: number) => Promise<{ ok: boolean | null; problem?: string | null; sound?: boolean }>;
   hookVoice?: (sb: any, deps: any, job: any, body: Record<string, any>) => Promise<void>;
+  finishShop?: (deps: any, job: any, file: string, seconds: number) => Promise<boolean>;
   restoreVoice?: (sb: any, deps: any, job: any, file: string) => Promise<unknown> };
 
 /** One platform API call (shared with Kage, which renders its shots on the same models): the status and parsed body. */
@@ -440,7 +442,7 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
         }
       }
       // a preset's recipe is ours and stays on the server: the job keeps only what the person chose, the recipe joins here
-      const body = buildBody(o.look ? withLookRecipe(o.look, o.params ?? {}) : o.hook ? withHookRecipe(o.hook, o.params ?? {}) : o.hook_still ? hookStillRecipe(o.hook_still, o.params?.setting ?? "") : withRecipe(o.preset, o.params ?? {}), o.inputs ?? {}, (id) => urls.get(id) ?? "");
+      const body = buildBody(o.shop ? (o.shop.params ?? {}) : o.look ? withLookRecipe(o.look, o.params ?? {}) : o.hook ? withHookRecipe(o.hook, o.params ?? {}) : o.hook_still ? hookStillRecipe(o.hook_still, o.params?.setting ?? "") : withRecipe(o.preset, o.params ?? {}), o.inputs ?? {}, (id) => urls.get(id) ?? "");
       // a hook: the line in the character's voice joins the request (studio-hooks.ts)
       if (o.hook) { await renew(sb, job, { note: "Recording the voice" }); await (deps.hookVoice ?? addHookVoice)(sb, deps, job, body); }
       await renew(sb, job, { note: "Sending the request to the renderer" });
@@ -497,6 +499,8 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
         // a product look: its sound under the clip, then the product check (studio-products.ts); a clip that changed
         // the product or its label is not charged
         if (o.look) { const check = await (deps.finishLook ?? finishLookVideo)(sb, deps, job, file, seconds); bytes = await readFile(file); lookChecks.push(check); }
+        // a TikTok Shop video (studio-tiktok-shop.ts): the same product check, then the hook line and the AI note on top
+        if (o.shop) { const check = await (deps.finishLook ?? finishLookVideo)(sb, deps, job, file, seconds); lookChecks.push(check); await (deps.finishShop ?? finishShopVideo)(deps, job, file, seconds); bytes = await readFile(file); }
         // a Best hook: the character's own voice back on the clip, matched to the lips (studio-hooks.ts)
         if (o.hook?.tier === "best") { await (deps.restoreVoice ?? restoreHookVoice)(sb, deps, job, file); bytes = await readFile(file); }
         let posterOk = true;
@@ -505,7 +509,7 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
         if (up.error) throw up.error;
         if (posterOk) { const p = await sb.storage.from("studio-outputs").upload(`${base}.jpg`, await readFile(still), { contentType: "image/jpeg", upsert: false }); if (p.error) posterOk = false; }
         outputs.push({ index: n, key: `${base}.mp4`, poster_key: posterOk ? `${base}.jpg` : undefined, kind: "video", bytes: bytes.length, duration: Math.round(seconds * 1000) / 1000, request_id: requestId, tool: "instrument", endpoint: inst.id,
-          ...(o.look && lookChecks.length ? { check: lookChecks[lookChecks.length - 1] } : {}) });
+          ...((o.look || o.shop) && lookChecks.length ? { check: lookChecks[lookChecks.length - 1] } : {}) });
       } else {
         const ct = String(dl.headers.get("content-type") ?? "");
         if (/png|webp/.test(ct) || bytes[0] === 0x89) bytes = await (deps.toJpeg ?? toJpeg)(bytes);
@@ -517,7 +521,7 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
     }
     // What was reserved is what the estimate priced; Higgsfield bills that request, so it is what we charge.
     // A product look whose clip changed the product or its label is on us (studio-products.ts).
-    const onUs = !!o.look && lookChecks.some((c) => c.ok === false);
+    const onUs = !!(o.look || o.shop) && lookChecks.some((c) => c.ok === false);
     const charged = onUs ? 0 : Math.min(job.credits_reserved, Math.max(1, Number(job.credits_reserved)));
     try {
       const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: charged });

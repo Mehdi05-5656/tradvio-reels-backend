@@ -130,7 +130,7 @@ export async function loadImage(sb: SupabaseClient, u: string, id: string): Prom
   const bytes = Buffer.from(await dl.data.arrayBuffer());
   return { row: a.data, bytes, mediaType: /\.png$/i.test(a.data.object_key) ? "image/png" : "image/jpeg" };
 }
-async function saveFacts(sb: SupabaseClient, u: string, row: any, facts: ProductFacts | null) {
+export async function saveFacts(sb: SupabaseClient, u: string, row: any, facts: ProductFacts | null) {
   const probe = { ...(row.probe ?? {}) };
   if (facts) probe.product = { ...facts, at: new Date().toISOString() }; else delete probe.product;
   const r = await sb.from("studio_assets").update({ probe, updated_at: new Date().toISOString() }).eq("id", row.id).eq("user_id", u);
