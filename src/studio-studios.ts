@@ -14,7 +14,7 @@ import { applyJobs, startGen, waitingJobs } from "./studios-gen-run.js";
 import { addLibraryMedia, openForAsset, OpenError } from "./studios-open.js";
 import { quoteGen, GenError, type Res, type Speed } from "./studios-gen.js";
 import { PLANS } from "./studio.js";
-import { exportProject, resumeExports, EXPORTS_PER_DAY } from "./studios-export.js";
+import { clipWordsInRecording, exportProject, resumeExports, EXPORTS_PER_DAY } from "./studios-export.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const on = (env: Record<string, string | undefined>, k: string) => /^(1|true|yes|on)$/i.test(String(env[k] ?? ""));
@@ -22,7 +22,7 @@ export const studiosOn = (env: Record<string, string | undefined> = process.env)
 export const studiosOpen = (env: Record<string, string | undefined> = process.env) => studiosOn(env) && on(env, "STUDIO_EDITING_STUDIOS_OPEN");
 
 /** Ops a person may send, and the most in one save. Anything else is refused whole (nothing half-applied). */
-const OP_NAMES = new Set<Op["op"]>(["split", "ripple_delete", "cut_range", "trim", "move", "speed", "volume", "remove", "add_text", "set_text", "add_audio", "add_video", "camera", "look", "pick_take"]);
+const OP_NAMES = new Set<Op["op"]>(["split", "ripple_delete", "cut_range", "trim", "move", "speed", "volume", "remove", "add_text", "set_text", "add_audio", "add_video", "captions", "camera", "look", "pick_take"]);
 export const MAX_OPS = 200;
 
 export class StudiosError extends Error { constructor(public code: string, msg: string, public status = 400) { super(msg); } }
@@ -165,6 +165,29 @@ export function registerStudios(app: Express, sbFn: () => SupabaseClient, deps: 
       if (body.composition != null) rows.push({ user_id: u, project_id: p.id, session: typeof body.session === "string" ? body.session.slice(0, 64) : null, device, surface, op: "studios.undo_save", from_value: null, to_value: null, at_s: null, rev, ctx: { tool: p.tool, kind: "composition" } });
       if (rows.length) { const e = await sb.from("studio_edit_events").insert(rows); if (e.error) log(`[studios] edit events not kept for ${p.id}: ${String(e.error.message).slice(0, 120)}`); }
       res.json(await view(sb, up.data));
+    } catch (e) { fail(res, e); }
+  });
+
+  // the words heard in the project's main file, in that file's own seconds (the page moves them through the edits):
+  // a Clone8 clip's words as its cut heard them; a library video's words once the Captions tool has heard it
+  app.get("/api/studio/studios/:id/words", async (req, res) => {
+    const u = await gate(req, res); if (!u) return;
+    try {
+      const sb = sbFn();
+      const p = await load(sb, u, req.params.id);
+      const comp = compositionOf(p);
+      const clip = (comp.tracks.find((t) => t.kind === "video")?.items ?? []).find((i: any) => i.clip) as any;
+      let words: Array<{ text: string; start: number; end: number; speaker: string | null; key: boolean }> = [], language: string | null = null;
+      if (clip?.clip && p.asset_id) {
+        const { projectWords } = await import("./studio-editor.js");
+        const wd = await projectWords(sb, u, p.id, p.asset_id).catch(() => null);
+        if (wd) { words = clipWordsInRecording(wd.words, (p.ai_doc ?? clip.clip).trim.in, wd.keys, (clip.clip.captions?.fixes ?? []) as any).map((w) => ({ ...w, speaker: w.speaker ?? null, key: !!w.key })); language = wd.language; }
+      } else if (p.asset_id) {
+        const wd: any = await (await import("./studio-caption-video.js")).readWords(sb, u, p.asset_id).catch(() => null);
+        if (wd) { words = clipWordsInRecording(wd.words, 0, wd.keys ?? []).map((w) => ({ ...w, speaker: w.speaker ?? null, key: !!w.key })); language = wd.language ?? null; }
+      }
+      // a library video not heard yet can be (free, the Captions tool's listening; the page asks it by the asset)
+      res.json({ media: { m1: words }, language, can_hear: !words.length && !!p.asset_id && !clip?.clip ? p.asset_id : null });
     } catch (e) { fail(res, e); }
   });
 

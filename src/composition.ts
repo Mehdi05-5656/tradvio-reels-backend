@@ -67,6 +67,7 @@ export type Op =
   | { op: 'set_text'; item: string; text?: string; style?: string; box?: Box; dur?: number; anim?: TextItem['anim'] }
   | { op: 'add_audio'; media: string; at: number; in?: number; out?: number; gain?: number; duck?: boolean }
   | { op: 'add_video'; media: string; in?: number; out?: number }
+  | { op: 'captions'; on?: boolean; style?: Record<string, any> | null; censor?: boolean }
   | { op: 'camera'; item: string; move: CameraMove | null; from?: number; to?: number }
   | { op: 'look'; item: string; preset: string | null; intensity?: number }
   | { op: 'pick_take'; item: string; version: string | null };
@@ -245,6 +246,14 @@ export function apply(doc: CompositionDoc, op: Op): CompositionDoc {
       const out = clamp(op.out ?? media.seconds, inn + MIN_ITEM, media.seconds);
       const item: VideoItem = { id: nextId(doc, 'v'), type: 'video', media: op.media, in: r3(inn), out: r3(out), at: 0, speed: 1, volume: 1 };
       return withItems(doc, main, [...main.items, item]);
+    }
+    case 'captions': {
+      // word-by-word captions over the whole video, drawn by the Captions tool's engine
+      const tr = doc.tracks.find((t) => t.kind === 'captions') as Extract<Track, { kind: 'captions' }> | undefined;
+      const base = tr ?? { id: 'captions', kind: 'captions' as const, source: 'main' as const, on: false, style: null, keys: [], fixes: [], censor: false, items: [] as [] };
+      const next = { ...base, ...(op.on != null && { on: op.on }), ...(op.style !== undefined && { style: op.style }), ...(op.censor != null && { censor: op.censor }) };
+      if (JSON.stringify(next) === JSON.stringify(base) && tr) return doc;
+      return { ...doc, tracks: tr ? doc.tracks.map((t) => (t === tr ? next : t)) : [...doc.tracks, next] };
     }
     case 'camera': {
       const f = findItem(doc, op.item);
@@ -458,6 +467,24 @@ export function mergeTakes(local: CompositionDoc, server: CompositionDoc): Compo
     return { ...tr, items } as Track;
   });
   return changed ? { ...local, media, tracks } : local;
+}
+
+// ---- words ------------------------------------------------------------------------------------------------------------
+
+export type Word = { text: string; start: number; end: number; speaker?: string | null; key?: boolean };
+/** Words heard in each media file (its own seconds), placed on the timeline through the main track's pieces: a word
+ *  cut by an edit is dropped (by its middle), a word in a faster piece is squeezed with it. */
+export function wordsOnTimeline(doc: CompositionDoc, byMedia: Record<string, Word[]>): Word[] {
+  const out: Word[] = [];
+  for (const it of mainTrack(doc)?.items ?? []) {
+    for (const w of byMedia[it.media] ?? []) {
+      const mid = (w.start + w.end) / 2;
+      if (mid < it.in || mid >= it.out) continue;
+      const a = Math.max(w.start, it.in), b = Math.min(w.end, it.out);
+      out.push({ ...w, start: r3(it.at + (a - it.in) / it.speed), end: r3(it.at + (b - it.in) / it.speed) });
+    }
+  }
+  return out.sort((x, y) => x.start - y.start);
 }
 
 // ---- opening today's projects ------------------------------------------------------------------------------------
