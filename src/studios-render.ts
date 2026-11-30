@@ -134,9 +134,11 @@ export function compositionArgs(doc: CompositionDoc, media: Record<string, Media
   let video = "mv";
   // each layer's take laid over its own seconds of the picture (the sound stays the timeline's)
   layers.forEach((l, j) => {
-    const k = index.get(takeMedia(l.gen.take!))!, len = l.to - l.from, skip = l.skip ?? 0;
+    // a take covers only its real length (it can come back ~0.125 s short): past it, the picture below shows
+    const real = doc.media[takeMedia(l.gen.take!)]?.seconds || l.to - l.from;
+    const k = index.get(takeMedia(l.gen.take!))!, len = Math.max(0.04, Math.min(l.to - l.from, real - (l.skip ?? 0))), skip = l.skip ?? 0;
     g.push(`[${k}:v]trim=start=${f3(skip)}:end=${f3(skip + len)},setpts=PTS-STARTPTS+${f3(l.from)}/TB,scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},fps=${fps},setsar=1,format=yuv420p[ly${j}]`);
-    g.push(`[${video}][ly${j}]overlay=eof_action=pass:enable='between(t,${f3(l.from)},${f3(l.to - 0.001)})'[lo${j}]`);
+    g.push(`[${video}][ly${j}]overlay=eof_action=pass:enable='between(t,${f3(l.from)},${f3(l.from + len - 0.001)})'[lo${j}]`);
     video = `lo${j}`;
   });
   if (opts.assFilter) { g.push(`[${video}]${opts.assFilter}[vt]`); video = "vt"; }
