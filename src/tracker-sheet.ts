@@ -1,5 +1,6 @@
 // The daily tracker as a Google Sheet (owner, Nov 29 2026): everything we track, day by day, in his Drive, written
-// again every night right after the tracker's own numbers (daily-metrics.ts calls refreshTrackerSheet through `after`).
+// again every hour (daily-metrics.ts calls refreshTrackerSheet through `after` on each hourly check, after the night's
+// own numbers when they are due).
 // Nothing is collected here: the tabs are read from studio_daily_metrics, studio_tests, studio_jobs and studio_costs.
 //
 //   Overview   today so far, yesterday, the last 7 and 30 days side by side
@@ -90,7 +91,7 @@ export function overviewTab(inp: SheetInput): Tab {
   line("Credits charged", "int", st((s) => s.credits));
   line("Margin on runs at the cheapest credit", "pct", st((s) => s.margin_floor), "margin");
   return { title: "Overview", header: ["", ...periods.map((p) => p.name)], rows, cols: ["text", "text", "text", "text", "text"], rowFmt, bands, colour, widths: { 0: 380, 1: 190, 2: 150, 3: 150, 4: 230 },
-    note: `How to read this: each column is a period, each line a number. Rates use the valued countries only (US, Canada, UK, Australia, New Zealand, Ireland, Western and Northern Europe). "Today so far" stops at the last refresh (${inp.asOf}); the sheet is written again every night after 1 AM Pacific. Our own accounts and test re-runs are left out. Recent days' "paid" keeps growing as people pay later.` };
+    note: `How to read this: each column is a period, each line a number. Rates use the valued countries only (US, Canada, UK, Australia, New Zealand, Ireland, Western and Northern Europe). "Today so far" stops at the last refresh (${inp.asOf}); the sheet is written again every hour, and yesterday's final numbers come in after 1 AM Pacific. Our own accounts and test re-runs are left out. Recent days' "paid" keeps growing as people pay later.` };
 }
 
 // ---------------------------------------------------------------------------------------------------

@@ -232,35 +232,34 @@ export function firstDayToWrite(oldestDay: string | null, oldestSource: string |
 
 /** Hourly check: once after 01:00 PT each day (and once on start), writes yesterday and the RECOMPUTE_DAYS before it;
  *  the first time the table is empty, everything from TRACKER_START. */
-export function startDailyMetrics(sbFn: () => SupabaseClient, deps: { env?: Env; now?: () => number; log?: (l: string) => void; /** runs once the night's numbers are written (the Google Sheet); tried again each hour until it returns */ after?: (sb: SupabaseClient, internal: Set<string>) => Promise<void> } = {}): ReturnType<typeof setInterval> | null {
+export function startDailyMetrics(sbFn: () => SupabaseClient, deps: { env?: Env; now?: () => number; log?: (l: string) => void; /** runs on every hourly check, after the night's numbers when they are due (the Google Sheet) */ after?: (sb: SupabaseClient, internal: Set<string>) => Promise<void> } = {}): ReturnType<typeof setInterval> | null {
   const env = deps.env ?? process.env, log = deps.log ?? ((l: string) => console.log(l)), now = deps.now ?? Date.now;
   if (env.STUDIO_DAILY_METRICS === "off") return null;
-  let doneFor = "", afterFor = "", busy = false;
+  let doneFor = "", busy = false;
   const run = async () => {
     if (busy) return; busy = true;
     try {
       const yesterday = ptDay(now(), 1);
       const hour = Number(new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", hour: "2-digit", hourCycle: "h23" }).format(new Date(now())));
-      if (hour < 1) return;
-      const sb = sbFn();
-      if (doneFor === yesterday) {
-        if (deps.after && afterFor !== yesterday) { await deps.after(sb, await internalIds(sb, env)); afterFor = yesterday; }
-        return;
-      }
-      const had = await sb.from("studio_daily_metrics").select("day").eq("cut", "all").order("day", { ascending: true }).limit(1);
-      if (had.error) throw had.error; // the table is not there yet: say so and try again next hour
-      // a cut added later (source, Nov 28 2026) is missing from the days outside the nightly window: when the oldest
-      // day has no source line, everything is written again once
-      // (step 5, Nov 29 2026: the same for the day's runners, written on every day's "all" line)
-      const old = await sb.from("studio_daily_metrics").select("day").eq("cut", "all").not("metrics->runners", "is", null).order("day", { ascending: true }).limit(1);
-      const first = firstDayToWrite((had.data ?? [])[0]?.day ?? null, old.error ? undefined : old.data?.[0]?.day ?? null, ptDay(now(), 1 + RECOMPUTE_DAYS));
-      const days = daysBetween(first < TRACKER_START ? TRACKER_START : first, yesterday);
-      const internal = await internalIds(sb, env); let rows = 0;
-      const tests = await loadTests(sb);
-      for (const d of days) rows += await writeDay(sb, d, internal, { latest: d === yesterday, tests, env });
-      const read = await refreshTests(sb, tests).catch((e: any) => { log(`[daily-metrics] tests not read: ${String(e?.message ?? e).slice(0, 160)}`); return 0; });
-      doneFor = yesterday; log(`[daily-metrics] ${JSON.stringify({ days: days.length, from: days[0], to: yesterday, rows, tests: read })}`);
-      if (deps.after) { await deps.after(sb, internal); afterFor = yesterday; }
+      const sb = sbFn(); let internal: Set<string> | null = null;
+      // the night's numbers: once a day, after 01:00 PT
+      if (hour >= 1 && doneFor !== yesterday) try {
+        const had = await sb.from("studio_daily_metrics").select("day").eq("cut", "all").order("day", { ascending: true }).limit(1);
+        if (had.error) throw had.error; // the table is not there yet: say so and try again next hour
+        // a cut added later (source, Nov 28 2026) is missing from the days outside the nightly window: when the oldest
+        // day has no source line, everything is written again once
+        // (step 5, Nov 29 2026: the same for the day's runners, written on every day's "all" line)
+        const old = await sb.from("studio_daily_metrics").select("day").eq("cut", "all").not("metrics->runners", "is", null).order("day", { ascending: true }).limit(1);
+        const first = firstDayToWrite((had.data ?? [])[0]?.day ?? null, old.error ? undefined : old.data?.[0]?.day ?? null, ptDay(now(), 1 + RECOMPUTE_DAYS));
+        const days = daysBetween(first < TRACKER_START ? TRACKER_START : first, yesterday);
+        internal = await internalIds(sb, env); let rows = 0;
+        const tests = await loadTests(sb);
+        for (const d of days) rows += await writeDay(sb, d, internal, { latest: d === yesterday, tests, env });
+        const read = await refreshTests(sb, tests).catch((e: any) => { log(`[daily-metrics] tests not read: ${String(e?.message ?? e).slice(0, 160)}`); return 0; });
+        doneFor = yesterday; log(`[daily-metrics] ${JSON.stringify({ days: days.length, from: days[0], to: yesterday, rows, tests: read })}`);
+      } catch (e: any) { log(`[daily-metrics] failed: ${String(e?.message ?? e).slice(0, 200)}`); }
+      // the sheet: every hour (owner, Nov 29 2026: "yes refresh it hourly"), so "today so far" is at most an hour old
+      if (deps.after) try { await deps.after(sb, internal ?? await internalIds(sb, env)); } catch (e: any) { log(`[tracker-sheet] failed: ${String(e?.message ?? e).slice(0, 200)}`); }
     } catch (e: any) { log(`[daily-metrics] failed: ${String(e?.message ?? e).slice(0, 200)}`); }
     finally { busy = false; }
   };
