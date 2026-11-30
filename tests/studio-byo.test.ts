@@ -13,6 +13,7 @@ import { SOCIAL_TOOLS } from "../src/studio-mcp-social.ts";
 import { StoryError, parseStoryOptions, quoteStory, storyByoCostUsd, storyByoMargin, storyByoMinMargin } from "../src/studio-stories.ts";
 import { PLANS as LIVE_PLANS } from "../src/studio.ts";
 import { creditValueFloor, creditsForCost } from "../src/studio-pricing.ts";
+import { nudgeDue, nudgeMail } from "../src/byo-park-watch.js";
 
 const PLANS = [{ id: "starter", monthly_usd: 29, annual_usd_per_month: 24, credits: 1000 }, { id: "studio", monthly_usd: 199, annual_usd_per_month: 166, credits: 10000 }];
 const LIVE = { STUDIO_STORIES_ENABLED: "true", STUDIO_KAGE_MOTION_ENABLED: "true", STUDIO_STORY_EXPLAINER_ENABLED: "true", STUDIO_STORY_EXPLAINER_OPEN: "true", STUDIO_STORY_PREMIUM_ENABLED: "true", STUDIO_STORY_PREMIUM_OPEN: "true", STUDIO_STORY_PREMIUM_COST_USD: "2.95", STUDIO_STORY_PREMIUM_MARGIN: "0.6095" };
@@ -150,4 +151,35 @@ test("only a few films written in a chat at once: the cap counts anyone's queued
   assert.equal(await byoBusy(sb(1), {}), false); assert.equal(await byoBusy(sb(2), {}), true); assert.equal(await byoBusy(sb(2), { STUDIO_STORY_BYO_MAX_LIVE: "3" }), false);
   assert.equal(await byoBusy(sb(null, { message: "down" }), {}), false, "a count that cannot be read does not stop anyone");
   assert.ok(seen.some(([k, v]) => k === "options->story->>byo" && v === "true") && seen.some(([k, v]) => k === "status" && Array.isArray(v) && v.includes("queued") && v.includes("running")));
+});
+
+// Nov 29 2026: a film whose chat went quiet before writing its scene is parked (migrations/2026_11_29_byo_park.sql);
+// any call from the chat brings it back, the scene may be written in parts, and the person is emailed to continue.
+test("parked: the chat's next call unparks the film and says how to carry on; append_scene is a scene tool", async () => {
+  const db = fakeDb(); db.t.studio_jobs.push(job({ status: "queued", progress: { parked: true, parked_at: new Date().toISOString(), note: "Waiting for your Claude" } }));
+  const rpcs: string[] = [];
+  db.sb.rpc = async (name: string, a: any) => { rpcs.push(name); const j = db.t.studio_jobs.find((x) => x.id === a.p_job); if (name === "studio_unpark" && j?.status === "queued" && j.progress?.parked === true) { const { parked: _p, ...rest } = j.progress; j.progress = rest; return { data: true, error: null }; } return { data: false, error: null }; };
+  const s = await serve(db);
+  try {
+    const w = await get(s.base, `/api/studio/byo/${JOB}/wait?wait=0`);
+    assert.equal(w.json.kind, "state"); assert.match(w.json.text, /Welcome back[\s\S]*clone8_scene_brief[\s\S]*clone8_append_scene/);
+    assert.deepEqual(rpcs, ["studio_unpark"]); assert.ok(!db.t.studio_jobs[0].progress.parked, "the flag is cleared: a worker can take it");
+    const again = await get(s.base, `/api/studio/byo/${JOB}/wait?wait=0`); assert.match(again.json.text, /Nothing new yet/, "unparked once only"); assert.deepEqual(rpcs, ["studio_unpark"]);
+    const ap = await post(s.base, `/api/studio/byo/${JOB}/calls?wait=0`, { tool: "append_scene", input: { code: "more" } }); assert.equal(ap.status, 200, "a queued film takes calls; the worker answers when it has it");
+  } finally { s.close(); }
+  const tools = BYO_MCP_TOOLS.map((t) => t.name); assert.ok(tools.includes("clone8_append_scene"));
+  const seen: any[] = []; const call: StudioCall = async (method, path, body) => { seen.push({ method, path, body }); if (path.startsWith("/api/studio/jobs/")) return { status: 200, json: { job: { id: JOB, tool: "kage_motion", status: "queued", options: { story: { byo: true } }, progress: { parked: true, step: "author" } } } }; return { status: 200, json: { done: true, text: "added" } }; };
+  await runTool("clone8_append_scene", { job_id: JOB, code: "part two" }, call); assert.deepEqual(seen[0].body, { tool: "append_scene", input: { code: "part two" } });
+  const jb = await runTool("clone8_job", { job_id: JOB }, call); assert.match((jb.content[0] as any).text, /Waiting for you[\s\S]*clone8_scene_wait/); assert.equal(jb.structuredContent?.status, "waiting_for_you");
+});
+
+test("parked: the person is emailed once after 10 minutes, reminded after 3 days; the text says how to continue and when credits come back", () => {
+  const t0 = Date.parse("2026-11-29T20:00:00Z"); const j = { id: JOB, user_id: "u1", options: { story: { topic: "A town where nobody is ever late" } }, progress: { parked: true, parked_at: new Date(t0).toISOString() }, updated_at: new Date(t0).toISOString() };
+  assert.equal(nudgeDue(j, t0 + 5 * 60_000), null); assert.equal(nudgeDue(j, t0 + 11 * 60_000), "first");
+  const told = { ...j, progress: { ...j.progress, nudged_at: new Date(t0 + 11 * 60_000).toISOString() } };
+  assert.equal(nudgeDue(told, t0 + 86_400_000), null); assert.equal(nudgeDue(told, t0 + 3.1 * 86_400_000), "reminder");
+  assert.equal(nudgeDue({ ...told, progress: { ...told.progress, reminded_at: "x" } }, t0 + 6 * 86_400_000), null);
+  const m = nudgeMail(j, "first", t0 + 11 * 60_000); assert.equal(m.subject, "Your film is waiting for your Claude");
+  assert.match(m.text, /"A town where nobody is ever late"[\s\S]*say: continue[\s\S]*7 days[\s\S]*credits go back/);
+  assert.match(nudgeMail(told, "reminder", t0 + 4 * 86_400_000).subject, /3 days left/);
 });
