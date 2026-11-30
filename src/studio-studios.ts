@@ -12,6 +12,7 @@ import { isStudioAdmin } from "./studio-admin-auth.js";
 import { applyAll, duration, fromClipDoc, problems, type CompositionDoc, type GenOp, type Op } from "./composition.js";
 import { quoteGen, GenError, type Res, type Speed } from "./studios-gen.js";
 import { PLANS } from "./studio.js";
+import { exportProject, resumeExports, EXPORTS_PER_DAY } from "./studios-export.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const on = (env: Record<string, string | undefined>, k: string) => /^(1|true|yes|on)$/i.test(String(env[k] ?? ""));
@@ -58,7 +59,7 @@ export function applySave(current: CompositionDoc, ops: Op[]): CompositionDoc {
   return next;
 }
 
-const COLS = "id,asset_id,job_id,tool,doc,composition,composition_rev,preview_key,updated_at";
+const COLS = "id,asset_id,job_id,tool,doc,composition,composition_rev,preview_key,updated_at,export_state,export_error,exported_at,exported_rev,export_asset_id,export_day,export_count";
 
 export function registerStudios(app: Express, sbFn: () => SupabaseClient, deps: { env?: Record<string, string | undefined>; log?: (l: string) => void } = {}) {
   const env = deps.env ?? process.env;
@@ -97,7 +98,8 @@ export function registerStudios(app: Express, sbFn: () => SupabaseClient, deps: 
       const s = await sb.storage.from(m.bucket === "studio-uploads" ? "studio-uploads" : "studio-outputs").createSignedUrl(m.key, 3600);
       if (s.data?.signedUrl) media_urls[mid] = s.data.signedUrl;
     }
-    return { id: p.id, asset_id: p.asset_id, tool: p.tool, rev: p.composition_rev, composition: comp, preview_url, media_urls, updated_at: p.updated_at };
+    const exp = { state: p.export_state ?? "idle", error: p.export_error ?? null, at: p.exported_at ?? null, rev: p.exported_rev ?? null, asset_id: p.export_asset_id ?? null };
+    return { id: p.id, asset_id: p.asset_id, tool: p.tool, rev: p.composition_rev, composition: comp, preview_url, media_urls, export: exp, updated_at: p.updated_at };
   };
 
   app.get("/api/studio/studios/:id", async (req, res) => {
@@ -128,6 +130,25 @@ export function registerStudios(app: Express, sbFn: () => SupabaseClient, deps: 
     } catch (e) { fail(res, e); }
   });
 
+  // Export: a new library video from the saved composition (free, capped a day per project)
+  app.post("/api/studio/studios/:id/export", async (req, res) => {
+    const u = await gate(req, res); if (!u) return;
+    try {
+      const sb = sbFn();
+      const p = await load(sb, u, req.params.id);
+      if (p.export_state === "queued" || p.export_state === "rendering") return res.status(202).json(await view(sb, p));
+      const today = new Date().toISOString().slice(0, 10);
+      const count = p.export_day === today ? Number(p.export_count) || 0 : 0;
+      const cap = Number(env.STUDIO_STUDIOS_EXPORTS_PER_DAY) || EXPORTS_PER_DAY;
+      if (count >= cap) throw new StudiosError("export_cap", `This video was exported ${cap} times today; exporting opens again tomorrow`, 429);
+      const up = await sb.from("studio_projects").update({ export_state: "queued", export_error: null, export_requested_at: new Date().toISOString(), export_day: today, export_count: count + 1 })
+        .eq("id", p.id).eq("user_id", u).select(COLS).maybeSingle();
+      if (up.error) throw up.error;
+      void exportProject(sb, p.id, { env, log });
+      res.status(202).json(await view(sb, up.data));
+    } catch (e) { fail(res, e); }
+  });
+
   // the price on a paid edit's button, before anything runs
   app.post("/api/studio/studios/:id/quote", async (req, res) => {
     const u = await gate(req, res); if (!u) return;
@@ -141,4 +162,7 @@ export function registerStudios(app: Express, sbFn: () => SupabaseClient, deps: 
       res.json({ credits: q.credits, seconds: q.seconds, res: q.res, minutes: q.minutes, billed_note: q.billed_note });
     } catch (e) { fail(res, e); }
   });
+
+  // exports left queued by a restart are picked up again (once a minute)
+  if (studiosOn(env)) { const sweep = setInterval(() => { void resumeExports(sbFn(), { env, log }).catch(() => undefined); }, 60_000); (sweep as any).unref?.(); }
 }
