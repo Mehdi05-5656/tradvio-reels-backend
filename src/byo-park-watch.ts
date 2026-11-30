@@ -62,5 +62,8 @@ export async function parkTick(sb: SupabaseClient, deps: MailDeps & { now?: () =
 export function startByoParkWatch(sbFn: () => SupabaseClient, deps: MailDeps & { everyMs?: number } = {}): ReturnType<typeof setInterval> | null {
   const env = deps.env ?? process.env; if (env.STUDIO_BYO_PARK_WATCH === "off") return null;
   const t = setInterval(() => { void parkTick(sbFn(), deps); }, deps.everyMs ?? 15 * MIN); t.unref?.();
+  // a first look 90 s after the server starts: deploys come often, and each one restarts the 15-minute clock (Nov 29
+  // 2026: two deploys within 20 minutes kept a parked film's email from going out)
+  const first = setTimeout(() => { void parkTick(sbFn(), deps); }, deps.everyMs ? Math.min(deps.everyMs, 90_000) : 90_000); first.unref?.();
   return t;
 }
