@@ -39,6 +39,7 @@ import { startCheckoutWatch } from "./checkout-watch.js";
 import { startDailyMetrics } from "./daily-metrics.js";
 import { registerFailures, startFailureWatch } from "./failure-watch.js";
 import { startByoParkWatch } from "./byo-park-watch.js";
+import { startMarginWatch } from "./margin-watch.js";
 import { startSourceCheck } from "./source-check.js";
 import { startRecastLoop } from "./studio-recast.js";
 import { startCharacterLoop } from "./studio-characters.js";
@@ -193,6 +194,7 @@ async function main() {
   startDailyMetrics(getSb); // the daily tracker: each Pacific day's funnel, sales, cancels, runs and cost in studio_daily_metrics (daily-metrics.ts)
   startFailureWatch(getSb); // emails the owner about every customer failure in any tool (with the full reason and repeats); a daily summary at 07:30 PT
   startByoParkWatch(getSb); // films written in the person's own Claude that were parked: emails them to continue, expires them after 7 days (credits back)
+  startMarginWatch(getSb); // any paid run of any feature (Clips aside: clips-watch) that ends under the 50 % margin floor is emailed to the owner
   startSourceCheck(); // every Clips source (Twitch, Kick, YouTube) walked from this server every 6 hours; the owner is emailed when one fails (src/source-check.ts)
   startAssistantLoop(getSb); // Studio assistant runs: chains one job per confirmed step
   startSocialLoop(getSb); // reads back post statuses the social webhook left behind

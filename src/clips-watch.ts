@@ -33,7 +33,8 @@ export const TRANSCRIBE_USD_PER_HOUR = 0.22;
 /** Failures that are about the person's video or request, not our service: counted, never emailed. */
 export const THEIR_SIDE = new Set(["link_no_media", "link_too_long", "link_too_large", "clip_source_too_long", "clip_source_too_short",
   "clip_source_required", "clip_too_short", "clips_no_speech", "clips_none_found", "clips_invalid", "clips_refused", "source_missing", "asset_not_inspected"]);
-export const minMargin = (env: Env) => { const n = Number(env.STUDIO_CLIPS_MIN_MARGIN); return Number.isFinite(n) && n > 0 && n < 1 ? n : 0.3; };
+// (the owner's floor, Nov 29 2026: no feature under 50 % margin; 30 % before)
+export const minMargin = (env: Env) => { const n = Number(env.STUDIO_CLIPS_MIN_MARGIN); return Number.isFinite(n) && n > 0 && n < 1 ? n : 0.5; };
 
 const r2 = (x: number) => Math.round(x * 100) / 100;
 const median = (v: number[]) => { if (!v.length) return null; const s = [...v].sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
@@ -43,7 +44,7 @@ export type ClipsRun = {
   job: string; user: string | null; status: string; code: string | null; ours: boolean; created_at: string; finished_at: string | null;
   minutes: number | null; asked: number | null; clips: number | null; credits: number; revenue_usd: number;
   lean: boolean; fallback: boolean; retries: number; proxy_mb: number | null;
-  cost: { proxy: number; claude: number; transcribe: number; total: number }; margin: number | null;
+  cost: { proxy: number; claude: number; transcribe: number; server?: number; total: number; /** from the cost ledger (studio_costs by job), not the estimate */ ledger?: boolean }; margin: number | null;
   eta_s: number | null; took_s: number | null; running_s: number | null;
   /** a Live Clips run (a past stream): how its hearing went; null for a video run */
   stream: { hours: number; hours_read: number; checked: number; unheard: number; deferred: number; picked: number } | null;
@@ -51,7 +52,23 @@ export type ClipsRun = {
 export type ClipsAlert = { key: string; job: string | null; subject: string; text: string };
 
 /** One row per run, from its job, its clips_done event and its cost events. Pure. */
-export function clipsRuns(jobs: any[], events: any[], now = Date.now(), plans = PLANS): ClipsRun[] {
+/** A run's cost rows from the cost ledger (studio_costs, by job), summed by kind. */
+export type LedgerCost = { proxy: number; claude: number; transcribe: number; server: number; other: number };
+export function ledgerByJob(rows: Array<{ job_id: string | null; provider: string; usd: number | string }>): Map<string, LedgerCost> {
+  const out = new Map<string, LedgerCost>();
+  for (const r of rows) {
+    if (!r.job_id) continue; const c = out.get(r.job_id) ?? { proxy: 0, claude: 0, transcribe: 0, server: 0, other: 0 }; const usd = Number(r.usd) || 0;
+    if (r.provider === "youtube_proxy") c.proxy += usd; else if (r.provider === "anthropic") c.claude += usd;
+    else if (r.provider === "elevenlabs_scribe" || r.provider === "groq_whisper") c.transcribe += usd; else if (r.provider === "render") c.server += usd; else c.other += usd;
+    out.set(r.job_id, c);
+  }
+  return out;
+}
+
+/** `ledger`: the runs' rows in the cost ledger (Nov 29 2026). Since Nov 24 every Clips and Live Clips cost is written
+ *  there with its job (the proxy, Claude, the transcription, the cutter's time), so a finished run's margin is the
+ *  ledger's; the estimate below is kept for a run with no rows yet (still going, or older). */
+export function clipsRuns(jobs: any[], events: any[], now = Date.now(), plans = PLANS, ledger: Map<string, LedgerCost> = new Map()): ClipsRun[] {
   const credit = creditValueFloor(plans);
   const done = new Map<string, any>(), proxy = new Map<string, { usd: number; bytes: number }>();
   for (const e of events) {
@@ -71,7 +88,8 @@ export function clipsRuns(jobs: any[], events: any[], now = Date.now(), plans = 
     const stream = !!o.stream || t.chat_messages != null;
     const heardUsd = scribe.filter((e) => e.user_id === j.user_id && ms(e.created_at) >= start && ms(e.created_at) <= end + 60_000).reduce((a, e) => a + (Number(e.usd) || 0), 0);
     const transcribe = stream ? heardUsd : j.status === "done" || (j.status === "failed" && p.bytes > 0) ? (seconds / 3600) * TRANSCRIBE_USD_PER_HOUR : 0;
-    const total = p.usd + cl + transcribe, credits = Number(j.credits_charged) || 0, revenue = credits * credit;
+    const led = ledger.get(j.id) && (j.status === "done" || j.status === "failed") ? ledger.get(j.id)! : null;
+    const total = led ? led.proxy + led.claude + led.transcribe + led.server + led.other : p.usd + cl + transcribe, credits = Number(j.credits_charged) || 0, revenue = credits * credit;
     const lean = !!t.lean || (!d && o.lean === true);
     return {
       job: j.id, user: j.user_id ?? null, status: j.status, code: j.error_code ?? null, ours: !!j.error_code && !THEIR_SIDE.has(j.error_code),
@@ -81,7 +99,7 @@ export function clipsRuns(jobs: any[], events: any[], now = Date.now(), plans = 
       // (one call for the sound, one per clip's stretch: the rest were retries)
       retries: t.lean ? Math.max(0, (Number(t.lean.calls) || 0) - 1 - (Number(t.clips) || 0)) : 0,
       proxy_mb: p.bytes ? Math.round(p.bytes / 1e5) / 10 : (t.fetch_mb ?? null),
-      cost: { proxy: r2(p.usd), claude: r2(cl), transcribe: r2(transcribe), total: r2(total) },
+      cost: led ? { proxy: r2(led.proxy), claude: r2(led.claude), transcribe: r2(led.transcribe), server: r2(led.server), total: r2(total), ledger: true } : { proxy: r2(p.usd), claude: r2(cl), transcribe: r2(transcribe), total: r2(total) },
       margin: revenue > 0 ? Math.round(((revenue - total) / revenue) * 100) / 100 : null,
       eta_s: Number(t.eta_s ?? o.eta_seconds) || null, took_s: Number(t.total_s ?? t.run_s) || null,
       running_s: j.status === "running" || j.status === "queued" ? Math.round((now - start) / 1000) : null,
@@ -158,10 +176,15 @@ export function digestText(s: ReturnType<typeof clipsSummary>, runs: ClipsRun[],
 async function load(sb: SupabaseClient, sinceIso: string) {
   const [j, e] = await Promise.all([
     sb.from("studio_jobs").select("id,user_id,status,error_code,credits_reserved,credits_charged,options,created_at,started_at,finished_at").eq("tool", "clips").gte("created_at", sinceIso).order("created_at").limit(1000),
-    sb.from("studio_events").select("name,kind,user_id,usd,props,created_at").gte("created_at", sinceIso).in("name", ["clips_done", "youtube_proxy", "clips_choose", "clips_frame", "clips_lean_paused"]).order("created_at").limit(5000),
+    sb.from("studio_events").select("name,kind,user_id,usd,props,created_at").gte("created_at", sinceIso).in("name", ["clips_done", "youtube_proxy", "clips_choose", "clips_frame", "clips_lean_paused", "live_clips_verify", "elevenlabs_scribe", "groq_whisper"]).order("created_at").limit(5000),
   ]);
   if (j.error) throw j.error; if (e.error) throw e.error;
-  return { jobs: j.data ?? [], events: e.data ?? [] };
+  const ids = (j.data ?? []).map((x: any) => x.id); const rows: any[] = [];
+  for (let i = 0; i < ids.length; i += 150) {
+    const c = await sb.from("studio_costs").select("job_id,provider,usd").in("job_id", ids.slice(i, i + 150)).limit(10000);
+    if (c.error) break; rows.push(...(c.data ?? []));
+  }
+  return { jobs: j.data ?? [], events: e.data ?? [], ledger: ledgerByJob(rows) };
 }
 
 /** 07:00 Pacific today, as a time. */
@@ -178,8 +201,8 @@ export function startClipsWatch(sbFn: () => SupabaseClient, deps: MailDeps & { n
   const tick = async () => {
     const t = now(), sb = sbFn();
     // (stuck runs need the runs started a while back; the day's numbers need 24 hours)
-    const { jobs, events } = await load(sb, new Date(t - 24 * HOUR).toISOString());
-    const runs = clipsRuns(jobs, events, t);
+    const { jobs, events, ledger } = await load(sb, new Date(t - 24 * HOUR).toISOString());
+    const runs = clipsRuns(jobs, events, t, PLANS, ledger);
     for (const a of clipsAlerts(runs, events.filter((e: any) => e.name === "clips_lean_paused"), since, env)) {
       log(`[clips-watch] ${a.subject}${a.job ? ` ${a.job}` : ""}`);
       await ownerAlert(a.key, a.subject, a.text, HOUR, { ...deps, env, log });
@@ -212,8 +235,8 @@ export function registerClipsHealth(app: Express, sbFn: () => SupabaseClient, de
       const sb = sbFn();
       if (!(await isStudioAdmin(req, sb, env))) return res.status(404).json({ error: "not_found" });
       const hours = Math.min(24 * 30, Math.max(1, Math.round(Number(req.query.hours ?? 24)) || 24));
-      const { jobs, events } = await load(sb, new Date(Date.now() - hours * HOUR).toISOString());
-      const runs = clipsRuns(jobs, events);
+      const { jobs, events, ledger } = await load(sb, new Date(Date.now() - hours * HOUR).toISOString());
+      const runs = clipsRuns(jobs, events, Date.now(), PLANS, ledger);
       res.json({ hours, summary: clipsSummary(runs), runs: runs.reverse() });
     } catch (e: any) {
       console.log(`[admin] clips-health: ${String(e?.message ?? e).slice(0, 200)}`);
