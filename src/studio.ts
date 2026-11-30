@@ -13,7 +13,7 @@ import { registerPlanChange, ensurePortalConfig, missingPrices, isNoSuchPrice, u
 import { iapEnabled, registerApple } from "./studio-apple.js";
 import { registerMobile } from "./studio-mobile.js";
 import { registerDevices } from "./studio-push.js";
-import { creditsForCost, MAX_SOCIAL_EXTRA, SOCIAL_ACCOUNTS, SOCIAL_SEAT_USD, planFeatureLines, studioCosts, unitEconomics, packById, PACKS, type StudioCosts } from "./studio-pricing.js";
+import { creditsForCost, SEEDANCE_MARGIN, MAX_SOCIAL_EXTRA, SOCIAL_ACCOUNTS, SOCIAL_SEAT_USD, planFeatureLines, studioCosts, unitEconomics, packById, PACKS, type StudioCosts } from "./studio-pricing.js";
 import { MAX_SECONDS as GENJUTSU_MAX, planLongPath } from "./studio-longpath.js";
 import { AUTO_MAX_USD, AUTO_MIN_USD, TOPUP_MAX_USD, TOPUP_MIN_USD, chargeAutoTopUp, cleanUsd, maybeAutoTopUp, savedCard, startAutoTopUpLoop, topupCredits, topupInfo, topupRate, type StripeTopUp } from "./studio-topup.js";
 import { isAdmin } from "./auth.js";
@@ -237,8 +237,8 @@ export function lightCredits(seconds: number, asset: { probe?: any } | null, cos
 export function highCapacityCredits(seconds: number, asset: { probe?: any } | null, costs: StudioCosts, env: Record<string, string | undefined> = process.env): number {
   const cuts: number[] = Array.isArray(asset?.probe?.cuts) ? asset!.probe.cuts.filter((c: number) => c >= 0.5 && c < seconds - 0.5) : [];
   const plan = planLongPath(seconds, cuts, env, true);
-  const margin = costs.light_margin ?? 0.2;
-  return Math.max(seconds * costs.recast_light_second, costs.credit_floor ? creditsForCost(plan.list_usd, costs.credit_floor, margin) : 0);
+  // the route is Seedance from the start, so it is sold at Seedance's margin (the 50 % floor, Nov 30 2026), not Light's tier
+  return Math.max(seconds * costs.recast_light_second, costs.credit_floor ? creditsForCost(plan.list_usd, costs.credit_floor, SEEDANCE_MARGIN) : 0);
 }
 export function quote(tool: string, options: any, asset: { kind: string; probe?: any; bytes?: number | null } | null, costs: StudioCosts = COSTS): Quote {
   const o = options && typeof options === "object" && !Array.isArray(options) ? options : {};

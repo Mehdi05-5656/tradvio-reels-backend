@@ -22,7 +22,7 @@ import elevenJson from "./data/eleven-catalog.json";
 import { elevenEnabled, runElevenJob } from "./studio-eleven.js";
 import { HF_BASE, billedUsdOf, higgsfieldAuth, RecastError, makePoster, probeSeconds } from "./studio-recast.js";
 import { toJpeg } from "./studio-characters.js";
-import { creditValueFloor, creditsForCost, higgsfieldDiscount, marginForSecond, seedanceDiscount, MARGIN_TARGET, type PlanLike } from "./studio-pricing.js";
+import { creditValueFloor, creditsForCost, higgsfieldDiscount, isSeedanceEndpoint, marginForSecond, seedanceDiscount, MARGIN_TARGET, SEEDANCE_MARGIN, type PlanLike } from "./studio-pricing.js";
 import { claimJob } from "./studio-leases.js";
 import { presetChoices, withRecipe, type Preset } from "./studio-presets.js";
 import { withLookRecipe } from "./studio-product-looks.js";
@@ -195,18 +195,24 @@ export const inputAssetIds = (inputs: Record<string, string | string[]>): string
 // estimate is unavailable; a family absent from both cannot be quoted.
 // ---------------------------------------------------------------------------------------------------
 /** `by_resolution`: what a second costs at each output size; `usd` is used when the size is not one of them. */
-export type UnitPrice = { per: "second" | "image"; usd: number; by_resolution?: Partial<Record<string, number>>; by_mode?: Partial<Record<string, number>> };
+export type UnitPrice = { per: "second" | "image"; usd: number; by_resolution?: Partial<Record<string, number>>; by_mode?: Partial<Record<string, number>>;
+  /** the per-second rate by size when a video is among the references (Seedance reference-to-video) */
+  with_video?: Partial<Record<string, number>> };
 // Seedance bills by output size. Seedance 2.5 at 720p (its default) lists at $0.4622 a second and 1080p at $1.137
 // (open.higgsfield.ai, Oct 30 2026; our Oct 30 bills match); the $0.206 "from" price undercharged every 720p run by more
 // than half. Video edit / reference: 480p from the pricing page; text/image-to-video 480p from the page, 720p and 1080p
 // taken at the edit rates (unmeasured, on the safe side). Seedance 2.0: the page's 480p, scaled like 2.5 (estimates).
-const SEEDANCE_25_EDIT = { "480p": 0.174, "720p": 0.463, "1080p": 1.137 }, SEEDANCE_25_GEN = { "480p": 0.145, "720p": 0.463, "1080p": 1.137 };
-const SEEDANCE_20_REF = { "480p": 0.118, "720p": 0.314, "1080p": 0.771 }, SEEDANCE_20_GEN = { "480p": 0.099, "720p": 0.264, "1080p": 0.647 };
+// Seedance bills by output size, at the provider's standard self-serve rates (read from its estimate route with our key,
+// Nov 30 2026; the route answers Seedance with this rate card, not a number). A reference run with a video among its
+// references bills the higher "with video input" rate. Before Nov 30 this table held the Oct 30 rates ($0.463/s for 2.5
+// at 720p, $0.314 for 2.0 reference), 1.75-1.8x what the provider now charges.
+const SEEDANCE_25_EDIT = { "480p": 0.1387, "720p": 0.3264, "1080p": 0.7858 }, SEEDANCE_25_GEN = { "480p": 0.1177, "720p": 0.2647, "1080p": 0.6518 };
+const SEEDANCE_20_VIDEO = { "480p": 0.0991, "720p": 0.2128, "1080p": 0.5183, "4k": 1.0669 }, SEEDANCE_20_GEN = { "480p": 0.0804, "720p": 0.1735, "1080p": 0.4293, "4k": 0.8907 };
 export const LIST_PRICES: Record<string, UnitPrice> = {
-  "bytedance/seedance-2.5": { per: "second", usd: 0.463, by_resolution: SEEDANCE_25_GEN },
-  "bytedance/seedance-2.5/video-edit": { per: "second", usd: 0.463, by_resolution: SEEDANCE_25_EDIT }, "bytedance/seedance-2.5/video-extend": { per: "second", usd: 0.463, by_resolution: SEEDANCE_25_EDIT },
-  "bytedance/seedance-2.5/reference-to-video": { per: "second", usd: 0.463, by_resolution: SEEDANCE_25_EDIT },
-  "bytedance/seedance-2.0": { per: "second", usd: 0.264, by_resolution: SEEDANCE_20_GEN }, "bytedance/seedance-2.0/reference-to-video": { per: "second", usd: 0.314, by_resolution: SEEDANCE_20_REF },
+  "bytedance/seedance-2.5": { per: "second", usd: 0.3264, by_resolution: SEEDANCE_25_GEN },
+  "bytedance/seedance-2.5/video-edit": { per: "second", usd: 0.3264, by_resolution: SEEDANCE_25_EDIT }, "bytedance/seedance-2.5/video-extend": { per: "second", usd: 0.3264, by_resolution: SEEDANCE_25_EDIT },
+  "bytedance/seedance-2.5/reference-to-video": { per: "second", usd: 0.3264, by_resolution: SEEDANCE_25_GEN, with_video: SEEDANCE_25_EDIT },
+  "bytedance/seedance-2.0": { per: "second", usd: 0.2128, by_resolution: SEEDANCE_20_GEN }, "bytedance/seedance-2.0/reference-to-video": { per: "second", usd: 0.2128, by_resolution: SEEDANCE_20_GEN, with_video: SEEDANCE_20_VIDEO },
   "minimax/h3": { per: "second", usd: 0.13 }, "alibaba/wan-3.0-prime": { per: "second", usd: 0.068 }, "alibaba/wan-3.0": { per: "second", usd: 0.05 },
   "higgsfield/cinema-studio": { per: "second", usd: 0.206 }, "kling-video/v3.0": { per: "second", usd: 0.084 }, "kling-video/v3.0-turbo": { per: "second", usd: 0.084 },
   // Kling video edit (O3: a 3 to 15.5 s source; Omni: 3 to 10 s). Provisional, Nov 2 2026: the platform refuses to
@@ -255,13 +261,14 @@ export function tableUnits(inst: Instrument, params: Record<string, any>, source
   const d = inst.schema?.properties?.duration?.default;
   return Number.isFinite(Number(d)) && Number(d) > 0 ? Math.ceil(Number(d)) : 5;
 }
-export function tableUsd(inst: Instrument, params: Record<string, any>, sourceSeconds: number | null): number | null {
+export function tableUsd(inst: Instrument, params: Record<string, any>, sourceSeconds: number | null, opts: { videoInput?: boolean } = {}): number | null {
   if (inst.pricing) return inst.pricing.usd * tableUnits(inst, params, sourceSeconds);
   const p = listPrice(apiPath(inst));
   if (!p) return null;
   const size = String(params.resolution ?? inst.schema?.properties?.resolution?.default ?? "");
   const mode = String(params.mode ?? inst.schema?.properties?.mode?.default ?? "");
-  return (p.by_mode?.[mode] ?? p.by_resolution?.[size] ?? p.usd) * tableUnits(inst, params, sourceSeconds);
+  const rate = (opts.videoInput ? p.with_video?.[size] : undefined) ?? p.by_mode?.[mode] ?? p.by_resolution?.[size] ?? p.usd;
+  return rate * tableUnits(inst, params, sourceSeconds);
 }
 /** What a unit is called on a card: "a second", "an image", "a minute", "1,000 characters", "a sound", "an hour". */
 export function unitLabel(inst: Instrument): string {
@@ -316,7 +323,8 @@ export function instrumentCredits(usd: number, plans: PlanLike[], env: Record<st
   // list price: a discount we get is our margin, not the person's (instrumentDiscount is for the economics sheet only)
   const cost = usd;
   const perSecond = opts.inst?.output === "video" && opts.seconds && opts.seconds > 0 ? cost / opts.seconds : null;
-  return Math.max(1, creditsForCost(cost, floor, perSecond != null ? marginForSecond(perSecond, plans) : MARGIN_TARGET));
+  const seedance = isSeedanceEndpoint(opts.inst?.api_path ?? opts.inst?.id);
+  return Math.max(1, creditsForCost(cost, floor, perSecond != null ? (seedance ? SEEDANCE_MARGIN : marginForSecond(perSecond, plans)) : MARGIN_TARGET));
 }
 
 export type InstrumentQuote = { tool: "instrument"; credits: number; options: { endpoint: string; params: Record<string, any>; inputs: Record<string, string | string[]>; usd: number; cost_usd?: number | null; priced_by: "estimate" | "table"; units: number; output: "video" | "image" | "audio" | "text"; /** a preset run: its id (the runner adds its recipe) and its name */ preset?: string; preset_title?: string }; summary: string };
@@ -356,13 +364,14 @@ export async function quoteInstrument(deps: InstrumentDeps, plans: PlanLike[], r
   const body = buildBody(params, inputs, (id) => assets.get(id)?.url ?? "");
   const sourceSeconds = Math.max(0, ...ids.map((id) => assets.get(id)?.seconds ?? 0)) || null;
   const units = tableUnits(inst, params, sourceSeconds);
+  const videoInput = Object.entries(inst.media_fields).some(([field, kind]) => kind === "video" && ([] as string[]).concat(inputs[field] ?? []).length > 0);
   // audio instruments price from their own table; the video models ask the platform's estimate first
   let usd = inst.provider === "elevenlabs" ? null : await estimateUsd(deps, apiPath(inst), body), priced_by: "estimate" | "table" = "estimate";
-  if (usd == null) { usd = tableUsd(inst, params, sourceSeconds); priced_by = "table"; }
+  if (usd == null) { usd = tableUsd(inst, params, sourceSeconds, { videoInput }); priced_by = "table"; }
   // what the job will really cost us (the platform's estimate for our account, else the table), kept for the admin panel
   const costUsd = usd;
   // the estimate may already carry our account's discount: never price under the list table
-  if (priced_by === "estimate" && usd != null) { const list = tableUsd(inst, params, sourceSeconds); if (list != null && list > usd) usd = list; }
+  if (priced_by === "estimate" && usd != null) { const list = tableUsd(inst, params, sourceSeconds, { videoInput }); if (list != null && list > usd) usd = list; }
   if (usd == null) throw new InstrumentError("price_unavailable", "This model cannot be priced right now; try again in a moment", 503);
   // the premium tier is judged per second of generated video; per-minute audio tools (dubbing) keep the standard margin
   const credits = instrumentCredits(usd, plans, env, { inst, seconds: inst.output === "video" && !inst.pricing ? units : null });
