@@ -27,7 +27,7 @@ import { claimJob } from "./studio-leases.js";
 import { presetChoices, withRecipe, type Preset } from "./studio-presets.js";
 import { withLookRecipe } from "./studio-product-looks.js";
 import { finishLookVideo } from "./studio-products.js";
-import { finishShopVideo } from "./studio-tiktok-shop.js";
+import { checkShopSpeech, finishShopVideo } from "./studio-tiktok-shop.js";
 import { addHookVoice, hookStillRecipe, restoreHookVoice, withHookRecipe } from "./studio-hooks.js";
 import { runAdJob } from "./studio-ads.js";
 
@@ -283,6 +283,7 @@ export type InstrumentDeps = { fetch?: typeof fetch; env?: Record<string, string
   finishLook?: (sb: any, deps: any, job: any, file: string, seconds: number) => Promise<{ ok: boolean | null; problem?: string | null; sound?: boolean }>;
   hookVoice?: (sb: any, deps: any, job: any, body: Record<string, any>) => Promise<void>;
   finishShop?: (deps: any, job: any, file: string, seconds: number) => Promise<boolean>;
+  shopSpeech?: (deps: any, job: any, file: string, seconds: number) => Promise<{ ok: boolean; heard: string; fixed?: string | null } | null>;
   restoreVoice?: (sb: any, deps: any, job: any, file: string) => Promise<unknown> };
 
 /** One platform API call (shared with Kage, which renders its shots on the same models): the status and parsed body. */
@@ -500,7 +501,13 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
         // the product or its label is not charged
         if (o.look) { const check = await (deps.finishLook ?? finishLookVideo)(sb, deps, job, file, seconds); bytes = await readFile(file); lookChecks.push(check); }
         // a TikTok Shop video (studio-tiktok-shop.ts): the same product check, then the hook line and the AI note on top
-        if (o.shop) { const check = await (deps.finishLook ?? finishLookVideo)(sb, deps, job, file, seconds); lookChecks.push(check); await (deps.finishShop ?? finishShopVideo)(deps, job, file, seconds); bytes = await readFile(file); }
+        if (o.shop) {
+          const check = await (deps.finishLook ?? finishLookVideo)(sb, deps, job, file, seconds);
+          // the words heard against the plan: stray speech in a silent video is replaced, drifted words are not charged
+          const words = await (deps.shopSpeech ?? checkShopSpeech)(deps, job, file, seconds);
+          lookChecks.push(words && !words.ok ? { ok: false, problem: "The words came out different from the plan", sound: check.sound } : { ...check, ...(words?.fixed ? { words: words.fixed } : {}) } as any);
+          await (deps.finishShop ?? finishShopVideo)(deps, job, file, seconds); bytes = await readFile(file);
+        }
         // a Best hook: the character's own voice back on the clip, matched to the lips (studio-hooks.ts)
         if (o.hook?.tier === "best") { await (deps.restoreVoice ?? restoreHookVoice)(sb, deps, job, file); bytes = await readFile(file); }
         let posterOk = true;

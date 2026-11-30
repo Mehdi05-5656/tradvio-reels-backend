@@ -134,3 +134,15 @@ test("spoken lines fit their length: whole sentences inside about 2.4 words a se
   const p = compilePrompt(v, facts, formatById("presenter")!, 12, { remake: false, withVideo: false, cast: true, refs: 2 });
   assert.doesNotMatch(p, /\.\./); assert.match(p, /They wear: a woman in her 30s, black vest\./); assert.match(p, /Sound: wind; no music/);
 });
+
+test("the words check: the real test results (Nov 30 2026) are judged as a person would", async () => {
+  const { speechMatch } = await import("../src/studio-tiktok-shop.js");
+  // presenter: said exactly
+  assert.equal(speechMatch("Look at this! It's a fleece hood that pulls over your head, face and neck.", "Look at this. It's a fleece hood that pulls over your head, face, and neck.").ok, true);
+  // remake: an extra garbled sentence
+  assert.equal(speechMatch("Look at this hood. Pull it up and it covers your head, face and neck in one piece. Flip the panel down and see that grey sherpa inside.",
+    "Look at this hood. Pull it up, and it covers your head, face, and neck in one piece. Now, this tweed hid that gray sherpa inside. Flip the panel down and see that gray sherpa inside.").ok, false);
+  // a silent video that spoke
+  assert.equal(speechMatch(null, "Is that yours?").ok, false);
+  assert.equal(speechMatch(null, "").ok, true);
+});

@@ -373,6 +373,51 @@ export async function finishShopVideo(deps: Deps & { run?: (args: string[]) => P
 }
 
 // ---------------------------------------------------------------------------------------------------
+// The words check (tests Nov 30 2026: Seedance's own sound added "Is that yours?" to a silent video and a garbled extra
+// sentence to a spoken one). Heard with the shared speech-to-text (about $0.0001 a second, ours).
+// ---------------------------------------------------------------------------------------------------
+const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9' ]+/g, " ").split(/\s+/).filter(Boolean);
+/** How the heard words compare with the planned line: share of heard words that were planned, and of planned ones heard. */
+export function speechMatch(planned: string | null, heard: string): { ok: boolean; extra: number; covered: number } {
+  const h = norm(heard), p = norm(planned ?? "");
+  if (!p.length) return { ok: h.length === 0, extra: h.length, covered: 1 };
+  const bag = new Set(p), heardSet = new Set(h);
+  const extra = h.filter((w) => !bag.has(w)).length;
+  const covered = p.filter((w) => heardSet.has(w)).length / p.length;
+  return { ok: covered >= 0.8 && extra <= Math.max(2, Math.round(p.length * 0.15)), extra, covered: Math.round(covered * 100) / 100 };
+}
+export type SpeechCheck = { ok: boolean; heard: string; fixed?: "sound_bed" | null };
+/** Hears the clip. Nobody should speak but someone did: the sound is replaced by a matched sound bed (the person keeps a
+ *  clean clip). Words that drifted from the plan: `ok: false`, and the runner does not charge for it. Never throws. */
+export async function checkShopSpeech(deps: Deps & { hear?: (audio: Buffer, seconds: number) => Promise<string>; bed?: (text: string, seconds: number) => Promise<Buffer>; run?: (args: string[]) => Promise<unknown> }, job: any, file: string, seconds: number): Promise<SpeechCheck | null> {
+  const env = deps.env ?? process.env, log = deps.log ?? (() => undefined), s = job?.options?.shop ?? {};
+  if (!(seconds > 0) || (!deps.hear && !env.ELEVENLABS_API_KEY && !env.GROQ_API_KEY)) return null;
+  const dir = await mkdtemp(join(tmpdir(), "studio-shop-words-"));
+  const run = deps.run ?? ((args: string[]) => command("ffmpeg", args, undefined, 120_000));
+  try {
+    const mp3 = join(dir, "a.mp3");
+    await run(["-v", "error", "-nostdin", "-y", "-i", file, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "48k", mp3]);
+    const heard = await (deps.hear ?? (async (audio: Buffer, secs: number) => { const { hearAudio } = await import("./studio-stt.js"); return (await hearAudio({ env, fetch: deps.fetch }, { audio, seconds: secs, use: "tiktok_shop_check", userId: job.user_id })).words.map((w) => w.text).join(" "); }))(await readFile(mp3), seconds);
+    const planned = clean(s.variant?.line, 400) || null;
+    const m = speechMatch(planned, heard);
+    if (!planned && !m.ok) {
+      // a silent video that spoke: its sound becomes a clean bed of the planned sounds
+      const text = `${clean(s.variant?.sound, 160) || "quiet room tone"}, natural, no music, no voice`;
+      const bed = await (deps.bed ?? (async (t: string, secs: number) => { const { soundEffect } = await import("./studio-eleven.js"); return soundEffect({ env, log, fetch: deps.fetch } as any, { text: t, duration_seconds: Math.min(22, Math.max(0.5, Math.round(secs * 10) / 10)) }); }))(text, seconds);
+      const a = join(dir, "bed.mp3"), out = join(dir, "out.mp4");
+      await writeFile(a, bed);
+      await run(["-v", "error", "-nostdin", "-y", "-i", file, "-i", a, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-shortest", out]);
+      await writeFile(file, await readFile(out));
+      recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "elevenlabs", product: "sound-effects", source: "tiktok_shop_bed", units: { seconds: Math.round(seconds * 10) / 10 }, usd: Math.round(seconds * 40 * 0.000165 * 10000) / 10000, basis: "estimated", note: "40 credits a second at the Pro rate" });
+      log(`[tiktok-shop] stray words replaced ${JSON.stringify({ job: job.id, heard: heard.slice(0, 80) })}`);
+      return { ok: true, heard, fixed: "sound_bed" };
+    }
+    return { ok: m.ok, heard };
+  } catch (e: any) { log(`[tiktok-shop] words check skipped ${JSON.stringify({ job: job?.id, error: String(e?.message ?? e).slice(0, 160) })}`); return null; }
+  finally { await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
+}
+
+// ---------------------------------------------------------------------------------------------------
 // Reading a winner for the plan: a frame a second (at most 20) and its words
 // ---------------------------------------------------------------------------------------------------
 async function readSource(sb: SupabaseClient, deps: Deps, u: string, id: string): Promise<{ frames: Buffer[]; words: string; seconds: number }> {
