@@ -117,7 +117,7 @@ export function registerStudios(app: Express, sbFn: () => SupabaseClient, deps: 
       if (s.data?.signedUrl) media_urls[mid] = s.data.signedUrl;
     }
     const exp = { state: p.export_state ?? "idle", error: p.export_error ?? null, at: p.exported_at ?? null, rev: p.exported_rev ?? null, asset_id: p.export_asset_id ?? null };
-    return { id: p.id, asset_id: p.asset_id, tool: p.tool, rev: p.composition_rev, composition: comp, preview_url, preview_state: p.preview_state ?? null, media_urls, export: exp, updated_at: p.updated_at };
+    return { id: p.id, asset_id: p.asset_id, tool: p.tool, title: String(p.doc?.meta?.title ?? "").slice(0, 200) || null, rev: p.composition_rev, composition: comp, preview_url, preview_state: p.preview_state ?? null, media_urls, export: exp, updated_at: p.updated_at };
   };
 
   // a library video's project (made the first time it is opened here): the page opens #studio/editing?asset=<id>

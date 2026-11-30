@@ -185,7 +185,7 @@ export async function exportProject(sb: SupabaseClient, id: string, deps: Export
       const up = await sb.storage.from("studio-uploads").upload(key, await readFile(out), { contentType: "video/mp4", upsert: false });
       if (up.error) throw up.error;
       const pu = await sb.storage.from("studio-outputs").upload(posterKey, await readFile(still), { contentType: "image/jpeg", upsert: true });
-      const title = clipItem?.clip?.meta?.title ?? "Edited video";
+      const title = clipItem?.clip?.meta?.title || p.doc?.meta?.title || "Edited video"; // a library video's project keeps its name in doc.meta
       const ins = await sb.from("studio_assets").insert({ id: assetId, user_id: p.user_id, kind: "video", name: `${String(title).slice(0, 90)} (edited).mp4`, object_key: key, bytes, status: "ready",
         probe: { duration: r3(fin.seconds || plan.seconds), width: fin.w, height: fin.h, poster_key: pu.error ? undefined : posterKey, edited_from: { project_id: p.id, rev: p.composition_rev, asset_id: p.asset_id } } });
       if (ins.error) { await sb.storage.from("studio-uploads").remove([key]).catch(() => undefined); throw ins.error; }

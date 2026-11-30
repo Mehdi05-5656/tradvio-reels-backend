@@ -73,6 +73,16 @@ export type Op =
   | { op: 'pick_take'; item: string; version: string | null };
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
+
+/** JSON with object keys sorted: Postgres jsonb reorders keys, so a doc read back from the database must be compared
+ *  by content, not by text (found on live, Nov 30 2026: every save looked unsaved). */
+export function stableJson(v: unknown): string {
+  if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'null';
+  if (Array.isArray(v)) return `[${v.map(stableJson).join(',')}]`;
+  return `{${Object.keys(v as object).filter((k) => (v as any)[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${stableJson((v as any)[k])}`).join(',')}}`;
+}
+/** The same content, whatever the key order. */
+export const same = (a: unknown, b: unknown) => stableJson(a) === stableJson(b);
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 export const MIN_ITEM = 0.1;
 
@@ -252,7 +262,7 @@ export function apply(doc: CompositionDoc, op: Op): CompositionDoc {
       const tr = doc.tracks.find((t) => t.kind === 'captions') as Extract<Track, { kind: 'captions' }> | undefined;
       const base = tr ?? { id: 'captions', kind: 'captions' as const, source: 'main' as const, on: false, style: null, keys: [], fixes: [], censor: false, items: [] as [] };
       const next = { ...base, ...(op.on != null && { on: op.on }), ...(op.style !== undefined && { style: op.style }), ...(op.censor != null && { censor: op.censor }) };
-      if (JSON.stringify(next) === JSON.stringify(base) && tr) return doc;
+      if (same(next, base) && tr) return doc;
       return { ...doc, tracks: tr ? doc.tracks.map((t) => (t === tr ? next : t)) : [...doc.tracks, next] };
     }
     case 'camera': {
@@ -446,7 +456,7 @@ export function mergeTakes(local: CompositionDoc, server: CompositionDoc): Compo
   if (!sv.size && !Object.keys(server.media).some((k) => serverOwned(k) && !local.media[k])) return local;
   const media = { ...local.media };
   let changed = false;
-  for (const [k, m] of Object.entries(server.media)) if (serverOwned(k) && JSON.stringify(media[k]) !== JSON.stringify(m)) { media[k] = m; changed = true; }
+  for (const [k, m] of Object.entries(server.media)) if (serverOwned(k) && !same(media[k], m)) { media[k] = m; changed = true; }
   const serverItem = new Map<string, VideoItem>();
   for (const tr of server.tracks) for (const it of tr.items as Item[]) if (it.type === 'video') serverItem.set(it.id, it);
   const tracks = local.tracks.map((tr) => {
@@ -461,7 +471,7 @@ export function mergeTakes(local: CompositionDoc, server: CompositionDoc): Compo
       if (!fresh.length) return it;
       const take = it.gen?.take ?? theirs?.take ?? null;
       const next = { ...it, gen: { versions: fresh, take } };
-      if (JSON.stringify(next.gen) !== JSON.stringify(it.gen)) { changed = true; return next; }
+      if (!same(next.gen, it.gen)) { changed = true; return next; }
       return it;
     });
     return { ...tr, items } as Track;
