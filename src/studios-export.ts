@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { mainTrack, resolveTakes, type CompositionDoc, type TextItem, type VideoItem } from "./composition.js";
+import { mainTrack, resolveTakes, takeMedia, type CompositionDoc, type TextItem, type VideoItem } from "./composition.js";
 import { compositionArgs, type MediaFacts } from "./studios-render.js";
 import { FONTS, type FontInfo } from "./caption-engine.js";
 import { ffmpeg, probeLocal } from "./studio-clips.js";
@@ -102,7 +102,7 @@ export function clipWordsInRecording(words: Array<[string, number, number, strin
 
 // ---- the job --------------------------------------------------------------------------------------------------------
 
-const hasAudio = (file: string) => new Promise<boolean>((resolve) => {
+export const hasAudio = (file: string) => new Promise<boolean>((resolve) => {
   const c = spawn("ffprobe", ["-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", file], { stdio: ["ignore", "pipe", "ignore"] });
   let o = ""; c.stdout.on("data", (b) => { o += b.toString(); }); c.on("error", () => resolve(false)); c.on("close", () => resolve(o.trim().length > 0));
 });
@@ -130,7 +130,9 @@ export async function exportProject(sb: SupabaseClient, id: string, deps: Export
       dir = await mkdtemp(join(tmpdir(), "studios-"));
 
       // every file the timeline plays, fetched once
-      const used = new Set<string>([...(mainTrack(comp)?.items ?? []).map((i) => i.media), ...(mainTrack(resolveTakes(comp))?.items ?? []).map((i) => i.media), ...comp.tracks.filter((t) => t.kind === "audio").flatMap((t) => (t.items as any[]).map((a) => a.media))]);
+      const used = new Set<string>([...(mainTrack(comp)?.items ?? []).map((i) => i.media), ...(mainTrack(resolveTakes(comp))?.items ?? []).map((i) => i.media), ...comp.tracks.filter((t) => t.kind === "audio").flatMap((t) => (t.items as any[]).map((a) => a.media)),
+        // the AI layers' picked takes
+        ...(comp.layers ?? []).filter((l) => !l.hidden && l.gen.take && comp.media[takeMedia(l.gen.take)]).map((l) => takeMedia(l.gen.take!))]);
       const media: Record<string, MediaFacts> = {};
       for (const mid of used) {
         const m = comp.media[mid];

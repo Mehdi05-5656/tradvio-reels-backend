@@ -20,6 +20,13 @@ export type GenVersion = {
   state: 'queued' | 'running' | 'done' | 'failed'; credits: number;
 };
 
+/** An AI edit as a layer over the timeline (Nov 30 2026, after Higgsfield's stacked edits). It changes [from, to) of
+ *  whatever is under it. Layers stack by lane: a layer's input is the picture of everything below it over its range,
+ *  and at any moment the highest visible layer with a picked, finished take is what is seen. Times are timeline
+ *  seconds; layers in one lane never overlap. Versions are server-owned, like a piece's takes. */
+export type EditLayer = { id: string; tool: GenOp; lane: number; from: number; to: number; hidden?: boolean; gen: { take: string | null; versions: GenVersion[] } };
+export const MIN_LAYER = 0.5;
+
 export type VideoItem = {
   id: string; type: 'video'; media: string; in: number; out: number; at: number; speed: number; volume: number;
   /** keyframed position/zoom, times in seconds from the item's start on the timeline */
@@ -49,6 +56,8 @@ export type CompositionDoc = {
   canvas: { w: number; h: number; fps: number; format: '9:16' | '1:1' | '16:9' | 'original' };
   media: Record<string, Media>;
   tracks: Track[];
+  /** AI edits stacked over the timeline (see EditLayer); absent in docs made before layers */
+  layers?: EditLayer[];
   /** music and effects dip under speech on the main track by this many dB */
   duck_db: number;
   made_by: { tool: string; from: 'clip' | 'upload' | 'new'; job_id: string | null };
@@ -70,7 +79,11 @@ export type Op =
   | { op: 'captions'; on?: boolean; style?: Record<string, any> | null; censor?: boolean }
   | { op: 'camera'; item: string; move: CameraMove | null; from?: number; to?: number }
   | { op: 'look'; item: string; preset: string | null; intensity?: number }
-  | { op: 'pick_take'; item: string; version: string | null };
+  | { op: 'pick_take'; item: string; version: string | null }
+  | { op: 'add_layer'; id?: string; tool: GenOp; lane: number; from: number; to: number }
+  | { op: 'set_layer'; id: string; from?: number; to?: number; lane?: number; hidden?: boolean }
+  | { op: 'remove_layer'; id: string }
+  | { op: 'pick_layer'; id: string; version: string | null };
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
 
@@ -99,6 +112,29 @@ export function duration(doc: CompositionDoc): number {
   for (const tr of doc.tracks) for (const it of tr.items as Item[]) d = Math.max(d, end(it));
   return r3(d);
 }
+
+/** The next free layer id (e1, e2, ...). */
+function nextLayerId(doc: CompositionDoc): string { const used = new Set((doc.layers ?? []).map((l) => l.id)); let n = 1; while (used.has(`e${n}`)) n++; return `e${n}`; }
+/** A layer is sound: at least MIN_LAYER long, inside the timeline, and not overlapping another layer in its lane. */
+export function layerFits(doc: CompositionDoc, L: EditLayer): boolean {
+  if (!(L.to - L.from >= MIN_LAYER - 1e-9) || L.from < -1e-9 || L.to > duration(doc) + 1e-6) return false;
+  return !(doc.layers ?? []).some((o) => o.id !== L.id && o.lane === L.lane && o.from < L.to - 1e-9 && L.from < o.to - 1e-9);
+}
+/** The layer that is seen at timeline time t: the highest visible one covering t with a finished, picked take whose
+ *  file the doc has, and where in that take to look. */
+export function topLayerAt(doc: CompositionDoc, t: number): { layer: EditLayer; media: string; src: number } | null {
+  let best: { layer: EditLayer; media: string; src: number } | null = null;
+  for (const L of doc.layers ?? []) {
+    if (L.hidden || t < L.from - 1e-9 || t >= L.to - 1e-9 || !L.gen.take) continue;
+    const v = L.gen.versions.find((x) => x.id === L.gen.take && x.state === 'done');
+    const m = v ? takeMedia(v.id) : null;
+    if (!v || !m || !doc.media[m]) continue;
+    if (!best || L.lane > best.layer.lane) best = { layer: L, media: m, src: r3(t - L.from) };
+  }
+  return best;
+}
+/** The layers under a lane (the input a new edit in that lane is made from). */
+export const layersBelow = (doc: CompositionDoc, lane: number) => (doc.layers ?? []).filter((l) => l.lane < lane);
 
 export const mainTrack = (doc: CompositionDoc) => doc.tracks.find((t) => t.kind === 'video') as Extract<Track, { kind: 'video' }>;
 
@@ -283,6 +319,33 @@ export function apply(doc: CompositionDoc, op: Op): CompositionDoc {
       items[f.index] = { ...f.item, look: op.preset ? { preset: op.preset, intensity: clamp(op.intensity ?? 1, 0, 1) } : null };
       return withItems(doc, f.track, items);
     }
+    case 'add_layer': {
+      const layers = doc.layers ?? [];
+      const id = op.id && !layers.some((l) => l.id === op.id) ? op.id : nextLayerId(doc);
+      const L: EditLayer = { id, tool: op.tool, lane: Math.max(0, Math.round(op.lane)), from: r3(Math.max(0, op.from)), to: r3(Math.min(duration(doc), op.to)), gen: { take: null, versions: [] } };
+      if (!layerFits(doc, L)) return doc;
+      return { ...doc, layers: [...layers, L] };
+    }
+    case 'set_layer': {
+      const layers = doc.layers ?? [];
+      const L = layers.find((l) => l.id === op.id); if (!L) return doc;
+      // a layer with versions keeps its range: its takes were made for exactly those seconds
+      const locked = L.gen.versions.length > 0;
+      const next: EditLayer = { ...L, ...(op.hidden != null && { hidden: op.hidden }), ...(!locked && op.from != null && { from: r3(Math.max(0, op.from)) }), ...(!locked && op.to != null && { to: r3(Math.min(duration(doc), op.to)) }), ...(op.lane != null && { lane: Math.max(0, Math.round(op.lane)) }) };
+      if (!layerFits(doc, next)) return doc;
+      return { ...doc, layers: layers.map((l) => (l.id === L.id ? next : l)) };
+    }
+    case 'remove_layer': {
+      const layers = doc.layers ?? [];
+      if (!layers.some((l) => l.id === op.id)) return doc;
+      return { ...doc, layers: layers.filter((l) => l.id !== op.id) };
+    }
+    case 'pick_layer': {
+      const layers = doc.layers ?? [];
+      const L = layers.find((l) => l.id === op.id); if (!L) return doc;
+      if (op.version != null && !L.gen.versions.some((v) => v.id === op.version && v.state === 'done')) return doc;
+      return { ...doc, layers: layers.map((l) => (l.id === L.id ? { ...l, gen: { ...l.gen, take: op.version } } : l)) };
+    }
     case 'pick_take': {
       const f = findItem(doc, op.item);
       if (!f || f.item.type !== 'video' || !f.item.gen) return doc;
@@ -445,6 +508,7 @@ export function resolveTakes(doc: CompositionDoc): CompositionDoc {
 function takesOf(doc: CompositionDoc): Map<string, { item: string; v: GenVersion }> {
   const out = new Map<string, { item: string; v: GenVersion }>();
   for (const tr of doc.tracks) for (const it of tr.items as Item[]) if (it.type === 'video' && it.gen) for (const v of it.gen.versions) out.set(v.id, { item: it.id, v });
+  for (const L of doc.layers ?? []) for (const v of L.gen.versions) out.set(v.id, { item: L.id, v });
   return out;
 }
 
@@ -476,7 +540,21 @@ export function mergeTakes(local: CompositionDoc, server: CompositionDoc): Compo
     });
     return { ...tr, items } as Track;
   });
-  return changed ? { ...local, media, tracks } : local;
+  // layers: the same for each layer's versions; a layer the server has and this screen lost (an undo past its
+  // creation) is not brought back: the person removed it
+  const serverLayer = new Map((server.layers ?? []).map((l) => [l.id, l]));
+  let layers = local.layers;
+  if (local.layers?.length) {
+    layers = local.layers.map((L) => {
+      const fresh = L.gen.versions.map((v) => sv.get(v.id)?.v ?? v);
+      const theirs = serverLayer.get(L.id)?.gen;
+      for (const v of theirs?.versions ?? []) if (!fresh.some((x) => x.id === v.id)) fresh.push(v);
+      const next = { ...L, gen: { versions: fresh, take: L.gen.take ?? theirs?.take ?? null } };
+      if (!same(next.gen, L.gen)) { changed = true; return next; }
+      return L;
+    });
+  }
+  return changed ? { ...local, media, tracks, ...(layers && { layers }) } : local;
 }
 
 // ---- words ------------------------------------------------------------------------------------------------------------

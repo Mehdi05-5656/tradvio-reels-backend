@@ -1,0 +1,58 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { apply, applyAll, duration, fromUpload, mainTrack, takeMedia, type CompositionDoc, type GenVersion } from "../src/composition.js";
+import { applyJobs, checkGen, waitingJobs, windowDoc, withLayerVersion } from "../src/studios-gen-run.js";
+import { compositionArgs } from "../src/studios-render.js";
+
+// AI edits as stacked layers (Nov 30 2026, after Higgsfield's Editing Room)
+const base = (): CompositionDoc => fromUpload({ key: "u/a.mp4", bucket: "studio-uploads", seconds: 12, width: 1080, height: 1920, fps: 30, has_audio: true });
+const v = (id: string, state: GenVersion["state"] = "done", job: string | null = null): GenVersion => ({ id, op: "relight", params: {}, range: { in: 0, out: 3 }, quality: "final", job_id: job, key: state === "done" ? `u/${id}.mp4` : null, state, credits: 30 });
+const withTake = (d: CompositionDoc, layer: string, id: string) => {
+  const L = d.layers!.find((l) => l.id === layer)!;
+  return { ...withLayerVersion(d, layer, v(id), { id: takeMedia(id), m: { key: `u/${id}.mp4`, bucket: "studio-outputs", seconds: L.to - L.from, width: 1080, height: 1920, fps: 24, has_audio: false } }), layers: withLayerVersion(d, layer, v(id)).layers!.map((l) => (l.id === layer ? { ...l, gen: { ...l.gen, take: id } } : l)) };
+};
+
+test("a layer's input is its window of the timeline with only the layers below it, moved to start at 0", () => {
+  let d = applyAll(base(), [{ op: "add_layer", tool: "relight", lane: 0, from: 0, to: 3 }, { op: "add_layer", tool: "location", lane: 0, from: 6, to: 12 }, { op: "add_layer", tool: "brush", lane: 1, from: 4.5, to: 9 }, { op: "add_layer", tool: "restyle", lane: 2, from: 9, to: 12 }]);
+  d = withTake(withTake(d, "e2", "g2"), "e3", "g3");
+  const w = windowDoc(d, d.layers!.find((l) => l.id === "e3")!); // lane 1, 4.5-9: sees lane 0 only
+  assert.equal(duration(w), 4.5);
+  assert.deepEqual(mainTrack(w).items.map((i) => [i.in, i.out, i.at]), [[4.5, 9, 0]]);
+  assert.deepEqual(w.layers!.map((l: any) => [l.id, l.from, l.to, l.skip]), [["e2", 1.5, 4.5, 0]]); // e1 (0-3) is outside, e4 is above
+  const w2 = windowDoc(d, d.layers!.find((l) => l.id === "e4")!); // lane 2, 9-12: sees e2 from 3 s into its take; e3 ends at 9
+  assert.deepEqual(w2.layers!.map((l: any) => [l.id, l.from, l.to, l.skip]), [["e2", 0, 3, 3]]);
+});
+
+test("export lays each visible layer's take over its own seconds, lowest lane first, and skips hidden ones", () => {
+  let d = applyAll(base(), [{ op: "add_layer", tool: "relight", lane: 0, from: 1, to: 4 }, { op: "add_layer", tool: "swap", lane: 1, from: 3, to: 6 }]);
+  d = withTake(withTake(d, "e1", "g1"), "e2", "g2");
+  const facts = { m1: { path: "/m1.mp4", w: 1080, h: 1920, fps: 30, has_audio: true }, take_g1: { path: "/g1.mp4", w: 720, h: 1280, fps: 24, has_audio: false }, take_g2: { path: "/g2.mp4", w: 720, h: 1280, fps: 24, has_audio: false } };
+  const plan = compositionArgs(d, facts, "/out.mp4");
+  const fc = plan.args[plan.args.indexOf("-filter_complex") + 1];
+  assert.ok(plan.args.includes("/g1.mp4") && plan.args.includes("/g2.mp4"));
+  assert.match(fc, /setpts=PTS-STARTPTS\+1\/TB.*\[ly0\]/);
+  assert.match(fc, /\[mv\]\[ly0\]overlay=eof_action=pass:enable='between\(t,1,3\.999\)'\[lo0\]/);
+  assert.match(fc, /\[lo0\]\[ly1\]overlay=eof_action=pass:enable='between\(t,3,5\.999\)'\[lo1\]/);
+  assert.deepEqual(plan.args.slice(plan.args.indexOf("-map"), plan.args.indexOf("-map") + 2), ["-map", "[lo1]"]);
+  const hid = compositionArgs(apply(d, { op: "set_layer", id: "e2", hidden: true }), facts, "/out.mp4");
+  assert.ok(!hid.args.includes("/g2.mp4"));
+});
+
+test("a finished layer job becomes its file and is shown; waiting jobs include layers", () => {
+  let d = apply(base(), { op: "add_layer", tool: "relight", lane: 0, from: 2, to: 5 });
+  d = withLayerVersion(d, "e1", v("g1", "queued", "job-1"));
+  assert.deepEqual(waitingJobs(d), ["job-1"]);
+  const next = applyJobs(d, [{ id: "job-1", status: "done", outputs: [{ kind: "video", key: "u/out.mp4", duration: 3.04 }] }])!;
+  assert.equal(next.layers![0].gen.versions[0].state, "done");
+  assert.equal(next.layers![0].gen.take, "g1");
+  assert.equal(next.media[takeMedia("g1")].key, "u/out.mp4");
+  assert.equal(applyJobs(next, [{ id: "job-1", status: "done", outputs: [] }]), null);
+});
+
+test("Generate checks a layer request: the layer must exist; old piece requests still work", () => {
+  const d = apply(base(), { op: "add_layer", tool: "relight", lane: 0, from: 2, to: 5 });
+  assert.equal(checkGen(d, { layer: "e1", op: "relight", ask: "golden hour" }).layer!.id, "e1");
+  assert.throws(() => checkGen(d, { layer: "e9", op: "relight", ask: "golden hour" }), (e: any) => e.code === "item_missing");
+  assert.equal(checkGen(d, { item: "v1", op: "swap", ask: "a red can" }).item!.id, "v1");
+  assert.throws(() => checkGen(d, { op: "swap", ask: "a red can" }), (e: any) => e.code === "item_missing");
+});
