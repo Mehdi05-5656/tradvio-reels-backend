@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync, createVerify } from "node:crypto";
 import { featureOfRun, featureStats, runOf, runsOf, supplierOf } from "../src/tracker-runs.js";
 import { computeDay } from "../src/daily-metrics.js";
-import { buildTabs, refreshTrackerSheet, type SheetInput } from "../src/tracker-sheet.js";
+import { buildTabs, refreshTrackerSheet, settingsState, type SheetInput } from "../src/tracker-sheet.js";
 import { formatRequests, serviceAccount, writeWorkbook, type Tab } from "../src/google-sheets.js";
 import { creditValueFloor } from "../src/studio-pricing.js";
 import { PLANS } from "../src/studio.js";
@@ -192,5 +192,7 @@ test("without the sheet's id or the key, nothing is read or sent", async () => {
   const logs: string[] = [];
   assert.equal(await refreshTrackerSheet(sb, new Set(), { env: {}, log: (l) => logs.push(l), fetch: (() => { throw new Error("sent"); }) as any }), null);
   assert.equal(await refreshTrackerSheet(sb, new Set(), { env: { TRACKER_SHEET_ID: "x", GOOGLE_SHEETS_KEY: "{}", STUDIO_TRACKER_SHEET: "off" } }), null);
-  assert.equal(logs.length, 1);
+  assert.equal(logs.length, 1); assert.equal(logs[0], "[tracker-sheet] off: TRACKER_SHEET_ID missing; GOOGLE_SHEETS_KEY missing");
+  assert.equal(settingsState({ TRACKER_SHEET_ID: "abc", GOOGLE_SHEETS_KEY: '{"type":"service_account","client_email":"a@b"}' }), 'TRACKER_SHEET_ID set (3 characters); GOOGLE_SHEETS_KEY set, JSON, but without private_key (type "service_account")');
+  assert.match(settingsState({ GOOGLE_SHEETS_KEY: '{"type": "service_acc' }), /set \(21 characters\) but not a service account key file: it starts like JSON but does not parse/);
 });

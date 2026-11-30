@@ -259,13 +259,27 @@ export async function loadSheetInput(sb: SupabaseClient, internal: Set<string>, 
   return { rows: tracker.rows as Row[], tests: tracker.tests, runs: runsOf(jobs, costs, customers, env), today, todayDay, asOf };
 }
 
+/** What is wrong with the two settings, in words that never show a value (only whether it is there and its shape). */
+export function settingsState(env: Env): string {
+  const id = (env.TRACKER_SHEET_ID ?? "").trim(), raw = (env.GOOGLE_SHEETS_KEY ?? "").trim();
+  let key = "missing";
+  if (raw) {
+    key = `set (${raw.length} characters) but not a service account key file`;
+    for (const text of [raw, Buffer.from(raw, "base64").toString("utf8")]) {
+      try { const k = JSON.parse(text); if (k && typeof k === "object") { key = `set, JSON, but without ${["client_email", "private_key"].filter((f) => typeof k[f] !== "string").join(" and ") || "anything missing"}${k.type ? ` (type "${String(k.type).slice(0, 30)}")` : ""}`; break; } } catch { /* not JSON in this form */ }
+    }
+    if (serviceAccount(env)) key = "ok";
+    else if (key.startsWith("set (") && raw.startsWith("{")) key += ": it starts like JSON but does not parse (cut short, or quotes changed on paste)";
+  }
+  return `TRACKER_SHEET_ID ${id ? `set (${id.length} characters)` : "missing"}; GOOGLE_SHEETS_KEY ${key}`;
+}
 let said = false;
 /** Writes the sheet. Quietly does nothing until both settings are there. Throws when Google refuses, so the caller tries again. */
 export async function refreshTrackerSheet(sb: SupabaseClient, internal: Set<string>, deps: SheetsDeps & { log?: (l: string) => void } = {}): Promise<{ tabs: number; rows: number; cells: number } | null> {
   const env = deps.env ?? process.env, log = deps.log ?? ((l: string) => console.log(l));
   if (env.STUDIO_TRACKER_SHEET === "off") return null;
   const id = (env.TRACKER_SHEET_ID ?? "").trim();
-  if (!id || !serviceAccount(env)) { if (!said) { said = true; log("[tracker-sheet] off: TRACKER_SHEET_ID and GOOGLE_SHEETS_KEY are not both set"); } return null; }
+  if (!id || !serviceAccount(env)) { if (!said) { said = true; log(`[tracker-sheet] off: ${settingsState(env)}`); } return null; }
   const out = await writeWorkbook(id, buildTabs(await loadSheetInput(sb, internal, deps)), deps);
   log(`[tracker-sheet] ${JSON.stringify(out)}`);
   return out;
