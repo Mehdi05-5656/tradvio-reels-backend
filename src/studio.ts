@@ -28,7 +28,7 @@ import { presetById, presetChoices, presetRequest, presetsOffered, publicPreset,
 import { lookQuoteRequest, ProductError } from "./studio-products.js";
 import { hookQuoteRequest, HookError } from "./studio-hooks.js";
 import { quoteAd, AdError } from "./studio-ads.js";
-import { shopQuoteRequest, shopStudioEnabled, shopStudioOpen, ShopStudioError } from "./studio-tiktok-shop.js";
+import { characterQuoteRequest, shopQuoteRequest, shopStudioEnabled, shopStudioOpen, ShopStudioError } from "./studio-tiktok-shop.js";
 import { LookError } from "./studio-product-looks.js";
 import { randomUUID } from "node:crypto";
 import { receiptFromEvent, sendReceipt } from "./studio-receipts.js";
@@ -1278,6 +1278,15 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
         const { params: _full, ...rest } = q.options;
         q.options = { ...rest, ...l.keep } as any;
         q.summary = `${l.format.title} · ${l.facts.name} · ${l.run.seconds} s · ${l.quality.title}`;
+        return q;
+      }
+      // a TikTok Shop character picture (studio-tiktok-shop.ts): one 9:16 portrait from the described look, kept later
+      if (body?.options?.character != null) {
+        if (!shopStudioEnabled(env) || (!shopStudioOpen(env) && !o.owner)) throw new StudioError("tool_unknown", "That tool is not offered", 404);
+        const l = characterQuoteRequest(body.options);
+        const q: InstrumentQuote = await quoteInstrument({ env, log }, PLANS, l.req, resolveAssets(sb, u), { preview: true });
+        q.options = { ...q.options, ...l.keep } as any;
+        q.summary = `Character · ${l.character.name}`;
         return q;
       }
       if (body?.options?.look != null || body?.options?.hook != null || body?.options?.hook_still != null) {

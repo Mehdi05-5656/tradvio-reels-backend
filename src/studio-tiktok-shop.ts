@@ -222,7 +222,9 @@ export async function searchWinners(deps: Deps, query: string, userId: string | 
 // The plan: Claude reads the winner (frames + words) and writes the variants
 // ---------------------------------------------------------------------------------------------------
 export type Beat = { from: number; to: number; shot: string };
-export type ShopVariant = { title: string; hook: string; line: string | null; person: string; setting: string; beats: Beat[]; caption: string; sound: string };
+export type ShopVariant = { title: string; hook: string; line: string | null; person: string; setting: string; beats: Beat[]; caption: string; sound: string;
+  /** who is in it when the seller picked people: a Cast id ("ethan") or one of their own characters (its picture's asset id) */
+  who?: string | null };
 const VARIANT_SCHEMA = {
   type: "object", additionalProperties: false, required: ["title", "hook", "line", "person", "setting", "beats", "caption", "sound"],
   properties: {
@@ -289,8 +291,16 @@ Rules:
 - Real use, real place: set every scene where the product is really used and show it used the way it really is (a shampoo in a shower, lathered into wet hair, never in a living room; a phone case on a phone; dog food in a bowl at mealtime). When in doubt, choose the most common real place for it.`;
 
 /** `speech`: false = nobody speaks (sounds only); true or absent = a spoken line where the format has one. */
-export type PlanInput = { facts: ProductFacts; format: ShopFormat; seconds: ShopSeconds; count: number; notes: string | null; cast: { name: string; line: string } | null; speech?: boolean;
+export type PlanInput = { facts: ProductFacts; format: ShopFormat; seconds: ShopSeconds; count: number; notes: string | null; people?: Array<{ key: string; name: string; line: string }>; speech?: boolean;
   source: { frames: Buffer[]; words: string; seconds: number } | null; photo: { bytes: Buffer; mediaType: string } | null };
+/** Who the planner must put in each video: one person in every video, or several taking turns (video 1 the first,
+ *  video 2 the second, ...). Their faces come from their pictures; the plan only dresses them and places them. */
+export function peopleLine(people: Array<{ name: string; line: string }>, n: number): string | null {
+  if (!people.length) return null;
+  if (people.length === 1) return `The person is always ${people[0].name} (${people[0].line}); describe their clothes and the place, not their face.`;
+  const turns = Array.from({ length: n }, (_, i) => `video ${i + 1}: ${people[i % people.length].name}`).join("; ");
+  return `The people: ${people.map((x) => `${x.name} (${x.line})`).join("; ")}. Who is in each video: ${turns}. Write each variant's person as that person (start with their name), describing their clothes and the place, not their face.`;
+}
 export async function planVariants(deps: Deps & { claude?: (body: any) => Promise<any> }, p: PlanInput, userId: string): Promise<{ read: string | null; variants: ShopVariant[] }> {
   const env = deps.env ?? process.env;
   const n = Math.max(1, Math.min(SHOP_LIMITS.variants, Math.floor(p.count) || 1));
@@ -303,7 +313,7 @@ export async function planVariants(deps: Deps & { claude?: (body: any) => Promis
     f.use ? `Where and how it is used: ${f.use}` : null,
     `Format: ${p.format.title}. ${p.format.recipe}`,
     p.speech === false ? "Nobody speaks in these videos: leave every spoken line empty. Sounds only (the product, the room); the pictures carry it." : null,
-    p.cast ? `The person is always ${p.cast.name} (${p.cast.line}); describe their clothes and the place, not their face.` : null,
+    peopleLine(p.people ?? [], n),
     `Length: exactly ${p.seconds} seconds. Write ${n} variant${n === 1 ? "" : "s"}. A spoken line has at most ${wordBudget(p.seconds)} words.`,
     p.notes ? `The seller's notes (follow them unless they break a rule): ${p.notes}` : null,
   ].filter(Boolean).join("\n") });
@@ -316,8 +326,10 @@ export async function planVariants(deps: Deps & { claude?: (body: any) => Promis
     model: MODEL(env), max_tokens: 4000, system: PLAN_SYSTEM,
     output_config: { format: { type: "json_schema", schema: PLAN_SCHEMA } }, messages: [{ role: "user", content }],
   });
+  const people = p.people ?? [];
   const variants = (Array.isArray(out?.variants) ? out.variants : []).slice(0, n).map((v: any) => cleanVariant(v, p.seconds, p.format))
-    .map((v: ShopVariant) => (p.speech === false ? { ...v, line: null } : v));
+    .map((v: ShopVariant) => (p.speech === false ? { ...v, line: null } : v))
+    .map((v: ShopVariant, i: number) => (people.length ? { ...v, who: people[i % people.length].key } : v));
   if (!variants.length) throw new ShopStudioError("shop_plan_failed", "The plan came back empty. Try again.", 502);
   return { read: p.source ? clean(out?.read, 600) || null : null, variants };
 }
@@ -404,6 +416,54 @@ export function compilePrompt(v: ShopVariant, facts: ProductFacts, format: ShopF
 }
 
 // ---------------------------------------------------------------------------------------------------
+// Own characters (owner, Dec 1 2026: "an add character option ... saved as presets for future options so the user
+// doesn't have to keep editing a specific look"). A character is described, one picture is made per run (Seedream 5.0
+// Pro 1.5k, $0.054, 7 credits, the same as a product shot), the person keeps the one they like; it is saved in their
+// library as a picture marked probe.own_character and offered beside the Cast in every format with a person.
+// ---------------------------------------------------------------------------------------------------
+export type OwnCharacter = { name: string; gender: "man" | "woman"; age: "20s" | "30s" | "40s" | "50s" | "60s+"; look: string };
+const AGES = ["20s", "30s", "40s", "50s", "60s+"] as const;
+export const CHARACTER_ENDPOINT = "bytedance/seedream/v5.0/pro/text-to-image";
+export function cleanCharacter(raw: any): OwnCharacter {
+  const o = raw && typeof raw === "object" ? raw : {};
+  const name = clean(o.name, 24).replace(/[^\p{L}\p{N} '.-]/gu, "").trim();
+  if (!name) throw new ShopStudioError("character_name_required", "Give your character a name");
+  const look = clean(o.look, 300).replace(UNIFORM, "").replace(/\s+/g, " ").trim();
+  if (look.length < 12) throw new ShopStudioError("character_look_required", "Describe how they look: hair, face, build, clothes");
+  return { name, gender: o.gender === "woman" ? "woman" : "man", age: (AGES as readonly string[]).includes(o.age) ? o.age : "20s", look };
+}
+export function characterPrompt(c: OwnCharacter): string {
+  const who = c.gender === "woman" ? "woman" : "man", age = c.age === "60s+" ? "in their sixties" : `in their ${c.age.replace("s", "")}s`;
+  return cutWords(`Photorealistic vertical smartphone photo, head to waist, of one adult ${who} ${age}: ${c.look}. Looking straight into the lens with a relaxed, friendly expression. `
+    + "Natural and believable like a popular TikTok creator: healthy hair, real skin texture, not retouched. An invented person, not a celebrity or any real person. "
+    + "Soft natural light, a simple real room softly blurred behind. No text, no logos, no brand names, no uniform.", MAX_PROMPT);
+}
+/** What the page gets for an own character: never more than its own words. */
+export function pickCharacter(c: any) {
+  const k = (() => { try { return cleanCharacter(c); } catch { return null; } })();
+  return k ? { name: k.name, gender: k.gender, age: k.age, line: cutWords(k.look, 70) } : { name: "Character", gender: "man", age: "20s", line: "" };
+}
+/** Cast ids and own-character asset ids into the people the planner casts (unknown ones are dropped). */
+export async function resolvePeople(sb: SupabaseClient, u: string, keys: string[]): Promise<Array<{ key: string; name: string; line: string }>> {
+  const own = keys.filter((k) => UUID_RE.test(k));
+  const rows = own.length ? await sb.from("studio_assets").select("id,probe").eq("user_id", u).in("id", own) : { data: [] as any[], error: null };
+  if (rows.error) throw rows.error;
+  return keys.map((k) => {
+    const c = castById(k);
+    if (c?.image) return { key: k, name: c.name, line: c.line };
+    const r = (rows.data ?? []).find((x: any) => x.id === k && x.probe?.own_character);
+    if (!r) return null;
+    const o = pickCharacter(r.probe.own_character);
+    return { key: k, name: o.name, line: `a ${o.gender} in their ${o.age}: ${o.line}` };
+  }).filter(Boolean) as Array<{ key: string; name: string; line: string }>;
+}
+/** The request for the instrument quote: one 9:16 picture at 1.5k; the job keeps the character for "keep". */
+export function characterQuoteRequest(options: any) {
+  const c = cleanCharacter(options?.character);
+  return { character: c, req: { endpoint: CHARACTER_ENDPOINT, params: { prompt: characterPrompt(c), aspect_ratio: "9:16", resolution: "1.5k" }, inputs: {} }, keep: { character: c, look_title: `Character: ${c.name}`.slice(0, 60) } };
+}
+
+// ---------------------------------------------------------------------------------------------------
 // Quote: options.shop on an instrument job
 // ---------------------------------------------------------------------------------------------------
 export type ShopRun = { product: string; format: ShopFormatId; quality: ShopQualityId; seconds: ShopSeconds; variant: ShopVariant; source: string | null; closer: boolean; cast: string | null; text: boolean; label: boolean };
@@ -417,7 +477,7 @@ export function cleanRun(raw: any): ShopRun {
   if (format.needs_source && !source) throw new ShopStudioError("shop_source_required", "Pick the winning video to remake");
   const cast = UUID_RE.test(String(o.cast ?? "")) ? String(o.cast) : null;
   if (format.uses_cast && !cast) throw new ShopStudioError("shop_cast_required", "Pick who presents it");
-  return { product: String(o.product), format: format.id, quality: qualityById(o.quality).id, seconds, variant: cleanVariant(o.variant, seconds, format), source, closer: !!o.closer && !!source, cast: format.uses_cast ? cast : null, text: o.text === true, label: o.label === true };
+  return { product: String(o.product), format: format.id, quality: qualityById(o.quality).id, seconds, variant: cleanVariant(o.variant, seconds, format), source, closer: !!o.closer && !!source, cast: format.hands ? null : cast, text: o.text === true, label: o.label === true };
 }
 /** The request for the instrument quote, and what the job keeps (the runner rebuilds the body from `shop.params`). */
 export async function shopQuoteRequest(sb: SupabaseClient, u: string, options: any) {
@@ -750,6 +810,57 @@ export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, pla
     } catch (e) { fail(res, e); }
   });
 
+  // the person's own characters (made with options.character, kept from a finished picture)
+  app.get("/api/studio/tiktok-shop/characters", async (req, res) => {
+    const u = await gate(req, res); if (!u) return;
+    res.setHeader("Cache-Control", "private, no-store");
+    try {
+      const sb = sbFn();
+      const r = await sb.from("studio_assets").select("id,object_key,probe,created_at").eq("user_id", u).eq("kind", "image").eq("status", "ready").not("probe->own_character", "is", null).order("created_at", { ascending: false }).limit(60);
+      if (r.error) throw r.error;
+      const urls = await signedMany(sb, (r.data ?? []).map((x: any) => x.object_key));
+      res.json({ characters: (r.data ?? []).map((x: any) => ({ id: x.id, ...pickCharacter(x.probe.own_character), image: urls.get(x.object_key) ?? null })) });
+    } catch (e) { fail(res, e); }
+  });
+  // keep one finished picture as a character: copied into the library, marked, reusable in every format with a person
+  app.post("/api/studio/tiktok-shop/characters", async (req, res) => {
+    const u = await gate(req, res); if (!u) return;
+    try {
+      const sb = sbFn(), b = req.body ?? {};
+      if (!UUID_RE.test(String(b.job_id ?? ""))) throw new ShopStudioError("character_job_required", "Pick a picture to keep");
+      const j = await sb.from("studio_jobs").select("id,status,options,outputs").eq("id", String(b.job_id)).eq("user_id", u).maybeSingle();
+      if (j.error) throw j.error;
+      const c = j.data?.options?.character;
+      const out = Array.isArray(j.data?.outputs) ? j.data!.outputs.find((o: any) => o.kind === "image") : null;
+      if (!j.data || !c || j.data.status !== "done" || !out?.key) throw new ShopStudioError("character_not_ready", "That picture is not ready yet", 409);
+      const have = await sb.from("studio_assets").select("id").eq("user_id", u).eq("status", "ready").eq("probe->>character_job", j.data.id).limit(1);
+      if (have.error) throw have.error;
+      if (have.data?.length) return res.json({ id: have.data[0].id });
+      const dl = await sb.storage.from("studio-outputs").download(String(out.key));
+      if (dl.error || !dl.data) throw dl.error ?? new ShopStudioError("character_not_ready", "That picture could not be read", 502);
+      const kept = cleanCharacter({ ...c, ...(b.name ? { name: b.name } : {}) });
+      const id = await storeImage(sb, u, Buffer.from(await dl.data.arrayBuffer()), `Character ${kept.name}`);
+      const up = await sb.from("studio_assets").update({ probe: { character: true, character_job: j.data.id, own_character: kept } }).eq("id", id).eq("user_id", u);
+      if (up.error) throw up.error;
+      res.status(201).json({ id, ...pickCharacter(kept) });
+    } catch (e) { fail(res, e); }
+  });
+  // remove from the characters list (the picture stays in the library)
+  app.delete("/api/studio/tiktok-shop/characters/:id", async (req, res) => {
+    const u = await gate(req, res); if (!u) return;
+    try {
+      if (!UUID_RE.test(req.params.id)) throw new ShopStudioError("character_unknown", "No such character", 404);
+      const sb = sbFn();
+      const r = await sb.from("studio_assets").select("id,probe").eq("id", req.params.id).eq("user_id", u).maybeSingle();
+      if (r.error) throw r.error;
+      if (!r.data?.probe?.own_character) throw new ShopStudioError("character_unknown", "No such character", 404);
+      const { own_character: _o, ...rest } = r.data.probe;
+      const up = await sb.from("studio_assets").update({ probe: { ...rest, character: false } }).eq("id", r.data.id).eq("user_id", u);
+      if (up.error) throw up.error;
+      res.json({ ok: true });
+    } catch (e) { fail(res, e); }
+  });
+
   // the plan: 1-6 variants, free (Claude and the speech-to-text are ours)
   app.post("/api/studio/tiktok-shop/plan", async (req, res) => {
     const u = await gate(req, res); if (!u) return;
@@ -764,9 +875,12 @@ export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, pla
       const seconds = (SHOP_SECONDS as number[]).includes(Number(b.seconds)) ? (Number(b.seconds) as ShopSeconds) : format.default_seconds;
       if (format.needs_source && !UUID_RE.test(String(b.source ?? ""))) throw new ShopStudioError("shop_source_required", "Pick the winning video to remake");
       const source = format.needs_source ? await readSource(sb, d, u, String(b.source)) : null;
-      const cast = format.uses_cast ? castById(b.cast_id) : null;
-      if (format.uses_cast && !cast) throw new ShopStudioError("shop_cast_required", "Pick who presents it");
-      const out = await planVariants(d, { facts, format, seconds, count: Number(b.count) || 3, notes: clean(b.notes, 400) || null, cast: cast ? { name: cast.name, line: cast.line } : null, speech: b.speech === false ? false : undefined, source, photo: { bytes: img.bytes, mediaType: img.mediaType } }, u);
+      // who is in it: Cast members and/or the person's own characters, taking turns across the videos (any format with a
+      // person; hands-only formats have nobody to cast). The old single cast_id still works.
+      const keys: string[] = format.hands ? [] : [...new Set<string>((Array.isArray(b.people) ? b.people : b.cast_id ? [b.cast_id] : []).map((x: unknown) => String(x)))].slice(0, SHOP_LIMITS.variants);
+      const people = await resolvePeople(sb, u, keys);
+      if (format.uses_cast && !people.length) throw new ShopStudioError("shop_cast_required", "Pick who presents it");
+      const out = await planVariants(d, { facts, format, seconds, count: Number(b.count) || 3, notes: clean(b.notes, 400) || null, people, speech: b.speech === false ? false : undefined, source, photo: { bytes: img.bytes, mediaType: img.mediaType } }, u);
       res.json({ format: format.id, seconds, ...out });
     } catch (e) { fail(res, e); }
   });

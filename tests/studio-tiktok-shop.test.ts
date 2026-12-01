@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { SHOP_FORMATS, SHOP_QUALITIES, cleanBeats, cleanRun, cleanVariant, compilePrompt, formatById, heat, planVariants, rankWinners, shopOverlayAss, shopPrice, shopQuoteRequest, soldCount, videosIn, finishShopVideo } from "../src/studio-tiktok-shop.js";
+import { SHOP_FORMATS, SHOP_QUALITIES, cleanBeats, cleanRun, cleanVariant, compilePrompt, formatById, heat, planVariants, rankWinners, shopOverlayAss, shopPrice, shopQuoteRequest, soldCount, videosIn, finishShopVideo, cleanCharacter, characterPrompt, characterQuoteRequest, peopleLine, pickCharacter } from "../src/studio-tiktok-shop.js";
 import { creditValueFloor } from "../src/studio-pricing.js";
 import { PLANS } from "../src/studio.js";
 
@@ -139,7 +139,7 @@ test("winners are read from any listing or search shape, ranked by views a day, 
 test("the plan: Claude's variants cleaned, the source's frames and words sent, the count capped", async () => {
   let sent: any = null;
   const out = await planVariants({ env: {}, claude: async (body) => { sent = body; return { read: "A woman vacuums a rug.", variants: Array.from({ length: 9 }, () => ({ ...variant, person: "nurse in scrubs, 40s" })) }; } },
-    { facts, format: formatById("remake")!, seconds: 15, count: 9, notes: null, cast: null, source: { frames: [Buffer.from("a"), Buffer.from("b")], words: "let me make this decision easy", seconds: 22 }, photo: null }, "u");
+    { facts, format: formatById("remake")!, seconds: 15, count: 9, notes: null, source: { frames: [Buffer.from("a"), Buffer.from("b")], words: "let me make this decision easy", seconds: 22 }, photo: null }, "u");
   assert.equal(out.variants.length, 6); assert.equal(out.read, "A woman vacuums a rug.");
   assert.doesNotMatch(out.variants[0].person, /nurse|scrubs/);
   const images = sent.messages[0].content.filter((c: any) => c.type === "image");
@@ -153,7 +153,7 @@ test("the plan: the product's real use reaches the planner and the prompt; speec
   let sent: any = null;
   const shampoo = { name: "Argan shampoo", category: "beauty", colour: "amber", label_text: null, line: "A shampoo for dry hair.", use: "in the shower, worked into wet hair" } as any;
   const out = await planVariants({ env: {}, claude: async (body) => { sent = body; return { variants: [{ ...variant, line: "Look at this lather." }, { ...variant, line: "Here's why." }] }; } },
-    { facts: shampoo, format: formatById("grwm")!, seconds: 12, count: 2, notes: null, cast: null, speech: false, source: null, photo: null }, "u");
+    { facts: shampoo, format: formatById("grwm")!, seconds: 12, count: 2, notes: null, speech: false, source: null, photo: null }, "u");
   const text = JSON.stringify(sent.messages[0].content);
   assert.match(text, /in the shower, worked into wet hair/);
   assert.match(text, /Nobody speaks in these videos/);
@@ -253,4 +253,39 @@ test("product descriptions end on a whole sentence; names end on a whole word (o
   const name = "Shark Navigator Lift-Away Upright Vacuum with Anti-Allergen Complete Seal Technology";
   const n = wordCut(name, 60);
   assert.ok(n.length <= 60 && name.startsWith(n) && name[n.length] === " ", n);
+});
+
+test("people: any format with a person may cast someone; several take turns across the videos (owner, Dec 1 2026)", async () => {
+  const run = (format: string, cast: string) => cleanRun({ product: "11111111-1111-4111-8111-111111111111", format, variant, cast, ...(format === "remake" ? { source: "22222222-2222-4222-8222-222222222222" } : {}) });
+  const id = "33333333-3333-4333-8333-333333333333";
+  assert.equal(run("grwm", id).cast, id); assert.equal(run("taste", id).cast, id); assert.equal(run("remake", id).cast, id);
+  assert.equal(run("pov", id).cast, null, "hands-only formats have nobody to cast");
+  assert.equal(peopleLine([], 3), null);
+  assert.match(peopleLine([{ name: "Ethan", line: "Grooming. 20s." }], 3)!, /always Ethan/);
+  const two = peopleLine([{ name: "Ethan", line: "a" }, { name: "Omar", line: "b" }], 3)!;
+  assert.match(two, /video 1: Ethan; video 2: Omar; video 3: Ethan/);
+  const out = await planVariants({ env: {}, claude: async () => ({ variants: [variant, variant, variant] }) },
+    { facts, format: formatById("dayinlife")!, seconds: 12, count: 3, notes: null, people: [{ key: "ethan", name: "Ethan", line: "a" }, { key: "omar", name: "Omar", line: "b" }], source: null, photo: null }, "u");
+  assert.deepEqual(out.variants.map((v) => v.who), ["ethan", "omar", "ethan"]);
+});
+
+test("own characters: named, an adult, an invented person, one 9:16 picture at 1.5k (7 credits like a product shot)", () => {
+  assert.throws(() => cleanCharacter({ look: "short dark hair, athletic, grey tee" }), /name/);
+  assert.throws(() => cleanCharacter({ name: "Zed", look: "tall" }), /Describe/);
+  const c = cleanCharacter({ name: "Zed <b>", gender: "woman", age: "12s", look: "A doctor in scrubs with long red hair, freckles, a green hoodie" });
+  assert.equal(c.name, "Zed b"); assert.equal(c.age, "20s"); assert.doesNotMatch(c.look, /doctor|scrubs/i);
+  const p = characterPrompt(c);
+  assert.match(p, /adult woman/); assert.match(p, /not a celebrity or any real person/); assert.ok(p.length <= 2000);
+  const q = characterQuoteRequest({ character: { name: "Zed", gender: "man", age: "30s", look: "thick black hair, trimmed beard, fit, white tee" } });
+  assert.equal(q.req.endpoint, "bytedance/seedream/v5.0/pro/text-to-image");
+  assert.deepEqual({ ar: q.req.params.aspect_ratio, res: q.req.params.resolution }, { ar: "9:16", res: "1.5k" });
+  assert.equal(q.keep.character.name, "Zed");
+  assert.equal(pickCharacter({ bad: 1 }).name, "Character");
+});
+
+test("a character picture costs 7 credits (1.5k list price $0.054 at the standard margin)", async () => {
+  const { instrumentCredits, listPrice } = await import("../src/studio-instruments.js");
+  const p: any = listPrice("bytedance/seedream/v5.0/pro/text-to-image");
+  assert.equal(p.by_resolution["1.5k"], 0.054);
+  assert.equal(instrumentCredits(0.054, PLANS, {}, { inst: { provider: "higgsfield", id: "bytedance/seedream/v5.0/pro/text-to-image", output: "image" } as any }), 7);
 });
