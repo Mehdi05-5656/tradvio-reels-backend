@@ -13,14 +13,14 @@ import { registerPlanChange, ensurePortalConfig, missingPrices, isNoSuchPrice, u
 import { iapEnabled, registerApple } from "./studio-apple.js";
 import { registerMobile } from "./studio-mobile.js";
 import { registerDevices } from "./studio-push.js";
-import { creditsForCost, MAX_SOCIAL_EXTRA, SOCIAL_ACCOUNTS, SOCIAL_SEAT_USD, planFeatureLines, studioCosts, unitEconomics, packById, PACKS, type StudioCosts } from "./studio-pricing.js";
+import { creditsForCost, SEEDANCE_MARGIN, MAX_SOCIAL_EXTRA, SOCIAL_ACCOUNTS, SOCIAL_SEAT_USD, planFeatureLines, studioCosts, unitEconomics, packById, PACKS, type StudioCosts } from "./studio-pricing.js";
 import { MAX_SECONDS as GENJUTSU_MAX, planLongPath } from "./studio-longpath.js";
 import { AUTO_MAX_USD, AUTO_MIN_USD, TOPUP_MAX_USD, TOPUP_MIN_USD, chargeAutoTopUp, cleanUsd, maybeAutoTopUp, savedCard, startAutoTopUpLoop, topupCredits, topupInfo, topupRate, type StripeTopUp } from "./studio-topup.js";
 import { isAdmin } from "./auth.js";
 import { communityEnabled } from "./studio-community.js";
 import { checkUpload, checkJobRate, hasPlanAccess } from "./studio-limits.js";
 import { STUDIO_TRENDS, trendById, trendClipUrl, trendPosterUrl } from "./studio-trends.js";
-import { instrumentsEnabled, publicInstrument, quoteInstrument, InstrumentError, type InstrumentQuote } from "./studio-instruments.js";
+import { instrumentsEnabled, presetFromCredits, publicInstrument, quoteInstrument, InstrumentError, type InstrumentQuote } from "./studio-instruments.js";
 import { registerMediaLink } from "./studio-media-link.js";
 import { registerSkills } from "./studio-skills.js";
 import { registerConnectorsMe } from "./studio-mcp-social.js";
@@ -28,6 +28,7 @@ import { presetById, presetChoices, presetRequest, presetsOffered, publicPreset,
 import { lookQuoteRequest, ProductError } from "./studio-products.js";
 import { hookQuoteRequest, HookError } from "./studio-hooks.js";
 import { quoteAd, AdError } from "./studio-ads.js";
+import { shopQuoteRequest, shopStudioEnabled, shopStudioOpen, ShopStudioError } from "./studio-tiktok-shop.js";
 import { LookError } from "./studio-product-looks.js";
 import { randomUUID } from "node:crypto";
 import { receiptFromEvent, sendReceipt } from "./studio-receipts.js";
@@ -160,7 +161,13 @@ export function toolsEnabled(env: Record<string, string | undefined> = process.e
     // Live Clips: past Twitch/Kick broadcasts into clips (the owner sees it when switched on; everyone when open).
     live_clips: liveClipsOpen(env),
     // the editor (editor thread): the owner opens it while STUDIO_EDITOR_ENABLED is on; everyone with a plan once STUDIO_EDITOR_OPEN
-    editor: /^(1|true|yes|on)$/i.test(String(env.STUDIO_EDITOR_ENABLED ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_EDITOR_OPEN ?? "")) };
+    editor: /^(1|true|yes|on)$/i.test(String(env.STUDIO_EDITOR_ENABLED ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_EDITOR_OPEN ?? "")),
+    // Editing Studios (docs/editing-studios/PLAN.md): the owner's Edit buttons open it while switched on; everyone's once open
+    editing_studios_on: /^(1|true|yes|on)$/i.test(String(env.STUDIO_EDITING_STUDIOS_ENABLED ?? "")),
+    editing_studios: /^(1|true|yes|on)$/i.test(String(env.STUDIO_EDITING_STUDIOS_ENABLED ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_EDITING_STUDIOS_OPEN ?? "")),
+    // TikTok Shop Content Studio (docs/tiktok-shop/PLAN.md): the owner sees it while switched on; everyone once open
+    tiktok_shop_on: shopStudioEnabled(env),
+    tiktok_shop: shopStudioOpen(env) };
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -234,8 +241,8 @@ export function lightCredits(seconds: number, asset: { probe?: any } | null, cos
 export function highCapacityCredits(seconds: number, asset: { probe?: any } | null, costs: StudioCosts, env: Record<string, string | undefined> = process.env): number {
   const cuts: number[] = Array.isArray(asset?.probe?.cuts) ? asset!.probe.cuts.filter((c: number) => c >= 0.5 && c < seconds - 0.5) : [];
   const plan = planLongPath(seconds, cuts, env, true);
-  const margin = costs.light_margin ?? 0.2;
-  return Math.max(seconds * costs.recast_light_second, costs.credit_floor ? creditsForCost(plan.list_usd, costs.credit_floor, margin) : 0);
+  // the route is Seedance from the start, so it is sold at Seedance's margin (the 50 % floor, Nov 30 2026), not Light's tier
+  return Math.max(seconds * costs.recast_light_second, costs.credit_floor ? creditsForCost(plan.list_usd, costs.credit_floor, SEEDANCE_MARGIN) : 0);
 }
 export function quote(tool: string, options: any, asset: { kind: string; probe?: any; bytes?: number | null } | null, costs: StudioCosts = COSTS): Quote {
   const o = options && typeof options === "object" && !Array.isArray(options) ? options : {};
@@ -628,7 +635,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
   if (deps.stripe === undefined && env.STRIPE_SECRET_KEY && env.STUDIO_AUTO_TOPUP !== "off") startAutoTopUpLoop(sbFn, stripeOrNull, log);
   const userId = (req: Request): string | null => (req.auth && "user_id" in req.auth ? req.auth.user_id : null);
   const fail = (res: Response, e: any) => {
-    if (e instanceof StudioError || e instanceof InstrumentError || e instanceof PresetError || e instanceof LookError || e instanceof ProductError || e instanceof HookError || e instanceof AdError || e instanceof ClipsError || e instanceof KageError || e instanceof KageMotionError || e instanceof StoryError || e instanceof LongformError || e instanceof MotivationError) return res.status(e.status).json({ error: e.code, detail: e.message });
+    if (e instanceof StudioError || e instanceof InstrumentError || e instanceof PresetError || e instanceof LookError || e instanceof ProductError || e instanceof HookError || e instanceof AdError || e instanceof ShopStudioError || e instanceof ClipsError || e instanceof KageError || e instanceof KageMotionError || e instanceof StoryError || e instanceof LongformError || e instanceof MotivationError) return res.status(e.status).json({ error: e.code, detail: e.message });
     const msg = String(e?.message ?? e);
     const named = msg.match(/\b(subscription_required|insufficient_credits|too_many_jobs|asset_not_ready|job_not_found|job_not_cancelable|promo_unknown|promo_expired|promo_exhausted|promo_already_used|invalid_credits)\b/);
     // the no-plan answer carries words too: build 12 of the iPhone app shows `detail` under the button as it is
@@ -1240,7 +1247,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       const admin = req.query.preview === "1" && (await isStudioAdmin(req, sbFn(), env).catch(() => false));
       const models = new Map(instrumentsEnabled(env, { preview: admin }).map((m) => [m.id, m]));
       res.setHeader("Cache-Control", admin ? "private, no-store" : "public, max-age=300");
-      res.json({ presets: presetsOffered(new Set(models.keys()), { admin, open: env.STUDIO_INSTRUMENTS_PREVIEW_OPEN === "true" }).map((p) => publicPreset(p, models.get(p.endpoint) ?? null)) });
+      res.json({ presets: presetsOffered(new Set(models.keys()), { admin, open: env.STUDIO_INSTRUMENTS_PREVIEW_OPEN === "true" }).map((p) => publicPreset(p, models.get(p.endpoint) ?? null, presetFromCredits(p, PLANS, env, { preview: admin }))) });
     } catch (e) { fail(res, e); }
   });
   /** The person's assets as signed URLs for an instrument quote or estimate (10 minutes is plenty for an estimate). */
@@ -1263,6 +1270,16 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       // a full ad (studio-ads.ts): the pieces already made, cut together on our side; only its music is priced
       if (body?.options?.ad != null) return (await quoteAd(sb, u, body.options.ad, PLANS, { admin: !!o.owner })) as any;
       // a product look (studio-product-looks.ts) or a hook (studio-hooks.ts): the same path, the recipe joins at run time
+      // a TikTok Shop video (studio-tiktok-shop.ts): the plan's variant becomes our prompt on the server
+      if (body?.options?.shop != null) {
+        if (!shopStudioEnabled(env) || (!shopStudioOpen(env) && !o.owner)) throw new StudioError("tool_unknown", "That tool is not offered", 404);
+        const l = await shopQuoteRequest(sb, u, body.options);
+        const q: InstrumentQuote = await quoteInstrument({ env, log }, PLANS, l.req, resolveAssets(sb, u), { preview: true });
+        const { params: _full, ...rest } = q.options;
+        q.options = { ...rest, ...l.keep } as any;
+        q.summary = `${l.format.title} · ${l.facts.name} · ${l.run.seconds} s · ${l.quality.title}`;
+        return q;
+      }
       if (body?.options?.look != null || body?.options?.hook != null || body?.options?.hook_still != null) {
         const l = body.options.look != null ? await lookQuoteRequest(sb, u, body.options, { admin: !!o.owner }) : await hookQuoteRequest(sb, u, body.options, { admin: !!o.owner });
         const q: InstrumentQuote = await quoteInstrument({ env, log }, PLANS, l.req, resolveAssets(sb, u), { preview: o.owner });

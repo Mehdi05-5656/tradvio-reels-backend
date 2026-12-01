@@ -40,7 +40,7 @@ import { cutGate, roomForAnother } from "./studio-capacity.js";
 import { recordCost, withCostRun } from "./studio-costs.js";
 import { recordEvent } from "./studio-events.js";
 import { hf, outputUrls } from "./studio-instruments.js";
-import { creditValueFloor, creditsForCost, marginForSecond, SEEDANCE_EDIT_RATES, type PlanLike } from "./studio-pricing.js";
+import { creditValueFloor, creditsForCost, marginForSecond, SEEDANCE_EDIT_RATES, SEEDANCE_MARGIN, type PlanLike } from "./studio-pricing.js";
 import { extractFrame, makePoster, probeDimensions, probeSeconds, probeStream, RecastError } from "./studio-recast.js";
 import { keyStills, prepareSource, workingSize } from "./studio-stunts.js";
 import type { LibraryHelpers } from "./studio-library.js";
@@ -243,7 +243,8 @@ export const RETRY_SHARE: Record<Engine, number> = { seedance_edit: 0.25, seedan
 /** Credits a second for an engine: the list price with its retry allowance, at the margin rule's tier for that price. */
 export function creditsPerSecondFor(e: Engine, plans: PlanLike[], env: Env = process.env): number {
   const usd = engineUsdPerSecond(e, env) * (1 + RETRY_SHARE[e]);
-  return Math.max(1, creditsForCost(usd, creditValueFloor(plans), marginForSecond(usd, plans)));
+  // Seedance engines at the house margin (Nov 30 2026); the cheap engine keeps the rule's tier
+  return Math.max(1, creditsForCost(usd, creditValueFloor(plans), e === "wan" ? marginForSecond(usd, plans) : SEEDANCE_MARGIN));
 }
 /** Seconds the platform bills for a shot: the source rounded up for an edit, whole pieces for a move, the asked
  *  duration (whole seconds) for the cheap engine. */

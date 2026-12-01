@@ -279,7 +279,7 @@ test("pieces: at most 30 s each, ending on a camera change when one falls late i
   assert.equal(chooseEngine("recast", "light", 10, [0.2]), "genjutsu", "a cut in the first half second is the clip starting, not a shot change");
 });
 
-test("the long path by cost: a 44 s multi-shot Light swap renders shot by shot on Light (about $10.20, not about $21 on Seedance), short shots padded and cut back", async () => {
+test("the long path by cost: a 44 s multi-shot Light swap renders shot by shot on Light (about $10.20, not about $16 on Seedance), short shots padded and cut back", async () => {
   const calls: any[] = [];
   const LIGHT = `${HF_BASE}/${endpointFor("swap", "light")}`;
   const fetchFn: any = async (url: string, init: any = {}) => {
@@ -321,7 +321,7 @@ test("the long path by cost: a 44 s multi-shot Light swap renders shot by shot o
   // above 44 s x the per-second price and under the 968 reserved
   assert.equal(done.p_credits_charged, 855, "the long path is charged on its real plan, the anchor included");
   const plan = planLongPath(43.5, [6.9, 7.37, 9.7, 22.1], {});
-  assert.equal(plan.engine, "light"); assert.equal(plan.usd, 11, "51 billed seconds (the fade overlap adds one) plus a 4 s anchor"); assert.ok(plan.other_usd > 21.5 && plan.other_usd < 23.5, `Seedance with its own anchor (${plan.other_usd})`);
+  assert.equal(plan.engine, "light"); assert.equal(plan.usd, 11, "51 billed seconds (the fade overlap adds one) plus a 4 s anchor"); assert.ok(plan.other_usd > 15 && plan.other_usd < 17, `Seedance with its own anchor (${plan.other_usd})`);
   assert.deepEqual(plan.anchor, { piece: null, start: 13.9, end: 17.9 }); assert.equal(plan.anchor_usd, 0.8);
   assert.equal(planLongPath(43.5, [6.9, 7.37, 9.7, 22.1], { STUDIO_RECAST_ANCHOR: "longest" }).usd, 10.2, "the longest-piece anchor costs nothing extra: it is a piece of the video");
   assert.equal(planLongPath(43.5, [6.9, 7.37, 9.7, 22.1], { HIGGSFIELD_DISCOUNT: "0.15" }).usd, 9.35, "the account's Genjutsu discount lowers Light, not Seedance");
@@ -655,7 +655,7 @@ test("the high-capacity route, once the person picks it: priced on the quote, se
   const video = { kind: "video", probe: { duration: 4.4 } };
   const std = quote("swap", { model: "light", character: "noah" }, video), high = quote("swap", { model: "light", character: "noah", engine: "seedance" }, video);
   assert.equal(high.options.engine, "seedance"); assert.equal(std.options.engine, undefined);
-  assert.ok(high.credits > std.credits * 1.8, `the dearer route is priced as such (${std.credits} vs ${high.credits})`);
+  assert.ok(high.credits > std.credits * 1.5, `the dearer route is priced as such (${std.credits} vs ${high.credits})`);
   assert.equal(quote("swap", { model: "full", character: "noah", engine: "seedance" }, video).options.engine, undefined, "only Light has the option");
   const posts: string[] = [];
   const fetchFn: any = async (url: string, init: any = {}) => {

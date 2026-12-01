@@ -82,6 +82,8 @@ async function hasPicture(file: string, deps: ClipsDeps): Promise<boolean | null
   try { return (deps.lines ? await deps.lines(file) : (await probeLocal(file)).h) > 0; } catch { return null; }
 }
 /** Waits before each retry of a stretch (each on a fresh proxy session). STUDIO_CLIPS_STRETCH_RETRY_MS="3000,8000,20000,45000". */
+/** The pause before the one more try a failed stretch gets when a second one fails (lean rescue, Nov 29 2026). */
+export const stretchRescueMs = (env: Record<string, string | undefined>) => { const n = Number(env.STUDIO_CLIPS_STRETCH_RESCUE_MS); return Number.isFinite(n) && n >= 0 ? Math.min(n, 120_000) : 30_000; };
 export const stretchRetryMs = (env: Record<string, string | undefined>) => { const v = String(env.STUDIO_CLIPS_STRETCH_RETRY_MS ?? "").split(",").map(Number).filter((x) => Number.isFinite(x) && x >= 0); return v.length ? v.slice(0, 6) : [3000, 8000, 20000, 45000]; };
 export const LEAN = { call_bytes: 1_000_000, ahead: 3,
   // what comes through the proxy in a lean run (Nov 15 2026, three videos through the real proxy): the sound at
@@ -1694,6 +1696,24 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
       }
       return pr;
     };
+    // one more try for a failed stretch, on a fresh proxy session (the lean rescue below)
+    const rescue = (m: Moment) => {
+      const pr = (async () => {
+        const began = Date.now();
+        try {
+          const r = await (deps.stretch ?? ((x, a, b, t, so) => youtubeStretch(x, a, b, t, { env, fetch: deps.fetch, ...so, probe: (f) => probeStretch(f).catch(() => null) })))(
+            o.url, Math.max(0, m.start - 1), m.end + 1, join(dir!, `lean-${m.rank}`), { maxHeight: stretchHeight, sharp, signal: job.signal, fresh: true });
+          leanSpent(await stat(r.file).then((x) => x.size).catch(() => 0), "stretch"); leanStat.stretch_s += (Date.now() - began) / 1000;
+          return r;
+        } catch (e: any) {
+          if (e?.code === "link_stopped" || job.signal?.aborted) throw e;
+          log(`[clips] lean stretch ${m.rank} of ${job.id} failed its rescue try too: ${String(e?.message ?? e).slice(0, 200)}`);
+          return null;
+        }
+      })();
+      pr.catch(() => undefined); stretches.set(m.rank, pr); return pr;
+    };
+    let rescued = false;
     let whole: Promise<unknown> | null = null;
     // A stretch that fails all its tries costs only its own clip (skipped, its credits back); the whole video (a 30-min video
     // is ~200 MB through the proxy, ~25 stretches' worth) only when a second stretch fails too (the proxy is really down),
@@ -1710,6 +1730,29 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
         if (st) return { video: st.file, audio: soundFile, proxy: null, width: 0, height: 0, fps: null, offset: st.t0 };
         stretchFails++;
         if (!leanOff && stretchFails < 2 && p.moments.length > 1) throw new ClipsError("clip_stretch_failed", "this clip's part of the video could not be fetched", 502, true);
+        // The lean rescue (Nov 29 2026): a second failed stretch is not proof the proxy is down. Run 81b563c4 (Nov 28, 29 min
+        // at 1080p, 158 credits) had two stretches time out at the same second ("YouTube took too long to send the video"),
+        // then fetched the whole video through the same proxy in 260 s: 228 MB, $1.43, for two clips; the run's margin at
+        // the cheapest credit fell to 8 %. Now each failed stretch gets one more try on a fresh session after a pause; if one
+        // comes through the trouble has passed and the run stays lean (a stretch that fails again costs its clip, as a single
+        // failure always did); only if none comes through is the whole video fetched.
+        if (!leanOff && !rescued && p.moments.length > 1) {
+          rescued = true;
+          const failed = [m, ...setAside];
+          log(`[clips] lean rescue for ${job.id}: ${failed.length} failed stretch(es) tried once more in ${Math.round(stretchRescueMs(env) / 1000)} s`);
+          await new Promise((ok) => setTimeout(ok, stretchRescueMs(env)));
+          const back = await Promise.all(failed.map((x) => rescue(x)));
+          if (back.some(Boolean)) {
+            stretchFails = back.filter((x) => !x).length;
+            // the clips set aside whose stretch came through go back in line; one that failed again stays set aside (a spare
+            // takes its place, or it is skipped with its credits back, as for any single failed stretch)
+            const okAside = setAside.filter((_, i) => back[i + 1]), badAside = setAside.filter((_, i) => !back[i + 1]);
+            setAside.splice(0, setAside.length, ...badAside); queue.push(...okAside);
+            const mine = back[0];
+            if (mine) return { video: mine.file, audio: soundFile, proxy: null, width: 0, height: 0, fps: null, offset: mine.t0 };
+            if (stretchFails < 2) throw new ClipsError("clip_stretch_failed", "this clip's part of the video could not be fetched", 502, true);
+          }
+        }
         leanOff = true; leanStat.fallback = true;
         queue.push(...setAside.splice(0)); // the clips set aside come from the whole video too
       }

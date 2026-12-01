@@ -20,7 +20,7 @@ export async function byoBusy(sb: SupabaseClient, env: Record<string, string | u
   return (q.count ?? 0) >= byoMaxLive(env);
 }
 
-export const BYO_TOOLS = ["write_scene", "edit_scene", "typecheck", "render_stills", "render_preview", "finish"] as const;
+export const BYO_TOOLS = ["write_scene", "append_scene", "edit_scene", "typecheck", "render_stills", "render_preview", "finish"] as const;
 /** The brief is long (the kit is its manual): it is read in parts small enough for a chat app's tool results. */
 export const BRIEF_PART_CHARS = 60_000;
 const MAX_INPUT_CHARS = 400_000;
@@ -45,14 +45,21 @@ export function registerByo(app: Express, sbFn: () => SupabaseClient, o: { pollM
   const waitFor = (req: Request) => Math.max(0, Math.min(45, Number(req.query.wait ?? 40) || 0)) * 1000;
 
   /** The person's own job, written in their chat; else the answer has been sent. */
-  const jobOf = async (req: Request, res: Response): Promise<{ sb: SupabaseClient; job: any } | null> => {
+  const jobOf = async (req: Request, res: Response): Promise<{ sb: SupabaseClient; job: any; unparked?: boolean } | null> => {
     const u = (req.auth as any)?.user_id; if (!u) { res.status(401).json({ error: "unauthorized" }); return null; }
     const id = String(req.params.id ?? ""); if (!/^[0-9a-f-]{36}$/i.test(id)) { res.status(400).json({ error: "bad_job", detail: "job_id is the id the start tool gave" }); return null; }
     const sb = sbFn(); const q = await sb.from("studio_jobs").select("id,user_id,status,tool,options,progress,error_code").eq("id", id).maybeSingle();
     if (q.error) { res.status(500).json({ error: "db" }); return null; }
     const job = q.data as any;
     if (!job || job.user_id !== u || job.options?.story?.byo !== true) { res.status(404).json({ error: "not_found", detail: "No film of yours with that job_id is being written in a chat" }); return null; }
-    return { sb, job };
+    // a parked film (its chat went quiet before writing the scene; migrations/2026_11_29_byo_park.sql): any call from the
+    // chat brings it back, and the worker picks it up where it stopped (the script and narrator are kept)
+    let unparked = false;
+    if (job.status === "queued" && job.progress?.parked === true) {
+      const r = await sb.rpc("studio_unpark", { p_job: job.id }); unparked = !r.error && r.data === true;
+      if (unparked) { job.progress = { ...job.progress, parked: false, note: "Your Claude is back: picking the film up" }; console.log(`[byo] unparked ${job.id}: the chat is back`); }
+    }
+    return { sb, job, unparked };
   };
   /** A row's answer as the chat gets it: its text and its pictures as base64 JPEG. */
   const answer = async (sb: SupabaseClient, r: ByoAnswer): Promise<{ text: string; images: string[] }> => {
@@ -78,7 +85,7 @@ export function registerByo(app: Express, sbFn: () => SupabaseClient, o: { pollM
     const j = await jobOf(req, res); if (!j) return;
     const tool = String(req.body?.tool ?? ""); const input = req.body?.input && typeof req.body.input === "object" ? req.body.input : {};
     if (!(BYO_TOOLS as readonly string[]).includes(tool)) return res.status(400).json({ error: "bad_tool" });
-    if (JSON.stringify(input).length > MAX_INPUT_CHARS) return res.status(413).json({ error: "too_long", detail: "That is too long for one call: write the scene once, then change it with edit_scene" });
+    if (JSON.stringify(input).length > MAX_INPUT_CHARS) return res.status(413).json({ error: "too_long", detail: "That is too long for one call: write the scene in parts (write_scene with the first part, then append_scene for each next one)" });
     if (j.job.status !== "running" && j.job.status !== "queued") return res.status(409).json({ error: "not_running", detail: j.job.status === "done" ? "This film is finished." : `This film is no longer being made (${j.job.status}${j.job.error_code ? `: ${j.job.error_code}` : ""}).`, ...state(j.job) });
     // one call at a time: the worker runs them in order, and a chat that sends two at once would race its own edits
     const busy = await j.sb.from("studio_byo_calls").select("id,started_at,status").eq("job_id", j.job.id).eq("kind", "call").in("status", ["pending", "running"]).limit(1);
@@ -100,6 +107,7 @@ export function registerByo(app: Express, sbFn: () => SupabaseClient, o: { pollM
   // repair), else, after waiting, where the film is (being checked, rendering, done)
   app.get("/api/studio/byo/:id/wait", async (req, res) => {
     const j = await jobOf(req, res); if (!j) return;
+    if (j.unparked) return res.json({ kind: "state", ...state(j.job), text: "Welcome back: Clone8 is picking this film up again (about a minute; its script and narrator are kept). If this chat no longer has the brief, read it again with clone8_scene_brief (part 1 first). Then call clone8_scene_wait for the film's script and write the scene: in parts, clone8_write_scene for the first part and clone8_append_scene for each next one.", images: [] });
     const until = Date.now() + waitFor(req);
     for (;;) {
       const q = await j.sb.from("studio_byo_calls").select("id,kind,tool,status,result,started_at").eq("job_id", j.job.id).is("delivered_at", null).in("kind", ["call", "message"]).order("id", { ascending: true }).limit(20);

@@ -30,8 +30,10 @@ export type Preset = {
 // Examples made Nov 25 2026 on the same models from AI-made people and products (no real person): posters ship with the
 // app (public/explore/), clips sit in the public demo store under explore/.
 const DEMO = "https://n0vjuejp1iev9hnr.public.blob.vercel-storage.com/explore";
-const clipEx = (id: string, from: string, aspect = "3:4") => ({ poster: `/explore/${id}.jpg`, clip: `${DEMO}/${id}.mp4`, aspect, input: `/explore/in-${from}.jpg` });
-const picEx = (id: string, from: string, aspect = "3:4") => ({ poster: `/explore/${id}.jpg`, aspect, input: `/explore/in-${from}.jpg` });
+// `file` names a remade example (round 4 of the UI audit, Nov 28 2026: new AI-made people, so Star in it is not one
+// face in costumes); the first example keeps its own name, so anything still pointing at it is unchanged.
+const clipEx = (id: string, from: string, aspect = "3:4", file = id) => ({ poster: `/explore/${file}.jpg`, clip: `${DEMO}/${file}.mp4`, aspect, input: `/explore/in-${from}.jpg` });
+const picEx = (id: string, from: string, aspect = "3:4", file = id) => ({ poster: `/explore/${file}.jpg`, aspect, input: `/explore/in-${from}.jpg` });
 const PHOTO: PresetInput = { field: "image_url", kind: "image", label: "A photo of you", hint: "One person, face clearly visible, from the waist up or closer." };
 const PRODUCT: PresetInput = { field: "image_url", kind: "image", label: "Your product", hint: "The product on its own, sharp, on a plain background if you have one." };
 const PHOTO_REF: PresetInput = { field: "image_urls", kind: "image", label: "A photo of you", hint: "One person, face clearly visible." };
@@ -52,7 +54,7 @@ export const PRESETS: Preset[] = [
   // ---- video, from a photo of a person ----
   { id: "main-character", title: "Main character", line: "Walk into frame like the film is about you.", output: "video", endpoint: "kling-video/v4.0/image-to-video",
     recipe: { duration: 5, resolution: "1080p", prompt: "The person from the photo walks toward the camera in slow motion down a sunlit city street at golden hour, confident, wind moving their hair and clothes. People on the sidewalk turn to look. The camera tracks backward at eye level, shallow depth of field, warm cinematic film look." },
-    inputs: [PHOTO], groups: ["ai", "characters", "personal"], example: clipEx("main-character", "woman"), added: "2026-11-25" },
+    inputs: [PHOTO], groups: ["ai", "characters", "personal"], example: clipEx("main-character", "ava", "3:4", "main-character-r4"), added: "2026-11-25" },
   { id: "paparazzi", title: "Paparazzi", line: "Out of the car, into a wall of flashes.", output: "video", endpoint: "kling-video/v4.0/image-to-video",
     recipe: { duration: 5, resolution: "1080p", prompt: "The person from the photo steps onto a red carpet at night as dozens of camera flashes go off around them. Photographers crowd the rope and call their name. They pause, glance over their shoulder at the camera and smile. Handheld press-camera feel, bright flash pops, glamorous." },
     inputs: [PHOTO], groups: ["ai", "characters", "personal"], example: clipEx("paparazzi", "man"), added: "2026-11-25" },
@@ -81,10 +83,10 @@ export const PRESETS: Preset[] = [
   // ---- pictures ----
   { id: "action-figure", title: "Action figure", line: "You, boxed as a collectible toy, your name on the card.", output: "image", endpoint: "kling-image/v4.0/edit",
     recipe: { resolution: "2k", aspect_ratio: "3:4", prompt: "Turn the person in @image_1 into a collectible action figure sealed in a retail blister pack. The figure keeps their face, hair and outfit, with small matching accessories in moulded slots beside it. The card backing shows the name \"{text}\" in bold toy-brand lettering. Product photo on a plain background, sharp, glossy plastic." },
-    inputs: [PHOTO_REF], text: { label: "Name on the box", placeholder: "CAPTAIN ALEX", max: 24 }, groups: ["characters", "personal", "ai"], example: picEx("action-figure", "woman"), added: "2026-11-25" },
+    inputs: [PHOTO_REF], text: { label: "Name on the box", placeholder: "CAPTAIN ALEX", max: 24 }, groups: ["characters", "personal", "ai"], example: picEx("action-figure", "ava", "3:4", "action-figure-r4"), added: "2026-11-25" },
   { id: "magazine-cover", title: "Cover star", line: "You on a magazine cover, your title on the masthead.", output: "image", endpoint: "kling-image/v4.0/edit",
     recipe: { resolution: "2k", aspect_ratio: "3:4", prompt: "A high-fashion magazine cover with the person in @image_1 as the cover star, studio portrait. The masthead at the top reads \"{text}\" in large elegant serif letters, with a few short cover lines in smaller type. Glossy print look." },
-    inputs: [PHOTO_REF], text: { label: "Magazine name", placeholder: "VOGUE-ISH", max: 20 }, groups: ["personal", "characters"], example: picEx("magazine-cover", "man"), added: "2026-11-25" },
+    inputs: [PHOTO_REF], text: { label: "Magazine name", placeholder: "VOGUE-ISH", max: 20 }, groups: ["personal", "characters"], example: picEx("magazine-cover", "ruth", "3:4", "magazine-cover-r4"), added: "2026-11-25" },
   { id: "thumbnail", title: "Shock thumbnail", line: "A click-me YouTube thumbnail with your words.", output: "image", endpoint: "kling-image/v4.0/edit",
     recipe: { resolution: "2k", aspect_ratio: "16:9", prompt: "A YouTube thumbnail: the person in @image_1 at a podcast microphone with a shocked expression, neon-lit studio behind them, and big bold words \"{text}\" with a thick outline beside them. High contrast, saturated, 16:9." },
     inputs: [PHOTO_REF], text: { label: "Thumbnail words", placeholder: "I WAS WRONG", max: 24 }, groups: ["clipping", "personal", "edit"], example: picEx("thumbnail", "man", "16:9"), added: "2026-11-25" },
@@ -93,11 +95,11 @@ export const PRESETS: Preset[] = [
     inputs: [PET_REF], groups: ["characters", "ai"], example: picEx("pet-ceo", "dog"), added: "2026-11-25" },
   { id: "anime-still", title: "Painted anime", line: "You as a soft, hand-painted anime film still.", output: "image", endpoint: "bytedance/seedream/v5.0/pro/edit",
     recipe: { resolution: "2k", aspect_ratio: "3:4", prompt: "Redraw the person in the first picture as a soft hand-painted anime film still: warm afternoon light, a lush green hillside under tall summer clouds, gentle watercolour textures. Keep their face, hair and outfit." },
-    inputs: [PHOTO_REF], groups: ["characters", "stories", "ai"], example: picEx("anime-still", "woman"), added: "2026-11-25" },
+    inputs: [PHOTO_REF], groups: ["characters", "stories", "ai"], example: picEx("anime-still", "ruth", "3:4", "anime-still-r4"), added: "2026-11-25" },
   // ---- Nov 25 2026, second set (owner: fill Explore) ----
   { id: "neon-rain", title: "Neon rain", line: "You, still, as slow-motion rain falls in neon light.", output: "video", endpoint: "kling-video/v4.0/image-to-video",
     recipe: { duration: 5, resolution: "1080p", prompt: "Night falls: the person from the photo stands still on a neon-lit city street as heavy rain falls in slow motion around them, pink and blue neon reflections on the wet ground, they slowly look up into the camera. Cinematic, moody, beautiful." },
-    inputs: [PHOTO], groups: ["ai", "personal"], example: clipEx("neon-rain", "woman"), added: "2026-11-25" },
+    inputs: [PHOTO], groups: ["ai", "personal"], example: clipEx("neon-rain", "kenji", "3:4", "neon-rain-r4"), added: "2026-11-25" },
   { id: "hero-landing", title: "Hero landing", line: "Drop from the sky into a superhero landing.", output: "video", endpoint: "kling-video/v4.0/image-to-video",
     recipe: { duration: 5, resolution: "1080p", prompt: "The person from the photo leaps down from above and lands in a superhero landing on the street, one knee and fist on the ground, cracks spreading through the asphalt and dust blasting outward, then they slowly stand and look into the camera. Epic slow motion." },
     inputs: [PHOTO], groups: ["ai", "personal"], example: clipEx("hero-landing", "man"), added: "2026-11-25" },
@@ -112,13 +114,13 @@ export const PRESETS: Preset[] = [
     inputs: [PRODUCT], groups: ["ads", "ai"], example: clipEx("sneaker-float", "sneaker"), added: "2026-11-25" },
   { id: "headshot", title: "Pro headshot", line: "A clean studio headshot for your profile.", output: "image", endpoint: "bytedance/seedream/v5.0/pro/edit",
     recipe: { resolution: "2k", aspect_ratio: "3:4", prompt: "Professional studio headshot of the person in the first picture for a work profile: navy blazer over a crisp white shirt, soft light grey backdrop, soft key light, friendly confident smile, sharp focus, photorealistic." },
-    inputs: [PHOTO_REF], groups: ["personal"], example: picEx("headshot", "man"), added: "2026-11-25" },
+    inputs: [PHOTO_REF], groups: ["personal"], example: picEx("headshot", "marco", "3:4", "headshot-r4"), added: "2026-11-25" },
   { id: "cartoon-3d", title: "3D cartoon", line: "You as an animated movie character.", output: "image", endpoint: "bytedance/seedream/v5.0/pro/edit",
     recipe: { resolution: "2k", aspect_ratio: "3:4", prompt: "Turn the person in the first picture into a cute stylised 3D animated movie character with big expressive eyes, keeping their hair, outfit and accessories, soft studio lighting, a colourful city background." },
-    inputs: [PHOTO_REF], groups: ["characters", "ai"], example: picEx("cartoon-3d", "woman"), added: "2026-11-25" },
+    inputs: [PHOTO_REF], groups: ["characters", "ai"], example: picEx("cartoon-3d", "kenji", "3:4", "cartoon-3d-r4"), added: "2026-11-25" },
   { id: "album-cover", title: "Album cover", line: "Your own album cover, your title on it.", output: "image", endpoint: "kling-image/v4.0/edit",
     recipe: { resolution: "2k", aspect_ratio: "1:1", prompt: "A square album cover: the person in @image_1 lit in moody red and blue light with film grain, the title \"{text}\" in bold condensed letters across the bottom. Clean, striking, readable text." },
-    inputs: [PHOTO_REF], text: { label: "Album title", placeholder: "AFTER HOURS", max: 24 }, groups: ["personal", "characters"], example: picEx("album-cover", "man", "1:1"), added: "2026-11-25" },
+    inputs: [PHOTO_REF], text: { label: "Album title", placeholder: "AFTER HOURS", max: 24 }, groups: ["personal", "characters"], example: picEx("album-cover", "priya", "1:1", "album-cover-r4"), added: "2026-11-25" },
   { id: "royal-pet", title: "Royal portrait", line: "Your pet as a monarch, in oils.", output: "image", endpoint: "bytedance/seedream/v5.0/pro/edit",
     recipe: { resolution: "2k", aspect_ratio: "3:4", prompt: "A classical oil painting portrait of the animal in the first picture as a royal monarch wearing a red velvet cape with white ermine trim and a small golden crown, in an ornate gilded frame, museum lighting, fine brushwork." },
     inputs: [PET_REF], groups: ["characters"], example: picEx("royal-pet", "dog"), added: "2026-11-25" },
@@ -130,7 +132,7 @@ export const PRESETS: Preset[] = [
     inputs: [{ ...PRODUCT, field: "image_urls" }], text: { label: "Headline", placeholder: "STAY CHARGED", max: 24 }, groups: ["ads"], example: picEx("billboard", "can"), added: "2026-11-25" },
   { id: "comic-panel", title: "Comic hero", line: "You in a comic panel, your words in the bubble.", output: "image", endpoint: "kling-image/v4.0/edit",
     recipe: { resolution: "2k", aspect_ratio: "3:4", prompt: "A comic book page panel of the person in @image_1 as a hero leaping between rooftops at sunset, bold ink lines, halftone dots, vivid colours, a speech bubble that says \"{text}\" in clean comic lettering." },
-    inputs: [PHOTO_REF], text: { label: "Speech bubble", placeholder: "NOT TODAY!", max: 24 }, groups: ["characters"], example: picEx("comic-panel", "woman"), added: "2026-11-25" },
+    inputs: [PHOTO_REF], text: { label: "Speech bubble", placeholder: "NOT TODAY!", max: 24 }, groups: ["characters"], example: picEx("comic-panel", "marco", "3:4", "comic-panel-r4"), added: "2026-11-25" },
   { id: "sneaker-ad", title: "Luxury ad", line: "A calm, premium magazine ad for your product.", output: "image", endpoint: "kling-image/v4.0/edit",
     recipe: { resolution: "2k", aspect_ratio: "3:4", prompt: "A luxury magazine advertisement for the product in @image_1, floating above a calm infinity pool at sunset, minimal layout, the headline \"{text}\" in elegant serif type at the top, premium and calm." },
     inputs: [{ ...PRODUCT, field: "image_urls" }], text: { label: "Headline", placeholder: "WALK SOFTLY", max: 24 }, groups: ["ads"], example: picEx("sneaker-ad", "sneaker"), added: "2026-11-25" },
@@ -168,13 +170,13 @@ export const PRESETS: Preset[] = [
   // ---- batch B: effects on your photo (drafts) ----
   { id: "crash-zoom", title: "Crash zoom", line: "The camera slams in on your face.", output: "video", endpoint: "kling-video/v4.0/image-to-video",
     recipe: V("The camera rushes in from a wide shot to an extreme close-up of the face of the person in the photo in one fast crash zoom, then holds as they raise an eyebrow. Punchy, high energy, like a viral edit."),
-    inputs: [PHOTO], groups: ["ai", "personal"], example: clipEx("crash-zoom", "woman"), added: "2026-11-26" },
+    inputs: [PHOTO], groups: ["ai", "personal"], example: clipEx("crash-zoom", "ruth", "3:4", "crash-zoom-r4"), added: "2026-11-26" },
   { id: "orbit-360", title: "360 orbit", line: "The camera circles all the way around you.", output: "video", endpoint: "kling-video/v4.0/image-to-video",
     recipe: V("The camera orbits a full slow circle around the person in the photo as they stand still and look into the lens at the end. Their face, hair and clothes stay consistent from every angle. Cinematic music-video look."),
     inputs: [PHOTO], groups: ["ai", "characters", "personal"], example: clipEx("orbit-360", "man2"), added: "2026-11-26" },
   { id: "marble-statue", title: "Turn to marble", line: "You turn into a marble statue, crack by crack.", output: "video", endpoint: "kling-video/v4.0/image-to-video",
     recipe: V("The person in the photo slowly turns into a polished white marble statue, starting at their hands and spreading upward with fine cracks and a soft dusty glow, until the whole figure is stone in a museum hall. Smooth, eerie, cinematic."),
-    inputs: [PHOTO], groups: ["ai", "characters"], example: clipEx("marble-statue", "woman"), added: "2026-11-26" },
+    inputs: [PHOTO], groups: ["ai", "characters"], example: clipEx("marble-statue", "marco", "3:4", "marble-statue-r4"), added: "2026-11-26" },
   { id: "paint-melt", title: "Melt into paint", line: "You dissolve into colourful dripping paint.", output: "video", endpoint: "kling-video/v4.0/image-to-video",
     recipe: V("The person in the photo melts into thick, colourful liquid paint that drips and swirls downward in slow motion against a white background, vivid and satisfying."),
     inputs: [PHOTO], groups: ["ai", "characters"], example: clipEx("paint-melt", "woman"), added: "2026-11-26" },
@@ -186,7 +188,7 @@ export const PRESETS: Preset[] = [
     inputs: [PHOTO], groups: ["ai", "personal"], example: clipEx("hair-flip", "woman2"), added: "2026-11-26" },
   { id: "runway-walk", title: "Runway walk", line: "You on a fashion runway, flashes going off.", output: "video", endpoint: "kling-video/v4.0/image-to-video",
     recipe: V("The person in the photo walks confidently down a fashion-show runway toward the camera, an audience on both sides with camera flashes popping, dramatic spotlights. Their face and outfit stay the same."),
-    inputs: [PHOTO], groups: ["ai", "characters", "personal"], example: clipEx("runway-walk", "woman"), added: "2026-11-26" },
+    inputs: [PHOTO], groups: ["ai", "characters", "personal"], example: clipEx("runway-walk", "priya", "3:4", "runway-walk-r4"), added: "2026-11-26" },
   { id: "drone-pullback", title: "City drone pull-back", line: "From you on a rooftop to the whole city at night.", output: "video", endpoint: "kling-video/v4.0/image-to-video",
     recipe: V("The person in the photo stands on a rooftop at night; the camera pulls back and rises like a drone in one smooth move, revealing the glowing city skyline around them. Cinematic, no cuts."),
     inputs: [PHOTO], groups: ["ai", "personal"], example: clipEx("drone-pullback", "woman"), added: "2026-11-26" },
@@ -292,7 +294,7 @@ export function presetsOffered(offered: Set<string>, opts: { admin?: boolean; op
   return PRESETS.filter((p) => offered.has(p.endpoint) && (opts.admin || !!p.example));
 }
 /** What the page gets: never the recipe. */
-export function publicPreset(p: Preset, model: { family: string; title: string } | null) {
+export function publicPreset(p: Preset, model: { family: string; title: string } | null, fromCredits: number | null = null) {
   return { id: p.id, title: p.title, line: p.line, output: p.output, endpoint: p.endpoint, model: model?.family ?? null, inputs: p.inputs, choose: p.choose ?? [], text: p.text ?? null,
-    groups: p.groups, example: p.example ?? null, added: p.added, draft: !p.example };
+    groups: p.groups, example: p.example ?? null, added: p.added, draft: !p.example, from_credits: fromCredits };
 }

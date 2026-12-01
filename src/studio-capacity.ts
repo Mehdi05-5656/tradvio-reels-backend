@@ -10,6 +10,8 @@
 // counts ffmpeg and yt-dlp too) and enough free disk for another download.
 import { statfs, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { currentCostRun, recordCost } from "./studio-costs.js";
+import { BACKEND_USD_MONTH, backendUsdPerSecond } from "./cost-overheads.js";
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 const num = (v: string | undefined, d: number) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
@@ -36,18 +38,34 @@ export class Gate {
   constructor(public slots: number) {}
   get busy() { return this.active; }
   get queued() { return this.waiting.length; }
-  async run<T>(work: () => Promise<T>, onWait?: () => void | Promise<void>): Promise<T> {
+  /** `book: false`: the caller books its own machine time (Captions' render, recordRender). */
+  async run<T>(work: () => Promise<T>, onWait?: () => void | Promise<void>, o: { book?: boolean } = {}): Promise<T> {
     if (this.active >= this.slots) {
       try { await onWait?.(); } catch { /* telling is best effort */ }
       await new Promise<void>((go) => this.waiting.push(go));
     } else this.active++;
+    const t0 = Date.now();
     try { return await work(); }
     finally {
+      if (o.book !== false) bookCutterTime(Date.now() - t0, this.slots);
       const next = this.waiting.shift();
       if (next) next(); // the place passes straight to the next in line
       else this.active--;
     }
   }
+}
+/** The cost ledger (owner, Nov 29 2026: every feature's margin from real costs, 50 % floor): what runs in the cutter
+ *  holds the backend server's CPUs (ffmpeg cuts, renders, joins: Clips, Live Clips, Split screen, Stunts, Reshoot, the
+ *  editor), so its seconds are booked against the run it belongs to (withCostRun) at the server plan's rate, shared by
+ *  the cutter's slots. Outside a run nothing is booked (the day's server bill row covers it, less what runs booked). */
+export function bookCutterTime(ms: number, slots = 1) {
+  const run = currentCostRun(); const s = Math.max(0, ms) / 1000;
+  if (!run || !(s > 0)) return;
+  try {
+    recordCost({ provider: "render", product: "web service tradvio-reels-backend (Pro 2 CPU / 4 GB), cutter time", source: `${run.tool}_cutter`,
+      units: { seconds: Math.round(s * 10) / 10, slots }, usd: (s * backendUsdPerSecond()) / Math.max(1, slots), basis: "estimated",
+      note: `the cutter's share of the $${BACKEND_USD_MONTH} monthly server plan for the seconds this run held it` });
+  } catch { /* the ledger never fails a run */ }
 }
 let gate: Gate | null = null;
 /** The one cutter of this server (clips and captions renders share it). */

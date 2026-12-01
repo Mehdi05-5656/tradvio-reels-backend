@@ -37,7 +37,10 @@ import { startProxyReconcile } from "./proxy-reconcile.js";
 import { startCostOverheads } from "./cost-overheads.js";
 import { startCheckoutWatch } from "./checkout-watch.js";
 import { startDailyMetrics } from "./daily-metrics.js";
+import { refreshTrackerSheet } from "./tracker-sheet.js";
 import { registerFailures, startFailureWatch } from "./failure-watch.js";
+import { startByoParkWatch } from "./byo-park-watch.js";
+import { startMarginWatch } from "./margin-watch.js";
 import { startSourceCheck } from "./source-check.js";
 import { startRecastLoop } from "./studio-recast.js";
 import { startCharacterLoop } from "./studio-characters.js";
@@ -64,6 +67,7 @@ import { registerAutoReplies } from "./studio-autoreply.js";
 import { registerPerformance, startPerformanceLoop } from "./studio-performance-routes.js";
 import { registerOutputAsset } from "./studio-output-asset.js";
 import { registerProducts } from "./studio-products.js";
+import { registerTikTokShop } from "./studio-tiktok-shop.js";
 import { registerHooks } from "./studio-hooks.js";
 import { registerPeople } from "./studio-people.js";
 import { registerCharacters } from "./studio-character-library.js";
@@ -79,6 +83,7 @@ import { registerLiveClips } from "./studio-live-clips.js";
 import { registerAffiliates } from "./studio-affiliates.js";
 import { registerTracker } from "./tracker-routes.js";
 import { registerEditor } from "./studio-editor.js";
+import { registerStudios } from "./studio-studios.js";
 import { flushCosts, initCosts, registerStudioCosts } from "./studio-costs.js";
 import { registerContentPerf, startContentPerfLoop } from "./studio-content-perf-routes.js";
 import { stopGracefully, watchSuccessor } from "./studio-leases.js";
@@ -148,6 +153,7 @@ async function main() {
   registerStudioAdmin(app, getSb); // the owner's Studio admin panel (support@clone8.io only)
   registerCommunity(app, getSb); // Community: the shared library of generative films (off unless STUDIO_COMMUNITY_ENABLED)
   registerEditor(app, getSb); // the editor: a clip's project, saving edits, re-rendering (off unless STUDIO_EDITOR_ENABLED; paying plans)
+  registerStudios(app, getSb); // Editing Studios: multi-track projects, ops, quotes (off unless STUDIO_EDITING_STUDIOS_ENABLED; owner-only unless _OPEN)
   registerLiveClips(app, getSb); // Live Clips: the Streams page and link lookups (off unless STUDIO_LIVE_CLIPS_ENABLED; owner-only unless STUDIO_LIVE_CLIPS_OPEN)
   registerStudioCosts(app, getSb); // the admin panel's Money tab: what Clone8 paid, by vendor, tool and step
   registerContentPerf(app, getSb); // the admin panel's Content tab: the organic accounts posting for Clone8 (STUDIO_CONTENT_PERF_ENABLED)
@@ -168,6 +174,7 @@ async function main() {
   registerPerformance(app, getSb); // performance dashboard of the person's linked accounts, the AI overview, chat suggestions
   registerOutputAsset(app, getSb); // a finished video into the library, so any other tool can take it
   registerHooks(app, getSb); // the Cast (preset AI characters with fixed voices) and Hooks (picture first, then lip-synced lines); owner-only
+  registerTikTokShop(app, getSb, PLANS); // TikTok Shop Content Studio: product link in, shoppable videos out (STUDIO_TIKTOK_SHOP_ENABLED / _OPEN, both off)
   registerProducts(app, getSb); // Products: a product picture, read by Claude, and its shots and animations (owner-only until STUDIO_PRODUCTS_OPEN)
   registerPeople(app, getSb); // who is in a clip: faces for the chat card and the Swap page
   registerCharacters(app, getSb); // the pictures a person uses as characters, most used first
@@ -189,8 +196,10 @@ async function main() {
   startProxyReconcile(getSb); // squares the YouTube proxy's cost with IPRoyal's own daily count (off without IPROYAL_API_TOKEN)
   startCostOverheads(getSb); // Stripe's real fees and the fixed monthly bills, a row each per day (cost-overheads.ts)
   startCheckoutWatch(getSb); // how each Stripe checkout ended and why cards were declined, hourly, read-only (checkout-watch.ts)
-  startDailyMetrics(getSb); // the daily tracker: each Pacific day's funnel, sales, cancels, runs and cost in studio_daily_metrics (daily-metrics.ts)
+  startDailyMetrics(getSb, { after: async (sb, internal) => { await refreshTrackerSheet(sb, internal); } }); // the daily tracker, then the same numbers as a Google Sheet (tracker-sheet.ts); before: the daily tracker: each Pacific day's funnel, sales, cancels, runs and cost in studio_daily_metrics (daily-metrics.ts)
   startFailureWatch(getSb); // emails the owner about every customer failure in any tool (with the full reason and repeats); a daily summary at 07:30 PT
+  startByoParkWatch(getSb); // films written in the person's own Claude that were parked: emails them to continue, expires them after 7 days (credits back)
+  startMarginWatch(getSb); // any paid run of any feature (Clips aside: clips-watch) that ends under the 50 % margin floor is emailed to the owner
   startSourceCheck(); // every Clips source (Twitch, Kick, YouTube) walked from this server every 6 hours; the owner is emailed when one fails (src/source-check.ts)
   startAssistantLoop(getSb); // Studio assistant runs: chains one job per confirmed step
   startSocialLoop(getSb); // reads back post statuses the social webhook left behind

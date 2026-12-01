@@ -29,7 +29,7 @@ test("the plan is cleaned to one shot per reference shot: a missing one is a hol
   assert.equal(p.look, "photoreal"); assert.equal(p.keep_music, true);
   const cost = kagePlanCost(p, analysis, {});
   assert.equal(cost.gen_seconds, 4 + 6 + 6, "2 s, 3 s and 3 s of screen time rendered as 4, 6 and 6 s"); assert.equal(cost.plates, 1);
-  assert.ok(cost.list_usd > 7 && cost.list_usd < 9, `16 s of Seedance at list plus a plate plus Claude (${cost.list_usd})`);
+  assert.ok(cost.list_usd > 4.5 && cost.list_usd < 5.5, `16 s of Seedance at list plus a plate plus Claude (${cost.list_usd})`);
   assert.ok(kageCredits(cost.list_usd, {}, PLANS) > 100, "priced at the premium margin");
 });
 

@@ -1,0 +1,676 @@
+// Clone8 Studio: TikTok Shop Content Studio (docs/tiktok-shop/PLAN.md, owner Nov 30 2026).
+//
+// What it is: a product link in, a batch of shoppable TikTok videos out. The method is the one the owner's reference
+// creators teach (docs/tiktok-shop/RESEARCH.md): take a video that is already selling, turn it into a timed shot plan
+// compressed to 10-15 s, and regenerate it in ONE Seedance reference-to-video call from 2-4 product-only photos, with a
+// new person, a new place and new words. Native sound, cuts written into the prompt, 9:16.
+//
+// The pieces, and what each reuses:
+//   1. Product: a TikTok Shop link is read once through ScrapeCreators (studio-shop.ts); up to 5 product photos go into
+//      the library (the clearest first, Claude reads the first like any product, studio-products.ts), and the listing's
+//      own videos are kept as the first "winners" (probe.shop_kit on the product picture: no migration).
+//   2. Winners: the product's own videos, a keyword search for shoppable videos (last 7 days, 30 s or less), or any
+//      TikTok link the person pastes (brought into the library with the assistant's link import).
+//   3. Plan: Claude reads the winner (a frame a second and its words, heard with the shared speech-to-text) and writes
+//      1-6 variants; each changes the person, the place, the opening and the words so a batch is never near-identical.
+//   4. Make: each variant is an instrument job (options.shop) on the existing runner, so credits, refunds, the cost ledger
+//      and the product check (the clip compared with the product photo; a changed product is not charged) work as for
+//      every other model. The hook line and the AI-generated note are laid over the clip afterwards (libass), never
+//      generated into the picture (models garble text).
+//
+// Owner's decisions (Nov 30 2026): follow the method, not TikTok's rule pages; no AI doctors or other professionals in
+// uniform (the writer never casts them); presenter words, never "I've used it for weeks"; the AI-generated note is a
+// default the person can switch off. Prices: the provider's self-serve Seedance rates at the 50 % floor, by quality.
+//
+// Switches: STUDIO_TIKTOK_SHOP_ENABLED (admins see it) and STUDIO_TIKTOK_SHOP_OPEN (everyone). Both off by default.
+import type { Express, Request, Response } from "express";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { isStudioAdmin } from "./studio-admin-auth.js";
+import { claudeJson } from "./studio-clips.js";
+import { recordCost } from "./studio-costs.js";
+import { castById, castFor, publicCast } from "./studio-cast.js";
+import { describeProduct, loadImage, normalFacts, productOf, saveFacts, storeImage } from "./studio-products.js";
+import { CATEGORY_LABEL, type ProductFacts } from "./studio-product-looks.js";
+import { imageSize, productImages, readTikTokProduct, resolveTikTokShopLink, tiktokShopCanonical, isTikTokShopUrl, ShopError } from "./studio-shop.js";
+import { instrumentCredits, listPrice } from "./studio-instruments.js";
+import { safeUrl } from "./text-bot/intake.js";
+import { command } from "./video-render.js";
+import { assFilter } from "./studio-caption-video.js";
+import { OVERHEAD, type PlanLike } from "./studio-pricing.js";
+
+type Env = Record<string, string | undefined>;
+type Deps = { env?: Env; log?: (line: string) => void; fetch?: typeof fetch };
+export class ShopStudioError extends Error { constructor(public code: string, message = code, public status = 400) { super(message); } }
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const clean = (v: unknown, max: number) => String(v ?? "").replace(/[\u0000-\u001f\u007f​-‏‪-‮⁦-⁩]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
+const MODEL = (env: Env) => env.STUDIO_TIKTOK_SHOP_MODEL || "claude-sonnet-5-5";
+
+export const shopStudioEnabled = (env: Env = process.env) => env.STUDIO_TIKTOK_SHOP_ENABLED === "true" || env.STUDIO_TIKTOK_SHOP_OPEN === "true";
+export const shopStudioOpen = (env: Env = process.env) => env.STUDIO_TIKTOK_SHOP_OPEN === "true";
+
+// ---------------------------------------------------------------------------------------------------
+// Formats, qualities, lengths
+// ---------------------------------------------------------------------------------------------------
+export type ShopFormatId = "remake" | "pov" | "presenter" | "unbox" | "fitcheck";
+export type ShopFormat = { id: ShopFormatId; title: string; promise: string; detail: string; needs_source: boolean; uses_cast: boolean; apparel_only?: boolean; default_seconds: ShopSeconds; recipe: string };
+/** The words on the page sell the outcome first (owner: "better keywords, more psychologically dominant text"). */
+export const SHOP_FORMATS: ShopFormat[] = [
+  { id: "remake", title: "Remake a winner", promise: "Already proven to sell. Now it's yours.", detail: "Pick a video that's selling right now. We keep its beats and swap in your product, a new face, a new room and new words.", needs_source: true, uses_cast: false, default_seconds: 15,
+    recipe: "Follow the reference video's shot order, framing, pacing and quick hard cuts beat for beat, compressed to the length asked. Everything else is new: the person, the room and the words." },
+  { id: "pov", title: "Hold & show", promise: "The format top affiliates post 10 times a day.", detail: "First-person hands pick up your product, turn it to the light, open it and show what matters. Feels filmed on a phone.", needs_source: false, uses_cast: false, default_seconds: 12,
+    recipe: "First-person point of view: the camera is the viewer's own eyes and phone. Only hands and forearms are seen. The hands pick the product up, turn it slowly to the light, show the label up close, then use or open it the way the real product is used." },
+  { id: "presenter", title: "Presenter", promise: "A face that sells, without you on camera.", detail: "A Clone8 cast member holds your product and sells it to camera in a real place: car, kitchen, bathroom, desk.", needs_source: false, uses_cast: true, default_seconds: 12,
+    recipe: "Selfie-style talking video: the person holds the phone at arm's length or it rests on a dashboard or counter, speaks straight to camera, holds the product up beside their face, turns it to show the label, and uses it once." },
+  { id: "unbox", title: "Unbox it", promise: "Curiosity is the hook. The reveal is the sale.", detail: "Hands open the package on a real table and reveal your product, ASMR close-ups, no face.", needs_source: false, uses_cast: false, default_seconds: 12,
+    recipe: "Unboxing on a real table, hands only, close and slightly overhead: the package is opened, the product is lifted out and revealed, turned to the light, set down hero-centred. Crisp ASMR sounds of the packaging." },
+  { id: "fitcheck", title: "Fit check", promise: "Mirror try-on: the outfit from every angle.", detail: "A mirror selfie try-on that shows the fit, the fabric and the turn. For clothes, shoes and accessories.", needs_source: false, uses_cast: false, apparel_only: true, default_seconds: 12,
+    recipe: "Mirror selfie try-on in a bedroom or fitting room: the person wears the product, holds the phone in the mirror, turns to show the front, the side and the back, then a close-up of the fabric or detail." },
+];
+export const formatById = (id: unknown) => SHOP_FORMATS.find((f) => f.id === id) ?? null;
+export type ShopSeconds = 10 | 12 | 15;
+export const SHOP_SECONDS: ShopSeconds[] = [10, 12, 15];
+export type ShopQualityId = "draft" | "standard" | "best";
+export type ShopQuality = { id: ShopQualityId; title: string; line: string; endpoint: string; resolution: "480p" | "720p" };
+/** Owner (Nov 30 2026): 720p is the default; credits move with the quality the person picks. */
+export const SHOP_QUALITIES: ShopQuality[] = [
+  { id: "draft", title: "Fast", line: "480p. Cheapest, softer picture. Good for testing many hooks.", endpoint: "bytedance/seedance-2.0/reference-to-video", resolution: "480p" },
+  { id: "standard", title: "Standard", line: "720p. The sharpness TikTok shows best.", endpoint: "bytedance/seedance-2.0/reference-to-video", resolution: "720p" },
+  { id: "best", title: "Best", line: "720p on the newest engine. Steadier hands, truer labels.", endpoint: "bytedance/seedance-2.5/reference-to-video", resolution: "720p" },
+];
+export const qualityById = (id: unknown) => SHOP_QUALITIES.find((q) => q.id === id) ?? SHOP_QUALITIES[1];
+export const SHOP_LIMITS = { refs: 4, photos_kept: 5, variants: 6, source_seconds: 90, words: 60 };
+/** Words a person says naturally in `seconds` (about 2.4 a second, leaving room to breathe and show the product). */
+export const wordBudget = (seconds: number) => Math.floor(seconds * 2.4);
+/** A spoken line cut back to whole sentences inside the budget (never mid-sentence). */
+export function fitLine(line: string, seconds: number): string {
+  const max = wordBudget(seconds), words = line.split(/\s+/).filter(Boolean);
+  if (words.length <= max) return line;
+  const sentences = line.match(/[^.!?]+[.!?]+["\u201d]?\s*/g) ?? [line];
+  let out = "";
+  for (const x of sentences) { const next = (out + x).trim(); if (next.split(/\s+/).length > max) break; out = next + " "; }
+  return out.trim() || words.slice(0, max).join(" ");
+}
+
+/** What a run costs us and what it sells for (the provider's rate card, at Seedance's margin, the 50 % floor). */
+export function shopPrice(plans: PlanLike[], quality: ShopQuality, seconds: number, withVideo: boolean, env: Env = process.env): { usd: number; credits: number } {
+  const p = listPrice(quality.endpoint);
+  if (!p) throw new ShopStudioError("shop_unpriced", "This quality cannot be priced right now", 503);
+  const rate = (withVideo ? p.with_video?.[quality.resolution] : undefined) ?? p.by_resolution?.[quality.resolution] ?? p.usd;
+  const usd = Math.round(rate * seconds * 10000) / 10000;
+  return { usd, credits: instrumentCredits(usd, plans, env, { inst: { id: quality.endpoint, provider: "bytedance", output: "video" } as any, seconds }) };
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The listing: product photos and the listing's own videos (one ScrapeCreators call, ours)
+// ---------------------------------------------------------------------------------------------------
+export type WinnerVideo = { id: string; url: string; author: string | null; title: string | null; views: number | null; likes: number | null; posted_at: string | null; seconds: number | null; cover: string | null; from: "listing" | "search" | "link"; sold?: number | null };
+const num = (v: unknown) => (v == null || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
+const iso = (v: unknown) => { const n = num(v); if (n == null) return typeof v === "string" && !Number.isNaN(Date.parse(v)) ? new Date(v).toISOString() : null; return new Date(n < 1e12 ? n * 1000 : n).toISOString(); };
+/** Every object in a response that looks like a TikTok video (an id plus a play count or a video url). */
+export function videosIn(o: any, from: WinnerVideo["from"], depth = 0, out: WinnerVideo[] = []): WinnerVideo[] {
+  if (!o || typeof o !== "object" || depth > 9) return out;
+  if (Array.isArray(o)) { for (const x of o) videosIn(x, from, depth + 1, out); return out; }
+  const a = o.aweme_info && typeof o.aweme_info === "object" ? o.aweme_info : o;
+  const id = String(a.item_id ?? a.aweme_id ?? a.video_id ?? a.id ?? "").trim();
+  const stats = a.statistics ?? a.stats ?? {};
+  const views = num(a.play_count ?? stats.play_count ?? stats.playCount ?? a.views);
+  const author = clean(a.author_name ?? a.author?.unique_id ?? a.author?.uniqueId ?? a.author?.nickname ?? (typeof a.author === "string" ? a.author : ""), 40) || null;
+  const looksLikeVideo = /^\d{15,21}$/.test(id) && (views != null || a.content_url || a.url || a.video);
+  if (looksLikeVideo && !out.some((v) => v.id === id)) {
+    const durRaw = num(a.duration ?? a.video?.duration ?? a.video_duration);
+    const seconds = durRaw == null ? null : durRaw > 1000 ? Math.round(durRaw / 100) / 10 : durRaw;
+    const cover = [a.cover, a.cover_url, a.video?.cover?.url_list?.[0], a.video?.origin_cover?.url_list?.[0], a.video?.cover].find((c) => typeof c === "string" && /^https:\/\//.test(c)) ?? null;
+    const url = [a.url, a.share_url, a.content_url].find((u) => typeof u === "string" && /^https:\/\/(www\.|m\.|vm\.|vt\.)?tiktok\.com\//.test(u)) ?? (author ? `https://www.tiktok.com/@${author}/video/${id}` : `https://www.tiktok.com/@_/video/${id}`);
+    out.push({ id, url, author, title: clean(a.title ?? a.desc ?? a.description, 140) || null, views, likes: num(a.like_count ?? a.digg_count ?? stats.digg_count ?? stats.diggCount),
+      posted_at: iso(a.upload_time ?? a.create_time ?? a.createTime), seconds, cover, from });
+  }
+  for (const [k, v] of Object.entries(o)) if (v && typeof v === "object" && k !== "author" && k !== "statistics") videosIn(v, from, depth + 1, out);
+  return out;
+}
+/** Units the listing says it has sold (the first number under a sold-count key). */
+export function soldCount(o: any): number | null {
+  let found: number | null = null;
+  const walk = (x: any, d: number) => {
+    if (found != null || !x || typeof x !== "object" || d > 8) return;
+    for (const [k, v] of Object.entries(x)) {
+      if (/^(sold_count|global_sold_count|sold)$/i.test(k) && num(v) != null) { found = num(v); return; }
+      if (v && typeof v === "object") walk(v, d + 1);
+    }
+  };
+  walk(o, 0);
+  return found;
+}
+/** Views a day since it was posted: what "selling right now" can be read as from public numbers. */
+export function heat(v: Pick<WinnerVideo, "views" | "posted_at">, now = Date.now()): number {
+  const days = v.posted_at ? Math.max(0.5, (now - Date.parse(v.posted_at)) / 86_400_000) : 30;
+  return (v.views ?? 0) / days;
+}
+/** Winners first: 30 s or less (when known), posted within `days`, by views a day. */
+export function rankWinners(list: WinnerVideo[], o: { days?: number; maxSeconds?: number; now?: number } = {}): WinnerVideo[] {
+  const now = o.now ?? Date.now(), days = o.days ?? 30, max = o.maxSeconds ?? 30;
+  const seen = new Set<string>();
+  return list.filter((v) => { if (seen.has(v.id)) return false; seen.add(v.id); return true; })
+    .filter((v) => v.seconds == null || v.seconds <= max)
+    .filter((v) => !v.posted_at || now - Date.parse(v.posted_at) <= days * 86_400_000)
+    .sort((a, b) => heat(b, now) - heat(a, now));
+}
+
+async function scrape(deps: Deps, path: string, use: string, userId: string | null): Promise<any> {
+  const env = deps.env ?? process.env, key = env.SCRAPECREATORS_API_KEY;
+  if (!key) throw new ShopStudioError("shop_reader_unavailable", "Reading TikTok isn't set up right now", 503);
+  const r = await (deps.fetch ?? fetch)(`https://api.scrapecreators.com${path}`, { headers: { "x-api-key": key, accept: "application/json" }, signal: AbortSignal.timeout(45_000) }).catch(() => null);
+  recordCost({ job_id: null, user_id: userId, tool: "tiktok_shop", provider: "scrapecreators", product: path.split("?")[0], source: use, units: { calls: 1 }, usd: OVERHEAD.scrapecreators_usd_per_call, basis: "estimated", note: null });
+  if (!r || !r.ok) throw new ShopStudioError("shop_read_failed", "TikTok didn't answer that request. Try again in a moment.", 502);
+  return r.json().catch(() => null);
+}
+/** The brand and the noun of a product name: "BASED white bottle" -> "BASED bottle"; "HydroJug insulated water jug"
+ *  -> "HydroJug jug". Colours, sizes and adjectives are dropped; the first word (usually the brand) and the last stay. */
+export function shortQuery(name: string): string {
+  const w = clean(name, 80).replace(/[()|,]/g, " ").split(/\s+/).filter(Boolean);
+  if (w.length <= 2) return w.join(" ");
+  return `${w[0]} ${w[w.length - 1]}`;
+}
+export async function readListing(deps: Deps, url: string, userId: string | null) {
+  const body = await scrape(deps, `/v1/tiktok/product?url=${encodeURIComponent(tiktokShopCanonical(url))}&region=US`, "shop_listing", userId);
+  const p = readTikTokProduct(body);
+  const out = { ...p, images: productImages(body), videos: videosIn(body, "listing"), sold: soldCount(body) };
+  // what the vendor sent (shape only, no values): the listing's own videos came back empty on the first live imports
+  deps.log?.(`[tiktok-shop] listing read ${JSON.stringify({ images: out.images.length, videos: out.videos.length, sold: out.sold, keys: body && typeof body === "object" ? Object.keys(body).slice(0, 12) : null, related: Array.isArray(body?.related_videos) ? body.related_videos.length : Array.isArray(body?.data?.related_videos) ? body.data.related_videos.length : null })}`);
+  return out;
+}
+/** Shoppable videos for a phrase. The vendor's search takes the words and a region; we filter and rank ourselves. */
+export async function searchWinners(deps: Deps, query: string, userId: string | null): Promise<WinnerVideo[]> {
+  const q = clean(query, 80);
+  if (q.length < 2) throw new ShopStudioError("shop_search_empty", "Type what the product is (two words is enough)");
+  const body = await scrape(deps, `/v1/tiktok/search/keyword?query=${encodeURIComponent(q)}&region=US&trim=true`, "shop_search", userId);
+  return videosIn(body, "search");
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The plan: Claude reads the winner (frames + words) and writes the variants
+// ---------------------------------------------------------------------------------------------------
+export type Beat = { from: number; to: number; shot: string };
+export type ShopVariant = { title: string; hook: string; line: string | null; person: string; setting: string; beats: Beat[]; caption: string; sound: string };
+const VARIANT_SCHEMA = {
+  type: "object", additionalProperties: false, required: ["title", "hook", "line", "person", "setting", "beats", "caption", "sound"],
+  properties: {
+    title: { type: "string", description: "2-4 words naming this take, e.g. 'Kitchen counter reveal'" },
+    hook: { type: "string", description: "the on-screen hook for the first 3 seconds, 3-8 words, scroll-stopping (curiosity, surprise or a bold claim about what it does). No prices, no emojis" },
+    line: { type: "string", description: "what the person says, presenter voice ('this…', 'look at…'), never claiming they used it for weeks; empty when nobody speaks" },
+    person: { type: "string", description: "who is on screen: age range, look, hair, clothes and colours, in one sentence; 'hands only' for POV and unboxing. Never a doctor, nurse, lab coat, scrubs, uniform, or a real or famous person" },
+    setting: { type: "string", description: "the real place, in one sentence, different for every variant" },
+    beats: { type: "array", description: "2-6 beats that cover the whole length", items: { type: "object", additionalProperties: false, required: ["from", "to", "shot"], properties: { from: { type: "number" }, to: { type: "number" }, shot: { type: "string", description: "framing + what happens, one sentence" } } } },
+    caption: { type: "string", description: "the TikTok caption: one short line that makes people tap the product, then 3-5 hashtags including #tiktokshop" },
+    sound: { type: "string", description: "the real sounds heard (room tone, the product's own sounds); never music" },
+  },
+};
+// Structured output takes no minItems/maxItems (Claude refuses them, seen Nov 30 2026): counts are capped in code.
+const PLAN_SCHEMA = {
+  type: "object", additionalProperties: false, required: ["read", "variants"],
+  properties: {
+    read: { type: "string", description: "for a remake: the winning video in 2-3 sentences (what happens, why it works); otherwise empty" },
+    variants: { type: "array", description: "exactly the number of variants asked for", items: VARIANT_SCHEMA },
+  },
+};
+/** Beats cleaned to the length: in order, inside 0..seconds, the last one ending exactly at the end. */
+export function cleanBeats(raw: any, seconds: number): Beat[] {
+  const list = (Array.isArray(raw) ? raw : []).map((b: any) => ({ from: Math.max(0, Number(b?.from) || 0), to: Number(b?.to) || 0, shot: clean(b?.shot, 260) }))
+    .filter((b) => b.shot).sort((a, b) => a.from - b.from).slice(0, 8);
+  if (!list.length) return [{ from: 0, to: seconds, shot: "The product in use, shown clearly." }];
+  const out: Beat[] = [];
+  for (let i = 0; i < list.length; i++) {
+    const from = i === 0 ? 0 : out[i - 1].to;
+    let to = i === list.length - 1 ? seconds : Math.min(seconds, Math.max(from + 0.5, list[i].to));
+    if (to >= seconds && i < list.length - 1) to = Math.min(seconds, from + 0.5);
+    out.push({ from: Math.round(from * 10) / 10, to: Math.round(to * 10) / 10, shot: list[i].shot });
+    if (to >= seconds) break;
+  }
+  out[out.length - 1].to = seconds;
+  return out.filter((b) => b.to > b.from);
+}
+/** Professional costumes the writer never casts (owner, Nov 30 2026; see PLAN.md decision 2). */
+const UNIFORM = /\b(doctor|dr\.|physician|nurse|surgeon|dentist|pharmacist|dermatologist|lab ?coat|scrubs|stethoscope|clinic(al)?|medical professional|white coat)\b/gi;
+export function cleanVariant(raw: any, seconds: number, format: ShopFormat): ShopVariant {
+  const person = clean(raw?.person, 300).replace(UNIFORM, "").replace(/\s+/g, " ").trim() || (format.id === "pov" || format.id === "unbox" ? "hands only" : "a friendly person in everyday clothes");
+  const said = clean(raw?.line, 320);
+  const line = said ? fitLine(said, seconds) : null;
+  return {
+    title: clean(raw?.title, 40) || format.title,
+    hook: clean(raw?.hook, 70).replace(/[#@]/g, ""),
+    line: format.id === "pov" || format.id === "unbox" ? (line && line.split(/\s+/).length <= 14 ? line : null) : line,
+    person, setting: clean(raw?.setting, 240) || "a real, lived-in home",
+    beats: cleanBeats(raw?.beats, seconds),
+    caption: clean(raw?.caption, 300),
+    sound: clean(raw?.sound, 160) || "natural room sound and the product's own sounds",
+  };
+}
+
+const PLAN_SYSTEM = `You plan TikTok Shop videos for affiliates and sellers. Each video is ONE AI generation of 10-15 seconds, vertical 9:16, looking like it was filmed on a phone by a real person, with quick hard cuts inside it. You write the plan, not the prompt.
+Rules:
+- The product must stay exactly as in the photos: same shape, size, colour, label and count. Never describe it as bigger, glowing, or doing something it can't.
+- Every variant is clearly different from the others: a different person, a different place, a different first shot and a different hook. A batch must never look like copies.
+- The person: everyday people, believable for the product's buyer. Never a doctor, nurse, dentist, pharmacist, lab coat, scrubs, stethoscope or any uniform of authority, and never a real or famous person.
+- Words spoken are a presenter's: "this…", "look at…", "here's why…". Never "I've used this for weeks" or a personal result.
+- The hook is the most important line: 3-8 words, makes the viewer stop (curiosity, surprise, a bold but true claim about what it does).
+- No prices, discounts, dates or claims of health effects in any words.
+- Beats: 2-6 beats that cover the whole length exactly, each one framing plus action, the product clearly visible in most of them, the label readable at least once.`;
+
+export type PlanInput = { facts: ProductFacts; format: ShopFormat; seconds: ShopSeconds; count: number; notes: string | null; cast: { name: string; line: string } | null;
+  source: { frames: Buffer[]; words: string; seconds: number } | null; photo: { bytes: Buffer; mediaType: string } | null };
+export async function planVariants(deps: Deps & { claude?: (body: any) => Promise<any> }, p: PlanInput, userId: string): Promise<{ read: string | null; variants: ShopVariant[] }> {
+  const env = deps.env ?? process.env;
+  const n = Math.max(1, Math.min(SHOP_LIMITS.variants, Math.floor(p.count) || 1));
+  const f = p.facts;
+  const content: any[] = [];
+  if (p.photo) content.push({ type: "text", text: "The product photo:" }, { type: "image", source: { type: "base64", media_type: p.photo.mediaType, data: p.photo.bytes.toString("base64") } });
+  content.push({ type: "text", text: [
+    `Product: ${f.name} (${CATEGORY_LABEL[f.category] ?? f.category}). ${f.line ?? ""}`.trim(),
+    f.colour ? `Main colour: ${f.colour}.` : null, f.label_text ? `Label words: ${f.label_text}.` : null,
+    `Format: ${p.format.title}. ${p.format.recipe}`,
+    p.cast ? `The person is always ${p.cast.name} (${p.cast.line}); describe their clothes and the place, not their face.` : null,
+    `Length: exactly ${p.seconds} seconds. Write ${n} variant${n === 1 ? "" : "s"}. A spoken line has at most ${wordBudget(p.seconds)} words.`,
+    p.notes ? `The seller's notes (follow them unless they break a rule): ${p.notes}` : null,
+  ].filter(Boolean).join("\n") });
+  if (p.source) {
+    content.push({ type: "text", text: `The winning video to remake (${Math.round(p.source.seconds)} s; ${p.source.frames.length} frames, one a second, in order). Keep its beats, pacing and framing, compressed to ${p.seconds} s. Change the person, the room and every word.` });
+    for (const b of p.source.frames) content.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: b.toString("base64") } });
+    content.push({ type: "text", text: p.source.words ? `What is said in it: "${p.source.words.slice(0, 1500)}". Write new words with the same job (hook, proof, call to action); never reuse its sentences.` : "Nobody speaks in it." });
+  }
+  const out = await (deps.claude ?? ((body: any) => claudeJson({ env, log: deps.log, fetch: deps.fetch } as any, body, "tiktok_shop_plan", userId)))({
+    model: MODEL(env), max_tokens: 4000, system: PLAN_SYSTEM,
+    output_config: { format: { type: "json_schema", schema: PLAN_SCHEMA } }, messages: [{ role: "user", content }],
+  });
+  const variants = (Array.isArray(out?.variants) ? out.variants : []).slice(0, n).map((v: any) => cleanVariant(v, p.seconds, p.format));
+  if (!variants.length) throw new ShopStudioError("shop_plan_failed", "The plan came back empty. Try again.", 502);
+  return { read: p.source ? clean(out?.read, 600) || null : null, variants };
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The prompt (ours, built on the server from the plan; never more than 2,500 characters)
+// ---------------------------------------------------------------------------------------------------
+export function compilePrompt(v: ShopVariant, facts: ProductFacts, format: ShopFormat, seconds: number, o: { remake: boolean; withVideo: boolean; cast: boolean; refs: number }): string {
+  const end = (t: string) => t.trim().replace(/[.;,\s]+$/, "");
+  const product = [facts.name, facts.colour ? `(${facts.colour})` : null, facts.label_text ? `with the label "${facts.label_text.slice(0, 80)}"` : null].filter(Boolean).join(" ");
+  const who = o.cast ? `The person is the one in the first reference image: keep their face, hair and build exactly. They wear: ${end(v.person.replace(/^[A-Z][a-z]+,\s*/, ""))}.` : v.person === "hands only" ? "Only hands and forearms are seen, natural skin, no rings or nail art that hides the product." : `Person: ${end(v.person)}.`;
+  const refs = o.cast ? `the other ${Math.max(1, o.refs)} reference image${o.refs === 1 ? "" : "s"}` : `the ${o.refs > 1 ? `${o.refs} reference images` : "reference image"}`;
+  const head = `Create a ${seconds}-second, 9:16 photorealistic smartphone UGC video${o.remake && o.withVideo ? " matching the reference video's shot order, framing and quick hard cuts" : ", handheld, with quick hard cuts between beats"}. ${format.id === "remake" ? "" : format.recipe}`;
+  const keep = `Preserve the EXACT product from ${refs}: ${product}. Same shape, size, proportions, colour, material, label text and count in every shot; never invent text, logos, glow or extra products.`;
+  const beats = v.beats.map((b) => `${b.from.toFixed(1)}-${b.to.toFixed(1)}s: ${b.shot}`).join("\n");
+  const said = v.line ? `Spoken to camera, in a natural, upbeat American voice, clearly: "${v.line}"` : "Nobody speaks.";
+  const tail = `Sound: ${end(v.sound)}; no music, no narration other than the spoken line. Natural practical movement, realistic contact and gravity, consistent product geometry. No captions, no subtitles, no on-screen text, no watermark, no end card.`;
+  const parts = [head.trim(), who, `Setting: ${end(v.setting)}.`, keep, beats, said, tail];
+  let text = parts.join("\n\n");
+  // over the limit: shorten the beats' words first, then the rest
+  if (text.length > 2500) text = [head.trim(), who, `Setting: ${end(v.setting)}.`, keep, v.beats.map((b) => `${b.from.toFixed(1)}-${b.to.toFixed(1)}s: ${b.shot.slice(0, 140)}`).join("\n"), said, tail].join("\n\n");
+  return text.slice(0, 2500);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Quote: options.shop on an instrument job
+// ---------------------------------------------------------------------------------------------------
+export type ShopRun = { product: string; format: ShopFormatId; quality: ShopQualityId; seconds: ShopSeconds; variant: ShopVariant; source: string | null; closer: boolean; cast: string | null; text: boolean; label: boolean };
+export function cleanRun(raw: any): ShopRun {
+  const o = raw && typeof raw === "object" ? raw : {};
+  const format = formatById(o.format);
+  if (!format) throw new ShopStudioError("shop_format_unknown", "Pick a format");
+  if (!UUID_RE.test(String(o.product ?? ""))) throw new ShopStudioError("shop_product_required", "Add your product first");
+  const seconds = (SHOP_SECONDS as number[]).includes(Number(o.seconds)) ? (Number(o.seconds) as ShopSeconds) : format.default_seconds;
+  const source = UUID_RE.test(String(o.source ?? "")) ? String(o.source) : null;
+  if (format.needs_source && !source) throw new ShopStudioError("shop_source_required", "Pick the winning video to remake");
+  const cast = UUID_RE.test(String(o.cast ?? "")) ? String(o.cast) : null;
+  if (format.uses_cast && !cast) throw new ShopStudioError("shop_cast_required", "Pick who presents it");
+  return { product: String(o.product), format: format.id, quality: qualityById(o.quality).id, seconds, variant: cleanVariant(o.variant, seconds, format), source, closer: !!o.closer && !!source, cast: format.uses_cast ? cast : null, text: o.text !== false, label: o.label !== false };
+}
+/** The request for the instrument quote, and what the job keeps (the runner rebuilds the body from `shop.params`). */
+export async function shopQuoteRequest(sb: SupabaseClient, u: string, options: any) {
+  const run = cleanRun(options?.shop);
+  const format = formatById(run.format)!, quality = qualityById(run.quality);
+  const a = await sb.from("studio_assets").select("id,probe,kind,status").eq("id", run.product).eq("user_id", u).maybeSingle();
+  if (a.error) throw a.error;
+  if (!a.data?.probe?.product) throw new ShopStudioError("shop_product_not_found", "That product is not in your library", 404);
+  const facts = normalFacts(a.data.probe.product);
+  if (format.apparel_only && !["fashion", "footwear", "accessories", "jewellery"].includes(String(facts.category))) throw new ShopStudioError("shop_format_not_for_product", `${format.title} is made for clothes, shoes and accessories`);
+  const kit = a.data.probe.shop_kit ?? {};
+  const refs = [...new Set([run.product, ...((Array.isArray(kit.refs) ? kit.refs : []) as string[])].filter((x) => UUID_RE.test(String(x))))].slice(0, SHOP_LIMITS.refs);
+  const images = run.cast ? [run.cast, ...refs].slice(0, 9) : refs;
+  const inputs: Record<string, string[]> = { image_urls: images };
+  if (run.closer && run.source) inputs.video_urls = [run.source];
+  const prompt = compilePrompt(run.variant, facts, format, run.seconds, { remake: format.id === "remake", withVideo: !!inputs.video_urls, cast: !!run.cast, refs: refs.length });
+  const params = { prompt, duration: run.seconds, resolution: quality.resolution, aspect_ratio: "9:16", generate_audio: true };
+  return {
+    run, format, quality, facts,
+    req: { endpoint: quality.endpoint, params, inputs },
+    keep: { shop: { ...run, params, title: run.variant.title }, product: run.product, look_title: `${format.title}: ${run.variant.title}`.slice(0, 60) },
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------
+// After the clip renders (the instrument runner calls this after the product check): the hook line and the AI note
+// ---------------------------------------------------------------------------------------------------
+const esc = (s: string) => s.replace(/[{}\\]/g, "").replace(/\n/g, " ");
+/** TikTok's own text look: bold white with a black edge, upper third, the hook for its first seconds (only when the
+ *  person switches words on: owner, Nov 30 2026, "not sure why we have text by default"). The AI note sits at the foot
+ *  for the whole clip in a dark pill (44 px), large enough to read on a phone (it was 30 px at 75 % white: unreadable).
+ *  Sized on a 1080x1920 canvas (libass scales it to the clip). */
+export function shopOverlayAss(hook: string | null, label: boolean, seconds: number): string | null {
+  if (!hook && !label) return null;
+  const t = (s: number) => { const m = Math.floor(s / 60), r = s - m * 60; return `0:${String(m).padStart(2, "0")}:${r.toFixed(2).padStart(5, "0")}`; };
+  const ev = [
+    hook ? `Dialogue: 0,${t(0)},${t(Math.min(seconds, 3.2))},Hook,,0,0,0,,{\\fad(80,200)}${esc(hook)}` : null,
+    label ? `Dialogue: 0,${t(0)},${t(seconds)},Note,,0,0,0,,AI-generated` : null,
+  ].filter(Boolean);
+  return ["[Script Info]", "ScriptType: v4.00+", "PlayResX: 1080", "PlayResY: 1920", "WrapStyle: 0", "ScaledBorderAndShadow: yes", "",
+    "[V4+ Styles]", "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+    "Style: Hook,Montserrat ExtraBold,74,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,6,0,8,110,110,430,1",
+    "Style: Note,Poppins SemiBold,44,&H00FFFFFF,&H00FFFFFF,&H70000000,&H70000000,0,0,0,0,100,100,1,0,3,10,0,2,60,60,96,1", "",
+    "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text", ...ev, ""].join("\n");
+}
+/** Burns the overlay into the clip in place. Never throws: a clip without its text is still the person's clip. */
+export async function finishShopVideo(deps: Deps & { run?: (args: string[]) => Promise<unknown> }, job: any, file: string, seconds: number): Promise<boolean> {
+  const env = deps.env ?? process.env, log = deps.log ?? (() => undefined), s = job?.options?.shop ?? {};
+  // words on screen are opt-in (text: true); the AI note stays on unless switched off
+  const ass = shopOverlayAss(s.text === true ? clean(s.variant?.hook, 70) || null : null, s.label !== false, seconds);
+  if (!ass || !(seconds > 0)) return false;
+  const dir = await mkdtemp(join(tmpdir(), "studio-shop-"));
+  try {
+    const a = join(dir, "o.ass"), out = join(dir, "out.mp4");
+    await writeFile(a, ass);
+    await (deps.run ?? ((args: string[]) => command("ffmpeg", args, undefined, 300_000)))(["-v", "error", "-nostdin", "-y", "-i", file, "-vf", assFilter(a, env), "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-c:a", "copy", "-movflags", "+faststart", out]);
+    await writeFile(file, await readFile(out));
+    return true;
+  } catch (e: any) { log(`[tiktok-shop] overlay skipped ${JSON.stringify({ job: job?.id, error: String(e?.message ?? e).slice(0, 160) })}`); return false; }
+  finally { await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The words check (tests Nov 30 2026: Seedance's own sound added "Is that yours?" to a silent video and a garbled extra
+// sentence to a spoken one). Heard with the shared speech-to-text (about $0.0001 a second, ours).
+// ---------------------------------------------------------------------------------------------------
+const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9' ]+/g, " ").split(/\s+/).filter(Boolean);
+/** How the heard words compare with the planned line: share of heard words that were planned, and of planned ones heard. */
+export function speechMatch(planned: string | null, heard: string): { ok: boolean; extra: number; covered: number } {
+  const h = norm(heard), p = norm(planned ?? "");
+  if (!p.length) return { ok: h.length === 0, extra: h.length, covered: 1 };
+  const bag = new Set(p), heardSet = new Set(h);
+  const extra = h.filter((w) => !bag.has(w)).length;
+  const covered = p.filter((w) => heardSet.has(w)).length / p.length;
+  return { ok: covered >= 0.8 && extra <= Math.max(2, Math.round(p.length * 0.15)), extra, covered: Math.round(covered * 100) / 100 };
+}
+export type SpeechCheck = { ok: boolean; heard: string; fixed?: "sound_bed" | null };
+/** Hears the clip. Nobody should speak but someone did: the sound is replaced by a matched sound bed (the person keeps a
+ *  clean clip). Words that drifted from the plan: `ok: false`, and the runner does not charge for it. Never throws. */
+export async function checkShopSpeech(deps: Deps & { hear?: (audio: Buffer, seconds: number) => Promise<string>; bed?: (text: string, seconds: number) => Promise<Buffer>; run?: (args: string[]) => Promise<unknown> }, job: any, file: string, seconds: number): Promise<SpeechCheck | null> {
+  const env = deps.env ?? process.env, log = deps.log ?? (() => undefined), s = job?.options?.shop ?? {};
+  if (!(seconds > 0) || (!deps.hear && !env.ELEVENLABS_API_KEY && !env.GROQ_API_KEY)) return null;
+  const dir = await mkdtemp(join(tmpdir(), "studio-shop-words-"));
+  const run = deps.run ?? ((args: string[]) => command("ffmpeg", args, undefined, 120_000));
+  try {
+    const mp3 = join(dir, "a.mp3");
+    await run(["-v", "error", "-nostdin", "-y", "-i", file, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "48k", mp3]);
+    const heard = await (deps.hear ?? (async (audio: Buffer, secs: number) => { const { hearAudio } = await import("./studio-stt.js"); return (await hearAudio({ env, fetch: deps.fetch }, { audio, seconds: secs, use: "tiktok_shop_check", userId: job.user_id })).words.map((w) => w.text).join(" "); }))(await readFile(mp3), seconds);
+    const planned = clean(s.variant?.line, 400) || null;
+    const m = speechMatch(planned, heard);
+    if (!planned && !m.ok) {
+      // a silent video that spoke: its sound becomes a clean bed of the planned sounds
+      const text = `${clean(s.variant?.sound, 160) || "quiet room tone"}, natural, no music, no voice`;
+      const bed = await (deps.bed ?? (async (t: string, secs: number) => { const { soundEffect } = await import("./studio-eleven.js"); return soundEffect({ env, log, fetch: deps.fetch } as any, { text: t, duration_seconds: Math.min(22, Math.max(0.5, Math.round(secs * 10) / 10)) }); }))(text, seconds);
+      const a = join(dir, "bed.mp3"), out = join(dir, "out.mp4");
+      await writeFile(a, bed);
+      await run(["-v", "error", "-nostdin", "-y", "-i", file, "-i", a, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-shortest", out]);
+      await writeFile(file, await readFile(out));
+      recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "elevenlabs", product: "sound-effects", source: "tiktok_shop_bed", units: { seconds: Math.round(seconds * 10) / 10 }, usd: Math.round(seconds * 40 * 0.000165 * 10000) / 10000, basis: "estimated", note: "40 credits a second at the Pro rate" });
+      log(`[tiktok-shop] stray words replaced ${JSON.stringify({ job: job.id, heard: heard.slice(0, 80) })}`);
+      return { ok: true, heard, fixed: "sound_bed" };
+    }
+    return { ok: m.ok, heard };
+  } catch (e: any) { log(`[tiktok-shop] words check skipped ${JSON.stringify({ job: job?.id, error: String(e?.message ?? e).slice(0, 160) })}`); return null; }
+  finally { await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Reading a winner for the plan: a frame a second (at most 20) and its words
+// ---------------------------------------------------------------------------------------------------
+async function readSource(sb: SupabaseClient, deps: Deps, u: string, id: string): Promise<{ frames: Buffer[]; words: string; seconds: number }> {
+  const a = await sb.from("studio_assets").select("id,kind,status,object_key,probe").eq("id", id).eq("user_id", u).maybeSingle();
+  if (a.error) throw a.error;
+  if (!a.data || a.data.kind !== "video" || a.data.status !== "ready") throw new ShopStudioError("shop_source_missing", "That video is not in your library yet", 404);
+  const seconds = Number(a.data.probe?.duration) || 0;
+  if (seconds > SHOP_LIMITS.source_seconds) throw new ShopStudioError("shop_source_long", `Pick a video under ${SHOP_LIMITS.source_seconds} s: winners this format copies are short`);
+  const dl = await sb.storage.from("studio-uploads").download(a.data.object_key);
+  if (dl.error || !dl.data) throw new ShopStudioError("shop_source_missing", "That video could not be read", 404);
+  const dir = await mkdtemp(join(tmpdir(), "studio-shop-src-"));
+  try {
+    const file = join(dir, "s.mp4"), mp3 = join(dir, "s.mp3");
+    await writeFile(file, Buffer.from(await dl.data.arrayBuffer()));
+    const step = seconds > 20 ? seconds / 20 : 1;
+    await command("ffmpeg", ["-v", "error", "-nostdin", "-y", "-i", file, "-vf", `fps=${(1 / step).toFixed(4)},scale=384:-2`, "-frames:v", "20", "-q:v", "5", join(dir, "f%02d.jpg")], undefined, 120_000);
+    const frames: Buffer[] = [];
+    for (let i = 1; i <= 20; i++) { try { frames.push(await readFile(join(dir, `f${String(i).padStart(2, "0")}.jpg`))); } catch { break; } }
+    let words = "";
+    const env = deps.env ?? process.env;
+    if (env.ELEVENLABS_API_KEY || env.GROQ_API_KEY) {
+      try {
+        await command("ffmpeg", ["-v", "error", "-nostdin", "-y", "-i", file, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "48k", mp3], undefined, 120_000);
+        const { hearAudio } = await import("./studio-stt.js");
+        const heard = await hearAudio({ env, fetch: deps.fetch }, { audio: await readFile(mp3), seconds, use: "tiktok_shop_source", userId: u });
+        words = heard.words.map((w) => w.text).join(" ");
+      } catch (e: any) { deps.log?.(`[tiktok-shop] words skipped ${String(e?.message ?? e).slice(0, 160)}`); }
+    }
+    return { frames, words, seconds };
+  } finally { await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Routes
+// ---------------------------------------------------------------------------------------------------
+export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, plans: PlanLike[], deps: Deps = {}): void {
+  const env = deps.env ?? process.env, log = deps.log ?? ((l: string) => console.log(l));
+  const d: Deps = { ...deps, env, log };
+  const gate = async (req: Request, res: Response): Promise<string | null> => {
+    const u = req.auth && "user_id" in req.auth ? req.auth.user_id : null;
+    if (!u) { res.status(401).json({ error: "unauthorized" }); return null; }
+    if (!shopStudioEnabled(env) || (!shopStudioOpen(env) && !(await isStudioAdmin(req, sbFn(), env)))) { res.status(404).json({ error: "not_found" }); return null; }
+    return u;
+  };
+  const fail = (res: Response, e: any) => {
+    const code = e?.code ?? null;
+    if (e instanceof ShopStudioError || e instanceof ShopError || (code && typeof e?.status === "number")) return res.status(e.status).json({ error: code, detail: e.message });
+    log(`[tiktok-shop] error ${String(e?.message ?? e).slice(0, 300)}`);
+    return res.status(500).json({ error: "server_error" });
+  };
+  const signedMany = async (sb: SupabaseClient, keys: string[]) => {
+    const out = new Map<string, string>();
+    if (!keys.length) return out;
+    const r = await sb.storage.from("studio-uploads").createSignedUrls(keys, 3600);
+    for (const x of r.data ?? []) if (x.path && x.signedUrl) out.set(x.path, x.signedUrl);
+    return out;
+  };
+  /** A product with its reference photos and its winners, for the page. */
+  const view = async (sb: SupabaseClient, u: string, row: any) => {
+    const kit = row.probe?.shop_kit ?? {};
+    const refIds: string[] = [...new Set([row.id, ...((Array.isArray(kit.refs) ? kit.refs : []) as string[])])].filter((x) => UUID_RE.test(String(x))).slice(0, SHOP_LIMITS.photos_kept + 1);
+    const r = await sb.from("studio_assets").select("id,object_key,status").eq("user_id", u).in("id", refIds);
+    const rows = (r.data ?? []).filter((x: any) => x.status === "ready");
+    const urls = await signedMany(sb, rows.map((x: any) => x.object_key));
+    const photos = refIds.map((id) => rows.find((x: any) => x.id === id)).filter(Boolean).map((x: any) => ({ id: x.id, url: urls.get(x.object_key) ?? null }));
+    const chosen: string[] = (Array.isArray(kit.chosen) ? kit.chosen : refIds.slice(0, SHOP_LIMITS.refs)).filter((x: string) => photos.some((p) => p.id === x));
+    return { ...productOf(row), url: photos[0]?.url ?? null, photos, chosen: chosen.length ? chosen : [row.id], videos: rankWinners(Array.isArray(kit.videos) ? kit.videos : [], { days: 365 }), sold: kit.sold ?? null, read_at: kit.read_at ?? null };
+  };
+
+  app.get("/api/studio/tiktok-shop/config", async (req, res) => {
+    const u = await gate(req, res); if (!u) return;
+    res.setHeader("Cache-Control", "private, no-store");
+    try {
+      const admin = await isStudioAdmin(req, sbFn(), env);
+      const prices = SHOP_QUALITIES.map((q) => ({ id: q.id, title: q.title, line: q.line, resolution: q.resolution, credits: Object.fromEntries(SHOP_SECONDS.map((s) => [s, shopPrice(plans, q, s, false, env).credits])), closer: Object.fromEntries(SHOP_SECONDS.map((s) => [s, shopPrice(plans, q, s, true, env).credits])) }));
+      res.json({ formats: SHOP_FORMATS.map(({ recipe: _r, ...f }) => f), qualities: prices, seconds: SHOP_SECONDS, default_quality: "standard", limits: SHOP_LIMITS,
+        cast: castFor({ admin }).filter((c) => !!c.image).map(publicCast) });
+    } catch (e) { fail(res, e); }
+  });
+
+  // the person's products (the same list as Products), each with its reference photos and its winners
+  app.get("/api/studio/tiktok-shop/products", async (req, res) => {
+    const u = await gate(req, res); if (!u) return;
+    res.setHeader("Cache-Control", "private, no-store");
+    try {
+      const sb = sbFn();
+      const r = await sb.from("studio_assets").select("id,name,object_key,probe,created_at").eq("user_id", u).eq("kind", "image").eq("status", "ready").not("probe->product", "is", null).order("created_at", { ascending: false }).limit(40);
+      if (r.error) throw r.error;
+      res.json({ products: await Promise.all((r.data ?? []).map((row: any) => view(sb, u, row))) });
+    } catch (e) { fail(res, e); }
+  });
+
+  // a TikTok Shop link: its photos into the library, Claude reads the first, its videos kept as winners (one read, ours)
+  app.post("/api/studio/tiktok-shop/products", async (req, res) => {
+    const u = await gate(req, res); if (!u) return;
+    const url = clean(req.body?.url, 1000);
+    if (!safeUrl(url) || !isTikTokShopUrl(url)) return res.status(400).json({ error: "shop_link_invalid", detail: "Paste a TikTok Shop product link (Share › Copy link on the product)" });
+    try {
+      const sb = sbFn(), f = d.fetch ?? fetch;
+      // a short share link (tiktok.com/t/…, vt./vm.) is followed to the product first; the sharer's ids are dropped
+      const product = await resolveTikTokShopLink(url, f);
+      const listing = await readListing(d, product, u);
+      const kept: string[] = [];
+      for (const src of listing.images) {
+        if (kept.length >= SHOP_LIMITS.photos_kept) break;
+        const got = await f(src, { signal: AbortSignal.timeout(30_000) }).catch(() => null);
+        if (!got || !got.ok || !/^image\/(jpeg|png|webp)/i.test(String(got.headers.get("content-type") ?? ""))) continue;
+        const bytes = Buffer.from(await got.arrayBuffer());
+        const size = imageSize(bytes);
+        if (!bytes.length || bytes.length > 20 * 1024 * 1024 || (size && Math.min(size.w, size.h) < 400)) continue;
+        kept.push(await storeImage(sb, u, bytes, `${listing.title ?? "Product"}${kept.length ? ` ${kept.length + 1}` : ""}`));
+      }
+      if (!kept.length) throw new ShopStudioError("product_link_no_picture", "We couldn't find a product photo in that listing. Upload one instead.", 422);
+      const img = await loadImage(sb, u, kept[0]);
+      const facts = normalFacts({ ...(await describeProduct(d, { bytes: img.bytes, mediaType: img.mediaType }, { title: listing.title, text: listing.text }, u)), source_url: product, price: listing.price, shop: true });
+      await saveFacts(sb, u, img.row, facts);
+      const kit = { refs: kept.slice(1), chosen: kept.slice(0, SHOP_LIMITS.refs), videos: listing.videos.slice(0, 40), sold: listing.sold, read_at: new Date().toISOString() };
+      const probe = { ...(img.row.probe ?? {}), product: facts, shop_kit: kit };
+      const up = await sb.from("studio_assets").update({ probe }).eq("id", img.row.id).eq("user_id", u);
+      if (up.error) throw up.error;
+      res.status(201).json({ product: await view(sb, u, { ...img.row, probe }) });
+    } catch (e) { fail(res, e); }
+  });
+
+  // which photos the video is built from (2-4 product-only ones work best; the first is the product's main picture)
+  app.post("/api/studio/tiktok-shop/products/:id/photos", async (req, res) => {
+    const u = await gate(req, res); if (!u) return;
+    try {
+      const sb = sbFn();
+      if (!UUID_RE.test(req.params.id)) throw new ShopStudioError("shop_product_not_found", "No such product", 404);
+      const a = await sb.from("studio_assets").select("id,name,object_key,probe,created_at").eq("id", req.params.id).eq("user_id", u).maybeSingle();
+      if (a.error) throw a.error;
+      if (!a.data?.probe?.product) throw new ShopStudioError("shop_product_not_found", "No such product", 404);
+      const add: string[] = (Array.isArray(req.body?.add) ? req.body.add : []).map(String).filter((x: string) => UUID_RE.test(x)).slice(0, SHOP_LIMITS.photos_kept);
+      if (add.length) {
+        const own = await sb.from("studio_assets").select("id").eq("user_id", u).eq("kind", "image").eq("status", "ready").in("id", add);
+        if (own.error) throw own.error;
+        if ((own.data ?? []).length !== add.length) throw new ShopStudioError("shop_photo_not_found", "Those pictures are not in your library", 404);
+      }
+      const kit = a.data.probe.shop_kit ?? {};
+      const refs = [...new Set([...(Array.isArray(kit.refs) ? kit.refs : []), ...add])].filter((x) => x !== a.data!.id).slice(-SHOP_LIMITS.photos_kept);
+      const all = [a.data.id, ...refs];
+      const chosen: string[] = (Array.isArray(req.body?.chosen) ? req.body.chosen : kit.chosen ?? all).map(String).filter((x: string) => all.includes(x)).slice(0, SHOP_LIMITS.refs);
+      if (!chosen.length) throw new ShopStudioError("shop_photo_required", "Keep at least one photo");
+      const probe = { ...a.data.probe, shop_kit: { ...kit, refs, chosen } };
+      const up = await sb.from("studio_assets").update({ probe }).eq("id", a.data.id).eq("user_id", u);
+      if (up.error) throw up.error;
+      res.json({ product: await view(sb, u, { ...a.data, probe }) });
+    } catch (e) { fail(res, e); }
+  });
+
+  // winners for a product: its listing's videos, plus a search for shoppable videos (last 7 days, 30 s or less)
+  app.post("/api/studio/tiktok-shop/find", async (req, res) => {
+    const u = await gate(req, res); if (!u) return;
+    try {
+      const sb = sbFn();
+      const id = String(req.body?.product ?? "");
+      let listing: WinnerVideo[] = [], name = "";
+      if (UUID_RE.test(id)) {
+        const a = await sb.from("studio_assets").select("probe").eq("id", id).eq("user_id", u).maybeSingle();
+        if (a.error) throw a.error;
+        listing = Array.isArray(a.data?.probe?.shop_kit?.videos) ? a.data!.probe.shop_kit.videos : [];
+        name = clean(a.data?.probe?.product?.name, 60);
+      }
+      const asked = clean(req.body?.query, 80);
+      const query = asked || name.split(/\s+/).slice(0, 4).join(" ");
+      const days = [7, 30, 90].includes(Number(req.body?.days)) ? Number(req.body.days) : 7;
+      const maxSeconds = Number(req.body?.max_seconds) === 60 ? 60 : 30;
+      let found = query ? await searchWinners(d, query, u) : [];
+      // too few for the product's own name (live, Nov 30 2026: "BASED white bottle" found none in 7 days, "BASED bottle"
+      // found 7 in 90): try the brand and the kind of thing, then widen the window, and say what was used
+      let used = query, window = days;
+      if (req.body?.typed !== true && rankWinners([...listing, ...found], { days, maxSeconds }).length < 4) {
+        const short = shortQuery(name);
+        if (short && short.toLowerCase() !== query.toLowerCase()) { const more = await searchWinners(d, short, u).catch(() => []); if (more.length) { found = [...found, ...more]; used = short; } }
+      }
+      for (const w of [30, 90]) { if (window >= w || rankWinners([...listing, ...found], { days: window, maxSeconds }).length >= 4) break; window = w; }
+      res.json({ query: used, days: window, widened: window !== days || used !== query, videos: rankWinners([...listing, ...found], { days: window, maxSeconds }).slice(0, 30) });
+    } catch (e) { fail(res, e); }
+  });
+
+  // a winner into the library (a TikTok link; our cost), so it can be read and used as the remake's reference
+  app.post("/api/studio/tiktok-shop/source", async (req, res) => {
+    const u = await gate(req, res); if (!u) return;
+    const url = clean(req.body?.url, 600);
+    if (!safeUrl(url) || !/^https:\/\/([a-z]+\.)?tiktok\.com\//i.test(url)) return res.status(400).json({ error: "shop_source_invalid", detail: "Paste a TikTok video link" });
+    try {
+      const sb = sbFn();
+      const { importLink } = await import("./studio-assistant.js");
+      // one retry on the vendor's own failure (live, Nov 30 2026: a 500 on a video that read fine 30 s later)
+      const once = () => importLink(sb, { env, fetch: d.fetch, log } as any, u, url, { maxSeconds: SHOP_LIMITS.source_seconds });
+      const a = await once().catch(async (e: any) => {
+        if (e?.code !== "link_fetch_failed" || !/\((5\d\d|0)\)/.test(String(e?.message ?? ""))) throw e;
+        log(`[tiktok-shop] source read failed once, retrying ${JSON.stringify({ error: String(e.message).slice(0, 120) })}`);
+        await new Promise((r) => setTimeout(r, Number(env.STUDIO_TIKTOK_SHOP_RETRY_MS ?? 2500)));
+        return once();
+      });
+      const row = await sb.from("studio_assets").select("id,name,object_key,probe").eq("id", a.asset_id).eq("user_id", u).maybeSingle();
+      const s = row.data ? await sb.storage.from("studio-uploads").createSignedUrl(row.data.object_key, 3600) : null;
+      res.status(201).json({ source: { id: a.asset_id, url: s?.data?.signedUrl ?? null, seconds: Number(row.data?.probe?.duration) || a.seconds || null, from: url } });
+    } catch (e) { fail(res, e); }
+  });
+
+  // a Cast character into the person's library (same as Hooks' route, behind this studio's switch)
+  app.post("/api/studio/tiktok-shop/cast/:id", async (req, res) => {
+    const u = await gate(req, res); if (!u) return;
+    try {
+      const c = castById(req.params.id);
+      if (!c?.image) throw new ShopStudioError("cast_unknown", "No such presenter", 404);
+      const sb = sbFn();
+      const have = await sb.from("studio_assets").select("id").eq("user_id", u).eq("status", "ready").eq("probe->>cast_id", c.id).limit(1);
+      if (have.error) throw have.error;
+      if (have.data?.length) return res.json({ asset_id: have.data[0].id, cast: c.id });
+      const r = await (d.fetch ?? fetch)(c.image, { signal: AbortSignal.timeout(30_000) });
+      if (!r.ok) throw new ShopStudioError("cast_not_ready", "This presenter's picture could not be read", 502);
+      const id = await storeImage(sb, u, Buffer.from(await r.arrayBuffer()), `Character ${c.name}`);
+      const up = await sb.from("studio_assets").update({ probe: { cast_id: c.id, character: true } }).eq("id", id).eq("user_id", u);
+      if (up.error) throw up.error;
+      res.status(201).json({ asset_id: id, cast: c.id });
+    } catch (e) { fail(res, e); }
+  });
+
+  // the plan: 1-6 variants, free (Claude and the speech-to-text are ours)
+  app.post("/api/studio/tiktok-shop/plan", async (req, res) => {
+    const u = await gate(req, res); if (!u) return;
+    try {
+      const sb = sbFn(), b = req.body ?? {};
+      const format = formatById(b.format);
+      if (!format) throw new ShopStudioError("shop_format_unknown", "Pick a format");
+      if (!UUID_RE.test(String(b.product ?? ""))) throw new ShopStudioError("shop_product_required", "Add your product first");
+      const img = await loadImage(sb, u, String(b.product));
+      if (!img.row.probe?.product) throw new ShopStudioError("shop_product_not_found", "That product is not in your library", 404);
+      const facts = normalFacts(img.row.probe.product);
+      const seconds = (SHOP_SECONDS as number[]).includes(Number(b.seconds)) ? (Number(b.seconds) as ShopSeconds) : format.default_seconds;
+      if (format.needs_source && !UUID_RE.test(String(b.source ?? ""))) throw new ShopStudioError("shop_source_required", "Pick the winning video to remake");
+      const source = format.needs_source ? await readSource(sb, d, u, String(b.source)) : null;
+      const cast = format.uses_cast ? castById(b.cast_id) : null;
+      if (format.uses_cast && !cast) throw new ShopStudioError("shop_cast_required", "Pick who presents it");
+      const out = await planVariants(d, { facts, format, seconds, count: Number(b.count) || 3, notes: clean(b.notes, 400) || null, cast: cast ? { name: cast.name, line: cast.line } : null, source, photo: { bytes: img.bytes, mediaType: img.mediaType } }, u);
+      res.json({ format: format.id, seconds, ...out });
+    } catch (e) { fail(res, e); }
+  });
+}

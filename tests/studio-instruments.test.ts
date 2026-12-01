@@ -1,4 +1,5 @@
 import test from "node:test";
+import { creditValueFloor as creditValueFloorOf } from "../src/studio-pricing.js";
 import assert from "node:assert/strict";
 import { allInstruments, apiPath, instrumentsEnabled, instrumentById, validateParams, validateInputs, buildBody, tableUnits, tableUsd, listPrice, instrumentCredits, quoteInstrument, outputUrls, publicInstrument, runInstrumentJob, KIND_LABEL, FIRST_CLASS, InstrumentError } from "../src/studio-instruments.js";
 import { PLANS } from "../src/studio.js";
@@ -67,8 +68,8 @@ test("media inputs name library assets by id, single or list, and required media
 });
 
 test("the list-price table knows the published families and prices in seconds or images; credits clear the margin", () => {
-  assert.equal(listPrice("bytedance/seedance-2.5/text-to-video")!.by_resolution!["720p"], 0.463, "Seedance 2.5 by output size; 720p is its default");
-  assert.equal(listPrice("bytedance/seedance-2.5/video-edit")!.by_resolution!["720p"], 0.463, "video edit at its 720p list price (our Oct 30 bills match), not the $0.206 'from' price");
+  assert.equal(listPrice("bytedance/seedance-2.5/text-to-video")!.by_resolution!["720p"], 0.2647, "Seedance 2.5 by output size; 720p is its default (provider rate card, Nov 30 2026)");
+  assert.equal(listPrice("bytedance/seedance-2.5/video-edit")!.by_resolution!["720p"], 0.3264, "video edit at its 720p self-serve rate (provider rate card, Nov 30 2026)");
   assert.deepEqual(listPrice("lightricks/ltx-2.5/text-to-video/pro"), { per: "second", usd: 0.12 });
   assert.equal(listPrice("kling-video/o3/video-edit")!.by_mode!.std, 0.14, "Kling edit is priced by mode (provisional, Nov 2 2026)");
   const klingEdit = allInstruments().find((m) => apiPath(m) === "kling-video/o3/video-edit")!;
@@ -82,8 +83,15 @@ test("the list-price table knows the published families and prices in seconds or
   assert.equal(tableUnits(seedance, {}, null), 5, "the schema default");
   assert.equal(tableUnits(instrumentById("bytedance/seedance-2.5/video-edit", ENV)!, {}, 6.02), 7, "a source's seconds, rounded up with the tenth added");
   assert.equal(tableUnits(soul, { batch_size: 3 }, null), 3);
-  assert.equal(Math.round(tableUsd(seedance, { duration: 10 }, null)! * 1000) / 1000, 4.63, "720p by default");
-  assert.equal(Math.round(tableUsd(seedance, { duration: 10, resolution: "480p" }, null)! * 1000) / 1000, 1.45, "480p is the page's price");
+  assert.equal(Math.round(tableUsd(seedance, { duration: 10 }, null)! * 1000) / 1000, 2.647, "720p by default");
+  assert.equal(Math.round(tableUsd(seedance, { duration: 10, resolution: "480p" }, null)! * 1000) / 1000, 1.177, "480p is the rate card's price");
+  // a reference run bills the "with video input" rate only when a video is among its references
+  const ref20 = instrumentById("bytedance/seedance-2.0/reference-to-video", ENV)!;
+  assert.equal(Math.round(tableUsd(ref20, { duration: 15, resolution: "720p" }, null)! * 1000) / 1000, 2.603, "pictures only");
+  assert.equal(Math.round(tableUsd(ref20, { duration: 15, resolution: "720p" }, null, { videoInput: true })! * 1000) / 1000, 3.192, "with a video reference");
+  // Seedance is sold at the 50 % floor, never the premium tier (Nov 30 2026)
+  const seedCredits = instrumentCredits(2.603, PLANS, {}, { inst: ref20, seconds: 15 });
+  assert.ok(seedCredits * creditValueFloorOf(PLANS) * 0.5 >= 2.603 - 1e-9, `${seedCredits} credits keep Seedance at 50 %`);
   const credits = instrumentCredits(2.06, PLANS, {});
   // margin rule: cost at most half of what the credits earn at the cheapest plan's credit value
   const floor = Math.min(...PLANS.flatMap((p) => [(p.monthly_usd * 0.971 - 0.3) / p.credits, (p.annual_usd_per_month * 0.971 - 0.3) / p.credits]));
@@ -101,12 +109,12 @@ test("a quote prices through the estimate endpoint, falls back to the table, and
   };
   const assets = async (ids: string[]) => new Map(ids.map((id) => [id, id === IMG ? { url: `https://signed/${id}.jpg`, kind: "image", seconds: null } : { url: `https://signed/${id}.mp4`, kind: "video", seconds: 6 }]));
   const q = await quoteInstrument({ fetch: fetchFn, env: ENV }, PLANS, { endpoint: "bytedance/seedance-2.5/image-to-video", params: { prompt: "zoom", duration: 6 }, inputs: { image_url: IMG } }, assets);
-  assert.equal(q.tool, "instrument"); assert.equal(q.options.priced_by, "estimate"); assert.equal(q.options.usd, 2.778, "an estimate under the list table (it may carry our discount) is raised to list"); assert.equal(q.options.units, 6);
+  assert.equal(q.tool, "instrument"); assert.equal(q.options.priced_by, "estimate"); assert.equal(q.options.usd, 1.588, "an estimate under the list table (it may carry our discount) is raised to list"); assert.equal(q.options.units, 6);
   assert.equal(calls[0].body.image_url, `https://signed/${IMG}.jpg`, "the estimate is asked with the real signed inputs");
   assert.ok(q.credits >= 1); assert.match(q.summary, /6 s · \d+/);
   // table fallback
   const t = await quoteInstrument({ fetch: fetchFn, env: ENV }, PLANS, { endpoint: "bytedance/seedance-2.5/text-to-video", params: { prompt: "a dog", duration: 4 } }, assets);
-  assert.equal(t.options.priced_by, "table"); assert.equal(t.options.usd, 1.852);
+  assert.equal(t.options.priced_by, "table"); assert.equal(t.options.usd, 1.059);
   // an image model's summary speaks in images
   const s = await quoteInstrument({ fetch: fetchFn, env: ENV }, PLANS, { endpoint: "higgsfield-ai/soul/v2/standard", params: { prompt: "portrait", batch_size: 4 } }, assets);
   assert.match(s.summary, /^4 images · /);

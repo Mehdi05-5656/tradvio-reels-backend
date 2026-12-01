@@ -16,7 +16,7 @@ import { command } from "./video-render.js";
 import { RecastError, billedUsdOf, sceneCuts, motionScores, trimClip, concatVideos, muxAudio, probeSeconds, probeDimensions, makePoster } from "./studio-recast.js";
 import { hf, outputUrls, listPrice, instrumentDiscount, type InstrumentDeps } from "./studio-instruments.js";
 import { claudeJson, type ClipsDeps } from "./studio-clips.js";
-import { PREMIUM_MARGIN, creditsForCost, studioCosts, type PlanLike } from "./studio-pricing.js";
+import { SEEDANCE_MARGIN, creditsForCost, studioCosts, type PlanLike } from "./studio-pricing.js";
 import type { LibraryHelpers } from "./studio-library.js";
 import { KAGE_REFERENCES, kageReferenceById, kageReferencePosterUrl, kageReferenceVideoUrl } from "./studio-kage-references.js";
 import { claimJob } from "./studio-leases.js";
@@ -186,7 +186,8 @@ export function kagePlanCost(plan: Plan, analysis: Analysis, env: Record<string,
 }
 export function kageCredits(listUsd: number, env: Record<string, string | undefined>, plans: PlanLike[]): number {
   const costs = studioCosts(env, plans);
-  return Math.max(1, costs.credit_floor ? creditsForCost(listUsd, costs.credit_floor, PREMIUM_MARGIN) : Math.ceil(listUsd * 100));
+  // Kage shots are Seedance: sold at Seedance's margin, the 50 % floor (Nov 30 2026), now that its list rate is the real one
+  return Math.max(1, costs.credit_floor ? creditsForCost(listUsd, costs.credit_floor, SEEDANCE_MARGIN) : Math.ceil(listUsd * 100));
 }
 
 // ---------------------------------------------------------------------------------------------------

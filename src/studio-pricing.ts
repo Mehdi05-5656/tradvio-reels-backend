@@ -21,7 +21,10 @@ export const HIGGSFIELD_RATES: Record<"full" | "light", Record<Resolution, numbe
  *  480p is Higgsfield's page; 720p is its list price ($0.4622, open.higgsfield.ai, Oct 30 2026), which our bills match
  *  with whole-second rounding ($12.51 for a 26.03 s piece = 27 s, $8.36 for 17.39 s = 18 s): no discount applies to it.
  *  1080p is the page's $1.137. */
-export const SEEDANCE_EDIT_RATES: Record<Resolution, number> = { "480p": 0.174, "720p": 0.463, "1080p": 1.137 };
+// Seedance 2.5 video edit, the provider's standard self-serve rates (read from its estimate route with our key, Nov 30
+// 2026; they fell from the $0.174 / $0.463 / $1.137 our Oct 30 bills matched). The estimate route answers these models
+// with a rate card, not a number, so this table is what prices are built on.
+export const SEEDANCE_EDIT_RATES: Record<Resolution, number> = { "480p": 0.1387, "720p": 0.3264, "1080p": 0.7858 };
 /** Seedance's own discount, only when the console grants one (its max-discount tier is 30%). The account's Genjutsu
  *  discount (HIGGSFIELD_DISCOUNT) does not reach Seedance: the Oct 30 bills are at list. */
 export function seedanceDiscount(env: Record<string, string | undefined> = process.env): number {
@@ -63,6 +66,10 @@ export function higgsfieldDiscount(env: Record<string, string | undefined> = pro
  *  30 seconds of its output would cost a person PREMIUM_30S_USD or more at the standard margin, even on the plan with
  *  the cheapest credits. Premium models are sold at PREMIUM_MARGIN; everything else at MARGIN_TARGET. */
 export const PREMIUM_MARGIN = 0.2, PREMIUM_30S_USD = 10;
+/** Seedance is sold at the house margin, never the premium tier (owner, Nov 30 2026: no feature under the 50 % floor; at
+ *  the corrected rates the premium tier would have left Seedance at 20 %). */
+export const SEEDANCE_MARGIN = MARGIN_TARGET;
+export const isSeedanceEndpoint = (endpoint: string | null | undefined) => /^bytedance\/seedance/.test(String(endpoint ?? ""));
 /** The least a person pays for a credit, before fees: the best-value plan and interval. */
 export function bestGrossPerCredit(plans: PlanLike[]): number {
   return Math.min(...plans.flatMap((p) => [p.monthly_usd / p.credits, p.annual_usd_per_month / p.credits]));

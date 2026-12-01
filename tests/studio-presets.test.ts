@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PRESETS, presetById, presetChoices, presetRequest, presetsOffered, publicPreset, withRecipe, PresetError } from "../src/studio-presets.js";
-import { instrumentsEnabled, instrumentById, validateParams, validateInputs, quoteInstrument } from "../src/studio-instruments.js";
+import { instrumentsEnabled, instrumentById, validateParams, validateInputs, quoteInstrument, presetFromCredits } from "../src/studio-instruments.js";
 import { PLANS } from "../src/studio.js";
 
 const ENV = { HIGGSFIELD_API_KEY: "id:secret", STUDIO_INSTRUMENTS_ENABLED: "true" };
@@ -76,4 +76,19 @@ test("the new models are preview-only: listed and quoted for admins, opened for 
   assert.equal(q.options.endpoint, "clone8/halo/text-to-video");
   assert.equal(q.options.priced_by, "table");
   assert.equal(q.options.usd, 0.4);
+});
+
+test("a preset's starting price is its list price, for every offered preset, text ones included", async () => {
+  const env = { ...ENV, STUDIO_INSTRUMENTS_PREVIEW_OPEN: "true" };
+  const priced = PRESETS.filter((p) => instrumentById(p.endpoint, env, { preview: true }));
+  for (const p of priced) {
+    const from = presetFromCredits(p, PLANS, env, { preview: true });
+    assert.ok(from != null && from > 0, `${p.id} has a starting price`);
+  }
+  // the same number a quote gives when the platform has no estimate (table pricing), so "from" is never above a quote
+  const p = presetById("magazine-cover")!;
+  const deps = { env, log: () => undefined, fetch: (async () => { throw new Error("offline"); }) as any };
+  const q = await quoteInstrument(deps as any, PLANS, presetRequest(p, { inputs: { image_urls: [IMG] }, params: { text: "VOGUE-ISH" } }), async () => new Map([[IMG, { url: "https://x/y.jpg", kind: "image", seconds: null }]]), { preview: true });
+  assert.equal(presetFromCredits(p, PLANS, env, { preview: true }), q.credits);
+  assert.equal(publicPreset(p, null, 8).from_credits, 8);
 });

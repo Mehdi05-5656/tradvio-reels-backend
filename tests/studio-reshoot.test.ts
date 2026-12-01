@@ -47,29 +47,29 @@ test("engines: a close face goes to the edit model, a wide or overhead camera to
   assert.equal(engineFor({ ...NO_CHANGE, angle: "wide", move: "orbit" }), "seedance_move", "a move wins over the angle");
 });
 
-test("price: 45 credits a second on the expensive engine (premium tier, a quarter retried), 10 on the cheap one; the worked example is 775", () => {
-  assert.equal(engineUsdPerSecond("seedance_edit", {}), 0.463);
+test("price: 51 credits a second on the expensive engine (the 50 % floor, a quarter retried), 10 on the cheap one; the worked example is 865", () => {
+  assert.equal(engineUsdPerSecond("seedance_edit", {}), 0.3264);
   assert.equal(engineUsdPerSecond("wan", {}), 0.05);
   assert.equal(engineUsdPerSecond("wan", { STUDIO_RESHOOT_WAN_USD: "0.07" }), 0.07, "the rate can follow the platform's");
-  assert.equal(creditsPerSecondFor("seedance_edit", PLANS, {}), 45);
-  assert.equal(creditsPerSecondFor("seedance_move", PLANS, {}), 45);
+  assert.equal(creditsPerSecondFor("seedance_edit", PLANS, {}), 51);
+  assert.equal(creditsPerSecondFor("seedance_move", PLANS, {}), 51);
   assert.equal(creditsPerSecondFor("wan", PLANS, {}), 10);
   // each rate brings in, at the cheapest credit value, at least its cost with the retry allowance over (1 - margin)
   const floor = creditValueFloor(PLANS);
   for (const [e, share] of [["seedance_edit", 0.25], ["wan", 0.5]] as const) {
-    const usd = engineUsdPerSecond(e, {}) * (1 + share), m = marginForSecond(usd, PLANS);
+    const usd = engineUsdPerSecond(e, {}) * (1 + share), m = e === "wan" ? marginForSecond(usd, PLANS) : 0.5;
     assert.ok(creditsPerSecondFor(e, PLANS, {}) * floor * (1 - m) >= usd - 0.001, `${e}: ${creditsPerSecondFor(e, PLANS, {})} credits for $${usd}/s at ${m}`);
   }
-  assert.equal(marginForSecond(0.463 * 1.25, PLANS), 0.2, "Seedance sits in the premium tier");
+  assert.equal(marginForSecond(0.3264 * 1.25, PLANS), 0.2, "by the premium rule Seedance would be at 20 %; it is sold at the 50 % floor instead (Nov 30 2026)");
   assert.equal(billedSeconds({ start: 0, end: 8.03 }, "seedance_edit"), 9, "the platform bills the source rounded up");
   assert.equal(billedSeconds({ start: 0, end: 5 }, "seedance_edit"), 5);
   assert.equal(billedSeconds({ start: 0, end: 3.2 }, "seedance_edit"), 4, "never under its minimum");
   assert.equal(billedSeconds({ start: 0, end: 5 }, "wan"), 5);
   assert.equal(billedSeconds({ start: 0, end: 10 }, "seedance_move"), 10, "two pieces of 5 s");
   const q = quoteReshoot(OPEN, PLANS, asset(30), { rights: true, shots: SIX });
-  assert.equal(q.credits, 3 * 5 * 45 + 2 * 5 * 10, "three close shots, two wide or overhead, the first kept: 775");
-  assert.equal(q.credits, 775);
-  assert.equal(q.options.cost_usd, Math.round((15 * 0.463 + 10 * 0.05) * 100) / 100);
+  assert.equal(q.credits, 3 * 5 * 51 + 2 * 5 * 10, "three close shots, two wide or overhead, the first kept: 865");
+  assert.equal(q.credits, 865);
+  assert.equal(q.options.cost_usd, Math.round((15 * 0.3264 + 10 * 0.05) * 100) / 100);
   assert.equal(q.summary, "5 of 6 shots re-filmed · 30 s video");
   assert.deepEqual(q.options.shots.map((s: any) => s.engine), [null, "seedance_edit", "wan", "seedance_edit", "wan", "seedance_edit"]);
   assert.equal(q.options.shots[0].credits, 0, "a kept shot costs nothing");
@@ -90,17 +90,17 @@ test("quote: the video has to be the person's, 5 to 60 s, and they have to say i
   assert.equal(look.options.mode, "look");
   assert.ok(look.options.shots.every((s: any) => !s.keep && s.angle === "same" && s.move === "none" && s.light === "golden_hour" && s.engine === "seedance_edit"), "a look never moves the camera");
   assert.equal(look.options.shots[look.options.shots.length - 1].end, 20);
-  assert.equal(look.credits, look.options.shots.reduce((t: number, s: any) => t + s.seconds * 45, 0));
+  assert.equal(look.credits, look.options.shots.reduce((t: number, s: any) => t + s.seconds * 51, 0));
   assert.equal(code(() => quoteReshoot(OPEN, PLANS, asset(20), { rights: true, mode: "look", look: {} })), "reshoot_nothing");
   // the page sends the stretches it showed and priced (cut on the words): the server uses those, so the button's price
   // is the charge. A 20 s take cut on the words at 5, 10.5 and 15.5 s bills 5 + 6 + 5 + 5 = 21 s; cut evenly at 6 and
   // 12 s (what the server did before) it billed 6 + 6 + 8 = 20 s, a price the page never showed.
   const shown = quoteReshoot(OPEN, PLANS, asset(20), { rights: true, mode: "look", look: { place: "snowy mountain ridge" }, shots: [{ start: 0, end: 5 }, { start: 5, end: 10.5 }, { start: 10.5, end: 15.5 }, { start: 15.5, end: 20 }] });
   assert.deepEqual(shown.options.shots.map((s: any) => [s.start, s.end, s.place]), [[0, 5, "snowy mountain ridge"], [5, 10.5, "snowy mountain ridge"], [10.5, 15.5, "snowy mountain ridge"], [15.5, 20, "snowy mountain ridge"]]);
-  assert.equal(shown.credits, 21 * 45);
+  assert.equal(shown.credits, 21 * 51);
   const even = quoteReshoot(OPEN, PLANS, asset(20), { rights: true, mode: "look", look: { place: "x y" } });
   assert.deepEqual(even.options.shots.map((s: any) => s.start), [0, 6, 12], "with no stretches sent, cut evenly");
-  assert.equal(even.credits, 20 * 45);
+  assert.equal(even.credits, 20 * 51);
   assert.equal(code(() => quoteReshoot(OPEN, PLANS, asset(8.03), { rights: true, mode: "look", look: { place: "x y" }, shots: [{ start: 0, end: 2 }, { start: 2, end: 8.03 }] })), "reshoot_shot_short", "the same rules as any edit");
 });
 
@@ -284,7 +284,7 @@ test("a run: a near copy is made again, a refused shot keeps the original and is
   const done = rpc.find((r) => r.name === "studio_complete")!;
   const shots = done.args.p_outputs[0].shots;
   assert.deepEqual(shots.map((s: any) => [s.made, s.tries]), [[false, 0], [true, 2], [true, 1], [true, 1], [false, 1]]);
-  assert.equal(done.args.p_credits_charged, 6 * 45 + 6 * 10 + 8 * 45, "charged for the three that made it; the refused shot goes back");
+  assert.equal(done.args.p_credits_charged, 6 * 51 + 6 * 10 + 8 * 51, "charged for the three that made it; the refused shot goes back");
   assert.ok(done.args.p_credits_charged < job.credits_reserved);
   assert.equal(done.args.p_outputs[0].tool, "reshoot");
   assert.equal(done.args.p_outputs[0].duration, 30);
@@ -308,7 +308,7 @@ test("a run: a request already sent is waited for, not sent again; nothing made 
   const base = { env: {}, log: () => undefined, prepare: async (_u: string, t: string) => writeFile(t, "s"), cut: async (_s: string, _f: number, _t: number, t: string) => writeFile(t, "c"), retime: async (_f: string, _s: number, _z: any, t: string) => writeFile(t, "r"), likeness: async () => 15, check: async () => ({ verdict: "good" as const }), join: async (c: any) => writeFile(c.target, "v") };
   await runReshootJob(a.sb, { ...base, render: async (c) => { seen.push(c.requestId); const f = join(c.dir, "g.mp4"); await writeFile(f, "g"); return { file: f, requestId: c.requestId ?? "new" }; } }, j as any);
   assert.deepEqual(seen, ["req-kept"]);
-  assert.equal(a.rpc.find((r) => r.name === "studio_complete")!.args.p_credits_charged, 6 * 45);
+  assert.equal(a.rpc.find((r) => r.name === "studio_complete")!.args.p_credits_charged, 6 * 51);
 
   const b = fakeSb();
   const out = await runReshootJob(b.sb, { ...base, check: async () => ({ verdict: "broken" }), join: async () => { throw new Error("must not join"); },
@@ -360,7 +360,7 @@ test("costs are written when a render is delivered, not when it is sent (a faile
   await run("completed");
   const rows = bufferedCostsForTests();
   assert.equal(rows.length, 1);
-  assert.deepEqual([rows[0].tool, rows[0].product, rows[0].usd, rows[0].basis, rows[0].ref], ["reshoot", "bytedance/seedance-2.5/video-edit", 6 * 0.463, "list", "req-1"]);
+  assert.deepEqual([rows[0].tool, rows[0].product, rows[0].usd, rows[0].basis, rows[0].ref], ["reshoot", "bytedance/seedance-2.5/video-edit", Math.round(6 * 0.3264 * 10000) / 10000, "list", "req-1"]);
   resetCostsForTests();
 });
 
@@ -407,7 +407,7 @@ test("plan route core: cuts from the words, Claude's choices merged, kept as pla
   assert.ok(fallback.shots[0].keep && fallback.shots.slice(1).every((s) => !s.keep));
   assert.equal(code(() => { throw new ReshootError("x", "y"); }), "x");
   const cfg = reshootConfig({}, PLANS);
-  assert.deepEqual(cfg.credits_per_second, { seedance_edit: 45, seedance_move: 45, wan: 10 });
+  assert.deepEqual(cfg.credits_per_second, { seedance_edit: 51, seedance_move: 51, wan: 10 });
   assert.equal(cfg.limits.max_seconds, 60);
 });
 
@@ -448,7 +448,7 @@ test("switches for moves: the piece length, and Cinema Studio with a named camer
   assert.equal(cinemaMove("orbit", { STUDIO_RESHOOT_CINEMA_ORBIT: "drone-orbit" }), "drone-orbit");
   assert.equal(renderUsdPerSecond("seedance_move", C), 0.206);
   assert.equal(renderUsdPerSecond("seedance_move", {}), engineUsdPerSecond("seedance_move", {}));
-  assert.equal(creditsPerSecondFor("seedance_move", PLANS, C), 45, "the customer's price does not move until a real cost is read");
+  assert.equal(creditsPerSecondFor("seedance_move", PLANS, C), 51, "the customer's price does not move until a real cost is read");
   const body = bodyFor({ engine: "seedance_move", prompt: "p", videoUrl: "v", imageUrls: ["a"], seconds: 8, aspect: "9:16", endpoint: CINEMA_ENDPOINT, camera: "arc-right" });
   assert.deepEqual(body, { prompt: "p", video_urls: ["v"], image_urls: ["a"], duration: 8, resolution: "720p", aspect_ratio: "9:16", generate_audio: false, camera_movement: "arc-right" });
   assert.ok(!("camera_movement" in bodyFor({ engine: "seedance_move", prompt: "p", videoUrl: "v", imageUrls: ["a"], seconds: 4, aspect: "9:16" })));
@@ -475,7 +475,7 @@ test("a run: a piece that stayed on the take's camera is made again on its own; 
   assert.ok(sentA[2].prompt.endsWith(FIRM_WORDS));
   assert.match(sentA[1].prompt, /^Generate a new video that opens on <<<image_1>>>/);
   const doneA = a.rpc.find((r) => r.name === "studio_complete")!;
-  assert.equal(doneA.args.p_credits_charged, 8 * 45, "the extra piece is ours, not the person's");
+  assert.equal(doneA.args.p_credits_charged, 8 * 51, "the extra piece is ours, not the person's");
   const checks = a.rpc.filter((r) => r.name === "studio_renew").map((r) => r.args.p_progress?.move_checks).filter(Boolean).pop();
   assert.deepEqual(checks.map((m: any) => [m.piece, m.try, m.moved]), [[0, 1, true], [1, 1, false], [1, 2, true]]);
   // the free measure catches a piece that kept to the take's camera before Claude is asked
@@ -495,7 +495,7 @@ test("a run: a piece that stayed on the take's camera is made again on its own; 
   assert.deepEqual(sentB.filter((x) => x.key.startsWith(`${J}:0:`)).map((x) => x.key), [`${J}:0:1:0`, `${J}:0:1:1`, `${J}:0:1:1:r1`]);
   const doneB = b.rpc.find((r) => r.name === "studio_complete")!;
   assert.deepEqual(doneB.args.p_outputs[0].shots.map((s: any) => s.made), [false, true, false]);
-  assert.equal(doneB.args.p_credits_charged, 6 * 45, "only the close-up is charged");
+  assert.equal(doneB.args.p_credits_charged, 6 * 51, "only the close-up is charged");
   // the whole move in one render on Cinema Studio: one request, its endpoint and named move
   resetCostsForTests(); resetCutGate();
   const c = fakeSb(), sentC: any[] = [];

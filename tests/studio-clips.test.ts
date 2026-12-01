@@ -484,7 +484,7 @@ test("lean: when two stretches fail every try, the run falls back to the whole v
   assert.equal(whole, 1, "the whole video once");
   assert.ok(tries >= 5, "each stretch is tried five times before giving up");
   const firsts = fresh.filter((f) => !f).length;
-  assert.equal(fresh.filter(Boolean).length, 4 * firsts, "every retry asks the proxy for a fresh session; first tries use the usual one");
+  assert.equal(fresh.filter(Boolean).length, 5 * firsts, "every retry (four, then the rescue try) asks the proxy for a fresh session; first tries use the usual one");
   assert.equal(from.length, 2); assert.ok(from.every((f) => f.endsWith("youtube.mp4")));
 });
 
@@ -939,4 +939,41 @@ test("a cut that came out without its picture: the stretch is fetched again once
   assert.equal(fetched["lean-1"], 2, "the bad stretch fetched once more, not on and on");
   assert.deepEqual(made.sort(), [2, 3]);
   assert.ok(logs.some((l) => /clip 1 of job1 fetched again/.test(l)) && logs.some((l) => /replaced by spare 3/.test(l)));
+});
+
+// Nov 29 2026, run 81b563c4: two stretches timed out at the same second and the run fetched the whole 1080p video
+// (228 MB, $1.43) for two clips, though the proxy was fine a moment later. The lean rescue: one more try each first.
+test("lean rescue: two stretches failing together get one more try each; when they come through, no whole download", async () => {
+  const sb = fakeSb(); sb.t.studio_collections.push({ id: "col1", user_id: U, status: "processing" });
+  const { writeFile } = await import("node:fs/promises");
+  let whole = 0; const calls: Record<string, number> = {}; const from: string[] = []; const logs: string[] = [];
+  const deps: any = { env: { ...ENV, STUDIO_CLIPS_LEAN: "on", STUDIO_CLIPS_STRETCH_RESCUE_MS: "1" }, plans: PLANS, log: (l: string) => logs.push(l), meta: META,
+    download: async (_u: string, target: string) => { whole++; await writeFile(target, "mp4"); },
+    sound: async (_u: string, t: string) => { await writeFile(`${t}.webm`, "opus"); return `${t}.webm`; },
+    // every first round of tries fails (one bad minute); the rescue try comes through
+    stretch: async (_u: string, a: number, _b: number, t: string) => { const k = t.split("/").pop()!; calls[k] = (calls[k] ?? 0) + 1; if (calls[k] <= 5) throw new LinkError("link_fetch_failed", "YouTube took too long to send the video"); await writeFile(`${t}.webm`, "vp9"); return { file: `${t}.webm`, t0: a - 0.5 }; },
+    extractAudio: writeStub, loudness: async () => [], words: async () => ({ words: WORDS, events: [] }), choose,
+    cut: async (ctx: any, m: any) => { from.push(ctx.src.video); return { asset_id: `clip${m.rank}`, bytes: 1e6, seconds: m.end - m.start }; } };
+  assert.equal(await runClipsJob(sb, deps, JOB({ platform: "youtube", url: "https://www.youtube.com/watch?v=L_Guz73e6fw", seconds: 1800 }) as any), "done");
+  assert.equal(whole, 0, logs.filter((l) => /clips\]/.test(l)).join("\n"));
+  assert.equal(from.length, 2, "both clips made"); assert.ok(from.every((f) => /lean-\d\.webm$/.test(f)), "each from its own stretch");
+  assert.deepEqual(Object.values(calls), [6, 6], "five tries, then one rescue try, for each");
+  assert.ok(logs.some((l) => /lean rescue for job1: 2 failed stretch/.test(l)));
+  const timing = logs.find((l) => /\[clips\] timing/.test(l)) ?? "";
+  assert.match(timing, /"fallback":false/, "not counted as a fallback (lean's safety switch)");
+});
+
+test("lean rescue: when the rescue tries fail too, the whole video is fetched once, as before", async () => {
+  const sb = fakeSb(); sb.t.studio_collections.push({ id: "col1", user_id: U, status: "processing" });
+  const { writeFile } = await import("node:fs/promises");
+  let whole = 0, tries = 0; const from: string[] = [];
+  const deps: any = { env: { ...ENV, STUDIO_CLIPS_LEAN: "on", STUDIO_CLIPS_STRETCH_RESCUE_MS: "1" }, plans: PLANS, log: () => {}, meta: META,
+    download: async (_u: string, target: string) => { whole++; await writeFile(target, "mp4"); },
+    sound: async (_u: string, t: string) => { await writeFile(`${t}.webm`, "opus"); return `${t}.webm`; },
+    stretch: async () => { tries++; throw new LinkError("link_blocked", "403"); },
+    extractAudio: writeStub, loudness: async () => [], words: async () => ({ words: WORDS, events: [] }), choose,
+    cut: async (ctx: any, m: any) => { from.push(ctx.src.video); return { asset_id: `clip${m.rank}`, bytes: 1e6, seconds: m.end - m.start }; } };
+  assert.equal(await runClipsJob(sb, deps, JOB({ platform: "youtube", url: "https://www.youtube.com/watch?v=L_Guz73e6fw", seconds: 1800 }) as any), "done");
+  assert.equal(whole, 1); assert.equal(tries, 12, "five tries and a rescue try for each of the two");
+  assert.equal(from.length, 2); assert.ok(from.every((f) => f.endsWith("youtube.mp4")));
 });
