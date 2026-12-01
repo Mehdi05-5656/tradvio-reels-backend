@@ -48,9 +48,12 @@ export const cameraMove = (id: string) => CAMERA_AI_MOVES.find((m) => m.id === i
 
 /** The words sent to the engine for a Move camera edit: a move from the list, or the person's own description of one
  *  (wrapped in the same recipe). Lens moves keep the camera in place, so they skip the travel paragraph. */
-export function cameraPrompt(ask: string, hasText: boolean): string {
+export function cameraPrompt(ask: string, hasText: boolean, opts: { firstFrame?: boolean } = {}): string {
   const m = cameraMove(ask.trim());
   const keep = KEEP_SCENE + (hasText ? " Any text on screen stays where it is." : "");
-  if (m) return `${START_ON_ORIGINAL} Then re-film this exact shot with ${m.path}. ${m.optical ? "" : REAL_CAMERA + " "}${keep}`;
-  return `${START_ON_ORIGINAL} Then re-film this exact shot with a real camera that physically travels: ${ask.trim().replace(/\.?$/, ".")} ${REAL_CAMERA} ${keep}`;
+  // with the first frame passed as a reference picture the take opens on it (demo test Dec 1 2026: zoom 0.98, 1 % shift;
+  // words alone gave 0.97 with a lantern added in front)
+  const START = opts.firstFrame ? START_ON_ORIGINAL.replace("is exactly the first frame of this video:", "is exactly the reference picture, which is the first frame of this video:") : START_ON_ORIGINAL;
+  if (m) return `${START} Then re-film this exact shot with ${m.path}. ${m.optical ? "" : REAL_CAMERA + " "}${keep}`;
+  return `${START} Then re-film this exact shot with a real camera that physically travels: ${ask.trim().replace(/\.?$/, ".")} ${REAL_CAMERA} ${keep}`;
 }
