@@ -47,13 +47,16 @@ export type GenQuote = { engine: Engine; seconds: number; res: Res; usd: number;
 export class GenError extends Error { constructor(public code: string, msg: string) { super(msg); } }
 
 /** The price on the Generate button: our cost and the credits at ≥ 50 % margin at the cheapest credit. */
-export function quoteGen(op: GenOp, seconds: number, plans: PlanLike[], opts: { res?: Res; speed?: Speed } = {}): GenQuote {
+/** Shots shorter than an engine's minimum are generated padded (the shot played forward then back up to the minimum,
+ *  trimmed after) and billed at the minimum: a split-per-shot edit can leave short shots (owner, Dec 1 2026). */
+export const PAD_FLOOR = 0.3;
+export function quoteGen(op: GenOp, seconds: number, plans: PlanLike[], opts: { res?: Res; speed?: Speed; pad?: boolean } = {}): GenQuote {
   const engine = engineFor(op, opts.speed);
   if (!engine) throw new GenError("op_unavailable", "This edit is not available yet");
   const e = ENGINES[engine];
   const want = opts.res ?? (engine === "seedance" ? "480p" : "720p");
   const res: Res = e.res.includes(want) ? want : e.res[0];
-  if (seconds < e.minSec - 1e-6) throw new GenError("too_short", `Pick at least ${e.minSec} seconds`);
+  if (seconds < (opts.pad && op !== "camera" ? PAD_FLOOR : e.minSec) - 1e-6) throw new GenError("too_short", `Pick at least ${e.minSec} seconds`);
   if (seconds > e.maxSec + 1e-6) throw new GenError("too_long", `Pick at most ${e.maxSec} seconds`);
   const usd = Math.round(e.usd(seconds, res) * 10000) / 10000;
   const credits = Math.max(1, creditsForCost(usd, creditValueFloor(plans), MARGIN_TARGET));

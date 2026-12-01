@@ -51,3 +51,11 @@ test("request bodies have the shape each engine accepts; ranges go at 24-30 fps"
   assert.equal((genBody("wan_vace", "u", p, { seconds: 5.06, res: "720p" }, { mask_url: "m" }) as any).num_frames, 81);
   assert.equal(sendFps(16), 24); assert.equal(sendFps(60), 30); assert.equal(sendFps(25), 25); assert.equal(sendFps(null), 30);
 });
+
+test("a short shot from a split edit is priced at the engine's minimum, padded; a camera move is not padded", () => {
+  const q = quoteGen("swap", 1.2, PLANS, { pad: true });
+  assert.equal(q.billed_note, "billed as 3 s"); assert.equal(q.usd, 0.2835);
+  assert.throws(() => quoteGen("swap", 1.2, PLANS), (e: any) => e.code === "too_short");
+  assert.throws(() => quoteGen("swap", 0.2, PLANS, { pad: true }), (e: any) => e.code === "too_short");
+  assert.throws(() => quoteGen("camera", 2, PLANS, { pad: true }), (e: any) => e.code === "too_short");
+});
