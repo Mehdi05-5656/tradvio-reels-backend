@@ -15,7 +15,9 @@ export const REAL_CAMERA = "This is a real camera moving through 3D space, never
  *  dolly out 2.4x tighter), so the edit opened with a jump. With it, Three moves started at zoom 0.94 / 3 % shift. */
 export const START_ON_ORIGINAL = "The first frame of the new video is exactly the first frame of this video: the same camera position, angle, framing and lens, nothing moved, cropped or added. The camera starts from there, completely still for the first instant, and only then begins to move.";
 /** What must not change (every engine prompt that held kept these words). */
-export const KEEP_SCENE = "Keep everything in the scene exactly the same: the people, their faces, hair, clothes, hands, their words, mouths and motion and its timing, every object, the place and the light. Only the camera moves. No new objects, people or text.";
+// "the light, the colours and the sky..." added Dec 1 2026: a demo take drifted a dusk sky from orange to purple
+// mid-move, and orbits grew a warm haze (§8)
+export const KEEP_SCENE = "Keep everything in the scene exactly the same: the people, their faces, hair, clothes, hands, their words, mouths and motion and its timing, every object and the place. The light, the colours and the sky stay exactly as they are in every frame, with no change in brightness, haze or tint. Only the camera moves. No new objects, people or text.";
 
 export const CAMERA_AI_MOVES: CameraAiMove[] = [
   { id: "swing", name: "Three moves", group: "Travel", tested: true, what: "Swing to the side, back to centre, then in close",
