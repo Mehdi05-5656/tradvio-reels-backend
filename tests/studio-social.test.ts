@@ -798,3 +798,45 @@ test("captions v2: the voice comes from the person's best posts (against their o
   assert.ok(japan.multiple! > snacks.multiple!, "#japan sits on their best posts");
   assert.deepEqual(cleanTags(["fyp", "#Viral", "kitkat japan", "#kitkat", "#kitkat", "a", "b", "c", "d"], "instagram"), ["#kitkatjapan", "#kitkat", "#a", "#b", "#c"], "no generic tags, no spaces, no repeats, 5 at most");
 });
+
+test("reschedule many at once (owner, Nov 30 2026): the final schedule is checked as a whole, nothing moves unless it all fits, then each is moved", async () => {
+  const accs = [{ id: "igA", platform: "instagram", username: "brand.a" }, { id: "ttA", platform: "tiktok", username: "brand.a" }];
+  const H = 3600_000, t0 = Math.ceil((Date.now() + 26 * H) / H) * H; // tomorrow-ish, on the hour
+  const post = (i: number, at: number, acc = accs[0], extra: any = {}) => ({ id: `0000000${i}-0000-4000-8000-000000000000`, user_id: ANN, status: "scheduled", provider: "zernio", provider_post_id: `pp${i}`, schedule_at: new Date(at).toISOString(), caption: `c${i}`, platforms: [acc.platform], options: { accounts: [{ ...acc, at: new Date(at).toISOString() }] }, results: [], error: null, ...extra });
+  const tables: Record<string, any[]> = { studio_customers: [{ user_id: ANN, status: "active", plan_id: "studio", billing_interval: "month", social_extra: 0 }], studio_social_profiles: [{ user_id: ANN, provider: "zernio", profile_key: "pk-ann", accounts: accs, webhook_hash: "x" }],
+    studio_social_posts: [post(1, t0), post(2, t0 + H), post(3, t0 + 2 * H), post(4, t0 + 3 * H), post(5, t0 + 90 * 60_000, accs[1])], studio_social_groups: [] };
+  const sb = fakeSb(tables);
+  const updated: any[] = [];
+  const provider: any = { name: "zernio", linking: "per_network", offered: () => ["tiktok", "instagram"], accounts: async () => accs, registerWebhook: async () => undefined, publish: async () => ({}), update: async (_k: string, id: string, change: any) => { updated.push({ id, change }); return null; }, status: async () => null, cancel: async () => undefined };
+  const app = express(); app.use(express.json());
+  app.use((req: any, _res, next) => { req.auth = { user_id: ANN, email: "ann@synthetic.invalid" }; req.profile = { role: "user", user_id: ANN }; next(); });
+  registerSocial(app, () => sb, { env: { ...ENV, STUDIO_SOCIAL_DAILY_PER_ACCOUNT: "6" }, provider, log: () => {} });
+  const server = app.listen(0); await new Promise((r) => server.once("listening", r));
+  const base = `http://127.0.0.1:${(server.address() as any).port}`;
+  const call = async (body: any) => { const r = await fetch(`${base}/api/studio/social/posts/reschedule`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }); return { status: r.status, body: await r.json() }; };
+  const iso = (t: number) => new Date(t).toISOString();
+  try {
+    // shift every Instagram post one hour later: post 1 lands on post 2's old time, which one-at-a-time refused
+    const ok = await call({ moves: [1, 2, 3, 4].map((i) => ({ id: `0000000${i}-0000-4000-8000-000000000000`, schedule_at: iso(t0 + i * H) })) });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body)); assert.equal(ok.body.moved.length, 4); assert.equal(ok.body.failed.length, 0);
+    assert.equal(updated.length, 4); assert.equal(tables.studio_social_posts[0].schedule_at, iso(t0 + H));
+    // the TikTok post (another account) at t0+90 min is not a clash for Instagram
+    // a new time 10 minutes from a post that stays: refused, nothing moved
+    const before = tables.studio_social_posts.map((p) => p.schedule_at);
+    const bad = await call({ moves: [{ id: "00000001-0000-4000-8000-000000000000", schedule_at: iso(t0 + 2 * H + 10 * 60_000) }] });
+    assert.equal(bad.status, 409); assert.match(bad.body.detail, /keep 30 minutes between its posts\. Nothing was moved\./);
+    assert.deepEqual(tables.studio_social_posts.map((p) => p.schedule_at), before); assert.equal(updated.length, 4);
+    // two moved posts too close to each other: refused
+    const both = await call({ moves: [{ id: "00000001-0000-4000-8000-000000000000", schedule_at: iso(t0 + 10 * H) }, { id: "00000002-0000-4000-8000-000000000000", schedule_at: iso(t0 + 10 * H + 5 * 60_000) }] });
+    assert.equal(both.status, 409);
+    // the daily limit (6 here) counts where everything lands
+    tables.studio_social_posts.push(post(6, t0 + 6 * H), post(7, t0 + 7 * H));
+    const day = await call({ moves: [1, 2, 3, 4, 6, 7].map((i, k) => ({ id: `0000000${i}-0000-4000-8000-000000000000`, schedule_at: iso(Math.floor(t0 / 86400_000) * 86400_000 + 86400_000 + k * H) })).concat([{ id: "00000005-0000-4000-8000-000000000000", schedule_at: iso(t0 + 50 * H) }]) });
+    assert.equal(day.status, 200, JSON.stringify(day.body));
+    tables.studio_social_posts.push(post(8, t0 + 30 * H));
+    const over = await call({ moves: [{ id: "00000008-0000-4000-8000-000000000000", schedule_at: iso(Math.floor(t0 / 86400_000) * 86400_000 + 86400_000 + 6 * H + 30 * 60_000) }] });
+    assert.equal(over.status, 429); assert.match(over.body.detail, /over its limit of 6 a day/);
+    // a post that is not waiting, or someone else's: not found
+    assert.equal((await call({ moves: [{ id: "99999999-0000-4000-8000-000000000000", schedule_at: iso(t0 + 40 * H) }] })).status, 404);
+  } finally { server.close(); }
+});

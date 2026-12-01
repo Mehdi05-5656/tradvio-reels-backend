@@ -264,7 +264,7 @@ export async function think(d: BrainDeps, st: ChatState, userText: string, o: { 
         const label = card || !blanked(raw) ? raw : `Option ${i + 1}`;
         const big = { mb: 0 };
         const m = await mediaFor(d, it, marks, big).catch(() => null);
-        if (!m && big.mb) tooBig.push(`${i + 1}. ${label} is ${big.mb} MB, too big to send in a chat (48 MB at most). Watch or download it on Clone8: ${APP_LIBRARY}`);
+        if (!m && big.mb) tooBig.push(`${i + 1}. ${label} is ${big.mb} MB, too big to send in a chat (${it.as === "video" ? 48 : 9} MB at most). Watch or download it on Clone8: ${APP_LIBRARY}`);
         table.push({ n: i + 1, ref: String(card?.ref ?? it.media ?? ""), label });
         if (m) got.push({ ...m, caption: `${i + 1}. ${label}` });
       }

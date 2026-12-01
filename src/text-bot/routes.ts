@@ -38,7 +38,7 @@ export const ACT: Array<[Method, RegExp]> = [
   ["POST", rx("/social/posts")], ["PATCH", rx(`/social/posts/${ID}`)], ["DELETE", rx(`/social/posts/${ID}`)], ["POST", rx(`/social/posts/${ID}/retry`)],
   ["POST", rx("/social/captions/batch")], ["POST", rx(`/automations/${ID}/run`)],
   ["PUT", rx(`/projects/${ID}`)], ["POST", rx(`/projects/${ID}/render`)],
-  ["POST", rx("/autoreply")], ["PATCH", rx("/autoreply/[A-Za-z0-9_-]{1,64}")],
+  ["POST", rx("/autoreply")], ["PATCH", rx("/autoreply/[A-Za-z0-9_-]{1,64}")], ["POST", rx("/social/posts/reschedule")],
 ];
 export type Level = "read" | "light" | "act";
 export const pathOnly = (p: string) => p.split("?")[0].replace(/\/+$/, "");

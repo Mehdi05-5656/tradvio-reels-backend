@@ -18,7 +18,7 @@ export function classify(raw: string): Inbound {
   // "yes 47", "YES47", "y 47", "yes 47 24" (the code, then the count for a large action). A bare "yes" carries no code.
   // the code is two letters (never a number, so it can't be read as a price); a large action adds its count
   // every usual way of saying yes (the owner's "YEA" withdrew a 30-post question, Nov 30 2026)
-  const yes = low.match(/^\/?(?:yes|y|yep|yeah|yea|ya|yah|yup|yuh|yess+|yes please|yes do it|sure|go ahead|do it|proceed|confirm|confirmed|approve|approved|send it|lets go|let's go)(?:[\s,:-]*([bcdfghjkmnpqrstvwxz]{2}))?(?:[\s,:-]+(\d{1,4}))?$/);
+  const yes = low.match(/^\/?(?:yes|y|yep|yeah|yea|ya|yah|yup|yuh|yes please|yes do it|sure|go ahead|do it|proceed|confirm|confirmed|approve|approved)(?:[\s,:-]*([bcdfghjkmnpqrstvwxz]{2}))?(?:[\s,:-]+(\d{1,4}))?$/);
   // ("yes 3" means something else, three of them say: read as words, never as a YES to the whole question)
   if (yes && yes[2] == null) return { kind: "yes", code: yes[1] ? yes[1].toUpperCase() : null, count: null };
   if (/^\/?(?:no|n|nope|don'?t|not now|never ?mind)$/.test(low)) return { kind: "no" };
@@ -30,13 +30,13 @@ export function classify(raw: string): Inbound {
   if (/^(?:\/pause|\/mute|mute)$/.test(low)) return { kind: "pause" };
   // a big question's every post (the question stays: YES still answers it); "list, yes" goes ahead (the list comes too)
   if (/^\/?(?:list|listen|lsit|lis|show (?:me )?(?:all|every ?(?:post|one)|the list)|see (?:all|every ?(?:post|one)|the list)|full list|all posts|show list)$/.test(low)) return { kind: "list" };
-  if (/^\/?(?:list|show (?:me )?(?:the )?list)[\s,.&+-]+(?:then |and )?(?:yes|y|yep|yeah|confirm)$|^(?:yes|y|yep|yeah)[\s,.&+-]+(?:and )?(?:list|show (?:me )?(?:the )?list)$/.test(low)) return { kind: "yes", code: null, count: null, list: true };
+  if (/^\/?(?:list|show (?:me )?(?:the )?list)[\s,.&+-]+(?:then |and )?(?:yes|y|yep|yeah|yea|ya|yup|confirm)$|^(?:yes|y|yep|yeah|yea|ya|yup)[\s,.&+-]+(?:and )?(?:list|show (?:me )?(?:the )?list)$/.test(low)) return { kind: "yes", code: null, count: null, list: true };
   if (/^\/?(?:resume|unmute)$/.test(low)) return { kind: "resume" };
   return { kind: "text", text };
 }
 
 /** One request to a Clone8 route. `body` may hold "{{name.path}}" marks filled from an earlier step's answer. */
-export type Step = { method: "POST" | "PUT" | "PATCH" | "DELETE"; path: string; body?: any; save?: string; label?: string; light?: boolean };
+export type Step = { method: "POST" | "PUT" | "PATCH" | "DELETE"; path: string; body?: any; save?: string; label?: string; light?: boolean; /** a long step (hundreds of moves) */ timeoutMs?: number };
 /** What must still be true when the YES arrives, checked by the executor right before it acts. */
 export type Check =
   | { kind: "post_unchanged"; post_id: string; updated_at: string }

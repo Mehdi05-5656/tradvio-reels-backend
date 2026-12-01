@@ -455,6 +455,7 @@ export async function prepareRespace(ctx: Ctx, a: { account_id: string; times: s
   if (!times.length) throw new ActionError("bad_time", "Give the daily times as HH:MM (24-hour), e.g. 08:00, 11:40, 15:20, 19:00");
   const mins = times.map((t) => Number(t.split(":")[0]) * 60 + Number(t.split(":")[1]));
   if (mins.some((m, i) => i && m - mins[i - 1] < 30)) throw new ActionError("too_close", "The daily times must be at least 30 minutes apart");
+  if (mins.length > 15) throw new ActionError("daily_limit", "An account can post at most 15 times a day");
   const r = await ctx.api.call("GET", "/api/studio/social/posts");
   const mine = ((r.json?.posts ?? []) as any[]).filter((p) => ["scheduled", "queued"].includes(p.status) && p.schedule_at && Array.isArray(p.options?.accounts) && p.options.accounts.some((x: any) => String(x?.id) === String(acc.id)))
     .sort((x, y) => Date.parse(x.schedule_at) - Date.parse(y.schedule_at));
@@ -471,10 +472,13 @@ export async function prepareRespace(ctx: Ctx, a: { account_id: string; times: s
   // posts before the start day stay where they are ("forget today, it starts tomorrow")
   const startAt = at(start, 0);
   list = list.filter((p) => Date.parse(p.schedule_at) >= startAt);
+  // a slot next to a post that stays (shared with other accounts, or before the start) is skipped, not refused
+  const stays = mine.filter((p) => !list.includes(p)).map((p) => Date.parse(p.schedule_at));
+  const [sy, sm, sd] = start.split("-").map(Number);
   const slots: number[] = [];
   for (let d = 0; slots.length < list.length && d < 400; d++) {
-    const day = dayStr(Date.parse(`${start}T12:00:00Z`) + d * 86400_000);
-    for (const m of mins) { const t = at(day, m); if (t - ctx.now >= 12 * 60_000) slots.push(t); if (slots.length >= list.length) break; }
+    const day = new Date(Date.UTC(sy, sm - 1, sd + d)).toISOString().slice(0, 10);
+    for (const m of mins) { const t = at(day, m); if (t - ctx.now >= 12 * 60_000 && !stays.some((x) => Math.abs(x - t) < 30 * 60_000)) slots.push(t); if (slots.length >= list.length) break; }
   }
   const MAX_AHEAD = 90 * 86400_000;
   const fit = slots.filter((t) => t - ctx.now <= MAX_AHEAD).length;
@@ -554,10 +558,8 @@ export async function preparePostChange(ctx: Ctx, a: PostChange & { changes?: Po
     checks.push({ kind: "post_unchanged", post_id: p.id, updated_at: p.updated_at });
     blocks.push({ name: short(p.caption, 60), who: postWho(p), from, to, rest });
   }
-  // moved together: each move ignores the others' old times (they are moving too), so the change itself must keep
-  // each account's posts 30 minutes apart, among the new times and against the posts that stay where they are
-  const movedIds = new Set(steps.map((s) => s.path.split("/").pop()!));
-  if (steps.length > 1) for (const s of steps) if (s.body.schedule_at) s.body.moving_ids = [...movedIds];
+  // the new times keep each account's posts 30 minutes apart, among themselves and against the posts that stay
+  const movedIds = new Set(steps.filter((s) => s.body.schedule_at).map((s) => s.path.split("/").pop()!));
   const gap = 30 * 60_000, seen = new Map<string, number[]>();
   const acctOf = (p: any): string[] => (Array.isArray(p.options?.accounts) && p.options.accounts.length ? p.options.accounts.map((x: any) => String(x?.id ?? x?.platform)) : (p.platforms ?? []).map(String));
   for (const p of all) if (!movedIds.has(p.id) && ["scheduled", "queued"].includes(p.status) && p.schedule_at) for (const k of acctOf(p)) seen.set(k, [...(seen.get(k) ?? []), Date.parse(p.schedule_at)]);
@@ -569,6 +571,17 @@ export async function preparePostChange(ctx: Ctx, a: PostChange & { changes?: Po
       if (hit != null) throw new ActionError("too_close", `"${short(p.caption, 40)}" at ${when(at, ctx.timezone, ctx.now)} would be within 30 minutes of another post on that account (${when(hit, ctx.timezone, ctx.now)}). Pick times at least 30 minutes apart, or move that one too.`);
       seen.set(k, [...(seen.get(k) ?? []), at]);
     }
+  }
+  // and no account goes over 15 a day (UTC days, as the server counts) where the moves land
+  const perDay = new Map<string, number>(), DAY = 86400_000;
+  for (const p of all) if (!movedIds.has(p.id) && ["scheduled", "queued", "sending"].includes(p.status) && p.schedule_at) for (const k of acctOf(p)) { const key = `${k}|${Math.floor(Date.parse(p.schedule_at) / DAY)}`; perDay.set(key, (perDay.get(key) ?? 0) + 1); }
+  for (const s of steps) if (s.body.schedule_at) { const p = all.find((x) => x.id === s.path.split("/").pop()); for (const k of acctOf(p)) { const key = `${k}|${Math.floor(Date.parse(s.body.schedule_at) / DAY)}`; perDay.set(key, (perDay.get(key) ?? 0) + 1); if (perDay.get(key)! > 15) throw new ActionError("daily_limit", `That puts more than 15 posts in one day on one account (${when(s.body.schedule_at, ctx.timezone, ctx.now)}), its daily limit. Spread them over more days.`); } }
+  // several moves go as ONE request the server checks as a whole (spacing and daily limits on the final schedule)
+  // and then applies; a caption or title change stays its own step
+  if (movedIds.size > 1) {
+    const moves = steps.filter((s) => s.body.schedule_at).map((s) => ({ id: s.path.split("/").pop()!, schedule_at: s.body.schedule_at }));
+    const rest = steps.map((s) => { const { schedule_at: _t, ...b2 } = s.body; return { ...s, body: b2 }; }).filter((s) => Object.keys(s.body).length);
+    steps.splice(0, steps.length, { method: "POST", path: "/api/studio/social/posts/reschedule", body: { moves }, label: "move", timeoutMs: 20 * 60_000 }, ...rest);
   }
   const text = blocks.length === 1
     ? [`Change the post to ${blocks[0].who} ("${blocks[0].name}"):`, ...(blocks[0].to ? [`Move it from ${blocks[0].from} to ${blocks[0].to}.`] : []), ...blocks[0].rest]
@@ -683,7 +696,7 @@ export async function execute(api: Api, p: Pending, o: { now: number; timezone: 
     let body = s.body;
     // "N minutes after the YES" becomes a clock time only now
     if (p.meta?.minutes_from_yes && (p.kind === "post" || p.kind === "post_change")) body = { ...body, schedule_at: new Date(o.now + Number(p.meta.minutes_from_yes) * 60_000).toISOString() };
-    const r = await api.act(p.id, s.method, s.path, body, { timeoutMs: 180_000 });
+    const r = await api.act(p.id, s.method, s.path, body, { timeoutMs: s.timeoutMs ?? 180_000 });
     calls.push({ method: s.method, path: s.path, status: r.status });
     if (r.status >= 400) {
       const done = calls.length - 1;
@@ -698,13 +711,19 @@ export async function execute(api: Api, p: Pending, o: { now: number; timezone: 
       const skipped: any[] = r.json?.skipped ?? [];
       // posts asked for "now" on one account go out 30 minutes apart: the first now, the next later (a customer read
       // "Scheduled: today 8:16 PM" for two "now" posts as wrong, Nov 30 2026)
-      const goingNow = posts.filter((x) => !x.schedule_at || x.status === "sending" || Date.parse(x.schedule_at) - o.now < 6 * 60_000).length;
+      const goingNow = posts.filter((x) => x.status !== "failed" && (!x.schedule_at || x.status === "sending" || Date.parse(x.schedule_at) - o.now < 6 * 60_000)).length;
       const times = posts.filter((x) => x.schedule_at && Date.parse(x.schedule_at) - o.now >= 6 * 60_000).map((x) => when(x.schedule_at, o.timezone, o.now));
       const failed = posts.filter((x) => x.status === "failed");
       out.text = [posts.length ? [goingNow ? `${goingNow === posts.length ? (goingNow === 1 ? "It's" : "They're") : `${goingNow}`} going out now (each network takes a minute or two).` : "", times.length ? `${goingNow ? "Then " : "Scheduled: "}${[...new Set(times)].slice(0, 8).join(", ")}${times.length > 8 ? ", …" : ""}${goingNow ? ", keeping 30 minutes between posts on one account" : ""}.` : ""].filter(Boolean).join(" ") : "Nothing was sent.",
         r.json?.queued ? (typeof r.json.queued === "number" ? `${num(r.json.queued)} more are being sent in the background.` : "They are being sent to the network in the background; each shows on the Post page once it's there.") : "", failed.length ? `${failed.length} did not go out: ${short(failed[0].error, 120)}` : "", skipped.length ? `Left out: ${skipped.map((x) => `${short(x.platform ?? x.group ?? "an account", 30)} (${short(x.reason, 30)})`).join(", ")}.` : "", autoReplyLine(r.json?.autoreply, !!s.body?.autoreply, !!r.json?.queued)].filter(Boolean).join(" ");
     }
     if (p.kind === "edit" && s.method === "POST") out.project = { id: p.meta?.project_id, asset_id: p.meta?.asset_id ?? null, job_id: p.meta?.job_id ?? null, rev: Number(p.meta?.rev) || 0, name: String(p.meta?.name ?? "your clip") };
+    if (p.kind === "post_change" && s.path.endsWith("/reschedule")) {
+      const mv: string[] = r.json?.moved ?? [], fl: any[] = r.json?.failed ?? [];
+      out.text = fl.length ? `Moved ${mv.length} of ${mv.length + fl.length}. ${fl.length} could not be moved (${short(fl[0]?.error, 120)}); ${fl.length === 1 ? "it keeps its" : "they keep their"} old time${fl.length === 1 ? "" : "s"}.` : `Moved all ${mv.length}.`;
+      if (fl.length && !mv.length) out.ok = false;
+      continue;
+    }
     if (p.kind === "post_change") {
       // what the reply says is what changed: a new caption alone is not "New times" (a customer's caption fix, Nov 27 2026)
       const retimed = !!body?.schedule_at, at = retimed ? r.json?.post?.schedule_at : null;
