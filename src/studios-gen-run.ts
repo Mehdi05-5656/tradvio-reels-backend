@@ -18,7 +18,10 @@ import type { PlanLike } from "./studio-pricing.js";
 export const MAX_RUNNING_TAKES = 3;
 const GEN_OPS = new Set<GenOp>(["brush", "swap", "location", "relight", "remove", "restyle"]);
 
-export type GenRequest = { item?: string; layer?: string; op: string; ask: string; speed?: string; res?: string };
+/** refs: up to four pictures from the person's library that show what the edit should look like (the engine takes
+ *  them as reference images; owner, Nov 30 2026: "I have a screenshot in my library as a reference"). */
+export type GenRequest = { item?: string; layer?: string; op: string; ask: string; speed?: string; res?: string; refs?: string[] };
+export const MAX_REFS = 4;
 export type GenDeps = { env?: Record<string, string | undefined>; log?: (l: string) => void; run?: (args: string[]) => Promise<unknown> };
 
 /** Every version in the doc: on pieces (older projects) and on layers. */
@@ -26,7 +29,7 @@ const allVersions = (comp: CompositionDoc) => [...(mainTrack(comp)?.items ?? [])
 
 /** Check a Generate request against the doc: a known op, a real ask, a layer (or a piece of the main track, for
  *  projects made before layers), not too many running. */
-export function checkGen(comp: CompositionDoc, req: GenRequest): { item: VideoItem | null; layer: EditLayer | null; op: GenOp; ask: string; speed: Speed; res: Res } {
+export function checkGen(comp: CompositionDoc, req: GenRequest): { item: VideoItem | null; layer: EditLayer | null; op: GenOp; ask: string; speed: Speed; res: Res; refs: string[] } {
   const op = String(req.op) as GenOp;
   if (!GEN_OPS.has(op)) throw new GenError("op_unavailable", "This edit is not available yet");
   const ask = String(req.ask ?? "").trim().replace(/\s+/g, " ").slice(0, 500);
@@ -37,7 +40,9 @@ export function checkGen(comp: CompositionDoc, req: GenRequest): { item: VideoIt
   if (!layer && !item) throw new GenError("item_missing", "Put your range on the timeline first");
   const running = allVersions(comp).filter((v) => v.state === "queued" || v.state === "running").length;
   if (running >= MAX_RUNNING_TAKES) throw new GenError("too_many_takes", `Wait for one of your ${MAX_RUNNING_TAKES} AI edits to finish first`);
-  return { item, layer, op, ask, speed: req.speed === "fast" ? "fast" : "standard", res: req.res === "1080p" ? "1080p" : "720p" };
+  const refs = [...new Set((Array.isArray(req.refs) ? req.refs : []).map(String).filter((x) => /^[0-9a-f-]{36}$/i.test(x)))];
+  if (refs.length > MAX_REFS) throw new GenError("too_many_refs", `Up to ${MAX_REFS} reference pictures`);
+  return { item, layer, op, ask, speed: req.speed === "fast" ? "fast" : "standard", res: req.res === "1080p" ? "1080p" : "720p", refs };
 }
 
 /** Add a version to one item (server-owned: the save revision is not touched). */
@@ -83,11 +88,18 @@ export function fileOf(p: { user_id: string; source_key: string | null; doc: any
 
 /** Start a paid AI edit: cut the range, start an instrument job holding the credits, record the version. */
 export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc, raw: GenRequest, plans: PlanLike[], deps: GenDeps = {}): Promise<{ comp: CompositionDoc; version: GenVersion }> {
-  const { item, layer, op, ask, speed, res } = checkGen(comp, raw);
+  const { item, layer, op, ask, speed, res, refs } = checkGen(comp, raw);
   const seconds = layer ? layer.to - layer.from : item!.out - item!.in;
   const q = quoteGen(op, seconds, plans, { res, speed });
   const engine = ENGINES[q.engine];
   if (engine.provider !== "higgsfield") throw new GenError("op_unavailable", "This edit is not available yet");
+  // reference pictures: only the standard engine takes them; each must be a ready picture in this person's library
+  if (refs.length) {
+    if (q.engine !== "kling_o3") throw new GenError("refs_engine", "Reference pictures work with Standard speed; turn Fast off");
+    const a = await sb.from("studio_assets").select("id,kind,status").eq("user_id", p.user_id).in("id", refs);
+    if (a.error) throw a.error;
+    for (const id of refs) { const row = (a.data ?? []).find((x: any) => x.id === id); if (!row) throw new GenError("ref_missing", "A reference picture is not in your library"); if (row.kind !== "image") throw new GenError("ref_kind", "References must be pictures"); if (row.status !== "ready") throw new GenError("ref_missing", "A reference picture is still uploading"); }
+  }
   const run = deps.run ?? ((args: string[]) => ffmpeg(args, { timeoutMs: 3 * 60_000 }));
   const vid = nextVersionId(comp);
   let dir: string | null = null, url: string;
@@ -126,8 +138,9 @@ export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc,
     url = signed.data.signedUrl;
   } finally { if (dir) await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
 
-  const prompt = genPrompt(op, ask, true);
-  const options = { endpoint: engine.endpoint, params: genBody(q.engine, url, prompt, q), inputs: {}, usd: q.usd, cost_usd: q.usd, priced_by: "table", units: q.seconds, output: "video",
+  const prompt = genPrompt(op, ask, true) + (refs.length ? ` Use the reference picture${refs.length > 1 ? "s" : ""} for how the new ${op === "location" ? "place" : op === "relight" ? "light" : op === "restyle" ? "look" : "thing"} looks.` : "");
+  // the runner signs the reference pictures (it checks they are this person's) and adds them as image_urls
+  const options = { endpoint: engine.endpoint, params: genBody(q.engine, url, prompt, q), inputs: refs.length ? { image_urls: refs } : {}, usd: q.usd, cost_usd: q.usd, priced_by: "table", units: q.seconds, output: "video",
     studios: { project_id: p.id, ...(layer ? { layer: layer.id } : { item: item!.id }), version: vid, op } };
   const r = await sb.rpc("studio_create_job", { p_user: p.user_id, p_tool: "instrument", p_asset: null, p_options: options, p_credits: q.credits });
   if (r.error) {
@@ -139,7 +152,7 @@ export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc,
   }
   const jobId = String((r.data as any)?.id ?? "");
   if (!jobId) throw new GenError("job_failed", "The edit could not be started");
-  const version: GenVersion = { id: vid, op, params: { ask, speed, res }, range: layer ? { in: 0, out: seconds } : { in: item!.in, out: item!.out }, quality: "final", job_id: jobId, key: null, state: "queued", credits: q.credits };
+  const version: GenVersion = { id: vid, op, params: { ask, speed, res, ...(refs.length ? { refs } : {}) }, range: layer ? { in: 0, out: seconds } : { in: item!.in, out: item!.out }, quality: "final", job_id: jobId, key: null, state: "queued", credits: q.credits };
   (deps.log ?? (() => undefined))(`[studios] generate ${JSON.stringify({ project: p.id, ...(layer ? { layer: layer.id, lane: layer.lane } : { item: item!.id }), version: vid, op, engine: q.engine, seconds: q.seconds, credits: q.credits, job: jobId })}`);
   return { comp: layer ? withLayerVersion(comp, layer.id, version) : withVersion(comp, item!.id, version), version };
 }
