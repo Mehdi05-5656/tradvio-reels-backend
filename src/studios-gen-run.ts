@@ -9,7 +9,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ffmpeg, probeLocal } from "./studio-clips.js";
-import { applyAll, duration, layersBelow, mainTrack, takeMedia, type CompositionDoc, type EditLayer, type GenOp, type GenVersion, type Item, type Track, type VideoItem } from "./composition.js";
+import { applyAll, belowKey, duration, layersBelow, mainTrack, takeMedia, type CompositionDoc, type EditLayer, type GenOp, type GenVersion, type Item, type Track, type VideoItem } from "./composition.js";
 import { compositionArgs, type MediaFacts } from "./studios-render.js";
 import { hasAudio } from "./studios-export.js";
 import { ENGINES, genBody, genPrompt, quoteGen, sendFps, GenError, type Res, type Speed } from "./studios-gen.js";
@@ -152,7 +152,8 @@ export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc,
   }
   const jobId = String((r.data as any)?.id ?? "");
   if (!jobId) throw new GenError("job_failed", "The edit could not be started");
-  const version: GenVersion = { id: vid, op, params: { ask, speed, res, ...(refs.length ? { refs } : {}) }, range: layer ? { in: 0, out: seconds } : { in: item!.in, out: item!.out }, quality: "final", job_id: jobId, key: null, state: "queued", credits: q.credits };
+  // a layer remembers the picture it was made from, so the editor can say when an edit below it changes later
+  const version: GenVersion = { id: vid, op, params: { ask, speed, res, ...(refs.length ? { refs } : {}), ...(layer ? { below: belowKey(comp, layer) } : {}) }, range: layer ? { in: 0, out: seconds } : { in: item!.in, out: item!.out }, quality: "final", job_id: jobId, key: null, state: "queued", credits: q.credits };
   (deps.log ?? (() => undefined))(`[studios] generate ${JSON.stringify({ project: p.id, ...(layer ? { layer: layer.id, lane: layer.lane } : { item: item!.id }), version: vid, op, engine: q.engine, seconds: q.seconds, credits: q.credits, job: jobId })}`);
   return { comp: layer ? withLayerVersion(comp, layer.id, version) : withVersion(comp, item!.id, version), version };
 }
