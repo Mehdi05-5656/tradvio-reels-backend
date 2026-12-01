@@ -90,3 +90,15 @@ test("reference pictures: up to four library ids ride along with a Generate requ
   assert.deepEqual(checkGen(d, { layer: "e1", op: "swap", ask: "a torch" }).refs, []);
   assert.throws(() => checkGen(d, { layer: "e1", op: "swap", ask: "a torch", refs: [1, 2, 3, 4, 5].map(id) }), (e: any) => e.code === "too_many_refs");
 });
+
+test("what a layer is made from: the pieces under its range, and a fingerprint that changes when an edit below changes", async () => {
+  const { belowParts, belowKey } = await import("../src/composition.js");
+  let d = applyAll(base(), [{ op: "add_layer", tool: "relight", lane: 0, from: 0, to: 3.5 }, { op: "add_layer", tool: "swap", lane: 0, from: 3.5, to: 7 }, { op: "add_layer", tool: "brush", lane: 1, from: 1, to: 5 }]);
+  d = withTake(withTake(d, "e1", "g1"), "e2", "g2");
+  const top = d.layers!.find((l) => l.id === "e3")!;
+  assert.deepEqual(belowParts(d, 1, 0.5, 9).map((p) => [p.from, p.to, p.layer?.id ?? null]), [[0.5, 3.5, "e1"], [3.5, 7, "e2"], [7, 9, null]]); // relight, swap, then the original
+  const k = belowKey(d, top);
+  assert.equal(k, "e1:g1:1-3.5|e2:g2:3.5-5");
+  assert.notEqual(belowKey(apply(d, { op: "set_layer", id: "e1", hidden: true }), top), k); // hiding an edit below changes it
+  assert.equal(belowKey(d, { lane: 1, from: 7.5, to: 11 }), ""); // over the original only
+});
