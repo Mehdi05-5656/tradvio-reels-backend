@@ -12,6 +12,7 @@ import { ffmpeg, probeLocal } from "./studio-clips.js";
 import { applyAll, belowKey, belowParts, duration, layersBelow, mainTrack, takeMedia, type CompositionDoc, type EditLayer, type GenOp, type GenVersion, type Item, type Track, type VideoItem } from "./composition.js";
 import { compositionArgs, type MediaFacts } from "./studios-render.js";
 import { hasAudio } from "./studios-export.js";
+import { contentBox, cropTo, type ContentBox } from "./studios-frame.js";
 import { ENGINES, genBody, genPrompt, quoteGen, sendFps, GenError, type Res, type Speed } from "./studios-gen.js";
 import type { PlanLike } from "./studio-pricing.js";
 
@@ -22,7 +23,7 @@ const GEN_OPS = new Set<GenOp>(["brush", "swap", "location", "relight", "remove"
  *  them as reference images; owner, Nov 30 2026: "I have a screenshot in my library as a reference"). */
 export type GenRequest = { item?: string; layer?: string; op: string; ask: string; speed?: string; res?: string; refs?: string[] };
 export const MAX_REFS = 4;
-export type GenDeps = { env?: Record<string, string | undefined>; log?: (l: string) => void; run?: (args: string[]) => Promise<unknown>; sceneCuts?: (file: string, seconds: number) => Promise<number[]> };
+export type GenDeps = { env?: Record<string, string | undefined>; log?: (l: string) => void; run?: (args: string[]) => Promise<unknown>; sceneCuts?: (file: string, seconds: number) => Promise<number[]>; contentBox?: (file: string) => Promise<ContentBox | null> };
 
 /** Edits that re-film a range as ONE shot (Move camera, later Change angle). Across a cut the engine carries the first
  *  shot through and loses the rest (demo test Dec 1 2026: a range starting 0.5 s before a cut from the riad to the
@@ -130,6 +131,9 @@ export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc,
   const run = deps.run ?? ((args: string[]) => ffmpeg(args, { timeoutMs: 3 * 60_000 }));
   const vid = nextVersionId(comp);
   let dir: string | null = null, url: string;
+  // one-shot edits: the real picture inside a framed video, its first frame as a reference picture, and where to put
+  // the take back (studios-frame.ts; owner, Dec 1 2026)
+  let box: ContentBox | null = null, frameKey: string | null = null, firstUrl: string | null = null;
   try {
     dir = await mkdtemp(join(tmpdir(), "studios-gen-"));
     const cut = join(dir, "range.mp4");
@@ -161,19 +165,39 @@ export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc,
       const hard = await (deps.sceneCuts ?? sceneCuts)(cut, seconds);
       if (hard.length) throw Object.assign(new GenError("crosses_cut", `A camera move films one continuous shot, and the picture cuts at ${hard.map((t) => fmt((layer ? layer.from : 0) + t)).join(", ")}. Move or shorten it to sit inside one shot.`), { status: 422 });
     }
-    const key = `${p.user_id}/studios/${p.id}/range-${vid}-${Date.now()}.mp4`;
-    const up = await sb.storage.from("studio-outputs").upload(key, await readFile(cut), { contentType: "video/mp4", upsert: true });
+    let send = cut;
+    const stamp = Date.now();
+    if (ONE_SHOT_OPS.has(op)) {
+      box = await (deps.contentBox ?? contentBox)(cut).catch(() => null);
+      if (box) {
+        send = join(dir, "inner.mp4"); await cropTo(cut, box, send);
+        // the full range is kept so the take can go back over the original bars (a caption in them stays)
+        frameKey = `${p.user_id}/studios/${p.id}/frame-${vid}-${stamp}.mp4`;
+        const fu = await sb.storage.from("studio-outputs").upload(frameKey, await readFile(cut), { contentType: "video/mp4", upsert: true });
+        if (fu.error) throw fu.error;
+      }
+      const jpg = join(dir, "first.jpg");
+      await run(["-v", "error", "-nostdin", "-y", "-i", send, "-frames:v", "1", "-q:v", "2", jpg]);
+      const firstKey = `${p.user_id}/studios/${p.id}/first-${vid}-${stamp}.jpg`;
+      const iu = await sb.storage.from("studio-outputs").upload(firstKey, await readFile(jpg), { contentType: "image/jpeg", upsert: true });
+      if (iu.error) throw iu.error;
+      const fs = await sb.storage.from("studio-outputs").createSignedUrl(firstKey, 8 * 3600);
+      if (fs.error || !fs.data?.signedUrl) throw new GenError("source_missing", "The piece could not be prepared");
+      firstUrl = fs.data.signedUrl;
+    }
+    const key = `${p.user_id}/studios/${p.id}/range-${vid}-${stamp}.mp4`;
+    const up = await sb.storage.from("studio-outputs").upload(key, await readFile(send), { contentType: "video/mp4", upsert: true });
     if (up.error) throw up.error;
     const signed = await sb.storage.from("studio-outputs").createSignedUrl(key, 8 * 3600);
     if (signed.error || !signed.data?.signedUrl) throw new GenError("source_missing", "The piece could not be prepared");
     url = signed.data.signedUrl;
   } finally { if (dir) await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
 
-  const prompt = genPrompt(op, ask, true) + (refs.length ? ` Use the reference picture${refs.length > 1 ? "s" : ""} for how the new ${op === "location" ? "place" : op === "relight" ? "light" : op === "restyle" ? "look" : "thing"} looks.` : "");
+  const prompt = genPrompt(op, ask, true, { firstFrame: !!firstUrl }) + (refs.length ? ` Use the reference picture${refs.length > 1 ? "s" : ""} for how the new ${op === "location" ? "place" : op === "relight" ? "light" : op === "restyle" ? "look" : "thing"} looks.` : "");
   // the runner signs the reference pictures (it checks they are this person's) and adds them as image_urls
-  const options = { endpoint: engine.endpoint, params: genBody(q.engine, url, prompt, q), inputs: refs.length ? { image_urls: refs } : {}, usd: q.usd, cost_usd: q.usd, priced_by: "table", units: q.seconds, output: "video",
+  const options = { endpoint: engine.endpoint, params: genBody(q.engine, url, prompt, q, firstUrl ? { first_frame_url: firstUrl } : {}), inputs: refs.length ? { image_urls: refs } : {}, usd: q.usd, cost_usd: q.usd, priced_by: "table", units: q.seconds, output: "video",
     // fit: the take is stretched to exactly the range's length when the engine returns it a little short or long
-    studios: { project_id: p.id, ...(layer ? { layer: layer.id } : { item: item!.id }), version: vid, op, ...(q.engine === "seedance" ? { fit: q.seconds } : {}) } };
+    studios: { project_id: p.id, ...(layer ? { layer: layer.id } : { item: item!.id }), version: vid, op, ...(q.engine === "seedance" ? { fit: q.seconds } : {}), ...(box ? { box, frame_key: frameKey } : {}) } };
   const r = await sb.rpc("studio_create_job", { p_user: p.user_id, p_tool: "instrument", p_asset: null, p_options: options, p_credits: q.credits });
   if (r.error) {
     const m = String(r.error.message ?? "");
