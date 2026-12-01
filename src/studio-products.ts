@@ -34,16 +34,41 @@ const IMAGE_MAX = 20 * 1024 * 1024, PAGE_MAX = 3 * 1024 * 1024;
 export class ProductError extends Error { constructor(public code: string, message = code, public status = 400) { super(message); } }
 
 const clean = (v: unknown, max: number) => String(v ?? "").replace(/[\u0000-\u001f\u007f​-‏‪-‮⁦-⁩]/g, "").replace(/\s+/g, " ").trim().slice(0, max);
+/** Cut at a word, never inside one (a 60-character name cut mid-word read as a typo). */
+export const wordCut = (v: unknown, max: number): string => {
+  const t = clean(v, 10_000);
+  if (t.length <= max) return t;
+  const s = t.slice(0, max + 1), at = s.lastIndexOf(" ");
+  return (at > max * 0.5 ? s.slice(0, at) : t.slice(0, max)).replace(/[\s,;:–—-]+$/, "");
+};
+// words a cut sentence must not end on ("…with contents and intended user not")
+const DANGLING = /\s+(?:a|an|the|and|or|but|nor|with|without|of|for|to|in|on|at|by|from|as|that|which|who|its|their|is|are|was|not|no|so|than|into|onto|about)$/i;
+/** One whole sentence, never cut mid-thought (owner, Nov 30 2026: the description stopped at "intended user not").
+ *  Over `max`, or a stored line that was cut at the old 140-character cap without a full stop: keep the last whole
+ *  sentence; else the last whole clause; else whole words, without a dangling joining word, and end it with a full stop. */
+export const wholeLine = (v: unknown, max: number): string => {
+  const t = clean(v, 10_000);
+  // stored before this fix: cut at 140 characters (139 once a trailing space is trimmed on read)
+  const cutBefore = (t.length === 139 || t.length === 140) && !/[.!?)"”]$/.test(t);
+  if (t.length <= max && !cutBefore) return t;
+  const s = t.slice(0, Math.min(max, t.length));
+  const sentence = Math.max(s.lastIndexOf(". "), s.lastIndexOf("! "), s.lastIndexOf("? "));
+  if (sentence >= 40) return s.slice(0, sentence + 1);
+  const clause = Math.max(s.lastIndexOf(", "), s.lastIndexOf("; "), s.lastIndexOf(" - "), s.lastIndexOf(" – "));
+  let out = clause >= 40 ? s.slice(0, clause) : wordCut(s, Math.max(0, s.length - 1));
+  while (DANGLING.test(out)) out = out.replace(DANGLING, "");
+  return out.replace(/[\s,;:–—-]+$/, "") + ".";
+};
 const isCategory = (c: unknown): c is ProductCategory => typeof c === "string" && (PRODUCT_CATEGORIES as readonly string[]).includes(c);
 
 /** The facts as stored: only known categories, short trimmed words. */
 export function normalFacts(raw: any): ProductFacts {
   return {
-    name: clean(raw?.name, 60) || "Your product",
+    name: wordCut(raw?.name, 60) || "Your product",
     category: isCategory(raw?.category) ? raw.category : "other",
     colour: clean(raw?.colour, 40) || null,
     label_text: clean(raw?.label_text, 200) || null,
-    line: clean(raw?.line, 140) || null,
+    line: wholeLine(raw?.line, 200) || null,
     source_url: raw?.source_url ? clean(raw.source_url, 500) : null,
     price: raw?.price ? clean(raw.price, 30) : null,
     // Shop-safe mode (studio-shop.ts): on for a TikTok Shop product or when the person ticks it
@@ -61,7 +86,7 @@ const FACTS_SCHEMA = {
     category: { type: "string", enum: [...PRODUCT_CATEGORIES] },
     colour: { type: "string", description: "Its main colour in two or three plain words, e.g. 'cobalt blue', 'sage green'." },
     label_text: { type: "string", description: "Every word printed on it, exactly as written, in reading order; empty if none." },
-    line: { type: "string", description: "One plain sentence saying what it is and who it is for. No hype, no claims about results." },
+    line: { type: "string", description: "One plain sentence, at most 25 words, saying what it is and who it is for. No hype, no claims about results." },
   },
 };
 const FACTS_SYSTEM = "You read product photos for an ad studio. Report only what you can see (and what the shop page says, if given). Never invent a brand, a claim, a price or label words you cannot read. If the photo shows several products, describe the main one. If it is a screenshot of an app or website, the category is 'app'.";

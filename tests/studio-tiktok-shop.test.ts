@@ -174,3 +174,31 @@ test("winner search words: the brand and the kind of thing when the full name fi
   assert.equal(shortQuery("HydroJug insulated water jug"), "HydroJug jug");
   assert.equal(shortQuery("Stanley cup"), "Stanley cup");
 });
+
+test("product descriptions end on a whole sentence; names end on a whole word (owner, Nov 30 2026)", async () => {
+  const { wholeLine, wordCut, normalFacts } = await import("../src/studio-products.js");
+  // the stored line that was cut at the old 140-character cap: repaired on read to its last whole clause
+  const stored = "A white cylindrical bottle with a cap and a large black BASED logo, sold through the BASED TikTok Shop, with contents and intended user not";
+  assert.equal(stored.length, 139);
+  // the other two real lines cut the same way (mid-word): back to their last whole clause
+  assert.equal(wholeLine("A white cylindrical bottle with a plain cap and large black BASED lettering, sold through a TikTok Shop, with no visible detail on what it c", 200),
+    "A white cylindrical bottle with a plain cap and large black BASED lettering, sold through a TikTok Shop.");
+  assert.equal(wholeLine("A black teardrop logo with a white dumbbell icon for HydroJug, a brand that appears to sell water bottles and jugs for fitness-minded shoppe", 200),
+    "A black teardrop logo with a white dumbbell icon for HydroJug.");
+  assert.equal(wholeLine(stored, 200), "A white cylindrical bottle with a cap and a large black BASED logo, sold through the BASED TikTok Shop.");
+  assert.equal(normalFacts({ name: "BASED white bottle", line: stored }).line, "A white cylindrical bottle with a cap and a large black BASED logo, sold through the BASED TikTok Shop.");
+  // a normal line is left exactly as it is
+  assert.equal(wholeLine("An upright vacuum whose canister lifts off.", 200), "An upright vacuum whose canister lifts off.");
+  assert.equal(wholeLine("A short line without a stop", 200), "A short line without a stop");
+  // too long: the last whole sentence
+  const two = "A stainless tumbler with a handle and a straw lid. It keeps drinks cold for a full day at work, in the car and at the gym, every single day of the week without fail.";
+  assert.equal(wholeLine(two, 80), "A stainless tumbler with a handle and a straw lid.");
+  // too long with no clause break: whole words, no dangling joining word, a full stop
+  const one = "A fleece balaclava hood with a sherpa lining and a drawstring and a long neck gaiter for skiing and winter walks and cold commutes";
+  const cut = wholeLine(one, 70);
+  assert.ok(cut.length <= 71 && cut.endsWith(".") && !/\b(and|a|for|with)\.$/.test(cut), cut);
+  // names: never cut inside a word
+  const name = "Shark Navigator Lift-Away Upright Vacuum with Anti-Allergen Complete Seal Technology";
+  const n = wordCut(name, 60);
+  assert.ok(n.length <= 60 && name.startsWith(n) && name[n.length] === " ", n);
+});
