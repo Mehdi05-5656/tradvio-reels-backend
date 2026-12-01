@@ -137,6 +137,27 @@ export function topLayerAt(doc: CompositionDoc, t: number): { layer: EditLayer; 
 }
 /** The layers under a lane (the input a new edit in that lane is made from). */
 export const layersBelow = (doc: CompositionDoc, lane: number) => (doc.layers ?? []).filter((l) => l.lane < lane);
+/** The picture under a range of a lane, piece by piece: where a visible finished edit on a lower lane plays (the
+ *  highest one), and where the original does (layer null). A new edit on that lane is made from exactly this. */
+export function belowParts(doc: CompositionDoc, lane: number, from: number, to: number): Array<{ from: number; to: number; layer: EditLayer | null }> {
+  const under = (doc.layers ?? []).filter((L) => L.lane < lane && !L.hidden && L.gen.take && L.from < to - 1e-9 && from < L.to - 1e-9);
+  const realEnd = (L: EditLayer) => { const m = doc.media[takeMedia(L.gen.take!)]; return m?.seconds ? Math.min(L.to, L.from + m.seconds) : L.to; };
+  const cuts = [...new Set([from, to, ...under.flatMap((L) => [L.from, realEnd(L)]).filter((x) => x > from + 1e-6 && x < to - 1e-6)])].sort((a, b) => a - b);
+  const out: Array<{ from: number; to: number; layer: EditLayer | null }> = [];
+  for (let i = 0; i + 1 < cuts.length; i++) {
+    const a = cuts[i], b = cuts[i + 1], mid = (a + b) / 2;
+    const top = under.filter((L) => mid >= L.from && mid < realEnd(L)).sort((x, y) => y.lane - x.lane)[0] ?? null;
+    const last = out[out.length - 1];
+    if (last && last.layer?.id === top?.id) last.to = r3(b); else out.push({ from: r3(a), to: r3(b), layer: top });
+  }
+  return out;
+}
+/** A short fingerprint of the picture under a layer: which edits below it play, with which take, over which seconds.
+ *  A version remembers it when it is made (params.below); when it differs now, an edit below was redone, picked,
+ *  hidden, moved or removed, and this edit was made from an older picture. */
+export function belowKey(doc: CompositionDoc, L: Pick<EditLayer, 'lane' | 'from' | 'to'>): string {
+  return belowParts(doc, L.lane, L.from, L.to).filter((p) => p.layer).map((p) => `${p.layer!.id}:${p.layer!.gen.take}:${p.from}-${p.to}`).join('|');
+}
 
 export const mainTrack = (doc: CompositionDoc) => doc.tracks.find((t) => t.kind === 'video') as Extract<Track, { kind: 'video' }>;
 
