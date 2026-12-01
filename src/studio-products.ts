@@ -69,6 +69,7 @@ export function normalFacts(raw: any): ProductFacts {
     colour: clean(raw?.colour, 40) || null,
     label_text: clean(raw?.label_text, 200) || null,
     line: wholeLine(raw?.line, 200) || null,
+    use: wholeLine(raw?.use, 140) || null,
     source_url: raw?.source_url ? clean(raw.source_url, 500) : null,
     price: raw?.price ? clean(raw.price, 30) : null,
     // Shop-safe mode (studio-shop.ts): on for a TikTok Shop product or when the person ticks it
@@ -80,13 +81,14 @@ export function normalFacts(raw: any): ProductFacts {
 // Reading a product (Claude, our cost)
 // ---------------------------------------------------------------------------------------------------
 const FACTS_SCHEMA = {
-  type: "object", additionalProperties: false, required: ["name", "category", "colour", "label_text", "line"],
+  type: "object", additionalProperties: false, required: ["name", "category", "colour", "label_text", "line", "use"],
   properties: {
     name: { type: "string", description: "What a shopper would call it, brand first if one is printed: e.g. 'SURGE energy drink'. At most 6 words." },
     category: { type: "string", enum: [...PRODUCT_CATEGORIES] },
     colour: { type: "string", description: "Its main colour in two or three plain words, e.g. 'cobalt blue', 'sage green'." },
     label_text: { type: "string", description: "Every word printed on it, exactly as written, in reading order; empty if none." },
     line: { type: "string", description: "One plain sentence, at most 25 words, saying what it is and who it is for. No hype, no claims about results." },
+    use: { type: "string", description: "Where and how it is really used, one short phrase, e.g. 'in the shower, worked into wet hair', 'on a phone, every day', 'in a dog bowl at mealtime', 'worn out to dinner'. At most 15 words." },
   },
 };
 const FACTS_SYSTEM = "You read product photos for an ad studio. Report only what you can see (and what the shop page says, if given). Never invent a brand, a claim, a price or label words you cannot read. If the photo shows several products, describe the main one. If it is a screenshot of an app or website, the category is 'app'.";

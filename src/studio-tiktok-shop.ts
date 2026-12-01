@@ -285,9 +285,11 @@ Rules:
 - Words spoken are a presenter's: "this…", "look at…", "here's why…". Never "I've used this for weeks" or a personal result.
 - The hook is the most important line: 3-8 words, makes the viewer stop (curiosity, surprise, a bold but true claim about what it does).
 - No prices, discounts, dates or claims of health effects in any words.
-- Beats: 2-6 beats that cover the whole length exactly, each one framing plus action, the product clearly visible in most of them, the label readable at least once.`;
+- Beats: 2-6 beats that cover the whole length exactly, each one framing plus action, the product clearly visible in most of them, the label readable at least once.
+- Real use, real place: set every scene where the product is really used and show it used the way it really is (a shampoo in a shower, lathered into wet hair, never in a living room; a phone case on a phone; dog food in a bowl at mealtime). When in doubt, choose the most common real place for it.`;
 
-export type PlanInput = { facts: ProductFacts; format: ShopFormat; seconds: ShopSeconds; count: number; notes: string | null; cast: { name: string; line: string } | null;
+/** `speech`: false = nobody speaks (sounds only); true or absent = a spoken line where the format has one. */
+export type PlanInput = { facts: ProductFacts; format: ShopFormat; seconds: ShopSeconds; count: number; notes: string | null; cast: { name: string; line: string } | null; speech?: boolean;
   source: { frames: Buffer[]; words: string; seconds: number } | null; photo: { bytes: Buffer; mediaType: string } | null };
 export async function planVariants(deps: Deps & { claude?: (body: any) => Promise<any> }, p: PlanInput, userId: string): Promise<{ read: string | null; variants: ShopVariant[] }> {
   const env = deps.env ?? process.env;
@@ -298,7 +300,9 @@ export async function planVariants(deps: Deps & { claude?: (body: any) => Promis
   content.push({ type: "text", text: [
     `Product: ${f.name} (${CATEGORY_LABEL[f.category] ?? f.category}). ${f.line ?? ""}`.trim(),
     f.colour ? `Main colour: ${f.colour}.` : null, f.label_text ? `Label words: ${f.label_text}.` : null,
+    f.use ? `Where and how it is used: ${f.use}` : null,
     `Format: ${p.format.title}. ${p.format.recipe}`,
+    p.speech === false ? "Nobody speaks in these videos: leave every spoken line empty. Sounds only (the product, the room); the pictures carry it." : null,
     p.cast ? `The person is always ${p.cast.name} (${p.cast.line}); describe their clothes and the place, not their face.` : null,
     `Length: exactly ${p.seconds} seconds. Write ${n} variant${n === 1 ? "" : "s"}. A spoken line has at most ${wordBudget(p.seconds)} words.`,
     p.notes ? `The seller's notes (follow them unless they break a rule): ${p.notes}` : null,
@@ -312,7 +316,8 @@ export async function planVariants(deps: Deps & { claude?: (body: any) => Promis
     model: MODEL(env), max_tokens: 4000, system: PLAN_SYSTEM,
     output_config: { format: { type: "json_schema", schema: PLAN_SCHEMA } }, messages: [{ role: "user", content }],
   });
-  const variants = (Array.isArray(out?.variants) ? out.variants : []).slice(0, n).map((v: any) => cleanVariant(v, p.seconds, p.format));
+  const variants = (Array.isArray(out?.variants) ? out.variants : []).slice(0, n).map((v: any) => cleanVariant(v, p.seconds, p.format))
+    .map((v: ShopVariant) => (p.speech === false ? { ...v, line: null } : v));
   if (!variants.length) throw new ShopStudioError("shop_plan_failed", "The plan came back empty. Try again.", 502);
   return { read: p.source ? clean(out?.read, 600) || null : null, variants };
 }
@@ -330,7 +335,8 @@ export function compilePrompt(v: ShopVariant, facts: ProductFacts, format: ShopF
   const beats = v.beats.map((b) => `${b.from.toFixed(1)}-${b.to.toFixed(1)}s: ${b.shot}`).join("\n");
   const said = v.line ? `Spoken to camera, in a natural, upbeat American voice, clearly: "${v.line}"` : "Nobody speaks.";
   const tail = `Sound: ${end(v.sound)}; no music, no narration other than the spoken line. Natural practical movement, realistic contact and gravity, consistent product geometry. No captions, no subtitles, no on-screen text, no watermark, no end card.`;
-  const parts = [head.trim(), who, `Setting: ${end(v.setting)}.`, keep, beats, said, tail];
+  const used = facts.use ? `It is used ${end(facts.use)}; show it used exactly that way, in that place.` : null;
+  const parts = [head.trim(), who, `Setting: ${end(v.setting)}.`, keep, used, beats, said, tail].filter(Boolean) as string[];
   let text = parts.join("\n\n");
   // over the limit: shorten the beats' words first, then the rest
   if (text.length > 2500) text = [head.trim(), who, `Setting: ${end(v.setting)}.`, keep, v.beats.map((b) => `${b.from.toFixed(1)}-${b.to.toFixed(1)}s: ${b.shot.slice(0, 140)}`).join("\n"), said, tail].join("\n\n");
@@ -700,7 +706,7 @@ export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, pla
       const source = format.needs_source ? await readSource(sb, d, u, String(b.source)) : null;
       const cast = format.uses_cast ? castById(b.cast_id) : null;
       if (format.uses_cast && !cast) throw new ShopStudioError("shop_cast_required", "Pick who presents it");
-      const out = await planVariants(d, { facts, format, seconds, count: Number(b.count) || 3, notes: clean(b.notes, 400) || null, cast: cast ? { name: cast.name, line: cast.line } : null, source, photo: { bytes: img.bytes, mediaType: img.mediaType } }, u);
+      const out = await planVariants(d, { facts, format, seconds, count: Number(b.count) || 3, notes: clean(b.notes, 400) || null, cast: cast ? { name: cast.name, line: cast.line } : null, speech: b.speech === false ? false : undefined, source, photo: { bytes: img.bytes, mediaType: img.mediaType } }, u);
       res.json({ format: format.id, seconds, ...out });
     } catch (e) { fail(res, e); }
   });

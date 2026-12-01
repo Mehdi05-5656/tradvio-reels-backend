@@ -120,6 +120,22 @@ test("the plan: Claude's variants cleaned, the source's frames and words sent, t
   const images = sent.messages[0].content.filter((c: any) => c.type === "image");
   assert.equal(images.length, 2);
   assert.match(JSON.stringify(sent.messages[0].content), /never reuse its sentences/);
+  // every plan is told to set scenes where the product is really used
+  assert.match(sent.system, /Real use, real place/);
+});
+
+test("the plan: the product's real use reaches the planner and the prompt; speech off empties every spoken line", async () => {
+  let sent: any = null;
+  const shampoo = { name: "Argan shampoo", category: "beauty", colour: "amber", label_text: null, line: "A shampoo for dry hair.", use: "in the shower, worked into wet hair" } as any;
+  const out = await planVariants({ env: {}, claude: async (body) => { sent = body; return { variants: [{ ...variant, line: "Look at this lather." }, { ...variant, line: "Here's why." }] }; } },
+    { facts: shampoo, format: formatById("grwm")!, seconds: 12, count: 2, notes: null, cast: null, speech: false, source: null, photo: null }, "u");
+  const text = JSON.stringify(sent.messages[0].content);
+  assert.match(text, /in the shower, worked into wet hair/);
+  assert.match(text, /Nobody speaks in these videos/);
+  assert.ok(out.variants.every((v) => v.line === null));
+  const prompt = compilePrompt(out.variants[0], shampoo, formatById("grwm")!, 12, { remake: false, withVideo: false, cast: false, refs: 1 });
+  assert.match(prompt, /It is used in the shower, worked into wet hair; show it used exactly that way/);
+  assert.match(prompt, /Nobody speaks\./);
 });
 
 test("the overlay: the hook for its first seconds and the AI note, TikTok's text look; nothing when both are off", async () => {

@@ -20,7 +20,8 @@ export const CATEGORY_LABEL: Record<ProductCategory, string> = {
   app: "App or software", other: "Something else",
 };
 /** What we keep about a product (on its picture's probe, `probe.product`). Read by Claude, corrected by the person. */
-export type ProductFacts = { name: string; category: ProductCategory; colour: string | null; label_text: string | null; line: string | null; source_url?: string | null; price?: string | null; shop?: boolean };
+/** `use`: where and how the product is really used ("in the shower, worked into wet hair"), so every scene is set there. */
+export type ProductFacts = { name: string; category: ProductCategory; colour: string | null; label_text: string | null; line: string | null; use?: string | null; source_url?: string | null; price?: string | null; shop?: boolean };
 
 export type LookKind = "shot" | "motion";
 export type LookInput = { field: string; label: string; hint: string; /** the picture this slot takes by default */ from: "product" | "exploded" };
