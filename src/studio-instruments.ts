@@ -284,7 +284,21 @@ export type InstrumentDeps = { fetch?: typeof fetch; env?: Record<string, string
   hookVoice?: (sb: any, deps: any, job: any, body: Record<string, any>) => Promise<void>;
   finishShop?: (deps: any, job: any, file: string, seconds: number) => Promise<boolean>;
   shopSpeech?: (deps: any, job: any, file: string, seconds: number) => Promise<{ ok: boolean; heard: string; fixed?: string | null } | null>;
-  restoreVoice?: (sb: any, deps: any, job: any, file: string) => Promise<unknown> };
+  restoreVoice?: (sb: any, deps: any, job: any, file: string) => Promise<unknown>;
+  fitLength?: (file: string, seconds: number, fit: number) => Promise<void> };
+
+/** Retime a silent picture take to `fit` seconds (24 fps), in place. */
+export async function fitLength(file: string, seconds: number, fit: number): Promise<void> {
+  const { spawn } = await import("node:child_process");
+  const out = `${file}.fit.mp4`;
+  await new Promise<void>((resolve, reject) => {
+    const p = spawn(process.env.FFMPEG_PATH || "ffmpeg", ["-v", "error", "-nostdin", "-y", "-i", file, "-vf", `setpts=${(fit / seconds).toFixed(6)}*PTS,fps=24,format=yuv420p`, "-t", fit.toFixed(3), "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-movflags", "+faststart", out], { stdio: ["ignore", "ignore", "pipe"] });
+    let err = ""; p.stderr.on("data", (d) => { err += d; });
+    const t = setTimeout(() => p.kill("SIGKILL"), 120_000);
+    p.on("close", (c) => { clearTimeout(t); c === 0 ? resolve() : reject(new Error(`fit ${c}: ${err.slice(0, 200)}`)); });
+  });
+  await writeFile(file, await readFile(out)); await rm(out, { force: true });
+}
 
 /** One platform API call (shared with Kage, which renders its shots on the same models): the status and parsed body. */
 export async function hf(deps: InstrumentDeps, path: string, init: RequestInit & { idempotency?: string } = {}): Promise<{ status: number; body: any }> {
@@ -496,7 +510,7 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
       if (isVideo) {
         const file = join(dir, `${n}.mp4`), still = join(dir, `${n}.jpg`);
         await writeFile(file, bytes);
-        const seconds = await (deps.probeSeconds ?? probeSeconds)(file).catch(() => 0);
+        let seconds = await (deps.probeSeconds ?? probeSeconds)(file).catch(() => 0);
         // a product look: its sound under the clip, then the product check (studio-products.ts); a clip that changed
         // the product or its label is not charged
         if (o.look) { const check = await (deps.finishLook ?? finishLookVideo)(sb, deps, job, file, seconds); bytes = await readFile(file); lookChecks.push(check); }
@@ -507,6 +521,12 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
           const words = await (deps.shopSpeech ?? checkShopSpeech)(deps, job, file, seconds);
           lookChecks.push(words && !words.ok ? { ok: false, problem: "The words came out different from the plan", sound: check.sound } : { ...check, ...(words?.fixed ? { words: words.fixed } : {}) } as any);
           await (deps.finishShop ?? finishShopVideo)(deps, job, file, seconds); bytes = await readFile(file);
+        }
+        // an Editing Studios take that came back a little short or long (Seedance gives 4.71 s for 5.0 s): stretched to
+        // exactly its range, so the edit never ends early and shows the picture under it
+        const fit = Number(o.studios?.fit);
+        if (Number.isFinite(fit) && fit > 0 && seconds > 0 && Math.abs(seconds - fit) > 0.04 && Math.abs(seconds - fit) / fit < 0.25) {
+          await (deps.fitLength ?? fitLength)(file, seconds, fit); bytes = await readFile(file); seconds = fit;
         }
         // a Best hook: the character's own voice back on the clip, matched to the lips (studio-hooks.ts)
         if (o.hook?.tier === "best") { await (deps.restoreVoice ?? restoreHookVoice)(sb, deps, job, file); bytes = await readFile(file); }

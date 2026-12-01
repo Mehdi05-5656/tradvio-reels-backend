@@ -9,27 +9,53 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ffmpeg, probeLocal } from "./studio-clips.js";
-import { applyAll, belowKey, duration, layersBelow, mainTrack, takeMedia, type CompositionDoc, type EditLayer, type GenOp, type GenVersion, type Item, type Track, type VideoItem } from "./composition.js";
+import { applyAll, belowKey, belowParts, duration, layersBelow, mainTrack, takeMedia, type CompositionDoc, type EditLayer, type GenOp, type GenVersion, type Item, type Track, type VideoItem } from "./composition.js";
 import { compositionArgs, type MediaFacts } from "./studios-render.js";
 import { hasAudio } from "./studios-export.js";
 import { ENGINES, genBody, genPrompt, quoteGen, sendFps, GenError, type Res, type Speed } from "./studios-gen.js";
 import type { PlanLike } from "./studio-pricing.js";
 
 export const MAX_RUNNING_TAKES = 3;
-const GEN_OPS = new Set<GenOp>(["brush", "swap", "location", "relight", "remove", "restyle"]);
+const GEN_OPS = new Set<GenOp>(["brush", "swap", "location", "relight", "remove", "restyle", "camera"]);
 
 /** refs: up to four pictures from the person's library that show what the edit should look like (the engine takes
  *  them as reference images; owner, Nov 30 2026: "I have a screenshot in my library as a reference"). */
 export type GenRequest = { item?: string; layer?: string; op: string; ask: string; speed?: string; res?: string; refs?: string[] };
 export const MAX_REFS = 4;
-export type GenDeps = { env?: Record<string, string | undefined>; log?: (l: string) => void; run?: (args: string[]) => Promise<unknown> };
+export type GenDeps = { env?: Record<string, string | undefined>; log?: (l: string) => void; run?: (args: string[]) => Promise<unknown>; sceneCuts?: (file: string, seconds: number) => Promise<number[]> };
+
+/** Edits that re-film a range as ONE shot (Move camera, later Change angle). Across a cut the engine carries the first
+ *  shot through and loses the rest (demo test Dec 1 2026: a range starting 0.5 s before a cut from the riad to the
+ *  Sahara came back all riad). Higgsfield stops these at the first scene cut. Such a range is refused BEFORE any credit
+ *  is taken: by the edits below it (oneShotParts) and by the picture itself (sceneCuts on the range we would send). */
+export const ONE_SHOT_OPS = new Set<GenOp>(["camera", "angle"]);
+const fmt = (t: number) => `${t.toFixed(1)} s`;
+export function oneShotProblem(comp: CompositionDoc, L: Pick<EditLayer, "lane" | "from" | "to">): string | null {
+  const parts = belowParts(comp, L.lane, L.from, L.to);
+  // pieces of the main track are separate shots too (a cut, a joined video)
+  const joins = (mainTrack(comp)?.items ?? []).map((i) => i.at).filter((t) => t > L.from + 0.05 && t < L.to - 0.05);
+  const cuts = [...parts.slice(1).map((p) => p.from), ...joins].sort((a, b) => a - b);
+  return cuts.length ? `A camera move films one continuous shot, and this range has a change at ${cuts.map(fmt).join(", ")}. Move or shorten it to sit inside one shot.` : null;
+}
+
+/** Hard cuts inside a clip (ffmpeg scene score), in seconds from its start; ignores the first and last 2 frames. */
+export async function sceneCuts(file: string, seconds: number, threshold = 0.4): Promise<number[]> {
+  const { spawn } = await import("node:child_process");
+  const err = await new Promise<string>((resolve, reject) => {
+    const p = spawn(process.env.FFMPEG_PATH || "ffmpeg", ["-v", "info", "-nostdin", "-i", file, "-an", "-vf", `select='gt(scene,${threshold})',showinfo`, "-f", "null", "-"], { stdio: ["ignore", "ignore", "pipe"] });
+    let e = ""; p.stderr.on("data", (d) => { e += d; });
+    const t = setTimeout(() => p.kill("SIGKILL"), 60_000);
+    p.on("close", (c) => { clearTimeout(t); c === 0 ? resolve(e) : reject(new Error(`scene ${c}: ${e.slice(-200)}`)); });
+  });
+  return [...err.matchAll(/pts_time:([\d.]+)/g)].map((m) => Number(m[1])).filter((t) => t > 0.09 && t < seconds - 0.09);
+}
 
 /** Every version in the doc: on pieces (older projects) and on layers. */
 const allVersions = (comp: CompositionDoc) => [...(mainTrack(comp)?.items ?? []).flatMap((i) => i.gen?.versions ?? []), ...(comp.layers ?? []).flatMap((l) => l.gen.versions)];
 
 /** Check a Generate request against the doc: a known op, a real ask, a layer (or a piece of the main track, for
  *  projects made before layers), not too many running. */
-export function checkGen(comp: CompositionDoc, req: GenRequest): { item: VideoItem | null; layer: EditLayer | null; op: GenOp; ask: string; speed: Speed; res: Res; refs: string[] } {
+export function checkGen(comp: CompositionDoc, req: GenRequest): { item: VideoItem | null; layer: EditLayer | null; op: GenOp; ask: string; speed: Speed; res: Res | undefined; refs: string[] } {
   const op = String(req.op) as GenOp;
   if (!GEN_OPS.has(op)) throw new GenError("op_unavailable", "This edit is not available yet");
   const ask = String(req.ask ?? "").trim().replace(/\s+/g, " ").slice(0, 500);
@@ -42,7 +68,7 @@ export function checkGen(comp: CompositionDoc, req: GenRequest): { item: VideoIt
   if (running >= MAX_RUNNING_TAKES) throw new GenError("too_many_takes", `Wait for one of your ${MAX_RUNNING_TAKES} AI edits to finish first`);
   const refs = [...new Set((Array.isArray(req.refs) ? req.refs : []).map(String).filter((x) => /^[0-9a-f-]{36}$/i.test(x)))];
   if (refs.length > MAX_REFS) throw new GenError("too_many_refs", `Up to ${MAX_REFS} reference pictures`);
-  return { item, layer, op, ask, speed: req.speed === "fast" ? "fast" : "standard", res: req.res === "1080p" ? "1080p" : "720p", refs };
+  return { item, layer, op, ask, speed: req.speed === "fast" ? "fast" : "standard", res: req.res === "1080p" || req.res === "720p" || req.res === "480p" ? req.res : undefined, refs };
 }
 
 /** Add a version to one item (server-owned: the save revision is not touched). */
@@ -90,6 +116,7 @@ export function fileOf(p: { user_id: string; source_key: string | null; doc: any
 export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc, raw: GenRequest, plans: PlanLike[], deps: GenDeps = {}): Promise<{ comp: CompositionDoc; version: GenVersion }> {
   const { item, layer, op, ask, speed, res, refs } = checkGen(comp, raw);
   const seconds = layer ? layer.to - layer.from : item!.out - item!.in;
+  if (ONE_SHOT_OPS.has(op) && layer) { const why = oneShotProblem(comp, layer); if (why) throw Object.assign(new GenError("crosses_cut", why), { status: 422 }); }
   const q = quoteGen(op, seconds, plans, { res, speed });
   const engine = ENGINES[q.engine];
   if (engine.provider !== "higgsfield") throw new GenError("op_unavailable", "This edit is not available yet");
@@ -130,6 +157,10 @@ export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc,
     // the range at its own rate (24-30 fps), the sound kept, at most 1280 on the long side
     const scale = Math.max(info.w, info.h) > 1280 ? (info.w >= info.h ? ",scale=1280:-2" : ",scale=-2:1280") : "";
     await run(["-v", "error", "-nostdin", "-y", "-ss", from.toFixed(3), "-i", src, "-t", seconds.toFixed(3), "-vf", `fps=${sendFps(info.fps)}${scale},format=yuv420p`, "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", cut]);
+    if (ONE_SHOT_OPS.has(op)) {
+      const hard = await (deps.sceneCuts ?? sceneCuts)(cut, seconds);
+      if (hard.length) throw Object.assign(new GenError("crosses_cut", `A camera move films one continuous shot, and the picture cuts at ${hard.map((t) => fmt((layer ? layer.from : 0) + t)).join(", ")}. Move or shorten it to sit inside one shot.`), { status: 422 });
+    }
     const key = `${p.user_id}/studios/${p.id}/range-${vid}-${Date.now()}.mp4`;
     const up = await sb.storage.from("studio-outputs").upload(key, await readFile(cut), { contentType: "video/mp4", upsert: true });
     if (up.error) throw up.error;
@@ -141,7 +172,8 @@ export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc,
   const prompt = genPrompt(op, ask, true) + (refs.length ? ` Use the reference picture${refs.length > 1 ? "s" : ""} for how the new ${op === "location" ? "place" : op === "relight" ? "light" : op === "restyle" ? "look" : "thing"} looks.` : "");
   // the runner signs the reference pictures (it checks they are this person's) and adds them as image_urls
   const options = { endpoint: engine.endpoint, params: genBody(q.engine, url, prompt, q), inputs: refs.length ? { image_urls: refs } : {}, usd: q.usd, cost_usd: q.usd, priced_by: "table", units: q.seconds, output: "video",
-    studios: { project_id: p.id, ...(layer ? { layer: layer.id } : { item: item!.id }), version: vid, op } };
+    // fit: the take is stretched to exactly the range's length when the engine returns it a little short or long
+    studios: { project_id: p.id, ...(layer ? { layer: layer.id } : { item: item!.id }), version: vid, op, ...(q.engine === "seedance" ? { fit: q.seconds } : {}) } };
   const r = await sb.rpc("studio_create_job", { p_user: p.user_id, p_tool: "instrument", p_asset: null, p_options: options, p_credits: q.credits });
   if (r.error) {
     const m = String(r.error.message ?? "");
@@ -153,7 +185,7 @@ export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc,
   const jobId = String((r.data as any)?.id ?? "");
   if (!jobId) throw new GenError("job_failed", "The edit could not be started");
   // a layer remembers the picture it was made from, so the editor can say when an edit below it changes later
-  const version: GenVersion = { id: vid, op, params: { ask, speed, res, ...(refs.length ? { refs } : {}), ...(layer ? { below: belowKey(comp, layer) } : {}) }, range: layer ? { in: 0, out: seconds } : { in: item!.in, out: item!.out }, quality: "final", job_id: jobId, key: null, state: "queued", credits: q.credits };
+  const version: GenVersion = { id: vid, op, params: { ask, speed, res: q.res, ...(refs.length ? { refs } : {}), ...(layer ? { below: belowKey(comp, layer) } : {}) }, range: layer ? { in: 0, out: seconds } : { in: item!.in, out: item!.out }, quality: "final", job_id: jobId, key: null, state: "queued", credits: q.credits };
   (deps.log ?? (() => undefined))(`[studios] generate ${JSON.stringify({ project: p.id, ...(layer ? { layer: layer.id, lane: layer.lane } : { item: item!.id }), version: vid, op, engine: q.engine, seconds: q.seconds, credits: q.credits, job: jobId })}`);
   return { comp: layer ? withLayerVersion(comp, layer.id, version) : withVersion(comp, item!.id, version), version };
 }
