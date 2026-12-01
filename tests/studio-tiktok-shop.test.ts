@@ -10,7 +10,11 @@ const variant = { title: "Living room rug", hook: "This vacuum splits in two", l
   caption: "the canister lifts off 🤯 #tiktokshop #cleaning", sound: "the motor's hum and the rug" };
 
 test("five formats, three qualities; 720p is the default and credits move with quality and length", () => {
-  assert.deepEqual(SHOP_FORMATS.map((f) => f.id), ["remake", "pov", "presenter", "problem", "unbox", "fitcheck"]);
+  assert.deepEqual(SHOP_FORMATS.map((f) => f.id), ["remake", "pov", "presenter", "problem", "unbox", "fitcheck", "grwm", "beforeafter", "asmr", "dayinlife", "gift", "taste", "howto", "pettry", "test", "styled", "restock"]);
+  // every format has its own recipe, a title and a promise; hands-only formats are marked so the plan keeps faces out
+  for (const f of SHOP_FORMATS) assert.ok(f.title && f.promise && f.detail && f.recipe.length > 80, f.id);
+  assert.deepEqual(SHOP_FORMATS.filter((f) => f.hands).map((f) => f.id), ["pov", "unbox", "asmr", "howto", "pettry", "test", "restock"]);
+  assert.equal(cleanVariant({ title: "t", hook: "h", line: "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen", person: "", setting: "s", beats: [{ from: 0, to: 10, shot: "x" }], caption: "c", sound: "s" }, 10, formatById("asmr")!).person, "hands only");
   // Problem → solution: its own recipe, problem first then the fix on camera, no source video needed
   assert.ok(/problem/i.test(formatById("problem")!.recipe) && formatById("problem")!.needs_source === false);
   // the problem leads and is shown failing the usual way (owner, Dec 1 2026)

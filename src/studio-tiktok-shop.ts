@@ -54,13 +54,15 @@ export const shopStudioOpen = (env: Env = process.env) => env.STUDIO_TIKTOK_SHOP
 // ---------------------------------------------------------------------------------------------------
 // Formats, qualities, lengths
 // ---------------------------------------------------------------------------------------------------
-export type ShopFormatId = "remake" | "pov" | "presenter" | "problem" | "unbox" | "fitcheck";
-export type ShopFormat = { id: ShopFormatId; title: string; promise: string; detail: string; needs_source: boolean; uses_cast: boolean; apparel_only?: boolean; default_seconds: ShopSeconds; recipe: string };
+export type ShopFormatId = "remake" | "pov" | "presenter" | "problem" | "unbox" | "fitcheck"
+  | "grwm" | "beforeafter" | "asmr" | "dayinlife" | "gift" | "taste" | "howto" | "pettry" | "test" | "styled" | "restock";
+/** `hands`: only hands are seen (no face, few or no words), like Hold & show and Unbox. */
+export type ShopFormat = { id: ShopFormatId; title: string; promise: string; detail: string; needs_source: boolean; uses_cast: boolean; apparel_only?: boolean; hands?: boolean; default_seconds: ShopSeconds; recipe: string };
 /** The words on the page sell the outcome first (owner: "better keywords, more psychologically dominant text"). */
 export const SHOP_FORMATS: ShopFormat[] = [
   { id: "remake", title: "Remake a winner", promise: "Already proven to sell. Now it's yours.", detail: "Pick a video that's selling right now. We keep its beats and swap in your product, a new face, a new room and new words.", needs_source: true, uses_cast: false, default_seconds: 15,
     recipe: "Follow the reference video's shot order, framing, pacing and quick hard cuts beat for beat, compressed to the length asked. Everything else is new: the person, the room and the words." },
-  { id: "pov", title: "Hold & show", promise: "The format top affiliates post 10 times a day.", detail: "First-person hands pick up your product, turn it to the light, open it and show what matters. Feels filmed on a phone.", needs_source: false, uses_cast: false, default_seconds: 12,
+  { id: "pov", title: "Hold & show", promise: "The format top affiliates post 10 times a day.", detail: "First-person hands pick up your product, turn it to the light, open it and show what matters. Feels filmed on a phone.", needs_source: false, uses_cast: false, hands: true, default_seconds: 12,
     recipe: "First-person point of view: the camera is the viewer's own eyes and phone. Only hands and forearms are seen. The hands pick the product up, turn it slowly to the light, show the label up close, then use or open it the way the real product is used." },
   { id: "presenter", title: "Presenter", promise: "A face that sells, without you on camera.", detail: "A Clone8 cast member holds your product and sells it to camera in a real place: car, kitchen, bathroom, desk.", needs_source: false, uses_cast: true, default_seconds: 12,
     recipe: "Selfie-style talking video: the person holds the phone at arm's length or it rests on a dashboard or counter, speaks straight to camera, holds the product up beside their face, turns it to show the label, and uses it once." },
@@ -68,10 +70,33 @@ export const SHOP_FORMATS: ShopFormat[] = [
   { id: "problem", title: "Problem → solution", promise: "Show the pain. Then make it vanish.", detail: "The first seconds show an annoying everyday problem, then your product fixes it on camera, with the clean result at the end.", needs_source: false, uses_cast: false, default_seconds: 12,
     // owner, Dec 1 2026: "it doesn't show the problem part well enough": the problem now gets ~40 % and is felt, not named
     recipe: "Problem then solution, told in pictures. THE PROBLEM comes first and takes about the first 40 % of the video, in two beats: a wider shot that shows how bad it is (the mess, the failure, the annoyance, obvious at a glance), then a close shot of someone trying the usual way and it failing (it smears, clings, spills, stays), so the viewer feels the frustration. THE SOLUTION follows: the product enters and is used once, the fix happening on camera in one continuous action, the clean part crisp against the part still showing the problem; the last beat holds on the clean result with the product beside it. One person or just hands, one real room. Never show a fake miracle or a result the product could not give." },
-  { id: "unbox", title: "Unbox it", promise: "Curiosity is the hook. The reveal is the sale.", detail: "Hands open the package on a real table and reveal your product, ASMR close-ups, no face.", needs_source: false, uses_cast: false, default_seconds: 12,
+  { id: "unbox", title: "Unbox it", promise: "Curiosity is the hook. The reveal is the sale.", detail: "Hands open the package on a real table and reveal your product, ASMR close-ups, no face.", needs_source: false, uses_cast: false, hands: true, default_seconds: 12,
     recipe: "Unboxing on a real table, hands only, close and slightly overhead: the package is opened, the product is lifted out and revealed, turned to the light, set down hero-centred. Crisp ASMR sounds of the packaging." },
   { id: "fitcheck", title: "Fit check", promise: "Mirror try-on: the outfit from every angle.", detail: "A mirror selfie try-on that shows the fit, the fabric and the turn. For clothes, shoes and accessories.", needs_source: false, uses_cast: false, apparel_only: true, default_seconds: 12,
     recipe: "Mirror selfie try-on in a bedroom or fitting room: the person wears the product, holds the phone in the mirror, turns to show the front, the side and the back, then a close-up of the fabric or detail." },
+  // owner, Dec 1 2026: eleven more ways, each its own shape (docs/tiktok-shop/FORMATS_MENU.md A-K)
+  { id: "grwm", title: "Get ready with me", promise: "The routine they copy, with your product in it.", detail: "A person gets ready at a mirror; your product is part of the routine, used up close, then the finished look.", needs_source: false, uses_cast: false, default_seconds: 12,
+    recipe: "Get ready with me: a person at a bathroom or bedroom mirror getting ready, filmed on a phone propped on the counter. Two quick steps of the routine, then the product is picked up and used up close (the texture, the application, the label), then the finished look in the mirror with a small satisfied smile." },
+  { id: "beforeafter", title: "Before & after", promise: "One cut. The change does the selling.", detail: "The same spot before, then the same spot after your product, framed the same way, the difference obvious.", needs_source: false, uses_cast: false, default_seconds: 10,
+    recipe: "Before and after, the same framing twice: first the spot before (dull, messy, worn, frizzy), held long enough to see it clearly; the product is used once in a quick middle beat; then a hard cut to exactly the same framing after, the change obvious but believable. Same light, same angle, same place in both. Never a fake miracle." },
+  { id: "asmr", title: "Satisfying use", promise: "No words needed. The sound sells it.", detail: "Macro close-ups of your product doing its thing, crisp sounds, slow and satisfying.", needs_source: false, uses_cast: false, hands: true, default_seconds: 10,
+    recipe: "Satisfying ASMR: macro close-ups only, hands only, slow deliberate movements. The product is opened, pressed, poured, spread or used, each beat a different close angle, every sound crisp and close (clicks, pours, peels, brushes). Clean surface, soft daylight, no talking." },
+  { id: "dayinlife", title: "Day in my life", promise: "It belongs in their day. Now in yours.", detail: "Three or four moments of a real day, morning to evening, your product in each one.", needs_source: false, uses_cast: false, default_seconds: 12,
+    recipe: "Day in my life: three or four short moments of one person's real day (morning, out, work or gym, evening), quick hard cuts, natural light changing through the day. The product appears in each moment, used the way it really is used, never forced." },
+  { id: "gift", title: "Gift idea", promise: "The gift they didn't know they wanted.", detail: "Wrapped, handed over, opened, the reaction. Made for the holidays.", needs_source: false, uses_cast: false, default_seconds: 12,
+    recipe: "Gift idea: the product wrapped in paper and ribbon on a table, then handed to a second person who opens it, lifts the product out, and reacts with real delight; a close-up of the product in their hands at the end. Warm festive light, real home." },
+  { id: "taste", title: "First taste", promise: "Honest first reactions sell food.", detail: "Someone tries it for the first time, the first bite or sip, and reacts honestly.", needs_source: false, uses_cast: false, default_seconds: 10,
+    recipe: "First taste: a person opens the product, pours or serves it, takes the first bite or sip on camera, pauses, then reacts honestly and warmly, turning the package to show it. Close on the food or drink, then their face." },
+  { id: "howto", title: "How to use it", promise: "Show it's easy and they'll buy it.", detail: "Three quick steps, hands on, the result at the end.", needs_source: false, uses_cast: false, hands: true, default_seconds: 12,
+    recipe: "How to use it in three steps: hands only, a clean work surface, close framing. Step one, step two, step three, each a clear action with the product, quick hard cuts between steps; the last beat holds on the result with the product beside it." },
+  { id: "pettry", title: "Pet tries it", promise: "A pet's reaction is the best review.", detail: "The pet meets your product for the first time; their reaction is the hook.", needs_source: false, uses_cast: false, hands: true, default_seconds: 10,
+    recipe: "Pet tries it: the product is set down or offered, a cat or dog notices it, sniffs, then engages happily (plays, eats, lies on it, uses it); low camera at the pet's level, the owner's hands only. The pet's reaction is the hero; keep it natural and kind." },
+  { id: "test", title: "Put to the test", promise: "It survives. They trust it.", detail: "A drop, a spill, a pour or a stretch on camera, and your product passes.", needs_source: false, uses_cast: false, hands: true, default_seconds: 10,
+    recipe: "Put to the test: hands only. One clear, realistic test the product is made for (a drop onto a hard floor, water poured over it, ice and a shake, a stretch, a scrub), shown in one continuous action, then a close-up proving it passed. Never an impossible stunt; only what the real product can do." },
+  { id: "styled", title: "Styled 3 ways", promise: "One piece, three looks, one cart.", detail: "The same item worn three different ways, quick cuts between looks.", needs_source: false, uses_cast: false, apparel_only: true, default_seconds: 12,
+    recipe: "Styled three ways: the same person wears the product in three different outfits (casual, dressed up, going out), a mirror or a wall as background, a quick hard cut and a small turn for each look, the product clearly the same in all three." },
+  { id: "restock", title: "Restock with me", promise: "Rows of it. Strangely satisfying.", detail: "A fridge, vanity or shelf restocked with your product, rows filling up, crisp sounds.", needs_source: false, uses_cast: false, hands: true, default_seconds: 10,
+    recipe: "Restock with me: hands only, a fridge, vanity, pantry shelf or organiser, satisfying rows. The hands place several of the product neatly in a row, then a wider shot of the full, tidy result. Crisp sounds of each item set down; clean, bright, organised." },
 ];
 export const formatById = (id: unknown) => SHOP_FORMATS.find((f) => f.id === id) ?? null;
 export type ShopSeconds = 10 | 12 | 15;
@@ -204,7 +229,7 @@ const VARIANT_SCHEMA = {
     title: { type: "string", description: "2-4 words naming this take, e.g. 'Kitchen counter reveal'" },
     hook: { type: "string", description: "the on-screen hook for the first 3 seconds, 3-8 words, scroll-stopping (curiosity, surprise or a bold claim about what it does). No prices, no emojis" },
     line: { type: "string", description: "what the person says, presenter voice ('this…', 'look at…'), never claiming they used it for weeks; empty when nobody speaks" },
-    person: { type: "string", description: "who is on screen: age range, look, hair, clothes and colours, in one sentence; 'hands only' for POV and unboxing. Never a doctor, nurse, lab coat, scrubs, uniform, or a real or famous person" },
+    person: { type: "string", description: "who is on screen: age range, look, hair, clothes and colours, in one sentence; 'hands only' for hands-only formats (Hold & show, Unbox, Satisfying use, How to use it, Put to the test, Restock). Never a doctor, nurse, lab coat, scrubs, uniform, or a real or famous person" },
     setting: { type: "string", description: "the real place, in one sentence, different for every variant" },
     beats: { type: "array", description: "2-6 beats that cover the whole length", items: { type: "object", additionalProperties: false, required: ["from", "to", "shot"], properties: { from: { type: "number" }, to: { type: "number" }, shot: { type: "string", description: "framing + what happens, one sentence" } } } },
     caption: { type: "string", description: "the TikTok caption: one short line that makes people tap the product, then 3-5 hashtags including #tiktokshop" },
@@ -238,13 +263,13 @@ export function cleanBeats(raw: any, seconds: number): Beat[] {
 /** Professional costumes the writer never casts (owner, Nov 30 2026; see PLAN.md decision 2). */
 const UNIFORM = /\b(doctor|dr\.|physician|nurse|surgeon|dentist|pharmacist|dermatologist|lab ?coat|scrubs|stethoscope|clinic(al)?|medical professional|white coat)\b/gi;
 export function cleanVariant(raw: any, seconds: number, format: ShopFormat): ShopVariant {
-  const person = clean(raw?.person, 300).replace(UNIFORM, "").replace(/\s+/g, " ").trim() || (format.id === "pov" || format.id === "unbox" ? "hands only" : "a friendly person in everyday clothes");
+  const person = clean(raw?.person, 300).replace(UNIFORM, "").replace(/\s+/g, " ").trim() || (format.hands ? "hands only" : "a friendly person in everyday clothes");
   const said = clean(raw?.line, 320);
   const line = said ? fitLine(said, seconds) : null;
   return {
     title: clean(raw?.title, 40) || format.title,
     hook: clean(raw?.hook, 70).replace(/[#@]/g, ""),
-    line: format.id === "pov" || format.id === "unbox" ? (line && line.split(/\s+/).length <= 14 ? line : null) : line,
+    line: format.hands ? (line && line.split(/\s+/).length <= 14 ? line : null) : line,
     person, setting: clean(raw?.setting, 240) || "a real, lived-in home",
     beats: cleanBeats(raw?.beats, seconds),
     caption: clean(raw?.caption, 300),
