@@ -287,7 +287,20 @@ export type InstrumentDeps = { fetch?: typeof fetch; env?: Record<string, string
   shopSpeech?: (deps: any, job: any, file: string, seconds: number) => Promise<{ ok: boolean; heard: string; fixed?: string | null } | null>;
   restoreVoice?: (sb: any, deps: any, job: any, file: string) => Promise<unknown>;
   fitLength?: (file: string, seconds: number, fit: number) => Promise<void>;
-  reframe?: (take: string, box: any, frame: string | null, seconds: number) => Promise<void> };
+  reframe?: (take: string, box: any, frame: string | null, seconds: number) => Promise<void>;
+  trimTo?: (file: string, seconds: number) => Promise<void> };
+
+/** Cut a take to its first `seconds`, in place. */
+export async function trimTo(file: string, seconds: number): Promise<void> {
+  const { spawn } = await import("node:child_process");
+  const out = `${file}.trim.mp4`;
+  await new Promise<void>((resolve, reject) => {
+    const p = spawn(process.env.FFMPEG_PATH || "ffmpeg", ["-v", "error", "-nostdin", "-y", "-i", file, "-t", seconds.toFixed(3), "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-movflags", "+faststart", out], { stdio: ["ignore", "ignore", "pipe"] });
+    let err = ""; p.stderr.on("data", (d) => { err += d; });
+    p.on("close", (c) => (c === 0 ? resolve() : reject(new Error(`trim ${c}: ${err.slice(0, 200)}`))));
+  });
+  await writeFile(file, await readFile(out)); await rm(out, { force: true });
+}
 
 /** Retime a silent picture take to `fit` seconds (24 fps), in place. */
 export async function fitLength(file: string, seconds: number, fit: number): Promise<void> {
@@ -530,6 +543,9 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
         if (Number.isFinite(fit) && fit > 0 && seconds > 0 && Math.abs(seconds - fit) > 0.04 && Math.abs(seconds - fit) / fit < 0.25) {
           await (deps.fitLength ?? fitLength)(file, seconds, fit); bytes = await readFile(file); seconds = fit;
         }
+        // a short shot sent padded (forward then back up to the engine's minimum): the take keeps its real length
+        const trim = Number(o.studios?.trim);
+        if (Number.isFinite(trim) && trim > 0 && seconds > trim + 0.02) { await (deps.trimTo ?? trimTo)(file, trim); bytes = await readFile(file); seconds = trim; }
         // a framed video (bars or a blurred fill around the picture): the engine got the real picture only; the take goes
         // back into the person's frame (studios-frame.ts)
         if (o.studios?.box) {

@@ -31,12 +31,31 @@ export type GenDeps = { env?: Record<string, string | undefined>; log?: (l: stri
  *  is taken: by the edits below it (oneShotParts) and by the picture itself (sceneCuts on the range we would send). */
 export const ONE_SHOT_OPS = new Set<GenOp>(["camera", "angle"]);
 const fmt = (t: number) => `${t.toFixed(1)} s`;
-export function oneShotProblem(comp: CompositionDoc, L: Pick<EditLayer, "lane" | "from" | "to">): string | null {
-  const parts = belowParts(comp, L.lane, L.from, L.to);
-  // pieces of the main track are separate shots too (a cut, a joined video)
+/** The changes inside a layer's range: an edit below starting or ending, or a join on the main track. Slivers under
+ *  0.3 s (a take below that came back ~0.125 s short) are not a change. */
+export function changesIn(comp: CompositionDoc, L: Pick<EditLayer, "lane" | "from" | "to">): number[] {
+  const parts = belowParts(comp, L.lane, L.from, L.to).filter((p, i, a) => i === 0 || p.to - p.from >= 0.3 || i === a.length - 1);
   const joins = (mainTrack(comp)?.items ?? []).map((i) => i.at).filter((t) => t > L.from + 0.05 && t < L.to - 0.05);
-  const cuts = [...parts.slice(1).map((p) => p.from), ...joins].sort((a, b) => a - b);
-  return cuts.length ? `A camera move films one continuous shot, and this range has a change at ${cuts.map(fmt).join(", ")}. Move or shorten it to sit inside one shot.` : null;
+  return [...new Set([...parts.slice(1).map((p) => p.from), ...joins])].filter((t) => t > L.from + 0.25 && t < L.to - 0.25).sort((a, b) => a - b);
+}
+export function oneShotProblem(comp: CompositionDoc, L: Pick<EditLayer, "lane" | "from" | "to">, op: GenOp = "camera"): string | null {
+  const cuts = changesIn(comp, L);
+  if (!cuts.length) return null;
+  return ONE_SHOT_OPS.has(op)
+    ? `A camera move films one continuous shot, and this range has a change at ${cuts.map(fmt).join(", ")}. Move or shorten it to sit inside one shot.`
+    // every other AI edit is split per shot by the editor before it is sent (owner, Dec 1 2026: a model given two shots
+    // can carry the first one through); a range that still crosses is refused here, before any credit
+    : `This edit crosses a change at ${cuts.map(fmt).join(", ")}. AI edits run one per shot: reload the editor and Generate again, and it will split the range for you.`;
+}
+
+/** A shot shorter than an engine's minimum, played forward, back, forward... up to `padTo` seconds: one continuous shot
+ *  with no cut for the model to carry over; the take is trimmed back to the real length after (runner: studios.trim). */
+export async function padShot(run: (args: string[]) => Promise<unknown>, file: string, seconds: number, padTo: number, tmp: string): Promise<void> {
+  const reps = Math.ceil(padTo / seconds) + 1;
+  const ins = Array.from({ length: reps }, () => ["-i", file]).flat();
+  const graph = Array.from({ length: reps }, (_, i) => `[${i}:v]${i % 2 ? "reverse," : ""}setpts=PTS-STARTPTS[v${i}]`).join(";") + `;${Array.from({ length: reps }, (_, i) => `[v${i}]`).join("")}concat=n=${reps}:v=1:a=0[o]`;
+  await run(["-v", "error", "-nostdin", "-y", ...ins, "-filter_complex", graph, "-map", "[o]", "-t", padTo.toFixed(3), "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-movflags", "+faststart", tmp]);
+  await run(["-v", "error", "-nostdin", "-y", "-i", tmp, "-c", "copy", file]);
 }
 
 /** Hard cuts inside a clip (ffmpeg scene score), in seconds from its start; ignores the first and last 2 frames. */
@@ -117,8 +136,10 @@ export function fileOf(p: { user_id: string; source_key: string | null; doc: any
 export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc, raw: GenRequest, plans: PlanLike[], deps: GenDeps = {}): Promise<{ comp: CompositionDoc; version: GenVersion }> {
   const { item, layer, op, ask, speed, res, refs } = checkGen(comp, raw);
   const seconds = layer ? layer.to - layer.from : item!.out - item!.in;
-  if (ONE_SHOT_OPS.has(op) && layer) { const why = oneShotProblem(comp, layer); if (why) throw Object.assign(new GenError("crosses_cut", why), { status: 422 }); }
-  const q = quoteGen(op, seconds, plans, { res, speed });
+  if (layer) { const why = oneShotProblem(comp, layer, op); if (why) throw Object.assign(new GenError("crosses_cut", why), { status: 422 }); }
+  const q = quoteGen(op, seconds, plans, { res, speed, pad: !!layer });
+  // a shot shorter than the engine's minimum is sent padded to it and trimmed back after
+  const padTo = ENGINES[q.engine].minSec > seconds + 1e-6 ? ENGINES[q.engine].minSec : 0;
   const engine = ENGINES[q.engine];
   if (engine.provider !== "higgsfield") throw new GenError("op_unavailable", "This edit is not available yet");
   // reference pictures: only the standard engine takes them; each must be a ready picture in this person's library
@@ -161,10 +182,13 @@ export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc,
     // the range at its own rate (24-30 fps), the sound kept, at most 1280 on the long side
     const scale = Math.max(info.w, info.h) > 1280 ? (info.w >= info.h ? ",scale=1280:-2" : ",scale=-2:1280") : "";
     await run(["-v", "error", "-nostdin", "-y", "-ss", from.toFixed(3), "-i", src, "-t", seconds.toFixed(3), "-vf", `fps=${sendFps(info.fps)}${scale},format=yuv420p`, "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", cut]);
-    if (ONE_SHOT_OPS.has(op)) {
+    {
       const hard = await (deps.sceneCuts ?? sceneCuts)(cut, seconds);
-      if (hard.length) throw Object.assign(new GenError("crosses_cut", `A camera move films one continuous shot, and the picture cuts at ${hard.map((t) => fmt((layer ? layer.from : 0) + t)).join(", ")}. Move or shorten it to sit inside one shot.`), { status: 422 });
+      if (hard.length) throw Object.assign(new GenError("crosses_cut", ONE_SHOT_OPS.has(op)
+        ? `A camera move films one continuous shot, and the picture cuts at ${hard.map((t) => fmt((layer ? layer.from : 0) + t)).join(", ")}. Move or shorten it to sit inside one shot.`
+        : `Your video cuts at ${hard.map((t) => fmt((layer ? layer.from : 0) + t)).join(", ")} inside this range. AI edits run one per shot: reload the editor and Generate again, and it will split the range for you.`), { status: 422 });
     }
+    if (padTo) await padShot(run, cut, seconds, padTo, join(dir, "padded.mp4"));
     let send = cut;
     const stamp = Date.now();
     if (ONE_SHOT_OPS.has(op)) {
@@ -197,7 +221,7 @@ export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc,
   // the runner signs the reference pictures (it checks they are this person's) and adds them as image_urls
   const options = { endpoint: engine.endpoint, params: genBody(q.engine, url, prompt, q, firstUrl ? { first_frame_url: firstUrl } : {}), inputs: refs.length ? { image_urls: refs } : {}, usd: q.usd, cost_usd: q.usd, priced_by: "table", units: q.seconds, output: "video",
     // fit: the take is stretched to exactly the range's length when the engine returns it a little short or long
-    studios: { project_id: p.id, ...(layer ? { layer: layer.id } : { item: item!.id }), version: vid, op, ...(q.engine === "seedance" ? { fit: q.seconds } : {}), ...(box ? { box, frame_key: frameKey } : {}) } };
+    studios: { project_id: p.id, ...(layer ? { layer: layer.id } : { item: item!.id }), version: vid, op, ...(q.engine === "seedance" ? { fit: padTo || q.seconds } : {}), ...(padTo ? { trim: seconds } : {}), ...(box ? { box, frame_key: frameKey } : {}) } };
   const r = await sb.rpc("studio_create_job", { p_user: p.user_id, p_tool: "instrument", p_asset: null, p_options: options, p_credits: q.credits });
   if (r.error) {
     const m = String(r.error.message ?? "");
