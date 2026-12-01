@@ -74,15 +74,15 @@ export function serverApi(userId: string, o: { port: number; fetch?: typeof fetc
   return {
     async call(method, path, body, t) { const level = levelOf(method, path); if (level !== "read" && level !== "light") throw new Clone8Error("route_not_allowed", `${method} ${pathOnly(path)}`); return send(method, path, body, t, level); },
     async act(claim, method, path, body, t) { if (!claim) throw new Clone8Error("no_confirmation"); if (levelOf(method, path) !== "act") throw new Clone8Error("route_not_allowed", `${method} ${pathOnly(path)}`); return send(method, path, body, t, `act:${claim}`); },
-    async bytes(url, maxBytes) {
+    async bytes(url, maxBytes, o) {
       try {
         // only files Clone8 itself signed: the bot never fetches an address someone typed
         const host = new URL(url).hostname;
         if (!/\.supabase\.co$/.test(host) && !/(^|\.)clone8\.io$/.test(host)) return null;
         const r = await f(url, { signal: AbortSignal.timeout(120_000) });
         if (!r.ok) return null;
-        const len = Number(r.headers.get("content-length") ?? 0); if (len && len > maxBytes) return null;
-        const b = Buffer.from(await r.arrayBuffer()); return b.length > maxBytes ? null : b;
+        const len = Number(r.headers.get("content-length") ?? 0); if (len && len > maxBytes) { o?.tooBig?.(len); await r.body?.cancel().catch(() => undefined); return null; }
+        const b = Buffer.from(await r.arrayBuffer()); if (b.length > maxBytes) { o?.tooBig?.(b.length); return null; } return b;
       } catch { return null; }
     },
   };
@@ -277,7 +277,7 @@ export function registerTextBot(app: Express, sbFn: () => SupabaseClient, deps: 
       media: (chat, items, caption, buttons, own) => said(() => out0!.media(chat, items, caption, buttons, own), { text: (caption ?? "").slice(0, 2000), media: items.map((m) => ({ kind: m.kind, name: m.name, bytes: m.bytes.length, caption: m.caption ?? null })) }),
     };
     let freeFiles: (() => void) | null = null;
-    const api: Api = { ...api0, bytes: async (url, max) => { if (!freeFiles) freeFiles = await takeFileLock(); return api0.bytes(url, max); } };
+    const api: Api = { ...api0, bytes: async (url, max, o) => { if (!freeFiles) freeFiles = await takeFileLock(); return api0.bytes(url, max, o); } };
     if (!indexes.has(link.user_id)) indexes.set(link.user_id, { current: null });
     const brain: BrainDeps = { cfg, api, out, index: indexes.get(link.user_id)!, log: log2, basics: basics.get(link.user_id) ?? null, ...(deps.think ? { fetch: deps.think } : {}) };
     const toldKey = `${link.sender_id}:told`;

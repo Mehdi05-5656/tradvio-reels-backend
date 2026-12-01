@@ -72,6 +72,9 @@ ACTIONS AND THE YES
 - Times: the person's time zone and the time now are under RIGHT NOW. Pass times as full ISO 8601 with offset. "In 10 minutes" is minutes_from_yes.
 - Several videos at different times or with their own captions ("3 today at 5:30, 6:45 and 8 pm, 2 tomorrow"): ONE prepare_post, each video with its own when and caption. "Their normal schedule", "the usual times", "the morning slot": the posting times saved on their groups (account: groups[].times, in the group's time zone); use the next free ones in order. Ask only if no times are saved.
 - A change question that their next message replaced is gone: if they add to it ("also move #5"), prepare ONE prepare_post_change again with every post from before plus the new one.
+- A whole schedule's pace ("4 posts a day instead of 12", "space them evenly 8 am to 7 pm", "from tomorrow"): ONE prepare_respace with the account and the daily times (evenly spaced: first and last as said, the rest between, at least 30 minutes apart). Never prepare_post_change in batches for that.
+- Which account: when two linked accounts have similar names (alexwilltry on TikTok, alexwilltry_ on Instagram), use the one the facts point to and do not ask: the posts lookup's accounts[].most_a_day says which posts "12 a day", and the one they just talked about counts too. Ask only if nothing tells them apart.
+- A run they ask about: look it up (history / item) and say its real state: still being made (with what is left), finished (show it), or failed. Never say a run made nothing without checking, and correct it at once if you learn otherwise.
 - "The first 50 scheduled for X, also on Y" / "the next 30": lookup posts {account, limit (up to 100), from} in time order, then ONE prepare_post with those videos (their f: ids, in that order) to the other account, at the times asked; up to 50 videos in one question (more: say the rest come in a second question after this one). Never say you can only read a few: ask the lookup for as many as needed.
 - "How many are scheduled / left" and "is anything left": lookup posts {account} and answer with its waiting_matching (or waiting_total), never by counting the posts it listed; "none left" only when that number is 0.
 - Between midnight and 5 AM their time, "tomorrow" or "tmro" may mean the day that just began: say the date you take it as ("Friday, Nov 27") in your reply, or ask if it matters.
@@ -115,6 +118,7 @@ export const TOOLS = [
   { name: "prepare_autoreply", description: "Prepare an auto-reply on one linked account by itself: on every post, or on one post (post_id from the posts lookup). Sends the question.", input_schema: obj({ account_id: str, ...autoreply.properties, post_id: { type: "string", description: "one post only: its id from lookup autoreply_posts" }, replace_rule_ids: { type: "array", items: str, description: "auto-replies this one replaces (paused once it is set); ones on for the same keyword on this account are replaced anyway" } }, ["account_id", "keywords"]) },
   { name: "prepare_autoreply_switch", description: "Prepare to pause (on false) or turn back on (on true) one or several auto-replies, ids from the autoreplies lookup. Several: ONE call with all of them. Sends one question.", input_schema: obj({ rule_ids: { type: "array", minItems: 1, maxItems: 30, items: str }, on: { type: "boolean" } }, ["rule_ids", "on"]) },
   { name: "prepare_post_change", description: "Prepare to move waiting posts or change their caption or YouTube title. Several posts: ONE call with every post that changes in changes[]. Sends one question.", input_schema: obj({ changes: { type: "array", minItems: 1, maxItems: 30, items: obj({ post_id: str, new_time: { type: "string", description: "ISO 8601 with offset" }, minutes_from_yes: { type: "integer", description: "one post only" }, caption: str, youtube_title: str }, ["post_id"]) } }, ["changes"]) },
+  { name: "prepare_respace", description: "Prepare to respace ALL of one account's waiting posts (\"4 a day from 8 am to 7 pm starting tomorrow\"): same order and captions, each gets the next slot from start_day at the daily times. Any number of posts, one question. Sends the question.", input_schema: obj({ account_id: str, times: { type: "array", minItems: 1, maxItems: 24, items: { type: "string", description: "HH:MM, 24-hour, the person's time zone" } }, start_day: { type: "string", description: "YYYY-MM-DD; posts before it stay where they are (default tomorrow)" }, from_post_id: { type: "string", description: "start from this post (its id from the posts lookup)" } }, ["account_id", "times"]) },
   { name: "prepare_post_cancel", description: "Prepare to cancel waiting posts. Sends the question.", input_schema: obj({ post_ids: { type: "array", minItems: 1, items: str } }, ["post_ids"]) },
   { name: "prepare_post_retry", description: "Prepare to send a failed post again where it failed. Sends the question.", input_schema: obj({ post_id: str }, ["post_id"]) },
   { name: "prepare_job_cancel", description: "Prepare to cancel a job that is still waiting to start. Sends the question.", input_schema: obj({ job_id: str }, ["job_id"]) },
@@ -142,9 +146,10 @@ async function index(d: BrainDeps, fresh = false): Promise<Index> {
 }
 const cardBy = (ix: Index, ref: string): Card | null => ix.cards.find((c) => c.ref === ref) ?? ix.cards.find((c) => c.ref.startsWith(ref)) ?? null;
 
-async function mediaFor(d: BrainDeps, it: { ref?: string; media?: string; label: string; as?: string }, marks: string[]): Promise<Media | null> {
+const APP_LIBRARY = "https://app.clone8.io/#studio/library";
+async function mediaFor(d: BrainDeps, it: { ref?: string; media?: string; label: string; as?: string }, marks: string[], big?: { mb: number }): Promise<Media | null> {
   const want = it.as === "video" ? "video" : it.as === "audio" ? "audio" : "photo";
-  const grab = async (url: string | null | undefined, kind: Media["kind"], name: string) => { if (!url) return null; const b = await d.api.bytes(url, kind === "photo" ? 9_000_000 : 48_000_000); return b ? ({ kind, bytes: b, name, caption: it.label } as Media) : null; };
+  const grab = async (url: string | null | undefined, kind: Media["kind"], name: string) => { if (!url) return null; const b = await d.api.bytes(url, kind === "photo" ? 9_000_000 : 48_000_000, { tooBig: (n) => { if (big) big.mb = Math.round(n / 1048576); } }); return b ? ({ kind, bytes: b, name, caption: it.label } as Media) : null; };
   if (it.media) {
     const url = marks[Number(String(it.media).replace(/^media:/, "")) - 1];
     if (!url) return null;
@@ -249,7 +254,7 @@ export async function think(d: BrainDeps, st: ChatState, userText: string, o: { 
     }
     if (name === "show") {
       const items: any[] = Array.isArray(a?.items) ? a.items.slice(0, 10) : [];
-      const got: Media[] = [], table: ChatState["table"] = [];
+      const got: Media[] = [], table: ChatState["table"] = [], tooBig: string[] = [];
       const ix = await index(d);
       for (const [i, it] of items.entries()) {
         // a thing from the account is named by the account's own title, whatever label came with it
@@ -257,7 +262,9 @@ export async function think(d: BrainDeps, st: ChatState, userText: string, o: { 
         const raw = (card ? card.title : String(it.label ?? "")).replace(/\s+/g, " ").trim().slice(0, 80);
         // only the account's own titles are exempt from the wording check; a label the model wrote is not
         const label = card || !blanked(raw) ? raw : `Option ${i + 1}`;
-        const m = await mediaFor(d, it, marks).catch(() => null);
+        const big = { mb: 0 };
+        const m = await mediaFor(d, it, marks, big).catch(() => null);
+        if (!m && big.mb) tooBig.push(`${i + 1}. ${label} is ${big.mb} MB, too big to send in a chat (48 MB at most). Watch or download it on Clone8: ${APP_LIBRARY}`);
         table.push({ n: i + 1, ref: String(card?.ref ?? it.media ?? ""), label });
         if (m) got.push({ ...m, caption: `${i + 1}. ${label}` });
       }
@@ -267,7 +274,9 @@ export async function think(d: BrainDeps, st: ChatState, userText: string, o: { 
       const own = table.map((t) => t.label);
       if (got.length) await d.out.media(st.chat, got, a?.text ? String(a.text).slice(0, 300) : undefined, buttons, own);
       else await d.out.text(st.chat, [a?.text, ...table.map((t) => `${t.n}. ${t.label}`)].filter(Boolean).join("\n"), buttons, own);
-      return { shown: got.length, of: items.length, ...(got.length < items.length ? { note: "Some had no picture to send; their names were listed instead or left out." } : {}), numbered: table.map((t) => `${t.n}: ${t.label}`) };
+      // a video too big for a chat is said so, with where to get it (it was "it won't come through" three times, Nov 30)
+      if (tooBig.length) await d.out.text(st.chat, tooBig.join("\n"), [{ label: "Open Clone8", url: APP_LIBRARY }] as any, own);
+      return { shown: got.length, of: items.length, ...(tooBig.length ? { too_big_for_chat: tooBig.length, said: "The person was told it is too big for a chat and given the link; do not try to send it again or say it won't come through." } : got.length < items.length ? { note: "Some had no picture to send; their names were listed instead or left out." } : {}), numbered: table.map((t) => `${t.n}: ${t.label}`) };
     }
     if (name === "import_link") { if (light().links >= LIGHT_PER_DAY.links) return { error: "daily_limit", detail: `Only ${LIGHT_PER_DAY.links} links a day can be brought in by text; use the Library page for more.` }; light().links++; const r = await d.api.call("POST", "/api/studio/links", { url: String(a?.url ?? "") }, { timeoutMs: 300_000 }); d.index.current = null; return r.status < 300 ? { file: { asset_id: r.json?.asset?.id, name: r.json?.asset?.name, seconds: r.json?.asset?.probe?.duration ?? null } } : { error: r.json?.error ?? `http_${r.status}`, detail: r.json?.detail ?? null }; }
     if (name === "to_library") { if (light().copies >= LIGHT_PER_DAY.copies) return { error: "daily_limit", detail: "That is enough copies into the library for one day by text; use the app for more." }; light().copies++; const r = await d.api.call("POST", `/api/studio/jobs/${a?.job_id}/asset`, { key: String(a?.output_key ?? "") }, { timeoutMs: 180_000 }); d.index.current = null; return r.status === 200 ? { file: { asset_id: r.json?.asset?.id, name: r.json?.asset?.name, seconds: r.json?.asset?.probe?.duration ?? null } } : { error: r.json?.error ?? `http_${r.status}`, detail: r.json?.detail ?? null }; }
@@ -315,6 +324,7 @@ export async function think(d: BrainDeps, st: ChatState, userText: string, o: { 
       switchThisTurn = cand;
       return res;
     }
+    if (name === "prepare_respace") return prepared(() => act.prepareRespace(actx(), a ?? {}));
     if (name === "prepare_post_change") {
       // several changes in one turn (one call each) become ONE question with all of them: a second call never drops the first
       // a call with several posts is the whole list; a one-post call adds to this turn's earlier ones. The list is kept

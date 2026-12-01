@@ -399,6 +399,11 @@ export function registerSocial(app: Express, sbFn: () => SupabaseClient, deps: S
         const from = new Date(Math.min(...[...targetDays]) * DAY).toISOString();
         const others = await sb.from("studio_social_posts").select("id,platforms,options,status,error,schedule_at,created_at").eq("user_id", u).neq("status", "canceled").neq("id", row.id).gte("schedule_at", from).limit(5000);
         if (others.error) throw others.error;
+        // posts being moved in the same change (a whole schedule respaced): their old times don't count against this one;
+        // the change checks its own spacing and daily counts before it starts (owner, Nov 30 2026: 1 of 30 moved, the
+        // second collided with a post that was about to move too)
+        const moving = new Set((Array.isArray(b.moving_ids) ? b.moving_ids : []).map(String).filter((x: string) => UUID_RE.test(x)).slice(0, 2000));
+        if (moving.size) others.data = (others.data ?? []).filter((o: any) => !moving.has(String(o.id)));
         const per = new Map<string, number>(), cap = dailyPerAccount(env);
         const tok = (t: { id: string | null; platform: string }) => (t.id ? `acct:${t.id}` : `net:${t.platform}`);
         const near = new Map<string, number[]>();

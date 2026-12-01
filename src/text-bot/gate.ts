@@ -17,7 +17,8 @@ export function classify(raw: string): Inbound {
   if (start) return { kind: "start", code: start[1] ?? null };
   // "yes 47", "YES47", "y 47", "yes 47 24" (the code, then the count for a large action). A bare "yes" carries no code.
   // the code is two letters (never a number, so it can't be read as a price); a large action adds its count
-  const yes = low.match(/^\/?(?:yes|y|yep|yeah|confirm)(?:[\s,:-]*([bcdfghjkmnpqrstvwxz]{2}))?(?:[\s,:-]+(\d{1,4}))?$/);
+  // every usual way of saying yes (the owner's "YEA" withdrew a 30-post question, Nov 30 2026)
+  const yes = low.match(/^\/?(?:yes|y|yep|yeah|yea|ya|yah|yup|yuh|yess+|yes please|yes do it|sure|go ahead|do it|proceed|confirm|confirmed|approve|approved|send it|lets go|let's go)(?:[\s,:-]*([bcdfghjkmnpqrstvwxz]{2}))?(?:[\s,:-]+(\d{1,4}))?$/);
   // ("yes 3" means something else, three of them say: read as words, never as a YES to the whole question)
   if (yes && yes[2] == null) return { kind: "yes", code: yes[1] ? yes[1].toUpperCase() : null, count: null };
   if (/^\/?(?:no|n|nope|don'?t|not now|never ?mind)$/.test(low)) return { kind: "no" };

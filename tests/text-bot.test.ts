@@ -38,7 +38,7 @@ test("the gate reads the words that must always work", () => {
   assert.equal(classify("help").kind, "help");
   assert.deepEqual(classify("/start abcDEF123_-x"), { kind: "start", code: "abcDEF123_-x" }, "the pairing code keeps its capitals");
   // ordinary sentences and ordinary single words are not commands
-  for (const t of ["yes post it to tiktok", "stop the clips at 5", "no caption please", "cancel the 4:45 post", "yes km and also schedule the rest", "yes go", "yes ok", "yes do", "can you help me find the cat video", "ok 30", "go 20", "quiet", "pause", "do it", "end the clip at 10", "quit posting at night"]) assert.equal(classify(t).kind, "text", t);
+  for (const t of ["yes post it to tiktok", "stop the clips at 5", "no caption please", "cancel the 4:45 post", "yes km and also schedule the rest", "yes go", "yes ok", "yes do", "can you help me find the cat video", "ok 30", "go 20", "quiet", "pause", "end the clip at 10", "quit posting at night"]) assert.equal(classify(t).kind, "text", t);
   // every usual opt-out word works alone (a phone line must honour them)
   for (const t of ["END", "quit", "Revoke", "stop all", "STOPALL", "unsubscribe", "opt out"]) assert.equal(classify(t).kind, "stop", t);
 });
@@ -946,7 +946,7 @@ test("post changes, review fixes: an arrow in a caption stays as written; AI cap
   (api as any).act = async (c: string, m: any, p: string, b: any) => (p.endsWith(mk(2).id) ? { status: 409, json: { error: "already_sent", detail: "It is already going out" } } : act0(c, m, p, b));
   const out = await execute(api as any, two, { now, timezone: "America/Los_Angeles" });
   assert.equal(out.ok, false); assert.match(out.text, /1 of 2 went through.*Done: "Clip 1" \(now today 6:45 PM\)\. Not done: "Clip 2"/);
-  await assert.rejects(preparePostChange(ctxOf(api, { now }), { post_id: "", changes: Array.from({ length: 31 }, (_, i) => ({ post_id: `00000000-0000-4000-8000-0000000002${String(i).padStart(2, "0")}`, caption: "x" })) } as any), /Up to 30/);
+  await assert.rejects(preparePostChange(ctxOf(api, { now }), { post_id: "", changes: Array.from({ length: 401 }, (_, i) => ({ post_id: `00000000-0000-4000-8000-000000002${String(i).padStart(3, "0")}`, caption: "x" })) } as any), /Up to 400/);
 });
 
 test("changing an auto-reply replaces the old ones (paused after the new one is set); several pause in ONE question, each told apart", async () => {
@@ -1068,4 +1068,39 @@ test("weekly review Nov 30: a caption-only change says the caption was saved, no
 test("weekly review Nov 30: the instructions count waiting posts from the lookup's total and give the pricing link when there is no plan", () => {
   assert.match(SYSTEM, /waiting_matching \(or waiting_total\), never by counting/);
   assert.match(SYSTEM, /https:\/\/app\.clone8\.io\/#studio\/pricing/);
+});
+
+test("owner's Nov 30 chat: YEA is a yes; a whole schedule respaced in one question; moves don't block each other; a too-big video gets a link; posts 'now' say so", async () => {
+  for (const w of ["YEA", "yea", "Yup", "sure", "go ahead", "do it", "proceed", "yes please", "send it"]) assert.equal(classify(w).kind, "yes", w);
+  for (const w of ["ok", "yes go to tiktok", "sure thing, but first"]) assert.equal(classify(w).kind, "text", w);
+  const { prepareRespace } = await import("../src/text-bot/actions.js");
+  const api = mockApi(), now = Date.parse("2026-12-01T05:00:00Z"); // Nov 30, 9 PM Pacific
+  const acc = { id: IDS.insta, platform: "instagram", username: "clone8test" };
+  // 40 waiting posts, ~12 a day from tomorrow 7:54 AM, plus one tonight (stays) and one shared with TikTok (stays)
+  const base = { job_id: null, output_key: null, asset_id: IDS.clipA, platforms: ["instagram"], status: "scheduled", results: [], error: null, updated_at: "u" };
+  api.data.posts.splice(0, api.data.posts.length,
+    { ...base, id: "00000000-0000-4000-8000-000000000900", caption: "tonight", schedule_at: "2026-12-01T06:30:00.000Z", options: { accounts: [acc] } },
+    { ...base, id: "00000000-0000-4000-8000-000000000901", caption: "shared", schedule_at: "2026-12-01T17:00:00.000Z", options: { accounts: [acc, { id: IDS.tiktok, platform: "tiktok", username: "clone8test" }] } },
+    ...Array.from({ length: 40 }, (_, i) => ({ ...base, id: `00000000-0000-4000-8000-000000001${String(i).padStart(3, "0")}`, caption: `Clip ${i + 1}`, schedule_at: new Date(Date.parse("2026-12-01T15:54:00Z") + i * 3_600_000).toISOString(), options: { accounts: [acc] } })));
+  const p = await prepareRespace(ctxOf(api, { now, timezone: "America/Los_Angeles" }), { account_id: IDS.insta, times: ["08:00", "11:40", "15:20", "19:00"] });
+  assert.equal(p.steps.length, 40);
+  assert.match(p.question, /^Respace instagram @clone8test's 40 waiting posts: 4 a day at 8:00 AM, 11:40 AM, 3:20 PM, 7:00 PM, same order and captions, from tomorrow 8:00 AM to Thu, Dec 10 7:00 PM\./);
+  assert.match(p.question, /1 that also go to other accounts stay where they are/);
+  assert.ok(p.question.endsWith("Reply YES to go ahead, or NO."));
+  assert.match(String(p.meta?.full), /^Every post \(40\):/);
+  // in order, 4 a day, and every move names the others moving with it (so they don't collide with old times)
+  assert.equal(p.steps[0].body.schedule_at, "2026-12-01T16:00:00.000Z"); assert.equal(p.steps[4].body.schedule_at, "2026-12-02T16:00:00.000Z");
+  assert.equal(p.steps[0].body.moving_ids.length, 40);
+  // tonight's post stayed out of it
+  assert.ok(!p.steps.some((s) => s.path.endsWith("000000000900")));
+  // the times must be 30 minutes apart
+  await assert.rejects(prepareRespace(ctxOf(api, { now }), { account_id: IDS.insta, times: ["08:00", "08:10"] }), /30 minutes/);
+  // a move landing next to a post that stays: refused before the YES, with both times
+  await assert.rejects(preparePostChange(ctxOf(api, { now, timezone: "America/Los_Angeles" }), { post_id: "", changes: [{ post_id: "00000000-0000-4000-8000-000000001000", new_time: "2026-12-01T09:10:00-08:00" }] } as any), /within 30 minutes of another post/);
+  // posts asked for now: said as now, then the later one
+  const posted = await preparePost(ctxOf(api, { now }), { videos: [{ asset_id: IDS.clipA }, { asset_id: IDS.clipB }], account_ids: [IDS.tiktok], when: "now" });
+  const orig = api.act.bind(api);
+  (api as any).act = async (c: string, m: any, path: string, b: any) => (path === "/api/studio/social/posts" ? { status: 201, json: { posts: [{ id: "a", status: "sending", schedule_at: null }, { id: "b", status: "scheduled", schedule_at: new Date(now + 30 * 60_000).toISOString() }] } } : orig(c, m, path, b));
+  const out = await execute(api as any, posted, { now, timezone: "America/Los_Angeles" });
+  assert.match(out.text, /^1 going out now .*Then today 9:30 PM, keeping 30 minutes between posts on one account\./);
 });

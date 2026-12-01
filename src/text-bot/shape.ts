@@ -51,7 +51,14 @@ export function shape(name: string, j: any, args: Record<string, any> = {}): any
     const slimPost = (p: any) => lean({ id: p.id, when: day(p.schedule_at) ?? "now", local: local(p.schedule_at), to: who(p), caption: short(p.caption, 100), video: p.asset_id ? `f:${p.asset_id}` : p.job_id ? `r:${p.job_id}` : undefined, auto_reply: p.options?.autoreply?.keywords ?? p.options?.autoreply?.keyword, sending: p.status === "sending" || undefined });
     const page = w.slice(from, from + limit).map(slimPost);
     const rest0 = lean({ times_are: tz ? "local: the person's own time (use it as is); when: UTC" : "UTC; convert to the person's time zone", waiting_total: waiting.length, ...(acct || on ? { waiting_matching: w.length } : {}), ...(from ? { from } : {}), ...(w.length > from + limit ? { more_waiting: w.length - from - limit, next_from: from + limit } : {}), recent: rest.filter(keep).slice(0, args.recent === false ? 0 : 8).map(post) }) ?? {};
-    return { ...rest0, waiting: page.filter((x) => x !== undefined) };
+    // each account's pace (waiting posts, and how many a day on its next busy day): "12 a day is too much" names one
+    const pace = new Map<string, { waiting: number; days: Map<string, number> }>();
+    for (const p of waiting) for (const acc of who(p).split(", ").filter(Boolean)) {
+      const k = acc, d0 = typeof p.schedule_at === "string" ? (tz ? (() => { try { return new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(new Date(p.schedule_at)); } catch { return p.schedule_at.slice(0, 10); } })() : p.schedule_at.slice(0, 10)) : "now";
+      const e = pace.get(k) ?? { waiting: 0, days: new Map() }; e.waiting++; e.days.set(d0, (e.days.get(d0) ?? 0) + 1); pace.set(k, e);
+    }
+    const accounts = [...pace.entries()].map(([account, e]) => ({ account, waiting: e.waiting, most_a_day: Math.max(...e.days.values()) }));
+    return { ...rest0, ...(accounts.length ? { accounts } : {}), waiting: page.filter((x) => x !== undefined) };
   }
   if (name === "socials") return lean({ linked: (j.accounts ?? []).map((a: any) => ({ id: a.id, network: a.platform, handle: a.username, needs_relink: a.refresh_required || undefined, followers: a.followers })), groups: (j.groups ?? []).map((g: any) => ({ name: g.name, account_ids: g.account_ids, missing: g.missing || undefined, times: g.defaults?.times, days: g.defaults?.days, time_zone: g.defaults?.timezone, per_day: g.defaults?.per_day })), posts_today: j.usage_today, per_account_daily: j.per_account_daily, allowance: j.allowance ? { accounts_in_plan: j.allowance.total } : undefined });
   if (name === "plans") return lean({ plans: (j.plans ?? []).map((p: any) => ({ id: p.id, name: p.name, monthly_usd: p.monthly_usd, annual_usd_per_month: p.annual_usd_per_month, credits: p.credits, runs_at_once: p.parallel, hd_clips: p.hd_clips || undefined, includes: (p.features ?? []).slice(0, 8).map((f: any) => short(f, 90)) })), open_features: Object.entries(j.tools ?? {}).filter(([, v]) => v === true).map(([k]) => k) });

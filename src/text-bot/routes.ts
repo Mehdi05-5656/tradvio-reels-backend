@@ -60,7 +60,7 @@ export type Api = {
   /** ACT routes: the executor only. `claim` is the id of the confirmed pending action, recorded with the call. */
   act(claim: string, method: Method, path: string, body?: unknown, o?: { timeoutMs?: number }): Promise<Reply>;
   /** A file behind a signed link, as bytes (results and pictures sent into the chat). */
-  bytes(url: string, maxBytes: number): Promise<Buffer | null>;
+  bytes(url: string, maxBytes: number, o?: { /** told when the file is over maxBytes */ tooBig?: (bytes: number) => void }): Promise<Buffer | null>;
 };
 /** What the brain and the bot need to know, wherever they run (this Mac's test, or the backend). */
 export type BotConfig = { anthropicKey: string; model: string; effort: string; timezone: string; dailyCredits: number; maxActionCredits: number };

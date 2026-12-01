@@ -442,7 +442,58 @@ async function waitingPost(ctx: Ctx, id: string): Promise<any> {
 }
 const postWho = (p: any): string => (Array.isArray(p.options?.accounts) && p.options.accounts.length ? p.options.accounts.map((x: any) => `${x.platform}${x.username ? ` @${x.username}` : ""}`).join(", ") : (p.platforms ?? []).join(", "));
 
+export const MAX_CHANGES = 400;
 export type PostChange = { post_id: string; new_time?: string | null; minutes_from_yes?: number | null; caption?: string | null; youtube_title?: string | null };
+/** A whole account's waiting schedule respaced (owner, Nov 30 2026: "4 posts a day, spaced evenly from 8 am to 7 pm,
+ *  starting tomorrow"): its waiting posts keep their order and words; each gets the next slot from `start_day` at
+ *  `times` (the person's time zone). One question, the summary first and every post one LIST away. */
+export async function prepareRespace(ctx: Ctx, a: { account_id: string; times: string[]; start_day?: string | null; from_post_id?: string | null }): Promise<Pending> {
+  const s = await ctx.api.call("GET", "/api/studio/social");
+  const acc = ((s.json?.accounts ?? []) as Account[]).find((x) => x.id === a.account_id);
+  if (!acc) throw new ActionError("which_account", `Say which account. Linked: ${((s.json?.accounts ?? []) as Account[]).map((x) => `${handle(x)} (${x.id})`).join(", ") || "none"}`);
+  const times = [...new Set((a.times ?? []).map((t) => String(t).trim()).filter((t) => /^([01]?\d|2[0-3]):[0-5]\d$/.test(t)))].sort((x, y) => Number(x.replace(":", ".")) - Number(y.replace(":", ".")));
+  if (!times.length) throw new ActionError("bad_time", "Give the daily times as HH:MM (24-hour), e.g. 08:00, 11:40, 15:20, 19:00");
+  const mins = times.map((t) => Number(t.split(":")[0]) * 60 + Number(t.split(":")[1]));
+  if (mins.some((m, i) => i && m - mins[i - 1] < 30)) throw new ActionError("too_close", "The daily times must be at least 30 minutes apart");
+  const r = await ctx.api.call("GET", "/api/studio/social/posts");
+  const mine = ((r.json?.posts ?? []) as any[]).filter((p) => ["scheduled", "queued"].includes(p.status) && p.schedule_at && Array.isArray(p.options?.accounts) && p.options.accounts.some((x: any) => String(x?.id) === String(acc.id)))
+    .sort((x, y) => Date.parse(x.schedule_at) - Date.parse(y.schedule_at));
+  // a post that also goes to other accounts would move there too: left as it is, and said
+  const shared = mine.filter((p) => p.options.accounts.length > 1), only = mine.filter((p) => p.options.accounts.length === 1);
+  let list = only;
+  if (a.from_post_id) { const k = list.findIndex((p) => p.id === a.from_post_id); if (k < 0) throw new ActionError("post_not_found", "That post is not one of the account's waiting posts"); list = list.slice(k); }
+  // from the start day's first slot that is still 12 minutes away
+  const tz = ctx.timezone || "UTC";
+  const dayStr = (t: number) => new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(new Date(t));
+  const start = a.start_day && /^\d{4}-\d{2}-\d{2}$/.test(a.start_day) ? a.start_day : dayStr(ctx.now + 86400_000);
+  // the UTC instant of a wall-clock time in tz on a given day
+  const at = (day: string, m: number) => { const guess = Date.parse(`${day}T${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}:00Z`); const off = (t: number) => { const p = new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).formatToParts(new Date(t)); const g = (k: string) => Number(p.find((x) => x.type === k)!.value); return Date.UTC(g("year"), g("month") - 1, g("day"), g("hour"), g("minute")) - t; }; return guess - off(guess - off(guess)); };
+  // posts before the start day stay where they are ("forget today, it starts tomorrow")
+  const startAt = at(start, 0);
+  list = list.filter((p) => Date.parse(p.schedule_at) >= startAt);
+  const slots: number[] = [];
+  for (let d = 0; slots.length < list.length && d < 400; d++) {
+    const day = dayStr(Date.parse(`${start}T12:00:00Z`) + d * 86400_000);
+    for (const m of mins) { const t = at(day, m); if (t - ctx.now >= 12 * 60_000) slots.push(t); if (slots.length >= list.length) break; }
+  }
+  const MAX_AHEAD = 90 * 86400_000;
+  const fit = slots.filter((t) => t - ctx.now <= MAX_AHEAD).length;
+  if (!list.length) throw new ActionError("nothing_to_change", `${handle(acc)} has no waiting posts${shared.length ? " of its own (the ones left also go to other accounts)" : ""}`);
+  if (fit < list.length) throw new ActionError("too_late", `At ${times.length} a day, ${list.length} posts would run past the 90 days a post can be scheduled ahead (${fit} fit). Use more times a day, or cancel some.`);
+  const changes: PostChange[] = list.map((p, i) => ({ post_id: p.id, new_time: new Date(slots[i]).toISOString() })).filter((c, i) => Date.parse(list[i].schedule_at) !== Date.parse(c.new_time!));
+  if (!changes.length) throw new ActionError("nothing_to_change", "They are already at those times");
+  const pend = await preparePostChange(ctx, { post_id: "", changes });
+  const hm = (m: number) => new Date(Date.UTC(2000, 0, 1, Math.floor(m / 60), m % 60)).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "UTC" });
+  const first = when(slots[0], tz, ctx.now), last = when(slots[list.length - 1], tz, ctx.now);
+  const full = pend.question.replace(/\nReply YES to go ahead, or NO\.$/, "");
+  pend.meta = { ...(pend.meta ?? {}), full: full.replace(/^Change \d+ posts:/, `Every post (${changes.length}):`) };
+  pend.question = [`Respace ${handle(acc)}'s ${list.length} waiting posts: ${times.length} a day at ${mins.map(hm).join(", ")}, same order and captions, from ${first} to ${last}.`,
+    `${changes.length} move${changes.length === 1 ? "s" : ""}${changes.length < list.length ? ` (${list.length - changes.length} already at their time)` : ""}.`,
+    ...(shared.length ? [`${shared.length} that also go to other accounts stay where they are.`] : []),
+    "It takes a few minutes; I'll tell you when it's done.", "Reply LIST to see every post with its new time (optional).", "Reply YES to go ahead, or NO."].join("\n");
+  return pend;
+}
+
 /** The posting project these posts belong in: the one named, else the one project whose accounts include all of these
  *  (preferring one made for exactly them). None when it is unclear. */
 async function projectFor(ctx: Ctx, accounts: Account[], named: string | null): Promise<{ id: string; name: string; note?: string } | null> {
@@ -469,7 +520,7 @@ export async function preparePostChange(ctx: Ctx, a: PostChange & { changes?: Po
   const byPost = new Map<string, PostChange>(); for (const c of list) if (c?.post_id) { byPost.delete(String(c.post_id)); byPost.set(String(c.post_id), c); }
   const changes = [...byPost.values()];
   if (!changes.length) throw new ActionError("post_not_found", "Say which post (its id from find or the posts lookup)");
-  if (changes.length > 30) throw new ActionError("too_many", "Up to 30 posts can be changed in one go; do the rest after");
+  if (changes.length > MAX_CHANGES) throw new ActionError("too_many", `Up to ${MAX_CHANGES} posts can be changed in one go; for a whole schedule use prepare_respace`);
   if (changes.length > 1 && changes.some((c) => c.minutes_from_yes != null)) throw new ActionError("bad_time", "With several posts, give each a full date and time (ISO 8601 with offset)");
   const typed = (c: string) => !!c && (ctx.recentUserText ?? []).some((t) => t.replace(/\s+/g, " ").toLowerCase().includes(c.replace(/\s+/g, " ").toLowerCase()));
   const r = await ctx.api.call("GET", "/api/studio/social/posts");
@@ -502,6 +553,22 @@ export async function preparePostChange(ctx: Ctx, a: PostChange & { changes?: Po
     steps.push({ method: "PATCH", path: `/api/studio/social/posts/${p.id}`, body, save: "post", label: short(p.caption, 40) });
     checks.push({ kind: "post_unchanged", post_id: p.id, updated_at: p.updated_at });
     blocks.push({ name: short(p.caption, 60), who: postWho(p), from, to, rest });
+  }
+  // moved together: each move ignores the others' old times (they are moving too), so the change itself must keep
+  // each account's posts 30 minutes apart, among the new times and against the posts that stay where they are
+  const movedIds = new Set(steps.map((s) => s.path.split("/").pop()!));
+  if (steps.length > 1) for (const s of steps) if (s.body.schedule_at) s.body.moving_ids = [...movedIds];
+  const gap = 30 * 60_000, seen = new Map<string, number[]>();
+  const acctOf = (p: any): string[] => (Array.isArray(p.options?.accounts) && p.options.accounts.length ? p.options.accounts.map((x: any) => String(x?.id ?? x?.platform)) : (p.platforms ?? []).map(String));
+  for (const p of all) if (!movedIds.has(p.id) && ["scheduled", "queued"].includes(p.status) && p.schedule_at) for (const k of acctOf(p)) seen.set(k, [...(seen.get(k) ?? []), Date.parse(p.schedule_at)]);
+  for (const s of steps) {
+    if (!s.body.schedule_at) continue;
+    const p = all.find((x) => x.id === s.path.split("/").pop()), at = Date.parse(s.body.schedule_at);
+    for (const k of acctOf(p)) {
+      const hit = (seen.get(k) ?? []).find((x) => Math.abs(x - at) < gap);
+      if (hit != null) throw new ActionError("too_close", `"${short(p.caption, 40)}" at ${when(at, ctx.timezone, ctx.now)} would be within 30 minutes of another post on that account (${when(hit, ctx.timezone, ctx.now)}). Pick times at least 30 minutes apart, or move that one too.`);
+      seen.set(k, [...(seen.get(k) ?? []), at]);
+    }
   }
   const text = blocks.length === 1
     ? [`Change the post to ${blocks[0].who} ("${blocks[0].name}"):`, ...(blocks[0].to ? [`Move it from ${blocks[0].from} to ${blocks[0].to}.`] : []), ...blocks[0].rest]
@@ -629,9 +696,12 @@ export async function execute(api: Api, p: Pending, o: { now: number; timezone: 
       const posts: any[] = r.json?.posts ?? [];
       out.post_ids = posts.map((x) => x.id);
       const skipped: any[] = r.json?.skipped ?? [];
-      const times = posts.filter((x) => x.schedule_at).map((x) => when(x.schedule_at, o.timezone, o.now));
+      // posts asked for "now" on one account go out 30 minutes apart: the first now, the next later (a customer read
+      // "Scheduled: today 8:16 PM" for two "now" posts as wrong, Nov 30 2026)
+      const goingNow = posts.filter((x) => !x.schedule_at || x.status === "sending" || Date.parse(x.schedule_at) - o.now < 6 * 60_000).length;
+      const times = posts.filter((x) => x.schedule_at && Date.parse(x.schedule_at) - o.now >= 6 * 60_000).map((x) => when(x.schedule_at, o.timezone, o.now));
       const failed = posts.filter((x) => x.status === "failed");
-      out.text = [posts.length ? (times.length ? `Scheduled: ${[...new Set(times)].slice(0, 8).join(", ")}${times.length > 8 ? ", …" : ""}.` : "On its way. Each network takes a minute or two.") : "Nothing was sent.",
+      out.text = [posts.length ? [goingNow ? `${goingNow === posts.length ? (goingNow === 1 ? "It's" : "They're") : `${goingNow}`} going out now (each network takes a minute or two).` : "", times.length ? `${goingNow ? "Then " : "Scheduled: "}${[...new Set(times)].slice(0, 8).join(", ")}${times.length > 8 ? ", …" : ""}${goingNow ? ", keeping 30 minutes between posts on one account" : ""}.` : ""].filter(Boolean).join(" ") : "Nothing was sent.",
         r.json?.queued ? (typeof r.json.queued === "number" ? `${num(r.json.queued)} more are being sent in the background.` : "They are being sent to the network in the background; each shows on the Post page once it's there.") : "", failed.length ? `${failed.length} did not go out: ${short(failed[0].error, 120)}` : "", skipped.length ? `Left out: ${skipped.map((x) => `${short(x.platform ?? x.group ?? "an account", 30)} (${short(x.reason, 30)})`).join(", ")}.` : "", autoReplyLine(r.json?.autoreply, !!s.body?.autoreply, !!r.json?.queued)].filter(Boolean).join(" ");
     }
     if (p.kind === "edit" && s.method === "POST") out.project = { id: p.meta?.project_id, asset_id: p.meta?.asset_id ?? null, job_id: p.meta?.job_id ?? null, rev: Number(p.meta?.rev) || 0, name: String(p.meta?.name ?? "your clip") };
