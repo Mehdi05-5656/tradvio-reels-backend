@@ -494,6 +494,7 @@ export function registerSocial(app: Express, sbFn: () => SupabaseClient, deps: S
       const gapMs = minGapMinutes(env) * 60_000, cap = dailyPerAccount(env), DAY = 86400_000;
       // what already went out today counts toward today's limit too
       const done = await sb.from("studio_social_posts").select("platforms,options,schedule_at,status,error").eq("user_id", u).in("status", ["posted", "partial"]).gte("schedule_at", new Date(Math.floor(now / DAY) * DAY).toISOString()).limit(2000);
+      if (done.error) throw done.error;
       const doneDay = new Map<string, Map<number, number>>();
       for (const o of (done.data ?? []) as any[]) for (const t of sendsOf(o)) { const d = Math.floor(Date.parse(o.schedule_at) / DAY), m = doneDay.get(tok(t)) ?? new Map(); m.set(d, (m.get(d) ?? 0) + 1); doneDay.set(tok(t), m); }
       // only the accounts this change touches are checked (others stay as they are, whatever they hold)
@@ -503,24 +504,45 @@ export function registerSocial(app: Express, sbFn: () => SupabaseClient, deps: S
         // (two posts that both stay where they are are not this change's business)
         for (let i = 1; gapMs > 0 && i < sorted.length; i++) if (sorted[i] - sorted[i - 1] < gapMs && (movedAt.has(`${k}|${sorted[i]}`) || movedAt.has(`${k}|${sorted[i - 1]}`))) throw new SocialError("too_close", `${name.get(k)} would have posts at ${new Date(sorted[i - 1]).toISOString().slice(0, 16).replace("T", " ")} and ${new Date(sorted[i]).toISOString().slice(11, 16)} UTC; keep ${minGapMinutes(env)} minutes between its posts. Nothing was moved.`, 409);
         const per = new Map<number, number>(doneDay.get(k) ?? []); for (const t of sorted) per.set(Math.floor(t / DAY), (per.get(Math.floor(t / DAY)) ?? 0) + 1);
-        for (const [d, n] of per) if (n > cap) throw new SocialError("daily_limit", `${name.get(k)} would have ${n} posts on ${new Date(d * DAY).toISOString().slice(0, 10)} (UTC), over its limit of ${cap} a day. Nothing was moved.`, 429);
+        const landing = new Set(sorted.filter((t) => movedAt.has(`${k}|${t}`)).map((t) => Math.floor(t / DAY)));
+        for (const [d, n] of per) if (landing.has(d) && n > cap) throw new SocialError("daily_limit", `${name.get(k)} would have ${n} posts on ${new Date(d * DAY).toISOString().slice(0, 10)} (UTC), over its limit of ${cap} a day. Nothing was moved.`, 429);
       }
-      // it all fits: move each one
+      // it all fits: move them, a few at a time (hundreds take minutes one by one). Each is checked again just before it
+      // moves: one that is going out (or comes due while this runs) is left alone; a row the sender took in the meantime
+      // is not overwritten; a busy posting service stops the rest (they keep their times, and are named)
       const prof = await profileOf(sb, u);
-      const moved: string[] = [], failed: Array<{ id: string; error: string }> = [];
-      for (const [id, at] of moves) {
+      const moved: string[] = [], failed: Array<{ id: string; error: string; unconfirmed?: boolean }> = [];
+      const queue = [...moves.entries()];
+      let stop: string | null = null;
+      const one = async ([id, at]: [string, number]) => {
         const r = byId.get(id)!, accounts = shifted.get(id) ?? [];
+        if (stop) { failed.push({ id, error: stop }); return; }
+        const stored = (Array.isArray(r.options?.accounts) ? r.options.accounts : []) as StoredTarget[];
+        const firstOut = Math.min(...[r.schedule_at, ...stored.map((t) => t.at)].filter(Boolean).map((x) => Date.parse(String(x))));
+        if (Number.isFinite(firstOut) && firstOut - Date.now() < 2 * 60_000) { failed.push({ id, error: "It is going out now and can no longer be changed" }); return; }
+        const newFirst = Math.min(at, ...accounts.map((t) => (t.at ? Date.parse(t.at) : at)));
+        if (newFirst - Date.now() < MIN_LEAD_MS - 30_000) { failed.push({ id, error: "Its new time had become too soon" }); return; }
+        if (accounts.some((t) => t.at && Date.parse(t.at) > Date.now() + MAX_AHEAD_DAYS * 86400_000)) { failed.push({ id, error: `Past ${MAX_AHEAD_DAYS} days ahead` }); return; }
+        let providerDone = false;
         try {
           if (r.status === "scheduled" && r.provider_post_id) {
             if (!prof || !p.update) throw new SocialError("not_editable", "This post can't be changed right now", 409);
             const targets = accounts.length && accounts.every((t) => t.id) ? accounts.map((t) => ({ accountId: t.id!, platform: t.platform, at: t.at ? new Date(t.at) : new Date(at), text: t.caption ?? r.caption })) : undefined;
             await p.update(prof.profile_key, r.provider_post_id, { scheduleAt: new Date(at), ...(targets ? { targets } : {}) });
+            providerDone = true;
           }
-          const upd = await sb.from("studio_social_posts").update({ schedule_at: new Date(at).toISOString(), options: { ...(r.options ?? {}), accounts }, updated_at: new Date().toISOString() }).eq("id", id).eq("user_id", u);
+          // only if nobody changed it meanwhile (the batch sender claiming a queued row moves it to sending)
+          const upd = await sb.from("studio_social_posts").update({ schedule_at: new Date(at).toISOString(), options: { ...(r.options ?? {}), accounts }, updated_at: new Date().toISOString() }).eq("id", id).eq("user_id", u).eq("status", r.status).select("id");
           if (upd.error) throw upd.error;
+          if (!(upd.data ?? []).length) { failed.push({ id, error: "It was being sent or changed at the same moment", unconfirmed: providerDone }); return; }
           moved.push(id);
-        } catch (e: any) { failed.push({ id, error: String(e?.message ?? e).slice(0, 160) }); }
-      }
+        } catch (e: any) {
+          const msg = String(e?.message ?? e).slice(0, 160);
+          if (/429|rate|too many|busy/i.test(msg)) stop = "The posting service was busy; not moved";
+          failed.push({ id, error: msg, ...(e?.unknown ? { unconfirmed: true } : {}) });
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(4, queue.length) }, async () => { for (let x = queue.shift(); x; x = queue.shift()) await one(x); }));
       await touchSocial(sb, u);
       recordEvent({ user_id: u, kind: "feature", name: "social_posts_rescheduled", props: { moved: moved.length, failed: failed.length } });
       log(`[social] ${u} rescheduled ${moved.length} post(s)${failed.length ? `, ${failed.length} failed` : ""}`);

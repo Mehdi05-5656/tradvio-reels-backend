@@ -454,7 +454,7 @@ export async function prepareRespace(ctx: Ctx, a: { account_id: string; times: s
   const times = [...new Set((a.times ?? []).map((t) => String(t).trim()).filter((t) => /^([01]?\d|2[0-3]):[0-5]\d$/.test(t)))].sort((x, y) => Number(x.replace(":", ".")) - Number(y.replace(":", ".")));
   if (!times.length) throw new ActionError("bad_time", "Give the daily times as HH:MM (24-hour), e.g. 08:00, 11:40, 15:20, 19:00");
   const mins = times.map((t) => Number(t.split(":")[0]) * 60 + Number(t.split(":")[1]));
-  if (mins.some((m, i) => i && m - mins[i - 1] < 30)) throw new ActionError("too_close", "The daily times must be at least 30 minutes apart");
+  if (mins.some((m, i) => i && m - mins[i - 1] < 30) || (mins.length > 1 && mins[0] + 1440 - mins[mins.length - 1] < 30)) throw new ActionError("too_close", "The daily times must be at least 30 minutes apart (across midnight too)");
   if (mins.length > 15) throw new ActionError("daily_limit", "An account can post at most 15 times a day");
   const r = await ctx.api.call("GET", "/api/studio/social/posts");
   const mine = ((r.json?.posts ?? []) as any[]).filter((p) => ["scheduled", "queued"].includes(p.status) && p.schedule_at && Array.isArray(p.options?.accounts) && p.options.accounts.some((x: any) => String(x?.id) === String(acc.id)))
@@ -473,7 +473,8 @@ export async function prepareRespace(ctx: Ctx, a: { account_id: string; times: s
   const startAt = at(start, 0);
   list = list.filter((p) => Date.parse(p.schedule_at) >= startAt);
   // a slot next to a post that stays (shared with other accounts, or before the start) is skipped, not refused
-  const stays = mine.filter((p) => !list.includes(p)).map((p) => Date.parse(p.schedule_at));
+  const ownAt = (p: any) => Date.parse(p.options.accounts.find((x: any) => String(x?.id) === String(acc.id))?.at ?? p.schedule_at);
+  const stays = mine.filter((p) => !list.includes(p)).map(ownAt);
   const [sy, sm, sd] = start.split("-").map(Number);
   const slots: number[] = [];
   for (let d = 0; slots.length < list.length && d < 400; d++) {
@@ -586,7 +587,7 @@ export async function preparePostChange(ctx: Ctx, a: PostChange & { changes?: Po
   const text = blocks.length === 1
     ? [`Change the post to ${blocks[0].who} ("${blocks[0].name}"):`, ...(blocks[0].to ? [`Move it from ${blocks[0].from} to ${blocks[0].to}.`] : []), ...blocks[0].rest]
     : [`Change ${blocks.length} posts:`, ...blocks.map((b, i) => [`${i + 1}. "${b.name}" (${b.who})`, ...(b.to ? [`${b.from} → ${b.to}`] : []), ...b.rest].join("\n   "))];
-  return put(ctx, { kind: "post_change", credits: 0, posts: blocks.length, meta: { minutes_from_yes: rel, changes }, own, steps, checks, body: text.join("\n") });
+  return put(ctx, { kind: "post_change", credits: 0, posts: blocks.length, meta: { minutes_from_yes: rel, ...(movedIds.size > 1 ? { captions: Object.fromEntries([...movedIds].map((id) => [id, short(all.find((x) => x.id === id)?.caption, 40)])) } : { changes }) }, own, steps, checks, body: text.join("\n") });
 }
 
 export async function preparePostCancel(ctx: Ctx, a: { post_ids: string[] }): Promise<Pending> {
@@ -672,6 +673,7 @@ async function replaceAutoReply(api: Api, p: Pending, out: Outcome): Promise<Out
 
 export async function execute(api: Api, p: Pending, o: { now: number; timezone: string }): Promise<Outcome> {
   const calls: Outcome["calls"] = [], moved: string[] = [];
+  let moveReport = "";
   let postsNow: any[] | null = null; // read once for every post's check
   for (const c of p.checks) {
     if (c.kind === "post_unchanged") {
@@ -720,7 +722,10 @@ export async function execute(api: Api, p: Pending, o: { now: number; timezone: 
     if (p.kind === "edit" && s.method === "POST") out.project = { id: p.meta?.project_id, asset_id: p.meta?.asset_id ?? null, job_id: p.meta?.job_id ?? null, rev: Number(p.meta?.rev) || 0, name: String(p.meta?.name ?? "your clip") };
     if (p.kind === "post_change" && s.path.endsWith("/reschedule")) {
       const mv: string[] = r.json?.moved ?? [], fl: any[] = r.json?.failed ?? [];
-      out.text = fl.length ? `Moved ${mv.length} of ${mv.length + fl.length}. ${fl.length} could not be moved (${short(fl[0]?.error, 120)}); ${fl.length === 1 ? "it keeps its" : "they keep their"} old time${fl.length === 1 ? "" : "s"}.` : `Moved all ${mv.length}.`;
+      const unsure = fl.filter((x) => x.unconfirmed).length;
+      const caption = (id: string) => short(((p.meta?.captions ?? {}) as Record<string, string>)[id] ?? "a post", 40);
+      moveReport = fl.length ? [`Moved ${mv.length} of ${mv.length + fl.length}.`, `Not moved${unsure ? ` (or not confirmed: ${unsure})` : ""}: ${fl.slice(0, 5).map((x) => `"${caption(x.id)}" (${short(x.error, 60)})`).join("; ")}${fl.length > 5 ? `; and ${fl.length - 5} more` : ""}.`, "They keep their old times, which may now sit close to moved ones: check Up next on the Post page, or ask me to fix those."].join(" ") : `Moved all ${mv.length}.`;
+      out.text = moveReport;
       if (fl.length && !mv.length) out.ok = false;
       continue;
     }
@@ -730,7 +735,10 @@ export async function execute(api: Api, p: Pending, o: { now: number; timezone: 
       moved.push(at ? when(at, o.timezone, o.now) : "");
       const times = moved.filter(Boolean), caps = p.steps.filter((x) => typeof x.body?.caption === "string").length, titles = p.steps.filter((x) => typeof x.body?.youtube_title === "string").length;
       const also = [caps ? (caps === 1 ? "New caption saved." : `New captions saved on ${caps}.`) : "", titles ? (titles === 1 ? "New YouTube title saved." : `New YouTube titles saved on ${titles}.`) : ""].filter(Boolean).join(" ");
-      out.text = [p.steps.length === 1 ? `Changed.${times[0] ? ` It now goes out ${times[0]}.` : ""}` : `Changed all ${p.steps.length}.${times.length ? ` New times: ${times.join(", ")}.` : ""}`, also].filter(Boolean).join(" ");
+      // after a batch move, the caption steps add to its report instead of replacing it
+      const movedText = moveReport;
+      const capSteps = p.steps.filter((x) => !x.path.endsWith("/reschedule")).length;
+      out.text = [movedText, movedText ? (capSteps ? `${capSteps === 1 ? "The caption change" : `All ${capSteps} caption changes`} went through too.` : "") : p.steps.length === 1 ? `Changed.${times[0] ? ` It now goes out ${times[0]}.` : ""}` : `Changed all ${p.steps.length}.${times.length ? ` New times: ${times.join(", ")}.` : ""}`, movedText ? "" : also].filter(Boolean).join(" ");
     }
   }
   if (!out.text) out.text = p.kind === "job" ? `Started: ${p.meta?.summary ?? "your run"}. I'll send it here when it's ready.` : p.kind === "post_cancel" ? `Cancelled ${p.steps.length === 1 ? "it" : `all ${p.steps.length}`}.` : p.kind === "edit" ? "Saved. Making the edited clip now; I'll send it here when it's ready (usually under a minute)." : p.kind === "job_cancel" ? "Cancelled; the credits are back." : p.kind === "caption_read" ? "Watching now; ask me for the captions in a minute." : p.kind === "autoreply" ? `The auto-reply is on.${p.meta?.paused ? ` The old ${p.meta.paused === 1 ? "one is" : `${p.meta.paused} are`} paused.` : ""}` : p.kind === "autoreply_switch" ? (Number(p.meta?.n) > 1 ? `${p.meta?.on ? "All back on" : "Paused all"} ${p.meta?.n}.` : p.meta?.on ? "It's back on." : "Paused.") : "Done.";

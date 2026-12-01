@@ -944,7 +944,7 @@ test("post changes, review fixes: an arrow in a caption stays as written; AI cap
   const two = await preparePostChange(ctxOf(api, { now, timezone: "America/Los_Angeles" }), { post_id: "", changes: [{ post_id: mk(1).id, new_time: "2026-11-26T18:45:00-08:00" }, { post_id: mk(2).id, new_time: "2026-11-26T20:00:00-08:00" }] } as any);
   api.data.rescheduleFails = [mk(2).id];
   const out = await execute(api as any, two, { now, timezone: "America/Los_Angeles" });
-  assert.match(out.text, /^Moved 1 of 2\. 1 could not be moved \(It is going out now and can no longer be changed\); it keeps its old time\.$/);
+  assert.match(out.text, /^Moved 1 of 2\. Not moved: "Clip 2" \(It is going out now and can no longer be changed\)\. They keep their old times, which may now sit close to moved ones/);
   await assert.rejects(preparePostChange(ctxOf(api, { now }), { post_id: "", changes: Array.from({ length: 401 }, (_, i) => ({ post_id: `00000000-0000-4000-8000-000000002${String(i).padStart(3, "0")}`, caption: "x" })) } as any), /Up to 400/);
 });
 

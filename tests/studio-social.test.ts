@@ -838,5 +838,13 @@ test("reschedule many at once (owner, Nov 30 2026): the final schedule is checke
     assert.equal(over.status, 429); assert.match(over.body.detail, /over its limit of 6 a day/);
     // a post that is not waiting, or someone else's: not found
     assert.equal((await call({ moves: [{ id: "99999999-0000-4000-8000-000000000000", schedule_at: iso(t0 + 40 * H) }] })).status, 404);
+    // a post going out in a minute is left alone (it may be publishing); the others still move
+    tables.studio_social_posts.push(post(9, Date.now() + 60_000, accs[1]));
+    const soon = await call({ moves: [{ id: "00000009-0000-4000-8000-000000000000", schedule_at: iso(t0 + 60 * H) }, { id: "00000005-0000-4000-8000-000000000000", schedule_at: iso(t0 + 62 * H) }] });
+    assert.equal(soon.status, 200); assert.deepEqual(soon.body.moved, ["00000005-0000-4000-8000-000000000000"]); assert.match(soon.body.failed[0].error, /going out now/);
+    // the posting service says it's busy: the rest are not tried
+    let calls = 0; provider.update = async () => { calls++; throw new Error("429 Too Many Requests"); };
+    const busy = await call({ moves: [6, 7].map((i, k) => ({ id: `0000000${i}-0000-4000-8000-000000000000`, schedule_at: iso(t0 + (70 + k) * H) })) });
+    assert.equal(busy.body.moved.length, 0); assert.equal(busy.body.failed.length, 2); assert.ok(calls <= 2);
   } finally { server.close(); }
 });
