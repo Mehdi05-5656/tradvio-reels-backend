@@ -4,10 +4,11 @@
 // the request body are built from the facts alone; the runner (instrument-style submit + poll) calls them.
 import { creditValueFloor, creditsForCost, MARGIN_TARGET, type PlanLike } from "./studio-pricing.js";
 import type { GenOp } from "./composition.js";
+import { cameraPrompt } from "./studios-camera.js";
 
-export type Engine = "kling_o3" | "kling_40" | "kling_flash" | "wan_vace";
+export type Engine = "kling_o3" | "kling_40" | "kling_flash" | "wan_vace" | "seedance";
 export type Speed = "standard" | "fast";
-export type Res = "720p" | "1080p";
+export type Res = "480p" | "720p" | "1080p";
 
 /** What each engine costs us. Higgsfield's estimate route gives these models as rate text, not a number (Nov 29 2026),
  *  so the table is the price, checked against the ledger after each job. */
@@ -23,6 +24,10 @@ export const ENGINES: Record<Engine, {
   // $0.063 per billable second = output + max(input, output): twice the source length
   kling_flash: { provider: "higgsfield", endpoint: "kling-video/v4.0-flash/video-edit", res: ["720p"], minSec: 3, maxSec: 20, usd: (s) => 2 * Math.max(3, Math.ceil(s - 1e-6)) * 0.063, minutes: [1, 2] },
   // fal bills frames at 16 fps; 81 frames = 5.06 s; plus a SAM 3 mask ($0.005 a 16 frames)
+  // Move camera (camera R&D round 2, Nov 30 2026): list $0.1387 / $0.3264 / $0.7858 per second, the length taken from the
+  // source and rounded up to a whole second; min 4 s. Its takes come back a little short (4.71 s for 5.0 s), so the
+  // runner stretches them to the range (options.studios.fit).
+  seedance: { provider: "higgsfield", endpoint: "bytedance/seedance-2.5/video-edit", res: ["480p", "720p", "1080p"], minSec: 4, maxSec: 15, usd: (s, r) => Math.max(4, Math.ceil(s - 1e-6)) * (r === "1080p" ? 0.7858 : r === "720p" ? 0.3264 : 0.1387), minutes: [3, 12] },
   wan_vace: { provider: "fal", endpoint: "fal-ai/wan-vace-14b/inpainting", res: ["720p"], minSec: 1, maxSec: 10, usd: (s) => 0.08 * (Math.ceil(s * 16) / 16) + 0.005 * Math.ceil(s), minutes: [10, 14] },
 };
 
@@ -33,7 +38,8 @@ export function engineFor(op: GenOp, speed: Speed = "standard"): Engine | null {
     case "relight": return "kling_40";
     case "brush": case "swap": case "location": case "restyle": return speed === "fast" ? "kling_flash" : "kling_o3";
     case "remove": return "kling_o3"; // round 2 tests VACE against it
-    default: return null; // camera, angle, extend: not tested yet (round 2)
+    case "camera": return "seedance"; // the only engine that moved the camera through the space (CAMERA_ANGLE_RND.md §4-6)
+    default: return null; // angle, extend: not tested yet
   }
 }
 
@@ -45,18 +51,20 @@ export function quoteGen(op: GenOp, seconds: number, plans: PlanLike[], opts: { 
   const engine = engineFor(op, opts.speed);
   if (!engine) throw new GenError("op_unavailable", "This edit is not available yet");
   const e = ENGINES[engine];
-  const res: Res = e.res.includes(opts.res ?? "720p") ? (opts.res ?? "720p") : e.res[0];
+  const want = opts.res ?? (engine === "seedance" ? "480p" : "720p");
+  const res: Res = e.res.includes(want) ? want : e.res[0];
   if (seconds < e.minSec - 1e-6) throw new GenError("too_short", `Pick at least ${e.minSec} seconds`);
   if (seconds > e.maxSec + 1e-6) throw new GenError("too_long", `Pick at most ${e.maxSec} seconds`);
   const usd = Math.round(e.usd(seconds, res) * 10000) / 10000;
   const credits = Math.max(1, creditsForCost(usd, creditValueFloor(plans), MARGIN_TARGET));
-  const billedSec = engine === "kling_o3" ? Math.max(3, Math.round(seconds)) : engine === "wan_vace" ? null : Math.max(3, Math.ceil(seconds - 1e-6));
+  const billedSec = engine === "kling_o3" ? Math.max(3, Math.round(seconds)) : engine === "wan_vace" ? null : Math.max(e.minSec, Math.ceil(seconds - 1e-6));
   const billed_note = billedSec != null && Math.abs(billedSec - seconds) > 0.05 ? `billed as ${billedSec} s` : null;
   return { engine, seconds: Math.round(seconds * 100) / 100, res, usd, credits, minutes: e.minutes, billed_note };
 }
 
 /** The words sent to the engine: the person's ask plus what must not change (the bake-off prompts that held). */
 export function genPrompt(op: GenOp, ask: string, hasText: boolean): string {
+  if (op === "camera") return cameraPrompt(ask, hasText);
   const keep = `Keep everything else exactly the same: the people's faces, hair, hands and motion, the camera framing${hasText ? ", and any text on screen" : ""}.`;
   const lead: Partial<Record<GenOp, string>> = {
     relight: "Relight the shot:", location: "Move the scene to a new place:", swap: "Replace:", brush: "In the marked area:", remove: "Remove:", restyle: "Restyle the whole shot:",
@@ -72,6 +80,8 @@ export function genBody(engine: Engine, url: string, prompt: string, q: Pick<Gen
     case "kling_o3": return { prompt, video_urls: [url], mode: q.res === "1080p" ? "pro" : "std" };
     case "kling_40": return { prompt, video_url: url, duration: Math.max(3, Math.ceil(q.seconds - 1e-6)), resolution: q.res, aspect_ratio: extra.aspect ?? "adaptive" };
     case "kling_flash": return { prompt, video_url: url, duration: Math.max(3, Math.ceil(q.seconds - 1e-6)), resolution: "720p", aspect_ratio: extra.aspect ?? "9:16" };
+    // no new sound: the take is a picture layer (the sound under it plays on)
+    case "seedance": return { prompt, video_url: url, resolution: q.res, generate_audio: false };
     case "wan_vace": return { prompt, video_url: url, mask_video_url: extra.mask_url, resolution: "720p", num_frames: Math.min(161, Math.max(17, Math.round(q.seconds * 16) | 1)), frames_per_second: 16, enable_safety_checker: true, video_quality: "high" };
   }
 }

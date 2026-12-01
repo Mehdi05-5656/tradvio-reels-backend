@@ -236,7 +236,7 @@ export function registerStudios(app: Express, sbFn: () => SupabaseClient, deps: 
       await load(sb, u, req.params.id);
       const from = Number(b.from), to = Number(b.to);
       if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) throw new StudiosError("bad_range", "Pick a part of the video first");
-      const q = quoteGen(String(b.op) as GenOp, to - from, PLANS, { res: (b.res === "1080p" ? "1080p" : "720p") as Res, speed: (b.speed === "fast" ? "fast" : "standard") as Speed });
+      const q = quoteGen(String(b.op) as GenOp, to - from, PLANS, { res: (b.res === "1080p" || b.res === "720p" || b.res === "480p" ? b.res : undefined) as Res | undefined, speed: (b.speed === "fast" ? "fast" : "standard") as Speed });
       // the person sees credits and time, never the engine or our cost
       res.json({ credits: q.credits, seconds: q.seconds, res: q.res, minutes: q.minutes, billed_note: q.billed_note });
     } catch (e) { fail(res, e); }

@@ -16,7 +16,7 @@ import { ENGINES, genBody, genPrompt, quoteGen, sendFps, GenError, type Res, typ
 import type { PlanLike } from "./studio-pricing.js";
 
 export const MAX_RUNNING_TAKES = 3;
-const GEN_OPS = new Set<GenOp>(["brush", "swap", "location", "relight", "remove", "restyle"]);
+const GEN_OPS = new Set<GenOp>(["brush", "swap", "location", "relight", "remove", "restyle", "camera"]);
 
 /** refs: up to four pictures from the person's library that show what the edit should look like (the engine takes
  *  them as reference images; owner, Nov 30 2026: "I have a screenshot in my library as a reference"). */
@@ -29,7 +29,7 @@ const allVersions = (comp: CompositionDoc) => [...(mainTrack(comp)?.items ?? [])
 
 /** Check a Generate request against the doc: a known op, a real ask, a layer (or a piece of the main track, for
  *  projects made before layers), not too many running. */
-export function checkGen(comp: CompositionDoc, req: GenRequest): { item: VideoItem | null; layer: EditLayer | null; op: GenOp; ask: string; speed: Speed; res: Res; refs: string[] } {
+export function checkGen(comp: CompositionDoc, req: GenRequest): { item: VideoItem | null; layer: EditLayer | null; op: GenOp; ask: string; speed: Speed; res: Res | undefined; refs: string[] } {
   const op = String(req.op) as GenOp;
   if (!GEN_OPS.has(op)) throw new GenError("op_unavailable", "This edit is not available yet");
   const ask = String(req.ask ?? "").trim().replace(/\s+/g, " ").slice(0, 500);
@@ -42,7 +42,7 @@ export function checkGen(comp: CompositionDoc, req: GenRequest): { item: VideoIt
   if (running >= MAX_RUNNING_TAKES) throw new GenError("too_many_takes", `Wait for one of your ${MAX_RUNNING_TAKES} AI edits to finish first`);
   const refs = [...new Set((Array.isArray(req.refs) ? req.refs : []).map(String).filter((x) => /^[0-9a-f-]{36}$/i.test(x)))];
   if (refs.length > MAX_REFS) throw new GenError("too_many_refs", `Up to ${MAX_REFS} reference pictures`);
-  return { item, layer, op, ask, speed: req.speed === "fast" ? "fast" : "standard", res: req.res === "1080p" ? "1080p" : "720p", refs };
+  return { item, layer, op, ask, speed: req.speed === "fast" ? "fast" : "standard", res: req.res === "1080p" || req.res === "720p" || req.res === "480p" ? req.res : undefined, refs };
 }
 
 /** Add a version to one item (server-owned: the save revision is not touched). */
@@ -141,7 +141,8 @@ export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc,
   const prompt = genPrompt(op, ask, true) + (refs.length ? ` Use the reference picture${refs.length > 1 ? "s" : ""} for how the new ${op === "location" ? "place" : op === "relight" ? "light" : op === "restyle" ? "look" : "thing"} looks.` : "");
   // the runner signs the reference pictures (it checks they are this person's) and adds them as image_urls
   const options = { endpoint: engine.endpoint, params: genBody(q.engine, url, prompt, q), inputs: refs.length ? { image_urls: refs } : {}, usd: q.usd, cost_usd: q.usd, priced_by: "table", units: q.seconds, output: "video",
-    studios: { project_id: p.id, ...(layer ? { layer: layer.id } : { item: item!.id }), version: vid, op } };
+    // fit: the take is stretched to exactly the range's length when the engine returns it a little short or long
+    studios: { project_id: p.id, ...(layer ? { layer: layer.id } : { item: item!.id }), version: vid, op, ...(q.engine === "seedance" ? { fit: q.seconds } : {}) } };
   const r = await sb.rpc("studio_create_job", { p_user: p.user_id, p_tool: "instrument", p_asset: null, p_options: options, p_credits: q.credits });
   if (r.error) {
     const m = String(r.error.message ?? "");
@@ -153,7 +154,7 @@ export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc,
   const jobId = String((r.data as any)?.id ?? "");
   if (!jobId) throw new GenError("job_failed", "The edit could not be started");
   // a layer remembers the picture it was made from, so the editor can say when an edit below it changes later
-  const version: GenVersion = { id: vid, op, params: { ask, speed, res, ...(refs.length ? { refs } : {}), ...(layer ? { below: belowKey(comp, layer) } : {}) }, range: layer ? { in: 0, out: seconds } : { in: item!.in, out: item!.out }, quality: "final", job_id: jobId, key: null, state: "queued", credits: q.credits };
+  const version: GenVersion = { id: vid, op, params: { ask, speed, res: q.res, ...(refs.length ? { refs } : {}), ...(layer ? { below: belowKey(comp, layer) } : {}) }, range: layer ? { in: 0, out: seconds } : { in: item!.in, out: item!.out }, quality: "final", job_id: jobId, key: null, state: "queued", credits: q.credits };
   (deps.log ?? (() => undefined))(`[studios] generate ${JSON.stringify({ project: p.id, ...(layer ? { layer: layer.id, lane: layer.lane } : { item: item!.id }), version: vid, op, engine: q.engine, seconds: q.seconds, credits: q.credits, job: jobId })}`);
   return { comp: layer ? withLayerVersion(comp, layer.id, version) : withVersion(comp, item!.id, version), version };
 }
