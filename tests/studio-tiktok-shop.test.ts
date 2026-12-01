@@ -10,7 +10,9 @@ const variant = { title: "Living room rug", hook: "This vacuum splits in two", l
   caption: "the canister lifts off 🤯 #tiktokshop #cleaning", sound: "the motor's hum and the rug" };
 
 test("five formats, three qualities; 720p is the default and credits move with quality and length", () => {
-  assert.deepEqual(SHOP_FORMATS.map((f) => f.id), ["remake", "pov", "presenter", "unbox", "fitcheck"]);
+  assert.deepEqual(SHOP_FORMATS.map((f) => f.id), ["remake", "pov", "presenter", "problem", "unbox", "fitcheck"]);
+  // Problem → solution: its own recipe, problem first then the fix on camera, no source video needed
+  assert.ok(/problem/i.test(formatById("problem")!.recipe) && formatById("problem")!.needs_source === false);
   assert.equal(formatById("remake")!.needs_source, true); assert.equal(formatById("presenter")!.uses_cast, true);
   const [draft, standard, best] = SHOP_QUALITIES;
   assert.equal(standard.resolution, "720p"); assert.equal(draft.resolution, "480p");

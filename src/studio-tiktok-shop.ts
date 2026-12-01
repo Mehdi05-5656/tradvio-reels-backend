@@ -54,7 +54,7 @@ export const shopStudioOpen = (env: Env = process.env) => env.STUDIO_TIKTOK_SHOP
 // ---------------------------------------------------------------------------------------------------
 // Formats, qualities, lengths
 // ---------------------------------------------------------------------------------------------------
-export type ShopFormatId = "remake" | "pov" | "presenter" | "unbox" | "fitcheck";
+export type ShopFormatId = "remake" | "pov" | "presenter" | "problem" | "unbox" | "fitcheck";
 export type ShopFormat = { id: ShopFormatId; title: string; promise: string; detail: string; needs_source: boolean; uses_cast: boolean; apparel_only?: boolean; default_seconds: ShopSeconds; recipe: string };
 /** The words on the page sell the outcome first (owner: "better keywords, more psychologically dominant text"). */
 export const SHOP_FORMATS: ShopFormat[] = [
@@ -64,6 +64,9 @@ export const SHOP_FORMATS: ShopFormat[] = [
     recipe: "First-person point of view: the camera is the viewer's own eyes and phone. Only hands and forearms are seen. The hands pick the product up, turn it slowly to the light, show the label up close, then use or open it the way the real product is used." },
   { id: "presenter", title: "Presenter", promise: "A face that sells, without you on camera.", detail: "A Clone8 cast member holds your product and sells it to camera in a real place: car, kitchen, bathroom, desk.", needs_source: false, uses_cast: true, default_seconds: 12,
     recipe: "Selfie-style talking video: the person holds the phone at arm's length or it rests on a dashboard or counter, speaks straight to camera, holds the product up beside their face, turns it to show the label, and uses it once." },
+  // owner, Dec 1 2026: a sixth way that is not a remake; the most common TikTok Shop shape after the hold-and-show
+  { id: "problem", title: "Problem → solution", promise: "Show the pain. Then make it vanish.", detail: "The first seconds show an annoying everyday problem, then your product fixes it on camera, with the clean result at the end.", needs_source: false, uses_cast: false, default_seconds: 12,
+    recipe: "Problem then solution, told in pictures: the first beat (about 3 seconds) shows the everyday problem the product solves, close and real, so the viewer feels it; then the product enters and is used once, the fix happening on camera in one continuous action; the last beat holds on the clean result with the product beside it. One person or just hands, one real room. Never show a fake miracle or a result the product could not give." },
   { id: "unbox", title: "Unbox it", promise: "Curiosity is the hook. The reveal is the sale.", detail: "Hands open the package on a real table and reveal your product, ASMR close-ups, no face.", needs_source: false, uses_cast: false, default_seconds: 12,
     recipe: "Unboxing on a real table, hands only, close and slightly overhead: the package is opened, the product is lifted out and revealed, turned to the light, set down hero-centred. Crisp ASMR sounds of the packaging." },
   { id: "fitcheck", title: "Fit check", promise: "Mirror try-on: the outfit from every angle.", detail: "A mirror selfie try-on that shows the fit, the fabric and the turn. For clothes, shoes and accessories.", needs_source: false, uses_cast: false, apparel_only: true, default_seconds: 12,
