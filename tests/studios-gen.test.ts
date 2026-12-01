@@ -9,7 +9,8 @@ test("each op goes to the engine the bake-off picked", () => {
   assert.equal(engineFor("swap", "fast"), "kling_flash");
   assert.equal(engineFor("relight"), "kling_40");
   assert.equal(engineFor("relight", "fast"), "kling_40"); // Flash did not relight
-  assert.equal(engineFor("camera"), null);
+  assert.equal(engineFor("camera"), "seedance"); // camera R&D round 2
+  assert.equal(engineFor("angle"), null);
 });
 
 test("our cost matches the rates measured in the bake-off", () => {
