@@ -4,9 +4,8 @@
 // does to near and far things (things pass under the lens, surfaces turn, unseen parts come into view, focus changes),
 // with timed beats and holds, and never the words zoom / closer / tighter: Seedance then moved through the space
 // (flat-transform score 29-48 % while moving, Higgsfield's own demo 41-60 %). Every move below is written that way.
-// `tested` marks the moves that passed parallax.py and a frame-by-frame look (Nov 30 2026: swing, dollyin, orbitleft,
-// craneup, handheld, fpv, crashin). pushin and dutchpush failed once (barely moved / never rolled) and were rewritten;
-// dollyout, orbitright, cranedown are not run yet (the API balance ran out).
+// `tested` marks the moves that passed parallax.py and a frame-by-frame look (Nov 30-Dec 1 2026: 11 of 12). pushin
+// failed twice (a short push makes almost no parallax, so it reads as a picture zoom): the app does not offer it.
 
 export type CameraAiMove = { id: string; name: string; group: "Travel" | "Orbit" | "Rise and fall" | "Style" | "Lens"; what: string; path: string; tested?: boolean; optical?: boolean };
 
@@ -20,19 +19,19 @@ export const CAMERA_AI_MOVES: CameraAiMove[] = [
     path: "a camera on a motion-control arm that physically travels through the place in three moves, each easing in and then settling still: over the first fifth of the clip it travels forward past the nearest objects and swings around to one side of the main person, so the foreground passes under the lens and slides out of the frame and the background turns to a new angle; it holds still for a moment; over the next fifth it swings back to face them straight on, closer than at the start; it holds; then it travels in to a close-up of the person and what they are doing, the background going soft; it holds to the end" },
   { id: "dollyin", name: "Dolly in", group: "Travel", tested: true, what: "The camera travels forward toward the person",
     path: "a camera on a dolly that physically travels forward through the place toward the main person over the whole clip, ending in a close-up of their face; as it travels, things at the edges of the frame slide out faster than the back wall, the walls and furniture behind them shift against them and against each other, and the background gets softer as the camera nears them" },
-  { id: "dollyout", name: "Dolly out", group: "Travel", what: "The camera travels back, showing more of the place",
+  { id: "dollyout", tested: true, name: "Dolly out", group: "Travel", what: "The camera travels back, showing more of the place",
     path: "a camera on a dolly that physically travels backward away from the main person over the whole clip, revealing more of the place around them; as it travels back, new objects and walls enter at the edges of the frame, near things pass in front of the lens and the person grows smaller against a background that comes into sharper focus" },
   { id: "pushin", name: "Slow push in", group: "Travel", what: "A slow, barely noticeable push toward the face",
     path: "a camera on a dolly that travels slowly but clearly forward toward the main person over the whole clip, about one metre, from the current framing to a medium close-up of their face and shoulders; the nearest objects slide out past the edges of the frame, the back wall shifts against them with real parallax and softens" },
   { id: "orbitleft", tested: true, name: "Orbit left", group: "Orbit", what: "The camera arcs around the person to the left",
     path: "a camera that physically arcs around the main person toward the left of the frame, about thirty degrees over the whole clip, always aimed at them, so we see them from a more side-on angle by the end and the background slides past behind them with real parallax" },
-  { id: "orbitright", name: "Orbit right", group: "Orbit", what: "The camera arcs around the person to the right",
+  { id: "orbitright", tested: true, name: "Orbit right", group: "Orbit", what: "The camera arcs around the person to the right",
     path: "a camera that physically arcs around the main person toward the right of the frame, about thirty degrees over the whole clip, always aimed at them, so we see them from a more side-on angle by the end and the background slides past behind them with real parallax" },
   { id: "craneup", tested: true, name: "Crane up", group: "Rise and fall", what: "The camera rises and tilts down to keep the person",
     path: "a camera on a crane that physically rises over the whole clip while tilting down to keep the main person in frame, so we look down on them by the end; the floor and the tops of tables and objects come into view and the background drops away behind them" },
-  { id: "cranedown", name: "Crane down", group: "Rise and fall", what: "The camera lowers and tilts up to keep the person",
+  { id: "cranedown", tested: true, name: "Crane down", group: "Rise and fall", what: "The camera lowers and tilts up to keep the person",
     path: "a camera on a crane that physically lowers over the whole clip while tilting up to keep the main person in frame, so we look up at them by the end; near objects rise across the bottom of the frame and the ceiling and upper walls come into view" },
-  { id: "dutchpush", name: "Dutch angle push", group: "Style", what: "A push in while the horizon rolls into a tilt",
+  { id: "dutchpush", tested: true, name: "Dutch angle push", group: "Style", what: "A push in while the horizon rolls into a tilt",
     path: "a camera that rolls clockwise around its own lens while it travels forward toward the main person: by the end the whole picture is tilted about twenty degrees, so the horizon, the table edges and the walls all run diagonally across the frame; the roll starts at once and keeps growing steadily, and the background shifts against them as the camera travels" },
   { id: "handheld", tested: true, name: "Handheld", group: "Style", what: "Operator drift and a little shake",
     path: "a handheld camera held by an operator standing near the main person: small natural drifts, sways and corrections in position and angle over the whole clip, with the background shifting slightly against them as the operator's body moves; no big moves" },
