@@ -58,3 +58,25 @@ test("a take that comes back short is stretched to its range", { skip: !hasFfmpe
   assert.ok(Math.abs(d - 5) < 0.06, String(d));
 });
 function hasFfmpeg() { try { execFileSync("ffmpeg", ["-version"], { stdio: "ignore" }); return true; } catch { return false; } }
+
+test("a one-shot edit across a change below is refused before any credit (demo, Dec 1 2026)", async () => {
+  const { oneShotProblem, ONE_SHOT_OPS } = await import("../src/studios-gen-run.js");
+  assert.ok(ONE_SHOT_OPS.has("camera"));
+  const base = fromUpload({ key: "k", bucket: "b", seconds: 15, width: 1920, height: 1080, fps: 24, has_audio: true } as any, "16:9");
+  const take = (id: string, s: number) => ({ [`take_${id}`]: { key: "x", seconds: s, width: 1920, height: 1080, fps: 24, has_audio: false } });
+  const L = (id: string, lane: number, from: number, to: number) => ({ id, tool: "swap" as const, lane, from, to, gen: { take: id, versions: [{ id, op: "swap" as const, params: {}, range: { in: 0, out: to - from }, quality: "final" as const, job_id: null, key: "x", state: "done" as const, credits: 0 }] } });
+  const comp: any = { ...base, media: { ...base.media, ...take("a", 3.5), ...take("b", 7.5) }, layers: [L("a", 0, 0, 3.5), L("b", 0, 7.5, 15)] };
+  assert.match(oneShotProblem(comp, { lane: 1, from: 7.0, to: 11.0 })!, /change at 7\.5 s/);
+  assert.equal(oneShotProblem(comp, { lane: 1, from: 7.5, to: 11.5 }), null);
+  assert.equal(oneShotProblem(comp, { lane: 1, from: 4.0, to: 7.0 }), null); // all on the original between two edits
+});
+
+test("the picture check finds a hard cut and stays quiet on one continuous shot", { skip: !hasFfmpeg() }, async () => {
+  const { sceneCuts } = await import("../src/studios-gen-run.js");
+  const dir = mkdtempSync(join(tmpdir(), "cut-")); const one = join(dir, "one.mp4"), two = join(dir, "two.mp4");
+  execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24", "-t", "4", "-pix_fmt", "yuv420p", one]);
+  execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=2", "-f", "lavfi", "-i", "mandelbrot=size=320x180:rate=24", "-filter_complex", "[1]trim=duration=2,setpts=PTS-STARTPTS[b];[0][b]concat=n=2:v=1[v]", "-map", "[v]", "-pix_fmt", "yuv420p", two]);
+  assert.deepEqual(await sceneCuts(one, 4), []);
+  const cuts = await sceneCuts(two, 4);
+  assert.equal(cuts.length, 1); assert.ok(Math.abs(cuts[0] - 2) < 0.1, String(cuts));
+});
