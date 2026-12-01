@@ -4,8 +4,9 @@
 // does to near and far things (things pass under the lens, surfaces turn, unseen parts come into view, focus changes),
 // with timed beats and holds, and never the words zoom / closer / tighter: Seedance then moved through the space
 // (flat-transform score 29-48 % while moving, Higgsfield's own demo 41-60 %). Every move below is written that way.
-// `tested` marks the moves that passed parallax.py and the owner's look; the others are written to the same recipe
-// and are checked before the tool opens to customers.
+// `tested` marks the moves that passed parallax.py and a frame-by-frame look (Nov 30 2026: swing, dollyin, orbitleft,
+// craneup, handheld, fpv, crashin). pushin and dutchpush failed once (barely moved / never rolled) and were rewritten;
+// dollyout, orbitright, cranedown are not run yet (the API balance ran out).
 
 export type CameraAiMove = { id: string; name: string; group: "Travel" | "Orbit" | "Rise and fall" | "Style" | "Lens"; what: string; path: string; tested?: boolean; optical?: boolean };
 
@@ -22,22 +23,22 @@ export const CAMERA_AI_MOVES: CameraAiMove[] = [
   { id: "dollyout", name: "Dolly out", group: "Travel", what: "The camera travels back, showing more of the place",
     path: "a camera on a dolly that physically travels backward away from the main person over the whole clip, revealing more of the place around them; as it travels back, new objects and walls enter at the edges of the frame, near things pass in front of the lens and the person grows smaller against a background that comes into sharper focus" },
   { id: "pushin", name: "Slow push in", group: "Travel", what: "A slow, barely noticeable push toward the face",
-    path: "a camera on a dolly that travels very slowly and steadily forward toward the main person's face over the whole clip, a small distance only, so the background behind them shifts a little against them (real parallax) and softens slightly" },
-  { id: "orbitleft", name: "Orbit left", group: "Orbit", what: "The camera arcs around the person to the left",
+    path: "a camera on a dolly that travels slowly but clearly forward toward the main person over the whole clip, about one metre, from the current framing to a medium close-up of their face and shoulders; the nearest objects slide out past the edges of the frame, the back wall shifts against them with real parallax and softens" },
+  { id: "orbitleft", tested: true, name: "Orbit left", group: "Orbit", what: "The camera arcs around the person to the left",
     path: "a camera that physically arcs around the main person toward the left of the frame, about thirty degrees over the whole clip, always aimed at them, so we see them from a more side-on angle by the end and the background slides past behind them with real parallax" },
   { id: "orbitright", name: "Orbit right", group: "Orbit", what: "The camera arcs around the person to the right",
     path: "a camera that physically arcs around the main person toward the right of the frame, about thirty degrees over the whole clip, always aimed at them, so we see them from a more side-on angle by the end and the background slides past behind them with real parallax" },
-  { id: "craneup", name: "Crane up", group: "Rise and fall", what: "The camera rises and tilts down to keep the person",
+  { id: "craneup", tested: true, name: "Crane up", group: "Rise and fall", what: "The camera rises and tilts down to keep the person",
     path: "a camera on a crane that physically rises over the whole clip while tilting down to keep the main person in frame, so we look down on them by the end; the floor and the tops of tables and objects come into view and the background drops away behind them" },
   { id: "cranedown", name: "Crane down", group: "Rise and fall", what: "The camera lowers and tilts up to keep the person",
     path: "a camera on a crane that physically lowers over the whole clip while tilting up to keep the main person in frame, so we look up at them by the end; near objects rise across the bottom of the frame and the ceiling and upper walls come into view" },
   { id: "dutchpush", name: "Dutch angle push", group: "Style", what: "A push in while the horizon rolls into a tilt",
-    path: "a camera that travels forward toward the main person over the whole clip while slowly rolling around its lens so the horizon tilts about fifteen degrees by the end; the background shifts against them as the camera travels" },
-  { id: "handheld", name: "Handheld", group: "Style", what: "Operator drift and a little shake",
+    path: "a camera that rolls clockwise around its own lens while it travels forward toward the main person: by the end the whole picture is tilted about twenty degrees, so the horizon, the table edges and the walls all run diagonally across the frame; the roll starts at once and keeps growing steadily, and the background shifts against them as the camera travels" },
+  { id: "handheld", tested: true, name: "Handheld", group: "Style", what: "Operator drift and a little shake",
     path: "a handheld camera held by an operator standing near the main person: small natural drifts, sways and corrections in position and angle over the whole clip, with the background shifting slightly against them as the operator's body moves; no big moves" },
-  { id: "fpv", name: "FPV drone", group: "Style", what: "A fast swooping arc that passes close to the person",
+  { id: "fpv", tested: true, name: "FPV drone", group: "Style", what: "A fast swooping arc that passes close to the person",
     path: "a small FPV drone that flies through the place in one fast swooping curve: it comes in from further back, banks around the main person passing close to them, and ends facing them; objects rush past the lens with strong parallax and the horizon tilts with the banking" },
-  { id: "crashin", name: "Crash zoom in", group: "Lens", optical: true, what: "A fast, punchy lens zoom into the face, then a hold",
+  { id: "crashin", tested: true, name: "Crash zoom in", group: "Lens", optical: true, what: "A fast, punchy lens zoom into the face, then a hold",
     path: "a camera that stays in place for the first fifth of the clip, then the lens zooms in very fast to a tight close-up of the main person's face in a fraction of a second and holds there to the end; the camera itself does not travel" },
 ];
 
