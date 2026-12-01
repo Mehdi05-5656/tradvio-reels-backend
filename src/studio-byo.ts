@@ -13,11 +13,14 @@ import type { SupabaseClient } from "@supabase/supabase-js";
  *  Each holds one of the worker's few film slots for as long as its chat works (25-50 minutes on the first live films),
  *  so without a cap a handful of chats would leave the worker no room for anyone's Express or Signature film. */
 export const byoMaxLive = (env: Record<string, string | undefined> = process.env) => { const n = Math.floor(Number(env.STUDIO_STORY_BYO_MAX_LIVE)); return Number.isFinite(n) && n >= 1 ? n : 2; };
-/** Are as many in-chat films in progress as the cap allows? (queued or running, anyone's) */
+/** Are as many in-chat films in progress as the cap allows? (queued or running, anyone's)
+ *  A PARKED film (its chat went quiet; queued with progress.parked = true) holds no worker slot, so it does not count:
+ *  before Dec 1 2026 it did, and two parked films (kept up to 7 days) refused every new in-chat film for everyone. */
 export async function byoBusy(sb: SupabaseClient, env: Record<string, string | undefined> = process.env): Promise<boolean> {
-  const q = await sb.from("studio_jobs").select("id", { count: "exact", head: true }).eq("tool", "kage_motion").in("status", ["queued", "running"]).eq("options->story->>byo", "true");
-  if (q.error) return false; // (a count that cannot be read does not stop anyone)
-  return (q.count ?? 0) >= byoMaxLive(env);
+  const live = () => sb.from("studio_jobs").select("id", { count: "exact", head: true }).eq("tool", "kage_motion").in("status", ["queued", "running"]).eq("options->story->>byo", "true");
+  const [all, parked] = await Promise.all([live(), live().eq("progress->>parked", "true")]);
+  if (all.error) return false; // (a count that cannot be read does not stop anyone)
+  return (all.count ?? 0) - (parked.error ? 0 : parked.count ?? 0) >= byoMaxLive(env);
 }
 
 export const BYO_TOOLS = ["write_scene", "append_scene", "edit_scene", "typecheck", "render_stills", "render_preview", "finish"] as const;
