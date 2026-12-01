@@ -85,6 +85,9 @@ export function makeBot(d: BotDeps) {
     // on disk as claimed BEFORE anything is sent: if this process stops mid-call, a second YES cannot run it again
     await d.save();
     let out: Awaited<ReturnType<typeof execute>>;
+    // a long change (a whole schedule respaced) says so first: hundreds of moves take minutes
+    const many = p.kind === "post_change" ? p.posts : p.steps.length, mins = Math.max(1, Math.round(many * 2 / 4 / 60));
+    if (many > 20) await d.out.text(st.chat, `On it: ${many} ${p.kind === "post_change" ? "posts to move" : "steps"}, about ${mins} minute${mins > 1 ? "s" : ""}. I'll tell you when it's done.`).catch(() => undefined);
     try { out = await busy(st, () => execute(d.api, p, { now: now(), timezone: d.cfg.timezone })); }
     catch (e: any) {
       // no answer is not a "no": it may have gone through. Say so, and never try it again on our own.

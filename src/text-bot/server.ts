@@ -30,6 +30,7 @@ import { sendblue, parseSendblue, verifySendblue, handleId, contactCard, mask } 
 import { classify } from "./gate.js";
 import { intake, whyText, nameFor, type Intake, type InFile } from "./intake.js";
 import { telegramBig, type BigDownload } from "./telegram-big.js";
+import { sendMail, SUPPORT_EMAIL, type Mail } from "../studio-mail.js";
 import type { Index } from "./account.js";
 import { CTA_ACTIONS, CTAS, chatLines, ctaReport, textAdminView, type CtaRow, type TextEventRow, type TextLinkRow } from "./admin.js";
 
@@ -74,15 +75,15 @@ export function serverApi(userId: string, o: { port: number; fetch?: typeof fetc
   return {
     async call(method, path, body, t) { const level = levelOf(method, path); if (level !== "read" && level !== "light") throw new Clone8Error("route_not_allowed", `${method} ${pathOnly(path)}`); return send(method, path, body, t, level); },
     async act(claim, method, path, body, t) { if (!claim) throw new Clone8Error("no_confirmation"); if (levelOf(method, path) !== "act") throw new Clone8Error("route_not_allowed", `${method} ${pathOnly(path)}`); return send(method, path, body, t, `act:${claim}`); },
-    async bytes(url, maxBytes) {
+    async bytes(url, maxBytes, o) {
       try {
         // only files Clone8 itself signed: the bot never fetches an address someone typed
         const host = new URL(url).hostname;
         if (!/\.supabase\.co$/.test(host) && !/(^|\.)clone8\.io$/.test(host)) return null;
         const r = await f(url, { signal: AbortSignal.timeout(120_000) });
         if (!r.ok) return null;
-        const len = Number(r.headers.get("content-length") ?? 0); if (len && len > maxBytes) return null;
-        const b = Buffer.from(await r.arrayBuffer()); return b.length > maxBytes ? null : b;
+        const len = Number(r.headers.get("content-length") ?? 0); if (len && len > maxBytes) { o?.tooBig?.(len); await r.body?.cancel().catch(() => undefined); return null; }
+        const b = Buffer.from(await r.arrayBuffer()); if (b.length > maxBytes) { o?.tooBig?.(b.length); return null; } return b;
       } catch { return null; }
     },
   };
@@ -103,7 +104,8 @@ export type TextDeps = { env?: Env; fetch?: typeof fetch; log?: (l: string) => v
   /** test seam: what sends into iMessage */ imessageOut?: Out;
   /** test seam: the brain */ think?: BrainDeps["fetch"];
   /** how long a batch waits for its last part (tests: shorter) */ settleMs?: number;
-  /** test seam: Telegram files over 20 MB */ telegramBig?: BigDownload | null; };
+  /** test seam: Telegram files over 20 MB */ telegramBig?: BigDownload | null;
+  /** test seam: the team's email */ mail?: (m: Mail, d?: any) => Promise<string | null>; };
 
 /** The first reply to files: what came, and that it is being stored. Null when none of them can go in the library
  *  (the bot's answer says why), so "saving" is never said for nothing. */
@@ -190,6 +192,7 @@ export function registerTextBot(app: Express, sbFn: () => SupabaseClient, deps: 
   // ---- per-person caches the brain uses (the account index, plan and balance), a few minutes each ----
   const indexes = new Map<string, { current: Index | null }>(), basics = new Map<string, BrainDeps["basics"]>();
   const rate = new Map<string, number[]>(), strangers = new Map<string, { day: string; n: number; bad: number }>();
+  const supportSent = new Set<string>();
 
   /** A linked account is answered only while it exists; before texting opens to everyone, only the owner's account. */
   // ("unknown": the check itself failed; not answered now, but nothing is undone and nothing is remembered)
@@ -277,9 +280,29 @@ export function registerTextBot(app: Express, sbFn: () => SupabaseClient, deps: 
       media: (chat, items, caption, buttons, own) => said(() => out0!.media(chat, items, caption, buttons, own), { text: (caption ?? "").slice(0, 2000), media: items.map((m) => ({ kind: m.kind, name: m.name, bytes: m.bytes.length, caption: m.caption ?? null })) }),
     };
     let freeFiles: (() => void) | null = null;
-    const api: Api = { ...api0, bytes: async (url, max) => { if (!freeFiles) freeFiles = await takeFileLock(); return api0.bytes(url, max); } };
+    const api: Api = { ...api0, bytes: async (url, max, o) => { if (!freeFiles) freeFiles = await takeFileLock(); return api0.bytes(url, max, o); } };
     if (!indexes.has(link.user_id)) indexes.set(link.user_id, { current: null });
-    const brain: BrainDeps = { cfg, api, out, index: indexes.get(link.user_id)!, log: log2, basics: basics.get(link.user_id) ?? null, ...(deps.think ? { fetch: deps.think } : {}) };
+    const brain: BrainDeps = { cfg, api, out, index: indexes.get(link.user_id)!, log: log2, basics: basics.get(link.user_id) ?? null, ...(deps.think ? { fetch: deps.think } : {}),
+      support: async (r) => {
+        // once per topic a day per person, to the owner's alert address, with who they are, their words and the account's
+        // own recent runs (facts from the database, not from the chat). The day's sends are read from the log too, so a
+        // deploy doesn't send it again.
+        const today = new Date().toISOString().slice(0, 10), key = `${link.user_id}|${r.topic}|${today}`;
+        if (supportSent.has(key)) return "already";
+        const logged = await sb.from("studio_text_events").select("id").eq("user_id", link.user_id).eq("event", "team_told").eq("data->>topic", r.topic).gte("at", `${today}T00:00:00Z`).limit(1).then((x: any) => (x.data ?? []).length > 0, () => false);
+        if (logged) { supportSent.add(key); return "already"; }
+        const who = await sb.auth.admin.getUserById(link.user_id).then((x) => x.data?.user?.email ?? null, () => null);
+        const runs = await sb.from("studio_jobs").select("id,tool,status,error_code,credits_reserved,credits_charged,created_at").eq("user_id", link.user_id).order("created_at", { ascending: false }).limit(6).then((x: any) => (x.data ?? []) as any[], () => [] as any[]);
+        const text = [`${r.topic.toUpperCase()} from a customer texting Clone8 (${link.channel}).`, "", `Account: ${who ?? "?"} (user ${link.user_id})`, "",
+          `The bot's summary (written from the chat, not checked): ${r.summary.replace(/https?:\/\//g, "")}`, "", "Their last messages:", ...r.their_words.map((w) => `  > ${w.slice(0, 400).replace(/https?:\/\//g, "")}`), "",
+          "Their latest runs (from the database):", ...(runs.length ? runs.map((j) => `  ${String(j.created_at).slice(0, 16)}Z ${j.tool} ${j.status}${j.error_code ? ` (${j.error_code})` : ""} reserved ${j.credits_reserved ?? 0} charged ${j.credits_charged ?? 0} · ${j.id}`) : ["  none"]), "",
+          "Reply to them by email; the bot told them the team will."].join("\n");
+        try {
+          const sent = await (deps.mail ?? sendMail)({ to: env.STUDIO_ALERT_EMAIL || SUPPORT_EMAIL, subject: `Text Clone8 · ${r.topic} · ${who ?? link.user_id}`, text, kind: "owner_alert", userId: link.user_id }, { env, fetch: deps.fetch, log });
+          if (sent === null) { log2("team_not_told", { detail: "mail is off" }); return "failed"; } // mail not set up: never tell them the team will write
+          supportSent.add(key); log2("team_told", { topic: r.topic }); return "sent";
+        } catch (e: any) { log2("team_not_told", { detail: String(e?.message ?? e).slice(0, 160) }); return "failed"; }
+      } };
     const toldKey = `${link.sender_id}:told`;
     const state: BotState = { owner: link.sender_id, pair_code: null, offset: 0, chats: { [chat]: st }, strangers: {}, rate: { [link.sender_id]: rate.get(link.sender_id) ?? [], [toldKey]: rate.get(toldKey) ?? [] } };
     const bot = makeBot({ cfg, api, out, state, log: log2, save: () => saveChat(sb, link, st), think: (s, text, o) => think(brain, s, text, o), forget: () => { indexes.get(link.user_id)!.current = null; brain.basics = null; } });

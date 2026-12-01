@@ -38,7 +38,7 @@ export const ACT: Array<[Method, RegExp]> = [
   ["POST", rx("/social/posts")], ["PATCH", rx(`/social/posts/${ID}`)], ["DELETE", rx(`/social/posts/${ID}`)], ["POST", rx(`/social/posts/${ID}/retry`)],
   ["POST", rx("/social/captions/batch")], ["POST", rx(`/automations/${ID}/run`)],
   ["PUT", rx(`/projects/${ID}`)], ["POST", rx(`/projects/${ID}/render`)],
-  ["POST", rx("/autoreply")], ["PATCH", rx("/autoreply/[A-Za-z0-9_-]{1,64}")],
+  ["POST", rx("/autoreply")], ["PATCH", rx("/autoreply/[A-Za-z0-9_-]{1,64}")], ["POST", rx("/social/posts/reschedule")],
 ];
 export type Level = "read" | "light" | "act";
 export const pathOnly = (p: string) => p.split("?")[0].replace(/\/+$/, "");
@@ -60,7 +60,7 @@ export type Api = {
   /** ACT routes: the executor only. `claim` is the id of the confirmed pending action, recorded with the call. */
   act(claim: string, method: Method, path: string, body?: unknown, o?: { timeoutMs?: number }): Promise<Reply>;
   /** A file behind a signed link, as bytes (results and pictures sent into the chat). */
-  bytes(url: string, maxBytes: number): Promise<Buffer | null>;
+  bytes(url: string, maxBytes: number, o?: { /** told when the file is over maxBytes */ tooBig?: (bytes: number) => void }): Promise<Buffer | null>;
 };
 /** What the brain and the bot need to know, wherever they run (this Mac's test, or the backend). */
 export type BotConfig = { anthropicKey: string; model: string; effort: string; timezone: string; dailyCredits: number; maxActionCredits: number };

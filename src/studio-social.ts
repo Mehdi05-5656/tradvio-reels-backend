@@ -442,6 +442,114 @@ export function registerSocial(app: Express, sbFn: () => SupabaseClient, deps: S
     } catch (e) { fail(res, e); }
   });
 
+  // Move many waiting posts at once (owner, Nov 30 2026: "4 a day instead of 12" for 347 posts; one move at a time
+  // collided with posts that were about to move too). The final schedule is checked once, as a whole: every account's
+  // posts 30 minutes apart and within its daily limit, counting where each moved post ends up. Nothing moves unless it
+  // all fits. Then each post is moved in turn (the posting service too); one that fails is named, the rest go on.
+  app.post("/api/studio/social/posts/reschedule", async (req, res) => {
+    const u = userId(req); if (!u) return res.status(401).json({ error: "unauthorized" });
+    try {
+      const p = need(), sb = sbFn(), raw = Array.isArray(req.body?.moves) ? req.body.moves : [];
+      if (!raw.length) throw new SocialError("nothing_to_change", "Nothing to move");
+      if (raw.length > 400) throw new SocialError("too_many", "Up to 400 posts can be moved at once");
+      const now = Date.now();
+      const moves = new Map<string, number>();
+      for (const m of raw) {
+        const id = String(m?.id ?? ""), at = Date.parse(String(m?.schedule_at ?? ""));
+        if (!UUID_RE.test(id)) throw new SocialError("post_not_found", "No such post", 404);
+        if (!Number.isFinite(at)) throw new SocialError("bad_schedule", "That date is not readable");
+        if (at - now < MIN_LEAD_MS - 30_000) throw new SocialError("too_soon", "Every new time must be at least 5 minutes from now");
+        if (at > now + MAX_AHEAD_DAYS * 86400_000) throw new SocialError("too_late", `Posts can be scheduled up to ${MAX_AHEAD_DAYS} days ahead`);
+        moves.set(id, at);
+      }
+      // every waiting post of the person (the moved ones among them), as it would be after the change
+      const w = await sb.from("studio_social_posts").select("*").eq("user_id", u).in("status", ["scheduled", "queued", "sending"]).limit(5000);
+      if (w.error) throw w.error;
+      const rows = (w.data ?? []) as SocialPostRow[];
+      const byId = new Map(rows.map((r) => [r.id, r]));
+      for (const id of moves.keys()) {
+        const r = byId.get(id);
+        if (!r) throw new SocialError("post_not_found", "One of those posts is not waiting any more", 404);
+        if (r.status === "sending") throw new SocialError("not_editable", "One of those posts is going out now and can no longer be changed", 409);
+      }
+      const tok = (t: { id: string | null; platform: string }) => (t.id ? `acct:${t.id}` : `net:${t.platform}`);
+      const name = new Map<string, string>();
+      const finalTimes = new Map<string, number[]>();
+      const shifted = new Map<string, StoredTarget[]>(), touched = new Set<string>(), movedAt = new Set<string>();
+      for (const r of rows) {
+        const stored = (Array.isArray(r.options?.accounts) ? r.options.accounts : []) as StoredTarget[];
+        const base = r.schedule_at ? Date.parse(r.schedule_at) : now;
+        const to = moves.get(r.id), delta = to != null ? to - base : 0;
+        const accs = to != null ? stored.map((t) => ({ ...t, at: t.at ? new Date(Date.parse(t.at) + delta).toISOString() : new Date(to).toISOString() })) : stored;
+        if (to != null) shifted.set(r.id, accs);
+        if (to != null) for (const t of sendsOf({ ...r, options: { ...(r.options ?? {}), accounts: accs } })) touched.add(tok(t));
+        for (const t of sendsOf({ ...r, options: { ...(r.options ?? {}), accounts: accs } })) {
+          const s2 = accs.find((x) => x.id && x.id === t.id), at = Date.parse(s2?.at ?? (to != null ? new Date(to).toISOString() : r.schedule_at ?? ""));
+          if (!Number.isFinite(at)) continue;
+          finalTimes.set(tok(t), [...(finalTimes.get(tok(t)) ?? []), at]);
+          if (to != null) movedAt.add(`${tok(t)}|${at}`);
+          if (s2?.username) name.set(tok(t), `@${s2.username}`); else if (!name.has(tok(t))) name.set(tok(t), t.platform);
+        }
+      }
+      const gapMs = minGapMinutes(env) * 60_000, cap = dailyPerAccount(env), DAY = 86400_000;
+      // what already went out today counts toward today's limit too
+      const done = await sb.from("studio_social_posts").select("platforms,options,schedule_at,status,error").eq("user_id", u).in("status", ["posted", "partial"]).gte("schedule_at", new Date(Math.floor(now / DAY) * DAY).toISOString()).limit(2000);
+      if (done.error) throw done.error;
+      const doneDay = new Map<string, Map<number, number>>();
+      for (const o of (done.data ?? []) as any[]) for (const t of sendsOf(o)) { const d = Math.floor(Date.parse(o.schedule_at) / DAY), m = doneDay.get(tok(t)) ?? new Map(); m.set(d, (m.get(d) ?? 0) + 1); doneDay.set(tok(t), m); }
+      // only the accounts this change touches are checked (others stay as they are, whatever they hold)
+      for (const [k, ts] of finalTimes) {
+        if (!touched.has(k)) continue;
+        const sorted = [...ts].sort((x, y) => x - y);
+        // (two posts that both stay where they are are not this change's business)
+        for (let i = 1; gapMs > 0 && i < sorted.length; i++) if (sorted[i] - sorted[i - 1] < gapMs && (movedAt.has(`${k}|${sorted[i]}`) || movedAt.has(`${k}|${sorted[i - 1]}`))) throw new SocialError("too_close", `${name.get(k)} would have posts at ${new Date(sorted[i - 1]).toISOString().slice(0, 16).replace("T", " ")} and ${new Date(sorted[i]).toISOString().slice(11, 16)} UTC; keep ${minGapMinutes(env)} minutes between its posts. Nothing was moved.`, 409);
+        const per = new Map<number, number>(doneDay.get(k) ?? []); for (const t of sorted) per.set(Math.floor(t / DAY), (per.get(Math.floor(t / DAY)) ?? 0) + 1);
+        const landing = new Set(sorted.filter((t) => movedAt.has(`${k}|${t}`)).map((t) => Math.floor(t / DAY)));
+        for (const [d, n] of per) if (landing.has(d) && n > cap) throw new SocialError("daily_limit", `${name.get(k)} would have ${n} posts on ${new Date(d * DAY).toISOString().slice(0, 10)} (UTC), over its limit of ${cap} a day. Nothing was moved.`, 429);
+      }
+      // it all fits: move them, a few at a time (hundreds take minutes one by one). Each is checked again just before it
+      // moves: one that is going out (or comes due while this runs) is left alone; a row the sender took in the meantime
+      // is not overwritten; a busy posting service stops the rest (they keep their times, and are named)
+      const prof = await profileOf(sb, u);
+      const moved: string[] = [], failed: Array<{ id: string; error: string; unconfirmed?: boolean }> = [];
+      const queue = [...moves.entries()];
+      let stop: string | null = null;
+      const one = async ([id, at]: [string, number]) => {
+        const r = byId.get(id)!, accounts = shifted.get(id) ?? [];
+        if (stop) { failed.push({ id, error: stop }); return; }
+        const stored = (Array.isArray(r.options?.accounts) ? r.options.accounts : []) as StoredTarget[];
+        const firstOut = Math.min(...[r.schedule_at, ...stored.map((t) => t.at)].filter(Boolean).map((x) => Date.parse(String(x))));
+        if (Number.isFinite(firstOut) && firstOut - Date.now() < 2 * 60_000) { failed.push({ id, error: "It is going out now and can no longer be changed" }); return; }
+        const newFirst = Math.min(at, ...accounts.map((t) => (t.at ? Date.parse(t.at) : at)));
+        if (newFirst - Date.now() < MIN_LEAD_MS - 30_000) { failed.push({ id, error: "Its new time had become too soon" }); return; }
+        if (accounts.some((t) => t.at && Date.parse(t.at) > Date.now() + MAX_AHEAD_DAYS * 86400_000)) { failed.push({ id, error: `Past ${MAX_AHEAD_DAYS} days ahead` }); return; }
+        let providerDone = false;
+        try {
+          if (r.status === "scheduled" && r.provider_post_id) {
+            if (!prof || !p.update) throw new SocialError("not_editable", "This post can't be changed right now", 409);
+            const targets = accounts.length && accounts.every((t) => t.id) ? accounts.map((t) => ({ accountId: t.id!, platform: t.platform, at: t.at ? new Date(t.at) : new Date(at), text: t.caption ?? r.caption })) : undefined;
+            await p.update(prof.profile_key, r.provider_post_id, { scheduleAt: new Date(at), ...(targets ? { targets } : {}) });
+            providerDone = true;
+          }
+          // only if nobody changed it meanwhile (the batch sender claiming a queued row moves it to sending)
+          const upd = await sb.from("studio_social_posts").update({ schedule_at: new Date(at).toISOString(), options: { ...(r.options ?? {}), accounts }, updated_at: new Date().toISOString() }).eq("id", id).eq("user_id", u).eq("status", r.status).select("id");
+          if (upd.error) throw upd.error;
+          if (!(upd.data ?? []).length) { failed.push({ id, error: "It was being sent or changed at the same moment", unconfirmed: providerDone }); return; }
+          moved.push(id);
+        } catch (e: any) {
+          const msg = String(e?.message ?? e).slice(0, 160);
+          if (/429|rate|too many|busy/i.test(msg)) stop = "The posting service was busy; not moved";
+          failed.push({ id, error: msg, ...(e?.unknown ? { unconfirmed: true } : {}) });
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(4, queue.length) }, async () => { for (let x = queue.shift(); x; x = queue.shift()) await one(x); }));
+      await touchSocial(sb, u);
+      recordEvent({ user_id: u, kind: "feature", name: "social_posts_rescheduled", props: { moved: moved.length, failed: failed.length } });
+      log(`[social] ${u} rescheduled ${moved.length} post(s)${failed.length ? `, ${failed.length} failed` : ""}`);
+      res.json({ moved, failed });
+    } catch (e) { fail(res, e); }
+  });
+
   // Send again only the accounts that failed (relinked, or the network's refusal passed). Never where it went out,
   // never a send we could not confirm (it may be live).
   app.post("/api/studio/social/posts/:id/retry", async (req, res) => {

@@ -7,6 +7,8 @@
 // tools, prices, catalog and the person's own library. It never starts work: propose_plan returns a priced plan to
 // the person; confirm is a separate route the interface calls on their click.
 import { claudeBody } from "./claude-body.js";
+import { expandTikTok, isTikTokPhoto, isTikTokSound } from "./tiktok-link.js";
+export { expandTikTok };
 import { OVERHEAD } from "./studio-pricing.js";
 import { recordEvent } from "./studio-events.js";
 import type { Express, Request, Response } from "express";
@@ -540,6 +542,8 @@ export function findMediaUrl(body: any): string | null {
 }
 /** The longest video a link may bring in, in seconds (uploads say 10 minutes; STUDIO_LINK_MAX_SECONDS raises it). */
 export const linkMaxSeconds = (env: Record<string, string | undefined>) => Math.max(60, Number(env.STUDIO_LINK_MAX_SECONDS) || 600);
+/** A TikTok short share link followed (up to 4 hops, TikTok's own hosts only) to the address with /video/<id>; the link
+ *  as given when that can't be done. */
 export async function importLink(sb: SupabaseClient, deps: AssistantDeps, u: string, url: string, opts: { maxSeconds?: number; collectionId?: string | null } = {}): Promise<Attachment> {
   const env = deps.env ?? process.env, fetchFn = deps.fetch ?? fetch;
   const platform = linkPlatform(url);
@@ -567,6 +571,9 @@ export async function importLink(sb: SupabaseClient, deps: AssistantDeps, u: str
     }
     bytes = await readFile(file);
   } else {
+    // a TikTok share link (tiktok.com/t/…, vm./vt.tiktok.com) is first followed to the video's own address: the
+    // fetcher answered 404 to the short ones (a customer's two links, Nov 30 2026)
+    if (platform === "tiktok") { url = await expandTikTok(url, fetchFn); if (isTikTokPhoto(url)) throw new AssistantError("unsupported_link", "That TikTok is a photo post; only videos can be fetched"); if (isTikTokSound(url)) throw new AssistantError("link_is_sound", "That TikTok link is a sound, not a video"); }
     const path = platform === "tiktok" ? `/v2/tiktok/video?url=${encodeURIComponent(url)}&download_media=true&trim=true` : `/v1/instagram/post?url=${encodeURIComponent(url)}&download_media=true&trim=true`;
     const r = await fetchFn(`https://api.scrapecreators.com${path}`, { headers: { "x-api-key": key, accept: "application/json" }, signal: AbortSignal.timeout(60_000) });
     recordEvent({ kind: "vendor", name: "scrapecreators", usd: OVERHEAD.scrapecreators_usd_per_call, props: { path: path.split("?")[0], status: r.status, use: "link" } });
