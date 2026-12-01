@@ -13,6 +13,8 @@ test("five formats, three qualities; 720p is the default and credits move with q
   assert.deepEqual(SHOP_FORMATS.map((f) => f.id), ["remake", "pov", "presenter", "problem", "unbox", "fitcheck"]);
   // Problem → solution: its own recipe, problem first then the fix on camera, no source video needed
   assert.ok(/problem/i.test(formatById("problem")!.recipe) && formatById("problem")!.needs_source === false);
+  // the problem leads and is shown failing the usual way (owner, Dec 1 2026)
+  assert.match(formatById("problem")!.recipe, /first 40 %/); assert.match(formatById("problem")!.recipe, /usual way and it failing/);
   assert.equal(formatById("remake")!.needs_source, true); assert.equal(formatById("presenter")!.uses_cast, true);
   const [draft, standard, best] = SHOP_QUALITIES;
   assert.equal(standard.resolution, "720p"); assert.equal(draft.resolution, "480p");
