@@ -36,3 +36,19 @@ test("the shot finder sees each cut in a three-shot clip at low resolution", { s
   assert.equal(cuts.length, 2, String(cuts)); assert.ok(Math.abs(cuts[0] - 2) < 0.1 && Math.abs(cuts[1] - 4) < 0.1, String(cuts));
 });
 function hasFfmpeg() { try { execFileSync("ffmpeg", ["-version"], { stdio: "ignore" }); return true; } catch { return false; } }
+
+test("a short shot is padded forward-and-back to the engine minimum, starting on its own frames", { skip: !hasFfmpeg() }, async () => {
+  const { padShot } = await import("../src/studios-gen-run.js");
+  const dir = mkdtempSync(join(tmpdir(), "pad-")); const f = join(dir, "short.mp4"), orig = join(dir, "orig.mp4");
+  execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=1.2", "-pix_fmt", "yuv420p", f]);
+  execFileSync("cp", [f, orig]);
+  const run = async (args: string[]) => { execFileSync("ffmpeg", args); };
+  await padShot(run, f, 1.2, 3, join(dir, "tmp.mp4"));
+  const d = Number(execFileSync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", f]).toString());
+  assert.ok(Math.abs(d - 3) < 0.06, String(d));
+  // no hard cut in the padded clip (forward then back is continuous)
+  assert.deepEqual(await sceneCuts(f, 3), []);
+  const first = (file: string) => execFileSync("ffmpeg", ["-v", "error", "-i", file, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"]);
+  const a = first(orig), b = first(f); let diff = 0; for (let i = 0; i < a.length; i++) diff += Math.abs(a[i] - b[i]);
+  assert.ok(diff / a.length < 3, String(diff / a.length));
+});

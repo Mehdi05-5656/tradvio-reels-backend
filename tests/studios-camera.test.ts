@@ -69,6 +69,11 @@ test("a one-shot edit across a change below is refused before any credit (demo, 
   assert.match(oneShotProblem(comp, { lane: 1, from: 7.0, to: 11.0 })!, /change at 7\.5 s/);
   assert.equal(oneShotProblem(comp, { lane: 1, from: 7.5, to: 11.5 }), null);
   assert.equal(oneShotProblem(comp, { lane: 1, from: 4.0, to: 7.0 }), null); // all on the original between two edits
+  // every AI edit: refused across a change too (the editor splits it per shot first), with its own words
+  assert.match(oneShotProblem(comp, { lane: 1, from: 7.0, to: 11.0 }, "swap")!, /AI edits run one per shot/);
+  // a sliver under 0.3 s (a take that came back short) is not a change
+  const short: any = { ...comp, media: { ...comp.media, take_a: { ...comp.media.take_a, seconds: 3.375 } } };
+  assert.equal(oneShotProblem(short, { lane: 1, from: 0.5, to: 3.45 }, "swap"), null);
 });
 
 test("the picture check finds a hard cut and stays quiet on one continuous shot", { skip: !hasFfmpeg() }, async () => {
