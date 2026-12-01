@@ -117,10 +117,16 @@ test("the overlay: the hook for its first seconds and the AI note, TikTok's text
   assert.match(ass, /Dialogue: 0,0:00:00\.00,0:00:03\.20,Hook,,0,0,0,,\{\\fad\(80,200\)\}This vacuum splits in two/);
   assert.match(ass, /Dialogue: 0,0:00:00\.00,0:00:12\.00,Note,,0,0,0,,AI-generated/);
   assert.equal(shopOverlayAss(null, false, 12), null);
+  // the AI note is readable: 44 px white in a dark box (BorderStyle 3), not 30 px at 75 % white
+  assert.match(ass, /Style: Note,Poppins SemiBold,44,&H00FFFFFF,[^\n]*,3,10,0,2,/);
   let args: string[] = [];
   const done = await finishShopVideo({ env: {}, run: async (a) => { args = a; const { writeFile } = await import("node:fs/promises"); await writeFile(a[a.length - 1], "x"); } }, { id: "j", options: { shop: { text: true, label: false, variant } } }, "/dev/null/never", 12);
   assert.equal(done, false, "a missing file never throws, the clip is kept as it is");
   assert.ok(args.includes("-vf"));
+  // words on screen are opt-in: with no text flag (and the note off) there is nothing to burn, so nothing runs
+  let ran = false;
+  const none = await finishShopVideo({ env: {}, run: async () => { ran = true; } }, { id: "j2", options: { shop: { label: false, variant } } }, "/dev/null/never", 12);
+  assert.equal(none, false); assert.equal(ran, false, "no hook unless text: true");
 });
 
 test("spoken lines fit their length: whole sentences inside about 2.4 words a second; prompt punctuation is clean", async () => {

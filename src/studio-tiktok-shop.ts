@@ -351,8 +351,10 @@ export async function shopQuoteRequest(sb: SupabaseClient, u: string, options: a
 // After the clip renders (the instrument runner calls this after the product check): the hook line and the AI note
 // ---------------------------------------------------------------------------------------------------
 const esc = (s: string) => s.replace(/[{}\\]/g, "").replace(/\n/g, " ");
-/** TikTok's own text look: bold white with a black edge, upper third, the hook for its first seconds; the AI note small
- *  at the foot for the whole clip. Sized on a 1080x1920 canvas (libass scales it to the clip). */
+/** TikTok's own text look: bold white with a black edge, upper third, the hook for its first seconds (only when the
+ *  person switches words on: owner, Nov 30 2026, "not sure why we have text by default"). The AI note sits at the foot
+ *  for the whole clip in a dark pill (44 px), large enough to read on a phone (it was 30 px at 75 % white: unreadable).
+ *  Sized on a 1080x1920 canvas (libass scales it to the clip). */
 export function shopOverlayAss(hook: string | null, label: boolean, seconds: number): string | null {
   if (!hook && !label) return null;
   const t = (s: number) => { const m = Math.floor(s / 60), r = s - m * 60; return `0:${String(m).padStart(2, "0")}:${r.toFixed(2).padStart(5, "0")}`; };
@@ -363,13 +365,14 @@ export function shopOverlayAss(hook: string | null, label: boolean, seconds: num
   return ["[Script Info]", "ScriptType: v4.00+", "PlayResX: 1080", "PlayResY: 1920", "WrapStyle: 0", "ScaledBorderAndShadow: yes", "",
     "[V4+ Styles]", "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
     "Style: Hook,Montserrat ExtraBold,74,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,6,0,8,110,110,430,1",
-    "Style: Note,Poppins SemiBold,30,&H40FFFFFF,&H40FFFFFF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,0,2,60,60,70,1", "",
+    "Style: Note,Poppins SemiBold,44,&H00FFFFFF,&H00FFFFFF,&H70000000,&H70000000,0,0,0,0,100,100,1,0,3,10,0,2,60,60,96,1", "",
     "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text", ...ev, ""].join("\n");
 }
 /** Burns the overlay into the clip in place. Never throws: a clip without its text is still the person's clip. */
 export async function finishShopVideo(deps: Deps & { run?: (args: string[]) => Promise<unknown> }, job: any, file: string, seconds: number): Promise<boolean> {
   const env = deps.env ?? process.env, log = deps.log ?? (() => undefined), s = job?.options?.shop ?? {};
-  const ass = shopOverlayAss(s.text !== false ? clean(s.variant?.hook, 70) || null : null, s.label !== false, seconds);
+  // words on screen are opt-in (text: true); the AI note stays on unless switched off
+  const ass = shopOverlayAss(s.text === true ? clean(s.variant?.hook, 70) || null : null, s.label !== false, seconds);
   if (!ass || !(seconds > 0)) return false;
   const dir = await mkdtemp(join(tmpdir(), "studio-shop-"));
   try {
