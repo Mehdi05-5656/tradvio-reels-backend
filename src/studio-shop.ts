@@ -24,6 +24,8 @@ export function isTikTokShopUrl(raw: string): boolean {
   let u: URL; try { u = new URL(raw); } catch { return false; }
   const h = u.hostname.toLowerCase();
   if (h === "vt.tiktok.com" || h === "vm.tiktok.com") return true;
+  // the app's newer share link (www.tiktok.com/t/<code>/), seen Nov 30 2026: a redirect to /view/product/<id>
+  if ((h === "www.tiktok.com" || h === "tiktok.com") && /^\/t\/[A-Za-z0-9_-]{4,}\/?$/.test(u.pathname)) return true;
   // the public share link (www.tiktokshop.com/pdp/...) redirects to shop.tiktok.com/us/pdp/...; both seen live Nov 26 2026
   if ((h === "tiktokshop.com" || h === "www.tiktokshop.com") && /^\/(?:[a-z]{2}\/)?(pdp|view\/product)\//.test(u.pathname)) return true;
   if (h === "shop.tiktok.com" && /^\/(?:[a-z]{2}\/)?(pdp|view\/product)\//.test(u.pathname)) return true;
@@ -37,6 +39,35 @@ export function tiktokShopCanonical(raw: string): string {
   const m = u.pathname.match(/\/(?:pdp|view\/product)\/(?:([^/]+)\/)?(\d{6,})\/?$/);
   if (!m || !isTikTokShopUrl(raw) || /^v[mt]\.tiktok\.com$/i.test(u.hostname)) return raw;
   return `https://www.tiktok.com/shop/pdp/${m[1] ? `${encodeURIComponent(decodeURIComponent(m[1]))}/` : ""}${m[2]}`;
+}
+
+/** A share link that only redirects (vt./vm. short links, www.tiktok.com/t/<code>): it must be followed first. */
+export function isTikTokShortLink(raw: string): boolean {
+  let u: URL; try { u = new URL(raw); } catch { return false; }
+  const h = u.hostname.toLowerCase();
+  return h === "vt.tiktok.com" || h === "vm.tiktok.com" || ((h === "www.tiktok.com" || h === "tiktok.com") && /^\/t\/[A-Za-z0-9_-]{4,}\/?$/.test(u.pathname));
+}
+const TIKTOK_HOST = /(^|\.)(tiktok\.com|tiktokshop\.com)$/i;
+const PRODUCT_PATH = /\/(?:pdp|view\/product)\/(?:[^/]+\/)?\d{6,}\/?$/;
+/** Follows a short share link to the product page (TikTok hosts only, 5 hops) and returns the clean product address:
+ *  the query string, which carries the sharer's own TikTok ids, is dropped and never sent on. A full product link
+ *  comes back as it is. A short link to a video or anything else is refused in plain words. */
+export async function resolveTikTokShopLink(raw: string, f: typeof fetch = fetch): Promise<string> {
+  if (!isTikTokShortLink(raw)) return raw;
+  let next = raw;
+  for (let hop = 0; hop < 5; hop++) {
+    const u = new URL(next);
+    if (!TIKTOK_HOST.test(u.hostname) || u.protocol !== "https:") break;
+    if (hop > 0 && PRODUCT_PATH.test(u.pathname)) return tiktokShopCanonical(`https://www.tiktok.com${u.pathname}`);
+    const r = await f(next, { redirect: "manual", signal: AbortSignal.timeout(15_000), headers: { "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36" } }).catch(() => null);
+    const loc = r && r.status >= 300 && r.status < 400 ? r.headers.get("location") : null;
+    if (!loc) break;
+    next = new URL(loc, next).toString();
+  }
+  const end = (() => { try { return new URL(next); } catch { return null; } })();
+  if (end && PRODUCT_PATH.test(end.pathname) && TIKTOK_HOST.test(end.hostname)) return tiktokShopCanonical(`https://www.tiktok.com${end.pathname}`);
+  if (end && /\/video\/\d+/.test(end.pathname)) throw new ShopError("shop_link_is_video", "That link opens a video, not a product. To remake it, paste it under the winning video. For the product: open it, tap Share, then Copy link.", 422);
+  throw new ShopError("shop_link_not_product", "That link doesn't open a TikTok Shop product. Open the product, tap Share, then Copy link.", 422);
 }
 
 const clean = (v: unknown, max: number) => String(v ?? "").replace(/[\u0000-\u001f\u007f​-‏‪-‮⁦-⁩]/g, "").replace(/\s+/g, " ").trim().slice(0, max);
@@ -106,6 +137,7 @@ export async function fetchTikTokShopProduct(deps: Deps, url: string, userId?: s
   const env = deps.env ?? process.env, key = env.SCRAPECREATORS_API_KEY;
   if (!key) throw new ShopError("shop_link_unavailable", "Reading TikTok Shop links isn't set up. Save a photo of the product and upload it instead.", 503);
   if (!safeUrl(url)) throw new ShopError("product_link_invalid", "Paste the full https link to the product");
+  url = await resolveTikTokShopLink(url, deps.fetch ?? fetch);
   const r = await (deps.fetch ?? fetch)(`https://api.scrapecreators.com/v1/tiktok/product?url=${encodeURIComponent(tiktokShopCanonical(url))}&region=US`, { headers: { "x-api-key": key }, signal: AbortSignal.timeout(45_000) }).catch(() => null);
   recordCost({ job_id: null, user_id: userId ?? null, tool: "products", provider: "scrapecreators", product: "/v1/tiktok/product", source: "product_import", units: { calls: 1 }, usd: 0.0019, basis: "estimated", note: null });
   if (!r || !r.ok) throw new ShopError("shop_link_unreadable", "TikTok Shop didn't give us that product (US products only). Save a photo of it and upload it instead.", 422);

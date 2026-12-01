@@ -146,3 +146,18 @@ test("the words check: the real test results (Nov 30 2026) are judged as a perso
   assert.equal(speechMatch(null, "Is that yours?").ok, false);
   assert.equal(speechMatch(null, "").ok, true);
 });
+
+test("share links: tiktok.com/t/… is followed to the product, the sharer's ids dropped; a video link is refused in plain words", async () => {
+  const { isTikTokShopUrl, isTikTokShortLink, resolveTikTokShopLink } = await import("../src/studio-shop.js");
+  const share = "https://www.tiktok.com/t/ZP95JqgyCLHK7-8ibeU/";
+  assert.equal(isTikTokShopUrl(share), true); assert.equal(isTikTokShortLink(share), true);
+  assert.equal(isTikTokShortLink("https://www.tiktok.com/shop/pdp/1729965353009058102"), false);
+  // the redirect seen live (Nov 30 2026), query trimmed here; the real one carries unique_id and user_id
+  const hop = (location: string) => (async () => new Response(null, { status: 301, headers: { location } })) as any;
+  const out = await resolveTikTokShopLink(share, hop("https://www.tiktok.com/view/product/1729965353009058102?_svg=3&unique_id=someone&user_id=7491381347560309806&utm_source=sms"));
+  assert.equal(out, "https://www.tiktok.com/shop/pdp/1729965353009058102");
+  assert.doesNotMatch(out, /unique_id|user_id|\?/);
+  await assert.rejects(resolveTikTokShopLink(share, hop("https://www.tiktok.com/@someone/video/7713039888811101454?is_from_webapp=1")), /opens a video, not a product/);
+  await assert.rejects(resolveTikTokShopLink(share, hop("https://evil.example/view/product/1729965353009058102")), /doesn't open a TikTok Shop product/);
+  assert.equal(await resolveTikTokShopLink("https://www.tiktok.com/shop/pdp/abc/1729965353009058102", hop("x")), "https://www.tiktok.com/shop/pdp/abc/1729965353009058102", "a full link is used as it is");
+});

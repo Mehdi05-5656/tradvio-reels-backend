@@ -34,7 +34,7 @@ import { recordCost } from "./studio-costs.js";
 import { castById, castFor, publicCast } from "./studio-cast.js";
 import { describeProduct, loadImage, normalFacts, productOf, saveFacts, storeImage } from "./studio-products.js";
 import { CATEGORY_LABEL, type ProductFacts } from "./studio-product-looks.js";
-import { imageSize, productImages, readTikTokProduct, tiktokShopCanonical, isTikTokShopUrl } from "./studio-shop.js";
+import { imageSize, productImages, readTikTokProduct, resolveTikTokShopLink, tiktokShopCanonical, isTikTokShopUrl, ShopError } from "./studio-shop.js";
 import { instrumentCredits, listPrice } from "./studio-instruments.js";
 import { safeUrl } from "./text-bot/intake.js";
 import { command } from "./video-render.js";
@@ -464,7 +464,7 @@ export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, pla
   };
   const fail = (res: Response, e: any) => {
     const code = e?.code ?? null;
-    if (e instanceof ShopStudioError || (code && typeof e?.status === "number")) return res.status(e.status).json({ error: code, detail: e.message });
+    if (e instanceof ShopStudioError || e instanceof ShopError || (code && typeof e?.status === "number")) return res.status(e.status).json({ error: code, detail: e.message });
     log(`[tiktok-shop] error ${String(e?.message ?? e).slice(0, 300)}`);
     return res.status(500).json({ error: "server_error" });
   };
@@ -517,7 +517,9 @@ export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, pla
     if (!safeUrl(url) || !isTikTokShopUrl(url)) return res.status(400).json({ error: "shop_link_invalid", detail: "Paste a TikTok Shop product link (Share › Copy link on the product)" });
     try {
       const sb = sbFn(), f = d.fetch ?? fetch;
-      const listing = await readListing(d, url, u);
+      // a short share link (tiktok.com/t/…, vt./vm.) is followed to the product first; the sharer's ids are dropped
+      const product = await resolveTikTokShopLink(url, f);
+      const listing = await readListing(d, product, u);
       const kept: string[] = [];
       for (const src of listing.images) {
         if (kept.length >= SHOP_LIMITS.photos_kept) break;
@@ -530,7 +532,7 @@ export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, pla
       }
       if (!kept.length) throw new ShopStudioError("product_link_no_picture", "We couldn't find a product photo in that listing. Upload one instead.", 422);
       const img = await loadImage(sb, u, kept[0]);
-      const facts = normalFacts({ ...(await describeProduct(d, { bytes: img.bytes, mediaType: img.mediaType }, { title: listing.title, text: listing.text }, u)), source_url: url, price: listing.price, shop: true });
+      const facts = normalFacts({ ...(await describeProduct(d, { bytes: img.bytes, mediaType: img.mediaType }, { title: listing.title, text: listing.text }, u)), source_url: product, price: listing.price, shop: true });
       await saveFacts(sb, u, img.row, facts);
       const kit = { refs: kept.slice(1), chosen: kept.slice(0, SHOP_LIMITS.refs), videos: listing.videos.slice(0, 40), sold: listing.sold, read_at: new Date().toISOString() };
       const probe = { ...(img.row.probe ?? {}), product: facts, shop_kit: kit };
