@@ -11,6 +11,9 @@ export type CameraAiMove = { id: string; name: string; group: "Travel" | "Orbit"
 
 /** What makes it a camera in the room, not a bigger picture (round 2's wording). */
 export const REAL_CAMERA = "This is a real camera moving through 3D space, never an enlargement of the picture: near things slide across the frame faster than far things, surfaces turn to new angles, parts of the place that were outside the first frame come into view, and focus changes with distance.";
+/** Where the take starts (Dec 1 2026): without it 8 of 11 moves began on another framing (Three moves at half size,
+ *  dolly out 2.4x tighter), so the edit opened with a jump. With it, Three moves started at zoom 0.94 / 3 % shift. */
+export const START_ON_ORIGINAL = "The first frame of the new video is exactly the first frame of this video: the same camera position, angle, framing and lens, nothing moved, cropped or added. The camera starts from there, completely still for the first instant, and only then begins to move.";
 /** What must not change (every engine prompt that held kept these words). */
 export const KEEP_SCENE = "Keep everything in the scene exactly the same: the people, their faces, hair, clothes, hands, their words, mouths and motion and its timing, every object, the place and the light. Only the camera moves. No new objects, people or text.";
 
@@ -48,6 +51,6 @@ export const cameraMove = (id: string) => CAMERA_AI_MOVES.find((m) => m.id === i
 export function cameraPrompt(ask: string, hasText: boolean): string {
   const m = cameraMove(ask.trim());
   const keep = KEEP_SCENE + (hasText ? " Any text on screen stays where it is." : "");
-  if (m) return `Re-film this exact shot with ${m.path}. ${m.optical ? "" : REAL_CAMERA + " "}${keep}`;
-  return `Re-film this exact shot with a real camera that physically travels: ${ask.trim().replace(/\.?$/, ".")} ${REAL_CAMERA} ${keep}`;
+  if (m) return `${START_ON_ORIGINAL} Then re-film this exact shot with ${m.path}. ${m.optical ? "" : REAL_CAMERA + " "}${keep}`;
+  return `${START_ON_ORIGINAL} Then re-film this exact shot with a real camera that physically travels: ${ask.trim().replace(/\.?$/, ".")} ${REAL_CAMERA} ${keep}`;
 }
