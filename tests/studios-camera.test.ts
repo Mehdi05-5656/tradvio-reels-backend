@@ -16,7 +16,7 @@ test("every move describes the camera's travel, never a zoom (round 1 made flat 
   assert.equal(new Set(CAMERA_AI_MOVES.map((m) => m.id)).size, CAMERA_AI_MOVES.length);
   for (const m of CAMERA_AI_MOVES) {
     const p = cameraPrompt(m.id, false);
-    assert.match(p, /^Re-film this exact shot with /);
+    assert.match(p, /^The first frame of the new video is exactly the first frame of this video.*Then re-film this exact shot with /);
     assert.match(p, /Only the camera moves/);
     if (m.optical) { assert.ok(!p.includes(REAL_CAMERA), m.id); continue; }
     assert.ok(p.includes(REAL_CAMERA), m.id);
