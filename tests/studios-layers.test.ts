@@ -67,3 +67,18 @@ test("a layer that starts the video or runs to its end does not ease there (a lo
   assert.match(fc, /format=yuva420p,fade=t=out:st=3\.75:d=0\.25:alpha=1\[ly0\]/); // no ease in at 0
   assert.match(fc, /format=yuva420p,fade=t=in:st=8:d=0\.25:alpha=1\[ly1\]/); // no ease out at the end
 });
+
+test("a split-view export: Before has no AI edit in it; wide videos stack, tall ones sit side by side", async () => {
+  const { beforeDoc, splitArgs } = await import("../src/studios-export.js");
+  let d = applyAll(base(), [{ op: "add_layer", tool: "relight", lane: 0, from: 1, to: 4 }]);
+  d = withTake(d, "e1", "g1");
+  const b = beforeDoc(d);
+  assert.deepEqual(b.layers, []);
+  assert.equal(duration(b), duration(d));
+  const facts = { m1: { path: "/m1.mp4", w: 1080, h: 1920, fps: 30, has_audio: true } };
+  assert.ok(!compositionArgs(b, facts, "/b.mp4").args.includes("/g1.mp4"));
+  const tall = splitArgs("/f.mp4", "/b.mp4", "/o.mp4", { w: 1080, h: 1920 }).join(" ");
+  assert.match(tall, /hstack=inputs=2/);
+  assert.match(tall, /-map 0:a\?/);
+  assert.match(splitArgs("/f.mp4", "/b.mp4", "/o.mp4", { w: 1920, h: 1080 }).join(" "), /scale=1920:-2.*vstack=inputs=2/);
+});

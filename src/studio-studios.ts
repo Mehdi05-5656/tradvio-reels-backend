@@ -208,7 +208,7 @@ export function registerStudios(app: Express, sbFn: () => SupabaseClient, deps: 
       const up = await sb.from("studio_projects").update({ export_state: "queued", export_error: null, export_requested_at: new Date().toISOString(), export_day: today, export_count: count + 1 })
         .eq("id", p.id).eq("user_id", u).select(COLS).maybeSingle();
       if (up.error) throw up.error;
-      void exportProject(sb, p.id, { env, log });
+      void exportProject(sb, p.id, { env, log, mode: req.body?.mode === "split" ? "split" : "final" });
       res.status(202).json(await view(sb, up.data));
     } catch (e) { fail(res, e); }
   });
