@@ -595,7 +595,14 @@ export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, pla
     try {
       const sb = sbFn();
       const { importLink } = await import("./studio-assistant.js");
-      const a = await importLink(sb, { env, fetch: d.fetch, log } as any, u, url, { maxSeconds: SHOP_LIMITS.source_seconds });
+      // one retry on the vendor's own failure (live, Nov 30 2026: a 500 on a video that read fine 30 s later)
+      const once = () => importLink(sb, { env, fetch: d.fetch, log } as any, u, url, { maxSeconds: SHOP_LIMITS.source_seconds });
+      const a = await once().catch(async (e: any) => {
+        if (e?.code !== "link_fetch_failed" || !/\((5\d\d|0)\)/.test(String(e?.message ?? ""))) throw e;
+        log(`[tiktok-shop] source read failed once, retrying ${JSON.stringify({ error: String(e.message).slice(0, 120) })}`);
+        await new Promise((r) => setTimeout(r, Number(env.STUDIO_TIKTOK_SHOP_RETRY_MS ?? 2500)));
+        return once();
+      });
       const row = await sb.from("studio_assets").select("id,name,object_key,probe").eq("id", a.asset_id).eq("user_id", u).maybeSingle();
       const s = row.data ? await sb.storage.from("studio-uploads").createSignedUrl(row.data.object_key, 3600) : null;
       res.status(201).json({ source: { id: a.asset_id, url: s?.data?.signedUrl ?? null, seconds: Number(row.data?.probe?.duration) || a.seconds || null, from: url } });
