@@ -39,12 +39,12 @@ export function oneShotProblem(comp: CompositionDoc, L: Pick<EditLayer, "lane" |
 }
 
 /** Hard cuts inside a clip (ffmpeg scene score), in seconds from its start; ignores the first and last 2 frames. */
-export async function sceneCuts(file: string, seconds: number, threshold = 0.4): Promise<number[]> {
+export async function sceneCuts(file: string, seconds: number, threshold = 0.4, opts: { width?: number; timeoutMs?: number } = {}): Promise<number[]> {
   const { spawn } = await import("node:child_process");
   const err = await new Promise<string>((resolve, reject) => {
-    const p = spawn(process.env.FFMPEG_PATH || "ffmpeg", ["-v", "info", "-nostdin", "-i", file, "-an", "-vf", `select='gt(scene,${threshold})',showinfo`, "-f", "null", "-"], { stdio: ["ignore", "ignore", "pipe"] });
+    const p = spawn(process.env.FFMPEG_PATH || "ffmpeg", ["-v", "info", "-nostdin", "-i", file, "-an", "-vf", `${opts.width ? `scale=${opts.width}:-2,` : ""}select='gt(scene,${threshold})',showinfo`, "-f", "null", "-"], { stdio: ["ignore", "ignore", "pipe"] });
     let e = ""; p.stderr.on("data", (d) => { e += d; });
-    const t = setTimeout(() => p.kill("SIGKILL"), 60_000);
+    const t = setTimeout(() => p.kill("SIGKILL"), opts.timeoutMs ?? 60_000);
     p.on("close", (c) => { clearTimeout(t); c === 0 ? resolve(e) : reject(new Error(`scene ${c}: ${e.slice(-200)}`)); });
   });
   return [...err.matchAll(/pts_time:([\d.]+)/g)].map((m) => Number(m[1])).filter((t) => t > 0.09 && t < seconds - 0.09);
