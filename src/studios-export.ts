@@ -107,11 +107,33 @@ export const hasAudio = (file: string) => new Promise<boolean>((resolve) => {
   let o = ""; c.stdout.on("data", (b) => { o += b.toString(); }); c.on("error", () => resolve(false)); c.on("close", () => resolve(o.trim().length > 0));
 });
 
-export type ExportDeps = { env?: Record<string, string | undefined>; log?: (l: string) => void; run?: (args: string[]) => Promise<unknown> };
+export type ExportDeps = { env?: Record<string, string | undefined>; log?: (l: string) => void; run?: (args: string[]) => Promise<unknown>;
+  /** "split": Final and Before together in one video (a restart picks a queued split up again as a plain final) */
+  mode?: "final" | "split" };
 const running = new Set<string>();
 
 /** Render a project's composition and save it as a new library video. Returns the new asset id, or null on failure
  *  (the project's export_state says why). */
+/** The Before picture of a split-view export: the same cuts, speed, camera and look, with every AI edit taken out
+ *  (no stacked layers, every piece back on its original recording). Text and captions stay on the Final half only. */
+export function beforeDoc(comp: CompositionDoc): CompositionDoc {
+  const tracks = comp.tracks.map((tr) => (tr.kind === "video" || tr.kind === "overlay"
+    ? { ...tr, items: (tr.items as any[]).map((it) => (it.type === "video" && it.gen?.take ? { ...it, gen: { ...it.gen, take: undefined } } : it)) }
+    : tr)) as CompositionDoc["tracks"];
+  return { ...comp, tracks, layers: [] };
+}
+
+/** ffmpeg arguments that put Final and Before together: Final over Before for a wide video, side by side for a tall
+ *  one (like the editor's compare view), each half labelled by its place, the sound from Final. */
+export function splitArgs(finalPath: string, beforePath: string, out: string, frame: { w: number; h: number }): string[] {
+  const wide = frame.w >= frame.h;
+  // even sizes for x264; a tall pair keeps the height, a wide pair keeps the width
+  const fc = wide
+    ? `[0:v]scale=${frame.w - (frame.w % 2)}:-2,setsar=1[a];[1:v]scale=${frame.w - (frame.w % 2)}:-2,setsar=1[b];[a][b]vstack=inputs=2[v]`
+    : `[0:v]scale=-2:${frame.h - (frame.h % 2)},setsar=1[a];[1:v]scale=-2:${frame.h - (frame.h % 2)},setsar=1[b];[a][b]hstack=inputs=2[v]`;
+  return ["-v", "error", "-nostdin", "-y", "-i", finalPath, "-i", beforePath, "-filter_complex", fc, "-map", "[v]", "-map", "0:a?", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", "-shortest", out];
+}
+
 export async function exportProject(sb: SupabaseClient, id: string, deps: ExportDeps = {}): Promise<string | null> {
   if (running.has(id)) return null;
   running.add(id);
@@ -178,21 +200,29 @@ export async function exportProject(sb: SupabaseClient, id: string, deps: Export
       const out = join(dir!, "out.mp4"), still = join(dir!, "poster.jpg");
       const plan = compositionArgs(comp, media, out, { speech: speechFrom(tw), assFilter: filters.length ? filters.join(",") : null });
       await run(plan.args);
-      await run(["-v", "error", "-nostdin", "-y", "-ss", Math.min(1, plan.seconds / 3).toFixed(2), "-i", out, "-frames:v", "1", "-vf", "scale=540:-2", "-q:v", "4", still]);
-      const fin = await probeLocal(out);
-      const bytes = (await stat(out)).size;
+      const split = deps.mode === "split";
+      let shipped = out;
+      if (split) {
+        const beforeOut = join(dir!, "before.mp4"), pair = join(dir!, "split.mp4");
+        await run(compositionArgs(beforeDoc(comp), media, beforeOut, { speech: speechFrom(tw), assFilter: null }).args);
+        await run(splitArgs(out, beforeOut, pair, frame));
+        shipped = pair;
+      }
+      await run(["-v", "error", "-nostdin", "-y", "-ss", Math.min(1, plan.seconds / 3).toFixed(2), "-i", shipped, "-frames:v", "1", "-vf", "scale=540:-2", "-q:v", "4", still]);
+      const fin = await probeLocal(shipped);
+      const bytes = (await stat(shipped)).size;
 
       // a new library video beside the original
       const assetId = randomUUID(), key = `${p.user_id}/${assetId}.mp4`, posterKey = `${p.user_id}/assets/${assetId}.jpg`;
-      const up = await sb.storage.from("studio-uploads").upload(key, await readFile(out), { contentType: "video/mp4", upsert: false });
+      const up = await sb.storage.from("studio-uploads").upload(key, await readFile(shipped), { contentType: "video/mp4", upsert: false });
       if (up.error) throw up.error;
       const pu = await sb.storage.from("studio-outputs").upload(posterKey, await readFile(still), { contentType: "image/jpeg", upsert: true });
       const title = clipItem?.clip?.meta?.title || p.doc?.meta?.title || "Edited video"; // a library video's project keeps its name in doc.meta
-      const ins = await sb.from("studio_assets").insert({ id: assetId, user_id: p.user_id, kind: "video", name: `${String(title).slice(0, 90)} (edited).mp4`, object_key: key, bytes, status: "ready",
+      const ins = await sb.from("studio_assets").insert({ id: assetId, user_id: p.user_id, kind: "video", name: `${String(title).slice(0, 90)} (${split ? "before and after" : "edited"}).mp4`, object_key: key, bytes, status: "ready",
         probe: { duration: r3(fin.seconds || plan.seconds), width: fin.w, height: fin.h, poster_key: pu.error ? undefined : posterKey, edited_from: { project_id: p.id, rev: p.composition_rev, asset_id: p.asset_id } } });
       if (ins.error) { await sb.storage.from("studio-uploads").remove([key]).catch(() => undefined); throw ins.error; }
       await sb.from("studio_projects").update({ export_state: "done", export_error: null, exported_at: new Date().toISOString(), exported_rev: p.composition_rev, export_asset_id: assetId }).eq("id", id);
-      recordEvent({ user_id: p.user_id, kind: "feature", name: "studios_export", props: { project_id: id, asset_id: assetId, rev: p.composition_rev, seconds: r3(plan.seconds), ms: Date.now() - t0, texts: txt ? 1 : 0 } });
+      recordEvent({ user_id: p.user_id, kind: "feature", name: "studios_export", props: { project_id: id, asset_id: assetId, rev: p.composition_rev, mode: split ? "split" : "final", seconds: r3(plan.seconds), ms: Date.now() - t0, texts: txt ? 1 : 0 } });
       log(`[studios] exported ${JSON.stringify({ project: id, asset: assetId, seconds: r3(plan.seconds), ms: Date.now() - t0 })}`);
       return assetId;
     });
