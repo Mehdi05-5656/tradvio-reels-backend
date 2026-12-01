@@ -81,7 +81,9 @@ test("the quote request: product photos as references (cast first), the source o
   const b = await shopQuoteRequest(sb, "u", { shop: { format: "remake", product: id, source: src, closer: true, quality: "draft", variant } });
   assert.deepEqual(b.req.inputs, { image_urls: [id, r2, r3], video_urls: [src] });
   assert.equal(b.req.params.resolution, "480p");
-  await assert.rejects(shopQuoteRequest(sb, "u", { shop: { format: "fitcheck", product: id, variant } }), /clothes/);
+  // Fit check is not refused for a product read as another kind: the page informs, the person decides (owner, Nov 30 2026)
+  const c = await shopQuoteRequest(sb, "u", { shop: { format: "fitcheck", product: id, variant } });
+  assert.ok(c.req.params.prompt.length > 0);
 });
 
 test("winners are read from any listing or search shape, ranked by views a day, long and old ones left out", () => {

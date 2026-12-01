@@ -332,7 +332,8 @@ export async function shopQuoteRequest(sb: SupabaseClient, u: string, options: a
   if (a.error) throw a.error;
   if (!a.data?.probe?.product) throw new ShopStudioError("shop_product_not_found", "That product is not in your library", 404);
   const facts = normalFacts(a.data.probe.product);
-  if (format.apparel_only && !["fashion", "footwear", "accessories", "jewellery"].includes(String(facts.category))) throw new ShopStudioError("shop_format_not_for_product", `${format.title} is made for clothes, shoes and accessories`);
+  // Fit check is made for clothes, shoes and accessories, but a product read as "other" may still be worn (a hat, a bag):
+  // the page says so beside the choice and lets the person decide (owner rule, Nov 26 2026: inform, don't block)
   const kit = a.data.probe.shop_kit ?? {};
   const refs = [...new Set([run.product, ...((Array.isArray(kit.refs) ? kit.refs : []) as string[])].filter((x) => UUID_RE.test(String(x))))].slice(0, SHOP_LIMITS.refs);
   const images = run.cast ? [run.cast, ...refs].slice(0, 9) : refs;
