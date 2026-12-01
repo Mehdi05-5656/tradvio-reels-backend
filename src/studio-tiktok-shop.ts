@@ -166,10 +166,20 @@ async function scrape(deps: Deps, path: string, use: string, userId: string | nu
   if (!r || !r.ok) throw new ShopStudioError("shop_read_failed", "TikTok didn't answer that request. Try again in a moment.", 502);
   return r.json().catch(() => null);
 }
+/** The brand and the noun of a product name: "BASED white bottle" -> "BASED bottle"; "HydroJug insulated water jug"
+ *  -> "HydroJug jug". Colours, sizes and adjectives are dropped; the first word (usually the brand) and the last stay. */
+export function shortQuery(name: string): string {
+  const w = clean(name, 80).replace(/[()|,]/g, " ").split(/\s+/).filter(Boolean);
+  if (w.length <= 2) return w.join(" ");
+  return `${w[0]} ${w[w.length - 1]}`;
+}
 export async function readListing(deps: Deps, url: string, userId: string | null) {
   const body = await scrape(deps, `/v1/tiktok/product?url=${encodeURIComponent(tiktokShopCanonical(url))}&region=US`, "shop_listing", userId);
   const p = readTikTokProduct(body);
-  return { ...p, images: productImages(body), videos: videosIn(body, "listing"), sold: soldCount(body) };
+  const out = { ...p, images: productImages(body), videos: videosIn(body, "listing"), sold: soldCount(body) };
+  // what the vendor sent (shape only, no values): the listing's own videos came back empty on the first live imports
+  deps.log?.(`[tiktok-shop] listing read ${JSON.stringify({ images: out.images.length, videos: out.videos.length, sold: out.sold, keys: body && typeof body === "object" ? Object.keys(body).slice(0, 12) : null, related: Array.isArray(body?.related_videos) ? body.related_videos.length : Array.isArray(body?.data?.related_videos) ? body.data.related_videos.length : null })}`);
+  return out;
 }
 /** Shoppable videos for a phrase. The vendor's search takes the words and a region; we filter and rank ourselves. */
 export async function searchWinners(deps: Deps, query: string, userId: string | null): Promise<WinnerVideo[]> {
@@ -582,10 +592,20 @@ export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, pla
         listing = Array.isArray(a.data?.probe?.shop_kit?.videos) ? a.data!.probe.shop_kit.videos : [];
         name = clean(a.data?.probe?.product?.name, 60);
       }
-      const query = clean(req.body?.query, 80) || name.split(/\s+/).slice(0, 4).join(" ");
+      const asked = clean(req.body?.query, 80);
+      const query = asked || name.split(/\s+/).slice(0, 4).join(" ");
       const days = [7, 30, 90].includes(Number(req.body?.days)) ? Number(req.body.days) : 7;
-      const found = query ? await searchWinners(d, query, u) : [];
-      res.json({ query, days, videos: rankWinners([...listing, ...found], { days, maxSeconds: Number(req.body?.max_seconds) === 60 ? 60 : 30 }).slice(0, 30) });
+      const maxSeconds = Number(req.body?.max_seconds) === 60 ? 60 : 30;
+      let found = query ? await searchWinners(d, query, u) : [];
+      // too few for the product's own name (live, Nov 30 2026: "BASED white bottle" found none in 7 days, "BASED bottle"
+      // found 7 in 90): try the brand and the kind of thing, then widen the window, and say what was used
+      let used = query, window = days;
+      if (req.body?.typed !== true && rankWinners([...listing, ...found], { days, maxSeconds }).length < 4) {
+        const short = shortQuery(name);
+        if (short && short.toLowerCase() !== query.toLowerCase()) { const more = await searchWinners(d, short, u).catch(() => []); if (more.length) { found = [...found, ...more]; used = short; } }
+      }
+      for (const w of [30, 90]) { if (window >= w || rankWinners([...listing, ...found], { days: window, maxSeconds }).length >= 4) break; window = w; }
+      res.json({ query: used, days: window, widened: window !== days || used !== query, videos: rankWinners([...listing, ...found], { days: window, maxSeconds }).slice(0, 30) });
     } catch (e) { fail(res, e); }
   });
 

@@ -161,3 +161,10 @@ test("share links: tiktok.com/t/… is followed to the product, the sharer's ids
   await assert.rejects(resolveTikTokShopLink(share, hop("https://evil.example/view/product/1729965353009058102")), /doesn't open a TikTok Shop product/);
   assert.equal(await resolveTikTokShopLink("https://www.tiktok.com/shop/pdp/abc/1729965353009058102", hop("x")), "https://www.tiktok.com/shop/pdp/abc/1729965353009058102", "a full link is used as it is");
 });
+
+test("winner search words: the brand and the kind of thing when the full name finds too few", async () => {
+  const { shortQuery } = await import("../src/studio-tiktok-shop.js");
+  assert.equal(shortQuery("BASED white bottle"), "BASED bottle");
+  assert.equal(shortQuery("HydroJug insulated water jug"), "HydroJug jug");
+  assert.equal(shortQuery("Stanley cup"), "Stanley cup");
+});
