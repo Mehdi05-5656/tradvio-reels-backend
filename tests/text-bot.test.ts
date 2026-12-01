@@ -1113,3 +1113,31 @@ test("owner's Nov 30 chat: YEA is a yes; a whole schedule respaced in one questi
   const out = await execute(api as any, posted, { now, timezone: "America/Los_Angeles" });
   assert.match(out.text, /^1 going out now .*Then today 9:30 PM, keeping 30 minutes between posts on one account\./);
 });
+
+test("a customer's Nov 30 chat: a run still being made is found; TikTok short links are followed; sound links are named", async () => {
+  // a real In This Town job: options.story.style "blocky", no "town" in the topic
+  const jobs = [
+    { id: "00000000-0000-4000-8000-0000000000aa", tool: "kage_motion", status: "running", created_at: "2026-11-30T01:04:00Z", credits_reserved: 398, options: { brief: "A dog who runs the bakery", story: { style: "blocky", topic: "A dog who runs the bakery" } }, progress: { stage: "deliver", note: "Saving the film", title: "The Bakery Dog" } },
+    { id: "00000000-0000-4000-8000-0000000000bb", tool: "swap", status: "failed", created_at: "2026-11-30T00:04:00Z", credits_reserved: 86, credits_charged: 0, error_code: "recast_balance", options: {} },
+    { id: "00000000-0000-4000-8000-0000000000cc", tool: "kage_motion", status: "done", created_at: "2026-11-29T01:04:00Z", finished_at: "2026-11-29T01:30:00Z", credits_charged: 398, options: { story: { style: "blocky", topic: "Lighthouse keeper" } }, outputs: [{ key: "u/x/1.mp4", kind: "video", title: "The Keeper" }] },
+  ];
+  const cards = buildCards({ jobs, assets: [], collections: [], posts: [], accounts: [] });
+  const run = cards.find((c) => c.ref === "r:00000000-0000-4000-8000-0000000000aa")!;
+  assert.equal(run.type, "run"); assert.equal(run.title, "The Bakery Dog");
+  assert.match(run.line, /^In This Town · being made \(Saving the film\) · 398 credits$/);
+  assert.equal(find(cards, "my in this town", {})[0]?.ref, "r:00000000-0000-4000-8000-0000000000aa", "found by the feature's name, not by words in the topic");
+  assert.ok(find(cards, "in this town", {}).some((c) => c.ref === "r:00000000-0000-4000-8000-0000000000cc"), "a finished In This Town film too");
+  assert.ok(history(cards, { type: "result" }).some((c) => c.type === "run"), "type result includes runs being made");
+  const failed = cards.find((c) => c.ref === "r:00000000-0000-4000-8000-0000000000bb")!;
+  assert.match(failed.line, /failed, credits returned$/); assert.doesNotMatch(failed.line + failed.text, /recast|86/, "no internal code, no lost-credits number");
+  const { expandTikTok, isTikTokSound } = await import("../src/tiktok-link.js");
+  const to = (loc: string): any => async () => new Response(null, { status: 301, headers: { location: loc } });
+  assert.equal(await expandTikTok("https://www.tiktok.com/t/ZP95JVjNWDre5-Xb1Pp/", to("https://www.tiktok.com/@clipssupply/video/7442123456789012345/extra?_r=1")), "https://www.tiktok.com/@clipssupply/video/7442123456789012345");
+  assert.equal(await expandTikTok("https://vm.tiktok.com/ZMabc/", to("https://m.tiktok.com/v/7442123456789012345.html?u=1")), "https://www.tiktok.com/@_/video/7442123456789012345");
+  const sound = await expandTikTok("https://www.tiktok.com/t/ZP95JVqJPTcTo-TLvzq/", to("https://www.tiktok.com/music/suara-asli-7566034101640203029?is_from_webapp=1"));
+  assert.ok(isTikTokSound(sound), sound);
+  assert.equal(await expandTikTok("https://www.tiktok.com/@a/video/123", to("x")), "https://www.tiktok.com/@a/video/123", "a full link as is");
+  assert.equal(await expandTikTok("https://www.tiktok.com/t/abc/", async () => { throw new Error("down"); }), "https://www.tiktok.com/t/abc/", "the link as given when it can't be followed");
+  assert.equal(await expandTikTok("https://www.tiktok.com/t/abc/", to("https://evil.example/x")), "https://www.tiktok.com/t/abc/", "never off TikTok");
+  assert.equal(await expandTikTok("https://www.tiktok.com/t/abc/", to("https://www.tiktok.com/login")), "https://www.tiktok.com/t/abc/", "a login page: the link as given");
+});

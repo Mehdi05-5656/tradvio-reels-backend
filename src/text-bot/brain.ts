@@ -27,7 +27,9 @@ export type Turn = { role: "user" | "assistant" | "event"; text: string; at: num
 export type ChatState = { chat: string; history: Turn[]; table: Array<{ n: number; ref: string; label: string }>; notes: string[]; pending: PendingStore; spend?: Spend; watches: any[]; muted?: boolean; missed?: string[]; /** when files last came in the chat */ filesAt?: number; /** when the person was sent to the upload page for files too big for the chat (their uploads are picked up after) */ awaitUploads?: number; /** uploads already picked up from the website (never announced twice) */ pickedUploads?: string[]; light?: { day: string; links: number; copies: number; app_links?: number } };
 export type BrainDeps = { cfg: Config; api: Api; out: Transport; fetch?: typeof fetch; now?: () => number; log?: (event: string, data?: Record<string, unknown>) => void; index: { current: Index | null };
   /** the few facts nearly every answer needs (plan, balance, linked accounts), read once and kept a few minutes */
-  basics?: { at: number; text: string } | null };
+  basics?: { at: number; text: string } | null;
+  /** passes a request to the Clone8 team (refunds, charges, complaints); false when it could not be sent or was sent already today */
+  support?: (r: { topic: string; summary: string; their_words: string[] }) => Promise<"sent" | "already" | "failed"> };
 
 const RATES: Record<string, { in: number; out: number; read: number; write: number }> = {
   "claude-opus-5-5": { in: 4, out: 20, read: 0.2, write: 5 }, "claude-sonnet-5-5": { in: 2, out: 10, read: 0.1, write: 2.5 }, "claude-haiku-5-5": { in: 0.1, out: 0.5, read: 0.01, write: 0.125 },
@@ -74,6 +76,10 @@ ACTIONS AND THE YES
 - A change question that their next message replaced is gone: if they add to it ("also move #5"), prepare ONE prepare_post_change again with every post from before plus the new one.
 - A whole schedule's pace ("4 posts a day instead of 12", "space them evenly 8 am to 7 pm", "from tomorrow"): ONE prepare_respace with the account and the daily times (evenly spaced: first and last as said, the rest between, at least 30 minutes apart). Never prepare_post_change in batches for that.
 - Which account: when two linked accounts have similar names (alexwilltry on TikTok, alexwilltry_ on Instagram), use the one the facts point to and do not ask: the posts lookup's accounts[].most_a_day says which posts "12 a day", and the one they just talked about counts too. Ask only if nothing tells them apart.
+- Laying music or a sound under a video (keeping the voices) is not available to customers yet, by text or in the app: say so once, plainly, and don't send them to a page for it. A TikTok link that is a sound (link_is_sound) is a sound, not a private or deleted video: say that.
+- A run that failed gives its credits back by itself (its card says "failed, credits returned"): say so plainly. Refunds, a charge they dispute, a run that came out wrong, a complaint, a threat: you can't refund or decide, but you can pass it on. Call tell_team once with the facts (which run, its credits, when, what went wrong, what they want), then say it's passed to the Clone8 team, who reply by email. If you can't find the run they mean, still pass it on in the same turn with their words; don't make them prove it first. Never just repeat "contact support". Say what is true (if the run did finish, say so and send it).
+- When something can't be done by text, say so once, then offer the closest thing you CAN do now, and do it when they agree. Don't repeat "I can't" turn after turn.
+- YouTube Shorts: a vertical video of 3 minutes or less posted to YouTube becomes a Short by itself. When they ask for Shorts, add " #Shorts" to the YouTube title (youtube_title) and say a wide video stays a normal video.
 - A run they ask about: look it up (history / item) and say its real state: still being made (with what is left), finished (show it), or failed. Never say a run made nothing without checking, and correct it at once if you learn otherwise.
 - "The first 50 scheduled for X, also on Y" / "the next 30": lookup posts {account, limit (up to 100), from} in time order, then ONE prepare_post with those videos (their f: ids, in that order) to the other account, at the times asked; up to 50 videos in one question (more: say the rest come in a second question after this one). Never say you can only read a few: ask the lookup for as many as needed.
 - "How many are scheduled / left" and "is anything left": lookup posts {account} and answer with its waiting_matching (or waiting_total), never by counting the posts it listed; "none left" only when that number is 0.
@@ -103,8 +109,8 @@ const autoreply = { type: "object", properties: {
 export const TOOLS = [
   { name: "account", description: "The person's plan, credit balance, what the plan allows, recent charges, linked social accounts and posting groups. Free.", input_schema: obj({}) },
   { name: "recipe", description: "Everything about one feature: what it does, what it needs, the exact job settings, helpers, limits. Read it before using the feature.", input_schema: obj({ feature: { type: "string", description: "a feature id from the list, e.g. stunts, swap, live_clips, post" } }, ["feature"]) },
-  { name: "find", description: "Search everything in the account by words and filters: results of any tool, library files and clips, posts, collections, characters. Returns cards with a ref (r:… a result, f:… a library file, p:… a post, c:… a collection).", input_schema: obj({ query: { type: "string", description: "the words that matter; may be empty with filters" }, type: { type: "string", enum: ["result", "file", "post", "collection"] }, tool: { type: "string", description: "the job tool that made it: swap, recast, stunts, clips, story, captions, …" }, kind: { type: "string", enum: ["video", "image", "audio"] }, character: { type: "boolean", description: "only made characters" }, posted: { type: "boolean" }, after: { type: "string", description: "ISO date" }, before: { type: "string", description: "ISO date" }, collection: { type: "string", description: "a collection id" }, limit: { type: "integer" } }) },
-  { name: "history", description: "What happened in the account, newest first: what was made, posted, scheduled, uploaded. Same filters as find, no words.", input_schema: obj({ type: { type: "string", enum: ["result", "file", "post"] }, tool: str, after: str, before: str, posted: { type: "boolean" }, limit: { type: "integer" } }) },
+  { name: "find", description: "Search everything in the account by words and filters: results of any tool, library files and clips, posts, collections, characters. Returns cards with a ref (r:… a result or a run still being made / failed, f:… a library file, p:… a post, c:… a collection).", input_schema: obj({ query: { type: "string", description: "the words that matter; may be empty with filters" }, type: { type: "string", enum: ["result", "run", "file", "post", "collection"] }, tool: { type: "string", description: "the job tool that made it: swap, recast, stunts, clips, story, captions, …" }, kind: { type: "string", enum: ["video", "image", "audio"] }, character: { type: "boolean", description: "only made characters" }, posted: { type: "boolean" }, after: { type: "string", description: "ISO date" }, before: { type: "string", description: "ISO date" }, collection: { type: "string", description: "a collection id" }, limit: { type: "integer" } }) },
+  { name: "history", description: "What happened in the account, newest first: what was made, posted, scheduled, uploaded. Same filters as find, no words.", input_schema: obj({ type: { type: "string", enum: ["result", "run", "file", "post"] }, tool: str, after: str, before: str, posted: { type: "boolean" }, limit: { type: "integer" } }) },
   { name: "item", description: "One thing in full: what it was made from, what was made from it, where it was posted, and for a result its files (job_id and output_key for posting or reuse).", input_schema: obj({ ref: str }, ["ref"]) },
   { name: "lookup", description: `A reading helper by name. Names: ${Object.entries(HELPERS).map(([k, h]) => `${k} (${h.about})`).join("; ")}. Pictures, clips and sounds in the answer come back as media:N marks you can pass to show. posts takes args {day: "YYYY-MM-DD" in UTC, account: a handle} to read only that day or account; instruments takes {id} for one model's settings.`, input_schema: obj({ name: { type: "string", enum: Object.keys(HELPERS) }, args: { type: "object", additionalProperties: true } }, ["name"]) },
   { name: "price", description: "The price in credits of any job, without starting it. Settings as in the feature's recipe. Free.", input_schema: obj({ tool: str, asset_id: { type: ["string", "null"] }, options: { type: "object", additionalProperties: true } }, ["tool"]) },
@@ -119,6 +125,7 @@ export const TOOLS = [
   { name: "prepare_autoreply_switch", description: "Prepare to pause (on false) or turn back on (on true) one or several auto-replies, ids from the autoreplies lookup. Several: ONE call with all of them. Sends one question.", input_schema: obj({ rule_ids: { type: "array", minItems: 1, maxItems: 30, items: str }, on: { type: "boolean" } }, ["rule_ids", "on"]) },
   { name: "prepare_post_change", description: "Prepare to move waiting posts or change their caption or YouTube title. Several posts: ONE call with every post that changes in changes[]. Sends one question.", input_schema: obj({ changes: { type: "array", minItems: 1, maxItems: 30, items: obj({ post_id: str, new_time: { type: "string", description: "ISO 8601 with offset" }, minutes_from_yes: { type: "integer", description: "one post only" }, caption: str, youtube_title: str }, ["post_id"]) } }, ["changes"]) },
   { name: "prepare_respace", description: "Prepare to respace ALL of one account's waiting posts (\"4 a day from 8 am to 7 pm starting tomorrow\"): same order and captions, each gets the next slot from start_day at the daily times. Any number of posts, one question. Sends the question.", input_schema: obj({ account_id: str, times: { type: "array", minItems: 1, maxItems: 24, items: { type: "string", description: "HH:MM, 24-hour, the person's time zone" } }, start_day: { type: "string", description: "YYYY-MM-DD; posts before it stay where they are (default tomorrow)" }, from_post_id: { type: "string", description: "start from this post (its id from the posts lookup)" } }, ["account_id", "times"]) },
+  { name: "tell_team", description: "Pass the person's request to the Clone8 team by email, with their account and words: a refund or a charge they dispute, a run that failed or was wrong, a complaint, or anything only staff can do. Once per topic; no question needed. The team replies to the person by email.", input_schema: obj({ topic: { type: "string", enum: ["refund", "charge", "failed_run", "complaint", "other"] }, summary: { type: "string", description: "one or two sentences of facts: what, when, which run (its title and credits), what they want" } }, ["topic", "summary"]) },
   { name: "prepare_post_cancel", description: "Prepare to cancel waiting posts. Sends the question.", input_schema: obj({ post_ids: { type: "array", minItems: 1, items: str } }, ["post_ids"]) },
   { name: "prepare_post_retry", description: "Prepare to send a failed post again where it failed. Sends the question.", input_schema: obj({ post_id: str }, ["post_id"]) },
   { name: "prepare_job_cancel", description: "Prepare to cancel a job that is still waiting to start. Sends the question.", input_schema: obj({ job_id: str }, ["job_id"]) },
@@ -143,6 +150,11 @@ async function index(d: BrainDeps, fresh = false): Promise<Index> {
   const now = (d.now ?? Date.now)();
   if (!d.index.current || fresh || now - d.index.current.built_at > 4 * 60_000) d.index.current = await loadIndex(d.api, now);
   return d.index.current;
+}
+/** a run card can be minutes old ("being made" after it finished): read again when the index holds a run still being made and is over 30 s old */
+async function freshIfRuns(d: BrainDeps): Promise<Index> {
+  const ix = await index(d);
+  return ix.cards.some((c) => c.live) && (d.now ?? Date.now)() - ix.built_at > 30_000 ? index(d, true) : ix;
 }
 const cardBy = (ix: Index, ref: string): Card | null => ix.cards.find((c) => c.ref === ref) ?? ix.cards.find((c) => c.ref.startsWith(ref)) ?? null;
 
@@ -227,13 +239,13 @@ export async function think(d: BrainDeps, st: ChatState, userText: string, o: { 
     }
     if (name === "recipe") { const r = recipeFor(String(a?.feature ?? "")); return r ? { recipe: recipeText(r) } : { error: "no_such_feature", features: featureList() }; }
     if (name === "find" || name === "history") {
-      const ix = await index(d);
+      const ix = await freshIfRuns(d);
       const filt: Filters = { type: a?.type, tool: a?.tool, kind: a?.kind, after: a?.after, before: a?.before, posted: typeof a?.posted === "boolean" ? a.posted : undefined, collection: a?.collection, character: typeof a?.character === "boolean" ? a.character : undefined };
       const cards = name === "find" ? find(ix.cards, String(a?.query ?? ""), filt, Number(a?.limit) || 8) : history(ix.cards, filt, Number(a?.limit) || 20);
       return { found: cards.length, cards: cards.map(view), ...(ix.notes.length ? { notes: ix.notes } : {}), ...(cards.length ? {} : { hint: "Nothing matched. Try other words (a character, a topic, the tool), fewer words, or history with a filter." }) };
     }
     if (name === "item") {
-      const ix = await index(d), c = cardBy(ix, String(a?.ref ?? ""));
+      const ix = await freshIfRuns(d), c = cardBy(ix, String(a?.ref ?? ""));
       if (!c) return { error: "not_found" };
       const children = ix.cards.filter((x) => x.made_from === c.ref || (c.asset_id && x.made_from === `f:${c.asset_id}`)).slice(0, 10).map(view);
       return { ...view(c), ...(c.job_id ? { job_id: c.job_id } : {}), ...(c.output_key ? { output_key: c.output_key } : {}), ...(c.asset_id ? { asset_id: c.asset_id } : {}), ...(c.collection_id ? { collection_id: c.collection_id } : {}), ...(c.post_id ? { post_id: c.post_id } : {}),
@@ -323,6 +335,12 @@ export async function think(d: BrainDeps, st: ChatState, userText: string, o: { 
       const res = await prepared(() => act.prepareAutoReplySwitch(actx(), { rule_ids: cand.ids, on: cand.on }));
       switchThisTurn = cand;
       return res;
+    }
+    if (name === "tell_team") {
+      if (!d.support) return { error: "unavailable", detail: "Give them support@clone8.io" };
+      const topic = ["refund", "charge", "failed_run", "complaint", "other"].includes(String(a?.topic)) ? String(a.topic) : "other";
+      const r = await d.support({ topic, summary: String(a?.summary ?? "").slice(0, 800), their_words: recent.slice(-6) });
+      return r === "sent" ? { sent: true, say: "Tell them it is passed to the Clone8 team with their account and what happened, and that the team replies by email. Do not promise an outcome." } : r === "already" ? { sent: false, already: true, say: "It was already passed on today; say so, and that the team replies by email." } : { error: "not_sent", detail: "Give them support@clone8.io" };
     }
     if (name === "prepare_respace") return prepared(() => act.prepareRespace(actx(), a ?? {}));
     if (name === "prepare_post_change") {

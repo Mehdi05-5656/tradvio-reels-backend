@@ -6,7 +6,7 @@ import type { Api } from "./routes.js";
 
 export type Card = {
   /** how the bot refers to it: r:<job>[:n] a result, f:<asset> a library file, p:<post>, c:<collection> */
-  ref: string; type: "result" | "file" | "post" | "collection";
+  ref: string; type: "result" | "file" | "post" | "collection" | "run"; /** a run still being made or waiting */ live?: boolean;
   title: string; line: string; text: string; when: string; tool?: string;
   job_id?: string; output_key?: string; asset_id?: string; collection_id?: string; post_id?: string;
   kind?: "video" | "image" | "audio" | "other"; seconds?: number | null; character?: boolean;
@@ -22,9 +22,14 @@ const TOOL_NAME: Record<string, string> = {
   longform: "Film", kage: "Kage", import: "Import", post_captions: "Captions written",
 };
 export function toolName(job: { tool: string; options?: any }): string {
-  if (job.tool === "kage_motion") return job.options?.story ? "Story" : job.options?.motivation ? "Motivation" : "Kage";
+  if (job.tool === "kage_motion") return isTown(job) ? "In This Town" : job.options?.story ? "Story" : job.options?.motivation ? "Motivation" : "Kage";
   return TOOL_NAME[job.tool] ?? job.tool;
 }
+/** In This Town films are Stories with style "blocky" (tracker-runs.ts, margin-watch.ts); the words people use for them */
+const isTown = (job: { tool: string; options?: any }) => job.tool === "kage_motion" && job.options?.story?.style === "blocky";
+const TOWN_WORDS = "in this town block town";
+/** what people call a Story/Motivation/Kage result: "my film", "the story", "that video" */
+const filmWords = (job: { tool: string }) => (job.tool === "kage_motion" ? "story film video" : "");
 const short = (v: unknown, n: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 const stem = (s: string) => s.replace(/\.[a-z0-9]{2,4}$/i, "");
 const day = (iso: string | null | undefined) => (iso ? String(iso).slice(0, 10) : "");
@@ -81,6 +86,19 @@ export function buildCards(data: { jobs: any[]; assets: any[]; collections: any[
       line: `${p.status === "scheduled" || p.status === "queued" ? "Scheduled" : p.status === "published" || p.status === "sent" ? "Posted" : p.status} · ${targets.join(", ") || "no account"} · ${p.schedule_at ? p.schedule_at : "now"} · "${short(p.caption, 80)}"`,
       text: [about, p.caption, targets.join(" "), p.status, p.options?.youtube?.title].filter(Boolean).join(" \n ") });
   }
+  // runs still being made (or that failed): "hurry up with my In This Town" must find it (Nov 30 2026: a customer's
+  // film was halfway made and the bot said there was none)
+  for (const j of data.jobs) {
+    // a running clips run already shows as its collection; failed runs give their credits back (studio_fail)
+    if (j.status === "done" || j.tool === "post_captions" || ((j.tool === "clips" || j.tool === "live_clips") && j.status === "running")) continue;
+    const o = j.options ?? {}, pr = j.progress && typeof j.progress === "object" ? j.progress : {};
+    const what = String(pr.title || o.brief || o.story?.topic || o.topic || o.prompt || "").replace(/\s+/g, " ").trim();
+    const kind = toolName(j);
+    const state = j.status === "running" ? `being made${pr.note ? ` (${short(pr.note, 60)})` : pr.stage ? ` (${short(pr.stage, 40)})` : ""}` : j.status === "queued" ? "waiting to start" : j.status === "failed" || j.status === "canceled" || j.status === "cancelled" ? `${j.status === "failed" ? "failed" : "canceled"}, ${Number(j.credits_charged) > 0 ? `${j.credits_charged} credits charged` : "credits returned"}` : String(j.status);
+    const credits = j.status !== "running" && j.status !== "queued" ? "" : ` · ${j.credits_reserved ?? "?"} credits`;
+    cards.push({ ref: `r:${j.id}`, type: "run", live: j.status === "running" || j.status === "queued", job_id: j.id, tool: j.tool, when: j.created_at, title: short(what || kind, 80), line: `${kind} · ${state}${credits}`,
+      text: [what, kind, j.tool, o.brief, o.story?.topic, o.topic, isTown(j) ? TOWN_WORDS : "", filmWords(j), j.credits_reserved && (j.status === "running" || j.status === "queued") ? `${j.credits_reserved} credits` : "", state].filter(Boolean).map((x) => short(x, 600)).join(" \n ") });
+  }
   for (const j of data.jobs) {
     if (j.status !== "done" || j.tool === "clips" || j.tool === "import" || j.tool === "post_captions") continue; // clips and imports are library files already
     const d = describeJob(j, names), outs = (Array.isArray(j.outputs) ? j.outputs : []) as any[];
@@ -91,7 +109,7 @@ export function buildCards(data: { jobs: any[]; assets: any[]; collections: any[
       cards.push({ ref, type: "result", job_id: j.id, output_key: o.key, asset_id: o.asset_id ?? undefined, tool: j.tool, kind: outKind(o), seconds: Number(o.duration ?? o.seconds) || null,
         made_from: j.asset_id ? `f:${j.asset_id}` : null, posted, when: j.finished_at ?? j.created_at, poster: o.poster_url ?? null,
         title: short(o.title, 80) || `${toolName(j)}${outs.length > 1 ? ` ${i + 1} of ${outs.length}` : ""}${j.asset_name ? ` of "${stem(j.asset_name)}"` : ""}`,
-        line: d.line, text: [d.line, ...d.words, o.title, o.description, o.script, o.label, j.asset_name, ...(posted ?? []).map((x) => x.caption)].filter(Boolean).map((x) => short(x, 600)).join(" \n ") });
+        line: d.line, text: [d.line, ...d.words, isTown(j) ? TOWN_WORDS : "", filmWords(j), Number(j.credits_charged) > 0 ? `${j.credits_charged} credits` : "", o.title, o.description, o.script, o.label, j.asset_name, ...(posted ?? []).map((x) => x.caption)].filter(Boolean).map((x) => short(x, 600)).join(" \n ") });
     });
   }
   for (const a of data.assets) {
@@ -119,9 +137,13 @@ export const tokens = (s: string): string[] => String(s ?? "").toLowerCase().nor
 const root = (w: string) => (w.length > 4 ? w.replace(/(ing|ed|es|s|e)$/, "") : w.replace(/s$/, ""));
 
 export type Filters = { type?: Card["type"]; tool?: string; kind?: Card["kind"]; after?: string; before?: string; posted?: boolean; collection?: string; character?: boolean };
+/** the names the AI gives the film tool (kage_motion): story, stories, film(s), motivation, in this town, kage */
+const FILM_TOOL = /^(stor(y|ies)|films?|motivation|in[ _]?this[ _]?town|town|kage|kage_motion|signature)$/i;
 export function matches(c: Card, f: Filters): boolean {
-  if (f.type && c.type !== f.type) return false;
-  if (f.tool && c.tool !== f.tool && !(f.tool === "story" && c.tool === "kage_motion")) return false;
+  // a run being made counts as a result: "my video" must find it while it is made
+  // "result" (what a job made) includes runs still being made; "run" stays runs only ("what's still being made?")
+  if (f.type && c.type !== f.type && !(f.type === "result" && c.type === "run")) return false;
+  if (f.tool && c.tool !== f.tool && !(FILM_TOOL.test(f.tool) && (c.tool === "kage_motion" || (/^films?$/i.test(f.tool) && c.tool === "longform")))) return false;
   if (f.kind && c.kind !== f.kind) return false;
   if (f.character != null && !!c.character !== f.character) return false;
   if (f.after && String(c.when) < f.after) return false;

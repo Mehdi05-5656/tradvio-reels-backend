@@ -101,7 +101,7 @@ function fakeSb(tables: Record<string, Row[]>, users: Record<string, Row>) {
       insert: (v: any) => { op = "insert"; payload = v; return q; }, update: (v: any) => { op = "update"; payload = v; return q; },
       upsert: (v: any, o: any) => { op = "upsert"; payload = v; conflict = String(o?.onConflict ?? "id").split(","); ignore = !!o?.ignoreDuplicates; return q; },
       delete: () => { op = "delete"; return q; },
-      eq: (k: string, v: any) => { filters.push((r) => r[k] === v); return q; }, neq: (k: string, v: any) => { filters.push((r) => r[k] !== v); return q; },
+      eq: (k: string, v: any) => { const [c, j] = k.split("->>"); filters.push((r) => (j ? String(r[c]?.[j]) : r[k]) === v); return q; }, neq: (k: string, v: any) => { filters.push((r) => r[k] !== v); return q; },
       is: (k: string, v: any) => { filters.push((r) => (r[k] ?? null) === v); return q; }, in: (k: string, vs: any[]) => { filters.push((r) => vs.includes(r[k])); return q; },
       gte: (k: string, v: any) => { filters.push((r) => r[k] >= v); return q; }, lt: (k: string, v: any) => { filters.push((r) => r[k] < v); return q; },
       or: (expr: string) => { const any = orOf(expr); filters.push((r) => any.some((f) => f(r))); return q; },
@@ -113,7 +113,7 @@ function fakeSb(tables: Record<string, Row[]>, users: Record<string, Row>) {
   return { from, auth: { admin: { getUserById: async (id: string) => ({ data: { user: users[id] ?? null } }) } } } as any;
 }
 
-function setup(env: Record<string, string> = ENV, fetchFn?: any) {
+function setup(env: Record<string, string> = ENV, fetchFn?: any, mail?: any) {
   const tables: Record<string, Row[]> = {};
   const users = { [OWNER]: { id: OWNER, email: "boss@clone8.io", email_confirmed_at: "2026-01-01T00:00:00Z" }, [OTHER]: { id: OTHER, email: "someone@example.com" } };
   const sb = fakeSb(tables, users);
@@ -121,7 +121,7 @@ function setup(env: Record<string, string> = ENV, fetchFn?: any) {
   const app: any = { get: (p: string, h: Function) => (routes[`GET ${p}`] = h), post: (p: string, h: Function) => (routes[`POST ${p}`] = h), delete: (p: string, h: Function) => (routes[`DELETE ${p}`] = h) };
   const sent: Array<{ chat: string; text: string }> = [];
   const out: any = { text: async (chat: string, text: string) => { sent.push({ chat, text }); }, media: async () => undefined, typing: async () => undefined, answerTap: async () => undefined, clearButtons: async () => undefined };
-  const bot = registerTextBot(app, () => sb, { env, out, log: () => undefined, port: 1, ...(fetchFn ? { fetch: fetchFn, think: fetchFn } : {}) });
+  const bot = registerTextBot(app, () => sb, { env, out, log: () => undefined, port: 1, ...(fetchFn ? { fetch: fetchFn, think: fetchFn } : {}), ...(mail ? { mail } : {}) });
   const call = async (key: string, o: { user?: string; email?: string; body?: any; params?: Row; headers?: Record<string, string> } = {}) => {
     let status = 200, json: any = null;
     const res: any = { status: (s: number) => { status = s; return res; }, json: (j: any) => { json = j; return res; }, setHeader: () => undefined };
@@ -558,4 +558,52 @@ test("iMessage batch: a text and its attachments, seconds apart, are read once, 
   assert.equal(sent.filter((m) => /^Got your 3 videos\. Saving them to your library/.test(m.text)).length, 1, "one 'saving' reply, at once, before the answer");
   assert.ok(sent.findIndex((m) => /^Got your 3 videos/.test(m.text)) < sent.length - 1);
   assert.ok((tables.studio_text_inbox ?? []).every((r) => r.done_at), "all four marked done");
+});
+
+test("a refund or complaint is passed to the team by email once a day per topic, with the account and their words (customer, Nov 30 2026)", async () => {
+  let turn = 0;
+  const fetchFn = async (url: string, init: any) => {
+    if (String(url).startsWith("https://api.anthropic.com")) {
+      const body = JSON.parse(init.body), last = body.messages.at(-1);
+      const toolDone = Array.isArray(last.content) && last.content.some((c: any) => c.type === "tool_result");
+      const content = toolDone ? [{ type: "text", text: "Passed to the Clone8 team; they reply by email." }] : [{ type: "tool_use", id: `t${++turn}`, name: "tell_team", input: { topic: "refund", summary: "In This Town film, 398 credits, said missing; wants a refund" } }];
+      return new Response(JSON.stringify({ model: "claude-haiku-5-5", stop_reason: toolDone ? "end_turn" : "tool_use", content, usage: { input_tokens: 900, output_tokens: 12 } }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ credits: 120 }), { status: 200 });
+  };
+  const mails: any[] = [];
+  const s = setup({ ...ENV, STUDIO_ALERT_EMAIL: "alerts@clone8.io" }, fetchFn, async (m: any) => { mails.push(m); });
+  s.tables.studio_text_links = [{ id: "55555555-5555-4555-8555-555555555555", user_id: OWNER, channel: "telegram", sender_id: "900", chat_id: "900", status: "linked", created_at: new Date().toISOString() }];
+  await s.bot.handleUpdate(s.sb, s.tgMsg("900", "I want my 398 credits back", 1) as any);
+  assert.equal(mails.length, 1);
+  assert.equal(mails[0].to, "alerts@clone8.io");
+  assert.match(mails[0].subject, /refund · boss@clone8\.io/);
+  assert.match(mails[0].text, /398 credits/); assert.match(mails[0].text, /> I want my 398 credits back/);
+  await s.bot.handleUpdate(s.sb, s.tgMsg("900", "refund me now", 2) as any);
+  assert.equal(mails.length, 1, "not a second email the same day for the same topic");
+  await s.bot.flush();
+  const ev = s.tables.studio_text_events.map((e) => e.event);
+  assert.equal(ev.filter((e) => e === "team_told").length, 1, ev.join(","));
+});
+
+test("tell_team: mail not set up is 'failed' (they are never told the team will write); a send logged today is not sent again after a restart", async () => {
+  const fetchFn = async (url: string, init: any) => {
+    if (String(url).startsWith("https://api.anthropic.com")) {
+      const last = JSON.parse(init.body).messages.at(-1), done = Array.isArray(last.content) && last.content.some((c: any) => c.type === "tool_result");
+      return new Response(JSON.stringify({ model: "claude-haiku-5-5", stop_reason: done ? "end_turn" : "tool_use", content: done ? [{ type: "text", text: "ok" }] : [{ type: "tool_use", id: "t1", name: "tell_team", input: { topic: "Refund please!!", summary: "x" } }], usage: { input_tokens: 9, output_tokens: 1 } }), { status: 200 });
+    }
+    return new Response(JSON.stringify({}), { status: 200 });
+  };
+  const link = { id: "55555555-5555-4555-8555-555555555555", user_id: OWNER, channel: "telegram", sender_id: "900", chat_id: "900", status: "linked", created_at: new Date().toISOString() };
+  const off = setup(ENV, fetchFn, async () => null);
+  off.tables.studio_text_links = [link];
+  await off.bot.handleUpdate(off.sb, off.tgMsg("900", "refund", 1) as any); await off.bot.flush();
+  assert.ok(off.tables.studio_text_events.some((e) => e.event === "team_not_told"));
+  assert.ok(!off.tables.studio_text_events.some((e) => e.event === "team_told"));
+  const mails: any[] = [];
+  const s = setup(ENV, fetchFn, async (m: any) => { mails.push(m); return "id"; });
+  s.tables.studio_text_links = [link];
+  s.tables.studio_text_events = [{ id: 1, user_id: OWNER, event: "team_told", data: { topic: "other" }, at: new Date().toISOString() }];
+  await s.bot.handleUpdate(s.sb, s.tgMsg("900", "refund", 1) as any);
+  assert.equal(mails.length, 0, "already told today (an unknown topic counts as other)");
 });
