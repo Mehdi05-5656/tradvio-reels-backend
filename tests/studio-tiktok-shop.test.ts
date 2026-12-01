@@ -60,11 +60,36 @@ test("the prompt: the method's structure, the exact-product clause, no text in t
   assert.match(p, /Preserve the EXACT product from the 3 reference images: Shark Navigator Lift-Away \(navy blue and silver\) with the label "Shark NAVIGATOR"/);
   assert.match(p, /0\.0-4\.0s: Wide/); assert.match(p, /9\.0-15\.0s: Low/);
   assert.match(p, /No captions, no subtitles, no on-screen text/); assert.match(p, /Nobody speaks/);
-  assert.ok(p.length <= 2500);
+  assert.ok(p.length <= 2000);
   const cast = compilePrompt({ ...variant, line: "Look at this." }, facts, formatById("presenter")!, 12, { remake: false, withVideo: false, cast: true, refs: 2 });
   assert.match(cast, /the one in the first reference image/); assert.match(cast, /the other 2 reference images/); assert.match(cast, /"Look at this\."/);
   const long = compilePrompt({ ...variant, beats: Array.from({ length: 8 }, (_, i) => ({ from: i, to: i + 1, shot: "x".repeat(400) })) }, facts, formatById("pov")!, 10, { remake: false, withVideo: false, cast: false, refs: 1 });
-  assert.ok(long.length <= 2500);
+  assert.ok(long.length <= 2000);
+});
+
+test("every format, every option, the longest plan allowed: the prompt fits the model's 2000 and keeps the product and the spoken words (incident Dec 1 2026)", () => {
+  const words = (n: number, w: string) => Array.from({ length: n }, (_, i) => `${w}${i}`).join(" ");
+  const big = { name: "BLACKMASK Vanilla Coconut Hair Clay Extra Long Product Name For Testing", colour: "matte black and gold", label_text: "Clinicians' Choice BLACKMASK VANILLA COCONUT HAIR CLAY LOW SHINE / HIGH HOLD 100 ML / 100 G", category: "beauty", line: "x", use: "rubbed between the palms and worked through towel-dried hair at a bathroom mirror every morning" } as any;
+  for (const f of SHOP_FORMATS) for (const seconds of [10, 12, 15]) for (const cast of [false, true]) for (const withVideo of [false, true]) {
+    const raw = { title: words(10, "t"), hook: words(12, "h"), line: "Face washed, hair towel-dried, now this. Look at the texture on this clay, it's matte and scoops out thick. Work it through, and look at that finish.",
+      person: words(60, "person"), setting: words(50, "place"), sound: words(40, "sound"), caption: "c",
+      beats: Array.from({ length: 8 }, (_, i) => ({ from: i * 1.5, to: (i + 1) * 1.5, shot: words(50, "shot") })) };
+    const v = cleanVariant(raw, seconds, f);
+    const p = compilePrompt(v, big, f, seconds, { remake: f.id === "remake", withVideo, cast, refs: 4 });
+    assert.ok(p.length <= 2000, `${f.id} ${seconds}s cast=${cast} video=${withVideo}: ${p.length}`);
+    assert.ok(p.includes("Preserve the EXACT product") && p.includes(big.name) && p.includes(big.label_text.slice(0, 80)), f.id);
+    if (v.line) assert.ok(p.includes(`"${v.line}"`), `${f.id}: spoken line kept whole`);
+    else assert.match(p, /Nobody speaks/);
+    assert.match(p, /0\.0-/); assert.match(p, /No captions/);
+    assert.ok(!/\b(person|place|shot|sound)\d*[a-z]$/.test(p.split("\n").pop()!), "never cut mid-word");
+  }
+});
+
+test("a normal plan is not shortened at all", () => {
+  const f = formatById("grwm")!;
+  const v = cleanVariant({ title: "Bathroom mirror", line: "Look at that finish.", person: "Man in his mid-20s with short dark hair", setting: "A home bathroom", sound: "tap water", beats: [{ from: 0, to: 6, shot: "Splashes water on his face." }, { from: 6, to: 12, shot: "Works the clay through his hair." }] }, 12, f);
+  const p = compilePrompt(v, { name: "Hair Clay", category: "beauty" } as any, f, 12, { remake: false, withVideo: false, cast: false, refs: 1 });
+  assert.ok(p.includes(f.recipe) && p.includes("Natural practical movement"), "full recipe and full closing rules");
 });
 
 test("a run is cleaned: the format's needs are enforced, quality falls back to Standard, text and the AI note default on", () => {

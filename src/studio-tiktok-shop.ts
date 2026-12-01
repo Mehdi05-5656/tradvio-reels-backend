@@ -35,7 +35,7 @@ import { castById, castFor, publicCast } from "./studio-cast.js";
 import { describeProduct, loadImage, normalFacts, productOf, saveFacts, storeImage } from "./studio-products.js";
 import { CATEGORY_LABEL, type ProductFacts } from "./studio-product-looks.js";
 import { imageSize, productImages, readTikTokProduct, resolveTikTokShopLink, tiktokShopCanonical, isTikTokShopUrl, ShopError } from "./studio-shop.js";
-import { instrumentCredits, listPrice } from "./studio-instruments.js";
+import { instrumentCredits, listPrice, MAX_PROMPT } from "./studio-instruments.js";
 import { safeUrl } from "./text-bot/intake.js";
 import { command } from "./video-render.js";
 import { assFilter } from "./studio-caption-video.js";
@@ -229,9 +229,9 @@ const VARIANT_SCHEMA = {
     title: { type: "string", description: "2-4 words naming this take, e.g. 'Kitchen counter reveal'" },
     hook: { type: "string", description: "the on-screen hook for the first 3 seconds, 3-8 words, scroll-stopping (curiosity, surprise or a bold claim about what it does). No prices, no emojis" },
     line: { type: "string", description: "what the person says, presenter voice ('this…', 'look at…'), never claiming they used it for weeks; empty when nobody speaks" },
-    person: { type: "string", description: "who is on screen: age range, look, hair, clothes and colours, in one sentence; 'hands only' for hands-only formats (Hold & show, Unbox, Satisfying use, How to use it, Put to the test, Restock). Never a doctor, nurse, lab coat, scrubs, uniform, or a real or famous person" },
-    setting: { type: "string", description: "the real place, in one sentence, different for every variant" },
-    beats: { type: "array", description: "2-6 beats that cover the whole length", items: { type: "object", additionalProperties: false, required: ["from", "to", "shot"], properties: { from: { type: "number" }, to: { type: "number" }, shot: { type: "string", description: "framing + what happens, one sentence" } } } },
+    person: { type: "string", description: "who is on screen: age range, look, hair, clothes and colours, in one short sentence of at most 18 words; 'hands only' for hands-only formats (Hold & show, Unbox, Satisfying use, How to use it, Put to the test, Restock). Never a doctor, nurse, lab coat, scrubs, uniform, or a real or famous person" },
+    setting: { type: "string", description: "the real place, in one short sentence of at most 18 words, different for every variant" },
+    beats: { type: "array", description: "2-6 beats that cover the whole length", items: { type: "object", additionalProperties: false, required: ["from", "to", "shot"], properties: { from: { type: "number" }, to: { type: "number" }, shot: { type: "string", description: "framing + what happens, one sentence of at most 20 words" } } } },
     caption: { type: "string", description: "the TikTok caption: one short line that makes people tap the product, then 3-5 hashtags including #tiktokshop" },
     sound: { type: "string", description: "the real sounds heard (room tone, the product's own sounds); never music" },
   },
@@ -285,7 +285,7 @@ Rules:
 - Words spoken are a presenter's: "this…", "look at…", "here's why…". Never "I've used this for weeks" or a personal result.
 - The hook is the most important line: 3-8 words, makes the viewer stop (curiosity, surprise, a bold but true claim about what it does).
 - No prices, discounts, dates or claims of health effects in any words.
-- Beats: 2-6 beats that cover the whole length exactly, each one framing plus action, the product clearly visible in most of them, the label readable at least once.
+- Beats: 2-6 beats that cover the whole length exactly, each one framing plus action in at most 20 words, the product clearly visible in most of them, the label readable at least once. About one beat per 2-3 seconds (10 s: 3-4 beats, 15 s: 4-6). The whole plan becomes the video model's instructions, which have a hard limit of 2000 characters: be concrete and brief, no filler words. The spoken line is separate and must fit the length when said at a natural pace.
 - Real use, real place: set every scene where the product is really used and show it used the way it really is (a shampoo in a shower, lathered into wet hair, never in a living room; a phone case on a phone; dog food in a bowl at mealtime). When in doubt, choose the most common real place for it.`;
 
 /** `speech`: false = nobody speaks (sounds only); true or absent = a spoken line where the format has one. */
@@ -325,22 +325,82 @@ export async function planVariants(deps: Deps & { claude?: (body: any) => Promis
 // ---------------------------------------------------------------------------------------------------
 // The prompt (ours, built on the server from the plan; never more than 2,500 characters)
 // ---------------------------------------------------------------------------------------------------
-export function compilePrompt(v: ShopVariant, facts: ProductFacts, format: ShopFormat, seconds: number, o: { remake: boolean; withVideo: boolean; cast: boolean; refs: number }): string {
+const DANGLING = /\s+(a|an|the|with|and|or|of|to|as|then|his|her|their|its|on|in|at|for|toward|towards|from|by|while|into|onto|over|under|before|after|that|which|who)$/i;
+/** Cut to at most n characters: at a comma or a full stop when one is near the end, otherwise on a word; never mid-word,
+ *  never ending on "with a" or "and the". */
+export function cutWords(t: string, n: number): string {
+  const s = t.trim();
+  if (s.length <= n) return s;
+  const head = s.slice(0, n + 1);
+  const clause = Math.max(head.lastIndexOf(", "), head.lastIndexOf(". "), head.lastIndexOf("; "));
+  let out = clause > n * 0.6 ? head.slice(0, clause) : head.slice(0, Math.max(head.lastIndexOf(" "), Math.floor(n * 0.5)));
+  out = out.replace(/[\s,;:\-–—(]+$/, "");
+  for (let i = 0; i < 4 && DANGLING.test(out); i++) out = out.replace(DANGLING, "");
+  return out;
+}
+/** Whole sentences that fit in n characters (the first sentence cut on a word when even it is too long). */
+export function cutSentences(t: string, n: number): string {
+  const s = t.trim();
+  if (s.length <= n) return s;
+  const parts = s.match(/[^.!?]+[.!?]+(\s|$)|[^.!?]+$/g) ?? [s];
+  let out = "";
+  for (const x of parts) { if ((out + x).trim().length > n) break; out += x; }
+  return out.trim() || cutWords(s, n);
+}
+/** The largest per-beat length that keeps all the beats within `room` characters (long beats are cut first). */
+function beatCap(lens: number[], room: number): number {
+  if (lens.reduce((a, x) => a + x, 0) <= room) return Infinity;
+  let lo = 0, hi = Math.max(...lens);
+  while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (lens.reduce((a, x) => a + Math.min(x, mid), 0) <= room) lo = mid; else hi = mid - 1; }
+  return lo;
+}
+
+/**
+ * The model's prompt, always within the model's limit (MAX_PROMPT, 2000 characters; the instrument check refuses
+ * anything longer, before any charge). Incident Dec 1 2026: real plans for the longer new formats came to ~2400
+ * characters and were refused with "prompt is longer than 2000 characters" (the old cap here was 2500).
+ * Fitting order: the closing rules and the sound shorten first, then the person, the place and the recipe's later
+ * sentences, and the beats share whatever room is left (the longest beats give way first, cut at a comma or a whole
+ * word). The product's identity and the spoken line are never cut.
+ */
+export function compilePrompt(v: ShopVariant, facts: ProductFacts, format: ShopFormat, seconds: number, o: { remake: boolean; withVideo: boolean; cast: boolean; refs: number }, max = MAX_PROMPT): string {
   const end = (t: string) => t.trim().replace(/[.;,\s]+$/, "");
-  const product = [facts.name, facts.colour ? `(${facts.colour})` : null, facts.label_text ? `with the label "${facts.label_text.slice(0, 80)}"` : null].filter(Boolean).join(" ");
-  const who = o.cast ? `The person is the one in the first reference image: keep their face, hair and build exactly. They wear: ${end(v.person.replace(/^[A-Z][a-z]+,\s*/, ""))}.` : v.person === "hands only" ? "Only hands and forearms are seen, natural skin, no rings or nail art that hides the product." : `Person: ${end(v.person)}.`;
+  const product = [facts.name, facts.colour ? `(${facts.colour})` : null, facts.label_text ? `with the label "${cutWords(facts.label_text, 110)}"` : null].filter(Boolean).join(" ");
   const refs = o.cast ? `the other ${Math.max(1, o.refs)} reference image${o.refs === 1 ? "" : "s"}` : `the ${o.refs > 1 ? `${o.refs} reference images` : "reference image"}`;
-  const head = `Create a ${seconds}-second, 9:16 photorealistic smartphone UGC video${o.remake && o.withVideo ? " matching the reference video's shot order, framing and quick hard cuts" : ", handheld, with quick hard cuts between beats"}. ${format.id === "remake" ? "" : format.recipe}`;
+  const intro = `Create a ${seconds}-second, 9:16 photorealistic smartphone UGC video${o.remake && o.withVideo ? " matching the reference video's shot order, framing and quick hard cuts" : ", handheld, with quick hard cuts between beats"}.`;
+  const recipe = format.id === "remake" ? "" : format.recipe;
   const keep = `Preserve the EXACT product from ${refs}: ${product}. Same shape, size, proportions, colour, material, label text and count in every shot; never invent text, logos, glow or extra products.`;
-  const beats = v.beats.map((b) => `${b.from.toFixed(1)}-${b.to.toFixed(1)}s: ${b.shot}`).join("\n");
   const said = v.line ? `Spoken to camera, in a natural, upbeat American voice, clearly: "${v.line}"` : "Nobody speaks.";
-  const tail = `Sound: ${end(v.sound)}; no music, no narration other than the spoken line. Natural practical movement, realistic contact and gravity, consistent product geometry. No captions, no subtitles, no on-screen text, no watermark, no end card.`;
-  const used = facts.use ? `It is used ${end(facts.use)}; show it used exactly that way, in that place.` : null;
-  const parts = [head.trim(), who, `Setting: ${end(v.setting)}.`, keep, used, beats, said, tail].filter(Boolean) as string[];
-  let text = parts.join("\n\n");
-  // over the limit: shorten the beats' words first, then the rest
-  if (text.length > 2500) text = [head.trim(), who, `Setting: ${end(v.setting)}.`, keep, v.beats.map((b) => `${b.from.toFixed(1)}-${b.to.toFixed(1)}s: ${b.shot.slice(0, 140)}`).join("\n"), said, tail].join("\n\n");
-  return text.slice(0, 2500);
+  // each level shortens the parts around the beats a little more; the beats take the room that is left, down to minBeat
+  const levels = [
+    { person: 300, setting: 240, recipe: 900, use: 140, sound: 160, tail: "full", minBeat: Infinity },
+    { person: 300, setting: 240, recipe: 900, use: 140, sound: 90, tail: "short", minBeat: 130 },
+    { person: 160, setting: 140, recipe: 400, use: 110, sound: 70, tail: "short", minBeat: 95 },
+    { person: 110, setting: 100, recipe: 260, use: 90, sound: 50, tail: "short", minBeat: 70 },
+    { person: 80, setting: 70, recipe: 160, use: 60, sound: 30, tail: "short", minBeat: 45 },
+    { person: 60, setting: 50, recipe: 100, use: 40, sound: 20, tail: "short", minBeat: 25 },
+  ] as const;
+  const build = (k: (typeof levels)[number], cap: number) => {
+    const who = o.cast ? `The person is the one in the first reference image: keep their face, hair and build exactly. They wear: ${end(cutWords(v.person.replace(/^[A-Z][a-z]+,\s*/, ""), k.person))}.` : v.person === "hands only" ? "Only hands and forearms are seen, natural skin, no rings or nail art that hides the product." : `Person: ${end(cutWords(v.person, k.person))}.`;
+    const used = facts.use ? `It is used ${end(cutWords(facts.use, k.use))}; show it used exactly that way, in that place.` : null;
+    const beats = v.beats.map((b) => `${b.from.toFixed(1)}-${b.to.toFixed(1)}s: ${cap === Infinity ? b.shot : cutWords(b.shot, cap)}`).join("\n");
+    const sound = `Sound: ${end(cutWords(v.sound, k.sound))}; no music, no narration other than the spoken line.`;
+    const tail = k.tail === "full"
+      ? `${sound} Natural practical movement, realistic contact and gravity, consistent product geometry. No captions, no subtitles, no on-screen text, no watermark, no end card.`
+      : `${sound} Realistic movement and contact. No captions, on-screen text, watermark or end card.`;
+    const head = [intro, recipe ? cutSentences(recipe, k.recipe) : ""].filter(Boolean).join(" ");
+    return [head, who, `Setting: ${end(cutWords(v.setting, k.setting))}.`, keep, used, beats, said, tail].filter(Boolean).join("\n\n");
+  };
+  const lens = v.beats.map((b) => b.shot.length);
+  for (const k of levels) {
+    // the beats' room = the limit minus everything else (built with empty beats: only their time stamps remain)
+    const cap = beatCap(lens, max - build(k, 0).length);
+    if (cap === Infinity || cap >= k.minBeat) { const t = build(k, cap); if (t.length <= max) return t; }
+  }
+  // extreme inputs only: the shortest level, the beats cut as far as needed, then a last safe cut on a word
+  const k = levels[levels.length - 1];
+  const t = build(k, Math.max(10, beatCap(lens, max - build(k, 0).length)));
+  return t.length <= max ? t : cutWords(t, max);
 }
 
 // ---------------------------------------------------------------------------------------------------
