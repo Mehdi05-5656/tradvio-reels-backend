@@ -63,8 +63,8 @@ export function quoteGen(op: GenOp, seconds: number, plans: PlanLike[], opts: { 
 }
 
 /** The words sent to the engine: the person's ask plus what must not change (the bake-off prompts that held). */
-export function genPrompt(op: GenOp, ask: string, hasText: boolean): string {
-  if (op === "camera") return cameraPrompt(ask, hasText);
+export function genPrompt(op: GenOp, ask: string, hasText: boolean, opts: { firstFrame?: boolean } = {}): string {
+  if (op === "camera") return cameraPrompt(ask, hasText, opts);
   const keep = `Keep everything else exactly the same: the people's faces, hair, hands and motion, the camera framing${hasText ? ", and any text on screen" : ""}.`;
   const lead: Partial<Record<GenOp, string>> = {
     relight: "Relight the shot:", location: "Move the scene to a new place:", swap: "Replace:", brush: "In the marked area:", remove: "Remove:", restyle: "Restyle the whole shot:",
@@ -74,14 +74,14 @@ export function genPrompt(op: GenOp, ask: string, hasText: boolean): string {
 
 /** The request body for an engine. `url` must be a public link to the range at its own frame rate (24-30 fps):
  *  Kling refuses 16 fps sources with a bare "Generation failed" (bake-off, Nov 29 2026). */
-export function genBody(engine: Engine, url: string, prompt: string, q: Pick<GenQuote, "seconds" | "res">, extra: { mask_url?: string; aspect?: "9:16" | "16:9" | "1:1" } = {}): Record<string, unknown> {
+export function genBody(engine: Engine, url: string, prompt: string, q: Pick<GenQuote, "seconds" | "res">, extra: { mask_url?: string; aspect?: "9:16" | "16:9" | "1:1"; first_frame_url?: string } = {}): Record<string, unknown> {
   switch (engine) {
     // O3 modes are std / pro / 4k; "pro" as its 1080p tier is read from the rate text, not run yet
     case "kling_o3": return { prompt, video_urls: [url], mode: q.res === "1080p" ? "pro" : "std" };
     case "kling_40": return { prompt, video_url: url, duration: Math.max(3, Math.ceil(q.seconds - 1e-6)), resolution: q.res, aspect_ratio: extra.aspect ?? "adaptive" };
     case "kling_flash": return { prompt, video_url: url, duration: Math.max(3, Math.ceil(q.seconds - 1e-6)), resolution: "720p", aspect_ratio: extra.aspect ?? "9:16" };
     // no new sound: the take is a picture layer (the sound under it plays on)
-    case "seedance": return { prompt, video_url: url, resolution: q.res, generate_audio: false };
+    case "seedance": return { prompt, video_url: url, resolution: q.res, generate_audio: false, ...(extra.first_frame_url ? { image_urls: [extra.first_frame_url] } : {}) };
     case "wan_vace": return { prompt, video_url: url, mask_video_url: extra.mask_url, resolution: "720p", num_frames: Math.min(161, Math.max(17, Math.round(q.seconds * 16) | 1)), frames_per_second: 16, enable_safety_checker: true, video_quality: "high" };
   }
 }

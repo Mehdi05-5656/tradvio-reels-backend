@@ -22,6 +22,7 @@ import elevenJson from "./data/eleven-catalog.json";
 import { elevenEnabled, runElevenJob } from "./studio-eleven.js";
 import { HF_BASE, billedUsdOf, higgsfieldAuth, RecastError, makePoster, probeSeconds } from "./studio-recast.js";
 import { toJpeg } from "./studio-characters.js";
+import { reframe } from "./studios-frame.js";
 import { creditValueFloor, creditsForCost, higgsfieldDiscount, isSeedanceEndpoint, marginForSecond, seedanceDiscount, MARGIN_TARGET, SEEDANCE_MARGIN, type PlanLike } from "./studio-pricing.js";
 import { claimJob } from "./studio-leases.js";
 import { presetChoices, withRecipe, type Preset } from "./studio-presets.js";
@@ -285,7 +286,8 @@ export type InstrumentDeps = { fetch?: typeof fetch; env?: Record<string, string
   finishShop?: (deps: any, job: any, file: string, seconds: number) => Promise<boolean>;
   shopSpeech?: (deps: any, job: any, file: string, seconds: number) => Promise<{ ok: boolean; heard: string; fixed?: string | null } | null>;
   restoreVoice?: (sb: any, deps: any, job: any, file: string) => Promise<unknown>;
-  fitLength?: (file: string, seconds: number, fit: number) => Promise<void> };
+  fitLength?: (file: string, seconds: number, fit: number) => Promise<void>;
+  reframe?: (take: string, box: any, frame: string | null, seconds: number) => Promise<void> };
 
 /** Retime a silent picture take to `fit` seconds (24 fps), in place. */
 export async function fitLength(file: string, seconds: number, fit: number): Promise<void> {
@@ -527,6 +529,13 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
         const fit = Number(o.studios?.fit);
         if (Number.isFinite(fit) && fit > 0 && seconds > 0 && Math.abs(seconds - fit) > 0.04 && Math.abs(seconds - fit) / fit < 0.25) {
           await (deps.fitLength ?? fitLength)(file, seconds, fit); bytes = await readFile(file); seconds = fit;
+        }
+        // a framed video (bars or a blurred fill around the picture): the engine got the real picture only; the take goes
+        // back into the person's frame (studios-frame.ts)
+        if (o.studios?.box) {
+          let frame: string | null = null;
+          if (o.studios.box.fill === "bars" && o.studios.frame_key) { const d = await sb.storage.from("studio-outputs").download(String(o.studios.frame_key)); if (!d.error && d.data) { frame = join(dir, `${n}-frame.mp4`); await writeFile(frame, Buffer.from(await d.data.arrayBuffer())); } }
+          await (deps.reframe ?? reframe)(file, o.studios.box, frame, seconds || fit); bytes = await readFile(file);
         }
         // a Best hook: the character's own voice back on the clip, matched to the lips (studio-hooks.ts)
         if (o.hook?.tier === "best") { await (deps.restoreVoice ?? restoreHookVoice)(sb, deps, job, file); bytes = await readFile(file); }
