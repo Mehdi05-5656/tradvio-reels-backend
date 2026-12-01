@@ -82,3 +82,11 @@ test("a split-view export: Before has no AI edit in it; wide videos stack, tall 
   assert.match(tall, /-map 0:a\?/);
   assert.match(splitArgs("/f.mp4", "/b.mp4", "/o.mp4", { w: 1920, h: 1080 }).join(" "), /scale=1920:-2.*vstack=inputs=2/);
 });
+
+test("reference pictures: up to four library ids ride along with a Generate request", () => {
+  const d = apply(base(), { op: "add_layer", tool: "swap", lane: 0, from: 2, to: 5 });
+  const id = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
+  assert.deepEqual(checkGen(d, { layer: "e1", op: "swap", ask: "a torch", refs: [id(1), id(1), "../etc/passwd", id(2)] }).refs, [id(1), id(2)]);
+  assert.deepEqual(checkGen(d, { layer: "e1", op: "swap", ask: "a torch" }).refs, []);
+  assert.throws(() => checkGen(d, { layer: "e1", op: "swap", ask: "a torch", refs: [1, 2, 3, 4, 5].map(id) }), (e: any) => e.code === "too_many_refs");
+});
