@@ -197,6 +197,18 @@ export function registerStudios(app: Express, sbFn: () => SupabaseClient, deps: 
     } catch (e) { fail(res, e); }
   });
 
+  // the shots in each video on the main track (cut times in that file's own seconds), found once and cached; free.
+  // The editor keeps a camera move inside one shot with them (studios-shots.ts); the Generate guard checks again.
+  app.get("/api/studio/studios/:id/shots", async (req, res) => {
+    const u = await gate(req, res); if (!u) return;
+    try {
+      const sb = sbFn();
+      const p = await load(sb, u, req.params.id);
+      const { projectShots } = await import("./studios-shots.js");
+      res.json({ media: await projectShots(sb, p, compositionOf(p), { log }) });
+    } catch (e) { fail(res, e); }
+  });
+
   // Export: a new library video from the saved composition (free, capped a day per project)
   app.post("/api/studio/studios/:id/export", async (req, res) => {
     const u = await gate(req, res); if (!u) return;
