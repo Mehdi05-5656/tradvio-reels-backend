@@ -73,7 +73,7 @@ test("a run is cleaned: the format's needs are enforced, quality falls back to S
   assert.throws(() => cleanRun({ format: "presenter", product: id }), /who presents/);
   assert.throws(() => cleanRun({ format: "nope", product: id }), /format/);
   const r = cleanRun({ format: "remake", product: id, source: src, closer: true, quality: "weird", seconds: 99, variant });
-  assert.equal(r.quality, "standard"); assert.equal(r.seconds, 15); assert.equal(r.text, true); assert.equal(r.label, true); assert.equal(r.closer, true);
+  assert.equal(r.quality, "standard"); assert.equal(r.seconds, 15); assert.equal(r.text, false); assert.equal(r.label, false); assert.equal(r.closer, true);
   assert.equal(cleanRun({ format: "pov", product: id, closer: true, variant }).closer, false, "closer needs a source");
 });
 
@@ -135,7 +135,8 @@ test("the overlay: the hook for its first seconds and the AI note, TikTok's text
   assert.ok(args.includes("-vf"));
   // words on screen are opt-in: with no text flag (and the note off) there is nothing to burn, so nothing runs
   let ran = false;
-  const none = await finishShopVideo({ env: {}, run: async () => { ran = true; } }, { id: "j2", options: { shop: { label: false, variant } } }, "/dev/null/never", 12);
+  // nothing is burned unless asked: no hook, no AI-generated tag by default (owner, Dec 1 2026)
+  const none = await finishShopVideo({ env: {}, run: async () => { ran = true; } }, { id: "j2", options: { shop: { variant } } }, "/dev/null/never", 12);
   assert.equal(none, false); assert.equal(ran, false, "no hook unless text: true");
 });
 

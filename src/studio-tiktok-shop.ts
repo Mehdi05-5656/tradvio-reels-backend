@@ -351,7 +351,7 @@ export function cleanRun(raw: any): ShopRun {
   if (format.needs_source && !source) throw new ShopStudioError("shop_source_required", "Pick the winning video to remake");
   const cast = UUID_RE.test(String(o.cast ?? "")) ? String(o.cast) : null;
   if (format.uses_cast && !cast) throw new ShopStudioError("shop_cast_required", "Pick who presents it");
-  return { product: String(o.product), format: format.id, quality: qualityById(o.quality).id, seconds, variant: cleanVariant(o.variant, seconds, format), source, closer: !!o.closer && !!source, cast: format.uses_cast ? cast : null, text: o.text !== false, label: o.label !== false };
+  return { product: String(o.product), format: format.id, quality: qualityById(o.quality).id, seconds, variant: cleanVariant(o.variant, seconds, format), source, closer: !!o.closer && !!source, cast: format.uses_cast ? cast : null, text: o.text === true, label: o.label === true };
 }
 /** The request for the instrument quote, and what the job keeps (the runner rebuilds the body from `shop.params`). */
 export async function shopQuoteRequest(sb: SupabaseClient, u: string, options: any) {
@@ -402,7 +402,8 @@ export function shopOverlayAss(hook: string | null, label: boolean, seconds: num
 export async function finishShopVideo(deps: Deps & { run?: (args: string[]) => Promise<unknown> }, job: any, file: string, seconds: number): Promise<boolean> {
   const env = deps.env ?? process.env, log = deps.log ?? (() => undefined), s = job?.options?.shop ?? {};
   // words on screen are opt-in (text: true); the AI note stays on unless switched off
-  const ass = shopOverlayAss(s.text === true ? clean(s.variant?.hook, 70) || null : null, s.label !== false, seconds);
+  // both overlays are opt-in (owner, Dec 1 2026: "remove the AI-generated tag ... no competitors have that")
+  const ass = shopOverlayAss(s.text === true ? clean(s.variant?.hook, 70) || null : null, s.label === true, seconds);
   if (!ass || !(seconds > 0)) return false;
   const dir = await mkdtemp(join(tmpdir(), "studio-shop-"));
   try {
