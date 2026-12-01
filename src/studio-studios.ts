@@ -22,7 +22,10 @@ export const studiosOn = (env: Record<string, string | undefined> = process.env)
 export const studiosOpen = (env: Record<string, string | undefined> = process.env) => studiosOn(env) && on(env, "STUDIO_EDITING_STUDIOS_OPEN");
 
 /** Ops a person may send, and the most in one save. Anything else is refused whole (nothing half-applied). */
-const OP_NAMES = new Set<Op["op"]>(["split", "ripple_delete", "cut_range", "trim", "move", "speed", "volume", "remove", "add_text", "set_text", "add_audio", "add_video", "captions", "camera", "look", "pick_take"]);
+// Every op the composition knows (composition.ts Op). The layer ops were missing from Nov 30 2026 14:01 PT (AI edits
+// became layers) to Dec 1 2026: every AI edit on a real project was refused at save (incident
+// 2026-12-01-editing-studios-layer-save-refused). tests/studio-studios.test.ts checks this list against Op.
+export const OP_NAMES = new Set<Op["op"]>(["split", "ripple_delete", "cut_range", "trim", "move", "speed", "volume", "remove", "add_text", "set_text", "add_audio", "add_video", "captions", "camera", "look", "pick_take", "add_layer", "set_layer", "pick_layer", "remove_layer"]);
 export const MAX_OPS = 200;
 /** The studio_jobs columns a take sync reads (studio_jobs has no "error" column: asking for one failed the whole read
  *  on live, Nov 30 2026, so finished takes never reached the timeline). */

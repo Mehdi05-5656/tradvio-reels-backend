@@ -61,3 +61,14 @@ test("a take sync reads only columns studio_jobs has", async () => {
   for (const c of TAKE_JOB_COLS.split(",")) assert.ok(cols.has(c), `studio_jobs has no column ${c}`);
   assert.ok(!cols.has("error"));
 });
+
+test("a save accepts every op the composition knows, layers included (they were refused Nov 30-Dec 1 2026)", async () => {
+  const { OP_NAMES, checkOps } = await import("../src/studio-studios.js");
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../src/composition.ts", import.meta.url).pathname.replace("/.test-build/", "/"), "utf8");
+  const at = src.indexOf("export type Op ="), union = src.slice(at, src.indexOf("\n\n", at));
+  const known = [...new Set([...union.matchAll(/op: '([a-z_]+)'/g)].map((m) => m[1]))];
+  assert.ok(known.length >= 20, String(known.length));
+  for (const name of known) assert.ok(OP_NAMES.has(name as any), `${name} is not allowed on save`);
+  assert.doesNotThrow(() => checkOps([{ op: "add_layer", tool: "camera", lane: 1, from: 0, to: 4 }, { op: "set_layer", id: "L1", hidden: true }, { op: "pick_layer", id: "L1", version: null }, { op: "remove_layer", id: "L1" }]));
+});
