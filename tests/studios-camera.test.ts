@@ -56,6 +56,10 @@ test("a take that comes back short is stretched to its range", { skip: !hasFfmpe
   await fitLength(f, 4.71, 5);
   const d = Number(execFileSync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", f]).toString());
   assert.ok(Math.abs(d - 5) < 0.06, String(d));
+  // no frame is a repeat of the one before (a plain fps=24 stretch repeated every ~16th frame here, every 6th on a real take)
+  const hashes = execFileSync("ffmpeg", ["-v", "error", "-i", f, "-f", "framemd5", "-"]).toString().split("\n").filter((l) => l && !l.startsWith("#")).map((l) => l.split(",").pop()!.trim());
+  const repeats = hashes.filter((h, i) => i > 0 && i < hashes.length - 3 && h === hashes[i - 1]).length; // the last instant holds the last frame
+  assert.equal(repeats, 0, `${repeats} repeated frames of ${hashes.length}`);
 });
 function hasFfmpeg() { try { execFileSync("ffmpeg", ["-version"], { stdio: "ignore" }); return true; } catch { return false; } }
 
