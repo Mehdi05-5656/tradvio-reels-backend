@@ -19,7 +19,8 @@ export const ENGINES: Record<Engine, {
   minutes: [number, number];
 }> = {
   // $0.0945 / $0.1263 per source second, rounded to the nearest whole second
-  kling_o3: { provider: "higgsfield", endpoint: "kling-video/o3/video-edit", res: ["720p", "1080p"], minSec: 3, maxSec: 15, usd: (s, r) => Math.max(3, Math.round(s)) * (r === "1080p" ? 0.1263 : 0.0945), minutes: [4, 8] },
+  // billed on what is sent: the range padded to Kling's frame count (klingO3Send), rounded to the nearest second
+  kling_o3: { provider: "higgsfield", endpoint: "kling-video/o3/video-edit", res: ["720p", "1080p"], minSec: 3, maxSec: 15, usd: (s, r) => Math.max(3, Math.round(klingO3Send(s))) * (r === "1080p" ? 0.1263 : 0.0945), minutes: [4, 8] },
   // $0.1544 / $0.2336 per output second (output = the source length, whole seconds)
   kling_40: { provider: "higgsfield", endpoint: "kling-video/v4.0/video-edit", res: ["720p", "1080p"], minSec: 3, maxSec: 30, usd: (s, r) => Math.max(3, Math.ceil(s - 1e-6)) * (r === "1080p" ? 0.2336 : 0.1544), minutes: [1, 3] },
   // $0.063 per billable second = output + max(input, output): twice the source length
@@ -31,6 +32,16 @@ export const ENGINES: Record<Engine, {
   seedance: { provider: "higgsfield", endpoint: "bytedance/seedance-2.5/video-edit", res: ["480p", "720p", "1080p"], minSec: 4, maxSec: 15, usd: (s, r) => Math.max(4, Math.ceil(s - 1e-6)) * (r === "1080p" ? 0.7858 : r === "720p" ? 0.3264 : 0.1387), minutes: [3, 12] },
   wan_vace: { provider: "fal", endpoint: "fal-ai/wan-vace-14b/inpainting", res: ["720p"], minSec: 1, maxSec: 10, usd: (s) => 0.08 * (Math.ceil(s * 16) / 16) + 0.005 * Math.ceil(s), minutes: [10, 14] },
 };
+
+/** Kling O3 gives back a length of 8k+1 frames at 24 fps, the nearest to what it was sent (ties down), at the same speed:
+ *  a 3.875 s range came back 3.709 s (89 frames) with its end cut off (Seoul film, Dec 1 2026: the original showed for
+ *  the last 0.17 s of the shot). Sent padded to the next 8k+1 frames at or above the range, it covers all of it; the take
+ *  is trimmed back to the range after. */
+export function klingO3Send(seconds: number): number {
+  const n = Math.ceil(seconds * 24 - 1e-6), lower = Math.floor((n - 1) / 8) * 8 + 1, upper = lower === n ? n : lower + 8;
+  const back = n - lower <= upper - n ? lower : upper; // what Kling would give back (the nearest, ties down)
+  return back >= n ? seconds : upper / 24;
+}
 
 /** Which engine does an op, by speed. From the bake-off: O3 got every masked-style test right at the lowest price;
  *  only Kling 4.0 relit; Flash is the one-minute option except for relight. */
@@ -62,7 +73,7 @@ export function quoteGen(op: GenOp, seconds: number, plans: PlanLike[], opts: { 
   if (seconds > e.maxSec + 1e-6) throw new GenError("too_long", `Pick at most ${e.maxSec} seconds`);
   const usd = Math.round(e.usd(seconds, res) * 10000) / 10000;
   const credits = Math.max(1, creditsForCost(usd, creditValueFloor(plans), MARGIN_TARGET));
-  const billedSec = engine === "kling_o3" ? Math.max(3, Math.round(seconds)) : engine === "wan_vace" ? null : Math.max(e.minSec, Math.ceil(seconds - 1e-6));
+  const billedSec = engine === "kling_o3" ? Math.max(3, Math.round(klingO3Send(seconds))) : engine === "wan_vace" ? null : Math.max(e.minSec, Math.ceil(seconds - 1e-6));
   const billed_note = billedSec != null && Math.abs(billedSec - seconds) > 0.05 ? `billed as ${billedSec} s` : null;
   return { engine, seconds: Math.round(seconds * 100) / 100, res, usd, credits, minutes: e.minutes, billed_note };
 }

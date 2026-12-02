@@ -13,7 +13,7 @@ import { applyAll, belowKey, belowParts, duration, layersBelow, mainTrack, takeM
 import { compositionArgs, type MediaFacts } from "./studios-render.js";
 import { hasAudio } from "./studios-export.js";
 import { contentBox, cropTo, type ContentBox } from "./studios-frame.js";
-import { ENGINES, genBody, genPrompt, quoteGen, sendFps, GenError, type Res, type Speed } from "./studios-gen.js";
+import { ENGINES, genBody, klingO3Send, genPrompt, quoteGen, sendFps, GenError, type Res, type Speed } from "./studios-gen.js";
 import type { PlanLike } from "./studio-pricing.js";
 
 export const MAX_RUNNING_TAKES = 3;
@@ -141,7 +141,10 @@ export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc,
   if (layer) { const why = oneShotProblem(comp, layer, op); if (why) throw Object.assign(new GenError("crosses_cut", why), { status: 422 }); }
   const q = quoteGen(op, seconds, plans, { res, speed, pad: !!layer });
   // a shot shorter than the engine's minimum is sent padded to it and trimmed back after
-  const padTo = ENGINES[q.engine].minSec > seconds + 1e-6 ? ENGINES[q.engine].minSec : 0;
+  // Kling O3 cuts the end off a range that is not 8k+1 frames long, so it is sent padded to that (klingO3Send)
+  const minPad = ENGINES[q.engine].minSec > seconds + 1e-6 ? ENGINES[q.engine].minSec : 0;
+  const k3 = q.engine === "kling_o3" ? klingO3Send(Math.max(seconds, minPad)) : 0;
+  const padTo = k3 > seconds + 1e-3 ? k3 : minPad;
   const engine = ENGINES[q.engine];
   if (engine.provider !== "higgsfield") throw new GenError("op_unavailable", "This edit is not available yet");
   // reference pictures: only the standard engine takes them; each must be a ready picture in this person's library

@@ -35,7 +35,7 @@ test("every quote keeps at least 50 % margin at the cheapest credit", () => {
 test("a quote says when a range is billed as whole seconds, and refuses ranges out of bounds", () => {
   const q = quoteGen("brush", 4.4, PLANS);
   assert.equal(q.engine, "kling_o3");
-  assert.equal(q.billed_note, "billed as 4 s"); // O3 rounds to the nearest second
+  assert.equal(q.billed_note, "billed as 5 s"); // 4.4 s is sent as 4.71 s so Kling covers all of it; billed to the nearest second
   assert.equal(quoteGen("brush", 5, PLANS).billed_note, null);
   assert.equal(quoteGen("relight", 4.4, PLANS).billed_note, "billed as 5 s");
   assert.equal(quoteGen("swap", 5, PLANS, { res: "1080p", speed: "fast" }).res, "720p"); // Flash is 720p only
@@ -59,4 +59,15 @@ test("a short shot from a split edit is priced at the engine's minimum, padded; 
   assert.throws(() => quoteGen("swap", 1.2, PLANS), (e: any) => e.code === "too_short");
   assert.throws(() => quoteGen("swap", 0.2, PLANS, { pad: true }), (e: any) => e.code === "too_short");
   assert.throws(() => quoteGen("camera", 2, PLANS, { pad: true }), (e: any) => e.code === "too_short");
+});
+
+test("Kling O3 ranges are sent padded to its 8k+1 frames, so the take covers the whole range (Seoul film, Dec 1 2026)", async () => {
+  const { klingO3Send } = await import("../src/studios-gen.js");
+  assert.equal(Math.round(klingO3Send(3.875) * 24), 97);   // came back 89 frames (3.709 s) when sent as 93
+  assert.equal(klingO3Send(5), 5);                          // 120 frames: Kling rounds up to 121 itself, no padding
+  assert.equal(klingO3Send(3), 3);                          // 72 frames: Kling gives back 73
+  for (const s of [3, 3.4, 3.667, 3.875, 4.375, 4.792, 7.3, 12]) assert.ok(klingO3Send(s) >= s - 1e-9 && klingO3Send(s) - s < 8 / 24 + 1e-9, String(s));
+  // the price is on what is sent, rounded to the second as before
+  assert.equal(quoteGen("swap", 3.875, PLANS).credits, 47);
+  assert.equal(quoteGen("swap", 5, PLANS).credits, 59);
 });
