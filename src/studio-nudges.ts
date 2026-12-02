@@ -51,9 +51,15 @@ const GOALS: Record<string, Goal> = {
 GOALS.earn = GOALS.clips; GOALS.network = GOALS.multiply; GOALS.analytics = GOALS.publish;
 // version 4 (Dec 2 2026): the broad goals, read through the tool they named first under them (wants), else these
 GOALS.faceless = GOALS.stories; GOALS.edit = GOALS.captions; GOALS.ai = GOALS.generate; GOALS.sell = GOALS.ads;
+// version 5 (Dec 2 2026): a business's goals
+GOALS.editing = { tool: "Editing Studios", ready: "Your first edit is one step away", makes: "Change the light, the place, the angle or anything in a shot you already filmed.", page: "editing" };
+GOALS.shop = { tool: "TikTok Shop Studio", ready: "Your first TikTok Shop video is one step away", makes: "Paste a product link and remake a video that sells, with your product in every shot.", page: "shop" };
+GOALS.b_ads = GOALS.ads; GOALS.b_product = GOALS.generate; GOALS.b_footage = GOALS.editing; GOALS.b_people = GOALS.character; GOALS.b_social = GOALS.multiply;
+GOALS.b_clips = GOALS.clips; GOALS.b_visuals = GOALS.generate; GOALS.b_shop = GOALS.shop;
 /** A "Which ones?" chip, as the email's goal. */
 const CHIP_GOAL: Record<string, string> = { live_streams: "clips", long_videos: "clips", films: "films", stories: "stories", town: "stories", motivation: "stories", remake: "remake",
-  captions: "captions", prompt: "generate", character: "character", swap: "swap", restyle: "swap", trends: "trends", brand_ads: "ads", ugc_ads: "ads", originals: "multiply", schedule: "publish" };
+  captions: "captions", prompt: "generate", character: "character", swap: "swap", restyle: "swap", trends: "trends", brand_ads: "ads", ugc_ads: "ads", originals: "multiply", schedule: "publish",
+  motion_ads: "ads", ad_versions: "multiply", trend_ads: "trends", product_shots: "generate", product_motion: "ads", presenter: "character", brand_character: "character" };
 
 export function goalOf(onboarding: any): Goal | null {
   const ob = onboarding && typeof onboarding === "object" ? onboarding : {};
@@ -66,7 +72,8 @@ export function isClipper(onboarding: any): boolean {
   const ob = onboarding && typeof onboarding === "object" ? onboarding : {};
   const wants: unknown[] = Array.isArray(ob.wants) ? ob.wants : [];
   // version 4: getting paid for views counts as clipping only with a clipping chip (stories and films earn too)
-  if (ob.version === 4 && ob.goal === "earn") return ob.role === "clipper" || wants.includes("live_streams") || wants.includes("long_videos");
+  if (ob.track === "business") return false;
+  if (ob.version >= 4 && ob.goal === "earn") return ob.role === "clipper" || wants.includes("live_streams") || wants.includes("long_videos");
   return ob.role === "clipper" || ob.goal === "clips" || ob.goal === "earn";
 }
 /** How clippers get paid, told briefly (owner, Nov 23 2026). No sums are promised: agencies set their own rates. */

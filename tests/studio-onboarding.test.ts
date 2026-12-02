@@ -34,7 +34,7 @@ test("every question has answers that read in a sentence, with ids the dashboard
 test("the assistant reads who they are, what they want, their size, their problem and their first idea", () => {
   const lines = profileLines({ role: "agency", clients: "4_10", niche: ["fitness"], goals: ["network", "publish"], goal: "network", platforms: ["tiktok", "instagram"], accounts: "21_100", posts_now: "30_100", posts_goal: "500_2000", library: "100_500", blocker: "flagged", tools: ["capcut", "none"], first_make: "Ten originals of my best gym clip" });
   assert.deepEqual(lines, [
-    "They are an agency or SMMA making content for clients (4 to 10 clients; about fitness and health).",
+    "They are a marketing or ad agency making content and ads for clients (4 to 10 clients; about fitness and health).",
     "Wants: running a page network without duplicate files (Blueprint); posting, scheduling and tracking everything (Publish, Performance). First priority: running a page network without duplicate files (Blueprint).",
     "Posts on: TikTok, Instagram, 21 to 100 accounts.",
     "Volume: 1 to 3 a day today, wants dozens a day; has 100 to 500 finished videos.",
@@ -107,7 +107,7 @@ test("answers from before version 3 are still read and counted", () => {
     { onboarding: { completed_at: "2026-11-01T00:00:00Z", version: 2, role: "clipper", goal: "multiply", goals: ["multiply"] }, status: "active" },
     { onboarding: { completed_at: "2026-11-11T00:00:00Z", version: 3, role: "clipper", goal: "clips", goals: ["clips", "captions"] }, status: "none" },
   ]);
-  assert.equal(s.answered, 2); assert.equal(s.version2, 2, "both are on the newer questions"); assert.equal(s.current, 1);
+  assert.equal(s.answered, 2); assert.equal(s.version2, 2, "both are on the newer questions"); assert.equal(s.current, 0, "today's questions are version 4 or 5");
   assert.deepEqual(s.by.goal.map((r) => r.id).sort(), ["clips", "multiply"]);
   assert.equal(s.by.goal.find((r) => r.id === "clips")!.label, "clipping long videos into shorts");
 });
@@ -171,4 +171,15 @@ test("a home tap is kept only when it is well formed", async () => {
   assert.equal(recordHomePick(u, { place: "banner", pos: 1, page: "films" }), false, "an unknown slot");
   assert.equal(recordHomePick(u, { place: "card", pos: 0, page: "films" }), false, "positions start at 1");
   assert.equal(recordHomePick(u, { place: "card", pos: 2, page: "../x" }), false, "a page name is checked");
+});
+
+test("version 5: a business's answers are kept, and read to the assistant", () => {
+  const a = sanitizeAnswers({ version: 5, track: "business", role: "marketing_team", goals: ["b_ads", "b_footage"], goal: "b_ads", wants: ["motion_ads", "ai_edit"], edits: ["relight"],
+    team: "11_50", ad_spend: "5k_50k", blocker: "b_variations", interest: ["api", "approvals", "nope"], platforms: ["tiktok"], heard: "google" });
+  assert.equal(a.version, 5); assert.equal(a.track, "business"); assert.equal(a.role, "marketing_team"); assert.deepEqual(a.goals, ["b_ads", "b_footage"]);
+  assert.deepEqual(a.wants, ["motion_ads", "ai_edit"]); assert.deepEqual(a.edits, ["relight"]); assert.equal(a.team, "11_50"); assert.equal(a.ad_spend, "5k_50k");
+  assert.equal(a.blocker, "b_variations"); assert.deepEqual(a.interest, ["api", "approvals"], "an unknown interest is dropped");
+  const lines = profileLines(a).join(" ");
+  assert.match(lines, /in-house marketing team/); assert.match(lines, /Ad spend: \$5k to \$50k/); assert.match(lines, /not built yet; never promise a date/);
+  assert.equal(sanitizeAnswers({ track: "admin" }).track, undefined);
 });

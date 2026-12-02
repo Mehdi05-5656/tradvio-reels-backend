@@ -1,3 +1,5 @@
+// Version 5 (Dec 2 2026): a business track: business roles get their own goals, a team screen (team, clients, ad spend,
+// what is in the way) and an optional "Also interested in" row; saved with track. docs/onboarding/PLAN_V3_BUSINESS.md.
 // Version 4 (Dec 2 2026): nine broad goals and, under the ones that cover different tools, "Which ones?" chips (wants),
 // plus what to change in Editing Studios (edits) and seller or affiliate on TikTok Shop (shop). docs/onboarding/PLAN_V2.md.
 // The questions after sign-up (version 3, Nov 10 2026): what each answer may be, how a saved answer reads to the
@@ -11,15 +13,22 @@ type Spec = { multi?: boolean; max?: number; values: Record<string, string> };
 
 /** Every question, its allowed answers and how each reads in a sentence. */
 export const QUESTIONS: Record<string, Spec> = {
-  role: { values: { personal_brand: "a personal brand: the face of their own content (Blueprint, posting and auto-replies matter most)", creator: "a creator growing their own audience", clipper: "a clipper paid to clip streams, podcasts and campaigns", yt_automation: "running faceless YouTube channels (YouTube automation)", pages: "a theme page owner (faceless, meme or niche pages on short-form)", ugc: "a UGC creator or affiliate (brand deals, TikTok Shop, affiliate links)", ai_influencer: "an AI influencer builder", business: "a brand or startup marketing a product, app or shop", agency: "an agency or SMMA making content for clients", exploring: "just exploring" } },
+  role: { values: { personal_brand: "a personal brand: the face of their own content (Blueprint, posting and auto-replies matter most)", creator: "a creator growing their own audience", clipper: "a clipper paid to clip streams, podcasts and campaigns", yt_automation: "running faceless YouTube channels (YouTube automation)", pages: "a theme page owner (faceless, meme or niche pages on short-form)", ugc: "a UGC creator or affiliate (brand deals, TikTok Shop, affiliate links)", ai_influencer: "an AI influencer builder", business: "an online store or brand selling its own products (Products, ads, Editing Studios)", marketplace: "a TikTok Shop, Amazon or Etsy seller", marketing_team: "an in-house marketing team for one company", app: "an app, game or software company (installs and sign-ups)", studio: "a production or creative studio (films, shoots, effects)", media: "a media or entertainment company (publisher, network, label or sports)", local: "a local business (shop, restaurant, salon, gym)", services: "a real estate or professional services business", enterprise: "a large company (many teams, brands and approvals)", education: "a school, course or nonprofit", other_business: "another kind of business", agency: "a marketing or ad agency making content and ads for clients", exploring: "just exploring" } },
   niche: { multi: true, max: 3, values: { money: "business and money", fitness: "fitness and health", beauty: "beauty and fashion", gaming: "gaming and streaming", comedy: "comedy and entertainment", education: "education and how-to", tech: "tech and AI", food: "food", travel: "travel and lifestyle", music: "music", podcast: "podcasts and interviews", sports: "sports", motivation: "motivation and mindset", news: "news and commentary", other: "something else" } },
   sells: { values: { ecommerce: "physical products", app: "an app or software", services: "coaching, courses or services", local: "a local business", media: "media, music or entertainment", other: "something else" } },
-  team: { values: { solo: "just them", "2_5": "2 to 5 people", "6_20": "6 to 20 people", gt20: "more than 20 people" } },
+  team: { values: { solo: "just them", "2_10": "2 to 10 people", "11_50": "11 to 50 people", "51_200": "51 to 200 people", gt200: "more than 200 people", "2_5": "2 to 5 people", "6_20": "6 to 20 people", gt20: "more than 20 people" } },
+  // version 5 (Dec 2 2026): businesses
+  ad_spend: { values: { none: "not running ads", lt5k: "under $5k a month on ads", "5k_50k": "$5k to $50k a month on ads", gt50k: "over $50k a month on ads" } },
+  interest: { multi: true, values: { api: "API access", brand_kit: "a brand kit", seats: "team seats and roles", approvals: "client approvals", dubbing: "dubbing into other languages", ad_launch: "launching ads to Meta and TikTok", ad_library: "a competitor ad tracker" } },
   clients: { values: { "1_3": "1 to 3 clients", "4_10": "4 to 10 clients", "11_30": "11 to 30 clients", gt30: "more than 30 clients" } },
   goals: { multi: true, values: {
     // asked today (version 4, Dec 2 2026); clips, multiply, earn, publish and other carry over from version 3
     faceless: "running a faceless channel (Stories, In This Town, Motivation, Films)", edit: "editing their own videos (Editing Studios, Captions, Reshoot)",
     ai: "making AI videos and images (Instruments, AI Influencer, Swap)", sell: "selling products (TikTok Shop Studio, Kage)",
+    // version 5 (Dec 2 2026): what a business's team will make
+    b_ads: "video ads and creative tests (Kage, Swap, Blueprint)", b_product: "product shots and videos (Instruments, Kage)", b_footage: "editing footage they shot (Editing Studios, Captions, Reshoot)",
+    b_people: "AI presenters and UGC (AI Influencer, Characters, Swap)", b_social: "social content at scale (Blueprint, Post, Auto-replies)", b_clips: "clips from long videos (Clips)",
+    b_visuals: "brand visuals with any model (Instruments, Styles, Characters)", b_shop: "TikTok Shop videos (TikTok Shop Studio)",
     // version 3 (Nov 10 – Dec 2 2026), still read
     clips: "clipping long videos into shorts (Clips)", stories: "making faceless shorts from an idea (Stories)", films: "running a faceless YouTube channel with long films (Films)",
     captions: "adding captions that keep people watching (Captions)", multiply: "posting one video across many accounts as originals (Blueprint)", remake: "remaking an account's videos as their own (Accounts)",
@@ -38,6 +47,9 @@ export const QUESTIONS: Record<string, Spec> = {
     restyle: "restyling a video (Styles)", trends: "this week's trends (Trends)", shop: "selling on TikTok Shop (TikTok Shop Studio)", brand_ads: "ads for their brand or app (Kage)",
     ugc_ads: "UGC-style ads (Swap, Kage)", originals: "many originals of one video (Blueprint)", schedule: "scheduling posts (Post)", replies: "auto-replies to comments and DMs (Auto-replies)",
     performance: "seeing what works (Performance)", automations: "repeating what works (Automations)",
+    // version 5, businesses
+    motion_ads: "motion-graphics ads (Kage)", ad_versions: "many versions of one ad (Blueprint)", trend_ads: "ads on this week's trends (Trends)", product_shots: "product photos with any model (Instruments)",
+    product_motion: "product videos that move (Kage)", presenter: "a brand ambassador or AI presenter (AI Influencer, Characters)", brand_character: "a brand character (Characters)",
   } },
   edits: { multi: true, values: { location: "change the place", relight: "relight", remove: "remove something", swap: "swap an object", brush: "change anything with a brush", restyle: "restyle", camera: "move the camera", angle: "change the angle" } },
   shop: { values: { seller: "a TikTok Shop seller", affiliate: "a TikTok Shop affiliate creator" } },
@@ -46,7 +58,7 @@ export const QUESTIONS: Record<string, Spec> = {
   posts_now: { values: { none: "not posting yet", lt10: "a few a month", "10_30": "a few a week", "30_100": "1 to 3 a day", "100_500": "several a day", gt500: "dozens a day" } },
   posts_goal: { values: { lt30: "up to 1 a day", "30_100": "1 to 3 a day", "100_500": "several a day", "500_2000": "dozens a day", gt2000: "hundreds a day" } },
   library: { values: { none: "no finished videos yet", lt20: "under 20 finished videos", "20_100": "20 to 100 finished videos", "100_500": "100 to 500 finished videos", gt500: "more than 500 finished videos" } },
-  blocker: { values: { volume: "can't post enough", filming: "editing and filming eat their time", camera: "not wanting to show their face", views: "flat views without knowing why", flagged: "reposts getting flagged as unoriginal", monetize: "not making money from it yet", ideas: "running out of ideas to post", accounts: "running many accounts is a grind", cost: "editors and UGC creators cost too much", quality: "AI video still looking fake" } },
+  blocker: { values: { volume: "can't post enough", filming: "editing and filming eat their time", camera: "not wanting to show their face", views: "flat views without knowing why", flagged: "reposts getting flagged as unoriginal", monetize: "not making money from it yet", ideas: "running out of ideas to post", accounts: "running many accounts is a grind", cost: "editors and UGC creators cost too much", quality: "AI video still looking fake", b_variations: "can't make enough ad versions", b_shoots: "shoots cost too much", b_slow: "content takes too long", b_convert: "ads that don't convert", b_platforms: "too many sizes and platforms", b_brand: "keeping the brand consistent", b_tools: "too many tools" } },
   tools: { multi: true, values: { capcut: "CapCut", higgsfield: "Higgsfield", heygen: "HeyGen or Synthesia", captions: "Captions", ugc: "Arcads, Creatify or MakeUGC", clipping: "OpusClip or another clipper", models: "Kling, Veo, Runway or Sora", chatgpt: "ChatGPT or Claude", editor: "an editor or agency", scheduler: "a scheduler", none: "nothing yet" } },
   spend: { values: { zero: "$0", lt100: "under $100", "100_500": "$100 to $500", "500_2000": "$500 to $2,000", gt2000: "over $2,000" } },
   heard: { values: { tiktok: "TikTok", instagram: "Instagram", youtube: "YouTube", x: "X", discord: "Discord", reddit: "Reddit", google: "Google", ai: "ChatGPT or another AI", friend: "a friend", creator: "a creator they follow", ad: "an ad", other: "somewhere else" } },
@@ -56,9 +68,9 @@ const V1 = new Set(["intent", "source", "recast_reason", "length", "character", 
   "heard_account"]); // Nov 18 2026: the tracked content account they saw (an id from content_accounts, or "unsure"); studio-content-perf.ts reads it
 /** Free text: first_make (the older flow) and goal_other (what "Other" on the goals screen means, asked since Nov 10 2026). */
 const TEXT_KEYS: Record<string, number> = { first_make: 400, goal_other: 160, heard_video: 120 };
-const STEP_IDS = new Set(["role", "about", "goals", "goal", "channels", "volume", "blocker", "stack", "heard", "first", "heard_account"]);
+const STEP_IDS = new Set(["role", "about", "goals", "goal", "team", "channels", "volume", "blocker", "stack", "heard", "first", "heard_account"]);
 /** The five screens asked today, in order, and how each reads in the admin panel. */
-export const STEPS: Array<[string, string]> = [["role", "Who they are"], ["goals", "What they want to do"], ["channels", "Where they post"], ["blocker", "What holds them back"], ["heard", "How they found us"]];
+export const STEPS: Array<[string, string]> = [["role", "Who they are"], ["goals", "What they want to do"], ["team", "Their team (businesses)"], ["channels", "Where they post"], ["blocker", "What holds them back"], ["heard", "How they found us"]];
 const ATTRIBUTION = ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "ref", "landing", "at", "aff"];
 
 const word = (v: unknown, max = 40) => (typeof v === "string" ? v.replace(/[^\w-]/g, "").slice(0, max) : "");
@@ -89,7 +101,9 @@ export function sanitizeAnswers(input: Record<string, any>): Record<string, any>
   }
   // v1 used the same names with other values; keep them as they came if v2 did not recognise them
   for (const k of ["library", "accounts"]) if (out[k] == null && word(input[k])) out[k] = word(input[k]);
-  if (input.version === 2 || input.version === 3 || input.version === 4) out.version = input.version;
+  if (input.version === 2 || input.version === 3 || input.version === 4 || input.version === 5) out.version = input.version;
+  // version 5: which questions they were asked (a business or someone making their own content)
+  if (input.track === "business" || input.track === "creator") out.track = input.track;
   // Editing Studios' edits only with "Edit with AI", TikTok Shop's role only with the TikTok Shop chip
   if (!(out.wants ?? []).includes("ai_edit")) delete out.edits;
   if (!(out.wants ?? []).includes("shop")) delete out.shop;
@@ -140,6 +154,8 @@ export function profileLines(ob: Record<string, any> | null | undefined): string
   if (nets.length || said("accounts", ob.accounts)) lines.push(`Posts on: ${[nets.join(", "), said("accounts", ob.accounts)].filter(Boolean).join(", ")}.`);
   if (said("posts_now", ob.posts_now) || said("posts_goal", ob.posts_goal)) lines.push(`Volume: ${said("posts_now", ob.posts_now) ?? "unknown"} today, wants ${said("posts_goal", ob.posts_goal) ?? "more"}${said("library", ob.library) ? `; has ${said("library", ob.library)}` : ""}.`);
   if (said("blocker", ob.blocker)) lines.push(`Biggest problem: ${said("blocker", ob.blocker)}.`);
+  if (said("ad_spend", ob.ad_spend)) lines.push(`Ad spend: ${said("ad_spend", ob.ad_spend)}.`);
+  if (saidAll("interest", ob.interest).length) lines.push(`Also interested in (not built yet; never promise a date): ${saidAll("interest", ob.interest).join(", ")}.`);
   const tools = saidAll("tools", ob.tools).filter((t) => t !== "nothing yet");
   if (tools.length) lines.push(`Uses today: ${tools.join(", ")}.`);
   if (typeof ob.first_make === "string" && ob.first_make.trim()) lines.push(`First thing they said they want to make: "${ob.first_make.trim().slice(0, 400)}"`);
@@ -180,6 +196,12 @@ export function profileSuggestions(ob: Record<string, any> | null | undefined): 
     motivation: ["A motivation video", "Make a motivation video for today."],
     live_streams: ["Clip a streamer", "Clip the best moments from a streamer's last broadcast."],
     long_videos: ["Clip my latest long video", "Clip my latest long video into shorts."],
+    // version 5, businesses
+    b_ads: ["Three versions of one ad", "Make three versions of a short ad for our product, each with a different hook."], motion_ads: ["A motion-graphics ad", "Make a short motion-graphics ad for our product."],
+    b_product: ["A packshot of our product", "Make a studio packshot of our product from a photo."], product_shots: ["A packshot of our product", "Make a studio packshot of our product from a photo."],
+    b_footage: ["Relight a shot we filmed", "Relight a shot we already filmed."], b_people: ["An AI presenter for our brand", "Create an AI presenter for our brand."],
+    b_social: ["Plan a week of posts", "Plan and schedule a week of posts across our accounts."], b_clips: ["Clip our latest long video", "Clip our latest long video into shorts."],
+    b_visuals: ["A brand visual from a prompt", "Make a brand visual from a prompt."], b_shop: ["A TikTok Shop video", "Make a TikTok Shop video for one of our products."],
   };
   // the tools they named first (version 4), then their goals
   const goals = [...(Array.isArray(ob.wants) ? ob.wants : []), ob.goal, ...(Array.isArray(ob.goals) ? ob.goals : [])].filter((g, i, all) => typeof g === "string" && by[g] && all.indexOf(g) === i);
@@ -218,7 +240,7 @@ export function signupInsights(rows: Array<{ onboarding: any; status?: string | 
     }
     return [...counts.entries()].map(([id, c]) => ({ id, label: spec.values[id].replace(/ \([^)]*\)$/, ""), n: c.n, paying: c.paying })).sort((a, b) => b.n - a.n || a.id.localeCompare(b.id));
   };
-  const keys = ["role", "goal", "goals", "blocker", "platforms", "accounts", "posts_goal", "library", "tools", "spend", "heard", "sells", "niche", "clients"];
+  const keys = ["role", "goal", "goals", "blocker", "platforms", "accounts", "posts_goal", "library", "tools", "spend", "heard", "sells", "niche", "clients", "team", "ad_spend", "interest", "track"];
   const sources = new Map<string, number>();
   for (const r of answered) { const a = r.onboarding.attribution; const s = a?.utm_source || a?.ref; if (s) sources.set(String(s), (sources.get(String(s)) ?? 0) + 1); }
   // people who answered at least one screen and have not finished, by the screen they stopped on
@@ -228,8 +250,8 @@ export function signupInsights(rows: Array<{ onboarding: any; status?: string | 
     answered: answered.length,
     /** on the questions asked since Oct 31 2026 (version 2 or 3) */
     version2: answered.filter((r) => Number(r.onboarding.version) >= 2).length,
-    /** on the questions asked today (version 3) */
-    current: answered.filter((r) => r.onboarding.version === 3).length,
+    /** on the questions asked today (version 4 or 5; version 4 was never shown live, it shipped with 5) */
+    current: answered.filter((r) => Number(r.onboarding.version) >= 4).length,
     unfinished: unfinished.length,
     stopped,
     skipped: answered.filter((r) => r.onboarding.skipped_at).length,
