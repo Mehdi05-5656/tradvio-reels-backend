@@ -29,8 +29,8 @@ import { join } from "node:path";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { creditValueFloor, logClaudeCost, OVERHEAD, type PlanLike } from "./studio-pricing.js";
 import { recordEvent } from "./studio-events.js";
-import { transcribeWords, type AudioEvent, type TimedWord } from "./studio-eleven.js";
-import { recordScribe } from "./studio-stt.js";
+import type { AudioEvent, TimedWord } from "./studio-eleven.js";
+import { hearWords, scribeDown } from "./studio-stt.js";
 import { youtubeAudio, youtubeDownload, youtubeId, youtubeInfo, youtubeSound, youtubeStretch, LinkError } from "./studio-youtube.js";
 import { noteScrapeCreators } from "./vendor-alerts.js";
 import { checkUpload } from "./studio-limits.js";
@@ -1535,9 +1535,9 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
         const rms = await (deps.loudness ?? loudnessTrack)(mp3, dir!).catch((e: any) => { log(`[clips] loudness skipped ${job.id}: ${String(e?.message ?? e).slice(0, 120)}`); return [] as number[]; });
         if (rms.length) excess = loudnessExcess(rms);
         if (!deps.words && !env.ELEVENLABS_API_KEY) return false;
-        const heard = await (deps.words ?? (async (audio) => { const r = await transcribeWords({ env, fetch: deps.fetch }, { audio, events: true }); return { words: r.words, events: r.events, language: r.language }; }))(await readFile(mp3));
-        // the cost ledger (audit Nov 24 2026: YouTube Clips' speech-to-text wrote no row): the seconds of sound sent
-        if (!deps.words) recordScribe({ userId: job.user_id ?? null, seconds: rms.length || seconds, use: "clips", job: job.id });
+        // through Scribe, or Groq when Scribe is out of credits or refuses (studio-stt.ts hearWords); the cost ledger
+        // (audit Nov 24 2026: YouTube Clips' speech-to-text wrote no row) gets the seconds of sound sent under the door used
+        const heard = await (deps.words ?? (async (audio) => { const r = await hearWords({ env, fetch: deps.fetch, log }, { audio, events: true, seconds: rms.length || seconds, use: "clips", userId: job.user_id ?? null, job: job.id }); if (r.door === "groq") log(`[clips] heard through the backup door ${job.id} (no speakers or laughs)`); return { words: r.words, events: r.events, language: r.language }; }))(await readFile(mp3));
         words = Array.isArray(heard) ? heard : heard.words;
         events = Array.isArray(heard) ? [] : heard.events ?? [];
         heardLanguage = Array.isArray(heard) ? null : heard.language ?? null;
@@ -1853,10 +1853,13 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     if (lean && (leanStat.calls > 1 || leanStat.fallback)) noteLeanOutcome(leanStat.fallback, log);
     return "done";
   } catch (e: any) {
-    const code = e instanceof ClipsError ? e.code : e instanceof LinkError ? e.code : "clips_failed";
+    // (the audio service out of credits or refusing, with no backup door: a retry downloads the video again and fails
+    // the same way, Dec 1 2026: three attempts, $0.76 of proxy; its own code so the alert names it)
+    const audioDown = scribeDown(e);
+    const code = e instanceof ClipsError ? e.code : e instanceof LinkError ? e.code : audioDown ? e.code : "clips_failed";
     // (a download stopped because the lease went to another attempt: that attempt carries on; this one leaves quietly)
     if (code === "lease_lost" || code === "link_stopped" || job.signal?.aborted) return "lease_lost";
-    const retry = e instanceof ClipsError ? e.retry : !(e instanceof LinkError);
+    const retry = e instanceof ClipsError ? e.retry : !(e instanceof LinkError) && !audioDown;
     const last = !retry || (job.attempts ?? 1) >= 3;
     log(`[clips] ${code} ${JSON.stringify({ job: job.id, detail: String(e?.message ?? e).slice(0, 240) })}`);
     const said = String(e?.message ?? code).replace(/[.\s]+$/, "");

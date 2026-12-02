@@ -26,11 +26,26 @@ async function eleven(deps: InstrumentDeps, path: string, init: RequestInit & { 
   if (!key) throw new RecastError("audio_not_configured");
   const headers: Record<string, string> = { "xi-api-key": key, ...((init.headers as Record<string, string>) ?? {}) };
   const r = await (deps.fetch ?? fetch)(`${ELEVEN_BASE}${path}`, { ...init, headers, signal: AbortSignal.timeout(init.timeoutMs ?? 120_000) });
-  if (r.status === 401 || r.status === 403) throw new RecastError("audio_auth", `the audio service refused the key (${r.status})`);
-  if (r.status === 402) throw new RecastError("audio_balance", "the audio service's balance is exhausted");
+  if (r.status === 401 || r.status === 403) {
+    // ElevenLabs answers 401 for three things (Dec 1 2026: a 115-minute Clips run was refused three times as "refused
+    // the key" while the account had 2,271 of 607,544 credits left, so every big request failed and small ones went
+    // through): detail.status quota_exceeded (out of credits), missing_permissions (the key lacks a scope), or a bad key.
+    const why = await refusal(r);
+    if (/quota|credit|limit_reached|insufficient/i.test(why)) { void noteAudioOut(why); throw new RecastError("audio_balance", `the audio service is out of credits (${r.status} ${why})`); }
+    throw new RecastError("audio_auth", `the audio service refused the request (${r.status}${why ? ` ${why}` : ""})`);
+  }
+  if (r.status === 402) { void noteAudioOut("402"); throw new RecastError("audio_balance", "the audio service's balance is exhausted"); }
   if (r.status === 429 || r.status >= 500) throw new RecastError("audio_unavailable", `audio service ${r.status}`, true);
   return r;
 }
+/** The reason in a refusal's body: ElevenLabs sends {"detail":{"status":"quota_exceeded","message":"..."}} (no secrets in it). */
+async function refusal(r: Response): Promise<string> {
+  const text = await r.text().catch(() => "");
+  try { const d: any = JSON.parse(text)?.detail; const st = typeof d === "string" ? d : String(d?.status ?? d?.message ?? ""); return st.replace(/\s+/g, " ").trim().slice(0, 80); }
+  catch { return text.replace(/\s+/g, " ").trim().slice(0, 80); }
+}
+/** Out of credits: the owner hears at once (vendor-alerts.ts; one email every 6 hours while it lasts). */
+async function noteAudioOut(why: string) { try { (await import("./vendor-alerts.js")).noteElevenLabsOut(why); } catch { /* never in the way of the error */ } }
 const rejected = async (r: Response) => new RecastError("audio_rejected", `audio service ${r.status}: ${(await r.text().catch(() => "")).slice(0, 200)}`);
 
 // ---------------------------------------------------------------------------------------------------

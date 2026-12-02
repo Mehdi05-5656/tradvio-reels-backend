@@ -14,3 +14,31 @@ test("the cheap door: Groq's words with times, no speakers; chosen only when ask
   assert.equal(h.words.length, 2);
   assert.equal(STT_RATES.groq, 0.04); assert.equal(STT_RATES.scribe, 0.22, "one Scribe rate, the one Clips is priced on (Nov 24 2026)");
 });
+
+// Dec 1 2026: the ElevenLabs credits ran out; a customer's first Clips run failed three times as "refused the key"
+test("Scribe out of credits: the reason is named, and the words come through Groq instead", async () => {
+  const { hearWords, scribeDown, transcribeGroqLong } = await import("../src/studio-stt.js");
+  const { transcribeWords } = await import("../src/studio-eleven.js");
+  const quota = async (url: string) => url.includes("elevenlabs")
+    ? new Response(JSON.stringify({ detail: { status: "quota_exceeded", message: "This request exceeds your quota of 607544. You have 2271 credits remaining" } }), { status: 401 })
+    : new Response(JSON.stringify({ language: "en", words: [{ word: "Hi", start: 0.1, end: 0.3 }] }), { status: 200 });
+  await assert.rejects(() => transcribeWords({ env: { ELEVENLABS_API_KEY: "e" }, fetch: quota } as any, { audio: Buffer.from("x") }), (e: any) => e.code === "audio_balance" && /out of credits \(401 quota_exceeded\)/.test(e.message) && scribeDown(e));
+  const bad = async () => new Response(JSON.stringify({ detail: { status: "invalid_api_key", message: "Invalid API key" } }), { status: 401 });
+  await assert.rejects(() => transcribeWords({ env: { ELEVENLABS_API_KEY: "e" }, fetch: bad } as any, { audio: Buffer.from("x") }), (e: any) => e.code === "audio_auth" && /invalid_api_key/.test(e.message));
+  const lines: string[] = [];
+  const r = await hearWords({ env: { ELEVENLABS_API_KEY: "e", GROQ_API_KEY: "g" }, fetch: quota as any, log: (l) => lines.push(l) }, { audio: Buffer.from("x"), seconds: 60, use: "clips", userId: "u", job: "j" });
+  assert.equal(r.door, "groq"); assert.deepEqual(r.words, [{ text: "Hi", start: 0.1, end: 0.3, speaker: null }]); assert.match(lines[0], /Scribe down \(audio_balance/);
+  // no backup key: the refusal stands; a passing problem (a 500) is not sent to the backup either
+  await assert.rejects(() => hearWords({ env: { ELEVENLABS_API_KEY: "e" }, fetch: quota as any, log: () => undefined }, { audio: Buffer.from("x"), seconds: 60, use: "clips", userId: "u" }), /out of credits/);
+  const down = async () => new Response("busy", { status: 503 });
+  await assert.rejects(() => hearWords({ env: { ELEVENLABS_API_KEY: "e", GROQ_API_KEY: "g" }, fetch: down as any, log: () => undefined }, { audio: Buffer.from("x"), seconds: 60, use: "clips", userId: "u" }), (e: any) => e.code === "audio_unavailable");
+  // Scribe working: Scribe answers (speakers kept)
+  const ok = async () => new Response(JSON.stringify({ language_code: "en", words: [{ type: "word", text: "Yo", start: 1, end: 1.2, speaker_id: "s1" }] }), { status: 200 });
+  const s = await hearWords({ env: { ELEVENLABS_API_KEY: "e", GROQ_API_KEY: "g" }, fetch: ok as any }, { audio: Buffer.from("x"), seconds: 60, use: "clips", userId: "u" });
+  assert.equal(s.door, "scribe"); assert.equal(s.words[0].speaker, "s1");
+  // long sound goes to Groq in hour pieces, the second piece's times moved by an hour
+  let n = 0;
+  const piece = async () => new Response(JSON.stringify({ language: "en", words: [{ word: `w${n++}`, start: 2, end: 3 }] }), { status: 200 });
+  const long = await transcribeGroqLong({ env: { GROQ_API_KEY: "g" }, fetch: piece as any, split: async () => [Buffer.from("a"), Buffer.from("b")] }, { audio: Buffer.alloc(25_000_000) });
+  assert.deepEqual(long.words.map((w) => [w.text, w.start, w.end]), [["w0", 2, 3], ["w1", 3602, 3603]]);
+});

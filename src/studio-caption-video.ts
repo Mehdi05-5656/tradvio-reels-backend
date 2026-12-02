@@ -7,7 +7,7 @@
 //   2. A job renders each video: the person's words (edited or as heard) -> ASS -> ffmpeg -> a new library video.
 //   3. Price: 1 credit per 5 seconds of video, at least 5 a video (owner's call, Nov 1 2026). In Clips, captions add 3
 //      credits a clip (the words are already heard there). Charged per video made; the rest goes back.
-import { recordScribe } from "./studio-stt.js";
+import { hearWords } from "./studio-stt.js";
 import { currentCostRun, recordCost, withCostRun } from "./studio-costs.js";
 import { BACKEND_USD_MONTH, backendUsdPerSecond } from "./cost-overheads.js";
 import { studioFail } from "./studio-fail.js";
@@ -21,7 +21,6 @@ import opentype from "opentype.js";
 import { buildAss, cleanStyle, FONTS, layoutCaptions, prepareWords, type CapWord, type CaptionStyle, type FontInfo, type Frame } from "./caption-engine.js";
 import { claudeJson, ClipsError, defaultExtractAudio, ffmpeg, inputArgs, busy, type ClipsDeps, type SourceInput } from "./studio-clips.js";
 import { capacity, cutGate, roomForAnother } from "./studio-capacity.js";
-import { transcribeWords } from "./studio-eleven.js";
 import { checkUpload } from "./studio-limits.js";
 import { recordEvent } from "./studio-events.js";
 import type { LibraryHelpers } from "./studio-library.js";
@@ -134,10 +133,9 @@ export async function wordsFor(sb: SupabaseClient, deps: ClipsDeps, u: string, a
   try {
     const mp3 = join(dir, "sound.mp3");
     await defaultExtractAudio(src, mp3);
-    const heard = await transcribeWords({ env, fetch: deps.fetch }, { audio: await readFile(mp3) });
-    // the cost ledger (audit Nov 24 2026): inside a run, the run adds its job and tool; heard for the editor (no run), it is
-    // still Captions' cost
-    recordScribe({ userId: u, seconds, use: "captions", ...(currentCostRun() ? {} : { tool: "captions" }) });
+    // through Scribe, or Groq when Scribe is out of credits or refuses (studio-stt.ts hearWords); the cost ledger (audit
+    // Nov 24 2026): inside a run, the run adds its job and tool; heard for the editor (no run), it is still Captions' cost
+    const heard = await hearWords({ env, fetch: deps.fetch }, { audio: await readFile(mp3), seconds, use: "captions", userId: u, ...(currentCostRun() ? {} : { tool: "captions" }) });
     const words = heard.words.map((w) => [w.text, round2(w.start), round2(w.end), w.speaker] as [string, number, number, string | null]);
     const keys = words.length ? await markKeywords(deps, heard.words, u) : [];
     const doc = { words, keys, language: heard.language, duration: seconds || null };

@@ -8,6 +8,11 @@
 // the paid tier the same night: a run at $0.75 against $0.90 with Scribe hours.
 import { transcribeWords, type TimedWord, type AudioEvent } from "./studio-eleven.js";
 import { recordEvent } from "./studio-events.js";
+import { RecastError } from "./studio-recast.js";
+import { command } from "./video-render.js";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 export type SttProvider = "scribe" | "groq";
 export type Heard = { words: TimedWord[]; events: AudioEvent[]; language: string | null };
@@ -63,6 +68,60 @@ export async function transcribeGroq(deps: SttDeps, p: { audio: Buffer; filename
   throw new Error(`Groq transcription failed: ${last || "no answer"}`);
 }
 
+/** Scribe cannot answer for a reason a retry will not fix: out of credits, the key refused, or no key. Anything heard
+ *  through Scribe can then go through Groq instead (Dec 1 2026: the ElevenLabs credits ran out and a customer's first
+ *  Clips run failed three times; with the backup door it would have finished, without speakers or laughs). */
+export const scribeDown = (e: any): boolean => e instanceof RecastError && ["audio_balance", "audio_auth", "audio_not_configured"].includes(e.code);
+
+/** Groq takes files up to 25 MB on the free tier; longer sound is sent in pieces of an hour (mono 32 kb/s, about
+ *  14 MB) and the times of each piece moved by its start. */
+export const GROQ_PIECE_SECONDS = 3600;
+const GROQ_MAX_BYTES = 24_000_000;
+export async function transcribeGroqLong(deps: SttDeps & { split?: (audio: Buffer, pieceSeconds: number) => Promise<Buffer[]> }, p: { audio: Buffer; language?: string | null }): Promise<Heard> {
+  if (p.audio.length <= GROQ_MAX_BYTES) return transcribeGroq(deps, p);
+  const pieces = await (deps.split ?? splitSound)(p.audio, GROQ_PIECE_SECONDS);
+  const words: TimedWord[] = []; let language: string | null = null;
+  for (let i = 0; i < pieces.length; i++) {
+    const h = await transcribeGroq(deps, { audio: pieces[i], language: p.language ?? language });
+    const at = i * GROQ_PIECE_SECONDS;
+    for (const w of h.words) words.push({ ...w, start: w.start + at, end: w.end + at });
+    language = language ?? h.language;
+  }
+  return { words, events: [], language };
+}
+async function splitSound(audio: Buffer, pieceSeconds: number): Promise<Buffer[]> {
+  const dir = await mkdtemp(join(tmpdir(), "c8-stt-"));
+  try {
+    const src = join(dir, "all.mp3"); await writeFile(src, audio);
+    const out: Buffer[] = [];
+    for (let i = 0; i < 48; i++) {
+      const f = join(dir, `p${i}.mp3`);
+      await command("ffmpeg", ["-v", "error", "-nostdin", "-y", "-ss", String(i * pieceSeconds), "-t", String(pieceSeconds), "-i", src, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "32k", f], undefined, 10 * 60_000);
+      const b = await readFile(f).catch(() => Buffer.alloc(0));
+      if (b.length < 2000) break; // past the end
+      out.push(b);
+    }
+    return out;
+  } finally { await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
+}
+
+/** Every word with its time (and with Scribe, who said it and the laughs), through Scribe; through Groq when Scribe is
+ *  down and GROQ_API_KEY is set. Cost recorded under the door that answered. */
+export async function hearWords(deps: SttDeps & { log?: (l: string) => void }, p: { audio: Buffer; seconds: number; use: string; userId: string | null; job?: string | null; tool?: string | null; events?: boolean; language?: string | null }): Promise<Heard & { door: SttProvider }> {
+  const env = deps.env ?? process.env;
+  try {
+    const r = await transcribeWords({ env, fetch: deps.fetch } as any, { audio: p.audio, events: p.events, language: p.language ?? undefined });
+    recordScribe({ userId: p.userId, seconds: p.seconds, use: p.use, job: p.job, tool: p.tool });
+    return { ...r, door: "scribe" };
+  } catch (e: any) {
+    if (!scribeDown(e) || !env.GROQ_API_KEY) throw e;
+    (deps.log ?? ((l: string) => console.log(l)))(`[stt] Scribe down (${e.code}: ${String(e.message).slice(0, 120)}); hearing ${p.use}${p.job ? ` ${p.job}` : ""} through Groq`);
+    const r = await transcribeGroqLong(deps, { audio: p.audio, language: p.language });
+    recordEvent({ user_id: p.userId, kind: "vendor", name: "groq_whisper", usd: (p.seconds / 3600) * STT_RATES.groq, props: { use: p.use, seconds: p.seconds, model: env.GROQ_STT_MODEL || GROQ_MODEL, fallback: true, ...(p.job ? { job: p.job } : {}), ...(p.tool ? { tool: p.tool } : {}) } });
+    return { ...r, door: "groq" };
+  }
+}
+
 /** Sound heard through the chosen door, its cost recorded (by the seconds heard) under the door's own name. */
 export async function hearAudio(deps: SttDeps, p: { audio: Buffer; seconds: number; use: string; userId: string; provider?: SttProvider; events?: boolean; language?: string | null }): Promise<Heard> {
   const env = deps.env ?? process.env;
@@ -72,7 +131,6 @@ export async function hearAudio(deps: SttDeps, p: { audio: Buffer; seconds: numb
     recordEvent({ user_id: p.userId, kind: "vendor", name: "groq_whisper", usd: (p.seconds / 3600) * STT_RATES.groq, props: { use: p.use, seconds: p.seconds, model: env.GROQ_STT_MODEL || GROQ_MODEL } });
     return r;
   }
-  const r = await transcribeWords({ env, fetch: deps.fetch } as any, { audio: p.audio, events: p.events ?? true, language: p.language ?? undefined });
-  recordEvent({ user_id: p.userId, kind: "vendor", name: "elevenlabs_scribe", usd: (p.seconds / 3600) * STT_RATES.scribe, props: { use: p.use, seconds: p.seconds } });
+  const r = await hearWords(deps, { audio: p.audio, seconds: p.seconds, use: p.use, userId: p.userId, events: p.events ?? true, language: p.language });
   return { words: r.words, events: r.events, language: r.language };
 }
