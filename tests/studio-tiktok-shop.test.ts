@@ -289,3 +289,21 @@ test("a character picture costs 7 credits (1.5k list price $0.054 at the standar
   assert.equal(p.by_resolution["1.5k"], 0.054);
   assert.equal(instrumentCredits(0.054, PLANS, {}, { inst: { provider: "higgsfield", id: "bytedance/seedream/v5.0/pro/text-to-image", output: "image" } as any }), 7);
 });
+
+test("your own idea: the seller's words lead the plan, one video, a named kind of person matched to the Cast (owner, Dec 1 2026)", async () => {
+  let sent: any = null;
+  const fmt = formatById("custom")!;
+  assert.equal(fmt.title, "Your own idea"); assert.ok(!SHOP_FORMATS.some((f) => f.id === "custom"), "never shown as a card");
+  const out = await planVariants({ env: {}, claude: async (body) => { sent = body; return { variants: [{ ...variant, cast_id: "jake" }, { ...variant, cast_id: "nobody" }] }; } },
+    { facts, format: fmt, seconds: 12, count: 1, notes: null, source: null, photo: null, brief: "A shirtless guy in the shower applying the shampoo", castChoices: [{ id: "jake", line: "Jake, man, 20s: shirtless" }, { id: "kai", line: "Kai" }] }, "u");
+  assert.equal(out.variants.length, 1); assert.equal(out.variants[0].who, "jake");
+  const text = JSON.stringify(sent.messages[0].content);
+  assert.match(text, /THE SELLER'S OWN IDEA/); assert.match(text, /shirtless guy in the shower/); assert.match(text, /jake: Jake, man/);
+  assert.deepEqual(sent.output_config.format.schema.properties.variants.items.properties.cast_id.enum, ["jake", "kai", "none"]);
+  // a run of the own idea is an ordinary run, a person allowed
+  const r = cleanRun({ product: "11111111-1111-4111-8111-111111111111", format: "custom", variant, cast: "33333333-3333-4333-8333-333333333333" });
+  assert.equal(r.format, "custom"); assert.equal(r.cast, "33333333-3333-4333-8333-333333333333");
+  // without an idea, no cast_id in the schema and nobody is matched
+  const plain = await planVariants({ env: {}, claude: async (body) => { sent = body; return { variants: [{ ...variant, cast_id: "jake" }] }; } }, { facts, format: formatById("grwm")!, seconds: 12, count: 1, notes: null, source: null, photo: null }, "u");
+  assert.equal(plain.variants[0].who, undefined); assert.equal(sent.output_config.format.schema.properties.variants.items.properties.cast_id, undefined);
+});

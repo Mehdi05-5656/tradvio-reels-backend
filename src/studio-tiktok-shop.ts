@@ -55,7 +55,7 @@ export const shopStudioOpen = (env: Env = process.env) => env.STUDIO_TIKTOK_SHOP
 // Formats, qualities, lengths
 // ---------------------------------------------------------------------------------------------------
 export type ShopFormatId = "remake" | "pov" | "presenter" | "problem" | "unbox" | "fitcheck"
-  | "grwm" | "beforeafter" | "asmr" | "dayinlife" | "gift" | "taste" | "howto" | "pettry" | "test" | "styled" | "restock";
+  | "grwm" | "beforeafter" | "asmr" | "dayinlife" | "gift" | "taste" | "howto" | "pettry" | "test" | "styled" | "restock" | "custom";
 /** `hands`: only hands are seen (no face, few or no words), like Hold & show and Unbox. */
 export type ShopFormat = { id: ShopFormatId; title: string; promise: string; detail: string; needs_source: boolean; uses_cast: boolean; apparel_only?: boolean; hands?: boolean; default_seconds: ShopSeconds; recipe: string };
 /** The words on the page sell the outcome first (owner: "better keywords, more psychologically dominant text"). */
@@ -98,7 +98,12 @@ export const SHOP_FORMATS: ShopFormat[] = [
   { id: "restock", title: "Restock with me", promise: "Rows of it. Strangely satisfying.", detail: "A fridge, vanity or shelf restocked with your product, rows filling up, crisp sounds.", needs_source: false, uses_cast: false, hands: true, default_seconds: 10,
     recipe: "Restock with me: hands only, a fridge, vanity, pantry shelf or organiser, satisfying rows. The hands place several of the product neatly in a row, then a wider shot of the full, tidy result. Crisp sounds of each item set down; clean, bright, organised." },
 ];
-export const formatById = (id: unknown) => SHOP_FORMATS.find((f) => f.id === id) ?? null;
+/** "Your own idea" (owner, Dec 1 2026: "if they don't like any of the scripts, allow them to make their own ... put in
+ *  sentences explaining what they want the video to consist of, and it makes the new script and the film"). Never shown
+ *  as a card: it is the plan page's chat box. The seller's words are the brief; the usual rules still apply. */
+export const CUSTOM_FORMAT: ShopFormat = { id: "custom", title: "Your own idea", promise: "Your words, made into the video.", detail: "Described in your own words.", needs_source: false, uses_cast: false, default_seconds: 12,
+  recipe: "The seller's own idea: follow the plan's person, place and beats exactly as written, one continuous phone video with quick hard cuts between beats." };
+export const formatById = (id: unknown) => SHOP_FORMATS.find((f) => f.id === id) ?? (id === "custom" ? CUSTOM_FORMAT : null);
 export type ShopSeconds = 10 | 12 | 15;
 export const SHOP_SECONDS: ShopSeconds[] = [10, 12, 15];
 export type ShopQualityId = "draft" | "standard" | "best";
@@ -292,6 +297,8 @@ Rules:
 
 /** `speech`: false = nobody speaks (sounds only); true or absent = a spoken line where the format has one. */
 export type PlanInput = { facts: ProductFacts; format: ShopFormat; seconds: ShopSeconds; count: number; notes: string | null; people?: Array<{ key: string; name: string; line: string }>; speech?: boolean;
+  /** the seller's own idea, in their words (format custom), and the Cast they may be matched to when they name a kind of person */
+  brief?: string | null; castChoices?: Array<{ id: string; line: string }>;
   source: { frames: Buffer[]; words: string; seconds: number } | null; photo: { bytes: Buffer; mediaType: string } | null };
 /** Who the planner must put in each video: one person in every video, or several taking turns (video 1 the first,
  *  video 2 the second, ...). Their faces come from their pictures; the plan only dresses them and places them. */
@@ -314,6 +321,8 @@ export async function planVariants(deps: Deps & { claude?: (body: any) => Promis
     `Format: ${p.format.title}. ${p.format.recipe}`,
     p.speech === false ? "Nobody speaks in these videos: leave every spoken line empty. Sounds only (the product, the room); the pictures carry it." : null,
     peopleLine(p.people ?? [], n),
+    p.brief ? `THE SELLER'S OWN IDEA. Follow it closely: who is in it, where, what happens and in what order. Fill in only what they left out, and keep every rule above (no uniforms of authority, no health claims, no prices). Their words: "${p.brief}"` : null,
+    p.brief && p.castChoices?.length ? `If the idea asks for a kind of person (e.g. "a shirtless guy", "a young woman"), set cast_id to the closest of these Clone8 presenters and write the person as them; otherwise cast_id "none":\n${p.castChoices.map((c) => `${c.id}: ${c.line}`).join("\n")}` : null,
     `Length: exactly ${p.seconds} seconds. Write ${n} variant${n === 1 ? "" : "s"}. A spoken line has at most ${wordBudget(p.seconds)} words.`,
     p.notes ? `The seller's notes (follow them unless they break a rule): ${p.notes}` : null,
   ].filter(Boolean).join("\n") });
@@ -322,14 +331,17 @@ export async function planVariants(deps: Deps & { claude?: (body: any) => Promis
     for (const b of p.source.frames) content.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: b.toString("base64") } });
     content.push({ type: "text", text: p.source.words ? `What is said in it: "${p.source.words.slice(0, 1500)}". Write new words with the same job (hook, proof, call to action); never reuse its sentences.` : "Nobody speaks in it." });
   }
-  const out = await (deps.claude ?? ((body: any) => claudeJson({ env, log: deps.log, fetch: deps.fetch } as any, body, "tiktok_shop_plan", userId)))({
+  const choices = p.brief ? (p.castChoices ?? []).map((c) => c.id) : [];
+  const schema = choices.length ? { ...PLAN_SCHEMA, properties: { ...PLAN_SCHEMA.properties, variants: { ...PLAN_SCHEMA.properties.variants, items: { ...VARIANT_SCHEMA, required: [...VARIANT_SCHEMA.required, "cast_id"], properties: { ...VARIANT_SCHEMA.properties, cast_id: { type: "string", enum: [...choices, "none"] } } } } } } : PLAN_SCHEMA;
+  const out = await (deps.claude ?? ((body: any) => claudeJson({ env, log: deps.log, fetch: deps.fetch } as any, body, p.brief ? "tiktok_shop_own_idea" : "tiktok_shop_plan", userId)))({
     model: MODEL(env), max_tokens: 4000, system: PLAN_SYSTEM,
-    output_config: { format: { type: "json_schema", schema: PLAN_SCHEMA } }, messages: [{ role: "user", content }],
+    output_config: { format: { type: "json_schema", schema } }, messages: [{ role: "user", content }],
   });
   const people = p.people ?? [];
   const variants = (Array.isArray(out?.variants) ? out.variants : []).slice(0, n).map((v: any) => cleanVariant(v, p.seconds, p.format))
     .map((v: ShopVariant) => (p.speech === false ? { ...v, line: null } : v))
-    .map((v: ShopVariant, i: number) => (people.length ? { ...v, who: people[i % people.length].key } : v));
+    .map((v: ShopVariant, i: number) => (people.length ? { ...v, who: people[i % people.length].key } : v))
+    .map((v: ShopVariant, i: number) => { const c = (out?.variants?.[i] ?? {}).cast_id; return !people.length && choices.includes(c) ? { ...v, who: c } : v; });
   if (!variants.length) throw new ShopStudioError("shop_plan_failed", "The plan came back empty. Try again.", 502);
   return { read: p.source ? clean(out?.read, 600) || null : null, variants };
 }
@@ -413,6 +425,55 @@ export function compilePrompt(v: ShopVariant, facts: ProductFacts, format: ShopF
   const k = levels[levels.length - 1];
   const t = build(k, Math.max(10, beatCap(lens, max - build(k, 0).length)));
   return t.length <= max ? t : cutWords(t, max);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The order the formats are shown in for one product (owner, Dec 1 2026: "the picker doesn't understand the product
+// well enough ... it didn't show the most relevant options ranked properly"). A word list in the app missed products it
+// had no word for (a hair clay ranked as generic beauty: Satisfying use 2nd, Get ready with me 3rd). Now Claude reads the
+// product once and orders every format the way a top TikTok Shop affiliate would sell it; the order is kept on the
+// product (probe.shop_kit.rank) and the page's word list is only the fallback. The page never says it is ranked.
+// ---------------------------------------------------------------------------------------------------
+export const RANK_VERSION = 1;
+const RANKABLE = () => SHOP_FORMATS.filter((f) => f.id !== "remake");
+const RANK_SYSTEM = `You decide which TikTok Shop video formats best sell one product. You know what top TikTok Shop affiliates post for each kind of product and what converts.
+Order EVERY format from most to least likely to sell this exact product. Think about how the product is really used, by whom and where.
+- First: formats that show the product doing its real job in its real place, the way buyers expect to see it (a hair clay: worked into hair at a mirror, the styled result; a cleaning spray: the dirty spot, then clean; a snack: the first bite).
+- Last: formats that cannot honestly show this product (wearing it when it is not worn; a pet for a non-pet product; tasting something not edible; restocking a single large item).
+Return only the ids.`;
+export async function rankFormats(deps: Deps & { claude?: (body: any) => Promise<any> }, facts: ProductFacts, userId: string): Promise<ShopFormatId[]> {
+  const env = deps.env ?? process.env;
+  const list = RANKABLE();
+  const text = [
+    `Product: ${facts.name} (${CATEGORY_LABEL[facts.category] ?? facts.category}). ${facts.line ?? ""}`.trim(),
+    facts.use ? `Where and how it is used: ${facts.use}` : null,
+    facts.label_text ? `Label: ${facts.label_text}` : null,
+    "Formats:", ...list.map((f) => `- ${f.id}: ${f.title}. ${f.detail}`),
+  ].filter(Boolean).join("\n");
+  const schema = { type: "object", additionalProperties: false, required: ["order"], properties: { order: { type: "array", items: { type: "string", enum: list.map((f) => f.id) } } } };
+  const out = await (deps.claude ?? ((body: any) => claudeJson({ env, log: deps.log, fetch: deps.fetch } as any, body, "tiktok_shop_rank", userId)))({
+    model: env.STUDIO_TIKTOK_SHOP_RANK_MODEL || MODEL(env), max_tokens: 4000, system: RANK_SYSTEM,
+    output_config: { effort: "low", format: { type: "json_schema", schema } }, messages: [{ role: "user", content: [{ type: "text", text }] }],
+  });
+  return cleanRank(out?.order);
+}
+/** Known ids only, each once; Remake a winner is never ranked (the page always puts it last). */
+export function cleanRank(raw: unknown): ShopFormatId[] {
+  const ids = new Set(RANKABLE().map((f) => f.id));
+  return [...new Set((Array.isArray(raw) ? raw : []).map(String))].filter((x): x is ShopFormatId => ids.has(x as ShopFormatId));
+}
+/** The kept order, or a new one (kept on the product). Never throws: no order means the page uses its own. */
+async function productRank(sb: SupabaseClient, deps: Deps, u: string, row: any, facts?: ProductFacts): Promise<ShopFormatId[]> {
+  const kit = row?.probe?.shop_kit ?? {};
+  if (kit.rank?.v === RANK_VERSION && Array.isArray(kit.rank.order) && kit.rank.order.length) return cleanRank(kit.rank.order);
+  try {
+    const order = await rankFormats(deps, facts ?? normalFacts(row.probe.product), u);
+    if (order.length < 4) return [];
+    const now = await sb.from("studio_assets").select("probe").eq("id", row.id).eq("user_id", u).maybeSingle();
+    const probe = now.data?.probe ?? row.probe ?? {};
+    await sb.from("studio_assets").update({ probe: { ...probe, shop_kit: { ...(probe.shop_kit ?? {}), rank: { v: RANK_VERSION, order, at: new Date().toISOString() } } } }).eq("id", row.id).eq("user_id", u);
+    return order;
+  } catch (e: any) { deps.log?.(`[tiktok-shop] rank failed ${String(e?.message ?? e).slice(0, 160)}`); return []; }
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -709,6 +770,7 @@ export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, pla
       const up = await sb.from("studio_assets").update({ probe }).eq("id", img.row.id).eq("user_id", u);
       if (up.error) throw up.error;
       res.status(201).json({ product: await view(sb, u, { ...img.row, probe }) });
+      void productRank(sb, d, u, { ...img.row, probe }, facts); // the format order, ready before the page asks
     } catch (e) { fail(res, e); }
   });
 
@@ -810,6 +872,20 @@ export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, pla
     } catch (e) { fail(res, e); }
   });
 
+  // the order the formats are shown in for a product (Claude once, kept on the product; [] = the page's own order)
+  app.get("/api/studio/tiktok-shop/products/:id/order", async (req, res) => {
+    const u = await gate(req, res); if (!u) return;
+    res.setHeader("Cache-Control", "private, no-store");
+    try {
+      if (!UUID_RE.test(req.params.id)) throw new ShopStudioError("shop_product_not_found", "That product is not in your library", 404);
+      const sb = sbFn();
+      const r = await sb.from("studio_assets").select("id,probe").eq("id", req.params.id).eq("user_id", u).maybeSingle();
+      if (r.error) throw r.error;
+      if (!r.data?.probe?.product) throw new ShopStudioError("shop_product_not_found", "That product is not in your library", 404);
+      res.json({ order: await productRank(sb, d, u, r.data) });
+    } catch (e) { fail(res, e); }
+  });
+
   // the person's own characters (made with options.character, kept from a finished picture)
   app.get("/api/studio/tiktok-shop/characters", async (req, res) => {
     const u = await gate(req, res); if (!u) return;
@@ -880,7 +956,11 @@ export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, pla
       const keys: string[] = format.hands ? [] : [...new Set<string>((Array.isArray(b.people) ? b.people : b.cast_id ? [b.cast_id] : []).map((x: unknown) => String(x)))].slice(0, SHOP_LIMITS.variants);
       const people = await resolvePeople(sb, u, keys);
       if (format.uses_cast && !people.length) throw new ShopStudioError("shop_cast_required", "Pick who presents it");
-      const out = await planVariants(d, { facts, format, seconds, count: Number(b.count) || 3, notes: clean(b.notes, 400) || null, people, speech: b.speech === false ? false : undefined, source, photo: { bytes: img.bytes, mediaType: img.mediaType } }, u);
+      // the seller's own idea: one video from their words; a kind of person they name is matched to the Cast
+      const brief = format.id === "custom" ? clean(b.brief, 1500) : "";
+      if (format.id === "custom" && brief.length < 8) throw new ShopStudioError("shop_brief_required", "Say what you want the video to show");
+      const castChoices = brief ? castFor({}).filter((c) => !!c.image).map((c) => ({ id: c.id, line: `${c.name}, ${c.gender}, ${c.age}: ${cutWords(c.look, 150)}` })) : undefined;
+      const out = await planVariants(d, { facts, format, seconds, count: brief ? 1 : Number(b.count) || 3, notes: clean(b.notes, 400) || null, people, speech: b.speech === false ? false : undefined, source, photo: { bytes: img.bytes, mediaType: img.mediaType }, brief: brief || null, castChoices }, u);
       res.json({ format: format.id, seconds, ...out });
     } catch (e) { fail(res, e); }
   });
