@@ -26,7 +26,7 @@ test("first-version answers still save", () => {
 test("every question has answers that read in a sentence, with ids the dashboard can store", () => {
   for (const [k, spec] of Object.entries(QUESTIONS)) {
     if (k === "goal") continue;
-    assert.ok(Object.keys(spec.values).length >= (k === "shop" ? 2 : 4), k);
+    assert.ok(Object.keys(spec.values).length >= (k === "shop" || k === "track" ? 2 : 4), k);
     for (const [id, text] of Object.entries(spec.values)) { assert.match(id, /^[a-z0-9_]+$/); assert.ok(text.length > 0, `${k}.${id}`); }
   }
 });
@@ -182,4 +182,17 @@ test("version 5: a business's answers are kept, and read to the assistant", () =
   const lines = profileLines(a).join(" ");
   assert.match(lines, /in-house marketing team/); assert.match(lines, /Ad spend: \$5k to \$50k/); assert.match(lines, /not built yet; never promise a date/);
   assert.equal(sanitizeAnswers({ track: "admin" }).track, undefined);
+});
+
+test("version 5: the admin totals count the business answers and the tools named", () => {
+  const s = signupInsights([
+    { onboarding: { completed_at: "2026-12-03T00:00:00Z", version: 5, track: "business", role: "agency", goals: ["b_ads"], goal: "b_ads", wants: ["motion_ads"], team: "2_10", clients: "4_10", ad_spend: "lt5k", blocker: "b_shoots", interest: ["api", "seats"] }, status: "active" },
+    { onboarding: { completed_at: "2026-12-03T00:00:00Z", version: 5, track: "creator", role: "creator", goals: ["faceless"], goal: "faceless", wants: ["stories"], blocker: "volume" }, status: "none" },
+  ]);
+  assert.equal(s.current, 2);
+  assert.deepEqual(s.by.track.map((r) => [r.id, r.n, r.paying]).sort(), [["business", 1, 1], ["creator", 1, 0]]);
+  for (const k of ["team", "clients", "ad_spend", "interest", "wants"]) assert.ok(s.by[k]?.length, k);
+  assert.equal(s.by.goal.find((r) => r.id === "b_ads")!.label, "video ads and creative tests");
+  assert.equal(s.by.blocker.find((r) => r.id === "b_shoots")!.label, "shoots cost too much");
+  assert.equal(s.by.role.find((r) => r.id === "agency")!.label, "a marketing or ad agency making content and ads for clients");
 });

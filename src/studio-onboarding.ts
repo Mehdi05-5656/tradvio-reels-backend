@@ -17,7 +17,8 @@ export const QUESTIONS: Record<string, Spec> = {
   niche: { multi: true, max: 3, values: { money: "business and money", fitness: "fitness and health", beauty: "beauty and fashion", gaming: "gaming and streaming", comedy: "comedy and entertainment", education: "education and how-to", tech: "tech and AI", food: "food", travel: "travel and lifestyle", music: "music", podcast: "podcasts and interviews", sports: "sports", motivation: "motivation and mindset", news: "news and commentary", other: "something else" } },
   sells: { values: { ecommerce: "physical products", app: "an app or software", services: "coaching, courses or services", local: "a local business", media: "media, music or entertainment", other: "something else" } },
   team: { values: { solo: "just them", "2_10": "2 to 10 people", "11_50": "11 to 50 people", "51_200": "51 to 200 people", gt200: "more than 200 people", "2_5": "2 to 5 people", "6_20": "6 to 20 people", gt20: "more than 20 people" } },
-  // version 5 (Dec 2 2026): businesses
+  // version 5 (Dec 2 2026): which questions they were asked, and the business ones
+  track: { values: { business: "for a business", creator: "for their own content" } },
   ad_spend: { values: { none: "not running ads", lt5k: "under $5k a month on ads", "5k_50k": "$5k to $50k a month on ads", gt50k: "over $50k a month on ads" } },
   interest: { multi: true, values: { api: "API access", brand_kit: "a brand kit", seats: "team seats and roles", approvals: "client approvals", dubbing: "dubbing into other languages", ad_launch: "launching ads to Meta and TikTok", ad_library: "a competitor ad tracker" } },
   clients: { values: { "1_3": "1 to 3 clients", "4_10": "4 to 10 clients", "11_30": "11 to 30 clients", gt30: "more than 30 clients" } },
@@ -240,7 +241,7 @@ export function signupInsights(rows: Array<{ onboarding: any; status?: string | 
     }
     return [...counts.entries()].map(([id, c]) => ({ id, label: spec.values[id].replace(/ \([^)]*\)$/, ""), n: c.n, paying: c.paying })).sort((a, b) => b.n - a.n || a.id.localeCompare(b.id));
   };
-  const keys = ["role", "goal", "goals", "blocker", "platforms", "accounts", "posts_goal", "library", "tools", "spend", "heard", "sells", "niche", "clients", "team", "ad_spend", "interest", "track"];
+  const keys = ["role", "goal", "goals", "blocker", "platforms", "accounts", "posts_goal", "library", "tools", "spend", "heard", "sells", "niche", "clients", "team", "ad_spend", "interest", "track", "wants", "edits", "shop"];
   const sources = new Map<string, number>();
   for (const r of answered) { const a = r.onboarding.attribution; const s = a?.utm_source || a?.ref; if (s) sources.set(String(s), (sources.get(String(s)) ?? 0) + 1); }
   // people who answered at least one screen and have not finished, by the screen they stopped on
