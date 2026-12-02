@@ -102,3 +102,18 @@ test("what a layer is made from: the pieces under its range, and a fingerprint t
   assert.notEqual(belowKey(apply(d, { op: "set_layer", id: "e1", hidden: true }), top), k); // hiding an edit below changes it
   assert.equal(belowKey(d, { lane: 1, from: 7.5, to: 11 }), ""); // over the original only
 });
+
+test("a sliver of an edit below is left out of a window, and short layers never fade from before they start", () => {
+  // the Seoul film (Dec 1 2026): a camera range from 14.96 s over an edit below that ends at 15 s
+  let d = applyAll(fromUpload({ key: "u/a.mp4", bucket: "studio-uploads", seconds: 30, width: 1920, height: 1080, fps: 24, has_audio: true }),
+    [{ op: "add_layer", tool: "location", lane: 1, from: 10, to: 15 }, { op: "add_layer", tool: "brush", lane: 3, from: 15, to: 20 }, { op: "add_layer", tool: "camera", lane: 5, from: 14.96, to: 19.95 }]);
+  d = withTake(withTake(d, "e1", "g1"), "e2", "g2");
+  const w = windowDoc(d, d.layers!.find((l) => l.id === "e3")!);
+  assert.deepEqual(w.layers!.map((l) => l.id), ["e2"]); // the 0.04 s of e1 is not in it
+  // a short layer (0.3 s) eases over 0.15 s each way: no fade starts before 0
+  const short = { ...w, layers: [{ ...w.layers![0], from: 0.1, to: 0.4, skip: 0 }] } as CompositionDoc;
+  const facts = { m1: { path: "/m1.mp4", w: 1920, h: 1080, fps: 24, has_audio: true }, take_g2: { path: "/g2.mp4", w: 1920, h: 1080, fps: 24, has_audio: false } };
+  const fc = compositionArgs(short, facts, "/o.mp4").args.join(" ");
+  assert.match(fc, /fade=t=in:st=0\.1:d=0\.15:alpha=1,fade=t=out:st=0\.25:d=0\.15:alpha=1/);
+  assert.doesNotMatch(fc, /st=-/);
+});

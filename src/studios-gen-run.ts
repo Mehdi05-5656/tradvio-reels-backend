@@ -111,7 +111,9 @@ export function windowDoc(comp: CompositionDoc, L: EditLayer): CompositionDoc {
   if (L.to < total - 1e-3) ops.push({ op: "cut_range", from: L.to, to: total });
   if (L.from > 1e-3) ops.push({ op: "cut_range", from: 0, to: L.from });
   d = applyAll(d, ops);
-  const below = layersBelow(comp, L.lane).filter((b) => !b.hidden && b.from < L.to && L.from < b.to).map((b) => {
+  // an edit below that reaches less than 0.1 s into the window is left out: a sliver that short is not part of the
+  // picture (Dec 1 2026: a camera range started 0.04 s before the edit under it ended)
+  const below = layersBelow(comp, L.lane).filter((b) => !b.hidden && Math.min(b.to, L.to) - Math.max(b.from, L.from) >= 0.1).map((b) => {
     const from = Math.max(b.from, L.from), to = Math.min(b.to, L.to);
     // a layer cut at the window's start begins later inside its take: its versions' files start at its own from
     return { ...b, from: from - L.from, to: to - L.from, skip: from - b.from } as EditLayer & { skip: number };

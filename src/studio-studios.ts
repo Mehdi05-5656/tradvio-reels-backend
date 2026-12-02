@@ -89,7 +89,8 @@ export function registerStudios(app: Express, sbFn: () => SupabaseClient, deps: 
   };
   const fail = (res: Response, err: any) => {
     if (err instanceof StudiosError || err instanceof GenError || err instanceof OpenError) return res.status((err as any).status ?? 400).json({ error: err.code, detail: err.message });
-    console.error("[studios]", err); return res.status(500).json({ error: "studios_failed", detail: String(err?.message ?? err).slice(0, 200) });
+    // the raw error stays in the log: a person saw ffmpeg's own words once (Dec 1 2026)
+    console.error("[studios]", err); return res.status(500).json({ error: "studios_failed", detail: "Something went wrong on our side, so this did not run. Try again in a moment." });
   };
   const load = async (sb: SupabaseClient, u: string, id: string) => {
     if (!UUID.test(id)) throw new StudiosError("project_not_found", "No such project", 404);
