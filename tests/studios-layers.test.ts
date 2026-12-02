@@ -31,8 +31,8 @@ test("export lays each visible layer's take over its own seconds, lowest lane fi
   const fc = plan.args[plan.args.indexOf("-filter_complex") + 1];
   assert.ok(plan.args.includes("/g1.mp4") && plan.args.includes("/g2.mp4"));
   assert.match(fc, /setpts=PTS-STARTPTS\+1\/TB.*\[ly0\]/);
-  assert.match(fc, /\[mv\]\[ly0\]overlay=eof_action=pass:enable='between\(t,1,3\.999\)'\[lo0\]/);
-  assert.match(fc, /\[lo0\]\[ly1\]overlay=eof_action=pass:enable='between\(t,3,5\.999\)'\[lo1\]/);
+  assert.match(fc, /\[mv\]\[ly0\]overlay=eof_action=pass:enable='between\(t,0\.98333,3\.98333\)'\[lo0\]/);
+  assert.match(fc, /\[lo0\]\[ly1\]overlay=eof_action=pass:enable='between\(t,2\.98333,5\.98333\)'\[lo1\]/);
   assert.deepEqual(plan.args.slice(plan.args.indexOf("-map"), plan.args.indexOf("-map") + 2), ["-map", "[lo1]"]);
   // each layer eases in and out at its edges (0.25 s), like the editor plays it
   assert.match(fc, /format=yuva420p,fade=t=in:st=1:d=0\.25:alpha=1,fade=t=out:st=3\.75:d=0\.25:alpha=1\[ly0\]/);
@@ -114,7 +114,7 @@ test("a sliver of an edit below is left out of a window, and short layers never 
   const short = { ...w, layers: [{ ...w.layers![0], from: 0.5, to: 0.8, skip: 0 }] } as CompositionDoc;
   const facts = { m1: { path: "/m1.mp4", w: 1920, h: 1080, fps: 24, has_audio: true }, take_g2: { path: "/g2.mp4", w: 1920, h: 1080, fps: 24, has_audio: false } };
   const fc = compositionArgs(short, facts, "/o.mp4").args.join(" ");
-  assert.match(fc, /fade=t=in:st=0\.5:d=0\.15:alpha=1,fade=t=out:st=0\.65:d=0\.15:alpha=1/);
+  assert.match(fc, /fade=t=in:st=0\.5:d=0\.146:alpha=1,fade=t=out:st=0\.646:d=0\.146:alpha=1/);
   assert.doesNotMatch(fc, /st=-/);
 });
 
@@ -135,4 +135,15 @@ test("edits switch cleanly at cuts and at each other's edges, and ease only insi
   const fc = compositionArgs(d, facts, "/o.mp4", { cuts: [5, 10, 15, 20, 25] }).args.join(" ");
   const fades = fc.match(/(?<!a)fade=t=(in|out):st=[\d.]+/g) ?? [];
   assert.deepEqual(fades, ["fade=t=in:st=22", "fade=t=out:st=23.75"]); // only the mid-shot edit eases
+});
+
+test("two edits that meet leave no frame between them on the output's frame grid (Seoul v2: 13.167 s at 30 fps)", () => {
+  let d = applyAll(fromUpload({ key: "u/a.mp4", bucket: "studio-uploads", seconds: 24.625, width: 1920, height: 1080, fps: 30, has_audio: true }),
+    [{ op: "add_layer", tool: "swap", lane: 0, from: 9.292, to: 13.167 }, { op: "add_layer", tool: "location", lane: 0, from: 13.167, to: 16.833 }]);
+  d = withTake(withTake(d, "e1", "g1"), "e2", "g2");
+  const facts: any = { m1: { path: "/m1.mp4", w: 1920, h: 1080, fps: 30, has_audio: true }, take_g1: { path: "/g1.mp4", w: 1920, h: 1080, fps: 24, has_audio: false }, take_g2: { path: "/g2.mp4", w: 1920, h: 1080, fps: 24, has_audio: false } };
+  const fc = compositionArgs(d, facts, "/o.mp4").args.join(" ");
+  const win = [...fc.matchAll(/enable='between\(t,([\d.]+),([\d.]+)\)'/g)].map((m) => [Number(m[1]), Number(m[2])]);
+  assert.equal(win[0][1], win[1][0]);                         // the first ends where the second starts
+  for (let n = Math.round(9.4 * 30); n <= Math.round(16.7 * 30); n++) { const t = n / 30; assert.ok(win.some(([a, b]) => t >= a && t <= b), `frame ${n} uncovered`); }
 });

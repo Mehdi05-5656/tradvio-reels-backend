@@ -11,6 +11,7 @@ import { ENC, layoutGraph } from "./edit-render.js";
 
 /** How long an AI layer eases in and out at its edges (the app's editor plays the same: EditingStudios LAYER_EASE). */
 export const LAYER_EASE = 0.25;
+const f5 = (v: number) => String(Math.round(v * 1e5) / 1e5);
 
 export type MediaFacts = { path: string; w: number; h: number; fps: number | null; has_audio: boolean };
 const f3 = (n: number) => (Math.round(n * 1000) / 1000).toString();
@@ -143,11 +144,16 @@ export function compositionArgs(doc: CompositionDoc, media: Record<string, Media
     // it eases in and out over LAYER_EASE at its edges (as the editor plays it), never at the video's very start or end
     // a layer shorter than two eases (a sliver at a window's edge) eases over half its length, so a fade never starts
     // before the layer does (Dec 1 2026: a 0.04 s sliver gave fade st=-0.21 and ffmpeg refused the whole edit)
-    const ease = Math.min(LAYER_EASE, len / 2);
-    const ein = l.from > 1e-3 && !hardEdge(doc, l, l.from, opts.cuts) ? `,fade=t=in:st=${f3(l.from)}:d=${f3(ease)}:alpha=1` : "";
-    const eout = l.from + len < seconds - 1e-3 && !hardEdge(doc, l, l.from + len, opts.cuts) ? `,fade=t=out:st=${f3(l.from + len - ease)}:d=${f3(ease)}:alpha=1` : "";
-    g.push(`[${k}:v]trim=start=${f3(skip)}:end=${f3(skip + len)},setpts=PTS-STARTPTS+${f3(l.from)}/TB,scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},fps=${fps},setsar=1,format=yuva420p${ein}${eout}[ly${j}]`);
-    g.push(`[${video}][ly${j}]overlay=eof_action=pass:enable='between(t,${f3(l.from)},${f3(l.from + len - 0.001)})'[lo${j}]`);
+    // on the output's frame grid: times are kept to the millisecond (13.167) but frames fall on 1/fps (13.1667), and a
+    // frame between one edit's end and the next one's start showed the picture under both (Seoul v2, Dec 1 2026: one
+    // frame of the original at 13.17 s). Each layer starts and ends on a frame and claims the frames whose time rounds
+    // into it, so two edits that meet leave no frame between them.
+    const at = Math.round(l.from * fps) / fps, endAt = Math.max(at + 1 / fps, Math.round((l.from + len) * fps) / fps), flen = endAt - at;
+    const ease = Math.min(LAYER_EASE, flen / 2);
+    const ein = l.from > 1e-3 && !hardEdge(doc, l, l.from, opts.cuts) ? `,fade=t=in:st=${f3(at)}:d=${f3(ease)}:alpha=1` : "";
+    const eout = l.from + len < seconds - 1e-3 && !hardEdge(doc, l, l.from + len, opts.cuts) ? `,fade=t=out:st=${f3(endAt - ease)}:d=${f3(ease)}:alpha=1` : "";
+    g.push(`[${k}:v]trim=start=${f3(skip)}:end=${f3(skip + flen)},setpts=PTS-STARTPTS+${f5(at)}/TB,scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},fps=${fps},setsar=1,format=yuva420p${ein}${eout}[ly${j}]`);
+    g.push(`[${video}][ly${j}]overlay=eof_action=pass:enable='between(t,${f5(at - 0.5 / fps)},${f5(endAt - 0.5 / fps)})'[lo${j}]`);
     video = `lo${j}`;
   });
   if (opts.assFilter) { g.push(`[${video}]${opts.assFilter}[vt]`); video = "vt"; }
