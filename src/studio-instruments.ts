@@ -573,8 +573,7 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
     }
     // What was reserved is what the estimate priced; Higgsfield bills that request, so it is what we charge.
     // A product look whose clip changed the product or its label is on us (studio-products.ts).
-    const onUs = !!(o.look || o.shop) && lookChecks.some((c) => c.ok === false);
-    const charged = onUs ? 0 : Math.min(job.credits_reserved, Math.max(1, Number(job.credits_reserved)));
+    const charged = creditsCharged(o, lookChecks, job.credits_reserved);
     try {
       const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: charged });
       if (done.error) throw done.error;
@@ -590,6 +589,14 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
   } finally {
     if (dir) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }
+}
+
+/** What a finished instrument job is charged: what was reserved. A product look whose clip changed the product is on us.
+ *  TikTok Shop videos are always charged (owner, Dec 1 2026: "we do NOT offer that ... cost is too much right now to just
+ *  take the hit"); their checks still run (stray speech replaced, the result kept on the output) but free nothing. */
+export function creditsCharged(o: any, checks: Array<{ ok?: boolean }>, reserved: number): number {
+  const onUs = !!o?.look && !o?.shop && checks.some((c) => c.ok === false);
+  return onUs ? 0 : Math.min(reserved, Math.max(1, Number(reserved)));
 }
 
 /** How many instrument jobs one server runs at once, and how often it looks for the next one. STUDIO_INSTRUMENT_PARALLEL

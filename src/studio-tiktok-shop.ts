@@ -14,7 +14,7 @@
 //   3. Plan: Claude reads the winner (a frame a second and its words, heard with the shared speech-to-text) and writes
 //      1-6 variants; each changes the person, the place, the opening and the words so a batch is never near-identical.
 //   4. Make: each variant is an instrument job (options.shop) on the existing runner, so credits, refunds, the cost ledger
-//      and the product check (the clip compared with the product photo; a changed product is not charged) work as for
+//      and the product check (the clip compared with the product photo; since Dec 1 2026 it no longer makes a video free) work as for
 //      every other model. The hook line and the AI-generated note are laid over the clip afterwards (libass), never
 //      generated into the picture (models garble text).
 //

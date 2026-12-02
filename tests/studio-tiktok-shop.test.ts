@@ -307,3 +307,11 @@ test("your own idea: the seller's words lead the plan, one video, a named kind o
   const plain = await planVariants({ env: {}, claude: async (body) => { sent = body; return { variants: [{ ...variant, cast_id: "jake" }] }; } }, { facts, format: formatById("grwm")!, seconds: 12, count: 1, notes: null, source: null, photo: null }, "u");
   assert.equal(plain.variants[0].who, undefined); assert.equal(sent.output_config.format.schema.properties.variants.items.properties.cast_id, undefined);
 });
+
+test("a TikTok Shop video is charged even when the product check says it changed; a product look still is not (owner, Dec 1 2026)", async () => {
+  const { creditsCharged } = await import("../src/studio-instruments.js");
+  assert.equal(creditsCharged({ shop: { format: "grwm" } }, [{ ok: false }], 259), 259);
+  assert.equal(creditsCharged({ shop: { format: "grwm" } }, [{ ok: true }], 259), 259);
+  assert.equal(creditsCharged({ look: "kitchen" }, [{ ok: false }], 40), 0);
+  assert.equal(creditsCharged({}, [], 12), 12);
+});
