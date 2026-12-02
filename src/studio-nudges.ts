@@ -59,7 +59,7 @@ GOALS.b_clips = GOALS.clips; GOALS.b_visuals = GOALS.generate; GOALS.b_shop = GO
 /** A "Which ones?" chip, as the email's goal. */
 const CHIP_GOAL: Record<string, string> = { live_streams: "clips", long_videos: "clips", films: "films", stories: "stories", town: "stories", motivation: "stories", remake: "remake",
   captions: "captions", prompt: "generate", character: "character", swap: "swap", restyle: "swap", trends: "trends", brand_ads: "ads", ugc_ads: "ads", originals: "multiply", schedule: "publish",
-  motion_ads: "ads", ad_versions: "multiply", trend_ads: "trends", product_shots: "generate", product_motion: "ads", presenter: "character", brand_character: "character" };
+  motion_ads: "ads", ad_versions: "multiply", trend_ads: "trends", product_shots: "generate", product_motion: "ads", presenter: "character", brand_character: "character", recast: "swap" };
 
 export function goalOf(onboarding: any): Goal | null {
   const ob = onboarding && typeof onboarding === "object" ? onboarding : {};

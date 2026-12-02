@@ -50,7 +50,7 @@ export const QUESTIONS: Record<string, Spec> = {
     performance: "seeing what works (Performance)", automations: "repeating what works (Automations)",
     // version 5, businesses
     motion_ads: "motion-graphics ads (Kage)", ad_versions: "many versions of one ad (Blueprint)", trend_ads: "ads on this week's trends (Trends)", product_shots: "product photos with any model (Instruments)",
-    product_motion: "product videos that move (Kage)", presenter: "a brand ambassador or AI presenter (AI Influencer, Characters)", brand_character: "a brand character (Characters)",
+    product_motion: "product videos that move (Kage)", recast: "recasting the talent, keeping the take (Recast)", stunt_ads: "impossible endings for ads (Stunts)", presenter: "a brand ambassador or AI presenter (AI Influencer, Characters)", brand_character: "a brand character (Characters)",
   } },
   edits: { multi: true, values: { location: "change the place", relight: "relight", remove: "remove something", swap: "swap an object", brush: "change anything with a brush", restyle: "restyle", camera: "move the camera", angle: "change the angle" } },
   shop: { values: { seller: "a TikTok Shop seller", affiliate: "a TikTok Shop affiliate creator" } },
