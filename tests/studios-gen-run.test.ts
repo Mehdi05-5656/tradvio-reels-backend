@@ -17,7 +17,7 @@ const ff = (args: string[]) => spawnSync("ffmpeg", args, { encoding: "utf8" });
 test("a Generate request names a real edit, a real ask and a piece of the main track", () => {
   const c = base();
   assert.equal(checkGen(c, { item: "v2", op: "swap", ask: "the bottle becomes a can" }).item.id, "v2");
-  assert.throws(() => checkGen(c, { item: "v2", op: "angle", ask: "from above" }), (e: any) => e.code === "op_unavailable");
+  assert.throws(() => checkGen(c, { item: "v2", op: "extend", ask: "two more seconds" }), (e: any) => e.code === "op_unavailable");
   assert.throws(() => checkGen(c, { item: "v2", op: "swap", ask: " " }), (e: any) => e.code === "ask_missing");
   assert.throws(() => checkGen(c, { item: "zz", op: "swap", ask: "a can" }), (e: any) => e.code === "item_missing");
   let busy = c; for (let i = 1; i <= MAX_RUNNING_TAKES; i++) busy = withVersion(busy, "v1", ver(`g${i}`, "queued"));

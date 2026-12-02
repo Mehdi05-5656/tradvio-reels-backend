@@ -17,7 +17,7 @@ import { ENGINES, genBody, genPrompt, quoteGen, sendFps, GenError, type Res, typ
 import type { PlanLike } from "./studio-pricing.js";
 
 export const MAX_RUNNING_TAKES = 3;
-const GEN_OPS = new Set<GenOp>(["brush", "swap", "location", "relight", "remove", "restyle", "camera"]);
+const GEN_OPS = new Set<GenOp>(["brush", "swap", "location", "relight", "remove", "restyle", "camera", "angle"]);
 
 /** refs: up to four pictures from the person's library that show what the edit should look like (the engine takes
  *  them as reference images; owner, Nov 30 2026: "I have a screenshot in my library as a reference"). */
@@ -42,7 +42,7 @@ export function oneShotProblem(comp: CompositionDoc, L: Pick<EditLayer, "lane" |
   const cuts = changesIn(comp, L);
   if (!cuts.length) return null;
   return ONE_SHOT_OPS.has(op)
-    ? `A camera move films one continuous shot, and this range has a change at ${cuts.map(fmt).join(", ")}. Move or shorten it to sit inside one shot.`
+    ? `${op === "angle" ? "A new angle films" : "A camera move films"} one continuous shot, and this range has a change at ${cuts.map(fmt).join(", ")}. Move or shorten it to sit inside one shot.`
     // every other AI edit is split per shot by the editor before it is sent (owner, Dec 1 2026: a model given two shots
     // can carry the first one through); a range that still crosses is refused here, before any credit
     : `This edit crosses a change at ${cuts.map(fmt).join(", ")}. AI edits run one per shot: reload the editor and Generate again, and it will split the range for you.`;
@@ -185,7 +185,7 @@ export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc,
     {
       const hard = await (deps.sceneCuts ?? sceneCuts)(cut, seconds);
       if (hard.length) throw Object.assign(new GenError("crosses_cut", ONE_SHOT_OPS.has(op)
-        ? `A camera move films one continuous shot, and the picture cuts at ${hard.map((t) => fmt((layer ? layer.from : 0) + t)).join(", ")}. Move or shorten it to sit inside one shot.`
+        ? `${op === "angle" ? "A new angle films" : "A camera move films"} one continuous shot, and the picture cuts at ${hard.map((t) => fmt((layer ? layer.from : 0) + t)).join(", ")}. Move or shorten it to sit inside one shot.`
         : `Your video cuts at ${hard.map((t) => fmt((layer ? layer.from : 0) + t)).join(", ")} inside this range. AI edits run one per shot: reload the editor and Generate again, and it will split the range for you.`), { status: 422 });
     }
     if (padTo) await padShot(run, cut, seconds, padTo, join(dir, "padded.mp4"));
@@ -200,6 +200,9 @@ export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc,
         const fu = await sb.storage.from("studio-outputs").upload(frameKey, await readFile(cut), { contentType: "video/mp4", upsert: true });
         if (fu.error) throw fu.error;
       }
+    }
+    // Move camera starts on the original view, so its first frame goes along; a new angle must not (it would pin the old view)
+    if (op === "camera") {
       const jpg = join(dir, "first.jpg");
       await run(["-v", "error", "-nostdin", "-y", "-i", send, "-frames:v", "1", "-q:v", "2", jpg]);
       const firstKey = `${p.user_id}/studios/${p.id}/first-${vid}-${stamp}.jpg`;
