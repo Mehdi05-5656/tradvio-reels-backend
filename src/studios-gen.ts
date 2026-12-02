@@ -43,13 +43,17 @@ export function klingO3Send(seconds: number): number {
   return back >= n ? seconds : upper / 24;
 }
 
-/** Which engine does an op, by speed. From the bake-off: O3 got every masked-style test right at the lowest price;
- *  only Kling 4.0 relit; Flash is the one-minute option except for relight. */
-export function engineFor(op: GenOp, speed: Speed = "standard"): Engine | null {
+/** Which engine does an op. Kling 4.0 since Dec 2 2026 (owner: Swap, Remove, Change place and Change anything looked
+ *  blurry and choppy): on the same Swap, Kling O3 std was half as sharp as the source (84 vs 165) with motion in bursts
+ *  (unevenness 1.17 vs 0.63); Kling 4.0 was as sharp (200) and as smooth (0.60), real speed, lips in time, and it
+ *  removed and placed cleanly (editing-studios-rnd/seoul/engines). Kling O3 stays for reference pictures (Kling 4.0
+ *  takes none); Flash stays the one-minute option. Relight was already on Kling 4.0; Move camera and Change angle on
+ *  Seedance. */
+export function engineFor(op: GenOp, speed: Speed = "standard", refs = false): Engine | null {
   switch (op) {
     case "relight": return "kling_40";
-    case "brush": case "swap": case "location": case "restyle": return speed === "fast" ? "kling_flash" : "kling_o3";
-    case "remove": return "kling_o3"; // round 2 tests VACE against it
+    case "brush": case "swap": case "location": case "restyle": case "remove":
+      return refs ? "kling_o3" : speed === "fast" && op !== "remove" ? "kling_flash" : "kling_40";
     case "camera": return "seedance"; // the only engine that moved the camera through the space (CAMERA_ANGLE_RND.md §4-6)
     case "angle": return "seedance"; // the view in words held lips and action in time; Kling copied (CAMERA_ANGLE_RND.md §14)
     default: return null; // extend: not tested yet
@@ -63,8 +67,8 @@ export class GenError extends Error { constructor(public code: string, msg: stri
 /** Shots shorter than an engine's minimum are generated padded (the shot played forward then back up to the minimum,
  *  trimmed after) and billed at the minimum: a split-per-shot edit can leave short shots (owner, Dec 1 2026). */
 export const PAD_FLOOR = 0.3;
-export function quoteGen(op: GenOp, seconds: number, plans: PlanLike[], opts: { res?: Res; speed?: Speed; pad?: boolean } = {}): GenQuote {
-  const engine = engineFor(op, opts.speed);
+export function quoteGen(op: GenOp, seconds: number, plans: PlanLike[], opts: { res?: Res; speed?: Speed; pad?: boolean; /** reference pictures: only Kling O3 takes them */ refs?: boolean } = {}): GenQuote {
+  const engine = engineFor(op, opts.speed, !!opts.refs);
   if (!engine) throw new GenError("op_unavailable", "This edit is not available yet");
   const e = ENGINES[engine];
   const want = opts.res ?? (engine === "seedance" ? "480p" : "720p");
