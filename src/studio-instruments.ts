@@ -299,12 +299,17 @@ export async function trimTo(file: string, seconds: number): Promise<void> {
 export async function fitLength(file: string, seconds: number, fit: number): Promise<void> {
   const { spawn } = await import("node:child_process");
   const out = `${file}.fit.mp4`;
-  await new Promise<void>((resolve, reject) => {
-    const p = spawn(process.env.FFMPEG_PATH || "ffmpeg", ["-v", "error", "-nostdin", "-y", "-i", file, "-vf", `tpad=stop_mode=clone:stop=3,setpts=${(fit / seconds).toFixed(6)}*PTS,minterpolate=fps=24:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1,format=yuv420p`, "-t", fit.toFixed(3), "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-movflags", "+faststart", out], { stdio: ["ignore", "ignore", "pipe"] });
+  const r = (fit / seconds).toFixed(6);
+  const pass = (vf: string, limitMs: number) => new Promise<void>((resolve, reject) => {
+    const p = spawn(process.env.FFMPEG_PATH || "ffmpeg", ["-v", "error", "-nostdin", "-y", "-i", file, "-vf", vf, "-t", fit.toFixed(3), "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-movflags", "+faststart", out], { stdio: ["ignore", "ignore", "pipe"] });
     let err = ""; p.stderr.on("data", (d) => { err += d; });
-    const t = setTimeout(() => p.kill("SIGKILL"), 300_000); // motion interpolation: ~14 s for 5 s of 720p on a Mac
+    const t = setTimeout(() => p.kill("SIGKILL"), limitMs);
     p.on("close", (c) => { clearTimeout(t); c === 0 ? resolve() : reject(new Error(`fit ${c}: ${err.slice(0, 200)}`)); });
   });
+  // motion interpolation (~14 s for 5 s of 720p on a Mac); if it fails or runs long, the plain stretch, so a paid take
+  // is never lost over smoothness
+  try { await pass(`tpad=stop_mode=clone:stop=3,setpts=${r}*PTS,minterpolate=fps=24:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1,format=yuv420p`, 240_000); }
+  catch { await pass(`setpts=${r}*PTS,fps=24,format=yuv420p`, 120_000); }
   await writeFile(file, await readFile(out)); await rm(out, { force: true });
 }
 
