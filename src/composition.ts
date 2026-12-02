@@ -137,6 +137,18 @@ export function topLayerAt(doc: CompositionDoc, t: number): { layer: EditLayer; 
 }
 /** The layers under a lane (the input a new edit in that lane is made from). */
 export const layersBelow = (doc: CompositionDoc, lane: number) => (doc.layers ?? []).filter((l) => l.lane < lane);
+
+/** Where an AI layer's edge meets a hard change in the picture it switches in cleanly; elsewhere it eases (owner, Dec 1
+ *  2026: a 0.25 s ease at a cut blended three edits into a flicker, and two edits faded over each other). Hard: the
+ *  video's start or end, a join on the main track, a cut inside the footage (`cuts`, timeline seconds), or another
+ *  visible edit's edge, each within 0.1 s. The editor and the export use this same rule. */
+export function hardEdge(doc: CompositionDoc, L: EditLayer, t: number, cuts: number[] = []): boolean {
+  const total = duration(doc), near = (p: number) => Math.abs(p - t) <= 0.1;
+  if (t <= 0.1 || t >= total - 0.1) return true;
+  if ((mainTrack(doc)?.items ?? []).some((i) => near(i.at) || near(end(i)))) return true;
+  if (cuts.some(near)) return true;
+  return (doc.layers ?? []).some((o) => o.id !== L.id && !o.hidden && (near(o.from) || near(o.to)));
+}
 /** The picture under a range of a lane, piece by piece: where a visible finished edit on a lower lane plays (the
  *  highest one), and where the original does (layer null). A new edit on that lane is made from exactly this. */
 export function belowParts(doc: CompositionDoc, lane: number, from: number, to: number): Array<{ from: number; to: number; layer: EditLayer | null }> {

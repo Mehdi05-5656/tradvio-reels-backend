@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { mainTrack, resolveTakes, takeMedia, type CompositionDoc, type TextItem, type VideoItem } from "./composition.js";
 import { compositionArgs, type MediaFacts } from "./studios-render.js";
+import { cutsOnTimeline, projectShots } from "./studios-shots.js";
 import { FONTS, type FontInfo } from "./caption-engine.js";
 import { ffmpeg, probeLocal } from "./studio-clips.js";
 import { cutGate } from "./studio-capacity.js";
@@ -198,13 +199,15 @@ export async function exportProject(sb: SupabaseClient, id: string, deps: Export
       if (txt) { const f = join(dir!, "text.ass"); await writeFile(f, txt); filters.push(cv.assFilter(f, env)); }
 
       const out = join(dir!, "out.mp4"), still = join(dir!, "poster.jpg");
-      const plan = compositionArgs(comp, media, out, { speech: speechFrom(tw), assFilter: filters.length ? filters.join(",") : null });
+      // the cuts in the footage (cached when the editor opened it): an AI edit's edge on one switches cleanly
+      const cuts = cutsOnTimeline(comp, await projectShots(sb, p, comp, { cachedOnly: true }).catch(() => ({})));
+      const plan = compositionArgs(comp, media, out, { speech: speechFrom(tw), assFilter: filters.length ? filters.join(",") : null, cuts });
       await run(plan.args);
       const split = deps.mode === "split";
       let shipped = out;
       if (split) {
         const beforeOut = join(dir!, "before.mp4"), pair = join(dir!, "split.mp4");
-        await run(compositionArgs(beforeDoc(comp), media, beforeOut, { speech: speechFrom(tw), assFilter: null }).args);
+        await run(compositionArgs(beforeDoc(comp), media, beforeOut, { speech: speechFrom(tw), assFilter: null, cuts }).args);
         await run(splitArgs(out, beforeOut, pair, frame));
         shipped = pair;
       }
