@@ -6,11 +6,12 @@
 // in as one ASS filter (libass, the caption engine's renderer). Music and effects are laid at their times and dip
 // under speech by the same rule the browser preview plays (composition.ts duckAt). Pure: the arguments are built from
 // the doc and the media facts alone, so they are tested; the runner that calls ffmpeg lives elsewhere.
-import { end, hardEdge, length, mainTrack, resolveTakes, takeMedia, type AudioItem, type CompositionDoc, type Ease, type EditLayer, type Keyframe, type VideoItem } from "./composition.js";
+import { end, length, mainTrack, resolveTakes, takeMedia, type AudioItem, type CompositionDoc, type Ease, type EditLayer, type Keyframe, type VideoItem } from "./composition.js";
 import { ENC, layoutGraph } from "./edit-render.js";
 
 /** How long an AI layer eases in and out at its edges (the app's editor plays the same: EditingStudios LAYER_EASE). */
-export const LAYER_EASE = 0.25;
+/** Edits switch on the frame (no ease) since Dec 1 2026; kept for the window renders' history. */
+export const LAYER_EASE = 0;
 const f5 = (v: number) => String(Math.round(v * 1e5) / 1e5);
 
 export type MediaFacts = { path: string; w: number; h: number; fps: number | null; has_audio: boolean };
@@ -149,10 +150,8 @@ export function compositionArgs(doc: CompositionDoc, media: Record<string, Media
     // frame of the original at 13.17 s). Each layer starts and ends on a frame and claims the frames whose time rounds
     // into it, so two edits that meet leave no frame between them.
     const at = Math.round(l.from * fps) / fps, endAt = Math.max(at + 1 / fps, Math.round((l.from + len) * fps) / fps), flen = endAt - at;
-    const ease = Math.min(LAYER_EASE, flen / 2);
-    const ein = l.from > 1e-3 && !hardEdge(doc, l, l.from, opts.cuts) ? `,fade=t=in:st=${f3(at)}:d=${f3(ease)}:alpha=1` : "";
-    const eout = l.from + len < seconds - 1e-3 && !hardEdge(doc, l, l.from + len, opts.cuts) ? `,fade=t=out:st=${f3(endAt - ease)}:d=${f3(ease)}:alpha=1` : "";
-    g.push(`[${k}:v]trim=start=${f3(skip)}:end=${f3(skip + flen)},setpts=PTS-STARTPTS+${f5(at)}/TB,scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},fps=${fps},setsar=1,format=yuva420p${ein}${eout}[ly${j}]`);
+    // it switches in and out on the frame, like a cut (owner, Dec 1 2026: the 0.25 s ease read as a fade; Higgsfield cuts)
+    g.push(`[${k}:v]trim=start=${f3(skip)}:end=${f3(skip + flen)},setpts=PTS-STARTPTS+${f5(at)}/TB,scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},fps=${fps},setsar=1,format=yuva420p[ly${j}]`);
     g.push(`[${video}][ly${j}]overlay=eof_action=pass:enable='between(t,${f5(at - 0.5 / fps)},${f5(endAt - 0.5 / fps)})'[lo${j}]`);
     video = `lo${j}`;
   });

@@ -34,8 +34,9 @@ test("export lays each visible layer's take over its own seconds, lowest lane fi
   assert.match(fc, /\[mv\]\[ly0\]overlay=eof_action=pass:enable='between\(t,0\.98333,3\.98333\)'\[lo0\]/);
   assert.match(fc, /\[lo0\]\[ly1\]overlay=eof_action=pass:enable='between\(t,2\.98333,5\.98333\)'\[lo1\]/);
   assert.deepEqual(plan.args.slice(plan.args.indexOf("-map"), plan.args.indexOf("-map") + 2), ["-map", "[lo1]"]);
-  // each layer eases in and out at its edges (0.25 s), like the editor plays it
-  assert.match(fc, /format=yuva420p,fade=t=in:st=1:d=0\.25:alpha=1,fade=t=out:st=3\.75:d=0\.25:alpha=1\[ly0\]/);
+  // each layer switches on the frame, like a cut (no ease since Dec 1 2026)
+  assert.match(fc, /format=yuva420p\[ly0\]/);
+  assert.doesNotMatch(fc, /(?<!a)fade=/);
   const hid = compositionArgs(apply(d, { op: "set_layer", id: "e2", hidden: true }), facts, "/out.mp4");
   assert.ok(!hid.args.includes("/g2.mp4"));
 });
@@ -59,13 +60,13 @@ test("Generate checks a layer request: the layer must exist; old piece requests 
   assert.throws(() => checkGen(d, { op: "swap", ask: "a red can" }), (e: any) => e.code === "item_missing");
 });
 
-test("a layer that starts the video or runs to its end does not ease there (a loop stays seamless)", () => {
+test("layers never ease, at the video's ends or anywhere else (a loop stays seamless; edits cut like Higgsfield's)", () => {
   let d = applyAll(base(), [{ op: "add_layer", tool: "relight", lane: 0, from: 0, to: 4 }, { op: "add_layer", tool: "swap", lane: 0, from: 8, to: 12 }]);
   d = withTake(withTake(d, "e1", "g1"), "e2", "g2");
   const facts = { m1: { path: "/m1.mp4", w: 1080, h: 1920, fps: 30, has_audio: true }, take_g1: { path: "/g1.mp4", w: 720, h: 1280, fps: 24, has_audio: false }, take_g2: { path: "/g2.mp4", w: 720, h: 1280, fps: 24, has_audio: false } };
   const fc = compositionArgs(d, facts, "/out.mp4").args.find((a) => a.includes("overlay"))!;
-  assert.match(fc, /format=yuva420p,fade=t=out:st=3\.75:d=0\.25:alpha=1\[ly0\]/); // no ease in at 0
-  assert.match(fc, /format=yuva420p,fade=t=in:st=8:d=0\.25:alpha=1\[ly1\]/); // no ease out at the end
+  assert.match(fc, /format=yuva420p\[ly0\]/);
+  assert.match(fc, /format=yuva420p\[ly1\]/);
 });
 
 test("a split-view export: Before has no AI edit in it; wide videos stack, tall ones sit side by side", async () => {
@@ -114,7 +115,7 @@ test("a sliver of an edit below is left out of a window, and short layers never 
   const short = { ...w, layers: [{ ...w.layers![0], from: 0.5, to: 0.8, skip: 0 }] } as CompositionDoc;
   const facts = { m1: { path: "/m1.mp4", w: 1920, h: 1080, fps: 24, has_audio: true }, take_g2: { path: "/g2.mp4", w: 1920, h: 1080, fps: 24, has_audio: false } };
   const fc = compositionArgs(short, facts, "/o.mp4").args.join(" ");
-  assert.match(fc, /fade=t=in:st=0\.5:d=0\.146:alpha=1,fade=t=out:st=0\.646:d=0\.146:alpha=1/);
+  assert.doesNotMatch(fc, /(?<!a)fade=/);   // no layer fades at all now
   assert.doesNotMatch(fc, /st=-/);
 });
 
@@ -134,7 +135,7 @@ test("edits switch cleanly at cuts and at each other's edges, and ease only insi
   for (const g of ["g1", "g2", "g3", "g4", "g5"]) facts[`take_${g}`] = { path: `/${g}.mp4`, w: 1920, h: 1080, fps: 24, has_audio: false };
   const fc = compositionArgs(d, facts, "/o.mp4", { cuts: [5, 10, 15, 20, 25] }).args.join(" ");
   const fades = fc.match(/(?<!a)fade=t=(in|out):st=[\d.]+/g) ?? [];
-  assert.deepEqual(fades, ["fade=t=in:st=22", "fade=t=out:st=23.75"]); // only the mid-shot edit eases
+  assert.deepEqual(fades, []); // every edge switches on the frame now, mid-shot too (owner: sharp, like Higgsfield)
 });
 
 test("two edits that meet leave no frame between them on the output's frame grid (Seoul v2: 13.167 s at 30 fps)", () => {
