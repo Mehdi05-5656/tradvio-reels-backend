@@ -48,17 +48,25 @@ const GOALS: Record<string, Goal> = {
   generate: { tool: "Instruments", ready: "Your first video is one step away", makes: "Every video, image and voice model in one place, each one a prompt away.", page: "instruments" },
   publish: { tool: "Post", ready: "Your first scheduled post is one step away", makes: "Connect your accounts once and schedule everything you make from one page.", page: "publish" },
 };
-GOALS.earn = GOALS.clips; GOALS.network = GOALS.multiply; GOALS.faceless = GOALS.swap; GOALS.analytics = GOALS.publish;
+GOALS.earn = GOALS.clips; GOALS.network = GOALS.multiply; GOALS.analytics = GOALS.publish;
+// version 4 (Dec 2 2026): the broad goals, read through the tool they named first under them (wants), else these
+GOALS.faceless = GOALS.stories; GOALS.edit = GOALS.captions; GOALS.ai = GOALS.generate; GOALS.sell = GOALS.ads;
+/** A "Which ones?" chip, as the email's goal. */
+const CHIP_GOAL: Record<string, string> = { live_streams: "clips", long_videos: "clips", films: "films", stories: "stories", town: "stories", motivation: "stories", remake: "remake",
+  captions: "captions", prompt: "generate", character: "character", swap: "swap", restyle: "swap", trends: "trends", brand_ads: "ads", ugc_ads: "ads", originals: "multiply", schedule: "publish" };
 
 export function goalOf(onboarding: any): Goal | null {
   const ob = onboarding && typeof onboarding === "object" ? onboarding : {};
-  const order = [ob.goal, ...(Array.isArray(ob.goals) ? ob.goals : [])].filter((g) => typeof g === "string");
+  const order = [...(Array.isArray(ob.wants) ? ob.wants.map((w: unknown) => CHIP_GOAL[String(w)]) : []), ob.goal, ...(Array.isArray(ob.goals) ? ob.goals : [])].filter((g) => typeof g === "string");
   for (const g of order) if (GOALS[g]) return GOALS[g];
   return null;
 }
 /** A clipper: said so, or came first for clips or for getting paid for views (the same rule as the app's home). */
 export function isClipper(onboarding: any): boolean {
   const ob = onboarding && typeof onboarding === "object" ? onboarding : {};
+  const wants: unknown[] = Array.isArray(ob.wants) ? ob.wants : [];
+  // version 4: getting paid for views counts as clipping only with a clipping chip (stories and films earn too)
+  if (ob.version === 4 && ob.goal === "earn") return ob.role === "clipper" || wants.includes("live_streams") || wants.includes("long_videos");
   return ob.role === "clipper" || ob.goal === "clips" || ob.goal === "earn";
 }
 /** How clippers get paid, told briefly (owner, Nov 23 2026). No sums are promised: agencies set their own rates. */

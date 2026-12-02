@@ -78,3 +78,20 @@ export function recordPageViews(userId: string, items: unknown, now = Date.now()
   if (perMinute.size > 5000) perMinute.clear();
   return kept;
 }
+
+/** A tap on the Studio home (Dec 2 2026, docs/onboarding/PLAN_V2.md): which slot (a carousel slide, a goal card or a
+ *  Create tile), its position, the tool, and whether the person named that tool at sign-up. Counted per person per
+ *  minute like page views; anything malformed is dropped. */
+export function recordHomePick(userId: string, body: unknown, now = Date.now()): boolean {
+  const b = (body ?? {}) as Record<string, unknown>;
+  const place = ["slide", "card", "create"].includes(String(b.place)) ? String(b.place) : null;
+  const page = typeof b.page === "string" && PAGE_NAME_RE.test(b.page) ? b.page : null;
+  const pos = Number.isInteger(b.pos) && (b.pos as number) >= 1 && (b.pos as number) <= 40 ? (b.pos as number) : null;
+  if (!place || !page || !pos) return false;
+  const w = perMinute.get(userId);
+  if (w && now - w.at < 60_000 && w.n >= 30) return false;
+  if (!w || now - w.at >= 60_000) perMinute.set(userId, { at: now, n: 1 }); else w.n++;
+  const goal = typeof b.goal === "string" && /^[a-z_]{2,20}$/.test(b.goal) ? b.goal : null;
+  recordEvent({ user_id: userId, kind: "feature", name: "home_pick", props: { place, pos, page, named: b.named === true, ...(goal ? { goal } : {}) } });
+  return true;
+}

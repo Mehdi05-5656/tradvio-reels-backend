@@ -1,3 +1,5 @@
+// Version 4 (Dec 2 2026): nine broad goals and, under the ones that cover different tools, "Which ones?" chips (wants),
+// plus what to change in Editing Studios (edits) and seller or affiliate on TikTok Shop (shop). docs/onboarding/PLAN_V2.md.
 // The questions after sign-up (version 3, Nov 10 2026): what each answer may be, how a saved answer reads to the
 // assistant, the first prompts it suggests, and the totals the admin panel shows ("who is signing up").
 // The dashboard asks the questions (tradvio-reels-v2 src/lib/onboarding.ts keeps the same ids): change an id in
@@ -15,15 +17,30 @@ export const QUESTIONS: Record<string, Spec> = {
   team: { values: { solo: "just them", "2_5": "2 to 5 people", "6_20": "6 to 20 people", gt20: "more than 20 people" } },
   clients: { values: { "1_3": "1 to 3 clients", "4_10": "4 to 10 clients", "11_30": "11 to 30 clients", gt30: "more than 30 clients" } },
   goals: { multi: true, values: {
-    // asked today (version 3)
+    // asked today (version 4, Dec 2 2026); clips, multiply, earn, publish and other carry over from version 3
+    faceless: "running a faceless channel (Stories, In This Town, Motivation, Films)", edit: "editing their own videos (Editing Studios, Captions, Reshoot)",
+    ai: "making AI videos and images (Instruments, AI Influencer, Swap)", sell: "selling products (TikTok Shop Studio, Kage)",
+    // version 3 (Nov 10 – Dec 2 2026), still read
     clips: "clipping long videos into shorts (Clips)", stories: "making faceless shorts from an idea (Stories)", films: "running a faceless YouTube channel with long films (Films)",
     captions: "adding captions that keep people watching (Captions)", multiply: "posting one video across many accounts as originals (Blueprint)", remake: "remaking an account's videos as their own (Accounts)",
     swap: "putting someone else in their video (Swap, Recast, Styles)", character: "building an AI influencer (AI Influencer)", trends: "hopping on trends fast (Trends)",
     ads: "making ads and product videos (Kage)", earn: "getting paid for their views (creator program)", publish: "posting, scheduling and tracking everything (Publish, Performance)", managed: "done-for-you posting (managed service)", other: "something else (in their own words)",
     // asked before Nov 10 2026, still read
-    network: "running a page network without duplicate files (Blueprint)", faceless: "going faceless (Recast)", generate: "creating from a prompt (Instruments)", analytics: "growing with their numbers (Performance)",
+    network: "running a page network without duplicate files (Blueprint)", generate: "creating from a prompt (Instruments)", analytics: "growing with their numbers (Performance)",
   } },
   goal: { values: {} }, // one of goals; checked against them below
+  // the tools named under a goal ("Which ones?"), in the order tapped (version 4)
+  wants: { multi: true, values: {
+    live_streams: "clips from live streams (Live Clips)", long_videos: "clips from videos and podcasts (YouTube Clips)", films: "long YouTube videos (Films)", stories: "3D story shorts (Build Stories)",
+    town: "Roblox-style town stories (In This Town)", motivation: "motivation videos (Motivation)", remake: "remaking a channel that works (Copy an account)", ai_edit: "editing with AI (Editing Studios)",
+    captions: "captions (Captions)", reshoot: "multi-camera from one take (Reshoot)", splitscreen: "split screen with gameplay (Split screen)", stunts: "impossible stunt endings (Stunts)",
+    prompt: "any model from a prompt (Instruments)", character: "an AI influencer or character (AI Influencer, Characters)", swap: "someone else in their video (Swap, Recast)",
+    restyle: "restyling a video (Styles)", trends: "this week's trends (Trends)", shop: "selling on TikTok Shop (TikTok Shop Studio)", brand_ads: "ads for their brand or app (Kage)",
+    ugc_ads: "UGC-style ads (Swap, Kage)", originals: "many originals of one video (Blueprint)", schedule: "scheduling posts (Post)", replies: "auto-replies to comments and DMs (Auto-replies)",
+    performance: "seeing what works (Performance)", automations: "repeating what works (Automations)",
+  } },
+  edits: { multi: true, values: { location: "change the place", relight: "relight", remove: "remove something", swap: "swap an object", brush: "change anything with a brush", restyle: "restyle", camera: "move the camera", angle: "change the angle" } },
+  shop: { values: { seller: "a TikTok Shop seller", affiliate: "a TikTok Shop affiliate creator" } },
   platforms: { multi: true, values: { tiktok: "TikTok", instagram: "Instagram", youtube: "YouTube", facebook: "Facebook", x: "X", linkedin: "LinkedIn", threads: "Threads", snapchat: "Snapchat", none: "not posting yet" } },
   accounts: { values: { one: "1 account", "2_5": "2 to 5 accounts", "6_20": "6 to 20 accounts", "21_100": "21 to 100 accounts", gt100: "more than 100 accounts" } },
   posts_now: { values: { none: "not posting yet", lt10: "a few a month", "10_30": "a few a week", "30_100": "1 to 3 a day", "100_500": "several a day", gt500: "dozens a day" } },
@@ -72,7 +89,10 @@ export function sanitizeAnswers(input: Record<string, any>): Record<string, any>
   }
   // v1 used the same names with other values; keep them as they came if v2 did not recognise them
   for (const k of ["library", "accounts"]) if (out[k] == null && word(input[k])) out[k] = word(input[k]);
-  if (input.version === 2 || input.version === 3) out.version = input.version;
+  if (input.version === 2 || input.version === 3 || input.version === 4) out.version = input.version;
+  // Editing Studios' edits only with "Edit with AI", TikTok Shop's role only with the TikTok Shop chip
+  if (!(out.wants ?? []).includes("ai_edit")) delete out.edits;
+  if (!(out.wants ?? []).includes("shop")) delete out.shop;
   if (STEP_IDS.has(word(input.skipped_at))) out.skipped_at = word(input.skipped_at);
   if (input.attribution && typeof input.attribution === "object" && !Array.isArray(input.attribution)) {
     const a: Record<string, string> = {};
@@ -112,6 +132,8 @@ export function profileLines(ob: Record<string, any> | null | undefined): string
   }
   const goals = saidAll("goals", ob.goals);
   if (goals.length) lines.push(`Wants: ${goals.join("; ")}${said("goals", ob.goal) && goals.length > 1 ? `. First priority: ${said("goals", ob.goal)}` : ""}.`);
+  const wants = saidAll("wants", ob.wants);
+  if (wants.length) lines.push(`Tools they named: ${wants.join("; ")}${saidAll("edits", ob.edits).length ? `; in Editing Studios they want to ${saidAll("edits", ob.edits).join(", ")}` : ""}${said("shop", ob.shop) ? `; they are ${said("shop", ob.shop)}` : ""}.`);
   if (typeof ob.goal_other === "string" && ob.goal_other.trim()) lines.push(`In their own words, they are here to: "${ob.goal_other.trim().slice(0, 160)}"`);
   else if (ob.intent) lines.push(`Came for: ${String(ob.intent)}.`);
   const nets = saidAll("platforms", ob.platforms);
@@ -141,7 +163,6 @@ export function profileSuggestions(ob: Record<string, any> | null | undefined): 
     earn: ["How do I get paid for views?", "How does the creator program pay me for my views?"],
     multiply: ["10 originals of my best video", "Turn my best video into 10 originals."],
     network: ["One original per account", "Make one original of my latest video for each of my accounts."],
-    faceless: ["Recast me as a character", "Recast my latest talking clip so a character says it, not me."],
     character: ["Create my character", `Create a character for my ${topic ? `${topic} ` : ""}videos.`],
     swap: ["Swap me in my newest video", "Swap me for a character in my newest video."],
     trends: ["A trend for this week", "Show me a trend my character can perform this week."],
@@ -150,8 +171,18 @@ export function profileSuggestions(ob: Record<string, any> | null | undefined): 
     publish: ["Schedule my next videos", "Schedule my next videos on my networks."],
     analytics: ["What should I post next?", "What should I post next, based on my numbers?"],
     managed: ["How would you run my accounts?", "How would the managed service run my accounts?"],
+    // version 4 goals and chips
+    faceless: ["A story short from one idea", `Make a narrated 3D story short${topic ? ` about ${topic}` : ""}.`],
+    edit: ["Caption my newest video", "Add animated captions to my newest video."],
+    ai: ["A clip from a prompt", "Make a 10-second clip from a prompt."],
+    sell: ["A product video", "Make a short product video for my product."],
+    town: ["A blocky town story", "Make an In This Town story short."],
+    motivation: ["A motivation video", "Make a motivation video for today."],
+    live_streams: ["Clip a streamer", "Clip the best moments from a streamer's last broadcast."],
+    long_videos: ["Clip my latest long video", "Clip my latest long video into shorts."],
   };
-  const goals = [ob.goal, ...(Array.isArray(ob.goals) ? ob.goals : [])].filter((g, i, all) => typeof g === "string" && by[g] && all.indexOf(g) === i);
+  // the tools they named first (version 4), then their goals
+  const goals = [...(Array.isArray(ob.wants) ? ob.wants : []), ob.goal, ...(Array.isArray(ob.goals) ? ob.goals : [])].filter((g, i, all) => typeof g === "string" && by[g] && all.indexOf(g) === i);
   for (const g of goals) out.push({ label: by[g][0], prompt: by[g][1] });
   return out.slice(0, 3);
 }

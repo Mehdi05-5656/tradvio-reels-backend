@@ -163,3 +163,14 @@ test("the hour's allowance holds the backlog back; off means nothing is read or 
   assert.deepEqual(await nudgesTick(db.sb, { env: { ...ENV, STUDIO_NUDGES: "off" }, fetch: r.fetchFn, now: () => NOW }), { sent: 0, skipped: 0, failed: 0, waiting: 0 });
   assert.equal(r.sent.length, 0);
 });
+
+test("version 4: the email names the tool they picked under their goal", async () => {
+  const { goalOf, isClipper } = await import("../src/studio-nudges.js");
+  assert.equal(goalOf({ version: 4, goal: "faceless", goals: ["faceless"], wants: ["films"] })?.page, "films");
+  assert.equal(goalOf({ version: 4, goal: "faceless", goals: ["faceless"], wants: ["town"] })?.page, "stories");
+  assert.equal(goalOf({ version: 4, goal: "sell", goals: ["sell"], wants: ["shop"] })?.page, "kage", "TikTok Shop has no email yet: the sell goal's");
+  assert.equal(goalOf({ version: 4, goal: "edit", goals: ["edit"], wants: ["ai_edit"] })?.page, "captions");
+  assert.ok(!isClipper({ version: 4, goal: "earn", goals: ["earn"], wants: ["stories"] }), "paid for views with stories is not a clipper");
+  assert.ok(isClipper({ version: 4, goal: "earn", goals: ["earn"], wants: ["live_streams"] }));
+  assert.ok(isClipper({ goal: "earn", goals: ["earn"] }), "a version-3 earn answer still counts");
+});

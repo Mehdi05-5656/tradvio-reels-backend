@@ -26,7 +26,7 @@ test("first-version answers still save", () => {
 test("every question has answers that read in a sentence, with ids the dashboard can store", () => {
   for (const [k, spec] of Object.entries(QUESTIONS)) {
     if (k === "goal") continue;
-    assert.ok(Object.keys(spec.values).length >= 4, k);
+    assert.ok(Object.keys(spec.values).length >= (k === "shop" ? 2 : 4), k);
     for (const [id, text] of Object.entries(spec.values)) { assert.match(id, /^[a-z0-9_]+$/); assert.ok(text.length > 0, `${k}.${id}`); }
   }
 });
@@ -75,7 +75,7 @@ test("who is signing up: counts per answer, paying alongside, sources and first 
   assert.equal(s.answered, 4); assert.equal(s.version2, 3); assert.equal(s.skipped, 1);
   assert.deepEqual(s.by.role.map((r) => [r.id, r.n, r.paying]), [["creator", 2, 1], ["agency", 1, 1]]);
   assert.deepEqual(s.by.goals.map((r) => [r.id, r.n]), [["trends", 2], ["faceless", 1], ["network", 1]]);
-  assert.equal(s.by.goal[0].label, "going faceless", "labels drop the tool in brackets");
+  assert.equal(s.by.goal[0].label, "running a faceless channel", "labels drop the tool in brackets");
   assert.deepEqual(s.sources, [{ source: "google.com", n: 1 }, { source: "tiktok", n: 1 }]);
   assert.deepEqual(s.first_makes, ["a"]);
 });
@@ -148,4 +148,27 @@ test('"Other" on the goals screen: kept with its words, dropped without them', (
   assert.ok(profileLines({ goals: ["other"], goal: "other", goal_other: "Dub my videos" }).includes('In their own words, they are here to: "Dub my videos"'));
   const s = signupInsights([{ onboarding: { completed_at: "2026-11-11T00:00:00Z", version: 3, goals: ["other"], goal: "other", goal_other: "Dub my videos" } }]);
   assert.deepEqual(s.goal_others, ["Dub my videos"]); assert.equal(s.by.goal[0].label, "something else");
+});
+
+test("version 4: the tools named under a goal, Editing Studios' edits and TikTok Shop's role are kept, and only with their chip", () => {
+  const a = sanitizeAnswers({ version: 4, role: "creator", goals: ["faceless", "edit", "sell"], goal: "faceless", wants: ["films", "town", "ai_edit", "shop", "nonsense"], edits: ["relight", "angle", "x"], shop: "affiliate" });
+  assert.equal(a.version, 4);
+  assert.deepEqual(a.goals, ["faceless", "edit", "sell"]);
+  assert.deepEqual(a.wants, ["films", "town", "ai_edit", "shop"], "an unknown chip is dropped");
+  assert.deepEqual(a.edits, ["relight", "angle"]);
+  assert.equal(a.shop, "affiliate");
+  const b = sanitizeAnswers({ version: 4, goals: ["edit"], wants: ["captions"], edits: ["relight"], shop: "seller" });
+  assert.equal(b.edits, undefined, "edits only with Edit with AI");
+  assert.equal(b.shop, undefined, "seller or affiliate only with the TikTok Shop chip");
+  const lines = profileLines(a);
+  assert.ok(lines.some((l) => l.startsWith("Tools they named: long YouTube videos (Films); Roblox-style town stories (In This Town)") && l.includes("relight, change the angle") && l.includes("a TikTok Shop affiliate creator")), lines.join("\n"));
+});
+
+test("a home tap is kept only when it is well formed", async () => {
+  const { recordHomePick } = await import("../src/studio-events.js");
+  const u = "11111111-1111-4111-8111-111111111111";
+  assert.equal(recordHomePick(u, { place: "slide", pos: 1, page: "films", named: true, goal: "faceless" }), true);
+  assert.equal(recordHomePick(u, { place: "banner", pos: 1, page: "films" }), false, "an unknown slot");
+  assert.equal(recordHomePick(u, { place: "card", pos: 0, page: "films" }), false, "positions start at 1");
+  assert.equal(recordHomePick(u, { place: "card", pos: 2, page: "../x" }), false, "a page name is checked");
 });

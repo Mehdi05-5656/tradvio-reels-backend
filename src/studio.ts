@@ -35,7 +35,7 @@ import { receiptFromEvent, sendReceipt } from "./studio-receipts.js";
 import { phCapture } from "./posthog.js";
 import { checkUnsubscribeToken } from "./studio-mail.js";
 import { finishedRecord, managedFit, partialRecord, signupInsights } from "./studio-onboarding.js";
-import { recordEvent, recordPageViews } from "./studio-events.js";
+import { recordEvent, recordHomePick, recordPageViews } from "./studio-events.js";
 import { registerBlindSpots, cancelContext } from "./blind-spots.js";
 import { isStudioAdmin } from "./studio-admin-auth.js";
 import { noteCountry } from "./studio-geo.js";
@@ -782,6 +782,14 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
     const u = requireUser(req, res); if (!u) return;
     let kept = 0;
     try { kept = recordPageViews(u, req.body?.events); } catch { /* never fails the page */ }
+    res.status(202).json({ kept });
+  });
+
+  // a tap on the home (which slot, which tool, named at sign-up or not): measures the homes built from the answers
+  app.post("/api/studio/home-pick", (req, res) => {
+    const u = requireUser(req, res); if (!u) return;
+    let kept = false;
+    try { kept = recordHomePick(u, req.body); } catch { /* never fails the page */ }
     res.status(202).json({ kept });
   });
 
