@@ -33,6 +33,7 @@ import { claudeJson } from "./studio-clips.js";
 import { recordCost } from "./studio-costs.js";
 import { castById, castFor, publicCast } from "./studio-cast.js";
 import { describeProduct, loadImage, normalFacts, productOf, saveFacts, storeImage } from "./studio-products.js";
+import { factsWithResearch, researchBrief, researchProduct, RESEARCH_VERSION, type ProductResearch } from "./studio-product-research.js";
 import { CATEGORY_LABEL, type ProductFacts } from "./studio-product-looks.js";
 import { imageSize, productImages, readTikTokProduct, resolveTikTokShopLink, tiktokShopCanonical, isTikTokShopUrl, ShopError } from "./studio-shop.js";
 import { instrumentCredits, listPrice, MAX_PROMPT } from "./studio-instruments.js";
@@ -223,6 +224,46 @@ export async function searchWinners(deps: Deps, query: string, userId: string | 
   return videosIn(body, "search");
 }
 
+/** Most viewed first (owner, Dec 1 2026: views a day "useless"; total views is what people read). */
+export function byViews(list: WinnerVideo[]): WinnerVideo[] {
+  return [...list].sort((a, b) => (b.views ?? 0) - (a.views ?? 0));
+}
+/** Off-topic videos out. First the research's "not" words in the caption; then, when there are search results to
+ *  judge, Claude (Haiku, captions only, our cost) keeps the ones about the same kind of product. The listing's own
+ *  videos always stay. Never throws: on any failure the word filter alone is kept. */
+export async function relevantWinners(deps: Deps & { claude?: (body: any) => Promise<any> }, list: WinnerVideo[], r: ProductResearch, userId: string): Promise<WinnerVideo[]> {
+  const bad = r.not.filter((w) => w.length >= 3).map((w) => new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "i"));
+  const kept = list.filter((v) => v.from === "listing" || !bad.some((re) => re.test(v.title ?? "")));
+  const judge = kept.filter((v) => v.from !== "listing" && (v.title ?? "").trim().length >= 6).slice(0, 40);
+  if (!judge.length) return kept;
+  try {
+    const env = deps.env ?? process.env;
+    const out = await (deps.claude ?? ((body: any) => claudeJson({ env, log: deps.log, fetch: deps.fetch } as any, body, "tiktok_shop_relevance", userId)))({
+      model: env.STUDIO_TIKTOK_SHOP_RELEVANCE_MODEL || "claude-haiku-5-5", max_tokens: 4000,
+      output_config: { effort: "low", format: { type: "json_schema", schema: { type: "object", additionalProperties: false, required: ["keep"], properties: { keep: { type: "array", items: { type: "string" } } } } } },
+      messages: [{ role: "user", content: [{ type: "text", text: `Product: ${r.name}. ${r.what}\nKeep the TikTok videos whose caption shows they are about this product or the same kind of product (a competitor's version counts). Drop anything else. Return the ids to keep.\n${judge.map((v) => `${v.id}: ${(v.title ?? "").slice(0, 140)}`).join("\n")}` }] }],
+    });
+    const keep = new Set((Array.isArray(out?.keep) ? out.keep : []).map(String));
+    if (!keep.size) return kept; // a blank answer never empties the page
+    return kept.filter((v) => v.from === "listing" || !judge.includes(v) || keep.has(v.id));
+  } catch { return kept; }
+}
+/** A picture for every card: the listing's own videos arrive without one (owner, Dec 1 2026: dark cards for minutes).
+ *  One read per missing cover (our cost, ~$0.002), at most 12 a search, all at once, remembered for 6 hours. */
+const COVERS = new Map<string, { cover: string | null; at: number }>();
+export async function withCovers(deps: Deps, list: WinnerVideo[], userId: string | null): Promise<WinnerVideo[]> {
+  const now = Date.now();
+  const need = list.filter((v) => !v.cover && !(COVERS.get(v.id) && now - COVERS.get(v.id)!.at < 6 * 3600_000)).slice(0, 12);
+  await Promise.all(need.map(async (v) => {
+    const body = await scrape(deps, `/v2/tiktok/video?url=${encodeURIComponent(v.url)}&trim=true`, "shop_cover", userId).catch(() => null);
+    const got = body ? videosIn(body, v.from).find((x) => x.id === v.id) ?? videosIn(body, v.from)[0] : null;
+    COVERS.set(v.id, { cover: got?.cover ?? null, at: now });
+  }));
+  const out = list.map((v) => (v.cover ? v : { ...v, cover: COVERS.get(v.id)?.cover ?? null }));
+  if (need.length) deps.log?.(`[tiktok-shop] covers ${JSON.stringify({ asked: need.length, filled: need.filter((v) => COVERS.get(v.id)?.cover).length })}`);
+  return out;
+}
+
 // ---------------------------------------------------------------------------------------------------
 // The plan: Claude reads the winner (frames + words) and writes the variants
 // ---------------------------------------------------------------------------------------------------
@@ -299,6 +340,8 @@ Rules:
 export type PlanInput = { facts: ProductFacts; format: ShopFormat; seconds: ShopSeconds; count: number; notes: string | null; people?: Array<{ key: string; name: string; line: string }>; speech?: boolean;
   /** the seller's own idea, in their words (format custom), and the Cast they may be matched to when they name a kind of person */
   brief?: string | null; castChoices?: Array<{ id: string; line: string }>;
+  /** what research found about the product (how it is used, what sells it, who buys it) */
+  research?: string | null;
   source: { frames: Buffer[]; words: string; seconds: number } | null; photo: { bytes: Buffer; mediaType: string } | null };
 /** Who the planner must put in each video: one person in every video, or several taking turns (video 1 the first,
  *  video 2 the second, ...). Their faces come from their pictures; the plan only dresses them and places them. */
@@ -318,6 +361,7 @@ export async function planVariants(deps: Deps & { claude?: (body: any) => Promis
     `Product: ${f.name} (${CATEGORY_LABEL[f.category] ?? f.category}). ${f.line ?? ""}`.trim(),
     f.colour ? `Main colour: ${f.colour}.` : null, f.label_text ? `Label words: ${f.label_text}.` : null,
     f.use ? `Where and how it is used: ${f.use}` : null,
+    p.research ? `What we know about this product (use it so every video shows it used the real way):\n${p.research}` : null,
     `Format: ${p.format.title}. ${p.format.recipe}`,
     p.speech === false ? "Nobody speaks in these videos: leave every spoken line empty. Sounds only (the product, the room); the pictures carry it." : null,
     peopleLine(p.people ?? [], n),
@@ -434,6 +478,11 @@ export function compilePrompt(v: ShopVariant, facts: ProductFacts, format: ShopF
 // product once and orders every format the way a top TikTok Shop affiliate would sell it; the order is kept on the
 // product (probe.shop_kit.rank) and the page's word list is only the fallback. The page never says it is ranked.
 // ---------------------------------------------------------------------------------------------------
+/** What the page shows of the research (never the search phrases' internals beyond what helps the person). */
+export function publicResearch(r: ProductResearch | null | undefined) {
+  if (!r || r.v !== RESEARCH_VERSION) return null;
+  return { brand: r.brand, what: r.what, steps: r.steps, points: r.points, search: r.search, confidence: r.confidence };
+}
 export const RANK_VERSION = 1;
 const RANKABLE = () => SHOP_FORMATS.filter((f) => f.id !== "remake");
 const RANK_SYSTEM = `You decide which TikTok Shop video formats best sell one product. You know what top TikTok Shop affiliates post for each kind of product and what converts.
@@ -441,13 +490,14 @@ Order EVERY format from most to least likely to sell this exact product. Think a
 - First: formats that show the product doing its real job in its real place, the way buyers expect to see it (a hair clay: worked into hair at a mirror, the styled result; a cleaning spray: the dirty spot, then clean; a snack: the first bite).
 - Last: formats that cannot honestly show this product (wearing it when it is not worn; a pet for a non-pet product; tasting something not edible; restocking a single large item).
 Return only the ids.`;
-export async function rankFormats(deps: Deps & { claude?: (body: any) => Promise<any> }, facts: ProductFacts, userId: string): Promise<ShopFormatId[]> {
+export async function rankFormats(deps: Deps & { claude?: (body: any) => Promise<any> }, facts: ProductFacts, userId: string, research?: string | null): Promise<ShopFormatId[]> {
   const env = deps.env ?? process.env;
   const list = RANKABLE();
   const text = [
     `Product: ${facts.name} (${CATEGORY_LABEL[facts.category] ?? facts.category}). ${facts.line ?? ""}`.trim(),
     facts.use ? `Where and how it is used: ${facts.use}` : null,
     facts.label_text ? `Label: ${facts.label_text}` : null,
+    research || null,
     "Formats:", ...list.map((f) => `- ${f.id}: ${f.title}. ${f.detail}`),
   ].filter(Boolean).join("\n");
   const schema = { type: "object", additionalProperties: false, required: ["order"], properties: { order: { type: "array", items: { type: "string", enum: list.map((f) => f.id) } } } };
@@ -467,7 +517,7 @@ async function productRank(sb: SupabaseClient, deps: Deps, u: string, row: any, 
   const kit = row?.probe?.shop_kit ?? {};
   if (kit.rank?.v === RANK_VERSION && Array.isArray(kit.rank.order) && kit.rank.order.length) return cleanRank(kit.rank.order);
   try {
-    const order = await rankFormats(deps, facts ?? normalFacts(row.probe.product), u);
+    const order = await rankFormats(deps, facts ?? normalFacts(row.probe.product), u, researchBrief(row.probe?.shop_kit?.research));
     if (order.length < 4) return [];
     const now = await sb.from("studio_assets").select("probe").eq("id", row.id).eq("user_id", u).maybeSingle();
     const probe = now.data?.probe ?? row.probe ?? {};
@@ -715,7 +765,7 @@ export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, pla
     const urls = await signedMany(sb, rows.map((x: any) => x.object_key));
     const photos = refIds.map((id) => rows.find((x: any) => x.id === id)).filter(Boolean).map((x: any) => ({ id: x.id, url: urls.get(x.object_key) ?? null }));
     const chosen: string[] = (Array.isArray(kit.chosen) ? kit.chosen : refIds.slice(0, SHOP_LIMITS.refs)).filter((x: string) => photos.some((p) => p.id === x));
-    return { ...productOf(row), url: photos[0]?.url ?? null, photos, chosen: chosen.length ? chosen : [row.id], videos: rankWinners(Array.isArray(kit.videos) ? kit.videos : [], { days: 365 }), sold: kit.sold ?? null, read_at: kit.read_at ?? null };
+    return { ...productOf(row), url: photos[0]?.url ?? null, photos, chosen: chosen.length ? chosen : [row.id], videos: rankWinners(Array.isArray(kit.videos) ? kit.videos : [], { days: 365 }), sold: kit.sold ?? null, read_at: kit.read_at ?? null, research: publicResearch(kit.research) };
   };
 
   app.get("/api/studio/tiktok-shop/config", async (req, res) => {
@@ -764,13 +814,18 @@ export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, pla
       if (!kept.length) throw new ShopStudioError("product_link_no_picture", "We couldn't find a product photo in that listing. Upload one instead.", 422);
       const img = await loadImage(sb, u, kept[0]);
       const facts = normalFacts({ ...(await describeProduct(d, { bytes: img.bytes, mediaType: img.mediaType }, { title: listing.title, text: listing.text }, u)), source_url: product, price: listing.price, shop: true });
-      await saveFacts(sb, u, img.row, facts);
-      const kit = { refs: kept.slice(1), chosen: kept.slice(0, SHOP_LIMITS.refs), videos: listing.videos.slice(0, 40), sold: listing.sold, read_at: new Date().toISOString() };
-      const probe = { ...(img.row.probe ?? {}), product: facts, shop_kit: kit };
+      // what it really is and how it is used (Claude + a web search, once; studio-product-research.ts). A failed
+      // research never stops the import: the photo reading stays and the page can ask again later.
+      const research = await researchProduct(d, { url: product, title: listing.title, text: listing.text, facts, photo: { bytes: img.bytes, mediaType: img.mediaType } }, u)
+        .catch((e: any) => { log(`[tiktok-shop] research failed ${String(e?.message ?? e).slice(0, 160)}`); return null; });
+      const known = factsWithResearch(facts, research);
+      await saveFacts(sb, u, img.row, known);
+      const kit = { refs: kept.slice(1), chosen: kept.slice(0, SHOP_LIMITS.refs), videos: listing.videos.slice(0, 40), sold: listing.sold, read_at: new Date().toISOString(), ...(research ? { research } : {}), listing_title: listing.title ?? null, listing_text: listing.text ? String(listing.text).slice(0, 1500) : null };
+      const probe = { ...(img.row.probe ?? {}), product: known, shop_kit: kit };
       const up = await sb.from("studio_assets").update({ probe }).eq("id", img.row.id).eq("user_id", u);
       if (up.error) throw up.error;
       res.status(201).json({ product: await view(sb, u, { ...img.row, probe }) });
-      void productRank(sb, d, u, { ...img.row, probe }, facts); // the format order, ready before the page asks
+      void productRank(sb, d, u, { ...img.row, probe }, known); // the format order, ready before the page asks
     } catch (e) { fail(res, e); }
   });
 
@@ -807,27 +862,36 @@ export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, pla
     try {
       const sb = sbFn();
       const id = String(req.body?.product ?? "");
-      let listing: WinnerVideo[] = [], name = "";
+      let listing: WinnerVideo[] = [], name = "", research: ProductResearch | null = null;
       if (UUID_RE.test(id)) {
         const a = await sb.from("studio_assets").select("probe").eq("id", id).eq("user_id", u).maybeSingle();
         if (a.error) throw a.error;
         listing = Array.isArray(a.data?.probe?.shop_kit?.videos) ? a.data!.probe.shop_kit.videos : [];
         name = clean(a.data?.probe?.product?.name, 60);
+        research = a.data?.probe?.shop_kit?.research?.v === RESEARCH_VERSION ? a.data!.probe.shop_kit.research : null;
       }
       const asked = clean(req.body?.query, 80);
-      const query = asked || name.split(/\s+/).slice(0, 4).join(" ");
+      const typed = req.body?.typed === true;
       const days = [7, 30, 90].includes(Number(req.body?.days)) ? Number(req.body.days) : 7;
       const maxSeconds = Number(req.body?.max_seconds) === 60 ? 60 : 30;
-      let found = query ? await searchWinners(d, query, u) : [];
-      // too few for the product's own name (live, Nov 30 2026: "BASED white bottle" found none in 7 days, "BASED bottle"
-      // found 7 in 90): try the brand and the kind of thing, then widen the window, and say what was used
-      let used = query, window = days;
-      if (req.body?.typed !== true && rankWinners([...listing, ...found], { days, maxSeconds }).length < 4) {
+      // what to search (owner, Dec 1 2026: the product's own words found bathtubs and paint for a hair clay): the phrase
+      // the person typed or tapped, else the research's buyer phrases (three at once), else the name
+      const terms = typed || (asked && !research) ? [asked] : research?.search.length ? [...new Set([asked, ...research.search].filter(Boolean))].slice(0, 3) : [asked || name.split(/\s+/).slice(0, 4).join(" ")];
+      const runs = await Promise.all(terms.filter((t) => t.length >= 2).map((t) => searchWinners(d, t, u).catch(() => [] as WinnerVideo[])));
+      let found = runs.flat();
+      let window = days;
+      if (!typed && !research && rankWinners([...listing, ...found], { days, maxSeconds }).length < 4) {
         const short = shortQuery(name);
-        if (short && short.toLowerCase() !== query.toLowerCase()) { const more = await searchWinners(d, short, u).catch(() => []); if (more.length) { found = [...found, ...more]; used = short; } }
+        if (short && !terms.includes(short)) found = [...found, ...(await searchWinners(d, short, u).catch(() => []))];
       }
       for (const w of [30, 90]) { if (window >= w || rankWinners([...listing, ...found], { days: window, maxSeconds }).length >= 4) break; window = w; }
-      res.json({ query: used, days: window, widened: window !== days || used !== query, videos: rankWinners([...listing, ...found], { days: window, maxSeconds }).slice(0, 30) });
+      // every video, the listing's own included, inside the window and the length (they skipped both before)
+      let videos = rankWinners([...listing, ...found], { days: window, maxSeconds });
+      // off-topic videos out: words the research says are not it, then Claude on the captions (the listing's own stay)
+      if (research) videos = await relevantWinners(d, videos, research, u);
+      videos = byViews(videos).slice(0, 30);
+      videos = await withCovers(d, videos, u);
+      res.json({ query: terms[0] ?? "", terms: research?.search ?? [], days: window, widened: window !== days, videos });
     } catch (e) { fail(res, e); }
   });
 
@@ -869,6 +933,27 @@ export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, pla
       const up = await sb.from("studio_assets").update({ probe: { cast_id: c.id, character: true } }).eq("id", id).eq("user_id", u);
       if (up.error) throw up.error;
       res.status(201).json({ asset_id: id, cast: c.id });
+    } catch (e) { fail(res, e); }
+  });
+
+  // research a product brought in before research existed (or again, when asked); the page calls it once per product
+  app.post("/api/studio/tiktok-shop/products/:id/research", async (req, res) => {
+    const u = await gate(req, res); if (!u) return;
+    try {
+      if (!UUID_RE.test(req.params.id)) throw new ShopStudioError("shop_product_not_found", "That product is not in your library", 404);
+      const sb = sbFn();
+      const img = await loadImage(sb, u, req.params.id);
+      if (!img.row.probe?.product) throw new ShopStudioError("shop_product_not_found", "That product is not in your library", 404);
+      const kit = img.row.probe.shop_kit ?? {};
+      if (kit.research?.v === RESEARCH_VERSION && req.body?.again !== true) return res.json({ product: await view(sb, u, img.row) });
+      const facts = normalFacts(img.row.probe.product);
+      const research = await researchProduct(d, { url: facts.source_url, title: kit.listing_title, text: kit.listing_text, facts, photo: { bytes: img.bytes, mediaType: img.mediaType } }, u);
+      const known = factsWithResearch(facts, research);
+      const { rank: _old, ...rest } = kit; // the format order is read again from the new facts
+      const probe = { ...img.row.probe, product: known, shop_kit: { ...rest, research } };
+      const up = await sb.from("studio_assets").update({ probe }).eq("id", img.row.id).eq("user_id", u);
+      if (up.error) throw up.error;
+      res.json({ product: await view(sb, u, { ...img.row, probe }) });
     } catch (e) { fail(res, e); }
   });
 
@@ -960,7 +1045,7 @@ export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, pla
       const brief = format.id === "custom" ? clean(b.brief, 1500) : "";
       if (format.id === "custom" && brief.length < 8) throw new ShopStudioError("shop_brief_required", "Say what you want the video to show");
       const castChoices = brief ? castFor({}).filter((c) => !!c.image).map((c) => ({ id: c.id, line: `${c.name}, ${c.gender}, ${c.age}: ${cutWords(c.look, 150)}` })) : undefined;
-      const out = await planVariants(d, { facts, format, seconds, count: brief ? 1 : Number(b.count) || 3, notes: clean(b.notes, 400) || null, people, speech: b.speech === false ? false : undefined, source, photo: { bytes: img.bytes, mediaType: img.mediaType }, brief: brief || null, castChoices }, u);
+      const out = await planVariants(d, { facts, format, seconds, count: brief ? 1 : Number(b.count) || 3, notes: clean(b.notes, 400) || null, people, speech: b.speech === false ? false : undefined, source, photo: { bytes: img.bytes, mediaType: img.mediaType }, brief: brief || null, castChoices, research: researchBrief(img.row.probe?.shop_kit?.research) }, u);
       res.json({ format: format.id, seconds, ...out });
     } catch (e) { fail(res, e); }
   });
