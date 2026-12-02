@@ -5,6 +5,7 @@
 import { creditValueFloor, creditsForCost, MARGIN_TARGET, type PlanLike } from "./studio-pricing.js";
 import type { GenOp } from "./composition.js";
 import { cameraPrompt } from "./studios-camera.js";
+import { anglePrompt } from "./studios-angle.js";
 
 export type Engine = "kling_o3" | "kling_40" | "kling_flash" | "wan_vace" | "seedance";
 export type Speed = "standard" | "fast";
@@ -39,7 +40,8 @@ export function engineFor(op: GenOp, speed: Speed = "standard"): Engine | null {
     case "brush": case "swap": case "location": case "restyle": return speed === "fast" ? "kling_flash" : "kling_o3";
     case "remove": return "kling_o3"; // round 2 tests VACE against it
     case "camera": return "seedance"; // the only engine that moved the camera through the space (CAMERA_ANGLE_RND.md §4-6)
-    default: return null; // angle, extend: not tested yet
+    case "angle": return "seedance"; // the view in words held lips and action in time; Kling copied (CAMERA_ANGLE_RND.md §14)
+    default: return null; // extend: not tested yet
   }
 }
 
@@ -56,7 +58,7 @@ export function quoteGen(op: GenOp, seconds: number, plans: PlanLike[], opts: { 
   const e = ENGINES[engine];
   const want = opts.res ?? (engine === "seedance" ? "480p" : "720p");
   const res: Res = e.res.includes(want) ? want : e.res[0];
-  if (seconds < (opts.pad && op !== "camera" ? PAD_FLOOR : e.minSec) - 1e-6) throw new GenError("too_short", `Pick at least ${e.minSec} seconds`);
+  if (seconds < (opts.pad && op !== "camera" && op !== "angle" ? PAD_FLOOR : e.minSec) - 1e-6) throw new GenError("too_short", `Pick at least ${e.minSec} seconds`);
   if (seconds > e.maxSec + 1e-6) throw new GenError("too_long", `Pick at most ${e.maxSec} seconds`);
   const usd = Math.round(e.usd(seconds, res) * 10000) / 10000;
   const credits = Math.max(1, creditsForCost(usd, creditValueFloor(plans), MARGIN_TARGET));
@@ -68,6 +70,7 @@ export function quoteGen(op: GenOp, seconds: number, plans: PlanLike[], opts: { 
 /** The words sent to the engine: the person's ask plus what must not change (the bake-off prompts that held). */
 export function genPrompt(op: GenOp, ask: string, hasText: boolean, opts: { firstFrame?: boolean } = {}): string {
   if (op === "camera") return cameraPrompt(ask, hasText, opts);
+  if (op === "angle") return anglePrompt(ask, hasText);
   const keep = `Keep everything else exactly the same: the people's faces, hair, hands and motion, the camera framing${hasText ? ", and any text on screen" : ""}.`;
   const lead: Partial<Record<GenOp, string>> = {
     relight: "Relight the shot:", location: "Move the scene to a new place:", swap: "Replace:", brush: "In the marked area:", remove: "Remove:", restyle: "Restyle the whole shot:",

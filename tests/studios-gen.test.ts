@@ -10,7 +10,8 @@ test("each op goes to the engine the bake-off picked", () => {
   assert.equal(engineFor("relight"), "kling_40");
   assert.equal(engineFor("relight", "fast"), "kling_40"); // Flash did not relight
   assert.equal(engineFor("camera"), "seedance"); // camera R&D round 2
-  assert.equal(engineFor("angle"), null);
+  assert.equal(engineFor("angle"), "seedance");
+  assert.equal(engineFor("extend"), null);
 });
 
 test("our cost matches the rates measured in the bake-off", () => {
@@ -40,7 +41,7 @@ test("a quote says when a range is billed as whole seconds, and refuses ranges o
   assert.equal(quoteGen("swap", 5, PLANS, { res: "1080p", speed: "fast" }).res, "720p"); // Flash is 720p only
   assert.throws(() => quoteGen("brush", 2, PLANS), (e: any) => e instanceof GenError && e.code === "too_short");
   assert.throws(() => quoteGen("brush", 16, PLANS), (e: any) => e.code === "too_long");
-  assert.throws(() => quoteGen("angle", 5, PLANS), (e: any) => e.code === "op_unavailable");
+  assert.throws(() => quoteGen("extend", 5, PLANS), (e: any) => e.code === "op_unavailable");
 });
 
 test("request bodies have the shape each engine accepts; ranges go at 24-30 fps", () => {
