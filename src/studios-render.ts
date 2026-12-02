@@ -6,7 +6,7 @@
 // in as one ASS filter (libass, the caption engine's renderer). Music and effects are laid at their times and dip
 // under speech by the same rule the browser preview plays (composition.ts duckAt). Pure: the arguments are built from
 // the doc and the media facts alone, so they are tested; the runner that calls ffmpeg lives elsewhere.
-import { end, length, mainTrack, resolveTakes, takeMedia, type AudioItem, type CompositionDoc, type Ease, type EditLayer, type Keyframe, type VideoItem } from "./composition.js";
+import { end, hardEdge, length, mainTrack, resolveTakes, takeMedia, type AudioItem, type CompositionDoc, type Ease, type EditLayer, type Keyframe, type VideoItem } from "./composition.js";
 import { ENC, layoutGraph } from "./edit-render.js";
 
 /** How long an AI layer eases in and out at its edges (the app's editor plays the same: EditingStudios LAYER_EASE). */
@@ -101,7 +101,7 @@ export type RenderPlan = { args: string[]; seconds: number; frame: { w: number; 
  * - `speech`: stretches of the output timeline with speech (composition.ts speechOnTimeline), for ducking.
  * - `assFilter`: the libass filter that draws text layers and captions on the finished frame, or null.
  */
-export function compositionArgs(doc: CompositionDoc, media: Record<string, MediaFacts>, out: string, opts: { speech?: Array<[number, number]>; assFilter?: string | null; level?: number } = {}): RenderPlan {
+export function compositionArgs(doc: CompositionDoc, media: Record<string, MediaFacts>, out: string, opts: { speech?: Array<[number, number]>; assFilter?: string | null; level?: number; /** cuts inside the footage, timeline seconds: an edit's edge on one switches cleanly */ cuts?: number[] } = {}): RenderPlan {
   const W = even(doc.canvas.w), H = even(doc.canvas.h), fps = Math.min(60, Math.max(12, Math.round(doc.canvas.fps || 30)));
   // a picked AI take plays its own picture; the sound stays the original range's (an edit may come back silent)
   const main = mainTrack(resolveTakes(doc))?.items ?? [];
@@ -141,8 +141,11 @@ export function compositionArgs(doc: CompositionDoc, media: Record<string, Media
     const real = doc.media[takeMedia(l.gen.take!)]?.seconds || l.to - l.from;
     const k = index.get(takeMedia(l.gen.take!))!, len = Math.max(0.04, Math.min(l.to - l.from, real - (l.skip ?? 0))), skip = l.skip ?? 0;
     // it eases in and out over LAYER_EASE at its edges (as the editor plays it), never at the video's very start or end
-    const ein = l.from > 1e-3 ? `,fade=t=in:st=${f3(l.from)}:d=${LAYER_EASE}:alpha=1` : "";
-    const eout = l.from + len < seconds - 1e-3 ? `,fade=t=out:st=${f3(l.from + len - LAYER_EASE)}:d=${LAYER_EASE}:alpha=1` : "";
+    // a layer shorter than two eases (a sliver at a window's edge) eases over half its length, so a fade never starts
+    // before the layer does (Dec 1 2026: a 0.04 s sliver gave fade st=-0.21 and ffmpeg refused the whole edit)
+    const ease = Math.min(LAYER_EASE, len / 2);
+    const ein = l.from > 1e-3 && !hardEdge(doc, l, l.from, opts.cuts) ? `,fade=t=in:st=${f3(l.from)}:d=${f3(ease)}:alpha=1` : "";
+    const eout = l.from + len < seconds - 1e-3 && !hardEdge(doc, l, l.from + len, opts.cuts) ? `,fade=t=out:st=${f3(l.from + len - ease)}:d=${f3(ease)}:alpha=1` : "";
     g.push(`[${k}:v]trim=start=${f3(skip)}:end=${f3(skip + len)},setpts=PTS-STARTPTS+${f3(l.from)}/TB,scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},fps=${fps},setsar=1,format=yuva420p${ein}${eout}[ly${j}]`);
     g.push(`[${video}][ly${j}]overlay=eof_action=pass:enable='between(t,${f3(l.from)},${f3(l.from + len - 0.001)})'[lo${j}]`);
     video = `lo${j}`;

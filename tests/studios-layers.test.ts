@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { apply, applyAll, duration, fromUpload, mainTrack, takeMedia, type CompositionDoc, type GenVersion } from "../src/composition.js";
+import { apply, applyAll, duration, fromUpload, hardEdge, mainTrack, takeMedia, type CompositionDoc, type GenVersion } from "../src/composition.js";
 import { applyJobs, checkGen, waitingJobs, windowDoc, withLayerVersion } from "../src/studios-gen-run.js";
 import { compositionArgs } from "../src/studios-render.js";
 
@@ -101,4 +101,38 @@ test("what a layer is made from: the pieces under its range, and a fingerprint t
   assert.equal(k, "e1:g1:1-3.5|e2:g2:3.5-5");
   assert.notEqual(belowKey(apply(d, { op: "set_layer", id: "e1", hidden: true }), top), k); // hiding an edit below changes it
   assert.equal(belowKey(d, { lane: 1, from: 7.5, to: 11 }), ""); // over the original only
+});
+
+test("a sliver of an edit below is left out of a window, and short layers never fade from before they start", () => {
+  // the Seoul film (Dec 1 2026): a camera range from 14.96 s over an edit below that ends at 15 s
+  let d = applyAll(fromUpload({ key: "u/a.mp4", bucket: "studio-uploads", seconds: 30, width: 1920, height: 1080, fps: 24, has_audio: true }),
+    [{ op: "add_layer", tool: "location", lane: 1, from: 10, to: 15 }, { op: "add_layer", tool: "brush", lane: 3, from: 15, to: 20 }, { op: "add_layer", tool: "camera", lane: 5, from: 14.96, to: 19.95 }]);
+  d = withTake(withTake(d, "e1", "g1"), "e2", "g2");
+  const w = windowDoc(d, d.layers!.find((l) => l.id === "e3")!);
+  assert.deepEqual(w.layers!.map((l) => l.id), ["e2"]); // the 0.04 s of e1 is not in it
+  // a short layer (0.3 s) eases over 0.15 s each way: no fade starts before 0
+  const short = { ...w, layers: [{ ...w.layers![0], from: 0.5, to: 0.8, skip: 0 }] } as CompositionDoc;
+  const facts = { m1: { path: "/m1.mp4", w: 1920, h: 1080, fps: 24, has_audio: true }, take_g2: { path: "/g2.mp4", w: 1920, h: 1080, fps: 24, has_audio: false } };
+  const fc = compositionArgs(short, facts, "/o.mp4").args.join(" ");
+  assert.match(fc, /fade=t=in:st=0\.5:d=0\.15:alpha=1,fade=t=out:st=0\.65:d=0\.15:alpha=1/);
+  assert.doesNotMatch(fc, /st=-/);
+});
+
+test("edits switch cleanly at cuts and at each other's edges, and ease only inside a shot (owner, Dec 1 2026)", () => {
+  // the Seoul film: relight 0-5 under nothing, angle and swap both 5-10, a camera 15-20 over a cut at 15; one mid-shot edit
+  let d = applyAll(fromUpload({ key: "u/a.mp4", bucket: "studio-uploads", seconds: 30, width: 1920, height: 1080, fps: 24, has_audio: true }),
+    [{ op: "add_layer", tool: "relight", lane: 0, from: 0, to: 5 }, { op: "add_layer", tool: "angle", lane: 1, from: 5, to: 10 }, { op: "add_layer", tool: "swap", lane: 2, from: 5, to: 10 },
+     { op: "add_layer", tool: "camera", lane: 0, from: 15, to: 20 }, { op: "add_layer", tool: "brush", lane: 0, from: 22, to: 24 }]);
+  for (const [l, g] of [["e1", "g1"], ["e2", "g2"], ["e3", "g3"], ["e4", "g4"], ["e5", "g5"]]) d = withTake(d, l, g);
+  const L = (id: string) => d.layers!.find((l) => l.id === id)!;
+  assert.equal(hardEdge(d, L("e1"), 5), true);           // relight ends where the angle starts
+  assert.equal(hardEdge(d, L("e2"), 10), true);          // the angle ends where the swap ends
+  assert.equal(hardEdge(d, L("e4"), 15), false);         // no edit there: only the cut makes it hard
+  assert.equal(hardEdge(d, L("e4"), 15, [5, 10, 15, 20, 25]), true);
+  assert.equal(hardEdge(d, L("e5"), 22, [5, 10, 15, 20, 25]), false); // mid-shot: eases
+  const facts: any = { m1: { path: "/m1.mp4", w: 1920, h: 1080, fps: 24, has_audio: true } };
+  for (const g of ["g1", "g2", "g3", "g4", "g5"]) facts[`take_${g}`] = { path: `/${g}.mp4`, w: 1920, h: 1080, fps: 24, has_audio: false };
+  const fc = compositionArgs(d, facts, "/o.mp4", { cuts: [5, 10, 15, 20, 25] }).args.join(" ");
+  const fades = fc.match(/(?<!a)fade=t=(in|out):st=[\d.]+/g) ?? [];
+  assert.deepEqual(fades, ["fade=t=in:st=22", "fade=t=out:st=23.75"]); // only the mid-shot edit eases
 });
