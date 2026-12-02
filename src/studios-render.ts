@@ -104,7 +104,13 @@ export type RenderPlan = { args: string[]; seconds: number; frame: { w: number; 
  * - `assFilter`: the libass filter that draws text layers and captions on the finished frame, or null.
  */
 export function compositionArgs(doc: CompositionDoc, media: Record<string, MediaFacts>, out: string, opts: { speech?: Array<[number, number]>; assFilter?: string | null; level?: number; /** cuts inside the footage, timeline seconds: an edit's edge on one switches cleanly */ cuts?: number[] } = {}): RenderPlan {
-  const W = even(doc.canvas.w), H = even(doc.canvas.h), fps = Math.min(60, Math.max(12, Math.round(doc.canvas.fps || 30)));
+  // the frame rate: the main video's own (measured on the file), else the canvas's, else 30. Uploads came in without
+  // one and the canvas defaulted to 30, so a 24 fps film rendered at 30: every 4th frame doubled, in exports and in the picture sent
+  // to the AI engines, which copied the stutter (Seoul film, Dec 2 2026: Swap and the temple every 4th frame still,
+  // Remove stacked on Swap every 2nd)
+  const firstVideo = (mainTrack(doc)?.items ?? []).find((i) => i.type === "video") as VideoItem | undefined;
+  const ownFps = firstVideo ? media[firstVideo.media]?.fps : null;
+  const W = even(doc.canvas.w), H = even(doc.canvas.h), fps = Math.min(60, Math.max(12, Math.round(ownFps || doc.canvas.fps || 30)));
   // a picked AI take plays its own picture; the sound stays the original range's (an edit may come back silent)
   const main = mainTrack(resolveTakes(doc))?.items ?? [];
   const heard = mainTrack(doc)?.items ?? [];

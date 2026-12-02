@@ -148,3 +148,16 @@ test("two edits that meet leave no frame between them on the output's frame grid
   assert.equal(win[0][1], win[1][0]);                         // the first ends where the second starts
   for (let n = Math.round(9.4 * 30); n <= Math.round(16.7 * 30); n++) { const t = n / 30; assert.ok(win.some(([a, b]) => t >= a && t <= b), `frame ${n} uncovered`); }
 });
+
+test("a project without a frame rate renders at its video's own rate, so a 24 fps film is never stretched to 30", () => {
+  // Seoul film, Dec 2 2026: the upload had no fps, the canvas fell back to 30 and every 4th frame was doubled
+  let d = applyAll(fromUpload({ key: "u/a.mp4", bucket: "studio-uploads", seconds: 10, width: 1920, height: 1080, fps: null as any, has_audio: true }), [{ op: "add_layer", tool: "swap", lane: 0, from: 2, to: 6 }]);
+  d = withTake(d, "e1", "g1");
+  const facts: any = { m1: { path: "/m1.mp4", w: 1920, h: 1080, fps: 24, has_audio: true }, take_g1: { path: "/g1.mp4", w: 1920, h: 1080, fps: 24, has_audio: false } };
+  const fc = compositionArgs(d, facts, "/o.mp4").args.join(" ");
+  assert.match(fc, /fps=24/); assert.doesNotMatch(fc, /fps=30/);
+  // the canvas said 30 (the old default): the file's own 24 still wins; a file that cannot be measured uses the canvas
+  assert.equal(d.canvas.fps, 30);
+  const unknown = { ...facts, m1: { ...facts.m1, fps: null } };
+  assert.match(compositionArgs(d, unknown, "/o.mp4").args.join(" "), /fps=30/);
+});

@@ -88,8 +88,8 @@ test("Generate cuts the piece at its own frame rate, holds the credits in an ins
     assert.equal(call.n, "studio_create_job");
     assert.equal(call.a.p_tool, "instrument");
     assert.equal(call.a.p_credits, version.credits);
-    assert.equal(call.a.p_options.endpoint, "kling-video/o3/video-edit");
-    assert.match(call.a.p_options.params.video_urls[0], /^https:\/\/signed\.example\/studio-outputs\/11111111-[^/]+\/studios\/p1\/range-g1-/);
+    assert.equal(call.a.p_options.endpoint, "kling-video/v4.0/video-edit"); // Kling 4.0 since Dec 2 2026
+    assert.match(call.a.p_options.params.video_url, /^https:\/\/signed\.example\/studio-outputs\/11111111-[^/]+\/studios\/p1\/range-g1-/);
     assert.match(call.a.p_options.params.prompt, /^Replace: the bottle becomes a red can\. Keep everything else exactly the same/);
     assert.deepEqual(call.a.p_options.studios, { project_id: "p1", item: "v2", version: "g1", op: "swap" });
     const cutKey = Object.keys(files).find((k) => k.includes("/range-g1-"))!;

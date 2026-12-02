@@ -5,7 +5,9 @@ import { PLANS } from "../src/studio.js";
 import { creditValueFloor } from "../src/studio-pricing.js";
 
 test("each op goes to the engine the bake-off picked", () => {
-  assert.equal(engineFor("brush"), "kling_o3");
+  assert.equal(engineFor("brush"), "kling_40");                   // Dec 2 2026: sharper and smoother than O3
+  assert.equal(engineFor("remove"), "kling_40");
+  assert.equal(engineFor("swap", "standard", true), "kling_o3");  // reference pictures: only O3 takes them
   assert.equal(engineFor("swap", "fast"), "kling_flash");
   assert.equal(engineFor("relight"), "kling_40");
   assert.equal(engineFor("relight", "fast"), "kling_40"); // Flash did not relight
@@ -34,13 +36,14 @@ test("every quote keeps at least 50 % margin at the cheapest credit", () => {
 
 test("a quote says when a range is billed as whole seconds, and refuses ranges out of bounds", () => {
   const q = quoteGen("brush", 4.4, PLANS);
-  assert.equal(q.engine, "kling_o3");
-  assert.equal(q.billed_note, "billed as 5 s"); // 4.4 s is sent as 4.71 s so Kling covers all of it; billed to the nearest second
+  assert.equal(q.engine, "kling_40");
+  assert.equal(q.billed_note, "billed as 5 s"); // Kling 4.0 bills whole seconds up
+  assert.equal(quoteGen("brush", 4.4, PLANS, { refs: true }).billed_note, "billed as 5 s"); // O3: 4.4 s is sent as 4.71 s so it covers all of it
   assert.equal(quoteGen("brush", 5, PLANS).billed_note, null);
   assert.equal(quoteGen("relight", 4.4, PLANS).billed_note, "billed as 5 s");
   assert.equal(quoteGen("swap", 5, PLANS, { res: "1080p", speed: "fast" }).res, "720p"); // Flash is 720p only
   assert.throws(() => quoteGen("brush", 2, PLANS), (e: any) => e instanceof GenError && e.code === "too_short");
-  assert.throws(() => quoteGen("brush", 16, PLANS), (e: any) => e.code === "too_long");
+  assert.throws(() => quoteGen("brush", 31, PLANS), (e: any) => e.code === "too_long"); // Kling 4.0 takes up to 30 s (O3: 15)
   assert.throws(() => quoteGen("extend", 5, PLANS), (e: any) => e.code === "op_unavailable");
 });
 
@@ -55,7 +58,7 @@ test("request bodies have the shape each engine accepts; ranges go at 24-30 fps"
 
 test("a short shot from a split edit is priced at the engine's minimum, padded; a camera move is not padded", () => {
   const q = quoteGen("swap", 1.2, PLANS, { pad: true });
-  assert.equal(q.billed_note, "billed as 3 s"); assert.equal(q.usd, 0.2835);
+  assert.equal(q.billed_note, "billed as 3 s"); assert.equal(q.usd, 0.4632); // Kling 4.0, 3 s
   assert.throws(() => quoteGen("swap", 1.2, PLANS), (e: any) => e.code === "too_short");
   assert.throws(() => quoteGen("swap", 0.2, PLANS, { pad: true }), (e: any) => e.code === "too_short");
   assert.throws(() => quoteGen("camera", 2, PLANS, { pad: true }), (e: any) => e.code === "too_short");
@@ -68,6 +71,6 @@ test("Kling O3 ranges are sent padded to its 8k+1 frames, so the take covers the
   assert.equal(klingO3Send(3), 3);                          // 72 frames: Kling gives back 73
   for (const s of [3, 3.4, 3.667, 3.875, 4.375, 4.792, 7.3, 12]) assert.ok(klingO3Send(s) >= s - 1e-9 && klingO3Send(s) - s < 8 / 24 + 1e-9, String(s));
   // the price is on what is sent, rounded to the second as before
-  assert.equal(quoteGen("swap", 3.875, PLANS).credits, 47);
-  assert.equal(quoteGen("swap", 5, PLANS).credits, 59);
+  assert.equal(quoteGen("swap", 3.875, PLANS, { refs: true }).credits, 47); // O3 (reference pictures)
+  assert.equal(quoteGen("swap", 5, PLANS, { refs: true }).credits, 59);
 });
