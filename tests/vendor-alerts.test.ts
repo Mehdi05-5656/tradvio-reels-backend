@@ -78,3 +78,24 @@ test("an alert that cannot be sent never throws", async () => {
   // mail off (no RESEND_API_KEY): a logged no-op, counted as handled
   assert.equal(await ownerAlert("y", "s", "t", 1000, { env: {}, log: quiet }), true);
 });
+
+test("ElevenLabs balance: an email once a day under 15 % left, nothing above it, and a note when the key cannot read it", async () => {
+  const { checkElevenLabs, elevenLabsBalance } = await import("../src/vendor-alerts.js");
+  resetAlertsForTests();
+  const mails: any[] = [];
+  const sub = (used: number, limit: number) => (async (url: string, init: any) => {
+    if (url.includes("resend")) { mails.push(JSON.parse(init.body)); return resp(200, { id: "m" }); }
+    return resp(200, { character_count: used, character_limit: limit, next_character_count_reset_unix: 1796774400 });
+  }) as any;
+  const env = { RESEND_API_KEY: "r", ELEVENLABS_API_KEY: "e" };
+  await checkElevenLabs({ env, log: quiet, fetch: sub(100_000, 1_800_000) });
+  assert.equal(mails.length, 0); assert.deepEqual(elevenLabsBalance(), { used: 100_000, limit: 1_800_000, resets: "2026-12-09" });
+  await checkElevenLabs({ env, log: quiet, fetch: sub(605_273, 607_544) }); await new Promise((r) => setTimeout(r, 0));
+  assert.equal(mails.length, 1); assert.match(mails[0].subject, /ElevenLabs credits are low \(2,271 of 607,544 left\)/);
+  await checkElevenLabs({ env, log: quiet, fetch: sub(605_273, 607_544) }); await new Promise((r) => setTimeout(r, 0));
+  assert.equal(mails.length, 1, "once a day");
+  const refused = (async (url: string, init: any) => { if (url.includes("resend")) { mails.push(JSON.parse(init.body)); return resp(200, { id: "m" }); } return resp(401, { detail: { status: "missing_permissions" } }); }) as any;
+  await checkElevenLabs({ env, log: quiet, fetch: refused }); await new Promise((r) => setTimeout(r, 0));
+  assert.equal(mails.length, 2); assert.match(mails[1].subject, /Can't read the ElevenLabs balance/);
+  await checkElevenLabs({ env: {}, log: quiet, fetch: sub(1, 2) }); // no key: nothing asked
+});

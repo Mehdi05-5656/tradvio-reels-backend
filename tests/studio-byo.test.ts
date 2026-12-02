@@ -146,11 +146,20 @@ test("connector: the in-chat tools are listed only when allowed; the start tool 
 
 test("only a few films written in a chat at once: the cap counts anyone's queued or running ones", async () => {
   const seen: any[] = [];
-  const sb = (count: number | null, error: any = null): any => ({ from: (t: string) => { const b: any = { select: (_c: string, o: any) => { seen.push([t, o]); return b; }, eq: (k: string, v: any) => { seen.push([k, v]); return b; }, in: (k: string, v: any) => { seen.push([k, v]); return b; }, then: (ok: any) => Promise.resolve({ count, error }).then(ok) }; return b; } });
+  const sb = (count: number | null, error: any = null): any => ({ from: (t: string) => { const b: any = { select: (_c: string, o: any) => { seen.push([t, o]); return b; }, eq: (k: string, v: any) => { seen.push([k, v]); if (k === "progress->>parked") b.parked = true; return b; }, in: (k: string, v: any) => { seen.push([k, v]); return b; }, then: (ok: any) => Promise.resolve(b.parked ? { count: 0, error: null } : { count, error }).then(ok) }; return b; } });
   assert.equal(byoMaxLive({}), 2); assert.equal(byoMaxLive({ STUDIO_STORY_BYO_MAX_LIVE: "3" }), 3); assert.equal(byoMaxLive({ STUDIO_STORY_BYO_MAX_LIVE: "0" }), 2);
   assert.equal(await byoBusy(sb(1), {}), false); assert.equal(await byoBusy(sb(2), {}), true); assert.equal(await byoBusy(sb(2), { STUDIO_STORY_BYO_MAX_LIVE: "3" }), false);
   assert.equal(await byoBusy(sb(null, { message: "down" }), {}), false, "a count that cannot be read does not stop anyone");
   assert.ok(seen.some(([k, v]) => k === "options->story->>byo" && v === "true") && seen.some(([k, v]) => k === "status" && Array.isArray(v) && v.includes("queued") && v.includes("running")));
+});
+
+test("a parked in-chat film does not hold a place under the cap (Dec 1 2026: two parked films refused everyone)", async () => {
+  // fake client: the plain count is `all`, the count filtered on progress->>parked = true is `parked`
+  const sb = (all: number, parked: number, parkedError: any = null): any => ({ from: () => { let isParked = false; const b: any = { select: () => b, in: () => b, eq: (k: string) => { if (k === "progress->>parked") isParked = true; return b; }, then: (ok: any) => Promise.resolve(isParked ? { count: parked, error: parkedError } : { count: all, error: null }).then(ok) }; return b; } });
+  assert.equal(await byoBusy(sb(2, 2), {}), false, "two parked films: nothing is making a film, a new one may start");
+  assert.equal(await byoBusy(sb(3, 1), {}), true, "two live films + one parked: at the cap");
+  assert.equal(await byoBusy(sb(3, 2), {}), false);
+  assert.equal(await byoBusy(sb(2, 0, { message: "down" }), {}), true, "the parked count failing falls back to counting everything");
 });
 
 // Nov 29 2026: a film whose chat went quiet before writing its scene is parked (migrations/2026_11_29_byo_park.sql);
