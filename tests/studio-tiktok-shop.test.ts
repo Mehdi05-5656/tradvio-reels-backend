@@ -315,3 +315,13 @@ test("a TikTok Shop video is charged even when the product check says it changed
   assert.equal(creditsCharged({ look: "kitchen" }, [{ ok: false }], 40), 0);
   assert.equal(creditsCharged({}, [], 12), 12);
 });
+
+test("the person stays the same in every shot and suits the product; a remake keeps the same kind of person (owner, Dec 1 2026)", async () => {
+  const p = compilePrompt({ ...variant, person: "Man in his 30s, medium brown hair" }, facts, formatById("remake")!, 15, { remake: true, withVideo: true, cast: false, refs: 2 });
+  assert.match(p, /same hair length, colour and amount/); assert.match(p, /never adds hair/); assert.ok(p.length <= 2000);
+  assert.doesNotMatch(compilePrompt({ ...variant, person: "hands only" }, facts, formatById("pov")!, 10, { remake: false, withVideo: false, cast: false, refs: 1 }), /same hair length/);
+  let sent: any = null;
+  await planVariants({ env: {}, claude: async (b) => { sent = b; return { variants: [variant] }; } }, { facts, format: formatById("remake")!, seconds: 15, count: 1, notes: null, source: { frames: [Buffer.from("a")], words: "", seconds: 15 }, photo: null }, "u");
+  assert.match(sent.system, /enough hair on top to style/);
+  assert.match(JSON.stringify(sent.messages[0].content), /same kind of person as in it \(same gender/);
+});

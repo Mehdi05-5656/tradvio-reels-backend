@@ -330,6 +330,7 @@ const PLAN_SYSTEM = `You plan TikTok Shop videos for affiliates and sellers. Eac
 Rules:
 - The product must stay exactly as in the photos: same shape, size, colour, label and count. Never describe it as bigger, glowing, or doing something it can't.
 - Every variant is clearly different from the others: a different person, a different place, a different first shot and a different hook. A batch must never look like copies.
+- The person suits the product: someone it really works on (a hair styling product: a person with enough hair on top to style; a beard oil: a beard). Write their hair length, colour and amount plainly: it stays the same from the first shot to the last.
 - The person: everyday people, believable for the product's buyer. Never a doctor, nurse, dentist, pharmacist, lab coat, scrubs, stethoscope or any uniform of authority, and never a real or famous person.
 - Words spoken are a presenter's: "this…", "look at…", "here's why…". Never "I've used this for weeks" or a personal result.
 - The hook is the most important line: 3-8 words, makes the viewer stop (curiosity, surprise, a bold but true claim about what it does).
@@ -372,7 +373,7 @@ export async function planVariants(deps: Deps & { claude?: (body: any) => Promis
     p.notes ? `The seller's notes (follow them unless they break a rule): ${p.notes}` : null,
   ].filter(Boolean).join("\n") });
   if (p.source) {
-    content.push({ type: "text", text: `The winning video to remake (${Math.round(p.source.seconds)} s; ${p.source.frames.length} frames, one a second, in order). Keep its beats, pacing and framing, compressed to ${p.seconds} s. Change the person, the room and every word.` });
+    content.push({ type: "text", text: `The winning video to remake (${Math.round(p.source.seconds)} s; ${p.source.frames.length} frames, one a second, in order). Keep its beats, pacing, framing and concept, compressed to ${p.seconds} s. Keep the same kind of person as in it (same gender, a similar age, hair and style) but a different face; change the room and every word. Each variant stays as close to the winner as it can.` });
     for (const b of p.source.frames) content.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: b.toString("base64") } });
     content.push({ type: "text", text: p.source.words ? `What is said in it: "${p.source.words.slice(0, 1500)}". Write new words with the same job (hook, proof, call to action); never reuse its sentences.` : "Nobody speaks in it." });
   }
@@ -438,6 +439,8 @@ export function compilePrompt(v: ShopVariant, facts: ProductFacts, format: ShopF
   const refs = o.cast ? `the other ${Math.max(1, o.refs)} reference image${o.refs === 1 ? "" : "s"}` : `the ${o.refs > 1 ? `${o.refs} reference images` : "reference image"}`;
   const intro = `Create a ${seconds}-second, 9:16 photorealistic smartphone UGC video${o.remake && o.withVideo ? " matching the reference video's shot order, framing and quick hard cuts" : ", handheld, with quick hard cuts between beats"}.`;
   const recipe = format.id === "remake" ? "" : format.recipe;
+  // owner, Dec 1 2026: a hair clay video began with a buzz cut and ended with long thick hair (the winner's hair leaked in)
+  const same = v.person === "hands only" ? null : "The person looks the same in every shot: same face, same hair length, colour and amount, same clothes; the product only changes what it really changes (a styling product restyles the hair they already have and never adds hair).";
   const keep = `Preserve the EXACT product from ${refs}: ${product}. Same shape, size, proportions, colour, material, label text and count in every shot; never invent text, logos, glow or extra products.`;
   const said = v.line ? `Spoken to camera, in a natural, upbeat American voice, clearly: "${v.line}"` : "Nobody speaks.";
   // each level shortens the parts around the beats a little more; the beats take the room that is left, down to minBeat
@@ -458,7 +461,7 @@ export function compilePrompt(v: ShopVariant, facts: ProductFacts, format: ShopF
       ? `${sound} Natural practical movement, realistic contact and gravity, consistent product geometry. No captions, no subtitles, no on-screen text, no watermark, no end card.`
       : `${sound} Realistic movement and contact. No captions, on-screen text, watermark or end card.`;
     const head = [intro, recipe ? cutSentences(recipe, k.recipe) : ""].filter(Boolean).join(" ");
-    return [head, who, `Setting: ${end(cutWords(v.setting, k.setting))}.`, keep, used, beats, said, tail].filter(Boolean).join("\n\n");
+    return [head, who, same, `Setting: ${end(cutWords(v.setting, k.setting))}.`, keep, used, beats, said, tail].filter(Boolean).join("\n\n");
   };
   const lens = v.beats.map((b) => b.shot.length);
   for (const k of levels) {
