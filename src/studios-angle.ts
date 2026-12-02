@@ -46,6 +46,17 @@ const SIZE: Record<ShotSize, string> = {
 /** What must stay: everything but where the camera stands (Reshoot's words that held the lips in time). */
 export const KEEP_ANGLE = "Keep the person's face, hair, body and clothes exactly the same, and their lip movements, mouth shapes, words, expressions, gestures and head movements in exactly the same timing as the source. The place, every object and the light and colours stay the same. Only the camera position changes. No new objects, people or text.";
 
+/** Which way the face points in the new picture. The side in words alone flipped once in four left views (the hover
+ *  clip, Dec 1 2026): the person's left is the picture's right, and the engine sometimes took "left" as the picture's.
+ *  A camera on the person's left sees their left cheek, so they face the LEFT edge of the frame (and the reverse). */
+export function facing(v: AngleView): string {
+  const s = Math.sin((v.az * Math.PI) / 180); // > 0: the camera is on their right
+  if (Math.abs(s) < 0.3 || v.el >= 80) return "";
+  const edge = s > 0 ? "right" : "left";
+  return v.az > 90 && v.az < 270
+    ? ` In the new picture we see them from behind, turned toward the ${edge === "left" ? "right" : "left"} edge of the frame.`
+    : ` In the new picture their face points toward the ${edge === "left" ? "left" : "right"} edge of the frame, and we see their ${edge === "left" ? "left" : "right"} cheek.`;
+}
 /** The ask is "<view>" or "<view>:<size>" (from the grid), else the person's own words for the view. */
 export function parseAngleAsk(ask: string): { view: AngleView | null; size: ShotSize; words: string } {
   const [id, size] = ask.trim().split(":");
@@ -56,6 +67,6 @@ export function parseAngleAsk(ask: string): { view: AngleView | null; size: Shot
 
 export function anglePrompt(ask: string, hasText: boolean): string {
   const a = parseAngleAsk(ask);
-  const where = a.view ? `The camera has ${a.words}.` : `The new camera position: ${a.words.replace(/\.?$/, ".")}`;
+  const where = a.view ? `The camera ${a.words.startsWith("moved") ? "has" : "is"} ${a.words}.${facing(a.view)}` : `The new camera position: ${a.words.replace(/\.?$/, ".")}`;
   return `Re-film this exact clip from a new camera angle. ${where} ${SIZE[a.size]} The camera stays still in that new position for the whole clip. ${KEEP_ANGLE}${hasText ? " Any text on screen stays as it is." : ""}`.replace(/\s+/g, " ").trim();
 }

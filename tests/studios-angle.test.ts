@@ -33,3 +33,11 @@ test("Change angle runs on Seedance as one shot, priced like Move camera, withou
   assert.equal(genPrompt("angle", "low", false), anglePrompt("low", false));
   assert.equal(genBody("seedance", "https://v", "P", q).image_urls, undefined);
 });
+
+test("the views say which way the face points in the picture (a camera on their left sees their left cheek)", () => {
+  assert.match(anglePrompt("34left", false), /face points toward the left edge of the frame, and we see their left cheek/);
+  assert.match(anglePrompt("profileright", false), /toward the right edge .* right cheek/);
+  assert.match(anglePrompt("otsright", false), /The camera is behind the person's right shoulder.*from behind, turned toward the left edge/);
+  assert.doesNotMatch(anglePrompt("front", false), /edge of the frame/);
+  assert.doesNotMatch(anglePrompt("topdown", false), /edge of the frame/);
+});
