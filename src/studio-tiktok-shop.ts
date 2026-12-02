@@ -255,9 +255,10 @@ export async function withCovers(deps: Deps, list: WinnerVideo[], userId: string
   const now = Date.now();
   const need = list.filter((v) => !v.cover && !(COVERS.get(v.id) && now - COVERS.get(v.id)!.at < 6 * 3600_000)).slice(0, 12);
   await Promise.all(need.map(async (v) => {
-    const body = await scrape(deps, `/v2/tiktok/video?url=${encodeURIComponent(v.url)}&trim=true`, "shop_cover", userId).catch(() => null);
+    // never holds the page: a cover that takes longer than 8 s is skipped this time (the card says "Tap to watch")
+    const body = await Promise.race([scrape(deps, `/v2/tiktok/video?url=${encodeURIComponent(v.url)}&trim=true`, "shop_cover", userId).catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), 8000))]);
     const got = body ? videosIn(body, v.from).find((x) => x.id === v.id) ?? videosIn(body, v.from)[0] : null;
-    COVERS.set(v.id, { cover: got?.cover ?? null, at: now });
+    if (body) COVERS.set(v.id, { cover: got?.cover ?? null, at: now }); // a timeout is tried again next search
   }));
   const out = list.map((v) => (v.cover ? v : { ...v, cover: COVERS.get(v.id)?.cover ?? null }));
   if (need.length) deps.log?.(`[tiktok-shop] covers ${JSON.stringify({ asked: need.length, filled: need.filter((v) => COVERS.get(v.id)?.cover).length })}`);
