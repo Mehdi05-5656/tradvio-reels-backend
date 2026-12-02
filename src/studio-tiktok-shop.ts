@@ -747,6 +747,17 @@ export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, pla
     if (!shopStudioEnabled(env) || (!shopStudioOpen(env) && !(await isStudioAdmin(req, sbFn(), env)))) { res.status(404).json({ error: "not_found" }); return null; }
     return u;
   };
+  // the routes that spend our money before any credit is (the TikTok reader, product research, the format order, the
+  // winners search, plans): a Clone8 plan first, like every run (owner rules: non-payers run nothing; margin floor). The
+  // page shows the plans dialog on "subscription_required" (src/lib/api.ts). Admins are never stopped.
+  const paid = async (req: Request, res: Response): Promise<string | null> => {
+    const u = await gate(req, res); if (!u) return null;
+    if (await isStudioAdmin(req, sbFn(), env)) return u;
+    const c = await sbFn().from("studio_customers").select("status").eq("user_id", u).maybeSingle();
+    if (!c.error && c.data && ["active", "trialing"].includes(String(c.data.status))) return u;
+    res.status(409).json({ error: "subscription_required", detail: "TikTok Shop Studio comes with a Clone8 plan. Pick a plan to start." });
+    return null;
+  };
   const fail = (res: Response, e: any) => {
     const code = e?.code ?? null;
     if (e instanceof ShopStudioError || e instanceof ShopError || (code && typeof e?.status === "number")) return res.status(e.status).json({ error: code, detail: e.message });
@@ -797,7 +808,7 @@ export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, pla
 
   // a TikTok Shop link: its photos into the library, Claude reads the first, its videos kept as winners (one read, ours)
   app.post("/api/studio/tiktok-shop/products", async (req, res) => {
-    const u = await gate(req, res); if (!u) return;
+    const u = await paid(req, res); if (!u) return;
     const url = clean(req.body?.url, 1000);
     if (!safeUrl(url) || !isTikTokShopUrl(url)) return res.status(400).json({ error: "shop_link_invalid", detail: "Paste a TikTok Shop product link (Share › Copy link on the product)" });
     try {
@@ -862,7 +873,7 @@ export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, pla
 
   // winners for a product: its listing's videos, plus a search for shoppable videos (last 7 days, 30 s or less)
   app.post("/api/studio/tiktok-shop/find", async (req, res) => {
-    const u = await gate(req, res); if (!u) return;
+    const u = await paid(req, res); if (!u) return;
     try {
       const sb = sbFn();
       const id = String(req.body?.product ?? "");
@@ -901,7 +912,7 @@ export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, pla
 
   // a winner into the library (a TikTok link; our cost), so it can be read and used as the remake's reference
   app.post("/api/studio/tiktok-shop/source", async (req, res) => {
-    const u = await gate(req, res); if (!u) return;
+    const u = await paid(req, res); if (!u) return;
     const url = clean(req.body?.url, 600);
     if (!safeUrl(url) || !/^https:\/\/([a-z]+\.)?tiktok\.com\//i.test(url)) return res.status(400).json({ error: "shop_source_invalid", detail: "Paste a TikTok video link" });
     try {
@@ -942,7 +953,7 @@ export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, pla
 
   // research a product brought in before research existed (or again, when asked); the page calls it once per product
   app.post("/api/studio/tiktok-shop/products/:id/research", async (req, res) => {
-    const u = await gate(req, res); if (!u) return;
+    const u = await paid(req, res); if (!u) return;
     try {
       if (!UUID_RE.test(req.params.id)) throw new ShopStudioError("shop_product_not_found", "That product is not in your library", 404);
       const sb = sbFn();
@@ -963,7 +974,7 @@ export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, pla
 
   // the order the formats are shown in for a product (Claude once, kept on the product; [] = the page's own order)
   app.get("/api/studio/tiktok-shop/products/:id/order", async (req, res) => {
-    const u = await gate(req, res); if (!u) return;
+    const u = await paid(req, res); if (!u) return;
     res.setHeader("Cache-Control", "private, no-store");
     try {
       if (!UUID_RE.test(req.params.id)) throw new ShopStudioError("shop_product_not_found", "That product is not in your library", 404);
@@ -1028,7 +1039,7 @@ export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, pla
 
   // the plan: 1-6 variants, free (Claude and the speech-to-text are ours)
   app.post("/api/studio/tiktok-shop/plan", async (req, res) => {
-    const u = await gate(req, res); if (!u) return;
+    const u = await paid(req, res); if (!u) return;
     try {
       const sb = sbFn(), b = req.body ?? {};
       const format = formatById(b.format);
