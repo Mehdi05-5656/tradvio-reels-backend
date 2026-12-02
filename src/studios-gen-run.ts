@@ -139,7 +139,7 @@ export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc,
   const { item, layer, op, ask, speed, res, refs } = checkGen(comp, raw);
   const seconds = layer ? layer.to - layer.from : item!.out - item!.in;
   if (layer) { const why = oneShotProblem(comp, layer, op); if (why) throw Object.assign(new GenError("crosses_cut", why), { status: 422 }); }
-  const q = quoteGen(op, seconds, plans, { res, speed, pad: !!layer });
+  const q = quoteGen(op, seconds, plans, { res, speed, pad: !!layer, refs: refs.length > 0 });
   // a shot shorter than the engine's minimum is sent padded to it and trimmed back after
   // Kling O3 cuts the end off a range that is not 8k+1 frames long, so it is sent padded to that (klingO3Send)
   const minPad = ENGINES[q.engine].minSec > seconds + 1e-6 ? ENGINES[q.engine].minSec : 0;
