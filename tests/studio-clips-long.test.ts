@@ -151,7 +151,7 @@ function longDeps(seconds: number, o: { failSection?: boolean } = {}) {
   const seen = { sound: 0, captions: 0, scan: 0, decide: 0, scribe_s: 0, sections: 0, cuts: [] as any[], download: 0 };
   const PIECES = Array.from({ length: Math.ceil(seconds / 1800) }, (_, k) => ({ start: k * 1800 + (k ? 0.001 : 0), end: Math.min(seconds, (k + 1) * 1800 + 0.001) }));
   const deps: any = {
-    env: ENV, plans: PLANS, log: () => {}, meta: metaOf(seconds), soundWaits: [1, 1, 1, 1], tmpUsed: async () => 0,
+    env: ENV, plans: PLANS, log: () => {}, meta: metaOf(seconds), soundWaits: [1, 1, 1, 1], captionWaits: [1, 1, 1], tmpUsed: async () => 0,
     download: async () => { seen.download++; throw new Error("a long run never fetches the whole video"); },
     captions: async (_u: string, target: string) => { seen.captions++; const f = `${target}.en-orig.json3`; await writeFile(f, JSON.stringify(captionsJson(seconds))); return f; },
     sound: async (_u: string, t: string) => { seen.sound++; await writeFile(`${t}.webm`, Buffer.alloc(1000)); return `${t}.webm`; },
@@ -247,6 +247,20 @@ test("long clips: samples for a long video without captions: the heatmap's peaks
   const r = regionsFrom(c, { budget: LONG.heard_budget_seconds, pad: LONG.region_pad, max: LONG.region_max, duration: 12 * 3600 });
   assert.ok(r.reduce((a, x) => a + (x.end - x.start), 0) <= LONG.heard_budget_seconds + 15);
   assert.ok(r.some((x) => x.start <= 30000 && x.end > 30000) && r.some((x) => x.start < 30400 && x.end >= 30400), "the most-replayed stretch is heard (in two overlapping parts)");
+});
+
+test("long clips: YouTube refusing its captions every try: the backup transcript stands in and the run goes on", async () => {
+  const S = 4 * 3600 + 1000, sb = newSb(), { deps, seen } = longDeps(S);
+  const { LinkError } = await import("../src/studio-youtube.js");
+  let tries = 0;
+  deps.captions = async () => { tries++; throw new LinkError("link_blocked", "Sign in to confirm you're not a bot"); };
+  deps.transcript = async () => Array.from({ length: Math.floor(S / 18) }, (_, i) => ({ start: i * 18, end: i * 18 + 18, text: `line ${i} with nine words here and there now.` }));
+  assert.equal(await runClipsJob(sb, deps, JOB(S) as any), "done");
+  assert.equal(tries, 4, "four tries on fresh sessions first");
+  assert.ok(seen.scan > 0 && seen.cuts.length === 4);
+  const sb2 = newSb(), d2 = longDeps(S);
+  d2.deps.captions = deps.captions; d2.deps.transcript = async () => null;
+  assert.equal(await runClipsJob(sb2, d2.deps, JOB(S) as any), "clips_youtube_refused", "no backup either: another attempt later, nothing charged");
 });
 
 test("long clips: a video whose skim finds nothing (hours of music) ends as 'nothing stands out', nothing heard or charged", async () => {

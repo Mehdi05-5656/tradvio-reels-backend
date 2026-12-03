@@ -275,6 +275,16 @@ export function parseCaptions(j: any): { words: TimedWord[]; events: AudioEvent[
   for (let i = 0; i < words.length; i++) words[i].end = r2(Math.max(words[i].start + 0.1, Math.min(words[i].start + 1.2, words[i + 1]?.start ?? words[i].start + 0.5)));
   return { words, events };
 }
+/** Timed segments (the backup transcript source, a time per line) as words spread across each line. */
+export function wordsFromSegments(segs: Array<{ start: number; end: number; text: string }>): TimedWord[] {
+  const out: TimedWord[] = [];
+  for (const g of segs) {
+    const ws = String(g.text ?? "").replace(/\[[^\]]+\]/g, " ").split(/\s+/).filter(Boolean);
+    const span = Math.max(0.3, Number(g.end) - Number(g.start)), step = span / Math.max(1, ws.length);
+    ws.forEach((w, i) => out.push({ text: w, start: r2(Number(g.start) + i * step), end: r2(Number(g.start) + (i + 1) * step), speaker: null }));
+  }
+  return out.sort((a, b) => a.start - b.start);
+}
 export type Cand = { start: number; end: number; score: number; from: "scan" | "loud" | "tag" | "heat" | "grid" };
 export type Region = { k: number; start: number; end: number };
 /** The stretches to hear: the candidates in order (the scan's by score, then the loud peaks, the reaction tags and the
@@ -322,12 +332,14 @@ export async function longCaptions(c: LongCtx): Promise<{ words: TimedWord[]; ev
   if (kept && Array.isArray(kept.words) && Date.now() - Number(kept.at) < LONG.heard_days * 86400_000) return { words: kept.words, events: kept.events ?? [], bytes: 0 };
   const target = join(c.dir, "captions");
   let file: string | null = null, last: any = null;
-  for (let i = 0; i < 3; i++) {
+  // (a refusal now and then is normal through the proxy; four tries on fresh sessions, the last a minute later)
+  const waits = [5_000, 20_000, 60_000];
+  for (let i = 0; i <= waits.length; i++) {
     try { file = await (c.deps.captions ? c.deps.captions(c.url, target) : youtubeCaptions(c.url, target, { env: c.env, fetch: c.deps.fetch, signal: c.job.signal, fresh: i > 0 })); last = null; break; } catch (e: any) {
       last = e;
       if (e?.code === "link_stopped" || c.job.signal?.aborted) throw new LongError("lease_lost", "lease lost", 409, false);
       if (e instanceof LinkError && e.code === "link_no_media") throw new LongError("link_no_media", e.message, 422, false);
-      await sleep([3_000, 10_000][i] ?? 10_000);
+      if (i < waits.length) await sleep((c.deps as any).captionWaits?.[i] ?? waits[i]);
     }
   }
   if (last) throw new LongError("clips_youtube_refused", `YouTube would not let our servers read this video just now (${String(last?.message ?? last).slice(0, 80)})`, 502, true);

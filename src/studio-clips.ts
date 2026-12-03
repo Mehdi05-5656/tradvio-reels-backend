@@ -36,7 +36,7 @@ import { dav1dReady, youtubeAudio, youtubeDownload, youtubeId, youtubeInfo, yout
 import { noteScrapeCreators } from "./vendor-alerts.js";
 import { checkUpload } from "./studio-limits.js";
 import { claimJob } from "./studio-leases.js";
-import { LONG, LongError, longClipsOn, isLongRun, longSound, longClipSound, dropLongSound, sweepLongSound, longCaptions, longLoudness, longTranscribe, sampleCands, regionsFrom, hearRegions, keptRegionSound, type Cand, type Piece, type LongCtx } from "./studio-clips-long.js";
+import { LONG, LongError, longClipsOn, isLongRun, longSound, longClipSound, dropLongSound, sweepLongSound, longCaptions, longLoudness, longTranscribe, sampleCands, wordsFromSegments, regionsFrom, hearRegions, keptRegionSound, type Cand, type Piece, type LongCtx } from "./studio-clips-long.js";
 
 // ---------------------------------------------------------------------------------------------------
 // Rules and prices
@@ -1628,7 +1628,16 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
           // stretches are heard by Scribe; Opus then decides on those below, as for any video. Never the captions-and-
           // upload route (a video this long cannot be uploaded instead)
           await renew(sb, job, { message: "Reading the captions" });
-          let cap0 = await longCaptions(lc());
+          let cap0: { words: TimedWord[]; events: AudioEvent[]; bytes: number };
+          try { cap0 = await longCaptions(lc()); } catch (e: any) {
+            // YouTube refused our servers its captions every try (Dec 3 2026, a Spanish show, nine refusals): the backup
+            // source's transcript (a time a line) stands in; the sound and the clips still come from YouTube
+            if (!(e instanceof LongError && e.code === "clips_youtube_refused")) throw e;
+            const segs = await (deps.transcript ?? ((x: string) => youtubeTranscript(deps, x)))(o.url).catch(() => null);
+            if (!segs?.length) throw e;
+            log(`[clips-long] captions refused; the backup transcript instead ${JSON.stringify({ job: job.id, lines: segs.length })}`);
+            cap0 = { words: wordsFromSegments(segs), events: [], bytes: 0 };
+          }
           const withSound = seconds <= LONG.sound_max_seconds;
           // no captions: up to 8 hours its sound (fetched anyway) is written down by Groq instead; over 8 hours, only its
           // most-replayed parts and samples across it are heard (same price; the run says so)
