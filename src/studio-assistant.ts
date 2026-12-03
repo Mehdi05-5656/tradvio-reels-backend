@@ -6,6 +6,7 @@
 // The model is Claude (Anthropic Messages API, tool use). It knows only what studio-knowledge.ts tells it: the live
 // tools, prices, catalog and the person's own library. It never starts work: propose_plan returns a priced plan to
 // the person; confirm is a separate route the interface calls on their click.
+import { walletOf } from "./studio-team.js";
 import { claudeBody } from "./claude-body.js";
 import { expandTikTok, isTikTokPhoto, isTikTokSound } from "./tiktok-link.js";
 export { expandTikTok };
@@ -286,10 +287,11 @@ export async function claude(deps: AssistantDeps, body: Record<string, any>, onT
 // Knowledge for this person
 // ---------------------------------------------------------------------------------------------------
 async function userContext(sb: SupabaseClient, u: string): Promise<{ user: KnowledgeUser; assets: any[]; memory: MemoryNote[] }> {
+  const wallet = await walletOf(sb, u); // on a Business team the credits are the team's pool (studio-team.ts)
   const [assets, cust, bal, jobs, mem, cols] = await Promise.all([
     sb.from("studio_assets").select("id,kind,name,object_key,probe,status,bytes,collection_id").eq("user_id", u).eq("status", "ready").order("created_at", { ascending: false }).limit(120),
     sb.from("studio_customers").select("plan_id,status,parallel_jobs,onboarding").eq("user_id", u).maybeSingle(),
-    sb.rpc("studio_balance", { p_user: u }),
+    sb.rpc("studio_balance", { p_user: wallet }),
     sb.from("studio_jobs").select("id,tool,status,options,asset_id,created_at").eq("user_id", u).order("created_at", { ascending: false }).limit(8),
     sb.from("studio_assistant_memory").select("id,note,created_at").eq("user_id", u).order("created_at", { ascending: true }).limit(MEMORY_LIMIT),
     sb.from("studio_collections").select("id,name,kind,status").eq("user_id", u).order("created_at", { ascending: false }).limit(25),

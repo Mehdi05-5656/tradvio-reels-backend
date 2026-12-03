@@ -37,6 +37,7 @@ import { checkUnsubscribeToken } from "./studio-mail.js";
 import { finishedRecord, managedFit, partialRecord, signupInsights } from "./studio-onboarding.js";
 import { recordEvent, recordHomePick, recordPageViews } from "./studio-events.js";
 import { registerBlindSpots, cancelContext } from "./blind-spots.js";
+import { onTeam, registerTeam, syncTeam, teamSummary, teamsOn } from "./studio-team.js";
 import { BUSINESS_ID, businessCatalog, businessGate, businessMetadata, businessOfSubscription, businessPlan, businessPriceData, businessUpdateCredits, ensureBusinessProduct, invoiceChargesBusiness, isBusinessTier, registerBusiness } from "./studio-business.js";
 import { isStudioAdmin } from "./studio-admin-auth.js";
 import { noteCountry } from "./studio-geo.js";
@@ -491,6 +492,8 @@ async function applySubscription(sb: SupabaseClient, userId: string, sub: any) {
     p_credits_per_period: s.plan?.credits ?? 0, p_parallel: s.plan?.parallel ?? 1,
   });
   if (r.error) throw r.error;
+  // people seated on this account follow its plan: on while it holds a live Business plan, off when it does not
+  try { await syncTeam(sb, userId); } catch (e: any) { console.error(`[team] ALERT could not sync the team of ${userId}: ${String(e?.message ?? e).slice(0, 160)}`); }
   // extra social accounts follow the subscription's item (best effort: the route also writes it, and the next event syncs)
   try {
     const seats = await sb.from("studio_customers").update({ social_extra: Math.min(100, s.social_extra) }).eq("user_id", userId);
@@ -648,11 +651,12 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
   const fail = (res: Response, e: any) => {
     if (e instanceof StudioError || e instanceof InstrumentError || e instanceof PresetError || e instanceof LookError || e instanceof ProductError || e instanceof HookError || e instanceof AdError || e instanceof ShopStudioError || e instanceof ClipsError || e instanceof KageError || e instanceof KageMotionError || e instanceof StoryError || e instanceof LongformError || e instanceof MotivationError) return res.status(e.status).json({ error: e.code, detail: e.message });
     const msg = String(e?.message ?? e);
-    const named = msg.match(/\b(subscription_required|insufficient_credits|too_many_jobs|asset_not_ready|job_not_found|job_not_cancelable|promo_unknown|promo_expired|promo_exhausted|promo_already_used|invalid_credits)\b/);
+    const named = msg.match(/\b(subscription_required|insufficient_credits|too_many_jobs|asset_not_ready|job_not_found|job_not_cancelable|promo_unknown|promo_expired|promo_exhausted|promo_already_used|invalid_credits|member_limit_reached)\b/);
     // the no-plan answer carries words too: build 12 of the iPhone app shows `detail` under the button as it is
     if (named?.[1] === "subscription_required") return res.status(409).json({ error: named[1], detail: "Making videos comes with a Clone8 plan. Pick a plan to start." });
     // at the plan's limit: the app asks /api/studio/busy for what is going; the iPhone app shows `detail` as it is
     if (named?.[1] === "too_many_jobs") return res.status(409).json({ error: named[1], detail: "Your plan's runs are all going. Upgrade for more at once, or wait for one to finish." });
+    if (named?.[1] === "member_limit_reached") return res.status(409).json({ error: named[1], detail: "You have reached your monthly limit on this team. Ask your team's admin to raise it." });
     if (named) return res.status(named[1] === "job_not_found" ? 404 : 409).json({ error: named[1] });
     if (/relation .* does not exist|function .* does not exist/i.test(msg)) return res.status(503).json({ error: "studio_unavailable", detail: "The Studio migration has not been applied" });
     if (isNoSuchPrice(e)) { console.error(`[studio] ALERT a STRIPE_PRICE_* setting is not a price in this Stripe account: ${msg.slice(0, 160)}`); return res.status(503).json({ error: "billing_misconfigured", detail: "That plan is not set up in billing yet. We have been alerted." }); }
@@ -666,6 +670,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
   };
   registerPlanChange(app, { sbFn, stripe, env, dashboard, requireUser, fail, log });
   registerBusiness(app, { sbFn, stripe: stripe as any, env, requireUser, fail, log, isAdmin: (req) => isStudioAdmin(req, sbFn(), env).catch(() => false), individualOf: (id) => planForPrice(id, env) as any }); // the Business plan: quote and change of size
+  registerTeam(app, { sbFn, env, requireUser, fail, log, dashboard, emailOfRequest: (req) => (req.auth && "email" in req.auth ? ((req.auth as any).email ?? null) : null) }); // Business team seats (studio-team.ts)
   registerBlindSpots(app, sbFn, { env, requireUser }); // the site's visit beacon and the "why" answers (blind-spots.ts)
   registerApple(app, { sbFn, env, requireUser, fail, log });
   registerMobile(app, { sbFn, env, stripeOrNull, requireUser, fail, log });
@@ -694,7 +699,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
     const gate = businessGate(env), business = gate === "open" || (gate === "owner" && (await isStudioAdmin(req, sbFn(), env).catch(() => false)));
     // per plan, the numbers the comparison shows: social accounts, the top-up rate, what an extra account costs
     const plans = plansWithFeatures(costs).map((p: any) => ({ ...p, social_accounts: SOCIAL_ACCOUNTS[p.id] ?? 1, topup_rate_usd: topupRate(p.id) }));
-    res.json({ plans, costs, billing_ready: stripeConfigured(env), tools: toolsEnabled(env), packs: PACKS.map((p) => ({ ...p, available: !!packPriceIdFor(p.id, env) })), extra_account_usd: SOCIAL_SEAT_USD, topup_min_usd: TOPUP_MIN_USD, ...(business ? { business: businessCatalog() } : {}) });
+    res.json({ plans, costs, billing_ready: stripeConfigured(env), tools: toolsEnabled(env), packs: PACKS.map((p) => ({ ...p, available: !!packPriceIdFor(p.id, env) })), extra_account_usd: SOCIAL_SEAT_USD, topup_min_usd: TOPUP_MIN_USD, ...(business ? { business: { ...businessCatalog(), teams: teamsOn(env) } } : {}) });
   });
 
   // The Trends catalog: our driving clips, served by the dashboard host next to the preset portraits.
@@ -768,11 +773,14 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       const labels = new Map(((named.data ?? []) as any[]).map((j) => [j.id, { label: jobLabel(j), status: j.status }]));
       const ledgerOut = ((ledger.data ?? []) as any[]).map((l) => (l.job_id && labels.has(l.job_id) ? { ...l, job_label: labels.get(l.job_id)!.label, job_status: labels.get(l.job_id)!.status } : l));
       const admin = await isStudioAdmin(req, sb, env);
+      // seated on a Business team: the credits they spend are the team's pool (studio-team.ts); absent otherwise
+      const team = await teamSummary(sb, u, env);
       res.json({
         subscription: c ? { plan, interval: c.billing_interval, status: c.status, period_start: c.period_start, period_end: c.period_end, cancel_at_period_end: c.cancel_at_period_end, credits_per_period: c.credits_per_period, parallel_jobs: c.parallel_jobs, has_billing: !!c.stripe_customer_id, has_subscription: !!c.stripe_subscription_id && ["active", "trialing", "past_due"].includes(c.status), billing_source: (c as any).billing_source ?? (c.stripe_subscription_id ? "stripe" : null) } : null,
         active: hasPlanAccess(c),
         ...(c?.owner_pass ? { owner_pass: true } : {}),
-        balance: Number(bal.data ?? 0),
+        balance: team && team.role !== "owner" ? team.pool : Number(bal.data ?? 0),
+        ...(team ? { team } : {}),
         ...(expiry && !expiry.error && expiry.data ? { credit_expiry: expiry.data } : {}),
         onboarding: c?.onboarding ?? {},
         usage_30d: { jobs: (jobs.data ?? []).length, credits: spent },
@@ -837,6 +845,8 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
 
   app.post("/api/studio/checkout", async (req, res) => {
     const u = requireUser(req, res); if (!u) return;
+    // seated on a team: billing is the team owner's (anything bought here would land on credits they cannot see)
+    if (await onTeam(sbFn(), u, env)) return res.status(409).json({ error: "team_member", detail: "You are on a team: its owner handles the plan and the credits. Leave the team first to buy your own." });
     const interval: Interval = req.body?.interval === "year" ? "year" : "month";
     // Business is one plan sold in sizes (studio-business.ts): the size asked for must be one offered, and the plan open
     const business = req.body?.plan === BUSINESS_ID, size = Number(req.body?.credits);
@@ -917,6 +927,8 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
   // so auto top-up can charge it later. The webhook grants the credits worked out here, at the plan's top-up rate.
   app.post("/api/studio/topup", async (req, res) => {
     const u = requireUser(req, res); if (!u) return;
+    // seated on a team: billing is the team owner's (anything bought here would land on credits they cannot see)
+    if (await onTeam(sbFn(), u, env)) return res.status(409).json({ error: "team_member", detail: "You are on a team: its owner handles the plan and the credits. Leave the team first to buy your own." });
     const usd = cleanUsd(req.body?.usd, TOPUP_MIN_USD, TOPUP_MAX_USD);
     if (usd == null) return res.status(400).json({ error: "invalid_amount", detail: `A top-up is between $${TOPUP_MIN_USD} and $${TOPUP_MAX_USD}, in whole dollars` });
     try {
@@ -969,6 +981,8 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
   // One-off credit pack: Stripe Checkout in payment mode; the webhook grants the credits when it is paid.
   app.post("/api/studio/checkout-pack", async (req, res) => {
     const u = requireUser(req, res); if (!u) return;
+    // seated on a team: billing is the team owner's (anything bought here would land on credits they cannot see)
+    if (await onTeam(sbFn(), u, env)) return res.status(409).json({ error: "team_member", detail: "You are on a team: its owner handles the plan and the credits. Leave the team first to buy your own." });
     const pack = packById(req.body?.pack);
     if (!pack) return res.status(400).json({ error: "unknown_pack" });
     const price = packPriceIdFor(pack.id, env);
@@ -1101,6 +1115,8 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
 
   app.post("/api/studio/promo", async (req, res) => {
     const u = requireUser(req, res); if (!u) return;
+    // seated on a team: billing is the team owner's (anything bought here would land on credits they cannot see)
+    if (await onTeam(sbFn(), u, env)) return res.status(409).json({ error: "team_member", detail: "You are on a team: its owner handles the plan and the credits. Leave the team first to buy your own." });
     const code = String(req.body?.code ?? "").trim().toUpperCase();
     if (!/^[A-Z0-9]{4,24}$/.test(code)) return res.status(400).json({ error: "invalid_code" });
     try {
