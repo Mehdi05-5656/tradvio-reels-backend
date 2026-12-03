@@ -44,7 +44,7 @@ test("a discount we get is our margin: prices stay at list whatever HIGGSFIELD_D
 });
 
 test("social accounts: 1, 3 and 5 with the plan; an extra one is $19 a month ($17 on annual), 50% over the posting service's $8.99", () => {
-  assert.deepEqual(SOCIAL_ACCOUNTS, { starter: 1, creator: 3, studio: 5 });
+  assert.deepEqual(SOCIAL_ACCOUNTS, { starter: 1, creator: 3, studio: 5, business: 10 }); // Business (studio-business.ts): ten, at any size
   for (const [price, cost] of [[SOCIAL_SEAT_USD.month, 8.99], [SOCIAL_SEAT_USD.year_per_month, 7.99]]) assert.ok((price * 0.971 - cost) / (price * 0.971) >= 0.5, `${price} keeps half after Stripe`);
 });
 
