@@ -36,7 +36,7 @@ import { youtubeAudio, youtubeDownload, youtubeId, youtubeInfo, youtubeSound, yo
 import { noteScrapeCreators } from "./vendor-alerts.js";
 import { checkUpload } from "./studio-limits.js";
 import { claimJob } from "./studio-leases.js";
-import { LONG, LongError, longClipsOn, isLongRun, longSound, longHear, longClipSound, dropLongSound, sweepLongSound, type Piece, type LongCtx } from "./studio-clips-long.js";
+import { LONG, LongError, longClipsOn, isLongRun, longSound, longClipSound, dropLongSound, sweepLongSound, longCaptions, longLoudness, regionsFrom, hearRegions, keptRegionSound, type Cand, type Piece, type LongCtx } from "./studio-clips-long.js";
 
 // ---------------------------------------------------------------------------------------------------
 // Rules and prices
@@ -152,10 +152,16 @@ export const CLIP_RATES = { youtube_per_minute: 5, upload_per_minute: 2, lite_pe
  *  clip; clips stay at 5 (8 long). A 25-min, 10-clip run with captions: 205 -> 120 credits, each plan's margin within
  *  1-2 points of before (Starter monthly ~71 %, Studio yearly ~50 %). With the switch off the old prices stand. */
 export const LEAN_RATES = { youtube_per_minute: 2, captions_per_clip: 2 };
-/** Reading the minutes of a YouTube video past 3 hours (the long path), in credits a minute: STUDIO_CLIPS_LONG_PER_MINUTE,
- *  never above the lean rate; unset, the same as the first 3 hours (the owner decides the taper, Dec 3 2026). The safety
- *  net in clipsPrice still holds the margin whatever this says. */
-export const longPerMinute = (env: Record<string, string | undefined>) => { const n = Number(env.STUDIO_CLIPS_LONG_PER_MINUTE); return n > 0 ? Math.min(n, LEAN_RATES.youtube_per_minute) : LEAN_RATES.youtube_per_minute; };
+/** What reading a YouTube video over 3 hours costs us (the cheap scan, studio-clips-long.ts), measured Dec 3 2026: the
+ *  captions (~1 MB an hour through the proxy) and Haiku's skim ($0.0135 an hour) by the hour; the whole sound for its
+ *  loudness up to 8 hours (else only the heard regions' sound); Scribe on at most 90 minutes of candidates; Opus deciding
+ *  on them (measured $0.62 for 95 minutes; kept at $0.90). */
+export const LONG_COST = { scan_usd_per_hour: 0.02, decide_usd: 0.9 };
+export function longReadUsd(seconds: number, env: Record<string, string | undefined>): number {
+  const soundS = seconds <= LONG.sound_max_seconds ? seconds : LONG.heard_budget_seconds;
+  return (seconds / 3600) * LONG_COST.scan_usd_per_hour + ((soundS * LEAN.sound_bytes_per_second) / 1e9) * proxyUsdPerGb(env)
+    + (LONG.heard_budget_seconds / 3600) * CLIP_COST.transcribe_usd_per_hour + LONG_COST.decide_usd + CLIP_COST.lookup_usd;
+}
 export const captionsPerClip = (env: Record<string, string | undefined>) => (leanOn(env) ? LEAN_RATES.captions_per_clip : CLIP_RATES.captions_per_clip);
 export const CLIPS_SAFETY_MARGIN = { analysis: 0.35, clip: 0.5,
   // lean: a clip carries its own download now (most of its cost), so it takes the reading's floor
@@ -203,10 +209,12 @@ export function clipsPrice(plans: PlanLike[], p: { seconds: number; platform: "y
   const lite = analysisUsd({ seconds: p.seconds, platform: p.platform, download: false, transcribe: false, choose: true, env: p.env });
   const lean = p.platform === "youtube" && download && leanOn(p.env);
   const rate = p.platform === "youtube" && download ? (lean ? LEAN_RATES.youtube_per_minute : CLIP_RATES.youtube_per_minute) : p.platform === "youtube" ? CLIP_RATES.lite_per_minute : CLIP_RATES.upload_per_minute;
-  // (a long run: the minutes past 3 hours at longPerMinute)
-  const head = Math.ceil(LONG.after_seconds / 60), byMinute = lean && minutes > head ? head * rate + (minutes - head) * longPerMinute(p.env) : minutes * rate;
+  // reading a YouTube video never costs more than 350 credits (owner, Dec 3 2026): by the minute up to 175 minutes, then
+  // flat to 24 hours; a video over 3 hours is read the cheap way (longReadUsd), so its safety net is that cost
+  const longRead = lean && p.seconds > LONG.after_seconds;
+  const byMinute = lean ? Math.min(minutes * rate, LONG.read_cap_credits) : minutes * rate;
   return {
-    analysis: Math.max(Math.ceil(byMinute), credits(usd, floor, CLIPS_SAFETY_MARGIN.analysis), CLIP_RATES.analysis_min),
+    analysis: Math.max(byMinute, credits(longRead ? longReadUsd(p.seconds, p.env) : usd, floor, CLIPS_SAFETY_MARGIN.analysis), CLIP_RATES.analysis_min),
     per_clip: Math.max(CLIP_RATES.per_clip[p.length], credits(perClipUsd(p.length, p.env, lean, lean && !!p.hd), floor, lean ? CLIPS_SAFETY_MARGIN.lean_clip : CLIPS_SAFETY_MARGIN.clip)),
     lite: Math.max(minutes * CLIP_RATES.lite_per_minute, credits(lite, floor, CLIPS_SAFETY_MARGIN.analysis), CLIP_RATES.lite_min),
   };
@@ -424,7 +432,6 @@ export type ClipsDeps = {
   stretch?: (url: string, start: number, end: number, target: string, o: { maxHeight: number; sharp: boolean; signal?: AbortSignal; fresh?: boolean }) => Promise<{ file: string; t0: number }>;
   /** long runs (studio-clips-long.ts): the sound cut into pieces, the sound heard of one piece, the temp folder's use */
   split?: (file: string, outDir: string, pieceSeconds: number) => Promise<Array<{ file: string; start: number; end: number }>>;
-  pieceSound?: (inputs: string[], target: string, seconds: number) => Promise<void>;
   tmpUsed?: () => Promise<number>;
   soundWaits?: number[];
 };
@@ -1548,8 +1555,11 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     let longPieces: Piece[] | null = null;
     const lc = (): LongCtx => ({ sb, deps: { ...deps, loudness: deps.loudness ?? loudnessTrack }, env, log, job, dir: dir!, url: o.url, language: o.language && o.language !== "original" ? String(o.language) : null,
       seconds: Number(o.seconds) || 0, renew: (pr) => renew(sb, job, pr), spent: (b) => { leanSpent(b, "sound"); leanStat.sound_bytes += b + LEAN.call_bytes; },
-      tmpLimit: tmpLimit(env), tmpUsed: deps.tmpUsed ?? (() => tmpUsed()), ffmpeg: (a, x) => ffmpeg(a, x) });
-    const piecesNow = async () => (longPieces ??= (await longSound(lc())).pieces);
+      tmpLimit: tmpLimit(env), tmpUsed: deps.tmpUsed ?? (() => tmpUsed()), ffmpeg: (deps as any).longFfmpeg ?? ((a: string[], x?: { timeoutMs?: number }) => ffmpeg(a, x)) });
+    // (up to 8 hours: the whole sound in 30-minute pieces; over 8 hours: the sound of the regions heard, kept by the hearing)
+    const piecesNow = async (): Promise<Piece[]> => (longPieces ??= (Number(o.seconds) || 0) > LONG.sound_max_seconds
+      ? (await keptRegionSound(sb, job.id)) ?? (() => { throw new ClipsError("clips_sound_missing", "the sound heard for this video is gone; reading it again", 502, true); })()
+      : (await longSound(lc())).pieces);
     // A. The plan: from an earlier attempt of this run, from the run this one finishes (plan_from), or made now.
     const fromId: string = o.plan_from ?? collectionId;
     const saved = await sb.storage.from("studio-outputs").download(planKey(u, fromId));
@@ -1583,13 +1593,45 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
         meta = { title: m.title, channel: m.channel, description: m.description, chapters: m.chapters, replay: m.replay };
         seconds = m.seconds ?? seconds;
         if (longRun) {
-          // over 3 hours: the sound once, in pieces, each heard on its own and kept (studio-clips-long.ts); never the
-          // captions-and-upload route (a video this long cannot be uploaded instead)
-          await renew(sb, job, { message: "Fetching the sound" });
-          const pieces = await piecesNow();
-          await renew(sb, job, { stage: "transcribing", message: "Listening to every word" });
-          const h = await longHear(lc(), pieces);
-          words = h.words; events = h.events; heardLanguage = h.language; excess = h.rms.length ? loudnessExcess(h.rms) : null; transcribed = true; lines = linesFromWords(h.words);
+          // over 3 hours (studio-clips-long.ts; R&D docs/clips/LONG_VIDEO_COST_RND_2026-12-03.md): YouTube's captions are
+          // skimmed by Haiku with the reaction tags, the heatmap and (up to 8 hours) the loudness; only the candidates'
+          // stretches are heard by Scribe; Opus then decides on those below, as for any video. Never the captions-and-
+          // upload route (a video this long cannot be uploaded instead)
+          await renew(sb, job, { message: "Reading the captions" });
+          const cap0 = await longCaptions(lc());
+          if (!cap0.words.length) throw new ClipsError("clips_no_captions", "This video has no captions, so Clips can only take up to 3 hours of it. Nothing was charged", 422);
+          const withSound = seconds <= LONG.sound_max_seconds;
+          if (withSound) { await renew(sb, job, { message: "Fetching the sound" }); const rms = await longLoudness(lc(), await piecesNow()); excess = rms.some((v) => v > -90) ? loudnessExcess(rms) : null; }
+          const want = Math.max(1, Math.min(Number(o.count ?? o.max_clips) || likelyClips(seconds, length), countCap(seconds || 600, length)));
+          const loudAt = excess ? loudPeaks(excess, Math.max(40, Math.ceil(seconds / 3600) * 14)) : [];
+          const clines = annotateLines(linesFromWords(cap0.words), cap0.events, excess);
+          await renew(sb, job, { stage: "transcribing", message: "Skimming the whole video" });
+          // the scan: kept as it goes (a restart pays for none of it again)
+          const scanKey = `${u}/clips/${collectionId}/scan.json`;
+          const cw = windows(clines), ctotal = Math.max(1, clines[clines.length - 1].end - clines[0].start);
+          const scanned: Record<string, RawMoment[]> = await (async () => { const r = await sb.storage.from("studio-outputs").download(scanKey).catch(() => null); if (!r || r.error || !r.data) return {}; try { const j = JSON.parse(Buffer.from(await r.data.arrayBuffer()).toString("utf8")); return j?.n === cw.length && j.done ? j.done : {}; } catch { return {}; } })();
+          const scanDeps: ClipsDeps = { ...deps, env: { ...env, STUDIO_CLIPS_MODEL: env.STUDIO_CLIPS_SCAN_MODEL || LONG.scan_model } };
+          for (let k = 0; k < cw.length; k += LONG.choose_parallel) {
+            await Promise.all(cw.slice(k, k + LONG.choose_parallel).map(async (w, j) => {
+              if (Array.isArray(scanned[String(k + j)])) return;
+              const share = (w[w.length - 1].end - w[0].start) / ctotal;
+              scanned[String(k + j)] = await ((deps as any).scan ?? deps.choose ?? ((x: ChooseInput) => chooseWithClaude(scanDeps, x, u)))({ lines: w, meta, length, peaks: loudAt, wanted: Math.max(4, Math.ceil(want * LONG.scan_per_clip * share) + 2) });
+            }));
+            await sb.storage.from("studio-outputs").upload(scanKey, Buffer.from(JSON.stringify({ n: cw.length, done: scanned })), { contentType: "text/plain", upsert: true }).then(() => undefined, () => undefined);
+          }
+          const byLine = new Map(clines.map((l) => [l.i, l]));
+          const cands: Cand[] = Object.values(scanned).flat().map((r) => ({ start: byLine.get(Number(r.start_line))?.start ?? -1, end: byLine.get(Number(r.end_line))?.end ?? -1, score: Number(r.score) || 0, from: "scan" as const })).filter((c) => c.start >= 0 && c.end > c.start);
+          // free signals: reaction tags where several come together, the loudest stretches, the heatmap's peaks
+          const reacts = cap0.events.filter((e) => /laugh|scream|cheer|applause|gasp|shout|yell/.test(e.text)).map((e) => e.start);
+          const busyAt = reacts.map((t) => ({ t, n: reacts.filter((x) => Math.abs(x - t) <= 45).length })).sort((a, b) => b.n - a.n);
+          for (const { t } of busyAt) { if (cands.filter((c) => c.from === "tag").length >= LONG.extra_tags) break; if (!cands.some((c) => c.from === "tag" && Math.abs(c.start + 45 - t) < 60)) cands.push({ start: Math.max(0, t - 45), end: t + 15, score: 0, from: "tag" }); }
+          for (const pk of loudAt.slice(0, want * LONG.extra_loud_per_clip)) cands.push({ start: Math.max(0, pk.start - 30), end: pk.end + 15, score: 0, from: "loud" });
+          for (const h of meta.replay.filter((r) => r.start > 0 && r.score >= 0.5).sort((a, b) => b.score - a.score).slice(0, LONG.extra_heat)) cands.push({ start: h.start, end: h.end, score: 0, from: "heat" });
+          const regions = regionsFrom(cands, { budget: LONG.heard_budget_seconds, pad: LONG.region_pad, max: LONG.region_max, duration: seconds });
+          const h = await hearRegions(lc(), regions, withSound ? await piecesNow() : null);
+          if (!withSound) longPieces = h.sound;
+          words = h.words; events = h.events; heardLanguage = h.language; transcribed = true; lines = linesFromWords(h.words);
+          log(`[clips-long] scan ${JSON.stringify({ job: job.id, video_s: Math.round(seconds), caption_words: cap0.words.length, windows: cw.length, cands: { scan: cands.filter((c) => c.from === "scan").length, tag: cands.filter((c) => c.from === "tag").length, loud: cands.filter((c) => c.from === "loud").length, heat: cands.filter((c) => c.from === "heat").length }, regions: regions.length, heard_s: h.heard_s, skipped: h.skipped, with_sound: withSound })}`);
         } else {
         // the whole video first: its sound is heard properly (every word, who says it, the laughs), and the clips are cut from it
         let heard = false;

@@ -1,40 +1,43 @@
 // Clone8 Studio: Clips from long YouTube videos (over 3 hours, up to 24). Owner, Dec 3 2026: "allow videos up to 24
-// hours ... an airtight solution". A run under 3 hours is untouched; this file is what a longer one does differently.
+// hours ... airtight", then: "keeping cost CHEAP for both us and the user ... around 350 MAX". A run under 3 hours is
+// untouched; this file is what a longer one does differently. Records: docs/incidents/2026-12-03-clips-long-youtube.md,
+// docs/clips/LONG_VIDEO_COST_RND_2026-12-03.md (the measurements behind every choice here).
 //
-// What broke past 3 hours, and what this does instead (audit Dec 3 2026, docs/incidents/2026-12-03-clips-long-youtube.md):
-//  - The sound came down in one yt-dlp call with a 20-minute ceiling and no way back after a restart. Through the proxy it
-//    runs at 40 kB/s to 2 MB/s (Render logs, Nov 30-Dec 3 2026), and the server restarts several times a day (one run's
-//    sound was fetched five times across five restarts on Dec 2). A 12-hour sound is ~250 MB.
-//    Now: one download with a ceiling that grows with the video, retried on a fresh proxy session (yt-dlp carries on
-//    from the bytes it already has), then cut on this server into 30-minute pieces (ffmpeg's segment muxer, which writes
-//    each piece's exact start: measured at 0.0 ms against the whole track) that go to storage at once. From then on a
-//    restart or a second attempt never fetches the sound again.
-//  - The whole sound went to speech-to-text in one request (a 115-minute file was refused for credits on Dec 1 while
-//    small ones went through). Now: piece by piece, three at a time, each with the first minute of the next piece so a
-//    word on a seam is heard whole; the seam is put in the longest pause of that minute. Each piece's words are kept a
-//    week (by video and sound track), so an interrupted run, or a second run of the same video, does not pay again.
-//  - The choosing is unchanged (Opus over 40-minute windows) but saved window by window, so a restart re-reads none.
-//  - The cut: each clip's picture is its own stretch, as every YouTube run's is; its sound is the piece (or the two
-//    pieces) it falls in, fetched from storage. A long run NEVER falls back to the whole video (24 hours of 720p is
-//    ~8 GB on a server whose temp disk evicts it at 2 GB): a stretch that fails every try costs its clip, and a spare
-//    takes its place.
-//  - Disk: before the sound comes down the run waits (up to 20 minutes) until the temp folder has room for it twice
-//    (the download, then its pieces, for the few seconds the split takes); at most three pieces sit on disk after that.
-//  - The pieces are removed from storage when the run settles; a sweep removes any a dead run left behind.
+// Reading the whole video the usual way (Scribe on every minute, Opus on every minute, the whole sound through the proxy)
+// costs ~$0.67 an hour of video: $8 for 12 hours. Instead:
+//  1. YouTube's own automatic captions (a time on every word; 84-96 % the same words as Scribe, times within 0.04 s), one
+//     call, ~1 MB an hour. No captions: refused (the quote said 3 hours for such videos before).
+//  2. Up to 8 hours, the whole sound too (one chunked download, cut into 30-minute pieces kept in storage), for the
+//     loudness of every second: it took the scan from 19 to 28 of production's 30 clips in the R&D test.
+//  3. Haiku skims the caption transcript window by window (~$0.0135 an hour) with the loudness, the reaction tags and the
+//     heatmap, and nominates about four candidates per clip asked; the loudest stretches, clusters of reaction tags and
+//     the heatmap's peaks are added free.
+//  4. Only the candidates' stretches (75 s either side, 90 minutes at most) are heard by Scribe, cut from the kept pieces
+//     or, over 8 hours, fetched stretch by stretch and kept for the cut.
+//  5. Opus decides on those exactly as on any video (studio-clips.ts), and each clip is cut from its own stretch with the
+//     sound from the kept pieces or regions. Never the whole video.
+// Every step is kept as it goes (captions, sound, loudness, scan, each region heard, picks), so a restart or a second
+// attempt re-fetches and re-pays for nothing. Reading is priced flat at 350 credits however long the video (clipsPrice).
 import { spawn } from "node:child_process";
 import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { AudioEvent, TimedWord } from "./studio-eleven.js";
 import { hearWords } from "./studio-stt.js";
-import { LinkError, youtubeId, youtubeSound } from "./studio-youtube.js";
+import { LinkError, youtubeCaptions, youtubeId, youtubeSound, youtubeSoundSection } from "./studio-youtube.js";
 
 /** Rules for long runs. `after_seconds`: longer than this takes the long path (Clips' old ceiling); `max_seconds`: the new
  *  ceiling for YouTube links. Pieces of 30 minutes, heard with a minute of the next one; three heard and four windows
  *  chosen at once. `sound_bps`: what YouTube's smallest sound track runs at (format 249, measured 5.85 kB/s on a 3.85 h
  *  stream, Dec 3 2026; the lean price assumes 7); `max_sound_bps` refuses a track far bigger than that (a video with no
  *  small track: 128 kb/s over 24 hours is 1.4 GB). */
-export const LONG = { after_seconds: 3 * 3600, max_seconds: 24 * 3600, piece_seconds: 1800, hear_overlap: 60, hear_parallel: 3, choose_parallel: 4,
+export const LONG = { after_seconds: 3 * 3600, max_seconds: 24 * 3600, piece_seconds: 1800, hear_parallel: 3, choose_parallel: 4,
+  // the cheap scan (R&D Dec 3 2026, docs/clips/LONG_VIDEO_COST_RND_2026-12-03.md): YouTube's captions read by Haiku, with
+  // the reaction tags, the heatmap and (up to 8 hours, where the whole sound is fetched) the loudness; then only the
+  // candidates' stretches (90 minutes at most, 75 s either side) are heard by Scribe, and Opus decides on those
+  scan_model: "claude-haiku-5-5", scan_per_clip: 4, sound_max_seconds: 8 * 3600, heard_budget_seconds: 5400, region_pad: 75, region_max: 360,
+  extra_tags: 20, extra_loud_per_clip: 2, extra_heat: 10, region_tries: [3_000, 10_000],
+  /** reading a long video never costs more than this (owner, Dec 3 2026: "around 350 MAX") */ read_cap_credits: 350,
   sound_bps: 6_500, max_sound_bps: 20_000, room_share: 0.85, room_wait_ms: 20 * 60_000, sweep_hours: 48, heard_days: 7 };
 /** The long path is on unless STUDIO_CLIPS_LONG=off (then YouTube links stop at 3 hours, as before). */
 export const longClipsOn = (env: Record<string, string | undefined>) => env.STUDIO_CLIPS_LONG !== "off";
@@ -49,14 +52,7 @@ const BUCKET = "studio-outputs";
 export const soundFolder = (jobId: string) => `cache/clips-sound/${jobId}`;
 const manifestKey = (jobId: string) => `${soundFolder(jobId)}/manifest.json`;
 const pieceKey = (jobId: string, k: number) => `${soundFolder(jobId)}/${k}.mp4`;
-/** Where a piece's words are kept a week: by video, sound track and piece (its start and end are checked on use). */
-export const heardPieceKey = (url: string, language: string | null, k: number) => {
-  const id = youtubeId(url);
-  return id ? `cache/youtube/${id}-${language ? language.replace(/[^A-Za-z-]/g, "") : "orig"}-long${LONG.piece_seconds}/${k}.json` : null;
-};
-
-export type Piece = { k: number; start: number; end: number; bytes: number };
-export type PieceHeard = { k: number; start: number; end: number; words: TimedWord[]; events: AudioEvent[]; rms: number[]; language: string | null };
+export type Piece = { k: number; start: number; end: number; bytes: number; key?: string };
 export type LongDeps = {
   env?: Record<string, string | undefined>; fetch?: typeof fetch; log?: (l: string) => void;
   sound?: (url: string, target: string, language: string | null, signal?: AbortSignal, fresh?: boolean) => Promise<string>;
@@ -64,12 +60,15 @@ export type LongDeps = {
   loudness?: (audio: string, dir: string) => Promise<number[]>;
   /** the downloaded sound, cut into pieces (ffmpeg's segment muxer); each with its exact start and end */
   split?: (file: string, outDir: string, pieceSeconds: number) => Promise<Array<{ file: string; start: number; end: number }>>;
-  /** the sound sent to speech-to-text: the piece (and the head of the next one), mono 16 kHz mp3, `seconds` long */
-  pieceSound?: (inputs: string[], target: string, seconds: number) => Promise<void>;
   /** what the server's temp folder holds, in bytes */
   tmpUsed?: () => Promise<number>;
   /** the waits before each further try at the sound (tests) */
   soundWaits?: number[];
+  /** the video's captions file (youtubeCaptions), or null when it has none */
+  captions?: (url: string, target: string) => Promise<string | null>;
+  /** one region's sound (youtubeSoundSection) */
+  section?: (url: string, start: number, end: number, target: string, fresh: boolean) => Promise<{ file: string; t0: number }>;
+  probe?: (file: string) => Promise<{ start: number | null; seconds: number; audio: boolean } | null>;
 };
 export type LongCtx = {
   sb: SupabaseClient; deps: LongDeps; env: Record<string, string | undefined>; log: (l: string) => void;
@@ -108,35 +107,6 @@ export function parseSegmentList(csv: string): Array<{ file: string; start: numb
   return csv.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => { const [file, a, b] = l.split(","); return { file, start: Number(a), end: Number(b) }; })
     .filter((x) => x.file && Number.isFinite(x.start) && Number.isFinite(x.end) && x.end > x.start);
 }
-/** Where two pieces' words meet: the middle of the longest pause in [from, to] as the earlier piece heard it (the middle
- *  of the range when nobody speaks there). */
-export function seamAt(words: Array<{ start: number; end: number }>, from: number, to: number): number {
-  const w = words.filter((x) => x.end > from && x.start < to).sort((a, b) => a.start - b.start);
-  let gap = -1, at = (from + to) / 2, prev = from;
-  for (const x of w) { const g = x.start - prev; if (g > gap) { gap = g; at = prev + g / 2; } prev = Math.max(prev, x.end); }
-  if (to - prev > gap) at = prev + (to - prev) / 2;
-  return Math.min(to, Math.max(from, at));
-}
-/** The pieces heard, as one: each word and sound once (on its side of the seam), the loudness of every second, and the
- *  language most of the words were in. */
-export function mergeHeard(reads: PieceHeard[]): { words: TimedWord[]; events: AudioEvent[]; rms: number[]; language: string | null } {
-  const r = [...reads].sort((a, b) => a.k - b.k);
-  const cuts: number[] = [];
-  for (let i = 1; i < r.length; i++) {
-    const s = r[i].start;
-    cuts.push(seamAt(r[i - 1].words, s + 5, Math.min(s + LONG.hear_overlap - 5, r[i].end)));
-  }
-  const keep = <T extends { start: number }>(i: number, xs: T[]) => xs.filter((x) => (i === 0 || x.start >= cuts[i - 1]) && (i === r.length - 1 || x.start < cuts[i]));
-  const words = r.flatMap((x, i) => keep(i, x.words)), events = r.flatMap((x, i) => keep(i, x.events));
-  const total = r.length ? Math.ceil(r[r.length - 1].end) : 0;
-  const any = r.some((x) => x.rms.length);
-  const rms = any ? new Array(total).fill(-90) : [];
-  if (any) for (const x of r) { const o = Math.round(x.start); x.rms.slice(0, Math.ceil(x.end - x.start)).forEach((v, j) => { if (o + j < total) rms[o + j] = v; }); }
-  const tally = new Map<string, number>();
-  for (const x of r) if (x.language) tally.set(x.language, (tally.get(x.language) ?? 0) + Math.max(1, x.words.length));
-  const language = [...tally.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
-  return { words, events, rms, language };
-}
 /** The pieces a stretch of the video [a, b] falls in (one, or two across a seam). */
 export function piecesFor(pieces: Piece[], a: number, b: number): Piece[] {
   const out = pieces.filter((p) => p.end > a && p.start < b);
@@ -154,14 +124,6 @@ export function splitSoundWith(ffmpeg: LongCtx["ffmpeg"]) {
     await ffmpeg(["-v", "error", "-nostdin", "-y", "-i", file, "-map", "0:a:0", "-c", "copy", "-f", "segment", "-segment_format", "mp4", "-segment_time", String(pieceSeconds),
       "-reset_timestamps", "1", "-segment_list", list, "-segment_list_type", "csv", join(outDir, "p%04d.mp4")], { timeoutMs: 20 * 60_000 });
     return parseSegmentList(await readFile(list, "utf8")).map((s) => ({ ...s, file: join(outDir, s.file) }));
-  };
-}
-/** The mp3 sent to speech-to-text: the piece, and the head of the next one when there is one (ffmpeg's concat). */
-export function pieceSoundWith(ffmpeg: LongCtx["ffmpeg"]) {
-  return async (inputs: string[], target: string, seconds: number) => {
-    let input: string[] = ["-i", inputs[0]];
-    if (inputs.length > 1) { const list = `${target}.ffconcat`; await writeConcat(list, inputs); input = ["-f", "concat", "-safe", "0", "-i", list]; }
-    await ffmpeg(["-v", "error", "-nostdin", "-y", ...input, "-t", seconds.toFixed(3), "-vn", "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "32k", target], { timeoutMs: 15 * 60_000 });
   };
 }
 /** An ffconcat list of local files (the pieces a clip's sound crosses). */
@@ -232,69 +194,15 @@ async function partBytes(dir: string, prefix: string): Promise<number> {
   try { let n = 0; for (const x of (await readdir(dir)).filter((n) => n.startsWith(prefix))) n += (await stat(join(dir, x)).catch(() => ({ size: 0 }))).size; return n; } catch { return 0; }
 }
 /** A piece from storage, written to `target`. */
-export async function pieceDownload(c: Pick<LongCtx, "sb" | "job">, k: number, target: string, waits = [2_000, 6_000]): Promise<string> {
+export async function pieceDownload(c: Pick<LongCtx, "sb" | "job">, k: number | Piece, target: string, waits = [2_000, 6_000]): Promise<string> {
+  const key = typeof k === "number" ? pieceKey(c.job.id, k) : k.key ?? pieceKey(c.job.id, k.k);
   for (let i = 0; ; i++) {
-    const r = await c.sb.storage.from(BUCKET).download(pieceKey(c.job.id, k)).catch((e: any) => ({ data: null, error: e }));
+    const r = await c.sb.storage.from(BUCKET).download(key).catch((e: any) => ({ data: null, error: e }));
     if (!(r as any).error && (r as any).data) { await writeFile(target, Buffer.from(await (r as any).data.arrayBuffer())); return target; }
     // (storage answers an odd request with an error and the next one fine: two more tries before the piece counts as lost)
-    if (i >= waits.length) throw new LongError("clips_sound_missing", `piece ${k} of the sound could not be read back (${String((r as any).error?.message ?? "missing").slice(0, 80)})`, 502, true);
+    if (i >= waits.length) throw new LongError("clips_sound_missing", `piece ${typeof k === "number" ? k : k.k} of the sound could not be read back (${String((r as any).error?.message ?? "missing").slice(0, 80)})`, 502, true);
     await sleep(waits[i]);
   }
-}
-
-// ---------------------------------------------------------------------------------------------------
-// Hearing, piece by piece
-// ---------------------------------------------------------------------------------------------------
-async function hearPiece(c: LongCtx, pieces: Piece[], i: number): Promise<PieceHeard & { fresh: boolean }> {
-  const p = pieces[i], nx = pieces[i + 1], key = heardPieceKey(c.url, c.language, p.k);
-  if (key) {
-    const kept = await loadJson(c.sb, key);
-    if (kept && Array.isArray(kept.words) && Math.abs(Number(kept.start) - p.start) < 0.5 && Math.abs(Number(kept.end) - p.end) < 0.5 && Date.now() - Number(kept.at) < LONG.heard_days * 86400_000)
-      return { k: p.k, start: p.start, end: p.end, words: kept.words, events: kept.events ?? [], rms: kept.rms ?? [], language: kept.language ?? null, fresh: false };
-  }
-  const sub = join(c.dir, `hear-${p.k}`);
-  await mkdir(sub, { recursive: true });
-  try {
-    const inputs = [await pieceDownload(c, p.k, join(sub, "a.mp4"))];
-    if (nx) inputs.push(await pieceDownload(c, nx.k, join(sub, "b.mp4")));
-    const len = p.end - p.start, seconds = len + (nx ? Math.min(LONG.hear_overlap, nx.end - nx.start) : 0);
-    const mp3 = join(sub, "sound.mp3");
-    await (c.deps.pieceSound ?? pieceSoundWith(c.ffmpeg))(inputs, mp3, seconds);
-    for (const f of inputs) await rm(f, { force: true });
-    const rms = (await (c.deps.loudness ?? (async () => [] as number[]))(mp3, sub).catch((e: any) => { c.log(`[clips-long] loudness of piece ${p.k} skipped: ${String(e?.message ?? e).slice(0, 100)}`); return [] as number[]; })).slice(0, Math.ceil(len));
-    const audio = await readFile(mp3);
-    const heard = c.deps.words ? await c.deps.words(audio) : await (async () => {
-      const h = await hearWords({ env: c.env, fetch: c.deps.fetch, log: c.log }, { audio, events: true, seconds, use: "clips", userId: c.job.user_id ?? null, job: c.job.id });
-      if (h.door === "groq") c.log(`[clips-long] piece ${p.k} of ${c.job.id} heard through the backup door`);
-      return h;
-    })();
-    const words = (Array.isArray(heard) ? heard : heard.words).map((w) => ({ ...w, start: r2(w.start + p.start), end: r2(w.end + p.start) }));
-    const events = (Array.isArray(heard) ? [] : heard.events ?? []).map((e) => ({ ...e, start: r2(e.start + p.start), end: r2(e.end + p.start) }));
-    const out: PieceHeard = { k: p.k, start: p.start, end: p.end, words, events, rms, language: Array.isArray(heard) ? null : heard.language ?? null };
-    if (key) await saveJson(c.sb, key, { ...out, at: Date.now() }).catch((e: any) => c.log(`[clips-long] piece ${p.k} words not kept: ${String(e?.message ?? e).slice(0, 100)}`));
-    return { ...out, fresh: true };
-  } finally { await rm(sub, { recursive: true, force: true }).catch(() => undefined); }
-}
-/** Every piece heard (three at a time; those heard before are reused), then merged into one transcript. */
-export async function longHear(c: LongCtx, pieces: Piece[]): Promise<ReturnType<typeof mergeHeard> & { heard: number; reused: number }> {
-  const reads: PieceHeard[] = new Array(pieces.length);
-  let next = 0, done = 0, reused = 0, stop: any = null;
-  const total = pieces[pieces.length - 1]?.end ?? c.seconds;
-  const worker = async () => {
-    while (next < pieces.length && !stop) {
-      const i = next++;
-      try {
-        if (c.job.signal?.aborted) throw new LongError("lease_lost", "lease lost", 409, false);
-        const r = await hearPiece(c, pieces, i);
-        reads[i] = r; done++; if (!r.fresh) reused++;
-        await c.renew({ message: `Listening to every word (${hm(Math.min(total, done * LONG.piece_seconds))} of ${hm(total)})` });
-      } catch (e) { stop ??= e; }
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(LONG.hear_parallel, pieces.length) }, worker));
-  if (stop) throw stop;
-  c.log(`[clips-long] heard ${JSON.stringify({ job: c.job.id, pieces: pieces.length, reused })}`);
-  return { ...mergeHeard(reads), heard: done, reused };
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -304,7 +212,7 @@ export async function longHear(c: LongCtx, pieces: Piece[]): Promise<ReturnType<
  *  first piece starts at (the cut seeks the sound to the clip's start less that). `files`: removed after the cut. */
 export async function longClipSound(c: Pick<LongCtx, "sb" | "job">, pieces: Piece[], from: number, to: number, dir: string, tag: string): Promise<{ audio: string; offset: number; files: string[] }> {
   const cover = piecesFor(pieces, Math.max(0, from), to);
-  const files = await Promise.all(cover.map((p) => pieceDownload(c, p.k, join(dir, `snd-${tag}-${p.k}.mp4`))));
+  const files = await Promise.all(cover.map((p) => pieceDownload(c, p, join(dir, `snd-${tag}-${p.k}.mp4`))));
   if (files.length === 1) return { audio: files[0], offset: cover[0].start, files };
   const list = join(dir, `snd-${tag}.ffconcat`);
   await writeConcat(list, files);
@@ -332,6 +240,186 @@ export async function sweepLongSound(sb: SupabaseClient, log: (l: string) => voi
     if (gone.length) log(`[clips-long] swept the sound of ${gone.length} finished run(s)`);
     return gone.length;
   } catch (e: any) { log(`[clips-long] sweep failed: ${String(e?.message ?? e).slice(0, 120)}`); return 0; }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The cheap scan: captions, loudness, candidates, and hearing only the candidates
+// ---------------------------------------------------------------------------------------------------
+/** YouTube's json3 captions as timed words, and their sound tags ("[laughter]", "[screaming]") as sounds. A bleeped
+ *  word ("[ __ ]") stays a word; a line without word times has its words spread over the line. */
+export function parseCaptions(j: any): { words: TimedWord[]; events: AudioEvent[] } {
+  const words: TimedWord[] = [], events: AudioEvent[] = [];
+  for (const e of j?.events ?? []) {
+    const segs: any[] = Array.isArray(e?.segs) ? e.segs : [];
+    if (!segs.length || !Number.isFinite(Number(e.tStartMs))) continue;
+    const t0 = Number(e.tStartMs) / 1000, dur = Math.max(0, Number(e.dDurationMs) || 0) / 1000, timed = segs.some((x) => x?.tOffsetMs != null);
+    segs.forEach((x, i) => {
+      const at = r2(timed ? t0 + (Number(x?.tOffsetMs) || 0) / 1000 : t0 + (dur * i) / segs.length);
+      let text = String(x?.utf8 ?? "");
+      for (const m of text.match(/\[[^\]]+\]/g) ?? []) if (!/__/.test(m)) events.push({ text: `(${m.slice(1, -1).trim().toLowerCase()})`, start: at, end: r2(at + 2) });
+      text = text.replace(/\[[^\]]+\]/g, (m) => (/__/.test(m) ? " (bleep) " : " ")).replace(/>>/g, " ");
+      text.split(/\s+/).filter(Boolean).forEach((w, n) => words.push({ text: w, start: r2(at + n * 0.25), end: r2(at + n * 0.25 + 0.3), speaker: null }));
+    });
+  }
+  words.sort((a, b) => a.start - b.start);
+  for (let i = 0; i < words.length; i++) words[i].end = r2(Math.max(words[i].start + 0.1, Math.min(words[i].start + 1.2, words[i + 1]?.start ?? words[i].start + 0.5)));
+  return { words, events };
+}
+export type Cand = { start: number; end: number; score: number; from: "scan" | "loud" | "tag" | "heat" };
+export type Region = { k: number; start: number; end: number };
+/** The stretches to hear: the candidates in order (the scan's by score, then the loud peaks, the reaction tags and the
+ *  heatmap's peaks, taking turns), each padded `pad` seconds either side, merged where they touch, until `budget`
+ *  seconds; then cut so none is longer than `max` (a stretch of sound is fetched in one call). */
+export function regionsFrom(cands: Cand[], o: { budget: number; pad: number; max: number; duration: number }): Region[] {
+  const scan = cands.filter((c) => c.from === "scan").sort((a, b) => b.score - a.score);
+  const rest = (f: Cand["from"]) => cands.filter((c) => c.from === f);
+  const loud = rest("loud"), tag = rest("tag"), heat = rest("heat");
+  const order: Cand[] = [...scan.slice(0, Math.ceil(scan.length / 2))];
+  for (let i = 0; i < Math.max(loud.length, tag.length, heat.length, scan.length); i++) for (const c of [loud[i], tag[i], heat[i], scan[Math.ceil(scan.length / 2) + i]]) if (c) order.push(c);
+  let spans: Array<[number, number]> = [];
+  const size = () => spans.reduce((a, [x, y]) => a + (y - x), 0);
+  for (const c of order) {
+    const a = Math.max(0, c.start - o.pad), b = Math.min(o.duration, c.end + o.pad);
+    if (!(b > a)) continue;
+    const next = [...spans, [a, b] as [number, number]].sort((x, y) => x[0] - y[0]);
+    const merged: Array<[number, number]> = [];
+    for (const [x, y] of next) { const last = merged[merged.length - 1]; if (last && x <= last[1] + 5) last[1] = Math.max(last[1], y); else merged.push([x, y]); }
+    if (merged.reduce((t, [x, y]) => t + (y - x), 0) > o.budget && spans.length) break;
+    spans = merged;
+    if (size() >= o.budget) break;
+  }
+  const out: Region[] = [];
+  for (const [x, y] of spans) { const n = Math.max(1, Math.ceil((y - x) / o.max)), step = (y - x) / n; for (let i = 0; i < n; i++) out.push({ k: out.length, start: r2(x + i * step), end: r2(i === n - 1 ? y : x + (i + 1) * step + 15) }); }
+  return out;
+}
+/** ffprobe of a sound file: where it starts, how long, whether it has sound. */
+export function probeSound(file: string): Promise<{ start: number | null; seconds: number; audio: boolean } | null> {
+  return new Promise((resolve) => {
+    const child = spawn("ffprobe", ["-v", "error", "-show_entries", "format=start_time,duration:stream=codec_type", "-of", "json", file], { stdio: ["ignore", "pipe", "ignore"] });
+    let out = "";
+    child.stdout.on("data", (b) => { out += b.toString(); });
+    child.on("error", () => resolve(null));
+    child.on("close", () => { try { const j = JSON.parse(out); resolve({ start: j.format?.start_time != null ? Number(j.format.start_time) : null, seconds: Number(j.format?.duration) || 0, audio: (j.streams ?? []).some((x: any) => x.codec_type === "audio") }); } catch { resolve(null); } });
+  });
+}
+export const captionsKey = (url: string) => { const id = youtubeId(url); return id ? `cache/youtube/${id}-captions.json` : null; };
+/** The video's captions as words: kept a week by video, else fetched (three tries) and kept. Empty when it has none. */
+export async function longCaptions(c: LongCtx): Promise<{ words: TimedWord[]; events: AudioEvent[]; bytes: number }> {
+  const key = captionsKey(c.url);
+  const kept = key ? await loadJson(c.sb, key) : null;
+  if (kept && Array.isArray(kept.words) && Date.now() - Number(kept.at) < LONG.heard_days * 86400_000) return { words: kept.words, events: kept.events ?? [], bytes: 0 };
+  const target = join(c.dir, "captions");
+  let file: string | null = null, last: any = null;
+  for (let i = 0; i < 3; i++) {
+    try { file = await (c.deps.captions ? c.deps.captions(c.url, target) : youtubeCaptions(c.url, target, { env: c.env, fetch: c.deps.fetch, signal: c.job.signal, fresh: i > 0 })); last = null; break; } catch (e: any) {
+      last = e;
+      if (e?.code === "link_stopped" || c.job.signal?.aborted) throw new LongError("lease_lost", "lease lost", 409, false);
+      if (e instanceof LinkError && e.code === "link_no_media") throw new LongError("link_no_media", e.message, 422, false);
+      await sleep([3_000, 10_000][i] ?? 10_000);
+    }
+  }
+  if (last) throw new LongError("clips_youtube_refused", `YouTube would not let our servers read this video just now (${String(last?.message ?? last).slice(0, 80)})`, 502, true);
+  if (!file) return { words: [], events: [], bytes: 0 };
+  const raw = await readFile(file);
+  c.spent(raw.length);
+  let parsed: { words: TimedWord[]; events: AudioEvent[] };
+  try { parsed = parseCaptions(JSON.parse(raw.toString("utf8"))); } catch { parsed = { words: [], events: [] }; }
+  if (key && parsed.words.length) await saveJson(c.sb, key, { ...parsed, at: Date.now() }).catch(() => undefined);
+  c.log(`[clips-long] captions ${JSON.stringify({ job: c.job.id, kb: Math.round(raw.length / 1000), words: parsed.words.length, tags: parsed.events.length })}`);
+  return { ...parsed, bytes: raw.length };
+}
+/** The loudness of every second, from the kept pieces of the sound (no speech-to-text): kept with the run's sound. */
+export async function longLoudness(c: LongCtx, pieces: Piece[]): Promise<number[]> {
+  const key = `${soundFolder(c.job.id)}/loud.json`;
+  const kept = await loadJson(c.sb, key);
+  if (kept && Array.isArray(kept.rms) && kept.rms.length) return kept.rms;
+  const parts: number[][] = new Array(pieces.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < pieces.length) {
+      const i = next++, p = pieces[i], sub = join(c.dir, `loud-${p.k}`);
+      await mkdir(sub, { recursive: true });
+      try { const f = await pieceDownload(c, p, join(sub, "a.mp4")); parts[i] = (await (c.deps.loudness ?? (async () => [] as number[]))(f, sub).catch(() => [] as number[])).slice(0, Math.ceil(p.end - p.start)); }
+      finally { await rm(sub, { recursive: true, force: true }).catch(() => undefined); }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(LONG.hear_parallel, pieces.length) }, worker));
+  const total = Math.ceil(pieces[pieces.length - 1]?.end ?? 0), rms = new Array(total).fill(-90);
+  pieces.forEach((p, i) => (parts[i] ?? []).forEach((v, j) => { const at = Math.round(p.start) + j; if (at < total) rms[at] = v; }));
+  if (rms.some((v) => v > -90)) await saveJson(c.sb, key, { rms }).catch(() => undefined);
+  return rms;
+}
+/** The candidate regions heard by Scribe, three at a time, each kept (a restart hears none again). Their sound comes from
+ *  the kept pieces of the whole sound, or (over 8 hours, never fetched whole) is fetched region by region and kept for
+ *  the cut. A region whose sound cannot be fetched is skipped; none at all is an error. */
+export async function hearRegions(c: LongCtx, regions: Region[], pieces: Piece[] | null): Promise<{ words: TimedWord[]; events: AudioEvent[]; language: string | null; sound: Piece[]; heard_s: number; skipped: number }> {
+  const out: Array<{ words: TimedWord[]; events: AudioEvent[]; language: string | null; sound: Piece | null } | null> = new Array(regions.length).fill(null);
+  let next = 0, stop: any = null, skipped = 0, done = 0;
+  const hearOne = async (r: Region) => {
+    const key = `${soundFolder(c.job.id)}/heard-r${r.k}.json`;
+    const kept = await loadJson(c.sb, key);
+    if (kept && Math.abs(Number(kept.start) - r.start) < 0.5 && Math.abs(Number(kept.end) - r.end) < 0.5 && Array.isArray(kept.words)) return kept;
+    const sub = join(c.dir, `region-${r.k}`);
+    await mkdir(sub, { recursive: true });
+    try {
+      const mp3 = join(sub, "sound.mp3"), len = r.end - r.start;
+      let origin: number, sound: Piece | null = null;
+      if (pieces) {
+        const snd = await longClipSound(c, pieces, r.start, r.end, sub, `r${r.k}`);
+        await c.ffmpeg(["-v", "error", "-nostdin", "-y", "-ss", (r.start - snd.offset).toFixed(3), ...(snd.audio.endsWith(".ffconcat") ? ["-f", "concat", "-safe", "0"] : []), "-i", snd.audio, "-t", len.toFixed(3), "-vn", "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "32k", mp3], { timeoutMs: 5 * 60_000 });
+        origin = r.start;
+      } else {
+        let got: { file: string; t0: number } | null = null, last: any = null;
+        const tries = [0, ...LONG.region_tries];
+        for (let i = 0; i < tries.length && !got; i++) {
+          if (tries[i]) await sleep(tries[i]);
+          if (c.job.signal?.aborted) throw new LongError("lease_lost", "lease lost", 409, false);
+          try { got = await (c.deps.section ? c.deps.section(c.url, r.start, r.end + 3, join(sub, "sec"), i > 0) : youtubeSoundSection(c.url, r.start, r.end + 3, join(sub, "sec"), { env: c.env, fetch: c.deps.fetch, signal: c.job.signal, fresh: i > 0, probe: probeSound })); } catch (e: any) { last = e; if (e?.code === "link_stopped") throw new LongError("lease_lost", "lease lost", 409, false); }
+        }
+        if (!got) { c.log(`[clips-long] region ${r.k} of ${c.job.id} not heard: ${String(last?.message ?? last).slice(0, 120)}`); return null; }
+        c.spent((await stat(got.file)).size);
+        // kept for the cut (as an mp4: its time 0 is the region's first sound, t0)
+        const kept = join(sub, "r.mp4");
+        await c.ffmpeg(["-v", "error", "-nostdin", "-y", "-i", got.file, "-map", "0:a:0", "-c", "copy", kept], { timeoutMs: 2 * 60_000 });
+        const info = await (c.deps.probe ?? probeSound)(kept);
+        const b = await readFile(kept);
+        const skey = `${soundFolder(c.job.id)}/r${r.k}.mp4`;
+        const up = await c.sb.storage.from(BUCKET).upload(skey, b, { contentType: "video/mp4", upsert: true });
+        if (up.error) throw new LongError("clips_storage_failed", `the sound could not be kept (${up.error.message})`, 502, true);
+        sound = { k: r.k, start: r2(got.t0 * 1000) / 1000, end: got.t0 + (info?.seconds || len + 3), bytes: b.length, key: skey };
+        await c.ffmpeg(["-v", "error", "-nostdin", "-y", "-i", kept, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "32k", mp3], { timeoutMs: 5 * 60_000 });
+        origin = got.t0;
+      }
+      const audio = await readFile(mp3), seconds = len + (pieces ? 0 : 3);
+      const heard = c.deps.words ? await c.deps.words(audio) : await hearWords({ env: c.env, fetch: c.deps.fetch, log: c.log }, { audio, events: true, seconds, use: "clips", userId: c.job.user_id ?? null, job: c.job.id });
+      const words = (Array.isArray(heard) ? heard : heard.words).map((w) => ({ ...w, start: r2(w.start + origin), end: r2(w.end + origin) })).filter((w) => w.start >= r.start - 0.5 && w.start < r.end + 0.5);
+      const events = (Array.isArray(heard) ? [] : heard.events ?? []).map((e) => ({ ...e, start: r2(e.start + origin), end: r2(e.end + origin) }));
+      const res = { start: r.start, end: r.end, words, events, language: Array.isArray(heard) ? null : heard.language ?? null, sound };
+      await saveJson(c.sb, key, res).catch(() => undefined);
+      return res;
+    } finally { await rm(sub, { recursive: true, force: true }).catch(() => undefined); }
+  };
+  const worker = async () => {
+    while (next < regions.length && !stop) {
+      const i = next++;
+      try { out[i] = await hearOne(regions[i]); if (!out[i]) skipped++; done++; await c.renew({ message: `Listening to the best parts (${done} of ${regions.length})` }); } catch (e) { stop ??= e; }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(LONG.hear_parallel, regions.length) }, worker));
+  if (stop) throw stop;
+  const got = out.filter(Boolean) as Array<NonNullable<(typeof out)[number]>>;
+  if (!got.length) throw new LongError("clips_youtube_refused", "YouTube would not let our servers fetch this video's sound just now", 502, true);
+  const tally = new Map<string, number>();
+  for (const x of got) if (x.language) tally.set(x.language, (tally.get(x.language) ?? 0) + x.words.length);
+  const sound = got.map((x) => x.sound).filter(Boolean) as Piece[];
+  if (sound.length) await saveJson(c.sb, `${soundFolder(c.job.id)}/regions.json`, { pieces: sound }).catch(() => undefined);
+  return { words: got.flatMap((x) => x.words).sort((a, b) => a.start - b.start), events: got.flatMap((x) => x.events), language: [...tally.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null, sound,
+    heard_s: Math.round(regions.reduce((a, r) => a + (r.end - r.start), 0)), skipped };
+}
+/** A run over 8 hours: the regions' sound kept by an earlier attempt (for the cut). */
+export async function keptRegionSound(sb: SupabaseClient, jobId: string): Promise<Piece[] | null> {
+  const j = await loadJson(sb, `${soundFolder(jobId)}/regions.json`);
+  return j && Array.isArray(j.pieces) && j.pieces.length ? j.pieces : null;
 }
 
 /** ffmpeg (for the module's defaults; studio-clips passes its own, which runs at a lower priority). */

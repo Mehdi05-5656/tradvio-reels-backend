@@ -3,9 +3,9 @@
 // temp directory, and run with a size and length cap. YouTube sometimes refuses cloud addresses ("confirm you're not a
 // bot"); that becomes a plain failure the person can act on (upload the file), never a hang or a retry storm.
 import { spawn } from "node:child_process";
-import { access, chmod, mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { arch, platform, tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { ffmpegProxy, freshProxySession } from "./studio-proxy-relay.js";
 
 export const YT_DLP_RELEASE = "https://github.com/yt-dlp/yt-dlp/releases/latest/download";
@@ -363,6 +363,40 @@ export async function youtubeStretch(url: string, start: number, end: number, ta
     return { file, t0: info!.start! };
   }
   throw new LinkError("link_fetch_failed", "The stretch of the video could not be fetched");
+}
+
+/** YouTube's own captions of a video (json3: a time on every word for its automatic ones), for a long Clips run's cheap
+ *  scan (studio-clips-long.ts): the original language's automatic track ("<lang>-orig") first, else English ones. One call,
+ *  ~1 MB an hour of video. Resolves with the file written, or null when the video has none. */
+export async function youtubeCaptions(url: string, target: string, o: { fetch?: typeof fetch; env?: Record<string, string | undefined>; signal?: AbortSignal; fresh?: boolean } = {}): Promise<string | null> {
+  await runYtDlp(["--skip-download", "--write-auto-subs", "--write-subs", "--sub-langs", ".*-orig,en.*", "--sub-format", "json3", "-o", target, url], { ...o, timeoutMs: 4 * 60_000 });
+  const names = (await readdir(dirname(target)).catch(() => [] as string[])).filter((n) => n.startsWith(`${basename(target)}.`) && n.endsWith(".json3"));
+  const pick = names.find((n) => /-orig\.json3$/.test(n)) ?? names.find((n) => /\.en[.-]/.test(n) || /\.en\.json3$/.test(n)) ?? names[0];
+  return pick ? join(dirname(target), pick) : null;
+}
+/** A stretch of a video's sound alone, as a stretch of the picture is fetched (yt-dlp through the relay, from just before
+ *  `start`, the video's own timestamps kept): a long run hears only its candidate moments, and cuts their sound from it.
+ *  Checked like a stretch (starts in time, has sound, reaches the end); resolves with the file and the time it starts at. */
+export async function youtubeSoundSection(url: string, start: number, end: number, target: string, o: { fetch?: typeof fetch; env?: Record<string, string | undefined>; signal?: AbortSignal; fresh?: boolean; probe: (file: string) => Promise<{ start: number | null; seconds: number; audio: boolean } | null> }): Promise<{ file: string; t0: number }> {
+  const env = o.env ?? process.env;
+  const chosen = youtubeProxy(env, !!o.fresh);
+  const proxy = await ffmpegProxy(chosen.proxy);
+  const exts = ["webm", "m4a", "mp4", "opus"];
+  await Promise.all(exts.flatMap((x) => [`${target}.${x}`, `${target}.${x}.part`]).map((f) => rm(f, { force: true })));
+  // (measured Dec 3 2026: 3 minutes of sound in 147 s; 2 s a second of sound, at least 3 minutes, before the next try)
+  await runYtDlp(["-f", soundFormat(null), "-S", "+size,+br", "--downloader-args", `ffmpeg_i:-copyts -rw_timeout ${STRETCH_STALL_US}`,
+    "--download-sections", `*${Math.max(0, start).toFixed(2)}-${end.toFixed(2)}`, "-o", `${target}.%(ext)s`, url], { ...o, proxy, timeoutMs: Math.max(STRETCH_TIMEOUT_MS, Math.ceil(end - Math.max(0, start)) * 2_000) });
+  for (const ext of exts) {
+    const file = `${target}.${ext}`;
+    try { await access(file); } catch { continue; }
+    const info = await o.probe(file).catch(() => null);
+    const t0 = info?.start;
+    const bad = !info ? "the sound could not be read" : !info.audio ? "no sound came" : t0 == null || !(t0 <= Math.max(0, start) + 0.05) || t0 < start - 30 ? `the sound does not start where it should (${t0} for ${start.toFixed(2)})` : !(t0 + info.seconds >= end - 1.5) ? `the sound stops short (${(t0 + info.seconds).toFixed(2)} for ${end.toFixed(2)})` : null;
+    if (bad) { await rm(file, { force: true }).catch(() => undefined); throw new LinkError("link_fetch_failed", bad); }
+    if (chosen.fresh) pinYoutubeProxy(env, chosen.proxy);
+    return { file, t0: t0! };
+  }
+  throw new LinkError("link_fetch_failed", "The stretch of sound could not be fetched");
 }
 
 /** The 11-character video id, for a clean name when there is no title. */

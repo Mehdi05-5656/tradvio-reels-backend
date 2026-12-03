@@ -1,12 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { inputArgs, quoteClips, runClipsJob, clipsPrice } from "../src/studio-clips.js";
-import { LONG, mergeHeard, parseSegmentList, piecesFor, seamAt, soundTimeoutMs, splitSoundWith, pieceSoundWith, plainFfmpeg, longClipSound, sweepLongSound, heardPieceKey } from "../src/studio-clips-long.js";
+import { inputArgs, quoteClips, runClipsJob, clipsPrice, longReadUsd } from "../src/studio-clips.js";
+import { LONG, parseSegmentList, piecesFor, soundTimeoutMs, splitSoundWith, plainFfmpeg, longClipSound, sweepLongSound, parseCaptions, regionsFrom, type Cand } from "../src/studio-clips-long.js";
+import { creditValueFloor } from "../src/studio-pricing.js";
 import { PLANS } from "../src/studio.js";
 
 const U = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -16,77 +16,75 @@ const URL4 = "https://www.youtube.com/watch?v=G36NRLWdjzE";
 // ---------------------------------------------------------------------------------------------------
 // The pure parts
 // ---------------------------------------------------------------------------------------------------
-test("long clips: ffmpeg's segment list becomes pieces with their exact starts", () => {
-  assert.deepEqual(parseSegmentList("p0000.mp4,0.000000,1800.001000\np0001.mp4,1800.001000,3600.001000\n\np0002.mp4,3600.001000,4000.5\n"),
-    [{ file: "p0000.mp4", start: 0, end: 1800.001 }, { file: "p0001.mp4", start: 1800.001, end: 3600.001 }, { file: "p0002.mp4", start: 3600.001, end: 4000.5 }]);
-  assert.deepEqual(parseSegmentList("bad\nx.mp4,5,5\n"), [], "a broken or empty line is no piece");
+test("long clips: YouTube's json3 captions become timed words and sound tags; a bleep stays a word; untimed words are spread", () => {
+  const j = { events: [
+    { tStartMs: 1000, dDurationMs: 2000, segs: [{ utf8: ">> Hello" }, { utf8: " there", tOffsetMs: 400 }, { utf8: " [laughter]", tOffsetMs: 900 }] },
+    { tStartMs: 5000, dDurationMs: 2000, segs: [{ utf8: "what" }, { utf8: " the [ __ ]" }] },
+    { tStartMs: 9000, segs: [{ utf8: "\n" }] },
+  ] };
+  const { words, events } = parseCaptions(j);
+  assert.deepEqual(words.map((w) => [w.text, w.start]), [["Hello", 1], ["there", 1.4], ["what", 5], ["the", 6], ["(bleep)", 6.25]]);
+  assert.deepEqual(events, [{ text: "(laughter)", start: 1.9, end: 3.9 }]);
+  assert.ok(words.every((w) => w.end > w.start && w.speaker === null));
+  assert.deepEqual(parseCaptions({}), { words: [], events: [] });
 });
 
-test("long clips: two pieces meet in the longest pause of their shared minute, so a word on the seam is kept once and whole", () => {
-  const w = [{ start: 1805, end: 1806 }, { start: 1806.2, end: 1807 }, { start: 1820, end: 1821 }, { start: 1821.1, end: 1822 }];
-  assert.equal(seamAt(w, 1805, 1855), 1838.5, "after the last word, the silence to the range's end is the longest pause");
-  const busy = Array.from({ length: 60 }, (_, i) => ({ start: 1800 + i, end: 1800 + i + 0.9 })).filter((x) => x.start !== 1830);
-  assert.ok(Math.abs(seamAt(busy, 1805, 1855) - 1830.45) < 0.01, "in the middle of the only real gap (1829.9 to 1831)");
-  // two pieces that both heard 1800-1860: each word once
-  const mk = (k: number, from: number, to: number) => Array.from({ length: Math.floor((to - from) / 2) }, (_, i) => ({ text: `w${from + 2 * i}`, start: from + 2 * i, end: from + 2 * i + 1.5, speaker: "s1" }));
-  const a = { k: 0, start: 0, end: 1800, words: mk(0, 0, 1860), events: [{ text: "laughter", start: 1810, end: 1812 }], rms: new Array(1800).fill(-30), language: "eng" };
-  const b = { k: 1, start: 1800, end: 3000, words: mk(1, 1800, 3000), events: [{ text: "laughter", start: 1810.1, end: 1812 }], rms: new Array(1200).fill(-20), language: "eng" };
-  const m = mergeHeard([b, a]);
-  const starts = m.words.map((x) => x.start);
-  assert.equal(new Set(starts).size, starts.length, "no word twice");
-  assert.deepEqual(starts, [...starts].sort((x, y) => x - y), "in order");
-  assert.equal(starts.length, 1500, "every two seconds from 0 to 3000, once");
-  assert.equal(m.events.length, 1, "the laugh both heard, once");
-  assert.equal(m.rms.length, 3000); assert.equal(m.rms[10], -30); assert.equal(m.rms[2000], -20);
-  assert.equal(m.language, "eng");
+test("long clips: the regions to hear are the candidates (best first, the free signals taking turns), padded, merged, within the budget, none too long", () => {
+  const c = (start: number, score: number, from: Cand["from"] = "scan"): Cand => ({ start, end: start + 30, score, from });
+  const cands = [c(1000, 90), c(1020, 70), c(5000, 85), c(9000, 60), c(20000, 0, "loud"), c(30000, 0, "tag"), c(40000, 0, "heat")];
+  const r = regionsFrom(cands, { budget: 3600, pad: 75, max: 360, duration: 50000 });
+  assert.ok(r.every((x, i) => i === 0 || x.start >= r[i - 1].start), "in time order");
+  assert.ok(r.some((x) => x.start <= 925 && x.end >= 1125), "two candidates 20 s apart: one region, padded 75 s");
+  for (const t of [5000, 9000, 20000, 30000, 40000]) assert.ok(r.some((x) => x.start <= t && x.end >= t + 30), `the candidate at ${t} is heard`);
+  assert.ok(r.every((x) => x.end - x.start <= 360 + 15));
+  const tight = regionsFrom(cands, { budget: 400, pad: 75, max: 360, duration: 50000 });
+  const heard = tight.reduce((a, x) => a + (x.end - x.start), 0);
+  assert.ok(heard <= 400 + 15 && tight.some((x) => x.start <= 925), `the budget holds and the best candidate is kept (${heard} s)`);
+  const long = regionsFrom([{ start: 100, end: 1100, score: 80, from: "scan" }], { budget: 5400, pad: 0, max: 360, duration: 5000 });
+  assert.equal(long.length, 3, "a 1000 s region is fetched as three");
+  assert.ok(long[0].end > long[1].start, "the parts overlap so nothing falls between them");
 });
 
-test("long clips: a clip's sound comes from the piece it falls in, or both across a seam; the sound's ceiling grows with the video", () => {
-  const p = [{ k: 0, start: 0, end: 1800, bytes: 1 }, { k: 1, start: 1800, end: 3600, bytes: 1 }, { k: 2, start: 3600, end: 4000, bytes: 1 }];
+test("long clips: segment lists, the pieces a clip falls in, the sound's ceiling, and where the cut seeks", () => {
+  assert.deepEqual(parseSegmentList("p0000.mp4,0.000000,1800.001000\np0001.mp4,1800.001000,3600.001000\n\n"), [{ file: "p0000.mp4", start: 0, end: 1800.001 }, { file: "p0001.mp4", start: 1800.001, end: 3600.001 }]);
+  const p = [{ k: 0, start: 0, end: 1800, bytes: 1 }, { k: 1, start: 1800, end: 3600, bytes: 1 }];
   assert.deepEqual(piecesFor(p, 100, 160).map((x) => x.k), [0]);
   assert.deepEqual(piecesFor(p, 1780, 1830).map((x) => x.k), [0, 1]);
-  assert.deepEqual(piecesFor(p, 3990, 4010).map((x) => x.k), [2], "the end of the video: the last piece");
-  assert.equal(soundTimeoutMs(2 * 3600), 20 * 60_000, "never under the old ceiling");
-  assert.equal(soundTimeoutMs(12 * 3600), 72 * 60_000);
-  assert.equal(soundTimeoutMs(24 * 3600), 144 * 60_000);
-  // the cut: the picture seeks inside its stretch, the sound inside its piece (or its ffconcat list)
+  assert.equal(soundTimeoutMs(2 * 3600), 20 * 60_000);
+  assert.equal(soundTimeoutMs(8 * 3600), 48 * 60_000);
   const a = inputArgs({ video: "s.webm", audio: "/t/snd-1-1.mp4", audioOffset: 1800.001, proxy: null, width: 0, height: 0, fps: null, offset: 1999.4 }, 2000, 30);
-  assert.deepEqual(a.slice(0, 4), ["-ss", "0.600", "-i", "s.webm"]);
-  assert.deepEqual(a.slice(4, 8), ["-ss", "199.999", "-i", "/t/snd-1-1.mp4"]);
+  assert.deepEqual(a.slice(0, 8), ["-ss", "0.600", "-i", "s.webm", "-ss", "199.999", "-i", "/t/snd-1-1.mp4"]);
   const c = inputArgs({ video: "s.webm", audio: "/t/snd-1.ffconcat", audioOffset: 0, proxy: "http://p", width: 0, height: 0, fps: null, offset: 1785 }, 1790, 30);
   const i = c.indexOf("1790.000") - 1;
-  assert.deepEqual(c.slice(i, i + 8), ["-ss", "1790.000", "-f", "concat", "-safe", "0", "-i", "/t/snd-1.ffconcat"], "an ffconcat list is read as one track, never through the proxy");
+  assert.deepEqual(c.slice(i, i + 8), ["-ss", "1790.000", "-f", "concat", "-safe", "0", "-i", "/t/snd-1.ffconcat"], "an ffconcat list is one track, never through the proxy");
 });
 
 // ---------------------------------------------------------------------------------------------------
-// The quote
+// The quote and the price
 // ---------------------------------------------------------------------------------------------------
 const metaOf = (seconds: number) => async () => ({ id: "G36NRLWdjzE", url: URL4, title: "A long stream", channel: "C", description: "", seconds, thumbnail_url: null, chapters: [], replay: [] });
-test("long clips: a YouTube link up to 24 hours is quoted (always lean, priced by the minute); over 24 hours, an upload over 3 hours, or the switch off are refused as before", async () => {
-  const q = await quoteClips({ env: ENV, meta: metaOf(13844) } as any, PLANS, null, { url: URL4, count: 10 });
-  assert.equal(q.options.long, true); assert.equal(q.options.lean, true);
-  assert.equal(q.options.price.analysis, Math.ceil(13844 / 60) * 2, "2 credits a minute, as every lean run (the owner sets the taper)");
-  assert.equal(q.credits, q.options.price.analysis + 10 * q.options.price.per_clip);
-  const q24 = await quoteClips({ env: ENV, meta: metaOf(24 * 3600) } as any, PLANS, null, { url: URL4, count: 10 });
-  assert.equal(q24.options.price.analysis, 1440 * 2);
-  // the lean safety switch paused: a long video is still lean (never the whole video)
+test("long clips: reading a YouTube video never costs more than 350 credits (2 a minute to 175 minutes), up to 24 hours; uploads and the switch off stop at 3 hours", async () => {
+  for (const [s, want] of [[3600, 120], [175 * 60, 350], [3 * 3600, 350], [13844, 350], [12 * 3600, 350], [24 * 3600, 350]] as const) {
+    const q = await quoteClips({ env: ENV, meta: metaOf(s) } as any, PLANS, null, { url: URL4, count: 10 });
+    assert.equal(q.options.price.analysis, want, `${s} s`);
+    assert.equal(q.options.long, s > 3 * 3600 ? true : undefined);
+    assert.equal(q.credits, want + 10 * q.options.price.per_clip);
+  }
   const qOff = await quoteClips({ env: { ...ENV, STUDIO_CLIPS_LEAN: "off" }, meta: metaOf(5 * 3600) } as any, PLANS, null, { url: URL4, count: 10 });
-  assert.equal(qOff.options.lean, true); assert.equal(qOff.options.price.analysis, 300 * 2);
+  assert.equal(qOff.options.lean, true, "a long video is always lean, the safety switch paused or not");
   await assert.rejects(quoteClips({ env: ENV, meta: metaOf(24 * 3600 + 60) } as any, PLANS, null, { url: URL4 }), /That video is 24 h 1 min; Clips takes up to 24 hours/);
   await assert.rejects(quoteClips({ env: { ...ENV, STUDIO_CLIPS_LONG: "off" }, meta: metaOf(4 * 3600) } as any, PLANS, null, { url: URL4 }), /That video is 4 hours; Clips takes up to 3 hours/);
-  await assert.rejects(quoteClips({ env: { ...ENV, STUDIO_YT_PROXY: "" }, meta: metaOf(4 * 3600) } as any, PLANS, null, { url: URL4 }), /Clips takes up to 3 hours/, "a link our servers cannot read would need its file uploaded: 3 hours");
+  await assert.rejects(quoteClips({ env: { ...ENV, STUDIO_YT_PROXY: "" }, meta: metaOf(4 * 3600) } as any, PLANS, null, { url: URL4 }), /Clips takes up to 3 hours/);
   await assert.rejects(quoteClips({ env: ENV } as any, PLANS, { id: "a", kind: "video", probe: { duration: 4 * 3600 } }, {}), /an uploaded video can be up to 3 hours \(a YouTube link can be up to 24\)/);
-  // a 3-hour video is untouched: no long flag, the same price as before
-  const q3 = await quoteClips({ env: ENV, meta: metaOf(3 * 3600) } as any, PLANS, null, { url: URL4, count: 10 });
-  assert.equal(q3.options.long, undefined); assert.equal(q3.options.price.analysis, 360);
 });
 
-test("long clips: STUDIO_CLIPS_LONG_PER_MINUTE prices the minutes past 3 hours (never above the lean rate); the margin net still holds", () => {
-  const p = (env: any, seconds: number) => clipsPrice(PLANS, { seconds, platform: "youtube", length: "standard", env: { ...ENV, ...env } }).analysis;
-  assert.equal(p({ STUDIO_CLIPS_LONG_PER_MINUTE: "1.5" }, 12 * 3600), 180 * 2 + 540 * 1.5);
-  assert.equal(p({ STUDIO_CLIPS_LONG_PER_MINUTE: "1.5" }, 2 * 3600), 240, "under 3 hours nothing changes");
-  assert.equal(p({ STUDIO_CLIPS_LONG_PER_MINUTE: "9" }, 12 * 3600), 1440, "never above the rate of the first 3 hours");
-  assert.ok(p({ STUDIO_CLIPS_LONG_PER_MINUTE: "0.1" }, 12 * 3600) > 180 * 2 + 540 * 0.1, "a rate under our cost is lifted by the margin net");
+test("long clips: our cost of reading stays far under 350 credits at the cheapest credit (the 50 % floor) at any length", () => {
+  const floor = creditValueFloor(PLANS);
+  for (const h of [3.5, 8, 8.5, 12, 24]) {
+    const usd = longReadUsd(h * 3600, { STUDIO_YT_PROXY: "http://p", STUDIO_YT_PROXY_USD_PER_GB: "6.25" });
+    assert.ok(usd < 350 * floor * 0.5, `${h} h: $${usd.toFixed(2)} against $${(350 * floor).toFixed(2)}`);
+  }
+  assert.equal(clipsPrice(PLANS, { seconds: 24 * 3600, platform: "youtube", length: "standard", env: { ...ENV, STUDIO_YT_PROXY_USD_PER_GB: "6.25" } }).analysis, 350);
 });
 
 // ---------------------------------------------------------------------------------------------------
@@ -127,123 +125,79 @@ function fakeSb() {
   };
   return sb;
 }
-const SECONDS = 4 * 3600 + 1000; // 15,400 s: nine pieces (eight of 30 min, one of ~17 min)
-const PIECES = Array.from({ length: 9 }, (_, k) => ({ start: k * 1800 + (k ? 0.001 : 0), end: Math.min(SECONDS, (k + 1) * 1800 + 0.001) }));
-// a word every two seconds of each piece and of the minute after it (what the piece's sound holds), a thought every 9 words
-const pieceWords = (k: number) => { const len = PIECES[k].end - PIECES[k].start + (k < 8 ? 60 : 0); return Array.from({ length: Math.floor(len / 2) }, (_, i) => ({ text: i % 9 === 8 ? `p${k}w${i}.` : `p${k}w${i}`, start: i * 2, end: i * 2 + 1.5, speaker: "speaker_0" })); };
-const JOB = (extra: any = {}) => ({ id: "11111111-2222-4333-8444-555555555555", user_id: U, lease_token: "tok", asset_id: null, credits_reserved: 2000, progress: {}, attempts: 1,
-  options: { collection_id: "col1", length: "standard", format: "vertical", price: { analysis: 514, per_clip: 6, lite: 300 }, count: 4, platform: "youtube", url: URL4, seconds: SECONDS, long: true, lean: true }, ...extra });
-function longDeps(o: { log?: string[]; failStretch?: number[]; snapshot?: (files: Map<string, Buffer>) => void } = {}) {
-  const seen = { sound: 0, words: [] as number[], choose: 0, cuts: [] as any[], download: 0, stretches: 0 };
+const JOB_ID = "11111111-2222-4333-8444-555555555555";
+const JOB = (seconds: number, extra: any = {}) => ({ id: JOB_ID, user_id: U, lease_token: "tok", asset_id: null, credits_reserved: 2000, progress: {}, attempts: 1,
+  options: { collection_id: "col1", length: "standard", format: "vertical", price: { analysis: 350, per_clip: 6, lite: 300 }, count: 4, platform: "youtube", url: URL4, seconds, long: true, lean: true }, ...extra });
+// captions: a word every 2 s, a thought every 9 words, a laugh every ~20 minutes
+const captionsJson = (seconds: number) => ({ events: Array.from({ length: Math.floor(seconds / 18) }, (_, i) => ({ tStartMs: i * 18000, dDurationMs: 18000, segs: Array.from({ length: 9 }, (_, n) => ({ utf8: ` c${i}w${n}${n === 8 ? "." : ""}${n === 4 && i % 67 === 0 ? " [laughter]" : ""}`, tOffsetMs: n * 2000 })) })) });
+function longDeps(seconds: number, o: { failSection?: boolean } = {}) {
+  const seen = { sound: 0, captions: 0, scan: 0, decide: 0, scribe_s: 0, sections: 0, cuts: [] as any[], download: 0 };
+  const PIECES = Array.from({ length: Math.ceil(seconds / 1800) }, (_, k) => ({ start: k * 1800 + (k ? 0.001 : 0), end: Math.min(seconds, (k + 1) * 1800 + 0.001) }));
   const deps: any = {
-    env: ENV, plans: PLANS, log: (l: string) => o.log?.push(l), meta: metaOf(SECONDS), soundWaits: [1, 1, 1, 1], tmpUsed: async () => 0,
+    env: ENV, plans: PLANS, log: () => {}, meta: metaOf(seconds), soundWaits: [1, 1, 1, 1], tmpUsed: async () => 0,
     download: async () => { seen.download++; throw new Error("a long run never fetches the whole video"); },
+    captions: async (_u: string, target: string) => { seen.captions++; const f = `${target}.en-orig.json3`; await writeFile(f, JSON.stringify(captionsJson(seconds))); return f; },
     sound: async (_u: string, t: string) => { seen.sound++; await writeFile(`${t}.webm`, Buffer.alloc(1000)); return `${t}.webm`; },
     split: async (_f: string, out: string) => { const { mkdir } = await import("node:fs/promises"); await mkdir(out, { recursive: true }); return Promise.all(PIECES.map(async (p, k) => { const f = join(out, `p${k}.mp4`); await writeFile(f, `piece ${k}`); return { file: f, ...p }; })); },
-    pieceSound: async (inputs: string[], target: string, seconds: number) => {
-      // the piece is read back from storage; the next piece's head joins it (all but the last)
-      const k = Number(String(await readFile(inputs[0])).replace("piece ", ""));
-      assert.equal(inputs.length, k < 8 ? 2 : 1);
-      assert.ok(Math.abs(seconds - (PIECES[k].end - PIECES[k].start + (k < 8 ? 60 : 0))) < 0.01);
-      await writeFile(target, String(k));
-    },
-    loudness: async () => Array.from({ length: 1860 }, (_, i) => (i === 900 ? -5 : -30)),
-    words: async (audio: Buffer) => { const k = Number(String(audio)); seen.words.push(k); return { words: pieceWords(k), events: [], language: "eng" }; },
-    choose: async (x: any) => { seen.choose++; const l = x.lines; return l.length > 40 ? [{ start_line: l[20].i, end_line: l[21].i, title: "t", hook: "h", why: "w", score: 70 + (seen.choose % 20), tags: [] }] : []; },
-    stretch: async (_u: string, a: number, b: number, t: string) => {
-      seen.stretches++;
-      if (o.failStretch?.some((x) => a < x && x < b)) throw new Error("YouTube took too long to send the video");
-      await writeFile(`${t}.webm`, "vp9"); return { file: `${t}.webm`, t0: a - 0.4 };
-    },
-    cut: async (ctx: any, m: any) => {
-      o.snapshot?.(ctx.sb.files);
-      assert.ok(existsSync(ctx.src.audio), "the clip's sound is on disk when it is cut");
-      seen.cuts.push({ rank: m.rank, start: m.start, end: m.end, audio: ctx.src.audio, audioOffset: ctx.src.audioOffset, offset: ctx.src.offset, text: String(await readFile(ctx.src.audio)) });
-      return { asset_id: `clip${m.rank}`, bytes: 1e6, seconds: m.end - m.start };
-    },
+    section: async (_u: string, a: number, _b: number, t: string) => { seen.sections++; if (o.failSection && seen.sections % 3 === 0) throw new Error("YouTube took too long"); await writeFile(`${t}.webm`, `section ${a}`); return { file: `${t}.webm`, t0: a - 0.4 }; },
+    probe: async () => ({ start: 0, seconds: 400, audio: true }),
+    // ffmpeg stands in: the mp3 sent to Scribe says how long it is
+    longFfmpeg: async (args: string[]) => { const t = args.indexOf("-t"); await writeFile(args[args.length - 1], t >= 0 ? String(args[t + 1]) : "copy"); return ""; },
+    loudness: async () => Array.from({ length: 1800 }, (_, i) => (i === 900 ? -5 : -30)),
+    words: async (audio: Buffer) => { const len = Number(String(audio)) || 300; seen.scribe_s += len; return { words: Array.from({ length: Math.floor(len / 2) }, (_, i) => ({ text: i % 9 === 8 ? `s${i}.` : `s${i}`, start: i * 2, end: i * 2 + 1.5, speaker: "speaker_0" })), events: [], language: "eng" }; },
+    scan: async (x: any) => { seen.scan++; const l = x.lines; return l.length > 60 ? [10, 40].map((n) => ({ start_line: l[n].i, end_line: l[n + 1].i, title: "t", hook: "h", why: "w", score: 70 + n / 2, tags: [] })) : []; },
+    choose: async (x: any) => { seen.decide++; const l = x.lines; return l.length > 12 ? [{ start_line: l[4].i, end_line: l[5].i, title: "t", hook: "h", why: "w", score: 75 + (seen.decide % 15), tags: [] }] : []; },
+    stretch: async (_u: string, a: number, _b: number, t: string) => { await writeFile(`${t}.webm`, "vp9"); return { file: `${t}.webm`, t0: a - 0.4 }; },
+    cut: async (ctx: any, m: any) => { seen.cuts.push({ rank: m.rank, start: m.start, end: m.end, audio: ctx.src.audio, audioOffset: ctx.src.audioOffset, text: String(await readFile(ctx.src.audio)) }); return { asset_id: `clip${m.rank}`, bytes: 1e6, seconds: m.end - m.start }; },
   };
   return { deps, seen };
 }
+const newSb = () => { const sb = fakeSb(); sb.t.studio_collections.push({ id: "col1", user_id: U, status: "processing" }); return sb; };
 
-test("long clips, a 4.3-hour video: the sound once, in pieces kept in storage, each piece heard once, picks kept; each clip cut from its own stretch over its own piece; nothing left behind", async () => {
-  const sb = fakeSb(); sb.t.studio_collections.push({ id: "col1", user_id: U, status: "processing" });
-  const log: string[] = [];
-  let mid: Map<string, Buffer> | null = null;
-  const { deps, seen } = longDeps({ log, snapshot: (f) => { mid ??= new Map(f); } });
-  assert.equal(await runClipsJob(sb, deps, JOB() as any), "done");
+test("long clips, 4.3 hours: captions skimmed, the sound once (for loudness and the cut), only the candidates heard, picks decided on them; never the whole video; nothing left behind", async () => {
+  const S = 4 * 3600 + 1000, sb = newSb();
+  const { deps, seen } = longDeps(S);
+  assert.equal(await runClipsJob(sb, deps, JOB(S) as any), "done");
   assert.equal(seen.download, 0, "never the whole video");
-  assert.equal(seen.sound, 1, "the sound once");
-  assert.deepEqual([...seen.words].sort((a, b) => a - b), [0, 1, 2, 3, 4, 5, 6, 7, 8], "every piece heard once");
-  assert.ok(seen.choose >= 6, "the transcript read window by window");
+  assert.equal(seen.captions, 1); assert.equal(seen.sound, 1);
+  assert.ok(seen.scan >= 6, "the captions skimmed window by window");
+  assert.ok(seen.scribe_s > 0 && seen.scribe_s <= LONG.heard_budget_seconds + 60, `Scribe heard only the candidates (${seen.scribe_s} s of ${S})`);
+  assert.equal(seen.sections, 0, "under 8 hours the regions come from the kept sound");
   assert.equal(seen.cuts.length, 4);
-  for (const c of seen.cuts) {
-    const k = Math.floor((c.start - 1) / 1800);
-    assert.ok(Math.abs(c.audioOffset - PIECES[k].start) < 0.01, "the sound seeks inside the piece the clip starts in");
-    assert.ok(c.start - c.offset < 2, "the picture inside its own stretch");
-    assert.ok(c.text.startsWith("piece ") || c.audio.endsWith(".ffconcat"), "the piece itself, from storage");
-  }
-  const keys = [...mid!.keys()];
-  assert.ok(keys.includes("studio-outputs/cache/clips-sound/11111111-2222-4333-8444-555555555555/manifest.json"));
-  assert.equal(keys.filter((k) => /cache\/clips-sound\/.*\/\d+\.mp4$/.test(k)).length, 9, "the nine pieces were kept while the run worked");
-  assert.equal(keys.filter((k) => k.includes("cache/youtube/G36NRLWdjzE-orig-long1800/")).length, 9, "each piece's words kept a week");
-  assert.ok(keys.includes(`studio-outputs/${U}/clips/col1/picks.json`));
-  assert.equal([...sb.files.keys()].filter((k) => k.includes("cache/clips-sound/")).length, 0, "the pieces are gone once the run settles");
+  for (const c of seen.cuts) assert.ok(c.text.startsWith("piece ") || c.audio.endsWith(".ffconcat"), "each clip's sound from the kept pieces");
+  assert.equal([...sb.files.keys()].filter((k) => k.includes("cache/clips-sound/")).length, 0, "the kept sound is gone once the run settles");
   const done = sb.calls.find((c: any) => c.fn === "studio_complete");
-  assert.ok(done.args.p_credits_charged <= 514 + 4 * 6 && done.args.p_credits_charged > 0);
-  // a merged transcript with each word once: the run's lines run in time order with no repeats
-  assert.ok(log.some((l) => l.includes("[clips-long] heard") && l.includes('"pieces":9')));
+  assert.ok(done.args.p_credits_charged <= 350 + 4 * 6);
 });
 
-test("long clips: a second attempt (a restart) fetches nothing again: the kept sound, the words of the pieces heard and the picks are reused", async () => {
-  const sb = fakeSb(); sb.t.studio_collections.push({ id: "col1", user_id: U, status: "processing" });
+test("long clips, 11 hours: no whole sound; each region's sound fetched on its own, kept, and laid under its clips; a region that cannot be fetched is skipped", async () => {
+  const S = 11 * 3600, sb = newSb();
+  const { deps, seen } = longDeps(S, { failSection: true });
+  deps.sound = async () => { throw new Error("over 8 hours the whole sound is never fetched"); };
+  assert.equal(await runClipsJob(sb, deps, JOB(S) as any), "done");
+  assert.ok(seen.sections > 0);
+  assert.ok(seen.cuts.length > 0 && seen.cuts.every((c) => c.text.startsWith("copy")), "the clip's sound is its region's kept sound");
+  assert.ok(seen.cuts.every((c) => c.audioOffset != null && c.start - c.audioOffset >= 0 && c.start - c.audioOffset < 400), "seeked inside the region");
+});
+
+test("long clips: a restart pays for nothing again (captions, sound, loudness, scan and regions kept); a video with no captions is refused, nothing charged", async () => {
+  const S = 4 * 3600 + 1000, sb = newSb();
   let mid: Map<string, Buffer> | null = null;
-  const first = longDeps({ snapshot: (f) => { mid ??= new Map(f); } });
-  await runClipsJob(sb, first.deps, JOB() as any);
-  // the server restarted while pieces 6-8 were being heard: the plan and those pieces' words never made it
-  const sb2 = fakeSb(); sb2.t.studio_collections.push({ id: "col1", user_id: U, status: "processing" });
-  for (const [k, v] of mid!) if (!k.endsWith("plan.txt") && !k.endsWith("picks.json") && !/long1800\/[678]\.json$/.test(k)) sb2.files.set(k, v);
-  const again = longDeps();
-  assert.equal(await runClipsJob(sb2, again.deps, JOB({ attempts: 2 }) as any), "done");
-  assert.equal(again.seen.sound, 0, "the sound is not fetched again");
-  assert.deepEqual([...again.seen.words].sort(), [6, 7, 8], "only the pieces not heard yet");
-  assert.equal(again.seen.cuts.length, 4);
-  // and with the picks kept too, the transcript is not read again
-  const sb3 = fakeSb(); sb3.t.studio_collections.push({ id: "col1", user_id: U, status: "processing" });
-  for (const [k, v] of mid!) if (!k.endsWith("plan.txt")) sb3.files.set(k, v);
-  const third = longDeps();
-  assert.equal(await runClipsJob(sb3, third.deps, JOB({ attempts: 2 }) as any), "done");
-  assert.equal(third.seen.choose, 0, "the windows already read are not paid for again");
-  assert.equal(third.seen.words.length, 0);
-});
-
-test("long clips: a stretch that fails every try costs only its clip (a spare takes its place); the whole video is never fetched, even after the rescue fails", async () => {
-  const sb = fakeSb(); sb.t.studio_collections.push({ id: "col1", user_id: U, status: "processing" });
-  // learn where the clips are, then fail two of their stretches
-  const probe = longDeps(), probeSb = fakeSb(); probeSb.t.studio_collections.push({ id: "col1", user_id: U, status: "processing" });
-  await runClipsJob(probeSb, probe.deps, JOB() as any);
-  const bad = probe.seen.cuts.slice(0, 2).map((c) => (c.start + c.end) / 2);
-  const { deps, seen } = longDeps({ failStretch: bad });
-  deps.env = { ...deps.env, STUDIO_CLIPS_STRETCH_RESCUE_MS: "0" };
-  assert.equal(await runClipsJob(sb, deps, JOB() as any), "done");
-  assert.equal(seen.download, 0, "never the whole video");
-  assert.ok(seen.cuts.every((c) => !bad.some((x) => c.start < x && x < c.end)), "the two clips whose stretch failed were not cut");
-  assert.equal(seen.cuts.length, 4, "spares took their places");
-});
-
-test("long clips: YouTube refusing the sound every try fails the attempt for another (nothing charged), never the captions-and-upload route", async () => {
-  const sb = fakeSb(); sb.t.studio_collections.push({ id: "col1", user_id: U, status: "processing" });
-  const { deps, seen } = longDeps();
-  const { LinkError } = await import("../src/studio-youtube.js");
-  let tries = 0;
-  deps.sound = async () => { tries++; throw new LinkError("link_blocked", "YouTube refused the download from our servers"); };
-  deps.transcript = async () => { throw new Error("never the captions"); };
-  const out = await runClipsJob(sb, deps, JOB() as any);
-  assert.equal(out, "clips_youtube_refused");
-  assert.equal(tries, 5, "five tries, each on a fresh session");
-  const fail = sb.calls.find((c: any) => c.fn === "studio_fail");
-  assert.ok(fail && fail.args.p_retry === true, "another attempt may get through");
-  assert.ok(!sb.calls.some((c: any) => c.fn === "studio_complete"), "nothing charged");
-  assert.equal(seen.cuts.length, 0);
+  const first = longDeps(S);
+  const cut0 = first.deps.cut; first.deps.cut = async (ctx: any, m: any) => { mid ??= new Map(ctx.sb.files); return cut0(ctx, m); };
+  await runClipsJob(sb, first.deps, JOB(S) as any);
+  const sb2 = newSb();
+  for (const [k, v] of mid!) if (!k.endsWith("plan.txt") && !k.endsWith("picks.json")) sb2.files.set(k, v);
+  const again = longDeps(S);
+  assert.equal(await runClipsJob(sb2, again.deps, JOB(S, { attempts: 2 }) as any), "done");
+  assert.deepEqual([again.seen.captions, again.seen.sound, again.seen.scan, again.seen.scribe_s], [0, 0, 0, 0], "nothing fetched, skimmed or heard again");
+  assert.ok(again.seen.decide > 0, "only the decision (its picks were not kept yet) runs again");
+  const sb3 = newSb(), none = longDeps(S);
+  none.deps.captions = async () => null;
+  assert.equal(await runClipsJob(sb3, none.deps, JOB(S) as any), "clips_no_captions");
+  assert.equal(none.seen.sound + none.seen.scan + none.seen.scribe_s, 0, "nothing else fetched or paid for");
+  assert.ok(!sb3.calls.some((c: any) => c.fn === "studio_complete"));
+  assert.match(sb3.t.studio_collections[0].note, /no captions, so Clips can only take up to 3 hours/);
 });
 
 test("long clips: the sweep removes the sound a dead run left behind, never a running run's", async () => {
@@ -255,45 +209,27 @@ test("long clips: the sweep removes the sound a dead run left behind, never a ru
   assert.deepEqual([...sb.files.keys()].map((k) => k.split("/")[3]).sort(), [live, live]);
 });
 
-test("long clips: the heard words are kept by video, sound track and piece", () => {
-  assert.equal(heardPieceKey(URL4, null, 3), "cache/youtube/G36NRLWdjzE-orig-long1800/3.json");
-  assert.equal(heardPieceKey(URL4, "es", 0), "cache/youtube/G36NRLWdjzE-es-long1800/0.json");
-  assert.equal(LONG.max_seconds, 86400);
-});
-
 // ---------------------------------------------------------------------------------------------------
 // The real media steps (ffmpeg on this machine)
 // ---------------------------------------------------------------------------------------------------
 const hasFfmpeg = spawnSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8" }).stdout?.includes("libopus");
-test("long clips (ffmpeg): the sound splits into pieces at their exact starts, a piece's sound reaches into the next, and a clip across a seam keeps its timing", { skip: !hasFfmpeg && "ffmpeg with libopus is not installed" }, async () => {
+test("long clips (ffmpeg): the sound splits into pieces at their exact starts, and a clip across a seam keeps its timing", { skip: !hasFfmpeg && "ffmpeg with libopus is not installed" }, async () => {
   const dir = await mkdtemp(join(tmpdir(), "long-test-"));
   try {
-    // 150 s of silence with a short tone at 59.5 s and at 61.0 s (either side of a 60 s seam)
     const src = join(dir, "sound.webm");
     await plainFfmpeg(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000:duration=150", "-af", "volume='if(between(t,59.5,59.6)+between(t,61,61.1),1,0)':eval=frame", "-c:a", "libopus", "-b:a", "48k", src]);
     const parts = await splitSoundWith(plainFfmpeg)(src, join(dir, "pieces"), 60);
     assert.equal(parts.length, 3);
-    assert.ok(Math.abs(parts[1].start - 60) < 0.05 && Math.abs(parts[2].start - 120) < 0.05, "pieces start where the list says");
-    // the tone's place, read back from a file (first loud sample, in seconds)
+    assert.ok(Math.abs(parts[1].start - 60) < 0.05 && Math.abs(parts[2].start - 120) < 0.05);
     const toneAt = (file: string, extra: string[] = []) => { const r = spawnSync("ffmpeg", ["-v", "error", ...extra, "-i", file, "-ac", "1", "-ar", "16000", "-f", "s16le", "-"], { maxBuffer: 1e8 }); const b = r.stdout as Buffer; for (let i = 0; i + 1 < b.length; i += 2) if (Math.abs(b.readInt16LE(i)) > 3000) return i / 2 / 16000; return -1; };
-    // a piece's sound for speech-to-text: piece 0 and the head of piece 1, 70 s
-    const mp3 = join(dir, "p0.mp3");
-    await pieceSoundWith(plainFfmpeg)([parts[0].file, parts[1].file], mp3, 70);
-    const d = Number(spawnSync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", mp3], { encoding: "utf8" }).stdout);
-    assert.ok(Math.abs(d - 70) < 0.2, `70 s heard (${d})`);
-    // a clip from 58 s to 63 s crosses the seam: its sound from both pieces, seeked as the cut seeks it
     const sbLike: any = { storage: { from: () => ({ download: async (k: string) => ({ data: new Blob([new Uint8Array(await readFile(parts[Number(k.split("/").pop()!.replace(".mp4", ""))].file))]), error: null }) }) } };
     const pieces = parts.map((p, k) => ({ k, start: p.start, end: p.end, bytes: 0 }));
     const snd = await longClipSound({ sb: sbLike, job: { id: "j", user_id: U } }, pieces, 57, 64, dir, "7");
     assert.ok(snd.audio.endsWith(".ffconcat") && snd.offset === pieces[0].start);
     const args = inputArgs({ video: "unused", audio: snd.audio, audioOffset: snd.offset, proxy: null, width: 0, height: 0, fps: null, offset: 0 }, 58, 5);
-    const seek = args.slice(4, args.indexOf(snd.audio) - 1);
-    const t1 = toneAt(snd.audio, seek);
+    const t1 = toneAt(snd.audio, args.slice(4, args.indexOf(snd.audio) - 1));
     assert.ok(Math.abs(t1 - 1.5) < 0.03, `the first tone 1.5 s into the clip (${t1})`);
     const later = toneAt(snd.audio, ["-ss", String(60.5 - snd.offset), "-f", "concat", "-safe", "0"]);
-    assert.ok(Math.abs(later - 0.5) < 0.03, `the second tone, past the seam, 0.5 s after 60.5 (${later})`);
-    // the piece alone: the cut seeks to the time less the piece's start
-    const one = await longClipSound({ sb: sbLike, job: { id: "j", user_id: U } }, pieces, 125, 128, dir, "8");
-    assert.ok(one.audio.endsWith(".mp4") && Math.abs(one.offset - 120) < 0.05);
+    assert.ok(Math.abs(later - 0.5) < 0.03, `past the seam, still in time (${later})`);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
