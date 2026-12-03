@@ -10,7 +10,7 @@
 --      so the functions that finish, fail, cancel or park a job stay exactly as they are.
 -- A member's own credits from before they joined stay theirs, untouched, and are theirs again when they leave.
 --
--- This file replaces studio_create_job: run it in the Supabase SQL editor (docs/business/GO_LIVE.md), after the
+-- This file replaces studio_create_job: run it in the Supabase SQL editor (docs/business/STATUS.md), after the
 -- SQL test (tests/sql/business-team.mjs) has passed against the functions as they are live.
 
 ALTER TABLE public.studio_customers ADD COLUMN IF NOT EXISTS team_owner uuid REFERENCES auth.users(id) ON DELETE SET NULL;
