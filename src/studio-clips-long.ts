@@ -275,7 +275,7 @@ export function parseCaptions(j: any): { words: TimedWord[]; events: AudioEvent[
   for (let i = 0; i < words.length; i++) words[i].end = r2(Math.max(words[i].start + 0.1, Math.min(words[i].start + 1.2, words[i + 1]?.start ?? words[i].start + 0.5)));
   return { words, events };
 }
-export type Cand = { start: number; end: number; score: number; from: "scan" | "loud" | "tag" | "heat" };
+export type Cand = { start: number; end: number; score: number; from: "scan" | "loud" | "tag" | "heat" | "grid" };
 export type Region = { k: number; start: number; end: number };
 /** The stretches to hear: the candidates in order (the scan's by score, then the loud peaks, the reaction tags and the
  *  heatmap's peaks, taking turns), each padded `pad` seconds either side, merged where they touch, until `budget`
@@ -283,9 +283,11 @@ export type Region = { k: number; start: number; end: number };
 export function regionsFrom(cands: Cand[], o: { budget: number; pad: number; max: number; duration: number }): Region[] {
   const scan = cands.filter((c) => c.from === "scan").sort((a, b) => b.score - a.score);
   const rest = (f: Cand["from"]) => cands.filter((c) => c.from === f);
-  const loud = rest("loud"), tag = rest("tag"), heat = rest("heat");
+  const loud = rest("loud"), tag = rest("tag"), heat = rest("heat").sort((a, b) => b.score - a.score), grid = rest("grid");
   const order: Cand[] = [...scan.slice(0, Math.ceil(scan.length / 2))];
   for (let i = 0; i < Math.max(loud.length, tag.length, heat.length, scan.length); i++) for (const c of [loud[i], tag[i], heat[i], scan[Math.ceil(scan.length / 2) + i]]) if (c) order.push(c);
+  // (samples spread across the video come last: only a video with nothing else to go on, over 8 hours without captions)
+  order.push(...grid);
   let spans: Array<[number, number]> = [];
   const size = () => spans.reduce((a, [x, y]) => a + (y - x), 0);
   for (const c of order) {
@@ -370,6 +372,16 @@ export async function longTranscribe(c: LongCtx, pieces: Piece[]): Promise<{ wor
   await Promise.all(Array.from({ length: Math.min(LONG.hear_parallel, pieces.length) }, worker));
   if (stop) throw stop;
   return { words: out.flat().sort((a, b) => a.start - b.start), events: [], seconds };
+}
+/** Over 8 hours without captions (the whole sound would cost ~$0.19 an hour to fetch and write down): where to listen
+ *  instead, within the same 90 minutes as any long run: the heatmap's most-replayed stretches first, then samples spread
+ *  evenly across the video. It hears an eighth of a 12-hour video, so it can miss moments; the run says so. */
+export function sampleCands(duration: number, replay: Array<{ start: number; end: number; score: number }>, o: { budget?: number; pad?: number; span?: number } = {}): Cand[] {
+  const budget = o.budget ?? LONG.heard_budget_seconds, pad = o.pad ?? LONG.region_pad, span = o.span ?? 30;
+  const heat = replay.filter((r) => r.start > 0 && r.score >= 0.3).sort((a, b) => b.score - a.score).slice(0, 12).map((r) => ({ start: r.start, end: Math.max(r.end, r.start + span), score: r.score, from: "heat" as const }));
+  const n = Math.max(1, Math.floor(budget / (span + 2 * pad)));
+  const grid = Array.from({ length: n }, (_, i) => { const at = ((i + 0.5) * duration) / n; return { start: Math.max(0, at - span / 2), end: Math.min(duration, at + span / 2), score: 0, from: "grid" as const }; });
+  return [...heat, ...grid];
 }
 /** The loudness of every second, from the kept pieces of the sound (no speech-to-text): kept with the run's sound. */
 export async function longLoudness(c: LongCtx, pieces: Piece[]): Promise<number[]> {

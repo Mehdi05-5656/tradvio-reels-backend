@@ -36,7 +36,7 @@ import { youtubeAudio, youtubeDownload, youtubeId, youtubeInfo, youtubeSound, yo
 import { noteScrapeCreators } from "./vendor-alerts.js";
 import { checkUpload } from "./studio-limits.js";
 import { claimJob } from "./studio-leases.js";
-import { LONG, LongError, longClipsOn, isLongRun, longSound, longClipSound, dropLongSound, sweepLongSound, longCaptions, longLoudness, longTranscribe, regionsFrom, hearRegions, keptRegionSound, type Cand, type Piece, type LongCtx } from "./studio-clips-long.js";
+import { LONG, LongError, longClipsOn, isLongRun, longSound, longClipSound, dropLongSound, sweepLongSound, longCaptions, longLoudness, longTranscribe, sampleCands, regionsFrom, hearRegions, keptRegionSound, type Cand, type Piece, type LongCtx } from "./studio-clips-long.js";
 
 // ---------------------------------------------------------------------------------------------------
 // Rules and prices
@@ -1431,7 +1431,8 @@ async function signedSource(sb: SupabaseClient, u: string, assetId: string): Pro
   if (s.error || !s.data?.signedUrl) throw new ClipsError("source_missing", "The video could not be read", 502, true);
   return { video: s.data.signedUrl, audio: null, proxy: null, width: Number(a.data.probe?.width) || 0, height: Number(a.data.probe?.height) || 0, fps: null };
 }
-type Plan = { moments: Moment[]; /** the next strongest moments, cut only when one of `moments` cannot be */ spares?: Moment[]; seconds: number; transcribed: boolean; title: string | null; downloaded?: boolean; language?: string | null };
+type Plan = { moments: Moment[]; /** the next strongest moments, cut only when one of `moments` cannot be */ spares?: Moment[]; seconds: number; transcribed: boolean; title: string | null; downloaded?: boolean; language?: string | null;
+  /** a long video without captions, over 8 hours: only its most-replayed parts and samples across it were heard */ sampled?: boolean };
 const blockedByYouTube = (e: any) => e instanceof LinkError && (e.code === "link_blocked" || e.code === "link_fetch_failed");
 /** The price a run settles on: the one quoted when it was started (kept in its options), or worked out again for a run
  *  started before prices were kept. */
@@ -1580,7 +1581,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     if (!plan) {
       if (o.plan_from) throw new ClipsError("clips_plan_missing", "The moments chosen earlier are gone; start a new run", 409);
       await renew(sb, job, { collection_id: collectionId, stage: "reading", done: 0, total: 0, message: "Reading the video" });
-      let lines: Line[] = [], words: TimedWord[] | null = null, events: AudioEvent[] = [], excess: number[] | null = null, transcribed = false, blocked = false, heardLanguage: string | null = null;
+      let lines: Line[] = [], words: TimedWord[] | null = null, events: AudioEvent[] = [], excess: number[] | null = null, transcribed = false, blocked = false, heardLanguage: string | null = null, sampled = false;
       let meta: ChooseInput["meta"] = { title: o.source?.title ?? null, channel: o.source?.channel ?? null, description: "", chapters: [], replay: [] };
       let seconds = Number(o.seconds) || 0;
       // the sound: its loudness every second, then (with speech-to-text on) every word, speaker and laugh
@@ -1613,9 +1614,11 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
           await renew(sb, job, { message: "Reading the captions" });
           let cap0 = await longCaptions(lc());
           const withSound = seconds <= LONG.sound_max_seconds;
-          // no captions: up to 8 hours its sound (fetched anyway) is written down by Groq instead; over 8 hours, refused
-          if (!cap0.words.length) {
-            if (!withSound || !env.GROQ_API_KEY) throw new ClipsError("clips_no_captions", `This video has no captions, so Clips can only take up to ${withSound ? 3 : LONG.sound_max_seconds / 3600} hours of it. Nothing was charged`, 422);
+          // no captions: up to 8 hours its sound (fetched anyway) is written down by Groq instead; over 8 hours, only its
+          // most-replayed parts and samples across it are heard (same price; the run says so)
+          if (!cap0.words.length && !withSound) sampled = true;
+          else if (!cap0.words.length) {
+            if (!env.GROQ_API_KEY) throw new ClipsError("clips_no_captions", "This video has no captions, so Clips can only take up to 3 hours of it. Nothing was charged", 422);
             await renew(sb, job, { message: "Fetching the sound" });
             const t = await longTranscribe(lc(), await piecesNow());
             log(`[clips-long] no captions: transcribed ${JSON.stringify({ job: job.id, words: t.words.length, seconds: Math.round(t.seconds) })}`);
@@ -1624,15 +1627,16 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
           }
           if (withSound) { await renew(sb, job, { message: "Fetching the sound" }); const rms = await longLoudness(lc(), await piecesNow()); excess = rms.some((v) => v > -90) ? loudnessExcess(rms) : null; }
           const want = Math.max(1, Math.min(Number(o.count ?? o.max_clips) || likelyClips(seconds, length), countCap(seconds || 600, length)));
+          if (sampled) log(`[clips-long] no captions over 8 hours: sampling ${JSON.stringify({ job: job.id, video_s: Math.round(seconds), replay: meta.replay.length })}`);
           const loudAt = excess ? loudPeaks(excess, Math.max(40, Math.ceil(seconds / 3600) * 14)) : [];
           const clines = annotateLines(linesFromWords(cap0.words), cap0.events, excess);
-          await renew(sb, job, { stage: "transcribing", message: "Skimming the whole video" });
+          await renew(sb, job, { stage: "transcribing", message: sampled ? "Finding the parts to listen to" : "Skimming the whole video" });
           // the scan: kept as it goes (a restart pays for none of it again)
           const scanKey = `${u}/clips/${collectionId}/scan.json`;
-          const cw = windows(clines), ctotal = Math.max(1, clines[clines.length - 1].end - clines[0].start);
+          const cw = windows(clines), ctotal = clines.length ? Math.max(1, clines[clines.length - 1].end - clines[0].start) : 1;
           const scanned: Record<string, RawMoment[]> = await (async () => { const r = await sb.storage.from("studio-outputs").download(scanKey).catch(() => null); if (!r || r.error || !r.data) return {}; try { const j = JSON.parse(Buffer.from(await r.data.arrayBuffer()).toString("utf8")); return j?.n === cw.length && j.done ? j.done : {}; } catch { return {}; } })();
           const scanDeps: ClipsDeps = { ...deps, env: { ...env, STUDIO_CLIPS_MODEL: env.STUDIO_CLIPS_SCAN_MODEL || LONG.scan_model } };
-          for (let k = 0; k < cw.length; k += LONG.choose_parallel) {
+          for (let k = 0; k < (sampled ? 0 : cw.length); k += LONG.choose_parallel) {
             await Promise.all(cw.slice(k, k + LONG.choose_parallel).map(async (w, j) => {
               if (Array.isArray(scanned[String(k + j)])) return;
               const share = (w[w.length - 1].end - w[0].start) / ctotal;
@@ -1648,6 +1652,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
           for (const { t } of busyAt) { if (cands.filter((c) => c.from === "tag").length >= LONG.extra_tags) break; if (!cands.some((c) => c.from === "tag" && Math.abs(c.start + 45 - t) < 60)) cands.push({ start: Math.max(0, t - 45), end: t + 15, score: 0, from: "tag" }); }
           for (const pk of loudAt.slice(0, want * LONG.extra_loud_per_clip)) cands.push({ start: Math.max(0, pk.start - 30), end: pk.end + 15, score: 0, from: "loud" });
           for (const h of meta.replay.filter((r) => r.start > 0 && r.score >= 0.5).sort((a, b) => b.score - a.score).slice(0, LONG.extra_heat)) cands.push({ start: h.start, end: h.end, score: 0, from: "heat" });
+          if (sampled) cands.push(...sampleCands(seconds, meta.replay));
           const regions = regionsFrom(cands, { budget: LONG.heard_budget_seconds, pad: LONG.region_pad, max: LONG.region_max, duration: seconds });
           // (hours of music or silence: the skim found nothing worth hearing; nothing else is fetched or paid for)
           if (!regions.length) throw new ClipsError("clips_none_found", "No moment in this video stands out enough to be a clip", 422);
@@ -1738,7 +1743,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
       // run whose clips bunch in one part of the video can be checked (Nov 16 2026: 4 of 5 came from one 11-minute scene)
       { const at = new Map(lines.map((l) => [l.i, l.start]));
         log(`[clips] candidates ${JSON.stringify({ job: job.id, video_s: Math.round(seconds), kept: moments.map((m) => Math.round(m.start)), offered: picks.map((r) => [Math.round(at.get(Number(r.start_line)) ?? -1), Math.round(Number(r.score))]).sort((a, b) => a[0] - b[0]) })}`); }
-      plan = { moments, spares: pool.slice(cap), seconds, transcribed, title: meta.title ?? o.source?.title ?? null, downloaded: !blocked, language: heardLanguage };
+      plan = { moments, spares: pool.slice(cap), seconds, transcribed, title: meta.title ?? o.source?.title ?? null, downloaded: !blocked, language: heardLanguage, ...(sampled ? { sampled: true } : {}) };
       if (heardLanguage) log(`[clips] language ${JSON.stringify({ job: job.id, heard: heardLanguage, asked: o.language ?? "original" })}`);
       const up = await sb.storage.from("studio-outputs").upload(planKey(u, collectionId), Buffer.from(JSON.stringify(plan)), { contentType: "text/plain", upsert: true });
       if (up.error) log(`[clips] plan not saved ${job.id}: ${up.error.message}`);
@@ -1961,7 +1966,9 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
       : made.length < target && skipped.length ? `${word(made.length)} made; ${target - made.length} could not be cut. You were charged for the ${word(made.length)} made; the rest went back.`
       : made.length < asked && !o.plan_from ? `This video had ${word(made.length)} strong enough to post, of the ${asked} you asked for. You were charged for ${word(made.length)}; the rest went back.`
       : null;
-    await setCollection({ status: "ready", note, ...(p.language ? { source: { ...(o.source ?? {}), format, length, language: p.language } } : {}) });
+    // (a long video without captions: say plainly what was heard)
+    const told = p.sampled ? ["This video has no captions, so we listened to its most-replayed parts and samples across it rather than every minute; a moment elsewhere may have been missed.", note].filter(Boolean).join(" ") : note;
+    await setCollection({ status: "ready", note: told, ...(p.language ? { source: { ...(o.source ?? {}), format, length, language: p.language } } : {}) });
     // what this attempt measured, for the next estimates (a stage it did not run is left out)
     const mk = job.marks ?? {}, end = Date.now();
     const span = (a: string, b: string | null) => (mk[a] ? Math.round(((b && mk[b] ? mk[b] : end) - mk[a]) / 1000) : 0);

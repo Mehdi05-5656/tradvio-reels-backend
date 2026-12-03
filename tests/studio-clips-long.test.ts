@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { inputArgs, quoteClips, runClipsJob, clipsPrice, longReadUsd } from "../src/studio-clips.js";
-import { LONG, parseSegmentList, piecesFor, soundTimeoutMs, splitSoundWith, plainFfmpeg, longClipSound, sweepLongSound, parseCaptions, regionsFrom, type Cand } from "../src/studio-clips-long.js";
+import { LONG, parseSegmentList, piecesFor, soundTimeoutMs, splitSoundWith, plainFfmpeg, longClipSound, sweepLongSound, parseCaptions, regionsFrom, sampleCands, type Cand } from "../src/studio-clips-long.js";
 import { creditValueFloor } from "../src/studio-pricing.js";
 import { PLANS } from "../src/studio.js";
 
@@ -217,7 +217,7 @@ test("long clips: a restart pays for nothing again (captions, sound, loudness, s
   assert.match(sb3.t.studio_collections[0].note, /no captions, so Clips can only take up to 3 hours/);
 });
 
-test("long clips: no captions: up to 8 hours its sound is written down by Groq and the run goes on; over 8 hours it is refused, nothing charged", async () => {
+test("long clips: no captions: up to 8 hours its sound is written down by Groq and the run goes on; over 8 hours its most-replayed parts and samples are heard", async () => {
   const S = 4 * 3600 + 1000, sb = newSb(), { deps, seen } = longDeps(S);
   deps.env = { ...deps.env, GROQ_API_KEY: "g" };
   deps.captions = async () => null;
@@ -226,11 +226,27 @@ test("long clips: no captions: up to 8 hours its sound is written down by Groq a
   assert.equal(await runClipsJob(sb, deps, JOB(S) as any), "done");
   assert.equal(groq, Math.ceil(S / 1800), "each piece of the sound written down once");
   assert.ok(seen.scan > 0 && seen.scribe_s > 0 && seen.cuts.length === 4, "then skimmed, the candidates heard and cut as usual");
+  // over 8 hours: never the whole sound; the most-replayed parts and samples across it are heard, at the same price, and the run says so
   const sb2 = newSb(), long = longDeps(11 * 3600);
   long.deps.env = { ...long.deps.env, GROQ_API_KEY: "g" }; long.deps.captions = async () => null;
-  assert.equal(await runClipsJob(sb2, long.deps, JOB(11 * 3600) as any), "clips_no_captions");
-  assert.match(sb2.t.studio_collections[0].note, /no captions, so Clips can only take up to 8 hours/);
-  assert.ok(!sb2.calls.some((c: any) => c.fn === "studio_complete"));
+  long.deps.sound = async () => { throw new Error("never the whole sound"); };
+  long.deps.meta = async () => ({ ...(await metaOf(11 * 3600)()), replay: [{ start: 20000, end: 20400, score: 0.9 }] });
+  assert.equal(await runClipsJob(sb2, long.deps, JOB(11 * 3600) as any), "done");
+  assert.equal(long.seen.scan, 0, "nothing to skim");
+  assert.ok(long.seen.sections > 0 && long.seen.sections <= Math.ceil(LONG.heard_budget_seconds / 180) + 2, `only the sampled stretches fetched and heard (${long.seen.sections})`);
+  assert.ok(long.seen.cuts.length > 0);
+  assert.match(sb2.t.studio_collections[0].note, /no captions, so we listened to its most-replayed parts and samples across it/);
+  assert.ok(sb2.calls.find((c: any) => c.fn === "studio_complete").args.p_credits_charged <= 350 + 4 * 6, "the same price");
+});
+
+test("long clips: samples for a long video without captions: the heatmap's peaks first, then stretches spread evenly, within the budget", () => {
+  const c = sampleCands(12 * 3600, [{ start: 0, end: 400, score: 1 }, { start: 30000, end: 30400, score: 0.8 }, { start: 9000, end: 9400, score: 0.1 }]);
+  assert.deepEqual(c.filter((x) => x.from === "heat").map((x) => x.start), [30000], "the opening and weak peaks are left out");
+  const grid = c.filter((x) => x.from === "grid");
+  assert.ok(grid.length >= 10 && grid[0].start < 3600 && grid[grid.length - 1].start > 10 * 3600, "spread over the whole video");
+  const r = regionsFrom(c, { budget: LONG.heard_budget_seconds, pad: LONG.region_pad, max: LONG.region_max, duration: 12 * 3600 });
+  assert.ok(r.reduce((a, x) => a + (x.end - x.start), 0) <= LONG.heard_budget_seconds + 15);
+  assert.ok(r.some((x) => x.start <= 30000 && x.end > 30000) && r.some((x) => x.start < 30400 && x.end >= 30400), "the most-replayed stretch is heard (in two overlapping parts)");
 });
 
 test("long clips: a video whose skim finds nothing (hours of music) ends as 'nothing stands out', nothing heard or charged", async () => {
