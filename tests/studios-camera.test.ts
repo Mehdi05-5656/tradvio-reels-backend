@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { CAMERA_AI_MOVES, cameraPrompt, REAL_CAMERA } from "../src/studios-camera.js";
 import { genBody, genPrompt, quoteGen, GenError } from "../src/studios-gen.js";
 import { checkGen } from "../src/studios-gen-run.js";
-import { fitLength } from "../src/studio-instruments.js";
+import { holdTo } from "../src/studio-instruments.js";
 import { PLANS } from "../src/studio.js";
 import { fromUpload } from "../src/composition.js";
 
@@ -35,7 +35,8 @@ test("a person's own move is wrapped in the same recipe; text on screen is kept"
 test("Move camera runs on Seedance: 480p by default, 4 s minimum, whole seconds, 50 % floor", () => {
   const q = quoteGen("camera", 5, PLANS);
   assert.equal(q.engine, "seedance"); assert.equal(q.res, "480p");
-  assert.equal(q.usd, 0.6935);
+  assert.equal(q.usd, 0.8322); // 5 s sent with its 0.45 s tail: 6 s (Dec 3 2026)
+  assert.equal(q.billed_note, "billed as 6 s");
   const best = quoteGen("camera", 4.2, PLANS, { res: "720p" });
   assert.equal(best.usd, 1.632); assert.equal(best.billed_note, "billed as 5 s");
   assert.ok(best.credits > q.credits);
@@ -50,16 +51,21 @@ test("a Move camera request is accepted on a layer with a move id as the ask", (
   assert.equal(r.op, "camera"); assert.equal(r.ask, "dollyin"); assert.equal(r.res, undefined);
 });
 
-test("a take that comes back short is stretched to its range", { skip: !hasFfmpeg() }, async () => {
-  const dir = mkdtempSync(join(tmpdir(), "fit-")); const f = join(dir, "t.mp4");
-  execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=160x120:rate=24", "-t", "4.71", "-pix_fmt", "yuv420p", f]);
-  await fitLength(f, 4.71, 5);
+test("a take that comes back a hair short holds its last frame to the range, never stretched (lip sync, Dec 3 2026)", { skip: !hasFfmpeg() }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "hold-")); const f = join(dir, "t.mp4");
+  // a white box crossing the frame: every frame differs, so a slowed start would show
+  execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=160x120:r=24:d=4.71[b];color=c=white:s=20x40:r=24:d=4.71[w];[b][w]overlay=x='mod(t*96,140)':y=40", "-pix_fmt", "yuv420p", f]);
+  const frames = (file: string) => { const g = execFileSync("ffmpeg", ["-v", "error", "-i", file, "-vf", "scale=40:30,format=gray", "-f", "rawvideo", "-"]); return Array.from({ length: g.length / 1200 }, (_, i) => g.subarray(i * 1200, (i + 1) * 1200)); };
+  const diff = (a: Buffer, b: Buffer) => a.reduce((s, v, k) => s + Math.abs(v - b[k]), 0) / a.length;
+  const before = frames(f);
+  await holdTo(f, 4.71, 4.79);
   const d = Number(execFileSync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", f]).toString());
-  assert.ok(Math.abs(d - 5) < 0.06, String(d));
-  // no frame is a repeat of the one before (a plain fps=24 stretch repeated every ~16th frame here, every 6th on a real take)
-  const hashes = execFileSync("ffmpeg", ["-v", "error", "-i", f, "-f", "framemd5", "-"]).toString().split("\n").filter((l) => l && !l.startsWith("#")).map((l) => l.split(",").pop()!.trim());
-  const repeats = hashes.filter((h, i) => i > 0 && i < hashes.length - 3 && h === hashes[i - 1]).length; // the last instant holds the last frame
-  assert.equal(repeats, 0, `${repeats} repeated frames of ${hashes.length}`);
+  assert.ok(Math.abs(d - 4.79) < 0.05, String(d));
+  const after = frames(f);
+  assert.equal(after.length, Math.round(4.79 * 24));
+  // every original frame at its own time (not slowed), then the last one held
+  for (const i of [10, 50, 100, before.length - 1]) assert.ok(diff(after[i], before[i]) < 3, `frame ${i} moved in time`);
+  assert.ok(diff(after[after.length - 1], before[before.length - 1]) < 3, "the tail holds the last frame");
 });
 function hasFfmpeg() { try { execFileSync("ffmpeg", ["-version"], { stdio: "ignore" }); return true; } catch { return false; } }
 

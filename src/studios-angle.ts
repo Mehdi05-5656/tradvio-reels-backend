@@ -46,6 +46,11 @@ const SIZE: Record<ShotSize, string> = {
 /** What must stay: everything but where the camera stands (Reshoot's words that held the lips in time). */
 export const KEEP_ANGLE = "Keep the person's face, hair, body and clothes exactly the same, and their lip movements, mouth shapes, words, expressions, gestures and head movements in exactly the same timing as the source. The place, every object and the light and colours stay the same. Only the camera position changes. No new objects, people or text.";
 
+/** A cut to a second camera: the person keeps talking to the camera they were filmed by and never looks into the new
+ *  one (owner, Dec 3 2026: "the side angle with no eye contact, in sync with the original"). Without it the person turned
+ *  to the new lens; with it a ¾ view looked past the lens for the whole clip (fix3 a3, lips r 0.84 at one frame). */
+export const SECOND_CAMERA = "This is a second camera the person does not know about. They keep talking to the main camera, which stays where the original camera was, exactly as in the source: their face and eyes stay aimed at that main camera, past this second camera, never into its lens, for the whole clip.";
+
 /** Which way the face points in the new picture. The side in words alone flipped once in four left views (the hover
  *  clip, Dec 1 2026): the person's left is the picture's right, and the engine sometimes took "left" as the picture's.
  *  A camera on the person's left sees their left cheek, so they face the LEFT edge of the frame (and the reverse). */
@@ -68,5 +73,6 @@ export function parseAngleAsk(ask: string): { view: AngleView | null; size: Shot
 export function anglePrompt(ask: string, hasText: boolean): string {
   const a = parseAngleAsk(ask);
   const where = a.view ? `The camera ${a.words.startsWith("moved") ? "has" : "is"} ${a.words}.${facing(a.view)}` : `The new camera position: ${a.words.replace(/\.?$/, ".")}`;
-  return `Re-film this exact clip from a new camera angle. ${where} ${SIZE[a.size]} The camera stays still in that new position for the whole clip. ${KEEP_ANGLE}${hasText ? " Any text on screen stays as it is." : ""}`.replace(/\s+/g, " ").trim();
+  const second = a.view?.id === "front" ? "" : SECOND_CAMERA;
+  return `Re-film this exact clip from a new camera angle. ${where} ${SIZE[a.size]} The camera stays still in that new position for the whole clip. ${second} ${KEEP_ANGLE}${hasText ? " Any text on screen stays as it is." : ""}`.replace(/\s+/g, " ").trim();
 }

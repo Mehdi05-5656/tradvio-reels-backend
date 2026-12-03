@@ -75,6 +75,27 @@ function fakeDb(files: Record<string, Buffer>, rpc: (name: string, args: any) =>
   }) }, rpc: async (n: string, a: any) => rpc(n, a) } as any;
 }
 
+test("Move camera / Change angle are sent at 30 fps (no repeated frames) with a 0.45 s tail, cut back and held to the range (Dec 3 2026)", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gen-"));
+  try {
+    const src = join(dir, "a.mp4");
+    assert.equal(ff(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=24:d=20", "-f", "lavfi", "-i", "sine=duration=20", "-shortest", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", src]).status, 0);
+    const files: Record<string, Buffer> = { [`studio-uploads/${U}/a.mp4`]: await readFile(src) };
+    let call: any = null;
+    const sb = fakeDb(files, (n, a) => { call = { n, a }; return { data: { id: "job-9" }, error: null }; });
+    const p = { id: "p1", user_id: U, source_key: null, doc: null };
+    await startGen(sb, p, base(), { item: "v2", op: "angle", ask: "34left:close" }, PLANS, { sceneCuts: async () => [], contentBox: async () => null } as any);
+    assert.equal(call.a.p_options.endpoint, "bytedance/seedance-2.5/video-edit");
+    assert.deepEqual({ hold: call.a.p_options.studios.hold, trim: call.a.p_options.studios.trim }, { hold: 5, trim: 5 });
+    assert.equal(call.a.p_options.studios.fit, undefined); // never stretched
+    assert.match(call.a.p_options.params.prompt, /second camera the person does not know about/);
+    const cutKey = Object.keys(files).find((k) => k.includes("/range-g1-"))!;
+    const j = JSON.parse(spawnSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_type,r_frame_rate:format=duration", "-of", "json", "-i", "pipe:0"], { input: files[cutKey] }).stdout.toString());
+    assert.equal(j.streams.find((s: any) => s.codec_type === "video").r_frame_rate, "30/1");
+    assert.ok(Math.abs(Number(j.format.duration) - 5.45) < 0.08, j.format.duration);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 test("Generate cuts the piece at its own frame rate, holds the credits in an instrument job and records the take", async () => {
   const dir = await mkdtemp(join(tmpdir(), "gen-"));
   try {
