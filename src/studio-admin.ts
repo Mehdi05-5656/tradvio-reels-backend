@@ -193,12 +193,12 @@ export const stripeFee = (usd: number) => (usd > 0 ? usd * STRIPE_FEE.rate + STR
 
 /** What one credit earns us for this customer: their plan after Stripe's fee, else the cheapest plan's (packs, promos). */
 export function creditValueFor(c: any | undefined): number {
-  const p = planById(c?.plan_id);
+  const p = planById(c?.plan_id, c?.credits_per_period);
   if (!p || !["active", "trialing", "past_due"].includes(String(c?.status))) return creditValueFloor(PLANS);
   return netPerCredit(c.billing_interval === "year" ? p.annual_usd_per_month : p.monthly_usd, p.credits);
 }
 export function mrrOf(c: any): number {
-  const p = planById(c?.plan_id);
+  const p = planById(c?.plan_id, c?.credits_per_period);
   if (!p || !["active", "trialing", "past_due"].includes(String(c?.status))) return 0;
   return (c.billing_interval === "year" ? p.annual_usd_per_month : p.monthly_usd) + (num(c.social_extra) * (c.billing_interval === "year" ? 17 : 19));
 }

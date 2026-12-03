@@ -341,7 +341,7 @@ export function remainingSeconds(job: EtaJob, timing: ClipTiming, now = Date.now
 /** A plan's place in the queue, as studio_claim takes jobs (Nov 20 2026): Studio and the owner's pass first, then
  *  Creator, then everyone else. Pure. */
 export function queueRank(c: { plan_id?: string | null; owner_pass?: boolean | null } | undefined): number {
-  return c?.owner_pass || c?.plan_id === "studio" ? 0 : c?.plan_id === "creator" ? 1 : 2;
+  return c?.owner_pass || c?.plan_id === "studio" || c?.plan_id === "business" ? 0 : c?.plan_id === "creator" ? 1 : 2;
 }
 /** Every clips run waiting or working, in the order the servers take them: running first, then queued by plan
  *  (studio_claim's priority queue), oldest first within a plan. */

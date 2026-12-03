@@ -22,7 +22,7 @@ import { touchSocial } from "./studio-social-upkeep.js";
 import { cleanOwnRule, isOwnRuleId, ownRulesOf, publicOwnRule, replyOnlyOn, statsOf, type OwnRuleRow } from "./studio-reply-only.js";
 
 /** Live rules a person may have at once, by plan (owner may change; the owner's own account is not limited). */
-export const AUTOREPLY_LIMITS: Record<string, number> = { starter: 3, creator: 10, studio: 25 };
+export const AUTOREPLY_LIMITS: Record<string, number> = { starter: 3, creator: 10, studio: 25, business: 50 };
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 type Env = Record<string, string | undefined>;

@@ -16,6 +16,7 @@ export const PLAN_LIMITS: Record<PlanId, PlanLimits> = {
   starter: { assets: 1000, storage_bytes: 10 * GiB, jobs_per_hour: 20 },
   creator: { assets: 4000, storage_bytes: 30 * GiB, jobs_per_hour: 40 },
   studio: { assets: 12000, storage_bytes: 100 * GiB, jobs_per_hour: 100 },
+  business: { assets: 50000, storage_bytes: 500 * GiB, jobs_per_hour: 400 },
 };
 /** Someone without an active plan can still upload a little so the first job is ready the moment they pay. */
 export const NO_PLAN_LIMITS: PlanLimits = { assets: 20, storage_bytes: 5 * GiB, jobs_per_hour: 0 };

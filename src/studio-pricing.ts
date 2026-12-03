@@ -188,6 +188,6 @@ export function logClaudeCost(log: ((l: string) => void) | undefined, feature: s
  *  network inside the person's one posting profile, so an extra account costs Clone8 nothing more; the cost is the
  *  profile itself, paid once per person who connects (see OVERHEAD and studio-social-upkeep.ts). Extras stop at the
  *  networks offered (usableExtra in studio-social.ts). */
-export const SOCIAL_ACCOUNTS: Record<string, number> = { starter: 1, creator: 3, studio: 5 }; // Studio 10 → 5 on Nov 21 2026 (owner); more can always be added at SOCIAL_SEAT_USD each
+export const SOCIAL_ACCOUNTS: Record<string, number> = { starter: 1, creator: 3, studio: 5, business: 10 }; // Studio 10 → 5 on Nov 21 2026 (owner); more can always be added at SOCIAL_SEAT_USD each
 export const SOCIAL_SEAT_USD = { month: 19, year_per_month: 17 } as const;
 export const MAX_SOCIAL_EXTRA = 50;

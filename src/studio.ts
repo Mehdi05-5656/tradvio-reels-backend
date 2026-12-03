@@ -37,6 +37,7 @@ import { checkUnsubscribeToken } from "./studio-mail.js";
 import { finishedRecord, managedFit, partialRecord, signupInsights } from "./studio-onboarding.js";
 import { recordEvent, recordHomePick, recordPageViews } from "./studio-events.js";
 import { registerBlindSpots, cancelContext } from "./blind-spots.js";
+import { BUSINESS_ID, businessCatalog, businessGate, businessMetadata, businessOfSubscription, businessPlan, businessPriceData, businessUpdateCredits, ensureBusinessProduct, invoiceChargesBusiness, isBusinessTier, registerBusiness } from "./studio-business.js";
 import { isStudioAdmin } from "./studio-admin-auth.js";
 import { noteCountry } from "./studio-geo.js";
 import { captionsEnabled, quoteCaptions, registerCaptions } from "./studio-caption-video.js";
@@ -65,7 +66,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 // ---------------------------------------------------------------------------------------------------
 // Catalog. Prices live in Stripe; the ids come from the environment so test and live keys can differ.
 // ---------------------------------------------------------------------------------------------------
-export type PlanId = "starter" | "creator" | "studio";
+export type PlanId = "starter" | "creator" | "studio" | "business";
 export type Interval = "month" | "year";
 export type Plan = { id: PlanId; name: string; tagline: string; monthly_usd: number; annual_usd_per_month: number; credits: number; parallel: number; features: string[]; popular?: boolean; /** 1080p HD clips from links (studio-quality.ts) */ hd_clips: boolean };
 
@@ -89,7 +90,12 @@ export function plansWithFeatures(costs: StudioCosts): Plan[] {
   return PLANS.map((p) => ({ ...p, features: [...planFeatureLines(p, costs), ...p.features] }));
 }
 
-export function planById(id: string | null | undefined): Plan | null { return PLANS.find((p) => p.id === id) ?? null; }
+/** A plan by its id. Business (studio-business.ts) is one plan sold in sizes: pass the account's monthly credits to get
+ *  its size; without them, its smallest. It is not in PLANS, so the individual plans and the credit floor do not move. */
+export function planById(id: string | null | undefined, credits?: number | null): Plan | null {
+  if (id === BUSINESS_ID) return businessPlan(Number(credits) || undefined) as Plan;
+  return PLANS.find((p) => p.id === id) ?? null;
+}
 
 export function priceIdFor(plan: PlanId, interval: Interval, env: Record<string, string | undefined> = process.env): string | null {
   return env[`STRIPE_PRICE_${plan.toUpperCase()}_${interval.toUpperCase()}`] || null;
@@ -407,7 +413,9 @@ export function subscriptionSnapshot(sub: any) {
   const items: any[] = sub?.items?.data ?? [];
   const item = items.find((it) => planForPrice(it?.price?.id ?? it?.plan?.id)) ?? items[0] ?? null;
   const priceId: string | null = item?.price?.id ?? item?.plan?.id ?? null;
-  const match = planForPrice(priceId);
+  // a Business subscription is read by its product, its size by the amount it charges (studio-business.ts)
+  const biz = businessOfSubscription(sub);
+  const match = biz ? (biz.credits > 0 ? { plan: businessPlan(biz.credits) as Plan, interval: biz.interval as Interval } : null) : planForPrice(priceId);
   return {
     id: String(sub?.id ?? ""),
     customer: typeof sub?.customer === "string" ? sub.customer : sub?.customer?.id ?? null,
@@ -415,9 +423,9 @@ export function subscriptionSnapshot(sub: any) {
     price_id: priceId,
     plan: match?.plan ?? null,
     interval: match?.interval ?? ((item?.price?.recurring?.interval === "year" ? "year" : "month") as Interval),
-    period_start: iso(item?.current_period_start ?? sub?.current_period_start),
-    period_end: iso(item?.current_period_end ?? sub?.current_period_end),
-    cancel_at_period_end: endsThisPeriod(sub, item),
+    period_start: iso((biz?.item ?? item)?.current_period_start ?? sub?.current_period_start),
+    period_end: iso((biz?.item ?? item)?.current_period_end ?? sub?.current_period_end),
+    cancel_at_period_end: endsThisPeriod(sub, biz?.item ?? item),
     user_id: (sub?.metadata?.user_id as string | undefined) ?? null,
     social_extra: seatsOf(sub),
   };
@@ -565,14 +573,17 @@ export async function applyStripeEvent(sb: SupabaseClient, stripe: StripeLike, e
     const reason = String(obj.billing_reason ?? "");
     // An invoice for extra social accounts alone (added mid-period) buys no credits: only an invoice that charges for the
     // plan itself grants them (otherwise adding an account would hand out a month of credits).
-    if (reason === "subscription_update" && !invoiceChargesPlan(obj)) return `invoice.paid → extra social accounts only (${s.social_extra}), no credits`;
+    if (reason === "subscription_update" && !invoiceChargesPlan(obj) && !invoiceChargesBusiness(obj)) return `invoice.paid → extra social accounts only (${s.social_extra}), no credits`;
     // A new period replaces what was left; a mid-cycle upgrade adds its credits on top.
     const expire = reason === "subscription_cycle" || reason === "subscription_create" || reason === "";
     // Credits are priced per month. An annual invoice pays for twelve of them, granted at once and lasting until the end
     // of the year paid for (grantForYear; other plan credits last 60 days: migrations/20261122000000_studio_credit_expiry.sql).
     // A mid-period upgrade buys the new plan's credits for the time left, less the old plan's unused share, as Stripe
     // prorates the price; on a yearly plan they last to the same date. Nothing expires at renewal any more.
-    const prorated = reason === "subscription_update" ? upgradeCredits(obj) : null;
+    // a change to or within Business: its lines are worth their amount at the plan's rate (studio-business.ts)
+    const prorated = reason !== "subscription_update" ? null : s.plan.id === BUSINESS_ID
+      ? businessUpdateCredits(obj, s.interval, (l) => { const p = l?.pricing?.price_details?.price ?? l?.price?.id ?? l?.plan?.id ?? null; const m = planForPrice(typeof p === "string" ? p : p?.id); return m ? { credits: m.plan.credits, interval: m.interval } : null; })
+      : upgradeCredits(obj);
     const credits = prorated ?? s.plan.credits * (s.interval === "year" ? 12 : 1);
     if (credits <= 0) return `invoice.paid → upgrade with no credits to add (${reason})`;
     const note = `${s.plan.name} ${s.interval === "year" ? "annual " : ""}${reason || "invoice"}`;
@@ -654,6 +665,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
     return u;
   };
   registerPlanChange(app, { sbFn, stripe, env, dashboard, requireUser, fail, log });
+  registerBusiness(app, { sbFn, stripe: stripe as any, env, requireUser, fail, log, isAdmin: (req) => isStudioAdmin(req, sbFn(), env).catch(() => false), individualOf: (id) => planForPrice(id, env) as any }); // the Business plan: quote and change of size
   registerBlindSpots(app, sbFn, { env, requireUser }); // the site's visit beacon and the "why" answers (blind-spots.ts)
   registerApple(app, { sbFn, env, requireUser, fail, log });
   registerMobile(app, { sbFn, env, stripeOrNull, requireUser, fail, log });
@@ -676,11 +688,13 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
     void ensurePortalConfig(stripe(), env, log).catch(() => undefined);
   }, 8000).unref?.();
 
-  app.get("/api/studio/plans", (_req, res) => {
+  app.get("/api/studio/plans", async (req, res) => {
     res.setHeader("Cache-Control", "private, no-store");
+    // the Business plan (studio-business.ts) rides along once it is open; while owner-only, only admin accounts get it
+    const gate = businessGate(env), business = gate === "open" || (gate === "owner" && (await isStudioAdmin(req, sbFn(), env).catch(() => false)));
     // per plan, the numbers the comparison shows: social accounts, the top-up rate, what an extra account costs
     const plans = plansWithFeatures(costs).map((p: any) => ({ ...p, social_accounts: SOCIAL_ACCOUNTS[p.id] ?? 1, topup_rate_usd: topupRate(p.id) }));
-    res.json({ plans, costs, billing_ready: stripeConfigured(env), tools: toolsEnabled(env), packs: PACKS.map((p) => ({ ...p, available: !!packPriceIdFor(p.id, env) })), extra_account_usd: SOCIAL_SEAT_USD, topup_min_usd: TOPUP_MIN_USD });
+    res.json({ plans, costs, billing_ready: stripeConfigured(env), tools: toolsEnabled(env), packs: PACKS.map((p) => ({ ...p, available: !!packPriceIdFor(p.id, env) })), extra_account_usd: SOCIAL_SEAT_USD, topup_min_usd: TOPUP_MIN_USD, ...(business ? { business: businessCatalog() } : {}) });
   });
 
   // The Trends catalog: our driving clips, served by the dashboard host next to the preset portraits.
@@ -746,7 +760,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       const c: any = cust.data ?? null;
       // where they are, for the admin panel (kept only when it is new or has changed; never waits)
       if (c) void noteCountry(sb, u, req);
-      const plan = planById(c?.plan_id);
+      const plan = planById(c?.plan_id, c?.credits_per_period);
       const spent = ((jobs.data ?? []) as any[]).reduce((n, j) => n + (j.credits_charged ?? (j.status === "queued" || j.status === "running" ? j.credits_reserved : 0)), 0);
       // name each credit movement by its job ("Swap · 44 s") instead of "Reserved for a job"
       const jobIds = [...new Set(((ledger.data ?? []) as any[]).map((l) => l.job_id).filter(Boolean))] as string[];
@@ -823,11 +837,16 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
 
   app.post("/api/studio/checkout", async (req, res) => {
     const u = requireUser(req, res); if (!u) return;
-    const plan = planById(req.body?.plan), interval: Interval = req.body?.interval === "year" ? "year" : "month";
+    const interval: Interval = req.body?.interval === "year" ? "year" : "month";
+    // Business is one plan sold in sizes (studio-business.ts): the size asked for must be one offered, and the plan open
+    const business = req.body?.plan === BUSINESS_ID, size = Number(req.body?.credits);
+    if (business && !(businessGate(env) === "open" || (businessGate(env) === "owner" && (await isStudioAdmin(req, sbFn(), env).catch(() => false))))) return res.status(400).json({ error: "unknown_plan" });
+    if (business && !isBusinessTier(size)) return res.status(400).json({ error: "unknown_size", detail: "Pick one of the sizes offered" });
+    const plan = business ? (businessPlan(size) as Plan) : planById(req.body?.plan);
     if (!plan) return res.status(400).json({ error: "unknown_plan" });
     const fromApp = req.body?.return_to === "app";
-    const price = priceIdFor(plan.id, interval, env);
-    if (!price) return res.status(503).json({ error: "billing_unavailable", detail: "That plan is not configured in Stripe yet" });
+    const price = business ? null : priceIdFor(plan.id, interval, env);
+    if (!business && !price) return res.status(503).json({ error: "billing_unavailable", detail: "That plan is not configured in Stripe yet" });
     try {
       const sb = sbFn();
       const cust: { data: any; error: any } = await sb.from("studio_customers").select(iapEnabled(env) ? "stripe_customer_id,stripe_subscription_id,status,billing_source" : "stripe_customer_id,stripe_subscription_id,status").eq("user_id", u).maybeSingle();
@@ -841,20 +860,22 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       const customer = await ensureStripeCustomer(sb, stripe(), u, email, log);
       const session = await stripe().checkout.sessions.create({
         mode: "subscription",
-        line_items: [{ price, quantity: 1 }],
+        // Business carries its own price for the size chosen, on the one Business product (made on first use)
+        line_items: [business ? { price_data: businessPriceData(size, interval, await ensureBusinessProduct(stripe() as any, log)), quantity: 1 } : { price, quantity: 1 }],
         // Subscription mode always creates a customer; customer_creation is only valid in payment mode.
         ...(customer ? { customer } : { customer_email: email }),
         client_reference_id: u,
-        metadata: { user_id: u, plan_id: plan.id, interval },
-        subscription_data: { metadata: { user_id: u, plan_id: plan.id } },
-        allow_promotion_codes: true,
+        metadata: business ? businessMetadata(u, size, interval) : { user_id: u, plan_id: plan.id, interval },
+        subscription_data: { metadata: business ? businessMetadata(u, size, interval) : { user_id: u, plan_id: plan.id } },
+        // no promotion codes on Business: a code could take a credit under the floor every price is built on
+        allow_promotion_codes: !business,
         // back to the page they left to pick a plan (their setup is kept there), else their account
         // from the iPhone app: back into the app afterwards; otherwise back to the page they left to pick a plan
         success_url: fromApp ? `${apiBase(req)}/api/studio/app-return?checkout=success` : `${dashboard()}/${returnTo(req.body?.return_hash) ?? "#studio/account"}${returnTo(req.body?.return_hash)?.includes("?") ? "&" : "?"}checkout=success`,
         cancel_url: fromApp ? `${apiBase(req)}/api/studio/app-return?checkout=canceled` : `${dashboard()}/#studio/pricing?checkout=canceled`,
       });
-      log(`[studio] checkout ${JSON.stringify({ user: u, plan: plan.id, interval, session: session.id })}`);
-      recordEvent({ user_id: u, kind: "checkout", name: "plan", props: { plan: plan.id, interval } });
+      log(`[studio] checkout ${JSON.stringify({ user: u, plan: plan.id, interval, ...(business ? { credits: size } : {}), session: session.id })}`);
+      recordEvent({ user_id: u, kind: "checkout", name: "plan", props: { plan: plan.id, interval, ...(business ? { credits: size } : {}) } });
       res.json({ url: session.url });
     } catch (e) { fail(res, e); }
   });

@@ -10,7 +10,7 @@ import type { Express, Request, Response } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { PLANS, planById, planForPrice, priceIdFor, seatPriceId, type Interval } from "./studio.js";
 
-export const PLAN_RANK: Record<string, number> = { starter: 1, creator: 2, studio: 3 };
+export const PLAN_RANK: Record<string, number> = { starter: 1, creator: 2, studio: 3, business: 4 };
 export type ChangeKind = "same" | "upgrade" | "downgrade";
 
 /** A higher plan is an upgrade whatever the interval; on the same plan, monthly to yearly is (a longer commitment), the

@@ -11,7 +11,7 @@ import { sendReceipt } from "./studio-receipts.js";
 export const TOPUP_MIN_USD = 5, TOPUP_MAX_USD = 1000;
 export const AUTO_MIN_USD = 5, AUTO_MAX_USD = 500;
 /** USD a credit costs in a top-up, by plan. */
-export const TOPUP_RATE_USD: Record<string, number> = { starter: 0.04, creator: 0.035, studio: 0.03 };
+export const TOPUP_RATE_USD: Record<string, number> = { starter: 0.04, creator: 0.035, studio: 0.03, business: 0.025 };
 /** Extra credits for a bigger top-up, as a share of the base credits. */
 export const TOPUP_BONUS: Array<{ from_usd: number; bonus: number }> = [{ from_usd: 100, bonus: 0.15 }, { from_usd: 50, bonus: 0.1 }, { from_usd: 25, bonus: 0.05 }];
 /** Auto top-up guards: one charge at a time, at most this many a day. */
