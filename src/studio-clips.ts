@@ -212,7 +212,7 @@ export function clipsPrice(plans: PlanLike[], p: { seconds: number; platform: "y
   // reading a YouTube video never costs more than 350 credits (owner, Dec 3 2026): by the minute up to 175 minutes, then
   // flat to 24 hours; a video over 3 hours is read the cheap way (longReadUsd), so its safety net is that cost
   const longRead = lean && p.seconds > LONG.after_seconds;
-  const byMinute = lean ? Math.min(minutes * rate, LONG.read_cap_credits) : minutes * rate;
+  const byMinute = lean && p.env.STUDIO_CLIPS_READ_CAP !== "off" ? Math.min(minutes * rate, LONG.read_cap_credits) : minutes * rate;
   return {
     analysis: Math.max(byMinute, credits(longRead ? longReadUsd(p.seconds, p.env) : usd, floor, CLIPS_SAFETY_MARGIN.analysis), CLIP_RATES.analysis_min),
     per_clip: Math.max(CLIP_RATES.per_clip[p.length], credits(perClipUsd(p.length, p.env, lean, lean && !!p.hd), floor, lean ? CLIPS_SAFETY_MARGIN.lean_clip : CLIPS_SAFETY_MARGIN.clip)),
@@ -1272,15 +1272,21 @@ export async function quoteClips(deps: ClipsDeps, plans: PlanLike[], asset: { id
   const youtube_direct = platform !== "youtube" || !!env.STUDIO_YT_PROXY || !!env.STUDIO_YT_COOKIES;
   // A YouTube link over 3 hours takes the long path (studio-clips-long.ts: up to 24 hours, always lean); an upload, or a
   // link our servers cannot read (its file would have to be uploaded), stops at 3 hours as before.
-  const longOk = platform === "youtube" && youtube_direct && longClipsOn(env);
+  const opened = longClipsOn(env, deps.userId);
+  const longOk = platform === "youtube" && youtube_direct && opened;
   const ceiling = longOk ? LONG.max_seconds : CLIP_LIMITS.max_source;
   const span = (s: number) => { const m = Math.round(s / 60); return m < 90 ? `${m} minutes` : m % 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m / 60} hours`; };
-  if (seconds > ceiling) throw new ClipsError("clip_source_too_long", platform === "upload" && longClipsOn(env)
-    ? `That video is ${span(seconds)}; an uploaded video can be up to ${CLIP_LIMITS.max_source / 3600} hours (a YouTube link can be up to ${LONG.max_seconds / 3600})`
+  // (an account the long path is not open to sees the message it always did)
+  if (seconds > ceiling) throw new ClipsError("clip_source_too_long", !opened ? `That video is ${Math.round(seconds / 60)} minutes; Clips takes up to ${CLIP_LIMITS.max_source / 3600} hours`
+    : platform === "upload" ? `That video is ${span(seconds)}; an uploaded video can be up to ${CLIP_LIMITS.max_source / 3600} hours (a YouTube link can be up to ${LONG.max_seconds / 3600})`
     : `That video is ${span(seconds)}; Clips takes up to ${ceiling / 3600} hours`);
   if (seconds < CLIP_LIMITS.min_source) throw new ClipsError("clip_source_too_short", "That video is under 2 minutes: use it as it is");
-  const longRun = longOk && isLongRun(seconds);
+  // (testing on the live site: STUDIO_CLIPS_LONG_AFTER moves where the long path starts, for the listed accounts only,
+  //  so the owner can run customers' own shorter links through it and compare with what they got)
+  const longAfter = opened && env.STUDIO_CLIPS_LONG !== "on" && Number(env.STUDIO_CLIPS_LONG_AFTER) >= 600 ? Number(env.STUDIO_CLIPS_LONG_AFTER) : LONG.after_seconds;
+  const longRun = longOk && seconds > longAfter;
   if (longRun) env = { ...env, STUDIO_CLIPS_LEAN: "on" }; // (a long run is always lean: its sound, and each clip's stretch)
+  if (!opened) env = { ...env, STUDIO_CLIPS_READ_CAP: "off" }; // (the 350-credit reading cap comes with the long path)
   const minutes = Math.ceil(seconds / 60);
   const likely = likelyClips(seconds, length), cap = countCap(seconds, length);
   const asked = Math.round(Number(o.count));
@@ -1300,6 +1306,9 @@ export async function quoteClips(deps: ClipsDeps, plans: PlanLike[], asset: { id
       ? `A ${minutes}-minute video usually holds about ${likely} strong ${what} ${likely === 1 ? "clip" : "clips"}. We'll make as many as it really has, up to ${count}, and you're only charged for the clips we make.`
       : null;
   const language = typeof o.language === "string" && /^[a-z]{2,3}(-[A-Za-z]{2,4})?$/.test(o.language) ? o.language : "original";
+  // a long video is skimmed from its original-language captions, so its clips keep the original voice track (a dubbed
+  // track would put words under the cut that the skim never read)
+  if (longRun && language !== "original") throw new ClipsError("clip_language_long", "A dubbed voice track can be used for videos up to 3 hours; over that, clips keep the video's own voice");
   // lean (the sound, then each clip's stretch) runs about twice as fast as the whole download: the estimate needs to know
   const lean = platform === "youtube" && youtube_direct && leanOn(env);
   return { tool: "clips", credits, options: { platform, url, format, length, count, likely, cap, max_clips: count, seconds: Math.round(seconds), minutes, source, youtube_direct, quality: platform === "youtube" ? qualityOf(o.quality) : "720", ...(lean ? { lean: true } : {}), ...(longRun ? { long: true } : {}), price, warning, language, captions: captions ? (await import("./studio-caption-video.js")).cleanSettings(captions) : null },
@@ -1628,6 +1637,8 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
           for (const pk of loudAt.slice(0, want * LONG.extra_loud_per_clip)) cands.push({ start: Math.max(0, pk.start - 30), end: pk.end + 15, score: 0, from: "loud" });
           for (const h of meta.replay.filter((r) => r.start > 0 && r.score >= 0.5).sort((a, b) => b.score - a.score).slice(0, LONG.extra_heat)) cands.push({ start: h.start, end: h.end, score: 0, from: "heat" });
           const regions = regionsFrom(cands, { budget: LONG.heard_budget_seconds, pad: LONG.region_pad, max: LONG.region_max, duration: seconds });
+          // (hours of music or silence: the skim found nothing worth hearing; nothing else is fetched or paid for)
+          if (!regions.length) throw new ClipsError("clips_none_found", "No moment in this video stands out enough to be a clip", 422);
           const h = await hearRegions(lc(), regions, withSound ? await piecesNow() : null);
           if (!withSound) longPieces = h.sound;
           words = h.words; events = h.events; heardLanguage = h.language; transcribed = true; lines = linesFromWords(h.words);

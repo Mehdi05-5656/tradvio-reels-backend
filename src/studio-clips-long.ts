@@ -39,8 +39,15 @@ export const LONG = { after_seconds: 3 * 3600, max_seconds: 24 * 3600, piece_sec
   extra_tags: 20, extra_loud_per_clip: 2, extra_heat: 10, region_tries: [3_000, 10_000],
   /** reading a long video never costs more than this (owner, Dec 3 2026: "around 350 MAX") */ read_cap_credits: 350,
   sound_bps: 6_500, max_sound_bps: 20_000, room_share: 0.85, room_wait_ms: 20 * 60_000, sweep_hours: 48, heard_days: 7 };
-/** The long path is on unless STUDIO_CLIPS_LONG=off (then YouTube links stop at 3 hours, as before). */
-export const longClipsOn = (env: Record<string, string | undefined>) => env.STUDIO_CLIPS_LONG !== "off";
+/** Who may clip YouTube videos over 3 hours (and gets the 350-credit reading cap): STUDIO_CLIPS_LONG "on" for everyone,
+ *  or a list of account ids (the owner first, as STUDIO_CLIPS_LEAN was opened); unset or "off", nobody: links stop at 3
+ *  hours and are priced by the minute, exactly as before Dec 3 2026. */
+export function longClipsOn(env: Record<string, string | undefined>, userId?: string | null): boolean {
+  const v = String(env.STUDIO_CLIPS_LONG ?? "").trim();
+  if (v === "on") return true;
+  if (!v || v === "off") return false;
+  return !!userId && v.split(/[\s,]+/).includes(userId);
+}
 export const isLongRun = (seconds: number) => Number(seconds) > LONG.after_seconds;
 /** The most one try at the sound may take: 6 minutes an hour of video, at least 20 (the old ceiling), at most 150. A try
  *  that runs out leaves its bytes, and the next try carries on from them. */

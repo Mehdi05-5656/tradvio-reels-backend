@@ -10,7 +10,7 @@ import { creditValueFloor } from "../src/studio-pricing.js";
 import { PLANS } from "../src/studio.js";
 
 const U = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-const ENV = { ANTHROPIC_API_KEY: "k", SCRAPECREATORS_API_KEY: "k", ELEVENLABS_API_KEY: "k", STUDIO_CLIPS_CACHE_GB: "0", STUDIO_CLIPS_STRETCH_RETRY_MS: "1,1,1,1", STUDIO_YT_PROXY: "http://proxy", STUDIO_CLIPS_LEAN: "on" };
+const ENV = { ANTHROPIC_API_KEY: "k", SCRAPECREATORS_API_KEY: "k", ELEVENLABS_API_KEY: "k", STUDIO_CLIPS_CACHE_GB: "0", STUDIO_CLIPS_STRETCH_RETRY_MS: "1,1,1,1", STUDIO_YT_PROXY: "http://proxy", STUDIO_CLIPS_LEAN: "on", STUDIO_CLIPS_LONG: "on" };
 const URL4 = "https://www.youtube.com/watch?v=G36NRLWdjzE";
 
 // ---------------------------------------------------------------------------------------------------
@@ -73,9 +73,26 @@ test("long clips: reading a YouTube video never costs more than 350 credits (2 a
   const qOff = await quoteClips({ env: { ...ENV, STUDIO_CLIPS_LEAN: "off" }, meta: metaOf(5 * 3600) } as any, PLANS, null, { url: URL4, count: 10 });
   assert.equal(qOff.options.lean, true, "a long video is always lean, the safety switch paused or not");
   await assert.rejects(quoteClips({ env: ENV, meta: metaOf(24 * 3600 + 60) } as any, PLANS, null, { url: URL4 }), /That video is 24 h 1 min; Clips takes up to 24 hours/);
-  await assert.rejects(quoteClips({ env: { ...ENV, STUDIO_CLIPS_LONG: "off" }, meta: metaOf(4 * 3600) } as any, PLANS, null, { url: URL4 }), /That video is 4 hours; Clips takes up to 3 hours/);
+  await assert.rejects(quoteClips({ env: { ...ENV, STUDIO_CLIPS_LONG: "off" }, meta: metaOf(4 * 3600) } as any, PLANS, null, { url: URL4 }), /That video is 240 minutes; Clips takes up to 3 hours/);
   await assert.rejects(quoteClips({ env: { ...ENV, STUDIO_YT_PROXY: "" }, meta: metaOf(4 * 3600) } as any, PLANS, null, { url: URL4 }), /Clips takes up to 3 hours/);
   await assert.rejects(quoteClips({ env: ENV } as any, PLANS, { id: "a", kind: "video", probe: { duration: 4 * 3600 } }, {}), /an uploaded video can be up to 3 hours \(a YouTube link can be up to 24\)/);
+  await assert.rejects(quoteClips({ env: ENV, meta: metaOf(4 * 3600) } as any, PLANS, null, { url: URL4, language: "es" }), /dubbed voice track can be used for videos up to 3 hours/);
+});
+
+test("long clips: the switch: unset, nobody gets the long path or the 350 cap (exactly as before); a list opens it to those accounts only", async () => {
+  const closed = { ...ENV, STUDIO_CLIPS_LONG: "" }, OWNER = "0wner000-0000-4000-8000-000000000000";
+  await assert.rejects(quoteClips({ env: closed, meta: metaOf(13844) } as any, PLANS, null, { url: URL4 }), /That video is 231 minutes; Clips takes up to 3 hours/);
+  assert.equal((await quoteClips({ env: closed, meta: metaOf(3 * 3600) } as any, PLANS, null, { url: URL4, count: 10 })).options.price.analysis, 360, "3 hours priced by the minute, as before");
+  const listed = { ...ENV, STUDIO_CLIPS_LONG: `someone-else, ${OWNER}` };
+  const mine = await quoteClips({ env: listed, meta: metaOf(13844), userId: OWNER } as any, PLANS, null, { url: URL4, count: 10 });
+  assert.equal(mine.options.long, true); assert.equal(mine.options.price.analysis, 350);
+  await assert.rejects(quoteClips({ env: listed, meta: metaOf(13844), userId: "a-customer" } as any, PLANS, null, { url: URL4 }), /231 minutes; Clips takes up to 3 hours/);
+  assert.equal((await quoteClips({ env: listed, meta: metaOf(3 * 3600), userId: "a-customer" } as any, PLANS, null, { url: URL4, count: 10 })).options.price.analysis, 360);
+  // testing: the listed account can send a shorter link down the long path; nobody else, and never once open to everyone
+  const early = { ...listed, STUDIO_CLIPS_LONG_AFTER: "600" };
+  assert.equal((await quoteClips({ env: early, meta: metaOf(7200), userId: OWNER } as any, PLANS, null, { url: URL4, count: 10 })).options.long, true);
+  assert.equal((await quoteClips({ env: early, meta: metaOf(7200), userId: "a-customer" } as any, PLANS, null, { url: URL4, count: 10 })).options.long, undefined);
+  assert.equal((await quoteClips({ env: { ...ENV, STUDIO_CLIPS_LONG_AFTER: "600" }, meta: metaOf(7200), userId: "a-customer" } as any, PLANS, null, { url: URL4, count: 10 })).options.long, undefined);
 });
 
 test("long clips: our cost of reading stays far under 350 credits at the cheapest credit (the 50 % floor) at any length", () => {
@@ -198,6 +215,15 @@ test("long clips: a restart pays for nothing again (captions, sound, loudness, s
   assert.equal(none.seen.sound + none.seen.scan + none.seen.scribe_s, 0, "nothing else fetched or paid for");
   assert.ok(!sb3.calls.some((c: any) => c.fn === "studio_complete"));
   assert.match(sb3.t.studio_collections[0].note, /no captions, so Clips can only take up to 3 hours/);
+});
+
+test("long clips: a video whose skim finds nothing (hours of music) ends as 'nothing stands out', nothing heard or charged", async () => {
+  const S = 4 * 3600 + 1000, sb = newSb(), { deps, seen } = longDeps(S);
+  deps.scan = async () => []; deps.loudness = async () => Array.from({ length: 1800 }, () => -30);
+  deps.captions = async (_u: string, target: string) => { const f = `${target}.en-orig.json3`; await writeFile(f, JSON.stringify({ events: [{ tStartMs: 0, segs: [{ utf8: "[music]" }] }, { tStartMs: 5000, segs: [{ utf8: "la la" }] }] })); return f; };
+  assert.equal(await runClipsJob(sb, deps, JOB(S) as any), "clips_none_found");
+  assert.equal(seen.scribe_s, 0);
+  assert.ok(!sb.calls.some((c: any) => c.fn === "studio_complete"));
 });
 
 test("long clips: the sweep removes the sound a dead run left behind, never a running run's", async () => {

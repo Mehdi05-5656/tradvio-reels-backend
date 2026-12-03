@@ -9,7 +9,7 @@ export type Recipe = { id: string; name: string; job_tool: string | null; what: 
 export const RECIPES: Recipe[] = [
   { id: "clips", name: "Clips", job_tool: "clips", page: "clips",
     what: "A long video in (a YouTube link, or a library video), the moments worth posting out as ready clips in a collection, best first.",
-    needs: "A YouTube link (options.url), 2 minutes to 24 hours, or a library video (asset_id), 2 minutes to 3 hours.",
+    needs: "A YouTube link (options.url) or a library video (asset_id), 2 minutes to 3 hours.",
     options: "url?; length: short|standard|long|minute (minute = 61-70 s, for TikTok rewards); format: vertical|original; count: 1-50 (charged only for clips made); quality: \"720\"|\"1080\" (1080 needs Creator or Studio); language: original or an ISO code; captions: {style:{id}} to burn captions in (+3 credits a clip).",
     limits: "Runs take minutes. Fewer strong moments than asked: it says so and charges only for those.", next: "captions, post, blueprint, swap, split screen, stunts on a clip" },
   { id: "live_clips", name: "Live Clips", job_tool: "clips", page: "live",
