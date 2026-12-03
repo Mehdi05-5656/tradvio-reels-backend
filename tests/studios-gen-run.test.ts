@@ -75,7 +75,7 @@ function fakeDb(files: Record<string, Buffer>, rpc: (name: string, args: any) =>
   }) }, rpc: async (n: string, a: any) => rpc(n, a) } as any;
 }
 
-test("Move camera / Change angle are sent at 24 fps with a 0.8 s tail in whole seconds, cut back and held to the range (Dec 3 2026)", async () => {
+test("Move camera / Change angle are sent at 30 fps (blended, never repeated frames) with a 0.45 s tail, cut back and held to the range (Dec 3 2026)", async () => {
   const dir = await mkdtemp(join(tmpdir(), "gen-"));
   try {
     const src = join(dir, "a.mp4");
@@ -91,8 +91,8 @@ test("Move camera / Change angle are sent at 24 fps with a 0.8 s tail in whole s
     assert.match(call.a.p_options.params.prompt, /second camera the person does not know about/);
     const cutKey = Object.keys(files).find((k) => k.includes("/range-g1-"))!;
     const j = JSON.parse(spawnSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_type,r_frame_rate:format=duration", "-of", "json", "-i", "pipe:0"], { input: files[cutKey] }).stdout.toString());
-    assert.equal(j.streams.find((s: any) => s.codec_type === "video").r_frame_rate, "24/1");
-    assert.ok(Math.abs(Number(j.format.duration) - 6) < 0.02, j.format.duration); // 5 s range: 6 s sent (0.8 s tail, whole seconds)
+    assert.equal(j.streams.find((s: any) => s.codec_type === "video").r_frame_rate, "30/1");
+    assert.ok(Math.abs(Number(j.format.duration) - 5.45) < 0.05, j.format.duration); // 5 s range + 0.45 s tail
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
