@@ -382,8 +382,9 @@ export async function youtubeStretch(url: string, start: number, end: number, ta
 /** YouTube's own captions of a video (json3: a time on every word for its automatic ones), for a long Clips run's cheap
  *  scan (studio-clips-long.ts): the original language's automatic track ("<lang>-orig") first, else English ones. One call,
  *  ~1 MB an hour of video. Resolves with the file written, or null when the video has none. */
-export async function youtubeCaptions(url: string, target: string, o: { fetch?: typeof fetch; env?: Record<string, string | undefined>; signal?: AbortSignal; fresh?: boolean } = {}): Promise<string | null> {
-  await runYtDlp(["--skip-download", "--write-auto-subs", "--write-subs", "--sub-langs", ".*-orig,en.*", "--sub-format", "json3", "-o", target, url], { ...o, timeoutMs: 4 * 60_000 });
+export async function youtubeCaptions(url: string, target: string, o: { fetch?: typeof fetch; env?: Record<string, string | undefined>; signal?: AbortSignal; fresh?: boolean; /** the video's length: the ceiling grows with it */ seconds?: number } = {}): Promise<string | null> {
+  // (a 24-hour video's captions are ~28 MB; through a slow proxy, 4 minutes was too little: live test Dec 3 2026)
+  await runYtDlp(["--skip-download", "--write-auto-subs", "--write-subs", "--sub-langs", ".*-orig,en.*", "--sub-format", "json3", "-o", target, url], { ...o, timeoutMs: 4 * 60_000 + Math.ceil((o.seconds ?? 0) / 3600) * 30_000 });
   const names = (await readdir(dirname(target)).catch(() => [] as string[])).filter((n) => n.startsWith(`${basename(target)}.`) && n.endsWith(".json3"));
   const pick = names.find((n) => /-orig\.json3$/.test(n)) ?? names.find((n) => /\.en[.-]/.test(n) || /\.en\.json3$/.test(n)) ?? names[0];
   return pick ? join(dirname(target), pick) : null;

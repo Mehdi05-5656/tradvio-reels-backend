@@ -335,7 +335,7 @@ export async function longCaptions(c: LongCtx): Promise<{ words: TimedWord[]; ev
   // (a refusal now and then is normal through the proxy; four tries on fresh sessions, the last a minute later)
   const waits = [5_000, 20_000, 60_000];
   for (let i = 0; i <= waits.length; i++) {
-    try { file = await (c.deps.captions ? c.deps.captions(c.url, target) : youtubeCaptions(c.url, target, { env: c.env, fetch: c.deps.fetch, signal: c.job.signal, fresh: i > 0 })); last = null; break; } catch (e: any) {
+    try { file = await (c.deps.captions ? c.deps.captions(c.url, target) : youtubeCaptions(c.url, target, { env: c.env, fetch: c.deps.fetch, signal: c.job.signal, fresh: i > 0, seconds: c.seconds })); last = null; break; } catch (e: any) {
       last = e;
       if (e?.code === "link_stopped" || c.job.signal?.aborted) throw new LongError("lease_lost", "lease lost", 409, false);
       if (e instanceof LinkError && e.code === "link_no_media") throw new LongError("link_no_media", e.message, 422, false);
