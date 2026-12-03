@@ -22,7 +22,9 @@ test("a grid ask names the view and the shot size; other words pass through", ()
   assert.match(p, /lip movements, mouth shapes/);
   assert.doesNotMatch(p, /first frame/); // never pinned to the old view
   // a second camera: they keep talking to the original one, never look into this lens (owner, Dec 3 2026)
-  assert.match(p, /second camera the person does not know about.*never into its lens/);
+  assert.match(p, /second camera the person does not know about.*face and their eyes point toward the left edge of the frame.*never look into its lens/);
+  assert.match(anglePrompt("profileright", false), /eyes point toward the right edge/);
+  assert.match(anglePrompt("back", false), /never into its lens/); // behind: no side named
   assert.doesNotMatch(anglePrompt("front", false), /second camera/);
   assert.match(anglePrompt("from the doorway behind her", true), /The new camera position: from the doorway behind her\. .*text on screen stays/);
 });

@@ -50,6 +50,14 @@ export const KEEP_ANGLE = "Keep the person's face, hair, body and clothes exactl
  *  one (owner, Dec 3 2026: "the side angle with no eye contact, in sync with the original"). Without it the person turned
  *  to the new lens; with it a ¾ view looked past the lens for the whole clip (fix3 a3, lips r 0.84 at one frame). */
 export const SECOND_CAMERA = "This is a second camera the person does not know about. They keep talking to the main camera, which stays where the original camera was, exactly as in the source: their face and eyes stay aimed at that main camera, past this second camera, never into its lens, for the whole clip.";
+/** With the side named, the eyes held off the lens every time (2 of 2; without it 1 of 2 drifted to the lens). */
+export function secondCamera(v: AngleView | null): string {
+  if (!v) return SECOND_CAMERA;
+  const s = Math.sin((v.az * Math.PI) / 180);
+  if (Math.abs(s) < 0.3 || v.el >= 80 || (v.az > 90 && v.az < 270)) return SECOND_CAMERA; // straight on, above, or behind
+  const edge = s > 0 ? "right" : "left";
+  return `This is a second camera the person does not know about. They keep talking to the main camera, which stays where the original camera was, exactly as in the source: in this new picture their face and their eyes point toward the ${edge} edge of the frame, past this second camera, and they never look into its lens, for the whole clip.`;
+}
 
 /** Which way the face points in the new picture. The side in words alone flipped once in four left views (the hover
  *  clip, Dec 1 2026): the person's left is the picture's right, and the engine sometimes took "left" as the picture's.
@@ -73,6 +81,6 @@ export function parseAngleAsk(ask: string): { view: AngleView | null; size: Shot
 export function anglePrompt(ask: string, hasText: boolean): string {
   const a = parseAngleAsk(ask);
   const where = a.view ? `The camera ${a.words.startsWith("moved") ? "has" : "is"} ${a.words}.${facing(a.view)}` : `The new camera position: ${a.words.replace(/\.?$/, ".")}`;
-  const second = a.view?.id === "front" ? "" : SECOND_CAMERA;
+  const second = a.view?.id === "front" ? "" : secondCamera(a.view);
   return `Re-film this exact clip from a new camera angle. ${where} ${SIZE[a.size]} The camera stays still in that new position for the whole clip. ${second} ${KEEP_ANGLE}${hasText ? " Any text on screen stays as it is." : ""}`.replace(/\s+/g, " ").trim();
 }

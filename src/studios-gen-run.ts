@@ -186,9 +186,8 @@ export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc,
     const info = await probeLocal(src);
     // the range at its own rate (24-30 fps), the sound kept, at most 1280 on the long side
     const scale = Math.max(info.w, info.h) > 1280 ? (info.w >= info.h ? ",scale=1280:-2" : ",scale=-2:1280") : "";
-    // Seedance gets 30 fps (it gives back nearly the whole length then; at 24 it rounds down to whole seconds), the extra
-    // frames made by motion interpolation, never repeated (a repeated frame comes back as a hitch)
-    const rate = q.engine === "seedance" ? ((info.fps ?? 30) < 29.5 ? "minterpolate=fps=30:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1" : "fps=30") : `fps=${sendFps(info.fps)}`;
+    // Seedance gets 30 fps made by blending neighbour frames (instant; never repeated frames, which come back as hitches)
+    const rate = q.engine === "seedance" ? ((info.fps ?? 30) < 29.5 ? "framerate=fps=30" : "fps=30") : `fps=${sendFps(info.fps)}`;
     await run(["-v", "error", "-nostdin", "-y", "-ss", from.toFixed(3), "-i", src, "-t", seconds.toFixed(3), "-vf", `${rate}${scale},format=yuv420p`, "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", cut]);
     {
       const hard = await (deps.sceneCuts ?? sceneCuts)(cut, seconds);

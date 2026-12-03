@@ -5,7 +5,7 @@ import { mkdtempSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CAMERA_AI_MOVES, cameraPrompt, REAL_CAMERA } from "../src/studios-camera.js";
-import { genBody, genPrompt, quoteGen, GenError } from "../src/studios-gen.js";
+import { genBody, genPrompt, quoteGen, seedanceSend, GenError } from "../src/studios-gen.js";
 import { checkGen } from "../src/studios-gen-run.js";
 import { holdTo } from "../src/studio-instruments.js";
 import { PLANS } from "../src/studio.js";
@@ -35,10 +35,11 @@ test("a person's own move is wrapped in the same recipe; text on screen is kept"
 test("Move camera runs on Seedance: 480p by default, 4 s minimum, whole seconds, 50 % floor", () => {
   const q = quoteGen("camera", 5, PLANS);
   assert.equal(q.engine, "seedance"); assert.equal(q.res, "480p");
-  assert.equal(q.usd, 0.8322); // 5 s sent with its 0.45 s tail: 6 s (Dec 3 2026)
+  assert.equal(q.usd, 0.8322); // 5 s + its 0.45 s tail, in whole seconds: 6 s (Dec 3 2026)
   assert.equal(q.billed_note, "billed as 6 s");
+  assert.equal(seedanceSend(4.79), 5.24); assert.equal(quoteGen("camera", 4.375, PLANS).billed_note, "billed as 5 s"); assert.equal(quoteGen("camera", 4.79, PLANS).billed_note, "billed as 6 s");
   const best = quoteGen("camera", 4.2, PLANS, { res: "720p" });
-  assert.equal(best.usd, 1.632); assert.equal(best.billed_note, "billed as 5 s");
+  assert.equal(best.usd, 1.632); assert.equal(best.billed_note, "billed as 5 s"); // 4.2 + 0.45 -> 5
   assert.ok(best.credits > q.credits);
   assert.throws(() => quoteGen("camera", 3.5, PLANS), (e: any) => e instanceof GenError && e.code === "too_short");
   assert.deepEqual(genBody("seedance", "https://x/r.mp4", "P", q), { prompt: "P", video_url: "https://x/r.mp4", resolution: "480p", generate_audio: false });

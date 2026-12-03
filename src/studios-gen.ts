@@ -27,7 +27,7 @@ export const ENGINES: Record<Engine, {
   kling_flash: { provider: "higgsfield", endpoint: "kling-video/v4.0-flash/video-edit", res: ["720p"], minSec: 3, maxSec: 20, usd: (s) => 2 * Math.max(3, Math.ceil(s - 1e-6)) * 0.063, minutes: [1, 2] },
   // fal bills frames at 16 fps; 81 frames = 5.06 s; plus a SAM 3 mask ($0.005 a 16 frames)
   // Move camera / Change angle (camera R&D round 2, Nov 30 2026): list $0.1387 / $0.3264 / $0.7858 per second, the
-  // length taken from what is sent (the range plus SEEDANCE_TAIL) rounded up to a whole second; min 4 s.
+  // length taken from what is sent (the range plus its tail, in whole seconds: seedanceSend); min 4 s.
   seedance: { provider: "higgsfield", endpoint: "bytedance/seedance-2.5/video-edit", res: ["480p", "720p", "1080p"], minSec: 4, maxSec: 15, usd: (s, r) => Math.max(4, Math.ceil(seedanceSend(s) - 1e-6)) * (r === "1080p" ? 0.7858 : r === "720p" ? 0.3264 : 0.1387), minutes: [3, 12] },
   wan_vace: { provider: "fal", endpoint: "fal-ai/wan-vace-14b/inpainting", res: ["720p"], minSec: 1, maxSec: 10, usd: (s) => 0.08 * (Math.ceil(s * 16) / 16) + 0.005 * Math.ceil(s), minutes: [10, 14] },
 };
@@ -59,11 +59,13 @@ export function engineFor(op: GenOp, speed: Speed = "standard", refs = false): E
   }
 }
 
-/** Seedance gives back the START of what it is sent, at real speed, cut down to its own frame grid: 4.79 s sent at 24 fps
- *  came back 4.04 s, at 30 fps 4.71 s; 4.375 s at 30 fps came back 4.04 s (Seoul demo, Dec 3 2026; lips matched the
- *  source within a frame every time). Stretching that to the range slowed the person down (Move camera lips r 0.85 ->
- *  0.20). So it is sent at 30 fps, SEEDANCE_TAIL longer (the range played on, then back), and the take is cut back to
- *  the range at real speed; a take still a hair short holds its last frame. */
+/** Seedance gives back the START of what it is sent, at real speed (lips 1-2 frames from the source), a little short:
+ *  at 30 fps 4.375 -> 4.04 s, 4.73 -> 4.71, 4.825 -> 4.71, 5.24 -> 4.83+ (Seoul demo, Dec 3 2026). Stretching a short take
+ *  to the range slowed the person down (Move camera lips r 0.85 -> 0.20). So the range is sent at 30 fps, played on (then
+ *  back) SEEDANCE_TAIL further, and the take is cut back to the range at real speed; a take still short holds its last
+ *  frame. The 30 fps frames are blended (framerate filter, instant): motion-interpolated ones were as clean but took
+ *  108 s to make on the server; 24 fps padded to whole seconds came back with a stuck frame every ~23 frames, and 30 fps
+ *  made by repeating frames with several. */
 export const SEEDANCE_TAIL = 0.45;
 export const seedanceSend = (seconds: number) => seconds + SEEDANCE_TAIL;
 
