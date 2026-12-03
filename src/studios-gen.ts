@@ -27,7 +27,7 @@ export const ENGINES: Record<Engine, {
   kling_flash: { provider: "higgsfield", endpoint: "kling-video/v4.0-flash/video-edit", res: ["720p"], minSec: 3, maxSec: 20, usd: (s) => 2 * Math.max(3, Math.ceil(s - 1e-6)) * 0.063, minutes: [1, 2] },
   // fal bills frames at 16 fps; 81 frames = 5.06 s; plus a SAM 3 mask ($0.005 a 16 frames)
   // Move camera / Change angle (camera R&D round 2, Nov 30 2026): list $0.1387 / $0.3264 / $0.7858 per second, the
-  // length taken from what is sent (the range played on to the next whole second, seedanceSend); min 4 s.
+  // length taken from what is sent (the range plus its tail, in whole seconds: seedanceSend); min 4 s.
   seedance: { provider: "higgsfield", endpoint: "bytedance/seedance-2.5/video-edit", res: ["480p", "720p", "1080p"], minSec: 4, maxSec: 15, usd: (s, r) => seedanceSend(s) * (r === "1080p" ? 0.7858 : r === "720p" ? 0.3264 : 0.1387), minutes: [3, 12] },
   wan_vace: { provider: "fal", endpoint: "fal-ai/wan-vace-14b/inpainting", res: ["720p"], minSec: 1, maxSec: 10, usd: (s) => 0.08 * (Math.ceil(s * 16) / 16) + 0.005 * Math.ceil(s), minutes: [10, 14] },
 };
@@ -59,13 +59,13 @@ export function engineFor(op: GenOp, speed: Speed = "standard", refs = false): E
   }
 }
 
-/** Seedance gives back the START of what it is sent, at real speed (lips within a frame of the source every time), and
- *  at 24 fps exactly its whole seconds plus one frame: 4.33 s and 4.79 s sent came back 4.04 s, 5.79 s came back 5.04 s
- *  (Seoul demo, Dec 3 2026). Stretching a short take to the range slowed the person down (Move camera lips r 0.85 ->
- *  0.20). So the range is sent at 24 fps, played on (then back) to the next whole second, and the take is cut back to the
- *  range at real speed. Seedance bills whole seconds anyway, so the price does not change; a take still short holds its
- *  last frame. (30 fps with motion-interpolated frames also worked, but took 108 s to prepare on the server.) */
-export const seedanceSend = (seconds: number) => Math.max(4, Math.ceil(seconds - 1e-6));
+/** Seedance gives back the START of what it is sent, at real speed, but up to 0.75 s shorter than it was sent (24 fps:
+ *  4.33 -> 4.04 s, 4.79 -> 4.04, 5.0 -> 4.71, 5.79 -> 5.04; Seoul demo, Dec 3 2026). Stretching a short take to the
+ *  range slowed the person down (Move camera lips r 0.85 -> 0.20). So the range is sent at 24 fps, played on (then back)
+ *  SEEDANCE_TAIL further and up to a whole second (it bills whole seconds), and the take is cut back to the range at real
+ *  speed; a take still short holds its last frame. (30 fps motion-interpolated also worked but took 108 s to prepare.) */
+export const SEEDANCE_TAIL = 0.8;
+export const seedanceSend = (seconds: number) => Math.max(4, Math.ceil(seconds + SEEDANCE_TAIL - 1e-6));
 
 export type GenQuote = { engine: Engine; seconds: number; res: Res; usd: number; credits: number; minutes: [number, number]; billed_note: string | null };
 export class GenError extends Error { constructor(public code: string, msg: string) { super(msg); } }
@@ -84,7 +84,7 @@ export function quoteGen(op: GenOp, seconds: number, plans: PlanLike[], opts: { 
   if (seconds > e.maxSec + 1e-6) throw new GenError("too_long", `Pick at most ${e.maxSec} seconds`);
   const usd = Math.round(e.usd(seconds, res) * 10000) / 10000;
   const credits = Math.max(1, creditsForCost(usd, creditValueFloor(plans), MARGIN_TARGET));
-  const billedSec = engine === "kling_o3" ? Math.max(3, Math.round(klingO3Send(seconds))) : engine === "wan_vace" ? null : Math.max(e.minSec, Math.ceil(seconds - 1e-6));
+  const billedSec = engine === "kling_o3" ? Math.max(3, Math.round(klingO3Send(seconds))) : engine === "wan_vace" ? null : engine === "seedance" ? seedanceSend(seconds) : Math.max(e.minSec, Math.ceil(seconds - 1e-6));
   const billed_note = billedSec != null && Math.abs(billedSec - seconds) > 0.05 ? `billed as ${billedSec} s` : null;
   return { engine, seconds: Math.round(seconds * 100) / 100, res, usd, credits, minutes: e.minutes, billed_note };
 }

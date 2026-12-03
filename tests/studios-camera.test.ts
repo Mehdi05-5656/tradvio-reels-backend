@@ -35,10 +35,11 @@ test("a person's own move is wrapped in the same recipe; text on screen is kept"
 test("Move camera runs on Seedance: 480p by default, 4 s minimum, whole seconds, 50 % floor", () => {
   const q = quoteGen("camera", 5, PLANS);
   assert.equal(q.engine, "seedance"); assert.equal(q.res, "480p");
-  assert.equal(q.usd, 0.6935); // whole seconds: the range is sent played on to the next whole second (Dec 3 2026)
-  assert.equal(seedanceSend(4.79), 5); assert.equal(seedanceSend(4.375), 5); assert.equal(seedanceSend(5), 5); assert.equal(seedanceSend(3.2), 4);
+  assert.equal(q.usd, 0.8322); // 5 s + its 0.8 s tail = 6 whole seconds sent (Dec 3 2026)
+  assert.equal(q.billed_note, "billed as 6 s");
+  assert.equal(seedanceSend(4.79), 6); assert.equal(seedanceSend(4.1), 5); assert.equal(seedanceSend(4.375), 6); assert.equal(seedanceSend(3.0), 4);
   const best = quoteGen("camera", 4.2, PLANS, { res: "720p" });
-  assert.equal(best.usd, 1.632); assert.equal(best.billed_note, "billed as 5 s");
+  assert.equal(best.usd, 1.632); assert.equal(best.billed_note, "billed as 5 s"); // 4.2 + 0.8 = 5
   assert.ok(best.credits > q.credits);
   assert.throws(() => quoteGen("camera", 3.5, PLANS), (e: any) => e instanceof GenError && e.code === "too_short");
   assert.deepEqual(genBody("seedance", "https://x/r.mp4", "P", q), { prompt: "P", video_url: "https://x/r.mp4", resolution: "480p", generate_audio: false });
