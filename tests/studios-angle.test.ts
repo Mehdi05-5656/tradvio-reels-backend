@@ -21,6 +21,9 @@ test("a grid ask names the view and the shot size; other words pass through", ()
   assert.match(p, /close-up/);
   assert.match(p, /lip movements, mouth shapes/);
   assert.doesNotMatch(p, /first frame/); // never pinned to the old view
+  // a second camera: they keep talking to the original one, never look into this lens (owner, Dec 3 2026)
+  assert.match(p, /second camera the person does not know about.*never into its lens/);
+  assert.doesNotMatch(anglePrompt("front", false), /second camera/);
   assert.match(anglePrompt("from the doorway behind her", true), /The new camera position: from the doorway behind her\. .*text on screen stays/);
 });
 

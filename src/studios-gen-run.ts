@@ -13,7 +13,7 @@ import { applyAll, belowKey, belowParts, duration, layersBelow, mainTrack, takeM
 import { compositionArgs, type MediaFacts } from "./studios-render.js";
 import { hasAudio } from "./studios-export.js";
 import { contentBox, cropTo, type ContentBox } from "./studios-frame.js";
-import { ENGINES, genBody, klingO3Send, genPrompt, quoteGen, sendFps, GenError, type Res, type Speed } from "./studios-gen.js";
+import { ENGINES, genBody, klingO3Send, genPrompt, quoteGen, seedanceSend, sendFps, GenError, type Res, type Speed } from "./studios-gen.js";
 import type { PlanLike } from "./studio-pricing.js";
 
 export const MAX_RUNNING_TAKES = 3;
@@ -144,7 +144,7 @@ export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc,
   // Kling O3 cuts the end off a range that is not 8k+1 frames long, so it is sent padded to that (klingO3Send)
   const minPad = ENGINES[q.engine].minSec > seconds + 1e-6 ? ENGINES[q.engine].minSec : 0;
   const k3 = q.engine === "kling_o3" ? klingO3Send(Math.max(seconds, minPad)) : 0;
-  const padTo = k3 > seconds + 1e-3 ? k3 : minPad;
+  const padTo = q.engine === "seedance" ? seedanceSend(Math.max(seconds, minPad)) : k3 > seconds + 1e-3 ? k3 : minPad;
   const engine = ENGINES[q.engine];
   if (engine.provider !== "higgsfield") throw new GenError("op_unavailable", "This edit is not available yet");
   // reference pictures: only the standard engine takes them; each must be a ready picture in this person's library
@@ -186,7 +186,10 @@ export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc,
     const info = await probeLocal(src);
     // the range at its own rate (24-30 fps), the sound kept, at most 1280 on the long side
     const scale = Math.max(info.w, info.h) > 1280 ? (info.w >= info.h ? ",scale=1280:-2" : ",scale=-2:1280") : "";
-    await run(["-v", "error", "-nostdin", "-y", "-ss", from.toFixed(3), "-i", src, "-t", seconds.toFixed(3), "-vf", `fps=${sendFps(info.fps)}${scale},format=yuv420p`, "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", cut]);
+    // Seedance gets 30 fps (it gives back nearly the whole length then; at 24 it rounds down to whole seconds), the extra
+    // frames made by motion interpolation, never repeated (a repeated frame comes back as a hitch)
+    const rate = q.engine === "seedance" ? ((info.fps ?? 30) < 29.5 ? "minterpolate=fps=30:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1" : "fps=30") : `fps=${sendFps(info.fps)}`;
+    await run(["-v", "error", "-nostdin", "-y", "-ss", from.toFixed(3), "-i", src, "-t", seconds.toFixed(3), "-vf", `${rate}${scale},format=yuv420p`, "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", cut]);
     {
       const hard = await (deps.sceneCuts ?? sceneCuts)(cut, seconds);
       if (hard.length) throw Object.assign(new GenError("crosses_cut", ONE_SHOT_OPS.has(op)
@@ -229,7 +232,7 @@ export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc,
   // the runner signs the reference pictures (it checks they are this person's) and adds them as image_urls
   const options = { endpoint: engine.endpoint, params: genBody(q.engine, url, prompt, q, firstUrl ? { first_frame_url: firstUrl } : {}), inputs: refs.length ? { image_urls: refs } : {}, usd: q.usd, cost_usd: q.usd, priced_by: "table", units: q.seconds, output: "video",
     // fit: the take is stretched to exactly the range's length when the engine returns it a little short or long
-    studios: { project_id: p.id, ...(layer ? { layer: layer.id } : { item: item!.id }), version: vid, op, ...(q.engine === "seedance" ? { fit: padTo || q.seconds } : {}), ...(padTo ? { trim: seconds } : {}), ...(box ? { box, frame_key: frameKey } : {}) } };
+    studios: { project_id: p.id, ...(layer ? { layer: layer.id } : { item: item!.id }), version: vid, op, ...(q.engine === "seedance" ? { hold: seconds } : {}), ...(padTo ? { trim: seconds } : {}), ...(box ? { box, frame_key: frameKey } : {}) } };
   const r = await sb.rpc("studio_create_job", { p_user: p.user_id, p_tool: "instrument", p_asset: null, p_options: options, p_credits: q.credits });
   if (r.error) {
     const m = String(r.error.message ?? "");

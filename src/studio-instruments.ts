@@ -276,7 +276,7 @@ export type InstrumentDeps = { fetch?: typeof fetch; env?: Record<string, string
   finishLook?: (sb: any, deps: any, job: any, file: string, seconds: number) => Promise<{ ok: boolean | null; problem?: string | null; sound?: boolean }>;
   hookVoice?: (sb: any, deps: any, job: any, body: Record<string, any>) => Promise<void>;
   restoreVoice?: (sb: any, deps: any, job: any, file: string) => Promise<unknown>;
-  fitLength?: (file: string, seconds: number, fit: number) => Promise<void>;
+  holdTo?: (file: string, seconds: number, target: number) => Promise<void>;
   reframe?: (take: string, box: any, frame: string | null, seconds: number) => Promise<void>;
   trimTo?: (file: string, seconds: number) => Promise<void> };
 
@@ -292,24 +292,18 @@ export async function trimTo(file: string, seconds: number): Promise<void> {
   await writeFile(file, await readFile(out)); await rm(out, { force: true });
 }
 
-/** Retime a silent picture take to `fit` seconds (24 fps), in place. The in-between frames are made by motion
- *  interpolation, not repeated: a 4.04 s Move camera take stretched to 4.79 s with plain fps=24 repeated every 6th
- *  frame and the camera visibly hitched (Seoul demo, Dec 2 2026). The engine's own takes have no repeats, so none are
- *  dropped here (dropping "repeats" would also eat real frames of a near-still shot); the last frame is held for the final instant the stretch leaves uncovered (< 0.1 s). */
-export async function fitLength(file: string, seconds: number, fit: number): Promise<void> {
+/** A take that came back a hair short of its range: hold its last frame to the range's length, in place. Never stretched:
+ *  the engines give back real-speed motion, and a stretch slowed the person and broke lip sync (Move camera r 0.85 ->
+ *  0.20, Dec 3 2026). */
+export async function holdTo(file: string, seconds: number, target: number): Promise<void> {
   const { spawn } = await import("node:child_process");
-  const out = `${file}.fit.mp4`;
-  const r = (fit / seconds).toFixed(6);
-  const pass = (vf: string, limitMs: number) => new Promise<void>((resolve, reject) => {
-    const p = spawn(process.env.FFMPEG_PATH || "ffmpeg", ["-v", "error", "-nostdin", "-y", "-i", file, "-vf", vf, "-t", fit.toFixed(3), "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-movflags", "+faststart", out], { stdio: ["ignore", "ignore", "pipe"] });
+  const out = `${file}.hold.mp4`;
+  await new Promise<void>((resolve, reject) => {
+    const p = spawn(process.env.FFMPEG_PATH || "ffmpeg", ["-v", "error", "-nostdin", "-y", "-i", file, "-vf", `tpad=stop_mode=clone:stop_duration=${(target - seconds + 0.1).toFixed(3)},format=yuv420p`, "-t", target.toFixed(3), "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-movflags", "+faststart", out], { stdio: ["ignore", "ignore", "pipe"] });
     let err = ""; p.stderr.on("data", (d) => { err += d; });
-    const t = setTimeout(() => p.kill("SIGKILL"), limitMs);
-    p.on("close", (c) => { clearTimeout(t); c === 0 ? resolve() : reject(new Error(`fit ${c}: ${err.slice(0, 200)}`)); });
+    const t = setTimeout(() => p.kill("SIGKILL"), 120_000);
+    p.on("close", (c) => { clearTimeout(t); c === 0 ? resolve() : reject(new Error(`hold ${c}: ${err.slice(0, 200)}`)); });
   });
-  // motion interpolation (~14 s for 5 s of 720p on a Mac); if it fails or runs long, the plain stretch, so a paid take
-  // is never lost over smoothness
-  try { await pass(`tpad=stop_mode=clone:stop=3,setpts=${r}*PTS,minterpolate=fps=24:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1,format=yuv420p`, 240_000); }
-  catch { await pass(`setpts=${r}*PTS,fps=24,format=yuv420p`, 120_000); }
   await writeFile(file, await readFile(out)); await rm(out, { force: true });
 }
 
@@ -527,13 +521,14 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
         if (o.look) { const check = await (deps.finishLook ?? finishLookVideo)(sb, deps, job, file, seconds); bytes = await readFile(file); lookChecks.push(check); }
         // an Editing Studios take that came back a little short or long (Seedance gives 4.71 s for 5.0 s): stretched to
         // exactly its range, so the edit never ends early and shows the picture under it
-        const fit = Number(o.studios?.fit);
-        if (Number.isFinite(fit) && fit > 0 && seconds > 0 && Math.abs(seconds - fit) > 0.04 && Math.abs(seconds - fit) / fit < 0.25) {
-          await (deps.fitLength ?? fitLength)(file, seconds, fit); bytes = await readFile(file); seconds = fit;
-        }
+        // the range's real length (a Move camera / Change angle take is sent longer and cut back here; "fit" = jobs started
+        // before Dec 3 2026): longer is cut below by trim, a hair shorter holds its last frame, nothing is stretched
+        const fit = Number(o.studios?.hold ?? o.studios?.fit);
+        if (Number.isFinite(fit) && fit > 0 && seconds > 0 && seconds > fit + 0.02 && !(Number(o.studios?.trim) > 0)) { await (deps.trimTo ?? trimTo)(file, fit); bytes = await readFile(file); seconds = fit; }
         // a short shot sent padded (forward then back up to the engine's minimum): the take keeps its real length
         const trim = Number(o.studios?.trim);
         if (Number.isFinite(trim) && trim > 0 && seconds > trim + 0.02) { await (deps.trimTo ?? trimTo)(file, trim); bytes = await readFile(file); seconds = trim; }
+        if (Number.isFinite(fit) && fit > 0 && seconds > 0 && seconds < fit - 0.02) { await (deps.holdTo ?? holdTo)(file, seconds, fit); bytes = await readFile(file); seconds = fit; }
         // a framed video (bars or a blurred fill around the picture): the engine got the real picture only; the take goes
         // back into the person's frame (studios-frame.ts)
         if (o.studios?.box) {
