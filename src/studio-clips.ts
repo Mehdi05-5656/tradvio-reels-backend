@@ -36,7 +36,7 @@ import { youtubeAudio, youtubeDownload, youtubeId, youtubeInfo, youtubeSound, yo
 import { noteScrapeCreators } from "./vendor-alerts.js";
 import { checkUpload } from "./studio-limits.js";
 import { claimJob } from "./studio-leases.js";
-import { LONG, LongError, longClipsOn, isLongRun, longSound, longClipSound, dropLongSound, sweepLongSound, longCaptions, longLoudness, regionsFrom, hearRegions, keptRegionSound, type Cand, type Piece, type LongCtx } from "./studio-clips-long.js";
+import { LONG, LongError, longClipsOn, isLongRun, longSound, longClipSound, dropLongSound, sweepLongSound, longCaptions, longLoudness, longTranscribe, regionsFrom, hearRegions, keptRegionSound, type Cand, type Piece, type LongCtx } from "./studio-clips-long.js";
 
 // ---------------------------------------------------------------------------------------------------
 // Rules and prices
@@ -155,11 +155,15 @@ export const LEAN_RATES = { youtube_per_minute: 2, captions_per_clip: 2 };
 /** What reading a YouTube video over 3 hours costs us (the cheap scan, studio-clips-long.ts), measured Dec 3 2026: the
  *  captions (~1 MB an hour through the proxy) and Haiku's skim ($0.0135 an hour) by the hour; the whole sound for its
  *  loudness up to 8 hours (else only the heard regions' sound); Scribe on at most 90 minutes of candidates; Opus deciding
- *  on them (measured $0.62 for 95 minutes; kept at $0.90). */
-export const LONG_COST = { scan_usd_per_hour: 0.02, decide_usd: 0.9 };
+ *  on them (measured $0.47-0.74 a run on Dec 3 2026, live and local; kept at $0.75). The sound at YouTube's smallest
+ *  track as measured (LONG.sound_bps). Worst case, a video just under 8 hours with no captions (Groq too): ~$2.73,
+ *  51 % margin at 350 credits and the cheapest credit. */
+export const LONG_COST = { scan_usd_per_hour: 0.02, decide_usd: 0.75 };
 export function longReadUsd(seconds: number, env: Record<string, string | undefined>): number {
   const soundS = seconds <= LONG.sound_max_seconds ? seconds : LONG.heard_budget_seconds;
-  return (seconds / 3600) * LONG_COST.scan_usd_per_hour + ((soundS * LEAN.sound_bytes_per_second) / 1e9) * proxyUsdPerGb(env)
+  // (up to 8 hours, a video without captions is also written down by Groq: counted for every video, to be safe)
+  const groq = seconds <= LONG.sound_max_seconds ? (seconds / 3600) * 0.04 : 0;
+  return groq + (seconds / 3600) * LONG_COST.scan_usd_per_hour + ((soundS * LONG.sound_bps) / 1e9) * proxyUsdPerGb(env)
     + (LONG.heard_budget_seconds / 3600) * CLIP_COST.transcribe_usd_per_hour + LONG_COST.decide_usd + CLIP_COST.lookup_usd;
 }
 export const captionsPerClip = (env: Record<string, string | undefined>) => (leanOn(env) ? LEAN_RATES.captions_per_clip : CLIP_RATES.captions_per_clip);
@@ -1607,9 +1611,17 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
           // stretches are heard by Scribe; Opus then decides on those below, as for any video. Never the captions-and-
           // upload route (a video this long cannot be uploaded instead)
           await renew(sb, job, { message: "Reading the captions" });
-          const cap0 = await longCaptions(lc());
-          if (!cap0.words.length) throw new ClipsError("clips_no_captions", "This video has no captions, so Clips can only take up to 3 hours of it. Nothing was charged", 422);
+          let cap0 = await longCaptions(lc());
           const withSound = seconds <= LONG.sound_max_seconds;
+          // no captions: up to 8 hours its sound (fetched anyway) is written down by Groq instead; over 8 hours, refused
+          if (!cap0.words.length) {
+            if (!withSound || !env.GROQ_API_KEY) throw new ClipsError("clips_no_captions", `This video has no captions, so Clips can only take up to ${withSound ? 3 : LONG.sound_max_seconds / 3600} hours of it. Nothing was charged`, 422);
+            await renew(sb, job, { message: "Fetching the sound" });
+            const t = await longTranscribe(lc(), await piecesNow());
+            log(`[clips-long] no captions: transcribed ${JSON.stringify({ job: job.id, words: t.words.length, seconds: Math.round(t.seconds) })}`);
+            cap0 = { words: t.words, events: [], bytes: 0 };
+            if (!cap0.words.length) throw new ClipsError("clips_no_speech", "Nobody speaks in this video, so there is nothing to choose clips from", 422);
+          }
           if (withSound) { await renew(sb, job, { message: "Fetching the sound" }); const rms = await longLoudness(lc(), await piecesNow()); excess = rms.some((v) => v > -90) ? loudnessExcess(rms) : null; }
           const want = Math.max(1, Math.min(Number(o.count ?? o.max_clips) || likelyClips(seconds, length), countCap(seconds || 600, length)));
           const loudAt = excess ? loudPeaks(excess, Math.max(40, Math.ceil(seconds / 3600) * 14)) : [];

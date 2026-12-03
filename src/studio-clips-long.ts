@@ -23,7 +23,8 @@ import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { AudioEvent, TimedWord } from "./studio-eleven.js";
-import { hearWords } from "./studio-stt.js";
+import { hearWords, transcribeGroq, STT_RATES, GROQ_MODEL } from "./studio-stt.js";
+import { recordEvent } from "./studio-events.js";
 import { LinkError, youtubeCaptions, youtubeId, youtubeSound, youtubeSoundSection } from "./studio-youtube.js";
 
 /** Rules for long runs. `after_seconds`: longer than this takes the long path (Clips' old ceiling); `max_seconds`: the new
@@ -76,6 +77,8 @@ export type LongDeps = {
   /** one region's sound (youtubeSoundSection) */
   section?: (url: string, start: number, end: number, target: string, fresh: boolean) => Promise<{ file: string; t0: number }>;
   probe?: (file: string) => Promise<{ start: number | null; seconds: number; audio: boolean } | null>;
+  /** a piece of sound to words, when the video has no captions (transcribeGroq) */
+  groq?: (audio: Buffer) => Promise<{ words: TimedWord[]; language?: string | null }>;
 };
 export type LongCtx = {
   sb: SupabaseClient; deps: LongDeps; env: Record<string, string | undefined>; log: (l: string) => void;
@@ -334,6 +337,39 @@ export async function longCaptions(c: LongCtx): Promise<{ words: TimedWord[]; ev
   if (key && parsed.words.length) await saveJson(c.sb, key, { ...parsed, at: Date.now() }).catch(() => undefined);
   c.log(`[clips-long] captions ${JSON.stringify({ job: c.job.id, kb: Math.round(raw.length / 1000), words: parsed.words.length, tags: parsed.events.length })}`);
   return { ...parsed, bytes: raw.length };
+}
+/** No captions (measured Dec 3 2026: 39 of 265 long streams and podcasts, mostly fans' re-uploads of Kick and Twitch
+ *  streams): up to 8 hours the whole sound is fetched anyway, so its pieces go through Groq Whisper (words and times, no
+ *  speakers or laughs; $0.04 an hour) and stand in for the captions. Three pieces at a time, each kept. */
+export async function longTranscribe(c: LongCtx, pieces: Piece[]): Promise<{ words: TimedWord[]; events: AudioEvent[]; seconds: number }> {
+  const out: TimedWord[][] = new Array(pieces.length);
+  let next = 0, stop: any = null, done = 0, seconds = 0;
+  const worker = async () => {
+    while (next < pieces.length && !stop) {
+      const i = next++, p = pieces[i], key = `${soundFolder(c.job.id)}/words-${p.k}.json`;
+      try {
+        const kept = await loadJson(c.sb, key);
+        if (kept && Array.isArray(kept.words)) { out[i] = kept.words; done++; continue; }
+        const sub = join(c.dir, `words-${p.k}`);
+        await mkdir(sub, { recursive: true });
+        try {
+          const f = await pieceDownload(c, p, join(sub, "a.mp4")), mp3 = join(sub, "a.mp3");
+          await c.ffmpeg(["-v", "error", "-nostdin", "-y", "-i", f, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "32k", mp3], { timeoutMs: 10 * 60_000 });
+          const audio = await readFile(mp3), len = p.end - p.start;
+          const heard = c.deps.groq ? await c.deps.groq(audio) : await transcribeGroq({ env: c.env, fetch: c.deps.fetch }, { audio });
+          if (!c.deps.groq) recordEvent({ user_id: c.job.user_id ?? null, kind: "vendor", name: "groq_whisper", usd: (len / 3600) * STT_RATES.groq, props: { use: "clips", seconds: Math.round(len), model: c.env.GROQ_STT_MODEL || GROQ_MODEL, job: c.job.id, long: true } });
+          seconds += len;
+          out[i] = heard.words.map((w) => ({ ...w, start: r2(w.start + p.start), end: r2(w.end + p.start), speaker: null }));
+          await saveJson(c.sb, key, { words: out[i] }).catch(() => undefined);
+        } finally { await rm(sub, { recursive: true, force: true }).catch(() => undefined); }
+        done++;
+        await c.renew({ message: `Writing down what is said (${done} of ${pieces.length})` });
+      } catch (e) { stop ??= e; }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(LONG.hear_parallel, pieces.length) }, worker));
+  if (stop) throw stop;
+  return { words: out.flat().sort((a, b) => a.start - b.start), events: [], seconds };
 }
 /** The loudness of every second, from the kept pieces of the sound (no speech-to-text): kept with the run's sound. */
 export async function longLoudness(c: LongCtx, pieces: Piece[]): Promise<number[]> {

@@ -217,6 +217,22 @@ test("long clips: a restart pays for nothing again (captions, sound, loudness, s
   assert.match(sb3.t.studio_collections[0].note, /no captions, so Clips can only take up to 3 hours/);
 });
 
+test("long clips: no captions: up to 8 hours its sound is written down by Groq and the run goes on; over 8 hours it is refused, nothing charged", async () => {
+  const S = 4 * 3600 + 1000, sb = newSb(), { deps, seen } = longDeps(S);
+  deps.env = { ...deps.env, GROQ_API_KEY: "g" };
+  deps.captions = async () => null;
+  let groq = 0;
+  deps.groq = async () => { groq++; return { words: Array.from({ length: 900 }, (_, i) => ({ text: i % 9 === 8 ? `g${i}.` : `g${i}`, start: i * 2, end: i * 2 + 1.5, speaker: null })) }; };
+  assert.equal(await runClipsJob(sb, deps, JOB(S) as any), "done");
+  assert.equal(groq, Math.ceil(S / 1800), "each piece of the sound written down once");
+  assert.ok(seen.scan > 0 && seen.scribe_s > 0 && seen.cuts.length === 4, "then skimmed, the candidates heard and cut as usual");
+  const sb2 = newSb(), long = longDeps(11 * 3600);
+  long.deps.env = { ...long.deps.env, GROQ_API_KEY: "g" }; long.deps.captions = async () => null;
+  assert.equal(await runClipsJob(sb2, long.deps, JOB(11 * 3600) as any), "clips_no_captions");
+  assert.match(sb2.t.studio_collections[0].note, /no captions, so Clips can only take up to 8 hours/);
+  assert.ok(!sb2.calls.some((c: any) => c.fn === "studio_complete"));
+});
+
 test("long clips: a video whose skim finds nothing (hours of music) ends as 'nothing stands out', nothing heard or charged", async () => {
   const S = 4 * 3600 + 1000, sb = newSb(), { deps, seen } = longDeps(S);
   deps.scan = async () => []; deps.loudness = async () => Array.from({ length: 1800 }, () => -30);
