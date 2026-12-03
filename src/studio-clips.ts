@@ -1,4 +1,5 @@
-// Clone8 Studio: Clips. A long video in (a YouTube link up to 3 hours, or an upload up to 4 GB), the moments that stand
+// Clone8 Studio: Clips. A long video in (a YouTube link up to 24 hours, or an upload up to 4 GB and 3 hours; links over
+// 3 hours take the long path in studio-clips-long.ts), the moments that stand
 // out, each a ready library video framed on whoever is talking.
 //
 // How a run finds and cuts them:
@@ -35,6 +36,7 @@ import { youtubeAudio, youtubeDownload, youtubeId, youtubeInfo, youtubeSound, yo
 import { noteScrapeCreators } from "./vendor-alerts.js";
 import { checkUpload } from "./studio-limits.js";
 import { claimJob } from "./studio-leases.js";
+import { LONG, LongError, longClipsOn, isLongRun, longSound, longHear, longClipSound, dropLongSound, sweepLongSound, type Piece, type LongCtx } from "./studio-clips-long.js";
 
 // ---------------------------------------------------------------------------------------------------
 // Rules and prices
@@ -150,6 +152,10 @@ export const CLIP_RATES = { youtube_per_minute: 5, upload_per_minute: 2, lite_pe
  *  clip; clips stay at 5 (8 long). A 25-min, 10-clip run with captions: 205 -> 120 credits, each plan's margin within
  *  1-2 points of before (Starter monthly ~71 %, Studio yearly ~50 %). With the switch off the old prices stand. */
 export const LEAN_RATES = { youtube_per_minute: 2, captions_per_clip: 2 };
+/** Reading the minutes of a YouTube video past 3 hours (the long path), in credits a minute: STUDIO_CLIPS_LONG_PER_MINUTE,
+ *  never above the lean rate; unset, the same as the first 3 hours (the owner decides the taper, Dec 3 2026). The safety
+ *  net in clipsPrice still holds the margin whatever this says. */
+export const longPerMinute = (env: Record<string, string | undefined>) => { const n = Number(env.STUDIO_CLIPS_LONG_PER_MINUTE); return n > 0 ? Math.min(n, LEAN_RATES.youtube_per_minute) : LEAN_RATES.youtube_per_minute; };
 export const captionsPerClip = (env: Record<string, string | undefined>) => (leanOn(env) ? LEAN_RATES.captions_per_clip : CLIP_RATES.captions_per_clip);
 export const CLIPS_SAFETY_MARGIN = { analysis: 0.35, clip: 0.5,
   // lean: a clip carries its own download now (most of its cost), so it takes the reading's floor
@@ -197,8 +203,10 @@ export function clipsPrice(plans: PlanLike[], p: { seconds: number; platform: "y
   const lite = analysisUsd({ seconds: p.seconds, platform: p.platform, download: false, transcribe: false, choose: true, env: p.env });
   const lean = p.platform === "youtube" && download && leanOn(p.env);
   const rate = p.platform === "youtube" && download ? (lean ? LEAN_RATES.youtube_per_minute : CLIP_RATES.youtube_per_minute) : p.platform === "youtube" ? CLIP_RATES.lite_per_minute : CLIP_RATES.upload_per_minute;
+  // (a long run: the minutes past 3 hours at longPerMinute)
+  const head = Math.ceil(LONG.after_seconds / 60), byMinute = lean && minutes > head ? head * rate + (minutes - head) * longPerMinute(p.env) : minutes * rate;
   return {
-    analysis: Math.max(minutes * rate, credits(usd, floor, CLIPS_SAFETY_MARGIN.analysis), CLIP_RATES.analysis_min),
+    analysis: Math.max(Math.ceil(byMinute), credits(usd, floor, CLIPS_SAFETY_MARGIN.analysis), CLIP_RATES.analysis_min),
     per_clip: Math.max(CLIP_RATES.per_clip[p.length], credits(perClipUsd(p.length, p.env, lean, lean && !!p.hd), floor, lean ? CLIPS_SAFETY_MARGIN.lean_clip : CLIPS_SAFETY_MARGIN.clip)),
     lite: Math.max(minutes * CLIP_RATES.lite_per_minute, credits(lite, floor, CLIPS_SAFETY_MARGIN.analysis), CLIP_RATES.lite_min),
   };
@@ -414,6 +422,11 @@ export type ClipsDeps = {
   /** lean runs (STUDIO_CLIPS_LEAN): the sound alone (resolves with the file), and one stretch of the picture */
   sound?: (url: string, target: string, language: string | null, signal?: AbortSignal, fresh?: boolean) => Promise<string>;
   stretch?: (url: string, start: number, end: number, target: string, o: { maxHeight: number; sharp: boolean; signal?: AbortSignal; fresh?: boolean }) => Promise<{ file: string; t0: number }>;
+  /** long runs (studio-clips-long.ts): the sound cut into pieces, the sound heard of one piece, the temp folder's use */
+  split?: (file: string, outDir: string, pieceSeconds: number) => Promise<Array<{ file: string; start: number; end: number }>>;
+  pieceSound?: (inputs: string[], target: string, seconds: number) => Promise<void>;
+  tmpUsed?: () => Promise<number>;
+  soundWaits?: number[];
 };
 const metaCache = new Map<string, { at: number; meta: YtMeta }>();
 async function sc(deps: ClipsDeps, path: string): Promise<any> {
@@ -818,13 +831,16 @@ const clean = (s: unknown, n: number) => String(s ?? "").replace(/\s+/g, " ").tr
 /** How ffmpeg reaches the source: one file (an upload's signed address) or YouTube's separate picture and sound. */
 export type SourceInput = { video: string; audio: string | null; proxy: string | null; width: number; height: number; fps: number | null;
   /** the picture file starts this many seconds into the video (a stretch fetched on its own, STUDIO_CLIPS_LEAN): its
-   *  seek is that much shorter; the sound (the whole track) seeks to the time itself */ offset?: number };
+   *  seek is that much shorter; the sound (the whole track) seeks to the time itself */ offset?: number;
+  /** the sound file starts this many seconds into the video (a long run's piece of the sound; an .ffconcat list when the
+   *  clip crosses two pieces) */ audioOffset?: number;
+  /** files made for this one clip, removed once it is cut */ cleanup?: string[] };
 export function inputArgs(src: SourceInput, start: number | null, seconds: number | null): string[] {
   const seek = (s: number | null) => (s != null && s > 0 ? ["-ss", s.toFixed(3)] : []);
   const net = (u: string) => (/^https?:/.test(u) ? ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5", "-rw_timeout", "30000000"] : []);
   const proxy = src.proxy && /^https?:\/\//.test(src.proxy) ? ["-http_proxy", src.proxy] : [];
   const args = [...seek(start != null ? start - (src.offset ?? 0) : null), ...net(src.video), ...proxy, "-i", src.video];
-  if (src.audio) args.push(...seek(start), ...net(src.audio), ...proxy, "-i", src.audio);
+  if (src.audio) args.push(...seek(start != null ? start - (src.audioOffset ?? 0) : null), ...(src.audio.endsWith(".ffconcat") ? ["-f", "concat", "-safe", "0"] : [...net(src.audio), ...proxy]), "-i", src.audio);
   if (seconds != null) args.push("-t", seconds.toFixed(3));
   args.push("-map", "0:v:0", "-map", src.audio ? "1:a:0" : "0:a:0?");
   return args;
@@ -1224,7 +1240,7 @@ const youtubeUrl = (v: unknown): string | null => {
 const LENGTH_WORDS: Record<ClipLength, string> = { short: "short", standard: "30-second", long: "long", minute: "one-minute" };
 /** Prices a run before it starts: reading the video, plus each clip asked for. The run is charged for the clips it makes. */
 export async function quoteClips(deps: ClipsDeps, plans: PlanLike[], asset: { id: string; kind: string; name?: string | null; bytes?: number | null; probe?: any } | null, options: any): Promise<ClipsQuote> {
-  const env = leanEnv(deps.env ?? process.env, deps.userId);
+  let env = leanEnv(deps.env ?? process.env, deps.userId);
   const o = options && typeof options === "object" ? options : {};
   const length = lengthOf(o.length), format = formatOf(o.format);
   let platform: "youtube" | "upload", seconds: number, source: Record<string, any>, url: string | null = null;
@@ -1244,15 +1260,24 @@ export async function quoteClips(deps: ClipsDeps, plans: PlanLike[], asset: { id
     seconds = meta.seconds; platform = "youtube";
     source = { platform, url, asset_id: null, title: meta.title, channel: meta.channel, seconds, thumbnail_url: meta.thumbnail_url };
   }
-  if (seconds > CLIP_LIMITS.max_source) throw new ClipsError("clip_source_too_long", `That video is ${Math.round(seconds / 60)} minutes; Clips takes up to ${CLIP_LIMITS.max_source / 3600} hours`);
+  // whether our servers can read YouTube (a proxy or a signed-in cookie is set); without it the moments are still chosen
+  // from YouTube's captions, then the person uploads the file to have them cut. The page says so before they start.
+  const youtube_direct = platform !== "youtube" || !!env.STUDIO_YT_PROXY || !!env.STUDIO_YT_COOKIES;
+  // A YouTube link over 3 hours takes the long path (studio-clips-long.ts: up to 24 hours, always lean); an upload, or a
+  // link our servers cannot read (its file would have to be uploaded), stops at 3 hours as before.
+  const longOk = platform === "youtube" && youtube_direct && longClipsOn(env);
+  const ceiling = longOk ? LONG.max_seconds : CLIP_LIMITS.max_source;
+  const span = (s: number) => { const m = Math.round(s / 60); return m < 90 ? `${m} minutes` : m % 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m / 60} hours`; };
+  if (seconds > ceiling) throw new ClipsError("clip_source_too_long", platform === "upload" && longClipsOn(env)
+    ? `That video is ${span(seconds)}; an uploaded video can be up to ${CLIP_LIMITS.max_source / 3600} hours (a YouTube link can be up to ${LONG.max_seconds / 3600})`
+    : `That video is ${span(seconds)}; Clips takes up to ${ceiling / 3600} hours`);
   if (seconds < CLIP_LIMITS.min_source) throw new ClipsError("clip_source_too_short", "That video is under 2 minutes: use it as it is");
+  const longRun = longOk && isLongRun(seconds);
+  if (longRun) env = { ...env, STUDIO_CLIPS_LEAN: "on" }; // (a long run is always lean: its sound, and each clip's stretch)
   const minutes = Math.ceil(seconds / 60);
   const likely = likelyClips(seconds, length), cap = countCap(seconds, length);
   const asked = Math.round(Number(o.count));
   const count = Number.isFinite(asked) && asked >= 1 ? Math.min(asked, cap) : Math.min(likely, 10);
-  // whether our servers can read YouTube (a proxy or a signed-in cookie is set); without it the moments are still chosen
-  // from YouTube's captions, then the person uploads the file to have them cut. The page says so before they start.
-  const youtube_direct = platform !== "youtube" || !!env.STUDIO_YT_PROXY || !!env.STUDIO_YT_COOKIES;
   // HD (1080 lines; never for clips in the video's own shape, the run cuts those at 720): each clip costs more to fetch
   // and render, so it is priced on its own (Nov 22 2026). The page asks again when the quality changes.
   const hd = platform === "youtube" && cutLines(qualityOf(o.quality), env) === 1080 && format !== "original";
@@ -1270,7 +1295,7 @@ export async function quoteClips(deps: ClipsDeps, plans: PlanLike[], asset: { id
   const language = typeof o.language === "string" && /^[a-z]{2,3}(-[A-Za-z]{2,4})?$/.test(o.language) ? o.language : "original";
   // lean (the sound, then each clip's stretch) runs about twice as fast as the whole download: the estimate needs to know
   const lean = platform === "youtube" && youtube_direct && leanOn(env);
-  return { tool: "clips", credits, options: { platform, url, format, length, count, likely, cap, max_clips: count, seconds: Math.round(seconds), minutes, source, youtube_direct, quality: platform === "youtube" ? qualityOf(o.quality) : "720", ...(lean ? { lean: true } : {}), price, warning, language, captions: captions ? (await import("./studio-caption-video.js")).cleanSettings(captions) : null },
+  return { tool: "clips", credits, options: { platform, url, format, length, count, likely, cap, max_clips: count, seconds: Math.round(seconds), minutes, source, youtube_direct, quality: platform === "youtube" ? qualityOf(o.quality) : "720", ...(lean ? { lean: true } : {}), ...(longRun ? { long: true } : {}), price, warning, language, captions: captions ? (await import("./studio-caption-video.js")).cleanSettings(captions) : null },
     summary: `${minutes} min · up to ${count} ${count === 1 ? "clip" : "clips"}` };
 }
 /** The re-run that cuts moments already chosen, from an uploaded copy of the same video: each clip, no reading. */
@@ -1412,6 +1437,8 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
   let plan: Plan | null = null;
   const made: Array<{ rank: number; asset_id: string; seconds: number }> = Array.isArray(job.progress?.made) ? job.progress.made : [];
   const youtube = o.platform === "youtube" && !o.plan_from;
+  // a YouTube video over 3 hours (studio-clips-long.ts): always lean, its sound kept in pieces, never the whole video
+  const longRun = youtube && (o.long === true || isLongRun(Number(o.seconds) || 0));
   let ytFile: string | null = null;
   let fetched: { s: number; bytes: number } | null = null;
   const attemptAt = Date.now();
@@ -1479,7 +1506,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
   // the rest of the run to the whole video (fetched once), so a refusal costs time, never a clip.
   // STUDIO_CLIPS_LEAN_SHARP=on fetches the most lines up to 1080 at any frame rate (a 60 fps video's 1080 lines, not its
   // 720 at 30 fps): sharper vertical crops, still far fewer bytes than the whole video.
-  const lean = youtube && env.STUDIO_CLIPS_LEAN === "on";
+  const lean = youtube && (env.STUDIO_CLIPS_LEAN === "on" || longRun);
   const sharp = env.STUDIO_CLIPS_LEAN_SHARP === "on" || hd;
   let soundFile: string | null = null;
   const leanStat = { bytes: 0, sound_bytes: 0, calls: 0, sound_s: 0, stretch_s: 0, wait_s: 0, fallback: false };
@@ -1517,6 +1544,12 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
   try {
     if (!collectionId) throw new ClipsError("clips_invalid", "the run has no collection");
     dir = await mkdtemp(join(tmpdir(), "studio-clips-"));
+    // a long run's sound: in pieces in storage (fetched once, by whichever attempt gets there first)
+    let longPieces: Piece[] | null = null;
+    const lc = (): LongCtx => ({ sb, deps: { ...deps, loudness: deps.loudness ?? loudnessTrack }, env, log, job, dir: dir!, url: o.url, language: o.language && o.language !== "original" ? String(o.language) : null,
+      seconds: Number(o.seconds) || 0, renew: (pr) => renew(sb, job, pr), spent: (b) => { leanSpent(b, "sound"); leanStat.sound_bytes += b + LEAN.call_bytes; },
+      tmpLimit: tmpLimit(env), tmpUsed: deps.tmpUsed ?? (() => tmpUsed()), ffmpeg: (a, x) => ffmpeg(a, x) });
+    const piecesNow = async () => (longPieces ??= (await longSound(lc())).pieces);
     // A. The plan: from an earlier attempt of this run, from the run this one finishes (plan_from), or made now.
     const fromId: string = o.plan_from ?? collectionId;
     const saved = await sb.storage.from("studio-outputs").download(planKey(u, fromId));
@@ -1549,6 +1582,15 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
         const m = await (deps.meta ?? ((x) => youtubeMeta(deps, x)))(o.url);
         meta = { title: m.title, channel: m.channel, description: m.description, chapters: m.chapters, replay: m.replay };
         seconds = m.seconds ?? seconds;
+        if (longRun) {
+          // over 3 hours: the sound once, in pieces, each heard on its own and kept (studio-clips-long.ts); never the
+          // captions-and-upload route (a video this long cannot be uploaded instead)
+          await renew(sb, job, { message: "Fetching the sound" });
+          const pieces = await piecesNow();
+          await renew(sb, job, { stage: "transcribing", message: "Listening to every word" });
+          const h = await longHear(lc(), pieces);
+          words = h.words; events = h.events; heardLanguage = h.language; excess = h.rms.length ? loudnessExcess(h.rms) : null; transcribed = true; lines = linesFromWords(h.words);
+        } else {
         // the whole video first: its sound is heard properly (every word, who says it, the laughs), and the clips are cut from it
         let heard = false;
         // heard before (the same video and sound track, in the last week): its words, speakers, laughs and loudness are
@@ -1577,23 +1619,39 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
             await listen({ video: sound, audio: null, proxy: null, width: 0, height: 0, fps: null });
           } else throw new ClipsError("clips_no_transcript", "That video has no captions to read; upload the file instead", 422);
         }
+        }
       } else {
         await listen(await signedSource(sb, u, job.asset_id!));
       }
       if (!lines.length) throw new ClipsError("clips_no_speech", "Nobody speaks in this video, so there is nothing to choose clips from", 422);
       lines = annotateLines(lines, events, excess);
-      const peaks = excess ? loudPeaks(excess) : [];
+      // (a long video: about 14 loud stretches an hour, so every window has its own)
+      const peaks = excess ? loudPeaks(excess, longRun ? Math.max(40, Math.ceil(seconds / 3600) * 14) : 40) : [];
       await renew(sb, job, { stage: "choosing", message: "Finding the moments that stand out" });
       const cap = Math.max(1, Math.min(Number(o.count ?? o.max_clips) || likelyClips(seconds, length), countCap(seconds || 600, length)));
       const parts = windows(lines);
       const total = Math.max(1, (lines[lines.length - 1].end - lines[0].start));
       const picks: RawMoment[] = [];
-      for (let k = 0; k < parts.length; k += 3) {
-        const batch = await Promise.all(parts.slice(k, k + 3).map((w) => {
+      // a long run keeps each window's picks as it goes (a restart re-reads none of them) and reads four windows at once
+      const picksKey = `${u}/clips/${collectionId}/picks.json`;
+      const savedPicks: Record<string, RawMoment[]> = longRun ? await (async () => {
+        const r = await sb.storage.from("studio-outputs").download(picksKey).catch(() => null);
+        if (!r || r.error || !r.data) return {};
+        try { const j = JSON.parse(Buffer.from(await r.data.arrayBuffer()).toString("utf8")); return j?.n === parts.length && j.done && typeof j.done === "object" ? j.done : {}; } catch { return {}; }
+      })() : {};
+      const step = longRun ? LONG.choose_parallel : 3;
+      for (let k = 0; k < parts.length; k += step) {
+        const batch = await Promise.all(parts.slice(k, k + step).map((w, j) => {
+          const saved = savedPicks[String(k + j)];
+          if (Array.isArray(saved)) return Promise.resolve(saved);
           const share = (w[w.length - 1].end - w[0].start) / total;
-          return (deps.choose ?? ((x) => chooseWithClaude(deps, x, u)))({ lines: w, meta, length, peaks, wanted: Math.max(3, Math.ceil(cap * share * 1.3) + 2) });
+          return (deps.choose ?? ((x) => chooseWithClaude(deps, x, u)))({ lines: w, meta, length, peaks, wanted: Math.max(3, Math.ceil(cap * share * 1.3) + 2) }).then((r) => { savedPicks[String(k + j)] = r; return r; });
         }));
         picks.push(...batch.flat());
+        if (longRun) {
+          await sb.storage.from("studio-outputs").upload(picksKey, Buffer.from(JSON.stringify({ n: parts.length, done: savedPicks })), { contentType: "text/plain", upsert: true }).then(() => undefined, () => undefined);
+          if (k + step < parts.length) await renew(sb, job, { message: `Finding the moments that stand out (${k + step} of ${parts.length} parts read)` });
+        }
       }
       // a few spares past the count, strongest first, for any clip that cannot be cut (Nov 27 2026: 5 of 17 runs came
       // out short while unused moments of 66-83 sat in the same run)
@@ -1630,7 +1688,8 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     let src: SourceInput;
     if (youtube) {
       try {
-        if (lean && !soundFailed) { if (!soundFile && todo.length) { await renew(sb, job, { message: "Fetching the sound" }); await soundOrWhole(p.seconds); } }
+        if (longRun) { if (todo.length) await piecesNow(); }
+        else if (lean && !soundFailed) { if (!soundFile && todo.length) { await renew(sb, job, { message: "Fetching the sound" }); await soundOrWhole(p.seconds); } }
         else if (!ytFile && todo.length) { await renew(sb, job, { message: "Fetching the video" }); await fetchYouTube(p.seconds); }
         src = lean && !soundFailed ? { video: "", audio: soundFile, proxy: null, width: 0, height: 0, fps: null } : { video: ytFile ?? join(dir, "youtube.mp4"), audio: null, proxy: null, width: 0, height: 0, fps: null };
       } catch (e: any) {
@@ -1721,13 +1780,19 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     let stretchFails = 0;
     // clips set aside for a failed stretch: cut from the whole video if the run falls back to it, else skipped at the end
     const setAside: Moment[] = [];
+    // the clip's picture is its stretch; its sound the whole track, or for a long run the piece(s) it falls in
+    const withSound = async (m: Moment, st: { file: string; t0: number }): Promise<SourceInput> => {
+      if (!longRun) return { video: st.file, audio: soundFile, proxy: null, width: 0, height: 0, fps: null, offset: st.t0 };
+      const snd = await longClipSound({ sb, job }, await piecesNow(), m.start - 1, m.end + 1, dir!, String(m.rank));
+      return { video: st.file, audio: snd.audio, audioOffset: snd.offset, cleanup: snd.files, proxy: null, width: 0, height: 0, fps: null, offset: st.t0 };
+    };
     const sourceFor = async (m: Moment): Promise<SourceInput> => {
       const fetched = stretches.get(m.rank);
       if (!leanOff || fetched) {
         const began = Date.now();
         const st = await stretchOf(m);
         leanStat.wait_s += (Date.now() - began) / 1000;
-        if (st) return { video: st.file, audio: soundFile, proxy: null, width: 0, height: 0, fps: null, offset: st.t0 };
+        if (st) return withSound(m, st);
         stretchFails++;
         if (!leanOff && stretchFails < 2 && p.moments.length > 1) throw new ClipsError("clip_stretch_failed", "this clip's part of the video could not be fetched", 502, true);
         // The lean rescue (Nov 29 2026): a second failed stretch is not proof the proxy is down. Run 81b563c4 (Nov 28, 29 min
@@ -1749,10 +1814,13 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
             const okAside = setAside.filter((_, i) => back[i + 1]), badAside = setAside.filter((_, i) => !back[i + 1]);
             setAside.splice(0, setAside.length, ...badAside); queue.push(...okAside);
             const mine = back[0];
-            if (mine) return { video: mine.file, audio: soundFile, proxy: null, width: 0, height: 0, fps: null, offset: mine.t0 };
+            if (mine) return withSound(m, mine);
             if (stretchFails < 2) throw new ClipsError("clip_stretch_failed", "this clip's part of the video could not be fetched", 502, true);
           }
         }
+        // a long run never fetches the whole video (24 hours is ~8 GB on a 2 GB temp disk): the clip is set aside, and a
+        // spare takes its place as for any single failed stretch
+        if (longRun) throw new ClipsError("clip_stretch_failed", "this clip's part of the video could not be fetched", 502, true);
         leanOff = true; leanStat.fallback = true;
         queue.push(...setAside.splice(0)); // the clips set aside come from the whole video too
       }
@@ -1784,6 +1852,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
             return res;
           }, () => { waited = true; return renew(sb, job, { message: `Clip ${n} of ${p.moments.length} · next in line for the cutter` }); });
           if (from.offset != null) await rm(from.video, { force: true }).catch(() => undefined);
+          for (const f of from.cleanup ?? []) await rm(f, { force: true }).catch(() => undefined);
           sLeft = Math.max(0, sLeft - Math.round(m.end - m.start));
           made.push({ rank: m.rank, asset_id: r.asset_id, seconds: r.seconds });
           madeNow.push(r.seconds);
@@ -1848,11 +1917,13 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     await renew(sb, job, { stage: "done", outcome: made.length < asked && !o.plan_from ? "fewer" : "done", made_count: made.length, asked, charged }).catch(() => undefined);
     const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: [], p_credits_charged: charged });
     if (done.error) throw done.error;
+    if (longRun) await dropLongSound(sb, job.id, log);
     recordEvent({ user_id: u, kind: "feature", name: "clips_done", props: { job: job.id, platform: o.platform, length, clips: made.length, asked, planned: p.moments.length, minutes: Math.round(p.seconds / 60), credits: charged, reserved: job.credits_reserved, timing } });
     // (a lean run that cut at least one clip from a stretch, or fell back: the safety switch counts it)
     if (lean && (leanStat.calls > 1 || leanStat.fallback)) noteLeanOutcome(leanStat.fallback, log);
     return "done";
   } catch (e: any) {
+    if (e instanceof LongError) e = new ClipsError(e.code, e.message, e.status, e.retry);
     // (the audio service out of credits or refusing, with no backup door: a retry downloads the video again and fails
     // the same way, Dec 1 2026: three attempts, $0.76 of proxy; its own code so the alert names it)
     const audioDown = scribeDown(e);
@@ -1870,10 +1941,13 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
       await renew(sb, job, { stage: "done", outcome: "partial", made_count: made.length, charged }).catch(() => undefined);
       const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: [], p_credits_charged: charged });
       if (done.error) log(`[clips] could not settle ${job.id}: ${done.error.message}`);
+      if (longRun) await dropLongSound(sb, job.id, log);
       return "partial";
     }
     const failed = await studioFail(sb, { p_job: job.id, p_token: job.lease_token, p_reason: code, p_retry: retry, p_detail: String(e?.message ?? e).slice(0, 4000) });
     if (failed.error) log(`[clips] could not record the failure of ${job.id}: ${failed.error.message}`);
+    // (a long run's sound pieces stay for the next attempt; the last one clears them)
+    if (longRun && last) await dropLongSound(sb, job.id, log);
     return code;
   } finally {
     if (dir) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
@@ -1891,12 +1965,14 @@ export function startClipsLoop(sbFn: () => SupabaseClient, deps: ClipsDeps = {},
   // several runs at once (capacity().runs); their cutting shares the cutter (cutGate), so the CPU is never asked for
   // more than it has. A new run is only taken on while memory and disk have room.
   const active = new Set<string>();
-  let claiming = false, lastHeld = 0;
+  let claiming = false, lastHeld = 0, lastSweep = Date.now() - 5.5 * 3600_000;
   const tick = async () => {
     if (claiming) return;
     claiming = true;
     try {
       const sb = sbFn();
+      // a long run's sound pieces left behind by a run that died (studio-clips-long.ts), every 6 hours
+      if (Date.now() - lastSweep > 6 * 3600_000) { lastSweep = Date.now(); void sweepLongSound(sb, log); }
       // one new run per tick at most: the next tick's memory reading then includes the run just started
       if (active.size < capacity(env).runs) {
         const room = await (deps.room ?? roomForAnother)(env);

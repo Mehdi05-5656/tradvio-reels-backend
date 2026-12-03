@@ -297,8 +297,11 @@ export async function youtubeInfo(url: string, o: { fetch?: typeof fetch; env?: 
 // ---------------------------------------------------------------------------------------------------
 /** The sound of a YouTube video for Clips: heard for speech-to-text and laid under every clip. `target` has no
  *  extension; resolves with the file written (.webm or .m4a). */
-export async function youtubeSound(url: string, target: string, o: { fetch?: typeof fetch; env?: Record<string, string | undefined>; language?: string | null; signal?: AbortSignal; fresh?: boolean } = {}): Promise<string> {
-  await runYtDlp(["-f", soundFormat(o.language), "-S", "lang,+size,+br", "-o", `${target}.%(ext)s`, url], { ...o, timeoutMs: 20 * 60_000 });
+export async function youtubeSound(url: string, target: string, o: { fetch?: typeof fetch; env?: Record<string, string | undefined>; language?: string | null; signal?: AbortSignal; fresh?: boolean;
+  /** a long video's sound (studio-clips-long.ts): more time, and a size it may not pass (the server's temp disk) */ timeoutMs?: number; maxBytes?: number } = {}): Promise<string> {
+  const said = await runYtDlp(["-f", soundFormat(o.language), "-S", "lang,+size,+br", ...(o.maxBytes ? ["--max-filesize", String(Math.round(o.maxBytes))] : []), "-o", `${target}.%(ext)s`, url], { ...o, timeoutMs: o.timeoutMs ?? 20 * 60_000 });
+  // (yt-dlp skips a file over --max-filesize and still exits 0: said so, not retried as a failed fetch)
+  if (/larger than max-filesize/i.test(said)) throw new LinkError("link_too_large", "The video's sound is larger than we can read at once");
   for (const ext of ["webm", "m4a", "opus", "mp4", "mp3"]) { try { await access(`${target}.${ext}`); return `${target}.${ext}`; } catch { /* next */ } }
   throw new LinkError("link_fetch_failed", "The sound of the video could not be fetched");
 }
