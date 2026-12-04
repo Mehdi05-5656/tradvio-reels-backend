@@ -178,7 +178,9 @@ export function toolsEnabled(env: Record<string, string | undefined> = process.e
     tiktok_shop: shopStudioOpen(env),
     // Create image (src/studio-image.ts): on for everyone once its model (Seedream 5.5) is offered to everyone; admins see
     // it while the model is admins-only (the app shows a gated tool to admins)
-    image: imageStudioOn(env, false) };
+    image: imageStudioOn(env, false),
+    // Clone (copy a video with your own people, outfits, products, places): admins see it always; everyone once STUDIO_CLONE_OPEN
+    clone: /^(1|true|yes|on)$/i.test(String(env.STUDIO_CLONE_OPEN ?? "")) };
 }
 
 // ---------------------------------------------------------------------------------------------------
