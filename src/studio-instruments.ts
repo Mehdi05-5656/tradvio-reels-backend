@@ -245,6 +245,12 @@ export const LIST_PRICES: Record<string, UnitPrice> = {
   "kling-video/v4.0-flash": { per: "second", usd: 0.094 }, "kling-video/v4.0-flash/reference-to-video": { per: "second", usd: 0.126 }, "kling-video/v4.0-flash/video-edit": { per: "second", usd: 0.126 },
   "kling-image/v4.0": { per: "image", usd: 0.063, by_resolution: { "2k": 0.063, "4k": 0.094, "8k": 0.157 } },
   "sand/magi-2": { per: "second", usd: 0.08 },
+  // Dec 4 2026 (Clone's Character mode refused "price_unavailable": the platform gives no estimate for these and the
+  // table had none): published self-serve rates, dash.higgsfield.ai pricing, read Dec 4. Motion control bills the
+  // driving video's seconds.
+  "kling-video/v3/motion-control/std": { per: "second", usd: 0.092 }, "kling-video/v3/motion-control/pro": { per: "second", usd: 0.1189 },
+  "kling-video/motion-control/std": { per: "second", usd: 0.0523 }, "kling-video/motion-control/pro": { per: "second", usd: 0.0779 },
+  "kling-video/v2.5-turbo/standard": { per: "second", usd: 0.0315 }, "kling-video/v2.5-turbo/pro": { per: "second", usd: 0.0525 },
   // Seedream 5.5 on the second picture host (studio-fal.ts): by size, per picture (host model page, Dec 4 2026)
   "bytedance/seedream/v5.5": { per: "image", usd: 0.0525, by_resolution: { "1k": 0.03, "1.5k": 0.03, "2k": 0.0525, "4k": 0.1185 } },
   "bytedance/seedream/v5.0/pro": { per: "image", usd: 0.108, by_resolution: { "1k": 0.054, "1.5k": 0.054, "2k": 0.108 } },

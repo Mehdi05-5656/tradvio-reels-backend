@@ -34,3 +34,12 @@ test("the renderer's words: what each picture is; motion transfer keeps only the
   assert.match(w, /^Change only what the references show: reference image 1 is a product\./); assert.match(w, /Everything else stays exactly as filmed/);
   assert.match(clonePrompt("recast", { refs: [{ role: "person" }] }), /Keep a setting that fits the motion/);
 });
+
+test("motion control and Kling 2.5 Turbo have a table price (the platform gives no estimate for them; Dec 4 2026)", async () => {
+  const { listPrice } = await import("../src/studio-instruments.js");
+  assert.equal(listPrice("kling-video/v3/motion-control/std")?.usd, 0.092);
+  assert.equal(listPrice("kling-video/v3/motion-control/pro")?.usd, 0.1189);
+  assert.equal(listPrice("kling-video/motion-control/std")?.usd, 0.0523);
+  assert.equal(listPrice("kling-video/v2.5-turbo/pro/text-to-video")?.usd, 0.0525);
+  assert.equal(listPrice("kling-video/v2.5-turbo/standard/image-to-video")?.usd, 0.0315);
+});
