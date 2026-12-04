@@ -505,6 +505,22 @@ test("AV1 stretches (STUDIO_CLIPS_AV1): asked only for listed accounts on a serv
   assert.ok((await run({ STUDIO_CLIPS_AV1: U }, false)).every((x) => !x), "no libdav1d: never AV1");
   assert.ok((await run({ STUDIO_CLIPS_AV1: "someone-else" }, true)).every((x) => !x), "not listed: today's track");
   assert.ok((await run({}, true)).every((x) => !x), "switch unset: today's track");
+  // HD (1080 lines, sharp): never AV1, even for a listed account (live test Dec 3 2026)
+  const runHd = async () => {
+    const sb = fakeSb(); sb.t.studio_collections.push({ id: "col1", user_id: U, status: "processing" });
+    const av1: boolean[] = [];
+    const deps: any = { env: { ...ENV, STUDIO_CLIPS_LEAN: "on", STUDIO_CLIPS_AV1: U }, plans: PLANS, log: () => {}, meta: META, dav1d: async () => true,
+      download: async () => { throw new Error("never the whole video"); },
+      sound: async (_u: string, t: string) => { await writeFile(`${t}.webm`, "opus"); return `${t}.webm`; },
+      stretch: async (_u: string, a: number, _b: number, t: string, o: any) => { av1.push(!!o.av1); assert.equal(o.maxHeight, 1080); await writeFile(`${t}.webm`, "vp9"); return { file: `${t}.webm`, t0: a - 0.7 }; },
+      extractAudio: async (src: any, target: string) => { await writeStub(src, target); },
+      loudness: async () => [], words: async () => ({ words: WORDS, events: [] }), choose,
+      cut: async (_c: any, m: any) => ({ asset_id: `clip${m.rank}`, bytes: 1e6, seconds: m.end - m.start }) };
+    assert.equal(await runClipsJob(sb, deps, JOB({ platform: "youtube", url: "https://www.youtube.com/watch?v=L_Guz73e6fw", seconds: 1800, quality: "1080" }) as any), "done");
+    return av1;
+  };
+  const hd = await runHd();
+  assert.ok(hd.length >= 2 && hd.every((x) => !x), "HD: today's track for every stretch");
 });
 
 test("lean: when two stretches fail every try, the run falls back to the whole video once and the clip set aside comes back; no clip is lost", async () => {

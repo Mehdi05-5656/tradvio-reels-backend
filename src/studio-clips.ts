@@ -1818,7 +1818,10 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     // lean: each clip's stretch (a second either side), fetched a few clips ahead; null when it could not be fetched
     let leanOff = !lean || soundFailed;
     const stretchHeight = hd ? 1080 : 720;
-    const av1 = !leanOff && clipsAv1On(env, u) && await (deps.dav1d ?? dav1dReady)().catch(() => false);
+    // (SD only, Dec 3 2026 live test: 720p AV1 came down every time, 13-27 % fewer bytes a clip-second, no slower; 1080p
+    //  AV1 at 60 fps failed every try on 3 stretches, and decoding it starved the 2-CPU server shared with customers'
+    //  runs: framing timed out on two clips. HD and sharp stretches keep today's track.)
+    const av1 = !leanOff && !sharp && clipsAv1On(env, u) && await (deps.dav1d ?? dav1dReady)().catch(() => false);
     const stretches = new Map<number, Promise<{ file: string; t0: number } | null>>();
     const stretchOf = (m: Moment) => {
       let pr = stretches.get(m.rank);
