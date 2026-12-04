@@ -6,10 +6,10 @@ import {
   linesFromSegments, linesFromWords, windows, finalizeMoments, buildClipFilter, outputSize, shotsFrom, trackPath, sampleTimes, quoteClips, clipsPrice, clipsCharge,
   likelyClips, countCap, parseMeta, parseTranscript, isLongSource, runClipsJob, keepVideo, cachedVideo, heardKey, settledAnalysis, clipsPrice, inputArgs, chooseMessage, CLIP_LIMITS, CLIP_LENGTHS, ClipsError, quoteCut,
   parseLoudness, loudnessExcess, loudPeaks, annotateLines, analysisUsd, perClipUsd, CLIP_RATES, CLIPS_SAFETY_MARGIN, frameUsdPerSecond, lengthWords,
-  lastPictureTime, spareCount, timingFrom, remainingSeconds, remainingParts, etaFor, DEFAULT_TIMING, cutRateOf, mezzFps, sourceFps, captionsPerClip, LEAN_RATES, DOWNLOAD_TRIES, noteLeanOutcome, leanPaused, leanEnv, resetLeanBreaker, LEAN_BREAKER,
+  lastPictureTime, spareCount, timingFrom, remainingSeconds, remainingParts, etaFor, DEFAULT_TIMING, cutRateOf, mezzFps, sourceFps, captionsPerClip, LEAN_RATES, DOWNLOAD_TRIES, noteLeanOutcome, leanPaused, leanEnv, resetLeanBreaker, LEAN_BREAKER, clipsAv1On,
 } from "../src/studio-clips.js";
 import { creditValueFloor } from "../src/studio-pricing.js";
-import { parseStreams, LinkError, downloadFormat, downloadSort, stretchProblem } from "../src/studio-youtube.js";
+import { parseStreams, LinkError, downloadFormat, downloadSort, stretchProblem, stretchFormat, dav1dReady, resetDav1dForTests } from "../src/studio-youtube.js";
 import { quote, PLANS } from "../src/studio.js";
 import { jobsNotice } from "../src/studio-notices.js";
 
@@ -468,6 +468,43 @@ test("lean (STUDIO_CLIPS_LEAN): the sound alone is heard, each clip is cut from 
   const args = inputArgs({ video: "s.webm", audio: "a.webm", proxy: null, width: 0, height: 0, fps: null, offset: 597.867 }, 600, 30);
   assert.deepEqual(args.slice(0, 4), ["-ss", "2.133", "-i", "s.webm"]);
   assert.deepEqual(args.slice(4, 8), ["-ss", "600.000", "-i", "a.webm"]);
+});
+
+test("AV1 stretches (STUDIO_CLIPS_AV1): asked only for listed accounts on a server with libdav1d; AV1 only at the full height asked, else today's track", async () => {
+  // the format: AV1 at exactly the height asked first, then today's choice unchanged
+  assert.equal(stretchFormat(720, false), "bv*[height<=720][fps<=30][vcodec!^=av01]/bv*[height<=720][vcodec!^=av01]");
+  assert.equal(stretchFormat(720, false, true), "bv*[height=720][fps<=30][vcodec^=av01]/bv*[height=720][vcodec^=av01]/" + stretchFormat(720, false));
+  assert.equal(stretchFormat(1080, true, true), "bv*[height=1080][vcodec^=av01]/" + stretchFormat(1080, true));
+  // the gate
+  assert.equal(clipsAv1On({}, U), false); assert.equal(clipsAv1On({ STUDIO_CLIPS_AV1: "off" }, U), false);
+  assert.equal(clipsAv1On({ STUDIO_CLIPS_AV1: "on" }, null), true);
+  assert.equal(clipsAv1On({ STUDIO_CLIPS_AV1: `someone-else, ${U}` }, U), true); assert.equal(clipsAv1On({ STUDIO_CLIPS_AV1: "someone-else" }, U), false);
+  // libdav1d read from ffmpeg's decoder list, once
+  let asked = 0;
+  resetDav1dForTests(); assert.equal(await dav1dReady(async () => { asked++; return " V....D av1                  Alliance for Open Media AV1\n V..... h264                 H.264\n"; }), false);
+  resetDav1dForTests(); assert.equal(await dav1dReady(async () => { asked++; return " V..... libdav1d             dav1d AV1 decoder by VideoLAN (codec av1)\n"; }), true);
+  assert.equal(await dav1dReady(async () => { asked++; return ""; }), true); assert.equal(asked, 2, "asked once per process");
+  resetDav1dForTests();
+  // the runner passes it to every stretch only when both hold
+  const { writeFile } = await import("node:fs/promises");
+  const run = async (env: any, dav1d: boolean) => {
+    const sb = fakeSb(); sb.t.studio_collections.push({ id: "col1", user_id: U, status: "processing" });
+    const av1: boolean[] = [];
+    const deps: any = { env: { ...ENV, STUDIO_CLIPS_LEAN: "on", ...env }, plans: PLANS, log: () => {}, meta: META, dav1d: async () => dav1d,
+      download: async () => { throw new Error("never the whole video"); },
+      sound: async (_u: string, t: string) => { await writeFile(`${t}.webm`, "opus"); return `${t}.webm`; },
+      stretch: async (_u: string, a: number, _b: number, t: string, o: any) => { av1.push(!!o.av1); await writeFile(`${t}.mp4`, "av1"); return { file: `${t}.mp4`, t0: a - 0.7, av1: !!o.av1 }; },
+      extractAudio: async (src: any, target: string) => { await writeStub(src, target); },
+      loudness: async () => [], words: async () => ({ words: WORDS, events: [] }), choose,
+      cut: async (_c: any, m: any) => ({ asset_id: `clip${m.rank}`, bytes: 1e6, seconds: m.end - m.start }) };
+    assert.equal(await runClipsJob(sb, deps, JOB({ platform: "youtube", url: "https://www.youtube.com/watch?v=L_Guz73e6fw", seconds: 1800 }) as any), "done");
+    return av1;
+  };
+  const on = await run({ STUDIO_CLIPS_AV1: U }, true);
+  assert.ok(on.length >= 2 && on.every(Boolean), "listed account, libdav1d present: AV1 asked for every stretch");
+  assert.ok((await run({ STUDIO_CLIPS_AV1: U }, false)).every((x) => !x), "no libdav1d: never AV1");
+  assert.ok((await run({ STUDIO_CLIPS_AV1: "someone-else" }, true)).every((x) => !x), "not listed: today's track");
+  assert.ok((await run({}, true)).every((x) => !x), "switch unset: today's track");
 });
 
 test("lean: when two stretches fail every try, the run falls back to the whole video once and the clip set aside comes back; no clip is lost", async () => {

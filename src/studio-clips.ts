@@ -32,7 +32,7 @@ import { creditValueFloor, logClaudeCost, OVERHEAD, type PlanLike } from "./stud
 import { recordEvent } from "./studio-events.js";
 import type { AudioEvent, TimedWord } from "./studio-eleven.js";
 import { hearWords, scribeDown } from "./studio-stt.js";
-import { youtubeAudio, youtubeDownload, youtubeId, youtubeInfo, youtubeSound, youtubeStretch, LinkError } from "./studio-youtube.js";
+import { dav1dReady, youtubeAudio, youtubeDownload, youtubeId, youtubeInfo, youtubeSound, youtubeStretch, LinkError } from "./studio-youtube.js";
 import { noteScrapeCreators } from "./vendor-alerts.js";
 import { checkUpload } from "./studio-limits.js";
 import { claimJob } from "./studio-leases.js";
@@ -100,6 +100,15 @@ export const LEAN = { call_bytes: 1_000_000, ahead: 3,
   hd_render_factor: 2 };
 /** Whether YouTube runs fetch the sound and each clip's stretch instead of the whole video (STUDIO_CLIPS_LEAN). */
 export const leanOn = (env: Record<string, string | undefined>) => env.STUDIO_CLIPS_LEAN === "on";
+/** STUDIO_CLIPS_AV1: clip stretches in YouTube's AV1 track when it has one at the height asked (studio-youtube.ts
+ *  av1Format): "on" for everyone, a list of account ids for those accounts only, unset or "off" for nobody. Also needs
+ *  libdav1d in the server's ffmpeg (checked once; without it the switch does nothing). */
+export function clipsAv1On(env: Record<string, string | undefined>, userId?: string | null): boolean {
+  const v = String(env.STUDIO_CLIPS_AV1 ?? "").trim();
+  if (v === "on") return true;
+  if (!v || v === "off") return false;
+  return !!userId && v.split(/[\s,]+/).includes(userId);
+}
 /** STUDIO_CLIPS_LEAN: "on" for everyone, "off" (or unset) for nobody, or a list of account ids (comma separated) for
  *  those accounts only: lean is proven on live runs of our own accounts before customers get it (Nov 15 2026). */
 export function leanFor(env: Record<string, string | undefined>, userId?: string | null): boolean {
@@ -433,7 +442,8 @@ export type ClipsDeps = {
   ytAudio?: (url: string, target: string) => Promise<void>;
   /** lean runs (STUDIO_CLIPS_LEAN): the sound alone (resolves with the file), and one stretch of the picture */
   sound?: (url: string, target: string, language: string | null, signal?: AbortSignal, fresh?: boolean) => Promise<string>;
-  stretch?: (url: string, start: number, end: number, target: string, o: { maxHeight: number; sharp: boolean; signal?: AbortSignal; fresh?: boolean }) => Promise<{ file: string; t0: number }>;
+  stretch?: (url: string, start: number, end: number, target: string, o: { maxHeight: number; sharp: boolean; av1?: boolean; signal?: AbortSignal; fresh?: boolean }) => Promise<{ file: string; t0: number; av1?: boolean }>;
+  /** whether the server can decode AV1 (tests) */ dav1d?: () => Promise<boolean>;
   /** long runs (studio-clips-long.ts): the sound cut into pieces, the sound heard of one piece, the temp folder's use */
   split?: (file: string, outDir: string, pieceSeconds: number) => Promise<Array<{ file: string; start: number; end: number }>>;
   tmpUsed?: () => Promise<number>;
@@ -1530,7 +1540,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
   const lean = youtube && (env.STUDIO_CLIPS_LEAN === "on" || longRun);
   const sharp = env.STUDIO_CLIPS_LEAN_SHARP === "on" || hd;
   let soundFile: string | null = null;
-  const leanStat = { bytes: 0, sound_bytes: 0, calls: 0, sound_s: 0, stretch_s: 0, wait_s: 0, fallback: false };
+  const leanStat = { bytes: 0, sound_bytes: 0, calls: 0, sound_s: 0, stretch_s: 0, wait_s: 0, fallback: false, av1: 0 };
   // lean: the sound could not be fetched after its tries; the run goes on the whole video (another route, its own tries)
   // rather than asking the person for the file
   let soundFailed = false;
@@ -1793,6 +1803,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     // lean: each clip's stretch (a second either side), fetched a few clips ahead; null when it could not be fetched
     let leanOff = !lean || soundFailed;
     const stretchHeight = hd ? 1080 : 720;
+    const av1 = !leanOff && clipsAv1On(env, u) && await (deps.dav1d ?? dav1dReady)().catch(() => false);
     const stretches = new Map<number, Promise<{ file: string; t0: number } | null>>();
     const stretchOf = (m: Moment) => {
       let pr = stretches.get(m.rank);
@@ -1802,7 +1813,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
           // (YouTube refuses a request now and then and lets the same one through seconds later: through the real proxy
           // on Nov 15 2026, 4 of ~30 calls were refused once and every retry went through; two more tries, 3 s and 8 s apart)
           const once = (fresh = false) => (deps.stretch ?? ((x, a, b, t, so) => youtubeStretch(x, a, b, t, { env, fetch: deps.fetch, ...so, probe: (f) => probeStretch(f).catch(() => null) })))(
-            o.url, Math.max(0, m.start - 1), m.end + 1, join(dir!, `lean-${m.rank}`), { maxHeight: stretchHeight, sharp, signal: job.signal, fresh });
+            o.url, Math.max(0, m.start - 1), m.end + 1, join(dir!, `lean-${m.rank}`), { maxHeight: stretchHeight, sharp, av1, signal: job.signal, fresh });
           try {
             // (each retry on a fresh proxy session, Nov 15 2026: the first live run's session went bad and every retry on it
             //  failed; Nov 23 2026 run ff37f63e: the proxy was refusing for a few minutes, four stretches got through on a
@@ -1812,7 +1823,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
             let tries = once();
             for (const ms of stretchRetryMs(env)) tries = tries.catch(again(ms));
             const r = await tries;
-            leanSpent(await stat(r.file).then((x) => x.size).catch(() => 0), "stretch"); leanStat.stretch_s += (Date.now() - began) / 1000;
+            leanSpent(await stat(r.file).then((x) => x.size).catch(() => 0), "stretch"); leanStat.stretch_s += (Date.now() - began) / 1000; if (r.av1) leanStat.av1++;
             return r;
           } catch (e: any) {
             if (e?.code === "link_stopped" || job.signal?.aborted) throw e;
@@ -1831,8 +1842,8 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
         const began = Date.now();
         try {
           const r = await (deps.stretch ?? ((x, a, b, t, so) => youtubeStretch(x, a, b, t, { env, fetch: deps.fetch, ...so, probe: (f) => probeStretch(f).catch(() => null) })))(
-            o.url, Math.max(0, m.start - 1), m.end + 1, join(dir!, `lean-${m.rank}`), { maxHeight: stretchHeight, sharp, signal: job.signal, fresh: true });
-          leanSpent(await stat(r.file).then((x) => x.size).catch(() => 0), "stretch"); leanStat.stretch_s += (Date.now() - began) / 1000;
+            o.url, Math.max(0, m.start - 1), m.end + 1, join(dir!, `lean-${m.rank}`), { maxHeight: stretchHeight, sharp, av1, signal: job.signal, fresh: true });
+          leanSpent(await stat(r.file).then((x) => x.size).catch(() => 0), "stretch"); leanStat.stretch_s += (Date.now() - began) / 1000; if (r.av1) leanStat.av1++;
           return r;
         } catch (e: any) {
           if (e?.code === "link_stopped" || job.signal?.aborted) throw e;
@@ -1978,7 +1989,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
       // lean: the sound is what the run waits for before hearing; the stretches overlap the cutting (wait_s: how long
       // the cutter waited for one); fetch_mb is everything that came through the proxy
       ...(lean ? { fetch_s: Math.round(leanStat.sound_s), fetch_mb: Math.round((leanStat.bytes + wholeBytes) / 1e5) / 10, fetch_mb_s: 0,
-        lean: { sharp, height: stretchHeight, calls: leanStat.calls, stretch_s: Math.round(leanStat.stretch_s), wait_s: Math.round(leanStat.wait_s), fallback: leanStat.fallback } }
+        lean: { sharp, height: stretchHeight, calls: leanStat.calls, stretch_s: Math.round(leanStat.stretch_s), wait_s: Math.round(leanStat.wait_s), fallback: leanStat.fallback, av1: leanStat.av1 } }
         : { fetch_s: ff?.s ?? 0, fetch_mb: ff ? Math.round(ff.bytes / 1e5) / 10 : 0, fetch_mb_s: ff && ff.s ? Math.round((ff.bytes / 1e6 / ff.s) * 100) / 100 : 0 }),
       listen_s: span("transcribing", "choosing"), choose_s: span("choosing", "cutting"),
       cut_s: clipTimes.length ? Math.round(clipTimes.reduce((a, c) => a + c[1], 0)) : 0, clips: clipTimes.length, clip_s: Math.round(clipTimes.reduce((a, c) => a + c[0], 0)), cuts: clipTimes,
