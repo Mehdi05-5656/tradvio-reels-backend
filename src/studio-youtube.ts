@@ -229,7 +229,7 @@ export async function ffmpegReport(): Promise<string> {
   // Captions render through libass (the "ass" filter); without it every captions job would fail at the render
   const filters = await run(["-hide_banner", "-filters"]);
   const ass = /^\s*\S+\s+ass\s/m.test(filters);
-  return `${version}; https ${has("https") ? "yes" : "NO"}, tls ${has("tls") ? "yes" : "NO"}, httpproxy ${has("httpproxy") ? "yes" : "NO"}, libass ${ass ? "yes" : "NO (captions cannot render)"}`;
+  return `${version}; https ${has("https") ? "yes" : "NO"}, tls ${has("tls") ? "yes" : "NO"}, httpproxy ${has("httpproxy") ? "yes" : "NO"}, libass ${ass ? "yes" : "NO (captions cannot render)"}, libdav1d ${(await dav1dReady()) ? "yes" : "NO (AV1 stretches stay off)"}`;
 }
 /** One stretch of a YouTube video, cut exactly (keyframes forced at the cuts) to an H.264 + AAC MP4 at up to 1080 lines.
  *  yt-dlp fetches it itself: YouTube refuses its stream addresses when another program asks for them (seen Oct 31 2026:
@@ -308,9 +308,23 @@ export async function youtubeSound(url: string, target: string, o: { fetch?: typ
 /** The picture track for stretches: the whole download's choice (at most `h` lines, 30 fps first, never AV1), or with
  *  `sharp` the most lines up to `h` at any frame rate (a 60 fps video's 1080 lines instead of its 720 at 30 fps; clips
  *  render at 30 either way). Only the stretches come down, so the bigger track costs little. */
-export const stretchFormat = (h: number, sharp: boolean) => sharp
+export const stretchFormat = (h: number, sharp: boolean, av1 = false) => (av1 ? `${av1Format(h, sharp)}/` : "") + (sharp
   ? `bv*[height<=${h}][vcodec!^=av01]`
-  : `bv*[height<=${h}][fps<=30][vcodec!^=av01]/bv*[height<=${h}][vcodec!^=av01]`;
+  : `bv*[height<=${h}][fps<=30][vcodec!^=av01]/bv*[height<=${h}][vcodec!^=av01]`);
+/** AV1 first (STUDIO_CLIPS_AV1, Dec 3 2026): YouTube's AV1 track of the same picture is ~20-35 % fewer bytes through the
+ *  proxy at the same or better quality (measured on customers' videos), and libdav1d decodes it. Taken only at the full
+ *  height asked (720, or 1080 for HD): a video whose AV1 stops lower keeps today's track, never a smaller picture. With
+ *  `sharp` any frame rate (as today's sharp choice); otherwise 30 fps first. Falls through to today's choice. */
+export const av1Format = (h: number, sharp: boolean) => sharp
+  ? `bv*[height=${h}][vcodec^=av01]`
+  : `bv*[height=${h}][fps<=30][vcodec^=av01]/bv*[height=${h}][vcodec^=av01]`;
+let dav1d: Promise<boolean> | null = null;
+/** Whether the server's ffmpeg has libdav1d (ffmpeg 5.1's own "av1" decoder needs a hardware accelerator: without
+ *  libdav1d an AV1 stretch could not be cut). Asked once per process. */
+export function dav1dReady(run: () => Promise<string> = () => new Promise<string>((resolve) => { const c = spawn("ffmpeg", ["-hide_banner", "-decoders"], { stdio: ["ignore", "pipe", "pipe"] }); let o = ""; c.stdout.on("data", (b) => { o += b; }); c.on("error", () => resolve("")); c.on("close", () => resolve(o)); })): Promise<boolean> {
+  return (dav1d ??= run().then((o) => /^\s*V\S*\s+libdav1d\s/m.test(o), () => false));
+}
+export const resetDav1dForTests = () => { dav1d = null; };
 export const stretchSort = (h: number, sharp: boolean) => (sharp ? `res:${h},+size` : `res:${h},fps:30,+size`);
 /** ffmpeg's limit on a read or write that gets nothing back (microseconds). Without it ffmpeg waits forever on a tunnel
  *  that went silent: the first live lean run sat 8 minutes on one stretch (Nov 15 2026). */
@@ -336,7 +350,7 @@ export function stretchProblem(info: { start: number | null; w: number; h: numbe
   if (!(t0 + info.seconds >= end - 1.5)) return `the stretch stops short (${(t0 + info.seconds).toFixed(2)} for ${end.toFixed(2)})`;
   return null;
 }
-export async function youtubeStretch(url: string, start: number, end: number, target: string, o: { fetch?: typeof fetch; env?: Record<string, string | undefined>; maxHeight?: number; sharp?: boolean; signal?: AbortSignal; fresh?: boolean; probe: (file: string) => Promise<{ start: number | null; w: number; h: number; seconds: number } | null> }): Promise<{ file: string; t0: number }> {
+export async function youtubeStretch(url: string, start: number, end: number, target: string, o: { fetch?: typeof fetch; env?: Record<string, string | undefined>; maxHeight?: number; sharp?: boolean; av1?: boolean; signal?: AbortSignal; fresh?: boolean; probe: (file: string) => Promise<{ start: number | null; w: number; h: number; seconds: number } | null> }): Promise<{ file: string; t0: number; av1?: boolean }> {
   const h = o.maxHeight ?? 1080, sharp = !!o.sharp;
   // ffmpeg fetches the stretch and only uses an http:// proxy: an https:// one goes through the local relay
   // (studio-proxy-relay.ts), or YouTube sees our server's own address and refuses it (403 on Render, Nov 15 2026).
@@ -347,8 +361,8 @@ export async function youtubeStretch(url: string, start: number, end: number, ta
   // nothing left from an earlier try (a part file or another format's file) can be taken for this try's stretch
   const exts = ["webm", "mp4", "mkv"];
   await Promise.all(exts.flatMap((x) => [`${target}.${x}`, `${target}.${x}.part`]).map((f) => rm(f, { force: true })));
-  const said = await runYtDlp(["-f", stretchFormat(h, sharp), "-S", stretchSort(h, sharp), "--downloader-args", `ffmpeg_i:-copyts -rw_timeout ${STRETCH_STALL_US}`,
-    "--download-sections", `*${Math.max(0, start).toFixed(2)}-${end.toFixed(2)}`, "--print", "after_move:%(format_id)s %(protocol)s %(ext)s",
+  const said = await runYtDlp(["-f", stretchFormat(h, sharp, !!o.av1), "-S", stretchSort(h, sharp), "--downloader-args", `ffmpeg_i:-copyts -rw_timeout ${STRETCH_STALL_US}`,
+    "--download-sections", `*${Math.max(0, start).toFixed(2)}-${end.toFixed(2)}`, "--print", "after_move:%(format_id)s %(vcodec)s %(protocol)s %(ext)s",
     "-o", `${target}.%(ext)s`, url], { ...o, proxy, timeoutMs: stretchTimeoutMs(end - Math.max(0, start)) });
   const format = said.trim().split("\n").pop()?.slice(0, 60) ?? "?";
   for (const ext of exts) {
@@ -360,7 +374,7 @@ export async function youtubeStretch(url: string, start: number, end: number, ta
     const bad = stretchProblem(info, Math.max(0, start), end);
     if (bad) { await rm(file, { force: true }).catch(() => undefined); throw new LinkError("link_fetch_failed", `${bad}; format ${format}`); }
     if (chosen.fresh) pinYoutubeProxy(env, chosen.proxy);
-    return { file, t0: info!.start! };
+    return { file, t0: info!.start!, av1: /\bav01/.test(format) };
   }
   throw new LinkError("link_fetch_failed", "The stretch of the video could not be fetched");
 }
