@@ -379,15 +379,37 @@ export async function youtubeStretch(url: string, start: number, end: number, ta
   throw new LinkError("link_fetch_failed", "The stretch of the video could not be fetched");
 }
 
-/** YouTube's own captions of a video (json3: a time on every word for its automatic ones), for a long Clips run's cheap
- *  scan (studio-clips-long.ts): the original language's automatic track ("<lang>-orig") first, else English ones. One call,
- *  ~1 MB an hour of video. Resolves with the file written, or null when the video has none. */
+/** Which caption tracks to ask for, in order, one at a time: the video's own language's automatic track ("<lang>-orig",
+ *  a time on every word), then that language (automatic or written), then English. Dec 3 2026: asking for
+ *  ".*-orig,en.*" in one go downloaded every matching track (a dubbed video lists one "-orig" per dubbed language, plus
+ *  English translations: 12+ files), and YouTube answered 429 Too Many Requests on every try (three owner test runs
+ *  failed at "Reading the captions"). Only a video whose language YouTube does not say falls back to any "-orig". */
+export function captionsAsks(language: string | null | undefined): Array<{ langs: string; auto: boolean; written: boolean }> {
+  const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const l = language && /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(language) ? language : null;
+  const asks: Array<{ langs: string; auto: boolean; written: boolean }> = [];
+  // ("en-US" is asked as itself, then as "en")
+  for (const x of l ? [...new Set([l, l.split("-")[0]])] : []) asks.push({ langs: `^${esc(x)}-orig$`, auto: true, written: false }, { langs: `^${esc(x)}$`, auto: true, written: true });
+  if (l?.split("-")[0] !== "en") asks.push({ langs: "^en-orig$", auto: true, written: false }, { langs: "^en$", auto: true, written: true });
+  if (!l) asks.push({ langs: ".*-orig", auto: true, written: false });
+  return asks;
+}
+/** YouTube's own captions of a video (json3), for a long Clips run's cheap scan (studio-clips-long.ts): the video's
+ *  language first (a listing call, nothing downloaded), then one track per call in captionsAsks' order until one comes
+ *  down. ~1 MB an hour of video. Resolves with the file written, or null when the video has none. */
 export async function youtubeCaptions(url: string, target: string, o: { fetch?: typeof fetch; env?: Record<string, string | undefined>; signal?: AbortSignal; fresh?: boolean; /** the video's length: the ceiling grows with it */ seconds?: number } = {}): Promise<string | null> {
-  // (a 24-hour video's captions are ~28 MB; through a slow proxy, 4 minutes was too little: live test Dec 3 2026)
-  await runYtDlp(["--skip-download", "--write-auto-subs", "--write-subs", "--sub-langs", ".*-orig,en.*", "--sub-format", "json3", "-o", target, url], { ...o, timeoutMs: 4 * 60_000 + Math.ceil((o.seconds ?? 0) / 3600) * 30_000 });
-  const names = (await readdir(dirname(target)).catch(() => [] as string[])).filter((n) => n.startsWith(`${basename(target)}.`) && n.endsWith(".json3"));
-  const pick = names.find((n) => /-orig\.json3$/.test(n)) ?? names.find((n) => /\.en[.-]/.test(n) || /\.en\.json3$/.test(n)) ?? names[0];
-  return pick ? join(dirname(target), pick) : null;
+  const listed = await runYtDlp(["--skip-download", "--ignore-no-formats-error", "--print", "%(language)s", url], { ...o, timeoutMs: 60_000 });
+  const language = listed.split("\n").map((x) => x.trim()).filter(Boolean).pop() ?? null;
+  const found = async () => (await readdir(dirname(target)).catch(() => [] as string[])).filter((n) => n.startsWith(`${basename(target)}.`) && n.endsWith(".json3"));
+  for (const ask of captionsAsks(language === "NA" ? null : language)) {
+    // (a 24-hour video's captions are ~28 MB; through a slow proxy, 4 minutes was too little: live test Dec 3 2026)
+    await runYtDlp(["--skip-download", ...(ask.auto ? ["--write-auto-subs"] : []), ...(ask.written ? ["--write-subs"] : []), "--sub-langs", ask.langs, "--sub-format", "json3", "-o", target, url],
+      { ...o, timeoutMs: 4 * 60_000 + Math.ceil((o.seconds ?? 0) / 3600) * 30_000 });
+    const names = await found();
+    const pick = names.find((n) => /-orig\.json3$/.test(n)) ?? names[0];
+    if (pick) return join(dirname(target), pick);
+  }
+  return null;
 }
 /** A stretch of a video's sound alone, as a stretch of the picture is fetched (yt-dlp through the relay, from just before
  *  `start`, the video's own timestamps kept): a long run hears only its candidate moments, and cuts their sound from it.

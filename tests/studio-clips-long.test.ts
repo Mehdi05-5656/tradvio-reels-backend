@@ -8,6 +8,7 @@ import { inputArgs, quoteClips, runClipsJob, clipsPrice, longReadUsd } from "../
 import { LONG, parseSegmentList, piecesFor, soundTimeoutMs, splitSoundWith, plainFfmpeg, longClipSound, sweepLongSound, parseCaptions, regionsFrom, sampleCands, type Cand } from "../src/studio-clips-long.js";
 import { creditValueFloor } from "../src/studio-pricing.js";
 import { PLANS } from "../src/studio.js";
+import { captionsAsks } from "../src/studio-youtube.js";
 
 const U = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const ENV = { ANTHROPIC_API_KEY: "k", SCRAPECREATORS_API_KEY: "k", ELEVENLABS_API_KEY: "k", STUDIO_CLIPS_CACHE_GB: "0", STUDIO_CLIPS_STRETCH_RETRY_MS: "1,1,1,1", STUDIO_YT_PROXY: "http://proxy", STUDIO_CLIPS_LEAN: "on", STUDIO_CLIPS_LONG: "on" };
@@ -304,4 +305,16 @@ test("long clips (ffmpeg): the sound splits into pieces at their exact starts, a
     const later = toneAt(snd.audio, ["-ss", String(60.5 - snd.offset), "-f", "concat", "-safe", "0"]);
     assert.ok(Math.abs(later - 0.5) < 0.03, `past the seam, still in time (${later})`);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("captions are asked one track at a time: the video's language's -orig first, never every dubbed track at once (429s, Dec 3 2026)", () => {
+  assert.deepEqual(captionsAsks("en").map((a) => a.langs), ["^en-orig$", "^en$"]);
+  assert.deepEqual(captionsAsks("es").map((a) => a.langs), ["^es-orig$", "^es$", "^en-orig$", "^en$"]);
+  assert.deepEqual(captionsAsks("en-US").map((a) => a.langs), ["^en-US-orig$", "^en-US$", "^en-orig$", "^en$"]);
+  assert.deepEqual(captionsAsks("zh-Hans").map((a) => a.langs), ["^zh-Hans-orig$", "^zh-Hans$", "^zh-orig$", "^zh$", "^en-orig$", "^en$"]);
+  // unknown language: English, then any original track as the last resort
+  assert.deepEqual(captionsAsks(null).map((a) => a.langs), ["^en-orig$", "^en$", ".*-orig"]);
+  assert.deepEqual(captionsAsks("not a language; rm").map((a) => a.langs), ["^en-orig$", "^en$", ".*-orig"]);
+  // -orig tracks are automatic only; a language's own track may be written (yt-dlp prefers it) or automatic
+  for (const a of captionsAsks("de")) assert.equal(a.written, !a.langs.endsWith("-orig$"));
 });
