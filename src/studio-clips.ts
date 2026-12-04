@@ -25,6 +25,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { link, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { capacity, cutGate, longReadGate, niceFor, roomForAnother, type Capacity } from "./studio-capacity.js";
+import { noteProblem } from "./run-problems.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -1148,6 +1149,7 @@ async function frameClip(ctx: CutCtx, m: Moment, mezz: string, dur: number): Pro
     return trackPath(frames.map((f, k) => ({ t: f.t, ...reads[k] })), cuts, dur, switches);
   } catch (e: any) {
     log(`[clips] framing of clip ${m.rank} fell back to the whole picture: ${String(e?.message ?? e).slice(0, 160)}`);
+    noteProblem("framing_fallback", String(e?.message ?? e), { rank: m.rank });
     return [{ start: 0, end: dur, mode: "fit", x0: 0.5, x1: 0.5 }];
   }
 }
@@ -1850,6 +1852,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
           } catch (e: any) {
             if (e?.code === "link_stopped" || job.signal?.aborted) throw e;
             log(`[clips] lean stretch ${m.rank} of ${job.id} failed every try: ${String(e?.message ?? e).slice(0, 200)}`);
+            noteProblem("stretch_failed", String(e?.message ?? e), { rank: m.rank });
             return null;
           }
         })();
@@ -1935,7 +1938,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     const replaced: Array<[number, number]> = [];
     const refetched = new Set<number>();
     // a clip that cannot be made: the next spare takes its place (its stretch fetched like any other)
-    const replace = (m: Moment) => { const s = spares.shift(); if (!s) return; replaced.push([m.rank, s.rank]); queue.push(s); if (!leanOff) void stretchOf(s); log(`[clips] clip ${m.rank} of ${job.id} replaced by spare ${s.rank} (${Math.round(s.start)} s, score ${s.score})`); };
+    const replace = (m: Moment) => { const s = spares.shift(); if (!s) return; replaced.push([m.rank, s.rank]); noteProblem("clip_replaced", `clip ${m.rank} replaced by spare ${s.rank}`, { rank: m.rank, spare: s.rank }); queue.push(s); if (!leanOff) void stretchOf(s); log(`[clips] clip ${m.rank} of ${job.id} replaced by spare ${s.rank} (${Math.round(s.start)} s, score ${s.score})`); };
     const madeNow: number[] = [];
     const clipTimes: Array<[number, number]> = [];
     const worker = async () => {
@@ -1963,7 +1966,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
         } catch (e: any) {
           if (e instanceof ClipsError && (e.code === "storage_full" || e.code === "too_many_files")) { full = e; break; }
           if (e instanceof ClipsError && e.code === "lease_lost") throw e;
-          if (e instanceof ClipsError && e.code === "clip_stretch_failed") { setAside.push(m); log(`[clips] clip ${m.rank} of ${job.id} set aside: its stretch could not be fetched`); continue; }
+          if (e instanceof ClipsError && e.code === "clip_stretch_failed") { setAside.push(m); log(`[clips] clip ${m.rank} of ${job.id} set aside: its stretch could not be fetched`); noteProblem("clip_set_aside", "its stretch could not be fetched", { rank: m.rank }); continue; }
           // a stretch whose picture did not reach the cut: fetched again once, on a fresh proxy session, then cut again
           if (e instanceof ClipsError && e.code === "clip_no_picture" && lean && !refetched.has(m.rank) && stretches.has(m.rank)) {
             refetched.add(m.rank); stretches.delete(m.rank); queue.unshift(m);

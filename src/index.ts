@@ -33,6 +33,7 @@ import { registerTextBot } from "./text-bot/server.js";
 import { registerByo } from "./studio-byo.js";
 import { registerByoReport } from "./studio-byo-report.js";
 import { registerClipsHealth, startClipsWatch } from "./clips-watch.js";
+import { registerRunHealth, startRunHealth } from "./run-health.js";
 import { startProxyReconcile } from "./proxy-reconcile.js";
 import { startCostOverheads } from "./cost-overheads.js";
 import { startCheckoutWatch } from "./checkout-watch.js";
@@ -146,6 +147,7 @@ async function main() {
   registerStudio(app, getSb);
   registerByo(app, getSb);
   registerClipsHealth(app, getSb); // the owner's Clips health numbers (src/clips-watch.ts)
+  registerRunHealth(app, getSb); // the owner's Health page: waits, lines, problems, the server (src/run-health.ts)
   registerFailures(app, getSb); // the owner's failure list, every tool (src/failure-watch.ts)
   registerByoReport(app, getSb); // the owner's cost-vs-price card for films written in a chat (src/studio-byo-report.ts) // Signature written in the person's own chat: the scene tools' routes (src/studio-byo.ts)
   registerMcp(app, getSb); // the Clone8 connector for Claude/ChatGPT (docs/mcp/PLAN.md); off unless STUDIO_MCP_ENABLED, owner-only unless STUDIO_MCP_OPEN
@@ -193,6 +195,7 @@ async function main() {
   startContentPerfLoop(getSb); // hourly readings of the content accounts (studio-content-perf-routes.ts); needs STUDIO_CONTENT_PERF_ENABLED and SCRAPECREATORS_API_KEY
   void import("./vendor-alerts.js").then((m) => { m.startScrapeCreatorsWatch(); m.startElevenLabsWatch(); }).catch(() => undefined); // emails the owner when ScrapeCreators' credits run low or out (src/vendor-alerts.ts)
   startClipsWatch(getSb); // emails the owner when a Clips run fails on our side, falls back, loses margin or sticks; a daily summary at 07:00 PT
+  startRunHealth(getSb); // every 5 minutes: the queue, the server, problems inside runs; owner alerts and a daily health email
   startProxyReconcile(getSb); // squares the YouTube proxy's cost with IPRoyal's own daily count (off without IPROYAL_API_TOKEN)
   startCostOverheads(getSb); // Stripe's real fees and the fixed monthly bills, a row each per day (cost-overheads.ts)
   startCheckoutWatch(getSb); // how each Stripe checkout ended and why cards were declined, hourly, read-only (checkout-watch.ts)

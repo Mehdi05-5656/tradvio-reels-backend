@@ -40,7 +40,12 @@ export const inCutter = () => cutterCtx.getStore() === true;
 export const niceFor = () => (inCutter() ? 5 : 15);
 /** How many fast-lane turns in a row before the oldest normal waiter is served (so small jobs never starve a big run). */
 export const FAST_LANE_STREAK = 3;
-type Waiter = { go: () => void; order: number; quick: boolean; seq: number };
+type Waiter = { go: () => void; order: number; quick: boolean; seq: number; since: number };
+/** A wait that ended (run-health.ts records it against the run): which line, how long, the run it belongs to. */
+export type QueueWait = { gate: string; ms: number; quick: boolean; run: { job_id: string; user_id: string | null; tool: string } | null };
+let waitHook: ((w: QueueWait) => void) | null = null;
+/** run-health.ts listens here; waits under a second are not reported. */
+export const onQueueWait = (fn: ((w: QueueWait) => void) | null) => { waitHook = fn; };
 /** A gate with `slots` places, served in arrival order of the requests (owner, Dec 3 2026: "puts people in line
  *  properly in the order their request was received"): `order` is when the run was asked for (the job's created_at),
  *  so a run's every clip keeps its place, rather than whichever clip happens to be ready first. `quick` work (a short
@@ -53,14 +58,19 @@ export class Gate {
   private waiting: Waiter[] = [];
   private seq = 0;
   private quickStreak = 0;
-  constructor(public slots: number, private cutter = false) {}
+  constructor(public slots: number, private cutter = false, public name = cutter ? "cutter" : "gate") {}
   get busy() { return this.active; }
   get queued() { return this.waiting.length; }
+  /** How long the longest current waiter has waited (ms), 0 with nobody waiting. */
+  oldestWaitMs(now = Date.now()) { return this.waiting.reduce((m, w) => Math.max(m, now - w.since), 0); }
   /** `book: false`: the caller books its own machine time (Captions' render, recordRender). */
   async run<T>(work: () => Promise<T>, onWait?: () => void | Promise<void>, o: { book?: boolean; order?: number; quick?: boolean } = {}): Promise<T> {
     if (this.active >= this.slots) {
       try { await onWait?.(); } catch { /* telling is best effort */ }
-      await new Promise<void>((go) => this.waiting.push({ go, order: Number.isFinite(o.order) ? Number(o.order) : Date.now(), quick: !!o.quick, seq: this.seq++ }));
+      const since = Date.now();
+      await new Promise<void>((go) => this.waiting.push({ go, order: Number.isFinite(o.order) ? Number(o.order) : since, quick: !!o.quick, seq: this.seq++, since }));
+      const ms = Date.now() - since;
+      if (ms >= 1000 && waitHook) { try { waitHook({ gate: this.name, ms, quick: !!o.quick, run: currentCostRun() }); } catch { /* reporting never fails a run */ } }
     } else this.active++;
     const t0 = Date.now();
     try { return this.cutter ? await cutterCtx.run(true, work) : await work(); }
@@ -110,7 +120,7 @@ export const resetCutGate = () => { gate = null; };
 export const longReads = (env: Record<string, string | undefined> = process.env) => clamp(Math.round(num(env.STUDIO_CLIPS_LONG_MAX_READS, 2)), 1, 8);
 let longGate: Gate | null = null;
 export function longReadGate(env: Record<string, string | undefined> = process.env): Gate {
-  if (!longGate) longGate = new Gate(longReads(env));
+  if (!longGate) longGate = new Gate(longReads(env), false, "long_read");
   return longGate;
 }
 export const resetLongReadGate = () => { longGate = null; };
