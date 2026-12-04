@@ -1050,3 +1050,11 @@ test("an account: list_account returns its videos most viewed first; import_acco
   assert.equal(jobs.length, 1); assert.equal(jobs[0].args.p_tool, "import"); assert.equal(jobs[0].args.p_options.links.length, 2); assert.equal(jobs[0].args.p_options.via, "chat");
   assert.match(out.messages[out.messages.length - 1].text ?? "", /on their way/);
 });
+
+test("the assistant knows how long a YouTube link Clips takes: 24 hours once long videos are open to everyone, 3 before", () => {
+  const base = { tools: { clips: true }, costs: COSTS, plans: PLANS, env: ENV, styles: [], user: { plan: "creator", status: "active", balance: 100, parallel_jobs: 2, assets: [], recent_jobs: [] } } as any;
+  const closed = buildSystemPrompt({ ...base, env: { ...ENV, STUDIO_CLIPS_LONG: "" } });
+  assert.match(closed, /a YouTube link up to 3 hours, or an uploaded video up to 4 GB and 3 hours/);
+  const open = buildSystemPrompt({ ...base, env: { ...ENV, STUDIO_CLIPS_LONG: "on" } });
+  assert.match(open, /a YouTube link up to 24 hours; over 3 hours, reading it never costs more than 350 credits, or an uploaded video up to 4 GB and 3 hours/);
+});
