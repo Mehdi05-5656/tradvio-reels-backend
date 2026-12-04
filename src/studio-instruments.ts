@@ -19,6 +19,8 @@ import { join } from "node:path";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import catalogJson from "./data/higgsfield-catalog.json";
 import elevenJson from "./data/eleven-catalog.json";
+import falJson from "./data/fal-catalog.json";
+import { falBody, falEnabled, falPoll, falSize, falSubmit, FalSizeError } from "./studio-fal.js";
 import { elevenEnabled, runElevenJob } from "./studio-eleven.js";
 import { HF_BASE, billedUsdOf, higgsfieldAuth, RecastError, makePoster, probeSeconds } from "./studio-recast.js";
 import { toJpeg } from "./studio-characters.js";
@@ -48,6 +50,8 @@ export type Instrument = {
   preview?: boolean;
   /** when the model joined the catalog (YYYY-MM-DD): the home's Models tab marks recent ones New */
   added?: string;
+  /** who serves it when it is not the main platform: "fal" = our second picture host (studio-fal.ts, Dec 4 2026) */
+  host?: "fal";
 };
 type Catalog = { generated_at: string; source: string; models: Instrument[] };
 /** What each kind does, for models whose scraped summary is unusable. */
@@ -84,6 +88,7 @@ export const apiPath = (m: Instrument) => m.api_path ?? m.id;
 const RAW_CATALOG = catalogJson as unknown as Catalog;
 const CATALOG: Catalog = { ...RAW_CATALOG, models: RAW_CATALOG.models.map(cleanInstrument) };
 const ELEVEN = elevenJson as unknown as Catalog;
+const FAL = falJson as unknown as Catalog;
 
 /** Endpoints our first-class tools already own; they are not offered twice. */
 /** Kept for old jobs but not offered: the supplier's ad maker duplicates our own Products and Ads Studio (Nov 28 2026). */
@@ -100,7 +105,7 @@ export const KIND_LABEL: Record<InstrumentKind, string> = {
 
 /** Every instrument we know, whatever the keys: the video models and the audio ones. */
 export function allInstruments(): Instrument[] {
-  return [...CATALOG.models.filter((m) => !FIRST_CLASS.has(apiPath(m))), ...ELEVEN.models];
+  return [...CATALOG.models.filter((m) => !FIRST_CLASS.has(apiPath(m))), ...ELEVEN.models, ...FAL.models];
 }
 /** The instruments on offer: the video models need HIGGSFIELD_API_KEY, the audio ones ELEVENLABS_API_KEY, all behind
  *  STUDIO_INSTRUMENTS_ENABLED=true, narrowed by an allow list or a hidden list. STUDIO_INSTRUMENTS_ADMIN_ONLY (ids or
@@ -111,7 +116,7 @@ export function instrumentsEnabled(env: Record<string, string | undefined> = pro
   if (env.STUDIO_INSTRUMENTS_ENABLED !== "true") return [];
   const allow = split(env.STUDIO_INSTRUMENTS_ALLOW), hide = new Set(split(env.STUDIO_INSTRUMENTS_HIDDEN)), adminOnly = new Set(split(env.STUDIO_INSTRUMENTS_ADMIN_ONLY));
   const previews = opts.preview || env.STUDIO_INSTRUMENTS_PREVIEW_OPEN === "true";
-  return allInstruments().filter((m) => (m.provider === "elevenlabs" ? elevenEnabled(env) : !!env.HIGGSFIELD_API_KEY) && (!m.preview || previews) && (!allow.length || allow.includes(m.id) || allow.includes(apiPath(m))) && !hide.has(m.id) && !hide.has(apiPath(m)) && !NOT_OFFERED.has(apiPath(m))
+  return allInstruments().filter((m) => (m.provider === "elevenlabs" ? elevenEnabled(env) : m.host === "fal" ? falEnabled(env) : !!env.HIGGSFIELD_API_KEY) && (!m.preview || previews) && (!allow.length || allow.includes(m.id) || allow.includes(apiPath(m))) && !hide.has(m.id) && !hide.has(apiPath(m)) && !NOT_OFFERED.has(apiPath(m))
     && (opts.preview === true || (!adminOnly.has(m.id) && !adminOnly.has(apiPath(m)))));
 }
 const split = (s?: string) => String(s ?? "").split(",").map((x) => x.trim()).filter(Boolean);
@@ -240,6 +245,8 @@ export const LIST_PRICES: Record<string, UnitPrice> = {
   "kling-video/v4.0-flash": { per: "second", usd: 0.094 }, "kling-video/v4.0-flash/reference-to-video": { per: "second", usd: 0.126 }, "kling-video/v4.0-flash/video-edit": { per: "second", usd: 0.126 },
   "kling-image/v4.0": { per: "image", usd: 0.063, by_resolution: { "2k": 0.063, "4k": 0.094, "8k": 0.157 } },
   "sand/magi-2": { per: "second", usd: 0.08 },
+  // Seedream 5.5 on the second picture host (studio-fal.ts): by size, per picture (host model page, Dec 4 2026)
+  "bytedance/seedream/v5.5": { per: "image", usd: 0.0525, by_resolution: { "1k": 0.03, "1.5k": 0.03, "2k": 0.0525, "4k": 0.1185 } },
   "bytedance/seedream/v5.0/pro": { per: "image", usd: 0.108, by_resolution: { "1k": 0.054, "1.5k": 0.054, "2k": 0.108 } },
   "minimax/h3-highspeed": { per: "second", usd: 0.06, by_resolution: { "480P": 0.04, "768P": 0.06 } },
   "minimax/h3-highspeed/reference-to-video": { per: "second", usd: 0.12, by_resolution: { "480P": 0.08, "768P": 0.12 } },
@@ -260,7 +267,7 @@ export function tableUnits(inst: Instrument, params: Record<string, any>, source
     if (p.per === "hour") return Math.max(1 / 60, Math.round((seconds / 3600) * 1000) / 1000);
     return Math.max(0.1, Math.round((seconds / 60) * 100) / 100);
   }
-  if (inst.output === "image") return Math.max(1, Math.floor(Number(params.batch_size ?? 1)) || 1);
+  if (inst.output === "image") return Math.max(1, Math.floor(Number(params.batch_size ?? params.num_images ?? 1)) || 1);
   const asked = Number(params.duration);
   if (Number.isFinite(asked) && asked > 0) return Math.ceil(asked);
   if (sourceSeconds && sourceSeconds > 0) return Math.ceil(sourceSeconds + 0.1);
@@ -350,7 +357,7 @@ export async function estimateUsd(deps: InstrumentDeps, endpoint: string, body: 
  *  (it is billed at list on the platform), the platform's discount on everything else. */
 export function instrumentDiscount(inst: Pick<Instrument, "provider" | "id"> & { api_path?: string } | null | undefined, env: Record<string, string | undefined> = process.env): number {
   if (!inst) return higgsfieldDiscount(env);
-  if (inst.provider === "elevenlabs" || String(inst.id).startsWith("audio/")) return 0;
+  if (inst.provider === "elevenlabs" || String(inst.id).startsWith("audio/") || (inst as any).host === "fal") return 0;
   if (/^bytedance\/seedance/.test(String(inst.api_path ?? inst.id))) return seedanceDiscount(env);
   return higgsfieldDiscount(env);
 }
@@ -399,12 +406,14 @@ export async function quoteInstrument(deps: InstrumentDeps, plans: PlanLike[], r
       if (a.kind !== kind) throw new InstrumentError("input_kind", `${field} needs ${kind === "image" ? "a picture" : "a video"}`);
     }
   }
+  if (inst.host === "fal") { try { falSize(params.resolution, params.aspect_ratio ?? (inst.media_fields.image_urls ? "auto" : "1:1")); } catch (e) { if (e instanceof FalSizeError) throw new InstrumentError("param_invalid", e.message); throw e; } }
   const body = buildBody(params, inputs, (id) => assets.get(id)?.url ?? "");
   const sourceSeconds = Math.max(0, ...ids.map((id) => assets.get(id)?.seconds ?? 0)) || null;
   const units = tableUnits(inst, params, sourceSeconds);
   const videoInput = Object.entries(inst.media_fields).some(([field, kind]) => kind === "video" && ([] as string[]).concat(inputs[field] ?? []).length > 0);
   // audio instruments price from their own table; the video models ask the platform's estimate first
-  let usd = inst.provider === "elevenlabs" ? null : await estimateUsd(deps, apiPath(inst), body), priced_by: "estimate" | "table" = "estimate";
+  // the second picture host has no estimate route: its published per-picture table is the price
+  let usd = inst.provider === "elevenlabs" || inst.host === "fal" ? null : await estimateUsd(deps, apiPath(inst), body), priced_by: "estimate" | "table" = "estimate";
   if (usd == null) { usd = tableUsd(inst, params, sourceSeconds, { videoInput }); priced_by = "table"; }
   // what the job will really cost us (the platform's estimate for our account, else the table), kept for the admin panel
   const costUsd = usd;
@@ -428,7 +437,7 @@ export function buildBody(params: Record<string, any>, inputs: Record<string, st
 // Runner.
 // ---------------------------------------------------------------------------------------------------
 type Job = { id: string; user_id: string; tool: string; lease_token: string; options: any; credits_reserved: number; progress: any; attempts: number };
-const POLL_MS = 10_000, MAX_WAIT_MS = 40 * 60_000, VIDEO_LIMIT = 268_435_456, IMAGE_LIMIT = 33_554_432;
+const POLL_MS = 10_000, FAL_POLL_MS = 3_000, MAX_WAIT_MS = 40 * 60_000, VIDEO_LIMIT = 268_435_456, IMAGE_LIMIT = 33_554_432;
 
 async function renew(sb: SupabaseClient, job: Job, progress: Record<string, any>) {
   const r = await sb.rpc("studio_renew", { p_job: job.id, p_token: job.lease_token, p_progress: { ...(job.progress ?? {}), ...progress } });
@@ -482,17 +491,38 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
       // a hook: the line in the character's voice joins the request (studio-hooks.ts)
       if (o.hook) { await renew(sb, job, { note: "Recording the voice" }); await (deps.hookVoice ?? addHookVoice)(sb, deps, job, body); }
       await renew(sb, job, { note: "Sending the request to the renderer" });
-      const r = await hf(deps, `/${apiPath(inst)}`, { method: "POST", body: JSON.stringify(body), idempotency: job.id });
-      if (r.status !== 200 && r.status !== 201 && r.status !== 202) throw new RecastError("recast_rejected", `Higgsfield ${r.status}: ${JSON.stringify(r.body).slice(0, 200)}`);
-      if (!r.body?.request_id) throw new RecastError("recast_rejected", "no request id in the reply");
-      requestId = String(r.body.request_id);
-      await renew(sb, job, { request_id: requestId, submitted_at: new Date(now()).toISOString(), note: "In the renderer's queue" });
-      log(`[instrument] submitted ${JSON.stringify({ job: job.id, endpoint: inst.id, request: requestId })}`);
+      if (inst.host === "fal") {
+        // the second picture host: our form becomes its request (size + shape -> pixels; see-through -> PNG)
+        const fb = falBody(o.params ?? {}, ([] as string[]).concat(o.inputs?.image_urls ?? []).map((id) => urls.get(id) ?? ""));
+        const q = await falSubmit(deps.fetch ?? fetch, deps.env ?? process.env, apiPath(inst), fb);
+        requestId = q.request_id;
+        await renew(sb, job, { request_id: requestId, status_url: q.status_url, response_url: q.response_url, submitted_at: new Date(now()).toISOString(), note: "In the renderer's queue" });
+        log(`[instrument] submitted ${JSON.stringify({ job: job.id, endpoint: inst.id, request: requestId, host: "fal" })}`);
+      } else {
+        const r = await hf(deps, `/${apiPath(inst)}`, { method: "POST", body: JSON.stringify(body), idempotency: job.id });
+        if (r.status !== 200 && r.status !== 201 && r.status !== 202) throw new RecastError("recast_rejected", `Higgsfield ${r.status}: ${JSON.stringify(r.body).slice(0, 200)}`);
+        if (!r.body?.request_id) throw new RecastError("recast_rejected", "no request id in the reply");
+        requestId = String(r.body.request_id);
+        await renew(sb, job, { request_id: requestId, submitted_at: new Date(now()).toISOString(), note: "In the renderer's queue" });
+        log(`[instrument] submitted ${JSON.stringify({ job: job.id, endpoint: inst.id, request: requestId })}`);
+      }
     }
     const started = Date.parse(job.progress?.submitted_at ?? "") || now();
     let result: any = null;
     for (;;) {
       if (now() - started > MAX_WAIT_MS) throw new RecastError("recast_timeout");
+      if (inst.host === "fal") {
+        let p: Awaited<ReturnType<typeof falPoll>>;
+        try { p = await falPoll(deps.fetch ?? fetch, deps.env ?? process.env, { status_url: String(job.progress?.status_url ?? ""), response_url: String(job.progress?.response_url ?? "") }); }
+        catch (e: any) { if (e instanceof RecastError && e.retry) { await renew(sb, job, { note: "Waiting for the renderer" }); await sleep(POLL_MS); continue; } throw e; }
+        if (p.state === "waiting") { await renew(sb, job, { note: "Drawing" }); await sleep(FAL_POLL_MS); continue; }
+        result = p.result;
+        // the host bills finished pictures at its published table, which is what the quote priced (cost_usd)
+        const o = job.options ?? {}, est = Number(o.cost_usd), table = Number(o.usd), usd = Number.isFinite(est) && est > 0 ? est : Number.isFinite(table) ? table : 0;
+        if (usd > 0) recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "fal", product: String(o.endpoint ?? inst.id), source: "instrument_render", units: { requests: 1, images: Number(o.units) || 1 },
+          usd, basis: "list", ref: `fal:${requestId}`, note: "the host's published per-picture price" });
+        break;
+      }
       let st: { status: number; body: any };
       try { st = await hf(deps, `/requests/${encodeURIComponent(requestId)}/status`, { method: "GET" }); }
       catch (e: any) { if (e instanceof RecastError && e.retry) { await renew(sb, job, { note: "Waiting for the renderer" }); await sleep(POLL_MS); continue; } throw e; }
@@ -571,10 +601,13 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
           ...((o.look || o.shop) && lookChecks.length ? { check: lookChecks[lookChecks.length - 1] } : {}) });
       } else {
         const ct = String(dl.headers.get("content-type") ?? "");
-        if (/png|webp/.test(ct) || bytes[0] === 0x89) bytes = await (deps.toJpeg ?? toJpeg)(bytes);
-        const up = await sb.storage.from("studio-outputs").upload(`${base}.jpg`, bytes, { contentType: "image/jpeg", upsert: false });
+        // a see-through picture stays a PNG (a JPEG has no transparency); everything else is stored as JPEG
+        const keepPng = o.params?.background === "transparent" && (/png/.test(ct) || bytes[0] === 0x89);
+        if (!keepPng && (/png|webp/.test(ct) || bytes[0] === 0x89)) bytes = await (deps.toJpeg ?? toJpeg)(bytes);
+        const ext = keepPng ? "png" : "jpg";
+        const up = await sb.storage.from("studio-outputs").upload(`${base}.${ext}`, bytes, { contentType: keepPng ? "image/png" : "image/jpeg", upsert: false });
         if (up.error) throw up.error;
-        outputs.push({ index: n, key: `${base}.jpg`, poster_key: `${base}.jpg`, kind: "image", bytes: bytes.length, request_id: requestId, tool: "instrument", endpoint: inst.id });
+        outputs.push({ index: n, key: `${base}.${ext}`, poster_key: `${base}.${ext}`, kind: "image", bytes: bytes.length, request_id: requestId, tool: "instrument", endpoint: inst.id });
       }
       await renew(sb, job, { done: n, total: urls.length, note: "Storing the result" });
     }

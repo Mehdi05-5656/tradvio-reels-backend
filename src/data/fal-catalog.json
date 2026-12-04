@@ -1,0 +1,63 @@
+{
+  "generated_at": "2026-12-04",
+  "source": "Models served through our second picture host (host: fal). Schemas are ours, translated to the host's request in studio-fal.ts; read from the host's model pages Dec 4 2026.",
+  "models": [
+    {
+      "id": "bytedance/seedream/v5.5/text-to-image",
+      "title": "Seedream 5.5 — Text to image",
+      "family": "Seedream 5.5",
+      "provider": "ByteDance",
+      "host": "fal",
+      "kind": "text_to_image",
+      "output": "image",
+      "summary": "Sharp product shots, posters and illustrations from words, up to 4K, with clean see-through backgrounds when you want them.",
+      "notes": ["Up to 4 pictures a request.", "A see-through background comes back as a PNG."],
+      "media_fields": {},
+      "required": ["prompt"],
+      "schema": {
+        "type": "object",
+        "required": ["prompt"],
+        "properties": {
+          "prompt": { "type": "string", "minLength": 1, "description": "What the picture shows." },
+          "resolution": { "enum": ["1k", "1.5k", "2k", "4k"], "type": "string", "default": "2k", "description": "Picture size. 4K needs a shape other than auto." },
+          "aspect_ratio": { "enum": ["auto", "1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3", "21:9"], "type": "string", "default": "1:1" },
+          "num_images": { "type": "integer", "minimum": 1, "maximum": 4, "default": 1, "description": "How many pictures." },
+          "background": { "enum": ["auto", "opaque", "transparent"], "type": "string", "default": "auto", "description": "Transparent gives a see-through PNG (cut-outs, stickers, product shots)." }
+        },
+        "additionalProperties": false
+      },
+      "docs": "",
+      "preview": true,
+      "added": "2026-12-04"
+    },
+    {
+      "id": "bytedance/seedream/v5.5/edit",
+      "title": "Seedream 5.5 — Edit images",
+      "family": "Seedream 5.5",
+      "provider": "ByteDance",
+      "host": "fal",
+      "kind": "image_edit",
+      "output": "image",
+      "summary": "Change subjects, colours, text or layout using up to 10 pictures, up to 4K.",
+      "notes": ["Up to 4 pictures a request.", "Auto keeps the shape of your picture.", "A see-through background comes back as a PNG."],
+      "media_fields": { "image_urls": "image" },
+      "required": ["prompt", "image_urls"],
+      "schema": {
+        "type": "object",
+        "required": ["prompt", "image_urls"],
+        "properties": {
+          "prompt": { "type": "string", "minLength": 1, "description": "What to change." },
+          "image_urls": { "type": "array", "items": { "type": "string", "format": "uri" }, "title": "Reference pictures", "maxItems": 10, "minItems": 1 },
+          "resolution": { "enum": ["1k", "1.5k", "2k", "4k"], "type": "string", "default": "2k", "description": "Picture size. 4K needs a shape other than auto." },
+          "aspect_ratio": { "enum": ["auto", "1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3", "21:9"], "type": "string", "default": "auto" },
+          "num_images": { "type": "integer", "minimum": 1, "maximum": 4, "default": 1, "description": "How many pictures." },
+          "background": { "enum": ["auto", "opaque", "transparent"], "type": "string", "default": "auto", "description": "Transparent gives a see-through PNG." }
+        },
+        "additionalProperties": false
+      },
+      "docs": "",
+      "preview": true,
+      "added": "2026-12-04"
+    }
+  ]
+}
