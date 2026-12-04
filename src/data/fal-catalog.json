@@ -11,7 +11,7 @@
       "kind": "text_to_image",
       "output": "image",
       "summary": "Sharp product shots, posters and illustrations from words, up to 4K, with clean see-through backgrounds when you want them.",
-      "notes": ["Up to 4 pictures a request.", "A see-through background comes back as a PNG."],
+      "notes": ["Up to 6 pictures a request.", "A see-through background comes back as a PNG."],
       "media_fields": {},
       "required": ["prompt"],
       "schema": {
@@ -21,7 +21,7 @@
           "prompt": { "type": "string", "minLength": 1, "description": "What the picture shows." },
           "resolution": { "enum": ["1k", "1.5k", "2k", "4k"], "type": "string", "default": "2k", "description": "Picture size. 4K needs a shape other than auto." },
           "aspect_ratio": { "enum": ["auto", "1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3", "21:9"], "type": "string", "default": "1:1" },
-          "num_images": { "type": "integer", "minimum": 1, "maximum": 4, "default": 1, "description": "How many pictures." },
+          "num_images": { "type": "integer", "minimum": 1, "maximum": 6, "default": 1, "description": "How many pictures." },
           "background": { "enum": ["auto", "opaque", "transparent"], "type": "string", "default": "auto", "description": "Transparent gives a see-through PNG (cut-outs, stickers, product shots)." }
         },
         "additionalProperties": false
@@ -39,7 +39,7 @@
       "kind": "image_edit",
       "output": "image",
       "summary": "Change subjects, colours, text or layout using up to 10 pictures, up to 4K.",
-      "notes": ["Up to 4 pictures a request.", "Auto keeps the shape of your picture.", "A see-through background comes back as a PNG."],
+      "notes": ["Up to 6 pictures a request.", "Auto keeps the shape of your picture.", "A see-through background comes back as a PNG."],
       "media_fields": { "image_urls": "image" },
       "required": ["prompt", "image_urls"],
       "schema": {
@@ -50,7 +50,7 @@
           "image_urls": { "type": "array", "items": { "type": "string", "format": "uri" }, "title": "Reference pictures", "maxItems": 10, "minItems": 1 },
           "resolution": { "enum": ["1k", "1.5k", "2k", "4k"], "type": "string", "default": "2k", "description": "Picture size. 4K needs a shape other than auto." },
           "aspect_ratio": { "enum": ["auto", "1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3", "21:9"], "type": "string", "default": "auto" },
-          "num_images": { "type": "integer", "minimum": 1, "maximum": 4, "default": 1, "description": "How many pictures." },
+          "num_images": { "type": "integer", "minimum": 1, "maximum": 6, "default": 1, "description": "How many pictures." },
           "background": { "enum": ["auto", "opaque", "transparent"], "type": "string", "default": "auto", "description": "Transparent gives a see-through PNG." }
         },
         "additionalProperties": false

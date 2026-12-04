@@ -41,7 +41,7 @@ export function falBody(params: Record<string, any>, imageUrls: string[] | null)
   const transparent = params.background === "transparent";
   const body: Record<string, any> = {
     prompt: String(params.prompt ?? ""), image_size: falSize(params.resolution ?? "2k", params.aspect_ratio ?? (imageUrls?.length ? "auto" : "1:1")),
-    num_images: Math.max(1, Math.min(4, Math.floor(Number(params.num_images ?? 1)) || 1)), output_format: transparent ? "png" : "jpeg",
+    num_images: Math.max(1, Math.min(6, Math.floor(Number(params.num_images ?? 1)) || 1)), output_format: transparent ? "png" : "jpeg",
     enable_safety_checker: true, watermark: false, sync_mode: false,
   };
   if (params.background && params.background !== "auto") body.background = params.background;

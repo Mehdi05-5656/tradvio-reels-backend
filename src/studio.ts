@@ -21,6 +21,7 @@ import { communityEnabled } from "./studio-community.js";
 import { checkUpload, checkJobRate, hasPlanAccess } from "./studio-limits.js";
 import { STUDIO_TRENDS, trendById, trendClipUrl, trendPosterUrl } from "./studio-trends.js";
 import { instrumentsEnabled, presetFromCredits, publicInstrument, quoteInstrument, InstrumentError, type InstrumentQuote } from "./studio-instruments.js";
+import { imageStudioOn } from "./studio-image.js";
 import { registerMediaLink } from "./studio-media-link.js";
 import { registerSkills } from "./studio-skills.js";
 import { registerConnectorsMe } from "./studio-mcp-social.js";
@@ -174,7 +175,10 @@ export function toolsEnabled(env: Record<string, string | undefined> = process.e
     editing_studios: /^(1|true|yes|on)$/i.test(String(env.STUDIO_EDITING_STUDIOS_ENABLED ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_EDITING_STUDIOS_OPEN ?? "")),
     // TikTok Shop Content Studio (docs/tiktok-shop/PLAN.md): the owner sees it while switched on; everyone once open
     tiktok_shop_on: shopStudioEnabled(env),
-    tiktok_shop: shopStudioOpen(env) };
+    tiktok_shop: shopStudioOpen(env),
+    // Create image (src/studio-image.ts): on for everyone once its model (Seedream 5.5) is offered to everyone; admins see
+    // it while the model is admins-only (the app shows a gated tool to admins)
+    image: imageStudioOn(env, false) };
 }
 
 // ---------------------------------------------------------------------------------------------------

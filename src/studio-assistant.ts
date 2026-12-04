@@ -938,8 +938,12 @@ export async function promoteOutput(sb: SupabaseClient, deps: AssistantDeps, u: 
   const dl = await sb.storage.from("studio-outputs").download(out.key);
   if (dl.error || !dl.data) throw dl.error ?? new AssistantError("promote_failed", "The output could not be read");
   const bytes = Buffer.from(await dl.data.arrayBuffer());
-  const id = randomUUID(), objectKey = `${u}/${id}.${isImage ? "jpg" : "mp4"}`;
-  const up = await sb.storage.from("studio-uploads").upload(objectKey, bytes, { contentType: isImage ? "image/jpeg" : "video/mp4", upsert: false });
+  // a see-through picture (Seedream 5.5, Dec 4 2026) stays a PNG: stored as a JPEG it would lose its transparency and be
+  // sent to the next model under the wrong type
+  const png = isImage && (/\.png$/i.test(out.key) || (bytes[0] === 0x89 && bytes[1] === 0x50));
+  const ext = png ? "png" : isImage ? "jpg" : "mp4";
+  const id = randomUUID(), objectKey = `${u}/${id}.${ext}`;
+  const up = await sb.storage.from("studio-uploads").upload(objectKey, bytes, { contentType: png ? "image/png" : isImage ? "image/jpeg" : "video/mp4", upsert: false });
   if (up.error) throw up.error;
   let seconds = Number(out.duration) || 0, posterKey: string | undefined;
   if (!isImage && !seconds) {
@@ -947,8 +951,8 @@ export async function promoteOutput(sb: SupabaseClient, deps: AssistantDeps, u: 
     try { const f = join(dir, "v.mp4"); await writeFile(f, bytes); seconds = await (deps.probeSeconds ?? probeSeconds)(f).catch(() => 0); } finally { await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
   }
   const posterSrc = out.poster_key ?? (isImage ? out.key : null);
-  if (posterSrc) { const p = await sb.storage.from("studio-outputs").download(posterSrc); if (!p.error && p.data) { const pb = Buffer.from(await p.data.arrayBuffer()); const pu = await sb.storage.from("studio-outputs").upload(`${u}/assets/${id}.jpg`, pb, { contentType: "image/jpeg", upsert: true }); if (!pu.error) posterKey = `${u}/assets/${id}.jpg`; } }
-  const name = `${label.replace(/[^\w .()-]+/g, " ").trim().slice(0, 50) || "Step"} · result.${isImage ? "jpg" : "mp4"}`;
+  if (posterSrc) { const p = await sb.storage.from("studio-outputs").download(posterSrc); if (!p.error && p.data) { const pb = Buffer.from(await p.data.arrayBuffer()); const pu = await sb.storage.from("studio-outputs").upload(`${u}/assets/${id}.jpg`, pb, { contentType: pb[0] === 0x89 && pb[1] === 0x50 ? "image/png" : "image/jpeg", upsert: true }); if (!pu.error) posterKey = `${u}/assets/${id}.jpg`; } }
+  const name = `${label.replace(/[^\w .()-]+/g, " ").trim().slice(0, 50) || "Step"} · result.${ext}`;
   const ins = await sb.from("studio_assets").insert({ id, user_id: u, kind: isImage ? "image" : "video", name, object_key: objectKey, bytes: bytes.length, status: "ready", probe: { duration: seconds || undefined, poster_key: posterKey, derived_from_job: job.id, character: job.tool === "character" || undefined, prompt: job.tool === "character" ? job.options?.prompt : undefined } });
   if (ins.error) throw ins.error;
   return id;
