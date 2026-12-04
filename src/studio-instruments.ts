@@ -103,12 +103,16 @@ export function allInstruments(): Instrument[] {
   return [...CATALOG.models.filter((m) => !FIRST_CLASS.has(apiPath(m))), ...ELEVEN.models];
 }
 /** The instruments on offer: the video models need HIGGSFIELD_API_KEY, the audio ones ELEVENLABS_API_KEY, all behind
- *  STUDIO_INSTRUMENTS_ENABLED=true, narrowed by an allow list or a hidden list. */
+ *  STUDIO_INSTRUMENTS_ENABLED=true, narrowed by an allow list or a hidden list. STUDIO_INSTRUMENTS_ADMIN_ONLY (ids or
+ *  api paths, Dec 4 2026) lists models only an admin sees and can run (`opts.preview` = an admin asked), even while
+ *  STUDIO_INSTRUMENTS_PREVIEW_OPEN opens the other previews to everyone: a model is proven on the owner's account
+ *  (Clone8 Halo, refused by the supplier key on Nov 26) before customers get it. */
 export function instrumentsEnabled(env: Record<string, string | undefined> = process.env, opts: { preview?: boolean } = {}): Instrument[] {
   if (env.STUDIO_INSTRUMENTS_ENABLED !== "true") return [];
-  const allow = split(env.STUDIO_INSTRUMENTS_ALLOW), hide = new Set(split(env.STUDIO_INSTRUMENTS_HIDDEN));
+  const allow = split(env.STUDIO_INSTRUMENTS_ALLOW), hide = new Set(split(env.STUDIO_INSTRUMENTS_HIDDEN)), adminOnly = new Set(split(env.STUDIO_INSTRUMENTS_ADMIN_ONLY));
   const previews = opts.preview || env.STUDIO_INSTRUMENTS_PREVIEW_OPEN === "true";
-  return allInstruments().filter((m) => (m.provider === "elevenlabs" ? elevenEnabled(env) : !!env.HIGGSFIELD_API_KEY) && (!m.preview || previews) && (!allow.length || allow.includes(m.id) || allow.includes(apiPath(m))) && !hide.has(m.id) && !hide.has(apiPath(m)) && !NOT_OFFERED.has(apiPath(m)));
+  return allInstruments().filter((m) => (m.provider === "elevenlabs" ? elevenEnabled(env) : !!env.HIGGSFIELD_API_KEY) && (!m.preview || previews) && (!allow.length || allow.includes(m.id) || allow.includes(apiPath(m))) && !hide.has(m.id) && !hide.has(apiPath(m)) && !NOT_OFFERED.has(apiPath(m))
+    && (opts.preview === true || (!adminOnly.has(m.id) && !adminOnly.has(apiPath(m)))));
 }
 const split = (s?: string) => String(s ?? "").split(",").map((x) => x.trim()).filter(Boolean);
 export const instrumentById = (id: unknown, env?: Record<string, string | undefined>, opts: { preview?: boolean } = {}): Instrument | null => instrumentsEnabled(env, opts).find((m) => m.id === id || apiPath(m) === id) ?? null;

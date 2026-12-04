@@ -218,3 +218,22 @@ test("the Nov 25 2026 models are offered and priced: Kling 4.0 (+Flash, Image), 
   assert.ok(!/magi|sand/i.test(shown), `Halo leaks its source: ${shown.slice(0, 300)}`);
   assert.equal(instrumentById("sand/magi-2/text-to-video", ENV, { preview: true })?.id, "clone8/halo/text-to-video", "the real path still resolves (jobs and admin)");
 });
+
+test("admin-only models (STUDIO_INSTRUMENTS_ADMIN_ONLY): only an admin sees and can quote them, even with previews open to all (Clone8 Halo, Dec 4 2026)", async () => {
+  const halo = ["clone8/halo/text-to-video", "clone8/halo/image-to-video", "clone8/halo/reference-to-video"];
+  const env = { ...ENV, STUDIO_INSTRUMENTS_PREVIEW_OPEN: "true", STUDIO_INSTRUMENTS_ADMIN_ONLY: halo.join(",") };
+  // everyone else (customers, the assistant, automations): not listed, not found
+  assert.ok(!instrumentsEnabled(env).some((m) => halo.includes(m.id)));
+  assert.equal(instrumentById("clone8/halo/image-to-video", env), null);
+  assert.equal(instrumentById("sand/magi-2/image-to-video", env), null, "by its api path too");
+  // an admin (preview asked by an admin): listed and found
+  const admin = instrumentsEnabled(env, { preview: true }).filter((m) => halo.includes(m.id)).map((m) => m.id).sort();
+  assert.deepEqual(admin, [...halo].sort());
+  assert.ok(instrumentById("clone8/halo/image-to-video", env, { preview: true }));
+  // other previews stay open to everyone
+  assert.ok(instrumentsEnabled(env).some((m) => m.preview && !halo.includes(m.id)));
+  // the hidden list still wins over admin-only
+  assert.equal(instrumentById("clone8/halo/image-to-video", { ...env, STUDIO_INSTRUMENTS_HIDDEN: "clone8/halo/image-to-video" }, { preview: true }), null);
+  // unset: as before
+  assert.ok(instrumentsEnabled({ ...ENV, STUDIO_INSTRUMENTS_PREVIEW_OPEN: "true" }).some((m) => m.id === "clone8/halo/image-to-video"));
+});
