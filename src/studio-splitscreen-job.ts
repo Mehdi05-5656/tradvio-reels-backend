@@ -145,7 +145,7 @@ export async function runSplitJob(sb: SupabaseClient, deps: SplitDeps, job: Job,
     await renew({ stage: "reading", message: "Reading your video", stage_at: new Date().toISOString() });
     const { url } = await signedClip(sb, u, job.asset_id);
     const clip = join(d, "clip.mp4");
-    await cutGate(env).run(() => (deps.prepare ?? prepareSource)(url, clip), () => renew({ message: "Next in line for the cutter" }).then(() => undefined));
+    await cutGate(env).run(() => (deps.prepare ?? prepareSource)(url, clip), () => renew({ message: "In the queue" }).then(() => undefined), { order: Date.parse(String((job as any).created_at ?? "")) || undefined });
     const fake = !!deps.render;
     const size = fake ? { w: 720, h: 1280 } : await probeDimensions(clip).then((s) => ({ w: s.width, h: s.height }));
     const seconds = fake ? Number(o.seconds) : await probeSeconds(clip);
@@ -175,7 +175,7 @@ export async function runSplitJob(sb: SupabaseClient, deps: SplitDeps, job: Job,
     await renew({ stage: "making", message: "Making your split screen", stage_at: new Date().toISOString() });
     const out = join(d, "out.mp4"), still = join(d, "out.jpg");
     const args = splitArgs({ clip: { file: clip, size, seconds, hasAudio }, game: { file: game, size: loop.size, ...win, safe: loop.safe }, layout, ass, assFilter: ass ? assFilter(ass, env) : undefined, target: out });
-    await cutGate(env).run(() => (deps.render ? deps.render(args) : ffmpeg(args, { timeoutMs: 15 * 60_000 }).then(() => undefined)), () => renew({ message: "Next in line for the cutter" }).then(() => undefined));
+    await cutGate(env).run(() => (deps.render ? deps.render(args) : ffmpeg(args, { timeoutMs: 15 * 60_000 }).then(() => undefined)), () => renew({ message: "In the queue" }).then(() => undefined), { order: Date.parse(String((job as any).created_at ?? "")) || undefined, quick: Number(seconds) > 0 && Number(seconds) <= 90 });
     let posterOk = true;
     try { await (deps.poster ?? makePoster)(out, still); } catch { posterOk = false; }
     const bytes = (await stat(out)).size, base = `${u}/${job.id}/${job.lease_token}/1`;

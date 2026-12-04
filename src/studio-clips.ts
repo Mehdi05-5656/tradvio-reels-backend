@@ -24,7 +24,7 @@ import { studioFail } from "./studio-fail.js";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { link, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
-import { capacity, cutGate, longReadGate, roomForAnother, type Capacity } from "./studio-capacity.js";
+import { capacity, cutGate, longReadGate, niceFor, roomForAnother, type Capacity } from "./studio-capacity.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -872,13 +872,14 @@ export function inputArgs(src: SourceInput, start: number | null, seconds: numbe
   args.push("-map", "0:v:0", "-map", src.audio ? "1:a:0" : "0:a:0?");
   return args;
 }
-/** ffmpeg at a lower priority than the web server (nice 10), with the tail of its complaints kept for the log. */
+/** ffmpeg below the web server (nice 5 in the cutter, 15 otherwise: niceFor), with the tail of its complaints kept for the log. */
 export function ffmpeg(args: string[], o: { timeoutMs?: number; proxy?: string | null; bin?: string } = {}): Promise<string> {
   return new Promise((resolve, reject) => {
     const bin = o.bin ?? "ffmpeg";
     const nice = process.platform === "linux";
     const env = { ...process.env, ...(o.proxy && /^https?:\/\//.test(o.proxy) ? { http_proxy: o.proxy, https_proxy: o.proxy } : {}) };
-    const child = nice ? spawn("nice", ["-n", "10", bin, ...args], { stdio: ["ignore", "pipe", "pipe"], env }) : spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"], env });
+    // (5 inside the cutter, 15 for everything else: niceFor, studio-capacity.ts)
+    const child = nice ? spawn("nice", ["-n", String(niceFor()), bin, ...args], { stdio: ["ignore", "pipe", "pipe"], env }) : spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"], env });
     let err = "", killed = false;
     const timer = setTimeout(() => { killed = true; child.kill("SIGKILL"); }, o.timeoutMs ?? 300_000);
     child.stdout.on("data", () => undefined);
@@ -1687,7 +1688,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
           if (!withSound) longPieces = h.sound;
           words = h.words; events = h.events; heardLanguage = h.language; transcribed = true; lines = linesFromWords(h.words);
           log(`[clips-long] scan ${JSON.stringify({ job: job.id, video_s: Math.round(seconds), caption_words: cap0.words.length, windows: cw.length, cands: { scan: cands.filter((c) => c.from === "scan").length, tag: cands.filter((c) => c.from === "tag").length, loud: cands.filter((c) => c.from === "loud").length, heat: cands.filter((c) => c.from === "heat").length }, regions: regions.length, heard_s: h.heard_s, skipped: h.skipped, with_sound: withSound })}`);
-          }, () => renew(sb, job, { message: "Waiting for a free spot to read this long video" }), { book: false });
+          }, () => renew(sb, job, { message: "In the queue" }), { book: false });
         } else {
         // the whole video first: its sound is heard properly (every word, who says it, the laughs), and the clips are cut from it
         let heard = false;
@@ -1952,7 +1953,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
             const res = await cutOne(m, from);
             clipTimes.push([Math.round(res.seconds * 10) / 10, Math.round((Date.now() - t0) / 100) / 10]);
             return res;
-          }, () => { waited = true; return renew(sb, job, { message: `Clip ${n} of ${p.moments.length} · next in line for the cutter` }); });
+          }, () => { waited = true; return renew(sb, job, { message: `Clip ${n} of ${p.moments.length} · in the queue` }); }, { order: Date.parse(String((job as any).created_at ?? "")) || undefined });
           if (from.offset != null) await rm(from.video, { force: true }).catch(() => undefined);
           for (const f of from.cleanup ?? []) await rm(f, { force: true }).catch(() => undefined);
           sLeft = Math.max(0, sLeft - Math.round(m.end - m.start));

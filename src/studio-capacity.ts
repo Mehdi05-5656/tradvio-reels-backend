@@ -9,6 +9,7 @@
 // A new run is only taken on while the server has room: memory under a ceiling (the container's own figure, which
 // counts ffmpeg and yt-dlp too) and enough free disk for another download.
 import { statfs, readFile } from "node:fs/promises";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { tmpdir } from "node:os";
 import { currentCostRun, recordCost } from "./studio-costs.js";
 import { BACKEND_USD_MONTH, backendUsdPerSecond } from "./cost-overheads.js";
@@ -30,28 +31,57 @@ export function capacity(env: Record<string, string | undefined> = process.env):
   };
 }
 
-/** A first-come-first-served gate with `slots` places. `run` waits for a place, runs the work, frees the place.
- *  `onWait` is called once when the work has to wait (to tell the person). */
+/** Work running in the cutter (Dec 3 2026): its ffmpeg gets the CPU ahead of every other video job (niceFor). */
+const cutterCtx = new AsyncLocalStorage<boolean>();
+export const inCutter = () => cutterCtx.getStore() === true;
+/** The nice level for an ffmpeg/yt-dlp child (Linux): 5 inside the cutter, 15 for everything else (downloads, sound
+ *  prep, a long run's reading). Dec 3 2026 live test: with the cutter and other runs' audio work at the same level,
+ *  framing timed out on two clips, one a customer's. The web server itself stays at 0. */
+export const niceFor = () => (inCutter() ? 5 : 15);
+/** How many fast-lane turns in a row before the oldest normal waiter is served (so small jobs never starve a big run). */
+export const FAST_LANE_STREAK = 3;
+type Waiter = { go: () => void; order: number; quick: boolean; seq: number };
+/** A gate with `slots` places, served in arrival order of the requests (owner, Dec 3 2026: "puts people in line
+ *  properly in the order their request was received"): `order` is when the run was asked for (the job's created_at),
+ *  so a run's every clip keeps its place, rather than whichever clip happens to be ready first. `quick` work (a short
+ *  Captions render, a short Split screen render) takes a fast lane and waits for at most the cut in progress, up to
+ *  FAST_LANE_STREAK turns in a row while normal work waits. `run` waits for a place, runs the work, frees the place.
+ *  `onWait` is called once when the work has to wait (to tell the person). `cutter`: the work is marked as the
+ *  cutter's (niceFor). */
 export class Gate {
   private active = 0;
-  private waiting: Array<() => void> = [];
-  constructor(public slots: number) {}
+  private waiting: Waiter[] = [];
+  private seq = 0;
+  private quickStreak = 0;
+  constructor(public slots: number, private cutter = false) {}
   get busy() { return this.active; }
   get queued() { return this.waiting.length; }
   /** `book: false`: the caller books its own machine time (Captions' render, recordRender). */
-  async run<T>(work: () => Promise<T>, onWait?: () => void | Promise<void>, o: { book?: boolean } = {}): Promise<T> {
+  async run<T>(work: () => Promise<T>, onWait?: () => void | Promise<void>, o: { book?: boolean; order?: number; quick?: boolean } = {}): Promise<T> {
     if (this.active >= this.slots) {
       try { await onWait?.(); } catch { /* telling is best effort */ }
-      await new Promise<void>((go) => this.waiting.push(go));
+      await new Promise<void>((go) => this.waiting.push({ go, order: Number.isFinite(o.order) ? Number(o.order) : Date.now(), quick: !!o.quick, seq: this.seq++ }));
     } else this.active++;
     const t0 = Date.now();
-    try { return await work(); }
+    try { return this.cutter ? await cutterCtx.run(true, work) : await work(); }
     finally {
       if (o.book !== false) bookCutterTime(Date.now() - t0, this.slots);
-      const next = this.waiting.shift();
-      if (next) next(); // the place passes straight to the next in line
+      const next = this.pick();
+      if (next) next.go(); // the place passes straight to the next in line
       else this.active--;
     }
+  }
+  /** The next waiter: the fast lane (oldest first) unless it has had FAST_LANE_STREAK turns in a row while normal work
+   *  waits; otherwise the earliest request (ties: who came to the gate first). */
+  private pick(): Waiter | undefined {
+    if (!this.waiting.length) return undefined;
+    const earliest = (xs: Waiter[]) => xs.reduce((a, b) => (b.order < a.order || (b.order === a.order && b.seq < a.seq) ? b : a));
+    const quick = this.waiting.filter((w) => w.quick), normal = this.waiting.filter((w) => !w.quick);
+    let w: Waiter;
+    if (quick.length && (!normal.length || this.quickStreak < FAST_LANE_STREAK)) { w = earliest(quick); this.quickStreak = normal.length ? this.quickStreak + 1 : 0; }
+    else { w = earliest(normal.length ? normal : quick); this.quickStreak = 0; }
+    this.waiting.splice(this.waiting.indexOf(w), 1);
+    return w;
   }
 }
 /** The cost ledger (owner, Nov 29 2026: every feature's margin from real costs, 50 % floor): what runs in the cutter
@@ -70,12 +100,12 @@ export function bookCutterTime(ms: number, slots = 1) {
 let gate: Gate | null = null;
 /** The one cutter of this server (clips and captions renders share it). */
 export function cutGate(env: Record<string, string | undefined> = process.env): Gate {
-  if (!gate) gate = new Gate(capacity(env).cutSlots);
+  if (!gate) gate = new Gate(capacity(env).cutSlots, true);
   return gate;
 }
 export const resetCutGate = () => { gate = null; };
 /** STUDIO_CLIPS_LONG_MAX_READS (default 2): Clips runs over 3 hours reading at once (their captions, sound pieces,
- *  loudness and heard regions: audio work outside the cutter, Dec 3 2026). A third waits its turn and says so; a run
+ *  loudness and heard regions: audio work outside the cutter, Dec 3 2026). A third waits its turn ("In the queue"); a run
  *  waiting here does not count against STUDIO_CLIPS_MAX_RUNS, so short runs keep starting. */
 export const longReads = (env: Record<string, string | undefined> = process.env) => clamp(Math.round(num(env.STUDIO_CLIPS_LONG_MAX_READS, 2)), 1, 8);
 let longGate: Gate | null = null;

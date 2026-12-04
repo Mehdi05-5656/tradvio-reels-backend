@@ -431,7 +431,7 @@ export async function runStuntsJob(sb: SupabaseClient, deps: StuntDeps, job: Job
     await renew({ stage: "reading", done: 0, total: gags.length, message: "Reading your video", stage_at: new Date().toISOString() });
     const { url, asset } = await signed(sb, u, job.asset_id);
     const source = join(d, "source.mp4");
-    await cutGate(env).run(() => (deps.prepare ? deps.prepare(url, source) : defaultPrepare(url, source)), () => renew({ message: "Next in line for the cutter" }).then(() => undefined));
+    await cutGate(env).run(() => (deps.prepare ? deps.prepare(url, source) : defaultPrepare(url, source)), () => renew({ message: "In the queue" }).then(() => undefined), { order: Date.parse(String((job as any).created_at ?? "")) || undefined });
     // the size is read from the prepared file, not the upload's notes: phone videos carry a rotation the notes may not show
     const dims = deps.render ? { width: Number(asset.probe?.width) || 0, height: Number(asset.probe?.height) || 0 } : await probeDimensions(source);
     const size = workingSize(dims.width, dims.height);
@@ -493,7 +493,7 @@ export async function runStuntsJob(sb: SupabaseClient, deps: StuntDeps, job: Job
     const { segments, total } = planTimeline(seconds, made, speed);
     const out = join(d, "out.mp4"), still = join(d, "out.jpg");
     const ctx: RenderCtx = { source, made, segments, w: size.w, h: size.h, speed, sourceAudio: info.hasAudio, target: out };
-    await cutGate(env).run(() => (deps.render ? deps.render(ctx) : defaultRender(ctx)), () => renew({ message: "Next in line for the cutter" }).then(() => undefined));
+    await cutGate(env).run(() => (deps.render ? deps.render(ctx) : defaultRender(ctx)), () => renew({ message: "In the queue" }).then(() => undefined), { order: Date.parse(String((job as any).created_at ?? "")) || undefined });
     let posterOk = true;
     try { if (!deps.render) await makePoster(out, still); else posterOk = false; } catch { posterOk = false; }
     const bytes = (await stat(out)).size, base = `${u}/${job.id}/${job.lease_token}/1`;

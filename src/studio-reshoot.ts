@@ -666,7 +666,7 @@ export async function runReshootJob(sb: SupabaseClient, deps: ReshootDeps, job: 
     await renew({ stage: "reading", done: 0, total: todo.length, states: [...states], message: "Reading your video", stage_at: new Date().toISOString() });
     const { url, asset } = await signed(sb, u, job.asset_id);
     const source = join(d, "source.mp4");
-    await cutGate(env).run(() => (deps.prepare ? deps.prepare(url, source) : prepareSource(url, source)), () => renew({ message: "Next in line for the cutter" }).then(() => undefined));
+    await cutGate(env).run(() => (deps.prepare ? deps.prepare(url, source) : prepareSource(url, source)), () => renew({ message: "In the queue" }).then(() => undefined), { order: Date.parse(String((job as any).created_at ?? "")) || undefined });
     const test = !!deps.join;
     const dims = test ? { width: Number(asset.probe?.width) || 0, height: Number(asset.probe?.height) || 0 } : await probeDimensions(source);
     const size = workingSize(dims.width, dims.height), aspect = aspectFor(size.w, size.h);
@@ -820,7 +820,7 @@ export async function runReshootJob(sb: SupabaseClient, deps: ReshootDeps, job: 
     });
     const out = join(d, "out.mp4"), still = join(d, "out.jpg");
     const jc: JoinCtx = { source, parts, w: size.w, h: size.h, sourceAudio: info.hasAudio, seconds, target: out };
-    await cutGate(env).run(() => (deps.join ? deps.join(jc) : defaultJoin(jc)), () => renew({ message: "Next in line for the cutter" }).then(() => undefined));
+    await cutGate(env).run(() => (deps.join ? deps.join(jc) : defaultJoin(jc)), () => renew({ message: "In the queue" }).then(() => undefined), { order: Date.parse(String((job as any).created_at ?? "")) || undefined });
     let posterOk = true;
     try { if (!test) await makePoster(out, still); else posterOk = false; } catch { posterOk = false; }
     const bytes = (await stat(out)).size, base = `${u}/${job.id}/${job.lease_token}/1`;

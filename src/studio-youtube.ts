@@ -7,6 +7,11 @@ import { access, chmod, mkdir, readdir, rename, rm, writeFile } from "node:fs/pr
 import { arch, platform, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { ffmpegProxy, freshProxySession } from "./studio-proxy-relay.js";
+import { niceFor } from "./studio-capacity.js";
+
+/** yt-dlp (and the ffmpeg it starts) below the cutter on Linux (niceFor: 15 outside the cutter): downloads and sound
+ *  fetches never take the CPU from a cut in progress (Dec 3 2026). */
+const lowSpawn: typeof spawn = ((bin: string, args: readonly string[], opts: any) => (process.platform === "linux" ? spawn("nice", ["-n", String(niceFor()), bin, ...args], opts) : spawn(bin, args, opts))) as any;
 
 export const YT_DLP_RELEASE = "https://github.com/yt-dlp/yt-dlp/releases/latest/download";
 export type DownloadOpts = { maxBytes: number; maxSeconds: number; timeoutMs?: number; fetch?: typeof fetch; env?: Record<string, string | undefined> };
@@ -100,7 +105,7 @@ export async function downloadYouTube(url: string, target: string, o: DownloadOp
   const env = o.env ?? process.env;
   const args = [...ytDlpArgs(url, target, { ...o, proxy: youtubeProxy(env).proxy, cookies: await cookiesFile(env) }), "--print", "after_move:title"];
   const out = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
-    const child = track(spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"], detached: true }));
+    const child = track(lowSpawn(bin, args, { stdio: ["ignore", "pipe", "pipe"], detached: true }));
     let stdout = "", stderr = "", killed = false;
     const timer = setTimeout(() => { killed = true; killTree(child); }, o.timeoutMs ?? 600_000);
     child.stdout.on("data", (b) => { stdout += b.toString(); if (stdout.length > 65536) stdout = stdout.slice(-65536); });
@@ -144,7 +149,7 @@ export async function youtubeStreams(url: string, o: { fetch?: typeof fetch; env
   const proxy = youtubeProxy(env).proxy;
   const args = streamArgs(url, { proxy, cookies: await cookiesFile(env) });
   const out = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
-    const child = track(spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"], detached: true }));
+    const child = track(lowSpawn(bin, args, { stdio: ["ignore", "pipe", "pipe"], detached: true }));
     let stdout = "", stderr = "", killed = false;
     const timer = setTimeout(() => { killed = true; killTree(child); }, o.timeoutMs ?? 120_000);
     child.stdout.on("data", (b) => { stdout += b.toString(); if (stdout.length > 65536) stdout = stdout.slice(-65536); });
@@ -195,7 +200,7 @@ async function runYtDlp(args: string[], o: { fetch?: typeof fetch; env?: Record<
   const out = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
     // its own process group, so a kill reaches the ffmpeg it starts too (killing yt-dlp alone left ffmpeg downloading
     // and holding the pipes: tries ran 4-20 minutes past their ceiling in the Nov 15 2026 stress test)
-    const child = track(spawn(bin, full, { stdio: ["ignore", "pipe", "pipe"], detached: true }));
+    const child = track(lowSpawn(bin, full, { stdio: ["ignore", "pipe", "pipe"], detached: true }));
     let stdout = "", stderr = "", killed = false, stopped = false, settled = false;
     const finish = (fn: () => void) => { if (settled) return; settled = true; clearTimeout(timer); o.signal?.removeEventListener("abort", stop); fn(); };
     const end = () => finish(() => stopped ? reject(new LinkError("link_stopped", "The download was stopped")) : reject(new LinkError("link_fetch_failed", "YouTube took too long to send the video")));
