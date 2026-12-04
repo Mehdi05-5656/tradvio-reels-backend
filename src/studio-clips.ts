@@ -24,7 +24,7 @@ import { studioFail } from "./studio-fail.js";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { link, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
-import { capacity, cutGate, roomForAnother, type Capacity } from "./studio-capacity.js";
+import { capacity, cutGate, longReadGate, roomForAnother, type Capacity } from "./studio-capacity.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -1623,6 +1623,8 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
         meta = { title: m.title, channel: m.channel, description: m.description, chapters: m.chapters, replay: m.replay };
         seconds = m.seconds ?? seconds;
         if (longRun) {
+          // (at most STUDIO_CLIPS_LONG_MAX_READS long runs read at once: their audio work runs outside the cutter)
+          await longReadGate(env).run(async () => {
           // over 3 hours (studio-clips-long.ts; R&D docs/clips/LONG_VIDEO_COST_RND_2026-12-03.md): YouTube's captions are
           // skimmed by Haiku with the reaction tags, the heatmap and (up to 8 hours) the loudness; only the candidates'
           // stretches are heard by Scribe; Opus then decides on those below, as for any video. Never the captions-and-
@@ -1685,6 +1687,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
           if (!withSound) longPieces = h.sound;
           words = h.words; events = h.events; heardLanguage = h.language; transcribed = true; lines = linesFromWords(h.words);
           log(`[clips-long] scan ${JSON.stringify({ job: job.id, video_s: Math.round(seconds), caption_words: cap0.words.length, windows: cw.length, cands: { scan: cands.filter((c) => c.from === "scan").length, tag: cands.filter((c) => c.from === "tag").length, loud: cands.filter((c) => c.from === "loud").length, heat: cands.filter((c) => c.from === "heat").length }, regions: regions.length, heard_s: h.heard_s, skipped: h.skipped, with_sound: withSound })}`);
+          }, () => renew(sb, job, { message: "Waiting for a free spot to read this long video" }), { book: false });
         } else {
         // the whole video first: its sound is heard properly (every word, who says it, the laughs), and the clips are cut from it
         let heard = false;
@@ -2075,7 +2078,8 @@ export function startClipsLoop(sbFn: () => SupabaseClient, deps: ClipsDeps = {},
       // a long run's sound pieces left behind by a run that died (studio-clips-long.ts), every 6 hours
       if (Date.now() - lastSweep > 6 * 3600_000) { lastSweep = Date.now(); void sweepLongSound(sb, log); }
       // one new run per tick at most: the next tick's memory reading then includes the run just started
-      if (active.size < capacity(env).runs) {
+      // (long runs waiting their turn to read hold no place: short runs keep starting)
+      if (active.size - longReadGate(env).queued < capacity(env).runs) {
         const room = await (deps.room ?? roomForAnother)(env);
         if (!room.ok) { if (Date.now() - lastHeld > 5 * 60_000) { lastHeld = Date.now(); log(`[clips] holding new runs: ${room.why} (${active.size} running)`); } return; }
         const r = await claimJob(sb, "clips", worker);

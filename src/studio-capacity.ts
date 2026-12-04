@@ -74,6 +74,16 @@ export function cutGate(env: Record<string, string | undefined> = process.env): 
   return gate;
 }
 export const resetCutGate = () => { gate = null; };
+/** STUDIO_CLIPS_LONG_MAX_READS (default 2): Clips runs over 3 hours reading at once (their captions, sound pieces,
+ *  loudness and heard regions: audio work outside the cutter, Dec 3 2026). A third waits its turn and says so; a run
+ *  waiting here does not count against STUDIO_CLIPS_MAX_RUNS, so short runs keep starting. */
+export const longReads = (env: Record<string, string | undefined> = process.env) => clamp(Math.round(num(env.STUDIO_CLIPS_LONG_MAX_READS, 2)), 1, 8);
+let longGate: Gate | null = null;
+export function longReadGate(env: Record<string, string | undefined> = process.env): Gate {
+  if (!longGate) longGate = new Gate(longReads(env));
+  return longGate;
+}
+export const resetLongReadGate = () => { longGate = null; };
 
 /** The container's memory that cannot be given back (processes' own memory, not the disk cache the kernel frees when
  *  it needs to) and its limit, from cgroup v2 or v1; null where it cannot be read (a laptop). */

@@ -9,6 +9,7 @@ import { LONG, joinRegionWords, parseSegmentList, piecesFor, soundTimeoutMs, spl
 import { creditValueFloor } from "../src/studio-pricing.js";
 import { PLANS } from "../src/studio.js";
 import { captionsAsks } from "../src/studio-youtube.js";
+import { longReadGate, longReads, resetLongReadGate } from "../src/studio-capacity.js";
 
 const U = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const ENV = { ANTHROPIC_API_KEY: "k", SCRAPECREATORS_API_KEY: "k", ELEVENLABS_API_KEY: "k", STUDIO_CLIPS_CACHE_GB: "0", STUDIO_CLIPS_STRETCH_RETRY_MS: "1,1,1,1", STUDIO_YT_PROXY: "http://proxy", STUDIO_CLIPS_LEAN: "on", STUDIO_CLIPS_LONG: "on" };
@@ -331,4 +332,26 @@ test("long clips: the words of overlapping heard parts are kept once, cut at the
   assert.deepEqual(joinRegionWords([{ start: 0, end: 10, words: [w("a", 1)] }, { start: 20, end: 30, words: [w("b", 21)] }]).map((x: any) => x.text), ["a", "b"]);
   // an overlap with no words in it: cut at its middle, nothing lost
   assert.deepEqual(joinRegionWords([{ start: 0, end: 30, words: [w("a", 5)] }, { start: 15, end: 40, words: [w("b", 35)] }]).map((x: any) => x.text), ["a", "b"]);
+});
+
+test("long clips: at most two long runs read at once (STUDIO_CLIPS_LONG_MAX_READS); a third waits, says so, then goes", async () => {
+  assert.equal(longReads({}), 2); assert.equal(longReads({ STUDIO_CLIPS_LONG_MAX_READS: "1" }), 1); assert.equal(longReads({ STUDIO_CLIPS_LONG_MAX_READS: "50" }), 8);
+  resetLongReadGate();
+  const g = longReadGate({});
+  const order: string[] = [], told: string[] = [];
+  let release: Array<() => void> = [];
+  const work = (name: string) => () => new Promise<void>((ok) => { order.push(`start ${name}`); release.push(() => { order.push(`end ${name}`); ok(); }); });
+  const a = g.run(work("a"), () => { told.push("a"); }, { book: false });
+  const b = g.run(work("b"), () => { told.push("b"); }, { book: false });
+  const c = g.run(work("c"), () => { told.push("c"); }, { book: false });
+  await new Promise((ok) => setTimeout(ok, 10));
+  assert.deepEqual(order, ["start a", "start b"]);
+  assert.deepEqual(told, ["c"], "only the third is told to wait");
+  assert.equal(g.queued, 1, "one waiting (the claim loop does not count it against the run limit)");
+  release.shift()!();
+  await a; await new Promise((ok) => setTimeout(ok, 10));
+  assert.deepEqual(order, ["start a", "start b", "end a", "start c"]);
+  release.shift()!(); release.shift()!(); await Promise.all([b, c]);
+  assert.equal(g.queued, 0); assert.equal(g.busy, 0);
+  resetLongReadGate();
 });
