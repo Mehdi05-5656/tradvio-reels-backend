@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { inputArgs, quoteClips, runClipsJob, clipsPrice, longReadUsd } from "../src/studio-clips.js";
-import { LONG, parseSegmentList, piecesFor, soundTimeoutMs, splitSoundWith, plainFfmpeg, longClipSound, sweepLongSound, parseCaptions, regionsFrom, sampleCands, type Cand } from "../src/studio-clips-long.js";
+import { LONG, joinRegionWords, parseSegmentList, piecesFor, soundTimeoutMs, splitSoundWith, plainFfmpeg, longClipSound, sweepLongSound, parseCaptions, regionsFrom, sampleCands, type Cand } from "../src/studio-clips-long.js";
 import { creditValueFloor } from "../src/studio-pricing.js";
 import { PLANS } from "../src/studio.js";
 import { captionsAsks } from "../src/studio-youtube.js";
@@ -317,4 +317,18 @@ test("captions are asked one track at a time: the video's language's -orig first
   assert.deepEqual(captionsAsks("not a language; rm").map((a) => a.langs), ["^en-orig$", "^en$", ".*-orig"]);
   // -orig tracks are automatic only; a language's own track may be written (yt-dlp prefers it) or automatic
   for (const a of captionsAsks("de")) assert.equal(a.written, !a.langs.endsWith("-orig$"));
+});
+
+test("long clips: the words of overlapping heard parts are kept once, cut at the overlap's longest pause (\"You You know, know\", Dec 3 2026)", () => {
+  const w = (text: string, start: number, end = start + 0.3) => ({ text, start, end }) as any;
+  // part A 1000-1375 and part B 1360-1700 (a 15 s overlap); both heard "you know the memes" around 1362-1366, pause at 1364
+  const A = { start: 1000, end: 1375, words: [w("before", 1350), w("you", 1362), w("know", 1362.4), w("the", 1365), w("memes", 1365.4), w("tail", 1372)] };
+  const B = { start: 1360, end: 1700, words: [w("you", 1362.02), w("know", 1362.41), w("the", 1365.01), w("memes", 1365.42), w("tail", 1372.03), w("after", 1400)] };
+  const C = { start: 2000, end: 2100, words: [w("later", 2050)] };
+  const got = joinRegionWords([B, C, A]).map((x: any) => x.text);
+  assert.deepEqual(got, ["before", "you", "know", "the", "memes", "tail", "after", "later"]);
+  // no overlap: every word stays
+  assert.deepEqual(joinRegionWords([{ start: 0, end: 10, words: [w("a", 1)] }, { start: 20, end: 30, words: [w("b", 21)] }]).map((x: any) => x.text), ["a", "b"]);
+  // an overlap with no words in it: cut at its middle, nothing lost
+  assert.deepEqual(joinRegionWords([{ start: 0, end: 30, words: [w("a", 5)] }, { start: 15, end: 40, words: [w("b", 35)] }]).map((x: any) => x.text), ["a", "b"]);
 });

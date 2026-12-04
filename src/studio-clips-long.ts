@@ -419,6 +419,31 @@ export async function longLoudness(c: LongCtx, pieces: Piece[]): Promise<number[
 /** The candidate regions heard by Scribe, three at a time, each kept (a restart hears none again). Their sound comes from
  *  the kept pieces of the whole sound, or (over 8 hours, never fetched whole) is fetched region by region and kept for
  *  the cut. A region whose sound cannot be fetched is skipped; none at all is an error. */
+/** The words of heard regions as one list, each spoken word once. A long span is heard as parts that run 15 s into the
+ *  next (regionsFrom), so a word on the seam is heard whole; both parts then hold that overlap's words. Dec 3 2026 live
+ *  test (q6fgVVmdpgY, clip 4): kept both, the transcript read "You You know, know, the the memes memes...". Each overlap
+ *  is now cut at its longest pause (by the earlier part's words) and each side keeps its own words. */
+export function joinRegionWords(parts: Array<{ start: number; end: number; words: TimedWord[] }>): TimedWord[] {
+  const sorted = [...parts].sort((a, b) => a.start - b.start);
+  const out: TimedWord[] = [];
+  let from = -Infinity;
+  for (let i = 0; i < sorted.length; i++) {
+    const cur = sorted[i], next = sorted[i + 1];
+    let to = Infinity;
+    if (next && next.start < cur.end) {
+      // the overlap: where the earlier part's words pause longest (else its middle)
+      const inside = cur.words.filter((w) => w.end > next.start && w.start < cur.end).sort((a, b) => a.start - b.start);
+      to = (next.start + cur.end) / 2;
+      let gap = -1;
+      for (let k = 1; k < inside.length; k++) { const g = inside[k].start - inside[k - 1].end; if (g > gap) { gap = g; to = (inside[k - 1].end + inside[k].start) / 2; } }
+      if (inside.length === 1) to = Math.max(to, inside[0].end);
+    }
+    for (const w of cur.words) if (w.start >= from && w.start < to) out.push(w);
+    // (a part that does not overlap the next one leaves the next one all its words)
+    from = Number.isFinite(to) ? to : -Infinity;
+  }
+  return out.sort((a, b) => a.start - b.start);
+}
 export async function hearRegions(c: LongCtx, regions: Region[], pieces: Piece[] | null): Promise<{ words: TimedWord[]; events: AudioEvent[]; language: string | null; sound: Piece[]; heard_s: number; skipped: number }> {
   const out: Array<{ words: TimedWord[]; events: AudioEvent[]; language: string | null; sound: Piece | null } | null> = new Array(regions.length).fill(null);
   let next = 0, stop: any = null, skipped = 0, done = 0;
@@ -480,7 +505,7 @@ export async function hearRegions(c: LongCtx, regions: Region[], pieces: Piece[]
   for (const x of got) if (x.language) tally.set(x.language, (tally.get(x.language) ?? 0) + x.words.length);
   const sound = got.map((x) => x.sound).filter(Boolean) as Piece[];
   if (sound.length) await saveJson(c.sb, `${soundFolder(c.job.id)}/regions.json`, { pieces: sound }).catch(() => undefined);
-  return { words: got.flatMap((x) => x.words).sort((a, b) => a.start - b.start), events: got.flatMap((x) => x.events), language: [...tally.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null, sound,
+  return { words: joinRegionWords(out.flatMap((x, i) => (x ? [{ start: regions[i].start, end: regions[i].end, words: x.words }] : []))), events: got.flatMap((x) => x.events), language: [...tally.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null, sound,
     heard_s: Math.round(regions.reduce((a, r) => a + (r.end - r.start), 0)), skipped };
 }
 /** A run over 8 hours: the regions' sound kept by an earlier attempt (for the cut). */
