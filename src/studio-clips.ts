@@ -172,6 +172,12 @@ export const CLIPS_SAFETY_MARGIN = { analysis: 0.35, clip: 0.5,
   lean_clip: 0.35 };
 /** What the proxy charges per GB (0 without one: then YouTube refuses us and nothing is read through it). */
 export const proxyUsdPerGb = (env: Record<string, string | undefined>) => (env.STUDIO_YT_PROXY ? (Number(env.STUDIO_YT_PROXY_USD_PER_GB) > 0 ? Number(env.STUDIO_YT_PROXY_USD_PER_GB) : 3) : 0);
+/** What the proxy data a run used really cost us, for the books (studio_events youtube_proxy, the daily IPRoyal
+ *  reconcile): STUDIO_YT_PROXY_PAID_USD_PER_GB when set, else the price rate above. Dec 3 2026: a prepaid 100 GB block
+ *  (+20 % bonus) brought what we pay to ~$3.98/GB while the auto top-up still buys at $6.25. Prices stay on the top-up
+ *  rate (what the next GB costs once the block is spent; at $3.98 the HD clip prices would fall under the 50 % floor on
+ *  busy videos), the books on what was paid. */
+export const proxyPaidUsdPerGb = (env: Record<string, string | undefined>) => (env.STUDIO_YT_PROXY && Number(env.STUDIO_YT_PROXY_PAID_USD_PER_GB) > 0 ? Number(env.STUDIO_YT_PROXY_PAID_USD_PER_GB) : proxyUsdPerGb(env));
 /** About how many strong clips of a length a video holds: one per ~2 minutes (a 22-minute vlog held 7, a 14-minute talk
  *  10, Nov 1 2026), or per three clips' worth for long ones. */
 export function likelyClips(seconds: number, length: ClipLength): number {
@@ -1500,7 +1506,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
       catch (e) {
         // a download that stopped part way still came through the proxy (and was not counted before Nov 7 2026)
         const part = await partialBytes(dir!);
-        const usd = (part / 1e9) * proxyUsdPerGb(env);
+        const usd = (part / 1e9) * proxyPaidUsdPerGb(env);
         if (usd > 0) recordEvent({ user_id: u, kind: "vendor", name: "youtube_proxy", usd, props: { job: job.id, bytes: part, seconds, partial: true } });
         throw e;
       }
@@ -1517,7 +1523,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     // what came through the proxy, measured: the price assumes CLIP_COST.full_bytes_per_second
     const bytes = await stat(file).then((x) => x.size).catch(() => 0);
     fetched = { s: Math.round((Date.now() - began) / 1000), bytes };
-    const usd = (bytes / 1e9) * proxyUsdPerGb(env);
+    const usd = (bytes / 1e9) * proxyPaidUsdPerGb(env);
     log(`[clips] fetched ${JSON.stringify({ job: job.id, mb: Math.round(bytes / 1e5) / 10, seconds: Math.round((Date.now() - began) / 1000), bytes_per_video_second: seconds ? Math.round(bytes / seconds) : null, usd: Math.round(usd * 1000) / 1000 })}`);
     if (usd > 0) recordEvent({ user_id: u, kind: "vendor", name: "youtube_proxy", usd, props: { job: job.id, bytes, seconds } });
     return file;
@@ -1546,7 +1552,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
   };
   const leanSpent = (bytes: number, part: "sound" | "stretch") => {
     leanStat.bytes += bytes + LEAN.call_bytes; leanStat.calls++;
-    const usd = ((bytes + LEAN.call_bytes) / 1e9) * proxyUsdPerGb(env);
+    const usd = ((bytes + LEAN.call_bytes) / 1e9) * proxyPaidUsdPerGb(env);
     if (usd > 0) recordEvent({ user_id: u, kind: "vendor", name: "youtube_proxy", usd, props: { job: job.id, bytes: bytes + LEAN.call_bytes, seconds: Number(o.seconds) || 0, lean: part } });
   };
   const fetchSound = async (): Promise<string> => {

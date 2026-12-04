@@ -6,14 +6,14 @@
 // matches the bill. The runs' own rows are left as they are (per-run margins in clips-watch stay per run).
 //
 // Off unless IPROYAL_API_TOKEN is set (IPRoyal dashboard: Settings, API). IPROYAL_USER_HASH is optional: without it the
-// hash is read from IPRoyal's /me. Read-only: it only GETs from IPRoyal. Dollars use STUDIO_YT_PROXY_USD_PER_GB, the
-// rate the prices use, so set that to what the auto top-up really charges per GB.
+// hash is read from IPRoyal's /me. Read-only: it only GETs from IPRoyal. Dollars use what we really pay per GB
+// (STUDIO_YT_PROXY_PAID_USD_PER_GB, e.g. a prepaid block), else STUDIO_YT_PROXY_USD_PER_GB, the rate the prices use.
 // Docs: https://docs.iproyal.com/proxies/residential/api/reports and .../api/user
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { cleanCost } from "./studio-costs.js";
 import { recordEvent } from "./studio-events.js";
 import { ownerAlert } from "./vendor-alerts.js";
-import { proxyUsdPerGb } from "./studio-clips.js";
+import { proxyPaidUsdPerGb } from "./studio-clips.js";
 import type { MailDeps } from "./studio-mail.js";
 
 type Env = Record<string, string | undefined>;
@@ -104,7 +104,7 @@ export async function reconcileDay(sb: SupabaseClient, day: string, deps: Deps =
   if (had.error) throw had.error;
   if ((had.data ?? []).length) return { day, skipped: "already squared" };
   const [rep, booked] = await Promise.all([reportedUsage(day, env, f), bookedUsage(sb, day)]);
-  const usdPerGb = proxyUsdPerGb({ ...env, STUDIO_YT_PROXY: env.STUDIO_YT_PROXY ?? "set" });
+  const usdPerGb = proxyPaidUsdPerGb({ ...env, STUDIO_YT_PROXY: env.STUDIO_YT_PROXY ?? "set" });
   const g = reconcileGap({ reportedMb: rep.mb, bookedMb: booked.mb, usdPerGb });
   const { from } = ptDayBounds(day);
   const row = cleanCost({ spent_at: new Date(Date.parse(from) + 12 * HOUR).toISOString(), provider: "youtube_proxy", product: "iproyal_reconcile", source: "daily_reconcile",

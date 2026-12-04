@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { resetAlertsForTests } from "../src/vendor-alerts.js";
+import { clipsPrice, proxyPaidUsdPerGb, proxyUsdPerGb } from "../src/studio-clips.js";
+import { PLANS } from "../src/studio.js";
 import { parseUsageCsv, ptDayBounds, ptDay, reconcileGap, reconcileDay, startProxyReconcile, userHash } from "../src/proxy-reconcile.js";
 
 // IPRoyal's documented report shape (docs.iproyal.com/proxies/residential/api/reports)
@@ -103,4 +105,24 @@ test("a big unexplained gap tells the owner; the usual 10-15 % does not", async 
   const usual = fakeSb({ events: [ev("2026-11-19T12:00:00.000Z", 1_426_000_000, 8.91)] }), quiet: string[] = [];
   await reconcileDay(usual.sb, "2026-11-19", { env, fetch: fakeIPRoyal().f, log: (l) => quiet.push(l) });
   assert.ok(!quiet.some((l) => l.startsWith("[alert]")));
+});
+
+test("a prepaid block: the books use what was paid per GB, the prices stay on the top-up rate", async () => {
+  const both = { STUDIO_YT_PROXY: "http://x", STUDIO_YT_PROXY_USD_PER_GB: "6.25", STUDIO_YT_PROXY_PAID_USD_PER_GB: "3.98" };
+  assert.equal(proxyPaidUsdPerGb(both), 3.98);
+  assert.equal(proxyUsdPerGb(both), 6.25);
+  // unset, zero or junk: the books follow the price rate, as before
+  for (const paid of [undefined, "0", "abc"]) assert.equal(proxyPaidUsdPerGb({ ...both, STUDIO_YT_PROXY_PAID_USD_PER_GB: paid }), 6.25);
+  assert.equal(proxyPaidUsdPerGb({ STUDIO_YT_PROXY_PAID_USD_PER_GB: "3.98" }), 0); // no proxy, nothing through it
+  // prices are untouched by the paid rate (HD clips priced on the paid rate would fall under the margin floor)
+  const env = { ...both, STUDIO_CLIPS_LEAN: "on", ELEVENLABS_API_KEY: "x" };
+  for (const hd of [false, true]) assert.deepEqual(clipsPrice(PLANS, { seconds: 3600, platform: "youtube", length: "standard", env, hd }),
+    clipsPrice(PLANS, { seconds: 3600, platform: "youtube", length: "standard", env: { ...env, STUDIO_YT_PROXY_PAID_USD_PER_GB: undefined }, hd }));
+  // the daily reconcile books the gap at the paid rate
+  const { sb, costs } = fakeSb({ events: [ev("2026-11-19T09:00:00.000Z", 1_426_000_000, 5.68)] });
+  const ip = fakeIPRoyal();
+  const r = await reconcileDay(sb, "2026-11-19", { env: { ...both, IPROYAL_API_TOKEN: "tok" }, fetch: ip.f, log: () => {} });
+  assert.equal(r.gap_mb, 194.75);
+  assert.equal(costs[0].units.usd_per_gb, 3.98);
+  assert.equal(costs[0].usd, Math.round(0.19475 * 3.98 * 1e6) / 1e6);
 });
