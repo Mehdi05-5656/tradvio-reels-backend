@@ -186,7 +186,28 @@ export function toolsEnabled(env: Record<string, string | undefined> = process.e
 // ---------------------------------------------------------------------------------------------------
 export type Quote = { tool: "blueprint" | "blueprint_plus" | "recast" | "swap" | "restyle" | "trend" | "character" | "instrument" | "clips" | "import" | "captions" | "kage" | "kage_motion" | "longform" | "stunts" | "splitscreen" | "reshoot" | "blueprint_versions"; credits: number; options: Record<string, any>; summary: string };
 const UUID_OPT = (v: unknown) => UUID_RE.test(String(v ?? ""));
+/** Clone (Dec 4 2026, after Everygen's Clone): the video to copy plus up to 8 of the person's own pictures, each a person,
+ *  an outfit, a product or a place, and their words for the new scene. Replaces the character choice when present. */
+export const CLONE_ROLES = ["person", "outfit", "product", "place", "other"] as const;
+export type CloneRef = { asset_id: string; role: (typeof CLONE_ROLES)[number]; note: string | null };
+export function cloneChoice(o: any): { clone: { refs: CloneRef[]; scene: string } } | null {
+  const c = o?.clone;
+  if (!c || typeof c !== "object") return null;
+  const raw = Array.isArray(c.refs) ? c.refs : [];
+  const scene = typeof c.scene === "string" ? c.scene.replace(/\s+/g, " ").trim().slice(0, 600) : "";
+  if (raw.length > 8) throw new StudioError("clone_too_many", "Up to 8 pictures");
+  const refs: CloneRef[] = raw.map((r: any) => {
+    if (!UUID_OPT(r?.asset_id)) throw new StudioError("clone_ref_invalid", "Pick pictures from your library");
+    const role = (CLONE_ROLES as readonly string[]).includes(r?.role) ? r.role : "other";
+    const note = typeof r?.note === "string" ? r.note.replace(/\s+/g, " ").trim().slice(0, 80) || null : null;
+    return { asset_id: String(r.asset_id), role, note };
+  });
+  if (!refs.length) throw new StudioError("clone_refs_required", "Add at least one picture: a person, an outfit, a product or a place");
+  return { clone: { refs, scene } };
+}
 const characterChoice = (o: any) => {
+  const cloned = cloneChoice(o);
+  if (cloned) return cloned;
   const cast = castChoice(o);
   if (cast) return cast;
   if (!UUID_OPT(o.character_asset_id) && !/^[a-z0-9_-]{2,40}$/.test(String(o.character ?? ""))) throw new StudioError("character_required", "Pick a character or upload a photo");

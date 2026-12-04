@@ -298,7 +298,20 @@ export async function trimClip(source: string, target: string, seconds: number) 
   await command("ffmpeg", ["-v", "error", "-nostdin", "-y", "-i", source, "-t", seconds.toFixed(3), "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", target], undefined, 120_000);
 }
 /** The words sent with a Genjutsu request: the swap prompt (or the cast / targets), the restyle note, or the cast. */
+/** Clone's words for the renderer: what each reference picture is, what to keep and what is new (Everygen's modes:
+ *  motion transfer keeps only the motion; object swap changes only what is named). Pure, so it is tested. */
+export function clonePrompt(tool: SuiteTool, clone: { refs: Array<{ role: string; note?: string | null }>; scene?: string }): string {
+  const what: Record<string, string> = { person: "a person", outfit: "an outfit", product: "a product", place: "a place", other: "a reference" };
+  const lines = clone.refs.map((r, i) => `reference image ${i + 1} is ${what[r.role] ?? "a reference"}${r.note ? ` (${r.note})` : ""}`).join("; ");
+  const roles = new Set(clone.refs.map((r) => r.role));
+  const use = [roles.has("person") ? "the people come from the person references" : "", roles.has("outfit") ? "they wear the outfits shown" : "", roles.has("product") ? "the products shown appear exactly as they look, with the same labels and colours" : "", roles.has("place") ? "the setting is the place shown" : ""].filter(Boolean).join(", ");
+  const scene = String(clone.scene ?? "").trim();
+  if (tool === "swap") return `Change only what the references show: ${lines}.${use ? ` ${use[0].toUpperCase()}${use.slice(1)}.` : ""}${scene ? ` ${scene}` : ""} Everything else stays exactly as filmed: the same motion, camera, framing, timing and sound.`;
+  return `Recreate this video's exact motion, camera movement, framing and timing with new content: ${lines}.${use ? ` ${use[0].toUpperCase()}${use.slice(1)}.` : ""}${scene ? ` New scene: ${scene}` : roles.has("place") ? "" : " Keep a setting that fits the motion."} Keep every move, gesture and beat of the original.`;
+}
+
 function genjutsuPrompt(tool: SuiteTool, job: { options: any }): string | undefined {
+  if (job.options?.clone?.refs?.length) return clonePrompt(tool, job.options.clone);
   const cast = Array.isArray(job.options?.cast) && job.options.cast.length > 1 ? job.options.cast : null;
   if (tool === "swap") return cast ? `${String(job.options?.prompt ?? "").trim() || SWAP_DEFAULT_PROMPT} ${castPrompt(cast)}` : targetsPrompt(String(job.options?.prompt ?? "").trim() || SWAP_DEFAULT_PROMPT, Array.isArray(job.options?.targets) ? job.options.targets : null);
   if (tool === "restyle") return String(job.options?.prompt ?? "").trim() || undefined;
@@ -347,6 +360,22 @@ async function renew(sb: SupabaseClient, job: Job, progress: Record<string, any>
 /** Where the character comes from: the person's own photo (signed) or a preset served by the dashboard. */
 async function characterUrls(sb: SupabaseClient, deps: RecastDeps, job: Job, optional = false): Promise<string[]> {
   const o = job.options ?? {};
+  // Clone: the person's own pictures, in their order (person, outfit, product or place), any image in their library
+  if (Array.isArray(o.clone?.refs) && o.clone.refs.length) {
+    const ids = o.clone.refs.slice(0, 8).map((r: any) => String(r?.asset_id ?? ""));
+    if (!ids.every((id: string) => UUID_RE.test(id))) throw new RecastError("character_invalid");
+    const a = await sb.from("studio_assets").select("id,object_key,kind,status").eq("user_id", job.user_id).in("id", ids);
+    if (a.error) throw a.error;
+    const urls: string[] = [];
+    for (const id of ids) {
+      const row = (a.data ?? []).find((x: any) => x.id === id);
+      if (!row || row.kind !== "image" || row.status !== "ready") throw new RecastError("character_missing");
+      const sgn = await sb.storage.from("studio-uploads").createSignedUrl(row.object_key, 7200);
+      if (sgn.error || !sgn.data) throw sgn.error ?? new RecastError("character_missing");
+      urls.push(sgn.data.signedUrl);
+    }
+    return urls;
+  }
   if (Array.isArray(o.cast) && o.cast.length > 1) {
     const urls: string[] = [];
     for (const m of o.cast.slice(0, 8)) urls.push(...(await characterUrls(sb, deps, { ...job, options: { character: m?.character ?? null, character_asset_id: m?.character_asset_id ?? null } }, false)));
