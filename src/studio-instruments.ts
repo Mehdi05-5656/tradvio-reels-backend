@@ -519,8 +519,11 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
         result = p.result;
         // the host bills finished pictures at its published table, which is what the quote priced (cost_usd)
         const o = job.options ?? {}, est = Number(o.cost_usd), table = Number(o.usd), usd = Number.isFinite(est) && est > 0 ? est : Number.isFinite(table) ? table : 0;
-        if (usd > 0) recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "fal", product: String(o.endpoint ?? inst.id), source: "instrument_render", units: { requests: 1, images: Number(o.units) || 1 },
-          usd, basis: "list", ref: `fal:${requestId}`, note: "the host's published per-picture price" });
+        if (usd > 0 && job.progress?.cost_booked !== requestId) {
+          recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "fal", product: String(o.endpoint ?? inst.id), source: "instrument_render", units: { requests: 1, images: Number(o.units) || 1 },
+            usd, basis: "list", ref: `fal:${requestId}`, note: "the host's published per-picture price" });
+          await renew(sb, job, { cost_booked: requestId });
+        }
         break;
       }
       let st: { status: number; body: any };
@@ -533,8 +536,13 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
         // else its estimate at quote time, else our rate table. Failed and moderated renders are not billed.
         const o = job.options ?? {}, billed = billedUsdOf(st.body), est = Number(o.cost_usd), table = Number(o.usd);
         const usd = billed ?? (Number.isFinite(est) && est > 0 ? est : Number.isFinite(table) ? table : 0);
-        if (usd > 0) recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "higgsfield", product: String(o.endpoint ?? inst.id), source: "instrument_render", units: { requests: 1, units: Number(o.units) || 1 },
-          usd, basis: billed != null ? "metered" : Number.isFinite(est) && est > 0 ? "list" : "estimated", ref: `higgsfield:${requestId}`, note: billed != null ? null : Number.isFinite(est) && est > 0 ? "Higgsfield's estimate at quote time" : "our rate table" });
+        // booked once per request: a retry after this point (a failed download or store) resumes the same request, which
+        // was billed once (Dec 4 2026: a Seedream 5.5 picture was booked three times while its PNG could not be stored)
+        if (usd > 0 && job.progress?.cost_booked !== requestId) {
+          recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "higgsfield", product: String(o.endpoint ?? inst.id), source: "instrument_render", units: { requests: 1, units: Number(o.units) || 1 },
+            usd, basis: billed != null ? "metered" : Number.isFinite(est) && est > 0 ? "list" : "estimated", ref: `higgsfield:${requestId}`, note: billed != null ? null : Number.isFinite(est) && est > 0 ? "Higgsfield's estimate at quote time" : "our rate table" });
+          await renew(sb, job, { cost_booked: requestId });
+        }
         break;
       }
       if (status === "failed" || status === "nsfw" || status === "canceled" || status === "cancelled") {

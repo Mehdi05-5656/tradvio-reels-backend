@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { allInstruments, instrumentsEnabled, instrumentById, quoteInstrument, publicInstrument, runInstrumentJob, tableUsd, tableUnits, instrumentCredits, InstrumentError } from "../src/studio-instruments.js";
 import { falBody, falSize, FAL_QUEUE, SEEDREAM_55_USD } from "../src/studio-fal.js";
 import { PLANS } from "../src/studio.js";
+import { initCosts, resetCostsForTests, bufferedCostsForTests } from "../src/studio-costs.js";
 
 const ANN = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", JOB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", TOKEN = "cccccccc-cccc-4ccc-8ccc-cccccccccccc", IMG = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 const ENV = { HIGGSFIELD_API_KEY: "id:secret", STUDIO_INSTRUMENTS_ENABLED: "true", FAL_KEY: "fal-key" };
@@ -112,4 +113,23 @@ test("a refused or failed request refunds through studio_fail and says why", asy
   const broken = fakes({ status: "ERROR" });
   assert.equal(await runInstrumentJob(broken.sb, { fetch: broken.fetchFn, env: ENV, sleep: async () => undefined }, job({ prompt: "x" }) as any), "failed");
   assert.equal(broken.rpc.find((r) => r.name === "studio_fail").args.p_reason, "recast_failed");
+});
+
+test("the cost is booked once per request: a retry that resumes a finished request books nothing more (Dec 4 2026: 3 rows for 1 picture)", async () => {
+  resetCostsForTests(); initCosts(() => ({}) as any);
+  try {
+    // first attempt: the picture is made, then storing it fails (as the PNG did): one row
+    const f1 = fakes(); f1.sb.storage = { from: (bucket: string) => ({ createSignedUrl: async (key: string) => ({ data: { signedUrl: `https://signed/${bucket}/${key}` }, error: null }), upload: async () => ({ data: null, error: new Error("mime type image/png is not supported") }) }) };
+    const j = job({ prompt: "x" });
+    assert.equal(await runInstrumentJob(f1.sb, { fetch: f1.fetchFn, env: ENV, sleep: async () => undefined, toJpeg: async (b) => b }, j as any), "requeued");
+    const after1 = bufferedCostsForTests().filter((c: any) => c.job_id === JOB);
+    assert.equal(after1.length, 1); assert.equal(after1[0].ref, "fal:fr_1");
+    // the retry resumes with the progress the first attempt saved (cost_booked): no second row
+    const saved = f1.rpc.filter((r) => r.name === "studio_renew").map((r) => r.args.p_progress).pop();
+    assert.equal(saved.cost_booked, "fr_1");
+    const f2 = fakes();
+    assert.equal(await runInstrumentJob(f2.sb, { fetch: f2.fetchFn, env: ENV, sleep: async () => undefined, toJpeg: async (b) => b }, { ...j, attempts: 2, progress: saved } as any), "done");
+    assert.ok(!f2.calls.some((c) => c.url === `${FAL_QUEUE}/${EDIT}`), "not sent again");
+    assert.equal(bufferedCostsForTests().filter((c: any) => c.job_id === JOB).length, 1);
+  } finally { resetCostsForTests(); }
 });
