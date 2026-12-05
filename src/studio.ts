@@ -30,6 +30,7 @@ import { lookQuoteRequest, ProductError } from "./studio-products.js";
 import { hookQuoteRequest, HookError } from "./studio-hooks.js";
 import { quoteAd, AdError } from "./studio-ads.js";
 import { quoteDrama } from "./studio-drama-run.js";
+import { quoteDramaJoin, quoteDramaScene } from "./studio-drama-studio.js";
 import { DramaError } from "./studio-drama.js";
 import { characterQuoteRequest, shopQuoteRequest, shopStudioEnabled, shopStudioOpen, ShopStudioError } from "./studio-tiktok-shop.js";
 import { LookError } from "./studio-product-looks.js";
@@ -1347,6 +1348,8 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       if (body?.options?.ad != null) return (await quoteAd(sb, u, body.options.ad, PLANS, { admin: !!o.owner })) as any;
       // a Cliffhanger episode (studio-drama-run.ts): priced from its length and cast, admins only until STUDIO_DRAMA_OPEN
       if (body?.options?.drama != null) return (await quoteDrama(sb, u, body.options.drama, PLANS, { admin: !!o.owner, env })) as any;
+      if (body?.options?.drama_scene != null) return (await quoteDramaScene(sb, u, body.options.drama_scene, PLANS, { admin: !!o.owner, env })) as any;
+      if (body?.options?.drama_join != null) return (await quoteDramaJoin(sb, u, body.options.drama_join, { admin: !!o.owner, env })) as any;
       // a product look (studio-product-looks.ts) or a hook (studio-hooks.ts): the same path, the recipe joins at run time
       // a TikTok Shop video (studio-tiktok-shop.ts): the plan's variant becomes our prompt on the server
       if (body?.options?.shop != null) {

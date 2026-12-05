@@ -26,19 +26,28 @@ const CAST_ENDPOINT = "bytedance/seedream/v5.5/text-to-image";
 export async function quoteDrama(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env }) {
   const env = o.env ?? process.env;
   if (!dramaEnabled(env) || (!dramaOpen(env) && !o.admin)) throw new DramaError("drama_unknown", "Cliffhanger is not open yet", 404);
-  const input = checkInput(raw);
+  // Continue -> Part 2: the person's own finished episode; same cast (its pictures are reused), its story continues
+  let previous: string | null = null, prevRaw: any = null, reused = 0;
+  if (raw?.previous_job) {
+    const r = await sb.from("studio_jobs").select("id,status,options,progress").eq("id", String(raw.previous_job)).eq("user_id", u).maybeSingle();
+    if (r.error) throw r.error;
+    const pj: any = r.data;
+    if (!pj || pj.options?.endpoint !== DRAMA_ENDPOINT || pj.status !== "done" || !pj.progress?.episode) throw new DramaError("drama_episode_unknown", "Continue from one of your finished episodes", 404);
+    previous = pj.id; prevRaw = pj.options.drama; reused = Object.keys(pj.progress?.cast_keys ?? {}).length;
+  }
+  const input = checkInput(prevRaw ? { ...prevRaw, story: String(raw?.story ?? "").trim() || prevRaw.story, length: raw?.length ?? prevRaw.length, vibe: raw?.vibe ?? prevRaw.vibe } : raw);
   const ids = input.cast.map((c) => c.asset_id).filter((x): x is string => !!x);
   if (ids.length) {
     const a = await sb.from("studio_assets").select("id,kind,status").eq("user_id", u).in("id", ids);
     if (a.error) throw a.error;
     for (const id of ids) { const row = (a.data ?? []).find((x: any) => x.id === id); if (!row || row.kind !== "image" || row.status !== "ready") throw new DramaError("drama_cast_missing", "A character's picture is not in your library", 404); }
   }
-  const described = input.cast.filter((c) => !c.asset_id).length;
+  const described = Math.max(0, input.cast.filter((c) => !c.asset_id).length - reused);
   const { usd } = dramaPrice(input.length, described);
   const credits = creditsForCost(usd, creditValueFloor(plans));
   const scenes = sceneCount(input.length);
   return { tool: "instrument" as const, credits,
-    options: { endpoint: DRAMA_ENDPOINT, drama: input, look_title: `Cliffhanger · ${input.length} s`, usd, cost_usd: usd, priced_by: "table" as const, units: input.length, output: "video" as const, params: {}, inputs: {} },
+    options: { endpoint: DRAMA_ENDPOINT, drama: input, ...(previous ? { drama_previous: previous } : {}), look_title: `Cliffhanger · ${input.length} s${previous ? " · next part" : ""}`, usd, cost_usd: usd, priced_by: "table" as const, units: input.length, output: "video" as const, params: {}, inputs: {} },
     summary: `Cliffhanger · ${input.length} s · ${scenes} scenes${input.cast.length ? ` · ${input.cast.map((c) => c.name).join(", ")}` : ""}` };
 }
 
@@ -74,14 +83,22 @@ export async function runDramaJob(sb: SupabaseClient, deps: Deps, job: any, h: H
     const input = checkInput(job.options?.drama);
     const p: any = job.progress ?? {};
     // 1. the episode
+    // Part 2: the previous episode (the story so far) and its cast pictures
+    let prev: any = null;
+    if (job.options?.drama_previous) {
+      const r = await sb.from("studio_jobs").select("id,progress").eq("id", job.options.drama_previous).eq("user_id", job.user_id).maybeSingle();
+      prev = r.data ?? null;
+      if (!prev?.progress?.episode) throw new DramaError("drama_episode_unknown", "The episode to continue is gone", 404);
+      if (!p.cast_keys && prev.progress.cast_keys) await h.renew({ cast_keys: prev.progress.cast_keys });
+    }
     let episode: Episode | null = p.episode ?? null;
     if (!episode) {
-      await h.renew({ stage: "direct", note: "Writing your episode" });
-      episode = await (deps.direct ?? directEpisode)({ env, fetch: f, log }, input);
+      await h.renew({ stage: "direct", note: prev ? "Writing the next part" : "Writing your episode" });
+      episode = await (deps.direct ?? directEpisode)({ env, fetch: f, log }, input, prev?.progress?.episode ?? null);
       await h.renew({ episode, note: "Casting" });
     }
     // 2. the cast pictures: imported ones are signed from the library, described ones drawn once (kept for every scene)
-    const castKeys: Record<string, string> = { ...(p.cast_keys ?? {}) };
+    const castKeys: Record<string, string> = { ...(prev?.progress?.cast_keys ?? {}), ...(p.cast_keys ?? {}) };
     const urlOf: Record<string, string> = {};
     for (const c of input.cast) {
       if (c.asset_id) {
