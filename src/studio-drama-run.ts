@@ -47,7 +47,10 @@ type Deps = { env?: Env; fetch?: typeof fetch; log?: (l: string) => void; sleep?
   direct?: typeof directEpisode };
 type Hooks = { renew: (p: Record<string, any>) => Promise<void>; fail: (code: string, retry: boolean, detail?: unknown) => Promise<string>;
   hf: (path: string, init?: RequestInit & { idempotency?: string }) => Promise<{ status: number; body: any }> };
-type SceneState = { request?: string; key?: string; poster?: string; seconds?: number; booked?: boolean };
+type SceneState = { request?: string; key?: string; poster?: string; seconds?: number; booked?: boolean; /** retakes after a refusal */ tries?: number; /** refused on every take */ dead?: string };
+/** a refused scene is filmed again this many times, reworded, before the run gives up */
+export const SCENE_RETAKES = 2;
+export const RETAKE_NOTE = "Original characters in an original scene, invented for this story: not from any film, show, book, game or brand.";
 const POLL_MS = 10_000, MAX_WAIT_MS = 45 * 60_000;
 
 /** The body sent to Seedance for one scene: its prompt and its cast pictures, in the order the prompt names them. */
@@ -105,22 +108,30 @@ export async function runDramaJob(sb: SupabaseClient, deps: Deps, job: any, h: H
       if (s.error || !s.data) throw new DramaError("drama_cast_missing", `${c.name}'s picture could not be read`);
       urlOf[c.name] = s.data.signedUrl;
     }
-    // 3. every scene at once; each request id is kept, so a restart polls instead of paying again
+    // 3. every scene at once; each request id is kept, so a restart polls instead of paying again. A scene the renderer
+    //    refuses (its filters flag harmless scenes: episode 375a9f2b's office reveal was "potential copyright") is filmed
+    //    again with reworded shots, up to SCENE_RETAKES times; finished scenes are never thrown away. If one still cannot
+    //    be made, the scenes still filming are waited for and booked first (375a9f2b left two billed scenes out of the
+    //    ledger), then the run fails and is refunded.
     const scenes: Record<string, SceneState> = { ...(p.scenes ?? {}) };
     await h.renew({ stage: "scenes", done: Object.values(scenes).filter((s) => s.key).length, total: episode.scenes.length, note: "Filming the scenes" });
-    for (const s of episode.scenes) {
-      const st = (scenes[s.n] ??= {});
-      if (st.request || st.key) continue;
+    const send = async (s: Episode["scenes"][number], st: SceneState) => {
       const refs = input.cast.filter((c) => s.cast.includes(c.name));
-      const prompt = scenePrompt(s, refs, { vibe: input.vibe });
-      const r = await h.hf(`/${SCENE_ENDPOINT}`, { method: "POST", body: JSON.stringify(sceneBody(prompt, refs.map((c) => urlOf[c.name]))), idempotency: `${job.id}-scene-${s.n}` });
+      const take = st.tries ?? 0;
+      const prompt = scenePrompt(s, refs, { vibe: input.vibe }) + (take > 0 ? ` ${RETAKE_NOTE}` : "");
+      const r = await h.hf(`/${SCENE_ENDPOINT}`, { method: "POST", body: JSON.stringify(sceneBody(prompt, refs.map((c) => urlOf[c.name]))), idempotency: take > 0 ? `${job.id}-scene-${s.n}-r${take}` : `${job.id}-scene-${s.n}` });
       if (![200, 201, 202].includes(r.status) || !r.body?.request_id) throw new RecastError("recast_rejected", `scene ${s.n}: ${r.status} ${JSON.stringify(r.body).slice(0, 200)}`);
       st.request = String(r.body.request_id);
+    };
+    for (const s of episode.scenes) {
+      const st = (scenes[s.n] ??= {});
+      if (st.request || st.key || st.dead) continue;
+      await send(s, st);
       await h.renew({ scenes, submitted_at: p.submitted_at ?? new Date(now()).toISOString() });
     }
     const started = Date.parse(job.progress?.submitted_at ?? "") || now();
     for (;;) {
-      const waiting = episode.scenes.filter((s) => !scenes[s.n].key);
+      const waiting = episode.scenes.filter((s) => !scenes[s.n].key && !scenes[s.n].dead);
       if (!waiting.length) break;
       if (now() - started > MAX_WAIT_MS) throw new RecastError("recast_timeout");
       for (const s of waiting) {
@@ -128,7 +139,13 @@ export async function runDramaJob(sb: SupabaseClient, deps: Deps, job: any, h: H
         let q: { status: number; body: any };
         try { q = await h.hf(`/requests/${encodeURIComponent(st.request!)}/status`, { method: "GET" }); } catch (e: any) { if (e instanceof RecastError && e.retry) continue; throw e; }
         const status = String(q.body?.status ?? "").toLowerCase();
-        if (status === "failed" || status === "nsfw" || status === "canceled" || status === "cancelled") throw new RecastError(status === "nsfw" ? "recast_nsfw" : "recast_failed", `scene ${s.n} ${status}`);
+        if (status === "failed" || status === "nsfw" || status === "canceled" || status === "cancelled") {
+          const code = status === "nsfw" ? "recast_nsfw" : "recast_failed";
+          log(`[drama] scene refused ${JSON.stringify({ job: job.id, scene: s.n, take: st.tries ?? 0, status, detail: JSON.stringify(q.body?.error ?? q.body?.detail ?? "").slice(0, 200) })}`);
+          if ((st.tries ?? 0) < SCENE_RETAKES) { st.tries = (st.tries ?? 0) + 1; await send(s, st); await h.renew({ scenes, note: `Re-filming scene ${s.n}` }); }
+          else { st.dead = code; await h.renew({ scenes }); }
+          continue;
+        }
         if (status !== "completed") continue;
         const billed = billedUsdOf(q.body), usd = billed ?? SCENE_SECONDS * 0.1735;
         if (!st.booked) { recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "higgsfield", product: SCENE_ENDPOINT, source: "drama_scene", units: { seconds: SCENE_SECONDS }, usd, basis: billed != null ? "metered" : "list", ref: `higgsfield:${st.request}`, note: `Cliffhanger scene ${s.n}` }); st.booked = true; }
@@ -142,8 +159,10 @@ export async function runDramaJob(sb: SupabaseClient, deps: Deps, job: any, h: H
         st.key = key; st.seconds = (await (deps.probe ?? defaultProbe)(file)).seconds;
         await h.renew({ scenes, done: episode.scenes.filter((x) => scenes[x.n].key).length, note: `Scene ${s.n} is ready` });
       }
-      if (episode.scenes.some((s) => !scenes[s.n].key)) await sleep(POLL_MS);
+      if (episode.scenes.some((s) => !scenes[s.n].key && !scenes[s.n].dead)) await sleep(POLL_MS);
     }
+    const lost = episode.scenes.find((s) => scenes[s.n].dead);
+    if (lost) throw new RecastError(scenes[lost.n].dead!, `scene ${lost.n} could not be made after ${SCENE_RETAKES + 1} takes`);
     // 4. the episode: the scenes joined with their sound
     await h.renew({ stage: "join", note: "Cutting the episode" });
     const parts: string[] = [];

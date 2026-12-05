@@ -32,17 +32,18 @@ const fetchFake = async (url: any) => {
   if (u.startsWith("https://queue.fal.run/")) return new Response(JSON.stringify({ images: [{ url: "https://img/cast.jpg" }] }), { status: 200 });
   return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
 };
-function hooks(o: { failScene?: number } = {}) {
+function hooks(o: { refuse?: Record<number, number> } = {}) {
+  // refuse: scene n is refused on its first k takes (Infinity = every take)
   const calls: string[] = [], renews: any[] = [], fails: any[] = [];
   let progress: any = {};
   return { calls, renews, fails, get progress() { return progress; },
     h: { renew: async (p: any) => { progress = { ...progress, ...p }; renews.push(p); },
       fail: async (code: string, retry: boolean) => { fails.push({ code, retry }); return "failed"; },
       hf: async (path: string, init: any = {}) => {
-        calls.push(`${init.method ?? "GET"} ${path}`);
-        if (init.method === "POST") { const n = Number(String(init.idempotency).split("-").pop()); return { status: 200, body: { request_id: `r${n}` } }; }
-        const n = Number(path.match(/r(\d+)/)?.[1]);
-        if (o.failScene === n) return { status: 200, body: { status: "failed" } };
+        calls.push(`${init.method ?? "GET"} ${path} ${init.idempotency ?? ""}`);
+        if (init.method === "POST") { const m = String(init.idempotency).match(/scene-(\d+)(?:-r(\d+))?$/)!; return { status: 200, body: { request_id: `s${m[1]}t${m[2] ?? 0}` } }; }
+        const m = path.match(/s(\d+)t(\d+)/)!; const n = Number(m[1]), take = Number(m[2]);
+        if (take < (o.refuse?.[n] ?? 0)) return { status: 200, body: { status: "nsfw", error: "potential copyright restrictions" } };
         return { status: 200, body: { status: "completed", video: { url: `https://cdn/scene-${n}.mp4` } } };
       } } };
 }
@@ -86,14 +87,26 @@ test("run: directs, casts the described character once, renders every scene, joi
 test("resume: a restart with requests already sent polls them and never sends them again", async () => {
   const { sb } = fakeSb({ assets: [{ id: "a-leo", kind: "image", status: "ready", object_key: "u1/leo.jpg" }] });
   const H = hooks();
-  const r = await runDramaJob(sb, deps(), job({ episode: EP, cast_keys: { Maya: "u1/j1/t1/cast-1.jpg" }, scenes: { 1: { request: "r1" }, 2: { request: "r2" }, 3: { request: "r3" } }, submitted_at: new Date().toISOString() }), H.h);
+  const r = await runDramaJob(sb, deps(), job({ episode: EP, cast_keys: { Maya: "u1/j1/t1/cast-1.jpg" }, scenes: { 1: { request: "s1t0" }, 2: { request: "s2t0" }, 3: { request: "s3t0" } }, submitted_at: new Date().toISOString() }), H.h);
   assert.equal(r, "done");
   assert.equal(H.calls.filter((c) => c.startsWith("POST")).length, 0);
 });
 
-test("a scene that fails fails the run (refunded through studioFail); nothing is completed", async () => {
+test("a refused scene is filmed again, reworded, and the episode still completes", async () => {
   const { sb, completes } = fakeSb({ assets: [{ id: "a-leo", kind: "image", status: "ready", object_key: "u1/leo.jpg" }] });
-  const H = hooks({ failScene: 2 });
+  const H = hooks({ refuse: { 1: 1 } });
   const r = await runDramaJob(sb, deps(), job(), H.h);
-  assert.equal(r, "failed"); assert.equal(completes.length, 0); assert.equal(H.fails[0].code, "recast_failed");
+  assert.equal(r, "done"); assert.equal(completes.length, 1);
+  assert.ok(H.calls.some((c) => c.startsWith("POST") && c.endsWith("j1-scene-1-r1")), "the retake has its own idempotency key");
+  assert.equal(H.calls.filter((c) => c.startsWith("POST")).length, 4);
+});
+
+test("a scene refused on every take fails the run (refunded) only after the others finished and were booked", async () => {
+  const { sb, completes } = fakeSb({ assets: [{ id: "a-leo", kind: "image", status: "ready", object_key: "u1/leo.jpg" }] });
+  const H = hooks({ refuse: { 2: Infinity } });
+  const r = await runDramaJob(sb, deps(), job(), H.h);
+  assert.equal(r, "failed"); assert.equal(completes.length, 0); assert.equal(H.fails[0].code, "recast_nsfw");
+  assert.equal(H.calls.filter((c) => c.startsWith("POST")).length, 3 + 2, "3 scenes + 2 retakes of scene 2");
+  assert.ok(H.progress.scenes["1"].booked && H.progress.scenes["3"].booked, "the scenes that finished are in the ledger");
+  assert.equal(H.progress.scenes["2"].dead, "recast_nsfw");
 });
