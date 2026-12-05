@@ -29,6 +29,8 @@ import { presetById, presetChoices, presetRequest, presetsOffered, publicPreset,
 import { lookQuoteRequest, ProductError } from "./studio-products.js";
 import { hookQuoteRequest, HookError } from "./studio-hooks.js";
 import { quoteAd, AdError } from "./studio-ads.js";
+import { quoteDrama } from "./studio-drama-run.js";
+import { DramaError } from "./studio-drama.js";
 import { characterQuoteRequest, shopQuoteRequest, shopStudioEnabled, shopStudioOpen, ShopStudioError } from "./studio-tiktok-shop.js";
 import { LookError } from "./studio-product-looks.js";
 import { randomUUID } from "node:crypto";
@@ -180,7 +182,9 @@ export function toolsEnabled(env: Record<string, string | undefined> = process.e
     // it while the model is admins-only (the app shows a gated tool to admins)
     image: imageStudioOn(env, false),
     // Clone (copy a video with your own people, outfits, products, places): admins see it always; everyone once STUDIO_CLONE_OPEN
-    clone: /^(1|true|yes|on)$/i.test(String(env.STUDIO_CLONE_OPEN ?? "")) };
+    clone: /^(1|true|yes|on)$/i.test(String(env.STUDIO_CLONE_OPEN ?? "")),
+    // Cliffhanger (studio-drama-run.ts): on for everyone once STUDIO_DRAMA_ENABLED and STUDIO_DRAMA_OPEN; admins see it while only enabled
+    drama: /^true$/i.test(String(env.STUDIO_DRAMA_ENABLED ?? "")) && /^true$/i.test(String(env.STUDIO_DRAMA_OPEN ?? "")) };
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -676,7 +680,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
   if (deps.stripe === undefined && env.STRIPE_SECRET_KEY && env.STUDIO_AUTO_TOPUP !== "off") startAutoTopUpLoop(sbFn, stripeOrNull, log);
   const userId = (req: Request): string | null => (req.auth && "user_id" in req.auth ? req.auth.user_id : null);
   const fail = (res: Response, e: any) => {
-    if (e instanceof StudioError || e instanceof InstrumentError || e instanceof PresetError || e instanceof LookError || e instanceof ProductError || e instanceof HookError || e instanceof AdError || e instanceof ShopStudioError || e instanceof ClipsError || e instanceof KageError || e instanceof KageMotionError || e instanceof StoryError || e instanceof LongformError || e instanceof MotivationError) return res.status(e.status).json({ error: e.code, detail: e.message });
+    if (e instanceof StudioError || e instanceof InstrumentError || e instanceof PresetError || e instanceof LookError || e instanceof ProductError || e instanceof HookError || e instanceof AdError || e instanceof DramaError || e instanceof ShopStudioError || e instanceof ClipsError || e instanceof KageError || e instanceof KageMotionError || e instanceof StoryError || e instanceof LongformError || e instanceof MotivationError) return res.status(e.status).json({ error: e.code, detail: e.message });
     const msg = String(e?.message ?? e);
     const named = msg.match(/\b(subscription_required|insufficient_credits|too_many_jobs|asset_not_ready|job_not_found|job_not_cancelable|promo_unknown|promo_expired|promo_exhausted|promo_already_used|invalid_credits|member_limit_reached)\b/);
     // the no-plan answer carries words too: build 12 of the iPhone app shows `detail` under the button as it is
@@ -1341,6 +1345,8 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       // a preset: its recipe fills the request; the job keeps the preset's id and only what the person chose
       // a full ad (studio-ads.ts): the pieces already made, cut together on our side; only its music is priced
       if (body?.options?.ad != null) return (await quoteAd(sb, u, body.options.ad, PLANS, { admin: !!o.owner })) as any;
+      // a Cliffhanger episode (studio-drama-run.ts): priced from its length and cast, admins only until STUDIO_DRAMA_OPEN
+      if (body?.options?.drama != null) return (await quoteDrama(sb, u, body.options.drama, PLANS, { admin: !!o.owner, env })) as any;
       // a product look (studio-product-looks.ts) or a hook (studio-hooks.ts): the same path, the recipe joins at run time
       // a TikTok Shop video (studio-tiktok-shop.ts): the plan's variant becomes our prompt on the server
       if (body?.options?.shop != null) {
