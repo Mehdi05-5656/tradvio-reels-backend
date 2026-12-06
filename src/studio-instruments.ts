@@ -31,6 +31,7 @@ import { presetChoices, withRecipe, type Preset } from "./studio-presets.js";
 import { withLookRecipe } from "./studio-product-looks.js";
 import { finishLookVideo } from "./studio-products.js";
 import { checkShopSpeech, finishShopVideo } from "./studio-tiktok-shop.js";
+import { checkShopFaces } from "./studio-shop-reference.js";
 import { addHookVoice, hookStillRecipe, restoreHookVoice, withHookRecipe } from "./studio-hooks.js";
 import { runAdJob } from "./studio-ads.js";
 import { runDramaJob } from "./studio-drama-run.js";
@@ -304,6 +305,7 @@ export type InstrumentDeps = { fetch?: typeof fetch; env?: Record<string, string
   hookVoice?: (sb: any, deps: any, job: any, body: Record<string, any>) => Promise<void>;
   finishShop?: (deps: any, job: any, file: string, seconds: number) => Promise<boolean>;
   shopSpeech?: (deps: any, job: any, file: string, seconds: number) => Promise<{ ok: boolean; heard: string; fixed?: string | null } | null>;
+  shopFaces?: (deps: any, videoUrl: string, userId: string) => Promise<{ ok: boolean; inset: boolean; problem: string } | null>;
   restoreVoice?: (sb: any, deps: any, job: any, file: string) => Promise<unknown>;
   holdTo?: (file: string, seconds: number, target: number) => Promise<void>;
   reframe?: (take: string, box: any, frame: string | null, seconds: number) => Promise<void>;
@@ -486,21 +488,18 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
     let requestId: string | null = job.progress?.request_id ?? null;
     if (!requestId) {
       await renew(sb, job, { done: 0, total: 1, note: "Preparing your files" });
-      const ids = inputAssetIds(o.inputs ?? {});
-      const urls = new Map<string, string>();
-      if (ids.length) {
-        const a = await sb.from("studio_assets").select("id,object_key,kind,status").eq("user_id", job.user_id).in("id", ids);
-        if (a.error) throw a.error;
-        for (const id of ids) {
-          const row = (a.data ?? []).find((x: any) => x.id === id);
-          if (!row || row.status !== "ready") throw new RecastError("source_missing");
-          const s = await sb.storage.from("studio-uploads").createSignedUrl(row.object_key, 7200);
-          if (s.error || !s.data) throw s.error ?? new RecastError("source_missing");
-          urls.set(id, s.data.signedUrl);
-        }
+      // a TikTok Shop video already moved to its plain version (a refusal, then a restart): it stays plain
+      const plain = !!(o.shop && job.progress?.fallback && o.shop.fallback_params);
+      const inputs = plain ? withoutVideo(o.inputs ?? {}) : (o.inputs ?? {});
+      const urls = await signInputs(sb, job, inputAssetIds(inputs));
+      // a winner whose face was covered (studio-shop-reference.ts): the covered copy goes in its place
+      if (o.shop?.covered_key && !plain) {
+        const vid = (Array.isArray(o.inputs?.video_urls) ? o.inputs.video_urls : [])[0];
+        const c = await sb.storage.from("studio-uploads").createSignedUrl(String(o.shop.covered_key), 7200);
+        if (vid && !c.error && c.data) urls.set(vid, c.data.signedUrl);
       }
       // a preset's recipe is ours and stays on the server: the job keeps only what the person chose, the recipe joins here
-      const body = buildBody(o.shop ? (o.shop.params ?? {}) : o.look ? withLookRecipe(o.look, o.params ?? {}) : o.hook ? withHookRecipe(o.hook, o.params ?? {}) : o.hook_still ? hookStillRecipe(o.hook_still, o.params?.setting ?? "") : withRecipe(o.preset, o.params ?? {}), o.inputs ?? {}, (id) => urls.get(id) ?? "");
+      const body = buildBody(o.shop ? ((plain ? o.shop.fallback_params : o.shop.params) ?? {}) : o.look ? withLookRecipe(o.look, o.params ?? {}) : o.hook ? withHookRecipe(o.hook, o.params ?? {}) : o.hook_still ? hookStillRecipe(o.hook_still, o.params?.setting ?? "") : withRecipe(o.preset, o.params ?? {}), inputs, (id) => urls.get(id) ?? "");
       // a hook: the line in the character's voice joins the request (studio-hooks.ts)
       if (o.hook) { await renew(sb, job, { note: "Recording the voice" }); await (deps.hookVoice ?? addHookVoice)(sb, deps, job, body); }
       await renew(sb, job, { note: "Sending the request to the renderer" });
@@ -520,7 +519,21 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
         log(`[instrument] submitted ${JSON.stringify({ job: job.id, endpoint: inst.id, request: requestId })}`);
       }
     }
-    const started = Date.parse(job.progress?.submitted_at ?? "") || now();
+    let started = Date.parse(job.progress?.submitted_at ?? "") || now();
+    // TikTok Shop: the video once more without the reference, when the renderer refused the reference or the face did
+    // not come out clear (studio-shop-reference.ts). Once per job; the person pays what a video without it costs.
+    const canPlain = () => !!(o.shop?.fallback_params && !job.progress?.fallback);
+    const makePlain = async (why: string, detail: string) => {
+      const inputs = withoutVideo(o.inputs ?? {});
+      const urls = await signInputs(sb, job, inputAssetIds(inputs));
+      const body = buildBody(o.shop.fallback_params, inputs, (id) => urls.get(id) ?? "");
+      await renew(sb, job, { fallback: why, note: "Making it again without the reference video" });
+      const r = await hf(deps, `/${apiPath(inst)}`, { method: "POST", body: JSON.stringify(body), idempotency: `${job.id}-plain` });
+      if ((r.status !== 200 && r.status !== 201 && r.status !== 202) || !r.body?.request_id) throw new RecastError("shop_refused", `plain ${r.status}: ${JSON.stringify(r.body).slice(0, 200)}`);
+      requestId = String(r.body.request_id); started = now();
+      await renew(sb, job, { request_id: requestId, submitted_at: new Date(started).toISOString(), note: "In the renderer's queue" });
+      log(`[tiktok-shop] reference fallback ${JSON.stringify({ job: job.id, why, covered: !!o.shop?.covered_key, detail: detail.slice(0, 200), request: requestId })}`);
+    };
     let result: any = null;
     for (;;) {
       if (now() - started > MAX_WAIT_MS) throw new RecastError("recast_timeout");
@@ -544,6 +557,14 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
       catch (e: any) { if (e instanceof RecastError && e.retry) { await renew(sb, job, { note: "Waiting for the renderer" }); await sleep(POLL_MS); continue; } throw e; }
       const status = String(st.body?.status ?? "unknown").toLowerCase();
       if (status === "completed") {
+        // a covered winner: the new face must be clear, else the plain version (the render is paid either way)
+        let faceBad: string | null = null;
+        if (job.options?.shop?.covered_key && canPlain()) {
+          const first = outputUrls(st.body).videos[0];
+          const f = first ? await (deps.shopFaces ?? checkShopFaces)({ env: deps.env, log, fetch: deps.fetch }, first, job.user_id) : null;
+          if (f && !f.ok) faceBad = f.problem || "the face did not come out clear";
+          if (f) await renew(sb, job, { face_check: { ok: f.ok, inset: f.inset, problem: f.problem } });
+        }
         result = st.body;
         // the cost ledger (audit Nov 24 2026: instruments wrote no row): what Higgsfield billed when the status says,
         // else its estimate at quote time, else our rate table. Failed and moderated renders are not billed.
@@ -556,10 +577,13 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
             usd, basis: billed != null ? "metered" : Number.isFinite(est) && est > 0 ? "list" : "estimated", ref: `higgsfield:${requestId}`, note: billed != null ? null : Number.isFinite(est) && est > 0 ? "Higgsfield's estimate at quote time" : "our rate table" });
           await renew(sb, job, { cost_booked: requestId });
         }
+        if (faceBad) { await makePlain("face", faceBad); continue; }
         break;
       }
       if (status === "failed" || status === "nsfw" || status === "canceled" || status === "cancelled") {
         log(`[instrument] ${status} ${JSON.stringify({ job: job.id, request: requestId, detail: JSON.stringify(st.body).slice(0, 300) })}`);
+        if ((status === "failed" || status === "nsfw") && canPlain()) { await makePlain(status, String(st.body?.error ?? "")); continue; }
+        if (o.shop && job.progress?.fallback) throw new RecastError("shop_refused");
         throw new RecastError(status === "nsfw" ? "recast_nsfw" : status === "failed" ? "recast_failed" : "recast_canceled");
       }
       await renew(sb, job, { note: inst.output === "image" ? "Drawing" : "Rendering" });
@@ -634,7 +658,7 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
     }
     // What was reserved is what the estimate priced; Higgsfield bills that request, so it is what we charge.
     // A product look whose clip changed the product or its label is on us (studio-products.ts).
-    const charged = creditsCharged(o, lookChecks, job.credits_reserved);
+    const charged = creditsCharged(o, lookChecks, job.credits_reserved, !!job.progress?.fallback);
     try {
       const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: charged });
       if (done.error) throw done.error;
@@ -655,9 +679,35 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
 /** What a finished instrument job is charged: what was reserved. A product look whose clip changed the product is on us.
  *  TikTok Shop videos are always charged (owner, Dec 1 2026: "we do NOT offer that ... cost is too much right now to just
  *  take the hit"); their checks still run (stray speech replaced, the result kept on the output) but free nothing. */
-export function creditsCharged(o: any, checks: Array<{ ok?: boolean }>, reserved: number): number {
+export function creditsCharged(o: any, checks: Array<{ ok?: boolean }>, reserved: number, plain = false): number {
   const onUs = !!o?.look && !o?.shop && checks.some((c) => c.ok === false);
-  return onUs ? 0 : Math.min(reserved, Math.max(1, Number(reserved)));
+  if (onUs) return 0;
+  // a TikTok Shop video made without the reference after a refusal: what a video without it costs
+  const plainCredits = Number(o?.shop?.fallback_credits);
+  if (plain && o?.shop && Number.isFinite(plainCredits) && plainCredits > 0) return Math.min(reserved, plainCredits);
+  return Math.min(reserved, Math.max(1, Number(reserved)));
+}
+
+/** The request's inputs without the reference video. */
+export function withoutVideo(inputs: Record<string, any>): Record<string, any> {
+  const { video_urls: _v, ...rest } = inputs ?? {};
+  return rest;
+}
+
+/** Signed links for the person's assets used as inputs (all must be ready). */
+async function signInputs(sb: SupabaseClient, job: Job, ids: string[]): Promise<Map<string, string>> {
+  const urls = new Map<string, string>();
+  if (!ids.length) return urls;
+  const a = await sb.from("studio_assets").select("id,object_key,kind,status").eq("user_id", job.user_id).in("id", ids);
+  if (a.error) throw a.error;
+  for (const id of ids) {
+    const row = (a.data ?? []).find((x: any) => x.id === id);
+    if (!row || row.status !== "ready") throw new RecastError("source_missing");
+    const s = await sb.storage.from("studio-uploads").createSignedUrl(row.object_key, 7200);
+    if (s.error || !s.data) throw s.error ?? new RecastError("source_missing");
+    urls.set(id, s.data.signedUrl);
+  }
+  return urls;
 }
 
 /** How many instrument jobs one server runs at once, and how often it looks for the next one. STUDIO_INSTRUMENT_PARALLEL

@@ -32,7 +32,7 @@ import { quoteAd, AdError } from "./studio-ads.js";
 import { quoteDrama } from "./studio-drama-run.js";
 import { quoteDramaJoin, quoteDramaScene } from "./studio-drama-studio.js";
 import { DramaError } from "./studio-drama.js";
-import { characterQuoteRequest, shopQuoteRequest, shopStudioEnabled, shopStudioOpen, ShopStudioError } from "./studio-tiktok-shop.js";
+import { characterQuoteRequest, shopPrice, shopQuoteRequest, shopStudioEnabled, shopStudioOpen, ShopStudioError } from "./studio-tiktok-shop.js";
 import { LookError } from "./studio-product-looks.js";
 import { randomUUID } from "node:crypto";
 import { receiptFromEvent, sendReceipt } from "./studio-receipts.js";
@@ -1354,10 +1354,12 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       // a TikTok Shop video (studio-tiktok-shop.ts): the plan's variant becomes our prompt on the server
       if (body?.options?.shop != null) {
         if (!shopStudioEnabled(env) || (!shopStudioOpen(env) && !o.owner)) throw new StudioError("tool_unknown", "That tool is not offered", 404);
-        const l = await shopQuoteRequest(sb, u, body.options);
+        const l = await shopQuoteRequest(sb, u, body.options, { env, log });
         const q: InstrumentQuote = await quoteInstrument({ env, log }, PLANS, l.req, resolveAssets(sb, u), { preview: true });
         const { params: _full, ...rest } = q.options;
         q.options = { ...rest, ...l.keep } as any;
+        // a video made without the reference after a refusal costs the person what one without it costs (never more)
+        if ((l.keep.shop as any).fallback_params) (q.options as any).shop.fallback_credits = Math.min(q.credits, shopPrice(PLANS, l.quality, l.run.seconds, false, env).credits);
         q.summary = `${l.format.title} · ${l.facts.name} · ${l.run.seconds} s · ${l.quality.title}`;
         return q;
       }

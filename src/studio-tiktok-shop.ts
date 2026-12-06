@@ -39,6 +39,7 @@ import { imageSize, productImages, readTikTokProduct, resolveTikTokShopLink, tik
 import { instrumentCredits, listPrice, MAX_PROMPT } from "./studio-instruments.js";
 import { safeUrl } from "./text-bot/intake.js";
 import { command } from "./video-render.js";
+import { castAsset, castLike, placeholderLine, prepareReference, prepareReferenceWithin, type RefDeps } from "./studio-shop-reference.js";
 import { assFilter } from "./studio-caption-video.js";
 import { OVERHEAD, type PlanLike } from "./studio-pricing.js";
 
@@ -595,7 +596,7 @@ export function cleanRun(raw: any): ShopRun {
   return { product: String(o.product), format: format.id, quality: qualityById(o.quality).id, seconds, variant: cleanVariant(o.variant, seconds, format), source, closer: !!o.closer && !!source, cast: format.hands ? null : cast, text: o.text === true, label: o.label === true };
 }
 /** The request for the instrument quote, and what the job keeps (the runner rebuilds the body from `shop.params`). */
-export async function shopQuoteRequest(sb: SupabaseClient, u: string, options: any) {
+export async function shopQuoteRequest(sb: SupabaseClient, u: string, options: any, deps: RefDeps = {}) {
   const run = cleanRun(options?.shop);
   const format = formatById(run.format)!, quality = qualityById(run.quality);
   const a = await sb.from("studio_assets").select("id,probe,kind,status").eq("id", run.product).eq("user_id", u).maybeSingle();
@@ -606,15 +607,34 @@ export async function shopQuoteRequest(sb: SupabaseClient, u: string, options: a
   // the page says so beside the choice and lets the person decide (owner rule, Nov 26 2026: inform, don't block)
   const kit = a.data.probe.shop_kit ?? {};
   const refs = [...new Set([run.product, ...((Array.isArray(kit.refs) ? kit.refs : []) as string[])].filter((x) => UUID_RE.test(String(x))))].slice(0, SHOP_LIMITS.refs);
+  // a winner sent as the reference: its real face is never sent (studio-shop-reference.ts). A face in it is covered, the
+  // video gets a face picture (the person picked, else a Cast member like the original) and the placeholder line.
+  let covered: string | null = null, autoCast: string | null = null;
+  if (run.closer && run.source) {
+    const scan = await prepareReferenceWithin(sb, deps, u, run.source);
+    if (scan?.faces && scan.covered_key) {
+      const person = run.variant.person !== "hands only";
+      if (person && !run.cast) {
+        const c = castLike(run.variant.person, run.source);
+        if (c) { try { run.cast = await castAsset(sb, u, c, deps.fetch ?? fetch); autoCast = c.id; } catch (e: any) { deps.log?.(`[tiktok-shop] cast picture failed ${String(e?.message ?? e).slice(0, 120)}`); } }
+      }
+      if (!person || run.cast) covered = scan.covered_key;
+    }
+  }
   const images = run.cast ? [run.cast, ...refs].slice(0, 9) : refs;
   const inputs: Record<string, string[]> = { image_urls: images };
   if (run.closer && run.source) inputs.video_urls = [run.source];
-  const prompt = compilePrompt(run.variant, facts, format, run.seconds, { remake: format.id === "remake", withVideo: !!inputs.video_urls, cast: !!run.cast, refs: refs.length });
+  const shape = { remake: format.id === "remake", cast: !!run.cast, refs: refs.length };
+  const line = covered ? placeholderLine(!!run.cast) : null;
+  const body = compilePrompt(run.variant, facts, format, run.seconds, { ...shape, withVideo: !!inputs.video_urls }, line ? MAX_PROMPT - line.length - 2 : MAX_PROMPT);
+  const prompt = line ? `${line}\n\n${body}` : body;
   const params = { prompt, duration: run.seconds, resolution: quality.resolution, aspect_ratio: "9:16", generate_audio: true };
+  // the same video without the reference, ready for the rare refusal (the runner sends it once, studio-instruments.ts)
+  const fallback_params = inputs.video_urls ? { ...params, prompt: compilePrompt(run.variant, facts, format, run.seconds, { ...shape, withVideo: false }) } : undefined;
   return {
     run, format, quality, facts,
     req: { endpoint: quality.endpoint, params, inputs },
-    keep: { shop: { ...run, params, title: run.variant.title }, product: run.product, look_title: `${format.title}: ${run.variant.title}`.slice(0, 60) },
+    keep: { shop: { ...run, params, title: run.variant.title, ...(fallback_params ? { fallback_params } : {}), ...(covered ? { covered_key: covered } : {}), ...(autoCast ? { auto_cast: autoCast } : {}) }, product: run.product, look_title: `${format.title}: ${run.variant.title}`.slice(0, 60) },
   };
 }
 
@@ -929,6 +949,18 @@ export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, pla
       const row = await sb.from("studio_assets").select("id,name,object_key,probe").eq("id", a.asset_id).eq("user_id", u).maybeSingle();
       const s = row.data ? await sb.storage.from("studio-uploads").createSignedUrl(row.data.object_key, 3600) : null;
       res.status(201).json({ source: { id: a.asset_id, url: s?.data?.signedUrl ?? null, seconds: Number(row.data?.probe?.duration) || a.seconds || null, from: url } });
+      // read for faces now, so the video can start at once (studio-shop-reference.ts)
+      void prepareReference(sb, d, u, a.asset_id).catch(() => undefined);
+    } catch (e) { fail(res, e); }
+  });
+
+  // a dropped winner: read for faces right after its upload (the page calls this; the video waits for it otherwise)
+  app.post("/api/studio/tiktok-shop/reference/:id/prepare", async (req, res) => {
+    const u = await paid(req, res); if (!u) return;
+    try {
+      if (!UUID_RE.test(req.params.id)) throw new ShopStudioError("shop_source_missing", "That video is not in your library yet", 404);
+      const scan = await prepareReference(sbFn(), d, u, req.params.id);
+      res.json({ faces: scan?.faces ?? null, covered: !!scan?.covered_key });
     } catch (e) { fail(res, e); }
   });
 
