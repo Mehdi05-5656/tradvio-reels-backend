@@ -35,6 +35,8 @@ export function accountAccess(sbFn: () => SupabaseClient) {
     if ((path === "/api/studio/app-config" || path === "/api/studio/app-return") && ["GET", "HEAD"].includes(req.method)) return next();
     // So is the instrument catalog: the models on offer, their settings and price hints, nothing per person.
     if (path === "/api/studio/instruments" && ["GET", "HEAD"].includes(req.method)) return next();
+    // and the trending order of the features (studio-trending.ts): an order of page names, no counts, nothing per person
+    if (path === "/api/studio/trending" && ["GET", "HEAD"].includes(req.method)) return next();
     if (!req.auth) {
       // the Clone8 connector: a chat app learns from this header where people sign in (docs/mcp/PLAN.md)
       const challenge = path === MCP_PATH ? mcpChallenge(req) : null; if (challenge) res.setHeader("WWW-Authenticate", challenge);
