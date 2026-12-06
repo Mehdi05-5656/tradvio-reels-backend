@@ -71,18 +71,16 @@ const KIND_SUMMARY: Record<InstrumentKind, string> = {
 const VENDOR_PATH = /^higgsfield(?:-ai)?\//;
 const VENDOR_TEXT = /higgsfiel|documentation index|llms\.txt|https?:\/\//i;
 const DEV_NOTE = /higgsfiel|https?:\/\/|\b(GET|POST) \/|endpoint|integration|preset\\?_id|UUID/i;
-// The supplier's own model names are its brand: a person sees ours (owner, Nov 28 2026, UI audit). Internal code and
-// the HTTP calls keep the real paths; only the family and title a person or Claude reads change.
-export const OWN_NAMES: Record<string, string> = {
-  "Cinema Studio 4.0": "Clone8 Director", "Soul 2": "Clone8 Portrait", "Soul Cinema": "Clone8 Film Still", "Soul": "Clone8 Portrait Classic",
-  "Marketing Studio Image": "Clone8 Campaign", "Ads Studio": "Clone8 Ad Maker",
-};
+// Model names are shown as they are (owner rule Dec 6 2026: "as long as it doesn't say Higgsfield, just the model's
+// name"); before that the platform's own models were renamed Clone8 Director / Portrait / Film Still / Campaign. The
+// platform itself is never named: its own models show no maker. Kept as a map for any future rename.
+export const OWN_NAMES: Record<string, string> = {};
 const ownTitle = (m: Instrument, name: string) => `${name}${m.title.includes(" — ") ? ` — ${m.title.split(" — ").slice(1).join(" — ")}` : ""}`;
 export function cleanInstrument(m: Instrument): Instrument {
   const own = OWN_NAMES[m.family];
   return {
     ...m, ...(own ? { family: own, title: ownTitle(m, own) } : {}), id: VENDOR_PATH.test(m.id) ? m.id.replace(VENDOR_PATH, "clone8/") : m.id, api_path: m.api_path ?? m.id,
-    provider: /higgsfield/i.test(m.provider) ? "Clone8" : m.provider, summary: !m.summary || VENDOR_TEXT.test(m.summary) ? KIND_SUMMARY[m.kind] : m.summary,
+    provider: /higgsfield/i.test(m.provider) ? "" : m.provider, summary: !m.summary || VENDOR_TEXT.test(m.summary) ? KIND_SUMMARY[m.kind] : m.summary,
     notes: m.notes.filter((n) => !DEV_NOTE.test(n)), docs: "",
   };
 }
@@ -768,6 +766,6 @@ export function publicInstrument(inst: Instrument, env: Record<string, string | 
   const unitUsd = price ? ((price as any).by_resolution?.[String(inst.schema?.properties?.resolution?.default ?? "")] ?? price.usd) : 0;
   const hint = price && plans.length ? { per: price.per, credits: instrumentCredits(unitUsd, plans, env, { inst, seconds: inst.output === "video" && !inst.pricing ? 1 : null }), unit: unitLabel(inst) } : null;
   // the provider is ours to know; the person sees a Clone8 family
-  return { id: inst.id, title: inst.title, family: inst.family, provider: inst.provider === "elevenlabs" ? "Clone8" : inst.provider, kind: inst.kind, kind_label: KIND_LABEL[inst.kind], output: inst.output, summary: inst.summary, notes: inst.notes.slice(0, 6), fields, media, docs: null, price_hint: hint,
+  return { id: inst.id, title: inst.title, family: inst.family, provider: inst.provider === "elevenlabs" ? "ElevenLabs" : inst.provider, kind: inst.kind, kind_label: KIND_LABEL[inst.kind], output: inst.output, summary: inst.summary, notes: inst.notes.slice(0, 6), fields, media, docs: null, price_hint: hint,
     added: inst.added ?? null, preview: !!inst.preview };
 }
