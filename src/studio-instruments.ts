@@ -20,7 +20,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import catalogJson from "./data/higgsfield-catalog.json";
 import elevenJson from "./data/eleven-catalog.json";
 import falJson from "./data/fal-catalog.json";
-import { falBody, falEnabled, falPoll, falSize, falSubmit, FalSizeError } from "./studio-fal.js";
+import { falCheck, falEnabled, falPoll, falRequest, falSubmit, FalSizeError } from "./studio-fal.js";
 import { elevenEnabled, runElevenJob } from "./studio-eleven.js";
 import { HF_BASE, billedUsdOf, higgsfieldAuth, RecastError, makePoster, probeSeconds } from "./studio-recast.js";
 import { toJpeg } from "./studio-characters.js";
@@ -256,6 +256,15 @@ export const LIST_PRICES: Record<string, UnitPrice> = {
   "kling-video/v2.5-turbo/standard": { per: "second", usd: 0.0315 }, "kling-video/v2.5-turbo/pro": { per: "second", usd: 0.0525 },
   // Seedream 5.5 on the second picture host (studio-fal.ts): by size, per picture (host model page, Dec 4 2026)
   "bytedance/seedream/v5.5": { per: "image", usd: 0.0525, by_resolution: { "1k": 0.03, "1.5k": 0.03, "2k": 0.0525, "4k": 0.1185 } },
+  // Dec 6 2026, the second host's model pages (docs/model-launches/PLAN.md): Nano Banana Pro $0.15 a picture (4K
+  // twice); GPT Image 2.6 is metered by tokens, so the table holds a safe per-picture figure by quality until the first
+  // runs are measured; Veo 3.1 with sound per second ($0.15 Fast at 720p/1080p, $0.35 at 4K; Lite $0.05 at 720p, $0.08
+  // at 1080p); Gemini Omni Flash 1.2 per second by size (sound included) plus a few input tokens.
+  "fal-ai/nano-banana-pro": { per: "image", usd: 0.15, by_resolution: { "1K": 0.15, "2K": 0.15, "4K": 0.30 } },
+  "openai/gpt-image-2.6": { per: "image", usd: 0.2, by_mode: { low: 0.03, medium: 0.08, high: 0.2 } },
+  "fal-ai/veo3.1/fast": { per: "second", usd: 0.15, by_resolution: { "720p": 0.15, "1080p": 0.15, "4k": 0.35 } },
+  "fal-ai/veo3.1/lite": { per: "second", usd: 0.05, by_resolution: { "720p": 0.05, "1080p": 0.08 } },
+  "google/gemini-omni-flash/v1.2": { per: "second", usd: 0.085, by_resolution: { "360p": 0.03, "720p": 0.085, "1080p": 0.126, "4k": 0.25 } },
   "bytedance/seedream/v5.0/pro": { per: "image", usd: 0.108, by_resolution: { "1k": 0.054, "1.5k": 0.054, "2k": 0.108 } },
   "minimax/h3-highspeed": { per: "second", usd: 0.06, by_resolution: { "480P": 0.04, "768P": 0.06 } },
   "minimax/h3-highspeed/reference-to-video": { per: "second", usd: 0.12, by_resolution: { "480P": 0.08, "768P": 0.12 } },
@@ -288,7 +297,7 @@ export function tableUsd(inst: Instrument, params: Record<string, any>, sourceSe
   const p = listPrice(apiPath(inst));
   if (!p) return null;
   const size = String(params.resolution ?? inst.schema?.properties?.resolution?.default ?? "");
-  const mode = String(params.mode ?? inst.schema?.properties?.mode?.default ?? "");
+  const mode = String(params.mode ?? params.quality ?? inst.schema?.properties?.mode?.default ?? inst.schema?.properties?.quality?.default ?? "");
   const rate = (opts.videoInput ? p.with_video?.[size] : undefined) ?? p.by_mode?.[mode] ?? p.by_resolution?.[size] ?? p.usd;
   return rate * tableUnits(inst, params, sourceSeconds);
 }
@@ -416,7 +425,7 @@ export async function quoteInstrument(deps: InstrumentDeps, plans: PlanLike[], r
       if (a.kind !== kind) throw new InstrumentError("input_kind", `${field} needs ${kind === "image" ? "a picture" : "a video"}`);
     }
   }
-  if (inst.host === "fal") { try { falSize(params.resolution, params.aspect_ratio ?? (inst.media_fields.image_urls ? "auto" : "1:1")); } catch (e) { if (e instanceof FalSizeError) throw new InstrumentError("param_invalid", e.message); throw e; } }
+  if (inst.host === "fal") { try { falCheck(apiPath(inst), params, ([] as string[]).concat(inputs.image_urls ?? []).length > 0 || !!inst.media_fields.image_urls); } catch (e) { if (e instanceof FalSizeError) throw new InstrumentError("param_invalid", e.message); throw e; } }
   const body = buildBody(params, inputs, (id) => assets.get(id)?.url ?? "");
   const sourceSeconds = Math.max(0, ...ids.map((id) => assets.get(id)?.seconds ?? 0)) || null;
   const units = tableUnits(inst, params, sourceSeconds);
@@ -504,8 +513,9 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
       if (o.hook) { await renew(sb, job, { note: "Recording the voice" }); await (deps.hookVoice ?? addHookVoice)(sb, deps, job, body); }
       await renew(sb, job, { note: "Sending the request to the renderer" });
       if (inst.host === "fal") {
-        // the second picture host: our form becomes its request (size + shape -> pixels; see-through -> PNG)
-        const fb = falBody(o.params ?? {}, ([] as string[]).concat(o.inputs?.image_urls ?? []).map((id) => urls.get(id) ?? ""));
+        // the second host: our form becomes its request, per model family (studio-fal.ts falRequest)
+        const media = Object.fromEntries(Object.keys(inst.media_fields).map((f) => [f, ([] as string[]).concat(o.inputs?.[f] ?? []).map((id: string) => urls.get(id) ?? "").filter(Boolean)]));
+        const fb = falRequest(apiPath(inst), o.params ?? {}, media);
         const q = await falSubmit(deps.fetch ?? fetch, deps.env ?? process.env, apiPath(inst), fb);
         requestId = q.request_id;
         await renew(sb, job, { request_id: requestId, status_url: q.status_url, response_url: q.response_url, submitted_at: new Date(now()).toISOString(), note: "In the renderer's queue" });
@@ -541,13 +551,13 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
         let p: Awaited<ReturnType<typeof falPoll>>;
         try { p = await falPoll(deps.fetch ?? fetch, deps.env ?? process.env, { status_url: String(job.progress?.status_url ?? ""), response_url: String(job.progress?.response_url ?? "") }); }
         catch (e: any) { if (e instanceof RecastError && e.retry) { await renew(sb, job, { note: "Waiting for the renderer" }); await sleep(POLL_MS); continue; } throw e; }
-        if (p.state === "waiting") { await renew(sb, job, { note: "Drawing" }); await sleep(FAL_POLL_MS); continue; }
+        if (p.state === "waiting") { await renew(sb, job, { note: inst.output === "image" ? "Drawing" : "Rendering" }); await sleep(FAL_POLL_MS); continue; }
         result = p.result;
         // the host bills finished pictures at its published table, which is what the quote priced (cost_usd)
         const o = job.options ?? {}, est = Number(o.cost_usd), table = Number(o.usd), usd = Number.isFinite(est) && est > 0 ? est : Number.isFinite(table) ? table : 0;
         if (usd > 0 && job.progress?.cost_booked !== requestId) {
-          recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "fal", product: String(o.endpoint ?? inst.id), source: "instrument_render", units: { requests: 1, images: Number(o.units) || 1 },
-            usd, basis: "list", ref: `fal:${requestId}`, note: "the host's published per-picture price" });
+          recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "fal", product: String(o.endpoint ?? inst.id), source: "instrument_render", units: { requests: 1, ...(inst.output === "image" ? { images: Number(o.units) || 1 } : { seconds: Number(o.units) || 1 }) },
+            usd, basis: "list", ref: `fal:${requestId}`, note: inst.output === "image" ? "the host's published per-picture price" : "the host's published per-second price" });
           await renew(sb, job, { cost_booked: requestId });
         }
         break;
