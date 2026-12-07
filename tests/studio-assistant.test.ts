@@ -1257,3 +1257,13 @@ test("busy Claude: one retry before an error; the hourly message limit stops a l
   t2.studio_conversations[0].messages.push(...msgs(1, 1000));
   await assert.rejects(checkChatRate(fakeSb(t2), ANN, { STUDIO_CHAT_HOURLY: "10" }), (e: any) => e.code === "chat_rate_limited" && e.status === 429);
 });
+
+test("linking accounts opens Publish on its accounts list (only while posting is on); the paused managed service is never offered", () => {
+  const c = openCard({ social: true }, { page: "connect", fields: {} });
+  assert.equal(c.label, "Link your accounts"); assert.deepEqual(c.fields, {}); assert.match(c.missing.join(), /secure page/);
+  assert.throws(() => openCard({ clips: true }, { page: "connect", fields: {} }), (e: any) => e.code === "open_closed");
+  assert.match(openToolRules({ social: true }).join("\n"), /page connect/);
+  const p = buildSystemPrompt({ tools: ctxFor(null).tools, costs: COSTS, plans: PLANS, env: ENV, styles: STYLES, today: "2026-12-07", user: { plan: "starter", status: "active", balance: 300, parallel_jobs: 1, assets: [], recent_jobs: [] } });
+  assert.doesNotMatch(p, /clone8\.io\/apply|invite-only, by application/);
+  assert.match(p, /managed service is paused[^.]*never offer it/);
+});

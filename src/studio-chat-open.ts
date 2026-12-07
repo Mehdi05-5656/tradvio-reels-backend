@@ -6,7 +6,7 @@
 // or charged here: the page shows the exact price and the person presses Generate there.
 import { randomUUID } from "node:crypto";
 
-export type OpenPage = "clips" | "live" | "town" | "stories" | "motivation" | "image" | "cliffhanger" | "shop" | "remake" | "splitscreen" | "editing" | "captions";
+export type OpenPage = "clips" | "live" | "town" | "stories" | "motivation" | "image" | "cliffhanger" | "shop" | "remake" | "splitscreen" | "editing" | "captions" | "connect";
 export type OpenCard = {
   id: string; page: OpenPage; label: string;
   /** the values the page takes, in the page's own words (the app maps them into its form) */
@@ -23,12 +23,15 @@ type Tools = Record<string, boolean | undefined>;
 const LABEL: Record<OpenPage, string> = {
   clips: "Clips", live: "Live Clips", town: "Block Town story", stories: "Faceless story", motivation: "Motivation video", image: "Create image",
   cliffhanger: "Cliffhanger", shop: "TikTok Shop", remake: "Remake", splitscreen: "Split screen", editing: "Editing Studios", captions: "Captions",
+  connect: "Link your accounts",
 };
 /** Whether this person can use the page now (the same switches the app reads). */
 const OPEN: Record<OpenPage, (t: Tools) => boolean> = {
   clips: (t) => !!t.clips, live: (t) => !!t.live_clips, town: (t) => !!t.story_styles, stories: (t) => !!t.story_explainer, motivation: (t) => !!t.motivation,
   image: (t) => !!t.image, cliffhanger: (t) => !!t.drama, shop: (t) => !!t.tiktok_shop, remake: (t) => !!t.clone, splitscreen: (t) => !!t.splitscreen,
   editing: (t) => !!t.editing_studios, captions: (t) => !!t.captions,
+  // posting to their own socials is on (the chat passes social.enabled in as `social`)
+  connect: (t) => !!t.social,
 };
 export const OPEN_PAGES = Object.keys(LABEL) as OpenPage[];
 export const openPagesFor = (tools: Tools) => OPEN_PAGES.filter((p) => OPEN[p](tools));
@@ -158,6 +161,10 @@ export function openCard(tools: Tools, raw: any, opts: { auto?: boolean } = {}):
       missing.push("who plays each part (the page has the cast)");
       break;
     }
+    case "connect":
+      // the Publish page opens on its accounts list: they link each network once, on the network's own secure page
+      missing.push("each network to link, on its own secure page");
+      break;
     default:
       // pages opened as they are: the person brings the product, the clip or the file there
       missing.push(page === "shop" ? "the product link" : page === "captions" ? "the video" : "the video or picture to start from");
@@ -181,6 +188,7 @@ export function openToolRules(tools: Tools): string[] {
   if (has("motivation")) out.push("- A motivational speech video is page motivation: fields {topic or script (50-290 words), seconds? 30|45|60|90, shape? 9:16|16:9}.");
   if (has("image")) out.push("- A picture is page image: fields {prompt (write a full, vivid prompt from their words), shape? 9:16|2:3|3:4|1:1|4:3|3:2|16:9|21:9, count? 1-6}.");
   if (has("cliffhanger")) out.push("- A short drama episode that ends on a cliffhanger is page cliffhanger: fields {story, vibe? romance|thriller|comedy|horror, length? 30|60|90|120}.");
+  if (has("connect")) out.push("- Linking accounts with no video in mind yet (\"connect my TikTok and Instagram\", \"link my accounts so you can post for me\") is page connect (no fields): Publish opens on its accounts list. Say in one sentence that once linked, you post and schedule for them from the chat. With a video to post, use offer_post instead (its card links accounts first when none are linked).");
   const plain = (["shop", "remake", "splitscreen", "editing", "captions"] as OpenPage[]).filter(has);
   if (plain.length) out.push(`- Pages opened without settings (they bring the product or the file there): ${plain.map((p) => `${p} (${LABEL[p]})`).join(", ")}. Use them when there is no file or link in the chat yet.`);
   return out;

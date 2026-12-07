@@ -899,7 +899,7 @@ export async function runTurn(sb: SupabaseClient, deps: AssistantDeps, convo: Co
           // the first answer in a chat started from the home box opens the page by itself; later ones show the card
           const first = convo.messages.filter((m) => m.role === "user").length === 1;
           try {
-            open = openCard({ ...tools, ...(ctx.tools as any) }, use.input, { auto: first });
+            open = openCard({ ...tools, ...(ctx.tools as any), social: social.enabled }, use.input, { auto: first });
             result = { ok: true, opened: open.label, filled: open.lines, they_choose_on_the_page: open.missing, note: first ? "The page is opening now with these settings." : "A card with an Open button is shown." };
           } catch (e: any) {
             if (!(e instanceof OpenError)) throw e;
