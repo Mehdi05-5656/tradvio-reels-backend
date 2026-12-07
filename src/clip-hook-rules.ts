@@ -19,8 +19,8 @@ export const FAR_EVENTS: Array<{ kind: string; example: string; sound: string }>
   { kind: "meteor", example: "A bright meteor streaks down across the sky, leaving a long thin white smoke trail, and bursts with a flash far away behind the distant buildings.", sound: "a distant sonic boom rumble, far away" },
   { kind: "jets", example: "Two military fighter jets fly fast and low across the sky in the distance, close together, leaving thin vapour trails, and are gone.", sound: "two fighter jets roaring past in the distance" },
   { kind: "rocket", example: "Far away behind the buildings, a rocket lifts off on a bright column of flame and white smoke and climbs into the sky.", sound: "a distant rocket launch rumble, far away" },
-  { kind: "creature", example: "Far away among the distant buildings, a giant creature taller than the towers rises slowly and turns its head.", sound: "a deep distant animal roar echoing between buildings, far away" },
-  { kind: "ufo", example: "In the dark sky far away, a glowing disc hovers and sends a bright beam of light straight down to the horizon.", sound: "a low distant electric hum, far away" },
+  { kind: "creature", example: "Far away among the distant buildings, a giant creature taller than the towers rises, turns its head, and sinks back down out of sight behind them.",sound: "a deep distant animal roar echoing between buildings, far away" },
+  { kind: "ufo", example: "In the dark sky far away, a glowing disc hovers and sends a bright beam of light straight down to the horizon, then the beam cuts out and the disc shoots away out of the picture.",sound: "a low distant electric hum, far away" },
   { kind: "lightning", example: "In the dark night sky, a huge bolt of lightning strikes the horizon far away and lights the clouds around it for a moment.", sound: "a sharp distant thunderclap rolling away" },
 ];
 
@@ -91,7 +91,8 @@ What makes a good event:
 - The others come from: a bright meteor that streaks down and bursts with a flash far away; a rocket lifting off behind the buildings on a column of flame and white smoke; a giant creature rising or walking among the far buildings. Only when the sky is already dark (night): a UFO with a beam of light, or a huge lightning bolt striking a far building or the horizon. Over open sea or a dark empty sky: the meteor, a UFO with a beam, a far-off explosion on the horizon.
 - The event is an object or a burst that sits in ONE part of the far background. It must never need the sky, the weather or the light of the whole scene to change: no storm rolling in, no clouds gathering, no sky turning dark or red, no lightning in a clear daytime sky.
 - Not interesting, do not propose: a plane or helicopter simply passing, a single firework, a shooting star, a bird, a drone. Do not propose a tornado or a waterspout (they come out looking like plain smoke).
-- Each is one or two plain sentences: what it is, where in the far background it happens (name a real feature you can see: "behind the tall grey tower on the left", "above the tree line"), and how it grows, moves or ends within three seconds.
+- Each is one or two plain sentences: what it is, where in the far background it happens (name a real feature you can see: "behind the tall grey tower on the left", "above the tree line"), and how it grows, moves and ENDS within three seconds.
+- It must be over by the end of the three seconds, because the real video takes over there: the fireball has burnt down to thinning smoke, the meteor has burst and gone, the rocket has climbed out of the top of the picture, the creature has sunk back down behind the buildings, the UFO has shot away. Say how it ends. Nothing solid may still be standing in view at the end.
 
 Never: anyone hurt, weapons aimed at people, anything sexual or humiliating, real people or brands, hate or political symbols, anything done to a child, anything on or near the people in the clip, and nothing that reads as a real attack (no plane or missile hitting a building, no shooting, no named landmark destroyed).
 
