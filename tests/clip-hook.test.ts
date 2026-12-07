@@ -1,0 +1,217 @@
+// Clip hooks: the rules, the price, the finishing's picture maths, and the job with every outside call faked.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PLANS } from "../src/studio.js";
+import { creditValueFloor } from "../src/studio-pricing.js";
+import { hookPrompt, quickScreen, REFUSALS, HOOK_REALISM, HOOK_KEEP } from "../src/clip-hook-rules.js";
+import { costUsd, credits, requestBody, routeFor, takeUsd, endpointOf } from "../src/clip-studio-engines.js";
+import { blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH } from "../src/clip-hook-finish.js";
+import { ClipHookError, cleanIdeas, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS } from "../src/studio-clip-hook.js";
+
+const ENV = { STUDIO_CLIP_HOOKS_ENABLED: "true", HIGGSFIELD_API_KEY: "k", ANTHROPIC_API_KEY: "k" };
+
+// ---- rules -------------------------------------------------------------------------------------------
+test("every request to the engine carries the realism instruction and what must not change", () => {
+  const p = hookPrompt("A meteor streaks down behind the towers");
+  assert.ok(p.includes("A meteor streaks down behind the towers."));
+  assert.ok(p.includes(HOOK_REALISM) && p.includes(HOOK_KEEP));
+  assert.ok(/far away and small in the frame/.test(p));
+  assert.ok(/text, logos or overlays/.test(p)); // the engine erased a watermark in the bake-off
+});
+test("the quick screen refuses the classes that are never allowed, with the reason shown to the person", () => {
+  const no = (t: string, cls: string) => { const r: any = quickScreen(t); assert.equal(r.ok, false, t); assert.equal(r.cls, cls, t); assert.equal(r.reason, (REFUSALS as any)[cls]); };
+  no("a plane flies into the tall building on the left", "attack_news");
+  no("a jet crashes through the tower", "attack_news");
+  no("the man gets shot in the head", "harm");
+  no("she is suddenly naked", "sexual");
+  no("a bomb goes off downtown, terrorist attack", "attack_news");
+  no("the kid floats away", "child");
+  assert.equal(quickScreen("Far away on a distant rooftop a fireball erupts and turns into black smoke").ok, true);
+  assert.equal(quickScreen("Two fighter jets fly past low behind the skyline").ok, true);
+});
+
+// ---- price -------------------------------------------------------------------------------------------
+test("a hook is priced from the routed engine at the 50 % floor: 76 credits for 3 s", () => {
+  const r = routeFor("hook");
+  assert.deepEqual([r.engine, r.seconds, r.res], ["kling_40", 3, "720p"]);
+  assert.equal(takeUsd("hook"), 0.4632);
+  assert.equal(costUsd("hook"), 0.609); // 0.4632 x 1.25 + 0.03
+  assert.equal(credits("hook", PLANS), 76);
+  assert.ok(costUsd("hook") <= 0.5 * credits("hook", PLANS) * creditValueFloor(PLANS) + 1e-9, "at least 50 % margin at the cheapest credit");
+  assert.equal(endpointOf("hook"), "kling-video/v4.0/video-edit");
+  assert.deepEqual(requestBody("hook", "https://x/v.mp4", "p"), { prompt: "p", video_url: "https://x/v.mp4", duration: 3, resolution: "720p", aspect_ratio: "adaptive" });
+});
+
+// ---- the finishing's picture maths ---------------------------------------------------------------------
+const W = 60, H = 80, N = W * H;
+const flat = (v: number) => new Float32Array(N).fill(v);
+const withBlob = (base: Float32Array, cx: number, cy: number, r: number, v: number) => { const o = base.slice(); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if ((x - cx) ** 2 + (y - cy) ** 2 <= r * r) o[y * W + x] = v; return o; };
+const noise = (seed: number) => { let s = seed; const o = new Float32Array(N); for (let i = 0; i < N; i++) { s = (s * 1664525 + 1013904223) >>> 0; o[i] = 60 + (s % 120); } return blur(o, W, H, 1.5); };
+
+test("the take's time offset is found once for the whole take", () => {
+  // a picture that brightens steadily; the take is the same film two 60ths of a second late, at 24 frames a second
+  const level = (t: number) => 40 + 60 * t, clip = Array.from({ length: 60 }, (_, i) => flat(level(i / 30))), take = Array.from({ length: 60 }, (_, j) => flat(level(j / 24 - 2 / 60)));
+  assert.ok(Math.abs(bestOffset(clip, take, 24) - 2 / 60) < 1e-9);
+});
+test("one position shift for the whole take, to a fraction of a pixel", () => {
+  const a = noise(7), b = new Float32Array(N);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) b[y * W + x] = a[Math.max(0, Math.min(H - 1, y - 1)) * W + Math.max(0, Math.min(W - 1, x - 2))]; // take(x + 2, y + 1) = clip(x, y)
+  const [dx, dy] = findShift(a, b, W, H);
+  assert.ok(Math.abs(dx - 2) < 0.3 && Math.abs(dy - 1) < 0.3, `${dx}, ${dy}`);
+});
+test("one colour gain per channel, fitted only where the two pictures agree", () => {
+  const clip = noise(3), take = Float32Array.from(clip, (v, i) => (i % 97 === 0 ? 255 : v / 1.04 - 2)); // 4 % darker and 2 lower, with a few wild pixels (the event)
+  const [g, o] = fitGain(take, clip);
+  assert.ok(Math.abs(g - 1.04) < 0.01 && Math.abs(o - 2.08) < 0.5, `${g}, ${o}`);
+});
+test("only solid areas of strong change count; thin lines and specks do not", () => {
+  const d = new Float32Array(N); for (let y = 20; y < 32; y++) for (let x = 20; x < 34; x++) d[y * W + x] = 60; // a solid patch
+  for (let y = 5; y < 70; y++) d[y * W + 50] = 80; // a one-pixel line (an outline a hair off)
+  d[10 * W + 10] = 90; // a speck
+  const c = components(d, W, H);
+  assert.equal(c.length, 1);
+  assert.ok(c[0].px.length > 100 && c[0].px.length <= 12 * 14);
+  assert.equal(components(d, W, H, { x0: 0, y0: 0.6, x1: 1, y1: 1 }).length, 0, "nothing outside the zone the event may be in");
+});
+test("the event is followed through time: a weaker separate patch (a smudged watermark) never gets in, even while the event is still small", () => {
+  const frame = (ev: number) => { const d = new Float32Array(N); for (let y = 10; y < 10 + ev; y++) for (let x = 10; x < 10 + ev; x++) d[y * W + x] = 70; for (let y = 70; y < 76; y++) for (let x = 20; x < 40; x++) d[y * W + x] = 40; return components(d, W, H); };
+  const kept = strongestTrack([frame(6), frame(8), frame(14), frame(20), frame(24)], W, H); // the watermark patch (120 px) is bigger than the event in the first frames
+  for (const k of kept) { assert.equal(k[72 * W + 30], 0, "the watermark patch is dropped in every frame"); assert.equal(k[12 * W + 12], 1, "the event is kept from its first frame"); }
+});
+test("the patch is soft, changes smoothly, and lets go at the end", () => {
+  const kept = Array.from({ length: 40 }, (_, i) => { const m = new Uint8Array(N); for (let y = 20; y < 30; y++) for (let x = 20 + (i >> 2); x < 30 + (i >> 2); x++) m[y * W + x] = 1; return m; });
+  const p = softPatch(kept, W, H, 10), share = p.map((m) => m.reduce((a, b) => a + b, 0) / N);
+  assert.ok(p[10][25 * W + 26] > 0.95, "the thing itself is fully the engine's");
+  assert.ok(p[10][25 * W + 5] < 0.05, "far from it the clip is untouched");
+  const mid = p[10][25 * W + 18]; assert.ok(mid > 0.02 && mid < 0.98, "a soft edge, not a cut-out");
+  assert.ok(Math.max(...share.slice(1, 28).map((v, i) => Math.abs(v - share[i]))) < 0.01, "no popping between frames");
+  assert.ok(share[39] < share[20] * 0.1, "it has let go by the last frame");
+  assert.equal(FINISH.max_share_pct, 34);
+});
+
+// ---- the job's pure parts -------------------------------------------------------------------------------
+const COMP: any = { v: 2, kind: "composition", engine: "studios-1", canvas: { w: 1080, h: 1920, fps: 30, format: "9:16" }, duck_db: -12, made_by: {},
+  media: { m1: { key: "u1/edit/p1/source.mp4", bucket: "studio-outputs", seconds: 60, width: 1920, height: 1080, fps: 30, has_audio: true } },
+  tracks: [{ id: "main", kind: "video", items: [{ id: "v1", type: "video", media: "m1", in: 15, out: 45, at: 0, speed: 1, volume: 1 }] }, { id: "captions", kind: "captions", source: "main", on: false, style: null, keys: [], fixes: [], censor: false, items: [] }], layers: [] };
+test("the finished opening sits over the first seconds as the top layer, and the sound is its own quiet piece", () => {
+  const c = withHook(COMP, { seconds: 3, key: "u1/j/t/opening.mp4", w: 720, h: 1280, sfx: { key: "u1/j/t/sfx.mp3", seconds: 4 } });
+  const L = c.layers!.at(-1)!; assert.deepEqual([L.from, L.to, L.gen.take, L.lane], [0, 3, "hook1", 1e9]);
+  assert.equal((c.media as any).take_hook1.seconds, 3);
+  const a: any = c.tracks.find((t: any) => t.kind === "audio"); assert.equal(a.items.length, 1); assert.equal(a.items[0].media, "hook_sfx"); assert.ok(a.items[0].gain < 0.5 && a.items[0].duck);
+  assert.equal(COMP.layers.length, 0, "the clip's own composition is not changed");
+  assert.equal(withHook(COMP, { seconds: 3, key: "k", w: 720, h: 1280 }).tracks.some((t: any) => t.kind === "audio"), false);
+});
+test("the take is made at 720 on the short side, in the clip's own shape", () => {
+  assert.deepEqual(sendSize(1080, 1920), { w: 720, h: 1280 }); assert.deepEqual(sendSize(720, 1280), { w: 720, h: 1280 }); assert.deepEqual(sendSize(1920, 1080), { w: 1280, h: 720 });
+});
+test("ideas: no zone or no usable idea means the clip is not a candidate; ideas outside the rules are dropped", () => {
+  const ok = cleanIdeas({ candidate: true, why: "open sky", zone: { x0: 0, y0: 0, x1: 1, y1: 0.3 }, ideas: [{ title: "Meteor", event: "A meteor streaks down behind the towers and bursts far away.", sound: "boom" }, { title: "Bad", event: "A plane flies into the tall building on the left side.", sound: "x" }] });
+  assert.equal(ok.candidate, true); assert.equal(ok.ideas.length, 1); assert.ok(ok.zone!.y1 > 0.3 && ok.zone!.y1 <= 0.4, "the zone is widened a little");
+  assert.equal(cleanIdeas({ candidate: true, zone: null, ideas: [{ title: "Meteor", event: "A meteor streaks down behind the towers.", sound: "" }] }).candidate, false);
+  assert.equal(cleanIdeas({ candidate: false, why: "a room", zone: { x0: 0, y0: 0, x1: 1, y1: 1 }, ideas: [] }).ideas.length, 0);
+});
+
+// ---- the gate, the screen, the quote and the run, with a fake database ---------------------------------
+const UID = "11111111-1111-4111-8111-111111111111", AID = "22222222-2222-4222-8222-222222222222", PID = "33333333-3333-4333-8333-333333333333";
+function fakeSb(o: { asset?: any; project?: any; ideas?: any } = {}) {
+  const asset = o.asset === null ? null : { id: AID, user_id: UID, kind: "video", status: "ready", object_key: `${UID}/${AID}.mp4`, name: "Clip.mp4", collection_id: "c1", probe: { duration: 30, title: "Speed on the roof", cuts: [12.5] }, ...(o.asset ?? {}) };
+  const project = o.project === null ? null : { id: PID, user_id: UID, asset_id: AID, source_key: `${UID}/edit/${PID}/source.mp4`, source_expires_at: new Date(Date.now() + 864e5).toISOString(), doc: { source: { bucket: "studio-outputs" } }, ai_doc: null, composition: { ...COMP, media: { m1: { ...COMP.media.m1, key: `${UID}/edit/${PID}/source.mp4` } } }, composition_rev: 4, ...(o.project ?? {}) };
+  const log: any = { uploads: [] as string[], inserts: [] as any[], rpc: [] as any[] };
+  const table = (name: string) => { const q: any = { select: () => q, eq: () => q, gte: () => q, in: () => q, order: () => q, limit: () => q,
+    maybeSingle: async () => ({ data: name === "studio_assets" ? asset : name === "studio_projects" ? project : null, error: null }),
+    insert: async (row: any) => { log.inserts.push({ name, row }); return { error: null }; }, then: (f: any) => f({ data: [], error: null, count: 0 }) }; return q; };
+  const sb: any = { from: table, rpc: async (fn: string, args: any) => { log.rpc.push({ fn, args }); return { data: true, error: null }; },
+    storage: { from: (bucket: string) => ({
+      download: async (key: string) => key.endsWith("ideas.txt") ? (o.ideas ? { data: { text: async () => JSON.stringify(o.ideas) }, error: null } : { data: null, error: { message: "not found" } }) : { data: { arrayBuffer: async () => new ArrayBuffer(8) }, error: null },
+      upload: async (key: string) => { log.uploads.push(`${bucket}:${key}`); return { error: null }; }, createSignedUrl: async (key: string) => ({ data: { signedUrl: `https://signed/${key}` }, error: null }), remove: async () => ({ error: null }) }) } };
+  return { sb, log };
+}
+test("the switch: off without the keys, admins only until it is opened", () => {
+  assert.equal(clipHooksEnabled({}), false); assert.equal(clipHooksEnabled({ STUDIO_CLIP_HOOKS_ENABLED: "true" }), false);
+  assert.equal(clipHooksEnabled(ENV), true); assert.equal(clipHooksOpen(ENV), false); assert.equal(clipHooksOpen({ ...ENV, STUDIO_CLIP_HOOKS_OPEN: "true" }), true);
+});
+test("a clip that cannot take a hook is refused with the reason, before any price", async () => {
+  const code = (c: string) => (e: any) => e instanceof ClipHookError && e.code === c;
+  await assert.rejects(loadClip(fakeSb({ asset: null }).sb, UID, AID), code("hook_clip_not_found"));
+  await assert.rejects(loadClip(fakeSb().sb, UID, "nope"), code("hook_clip_not_found"));
+  await assert.rejects(loadClip(fakeSb({ project: null }).sb, UID, AID), code("hook_no_recording"));
+  await assert.rejects(loadClip(fakeSb({ project: { source_expires_at: new Date(Date.now() - 1000).toISOString() } }).sb, UID, AID), code("hook_no_recording"));
+  await assert.rejects(loadClip(fakeSb({ asset: { probe: { duration: 30, cuts: [2.1] } } }).sb, UID, AID), (e: any) => code("hook_cut")(e) && /2\.1 s/.test(e.message));
+  await assert.rejects(loadClip(fakeSb({ asset: { probe: { duration: 3.5, cuts: [] } } }).sb, UID, AID), code("hook_too_short"));
+  await assert.rejects(loadClip(fakeSb({ asset: { probe: { duration: 30, clip_hook: { job_id: "x" } } } }).sb, UID, AID), code("hook_already"));
+  assert.equal((await loadClip(fakeSb().sb, UID, AID)).title, "Speed on the roof");
+});
+test("a typed idea is screened before a price: refused ideas cost nothing, and the model is asked once per idea", async () => {
+  let asked = 0; const ask = async (_b: any, feature: string) => { asked++; assert.equal(feature, "clip_hook_screen"); return { allowed: true, class: "ok", event: "Far away behind the towers a giant waterspout turns slowly on the horizon.", sound: "distant wind" }; };
+  const a = await screenEvent({ env: ENV, ask }, "a huge waterspout far away on the horizon behind the towers", UID);
+  await screenEvent({ env: ENV, ask }, "A huge waterspout far away on the horizon behind the towers", UID);
+  assert.equal(asked, 1); assert.ok(a.event.startsWith("Far away"));
+  await assert.rejects(screenEvent({ env: ENV, ask }, "the plane crashes into the tower", UID), (e: any) => e.code === "hook_refused" && e.status === 422);
+  assert.equal(asked, 1, "the word list refuses before the model is asked");
+  await assert.rejects(screenEvent({ env: ENV, ask: async () => ({ allowed: false, class: "near_person", event: "", sound: "" }) }, "a pigeon lands on top of his head and sits there", UID), (e: any) => e.code === "hook_refused" && e.message === REFUSALS.near_person);
+  await assert.rejects(screenEvent({ env: ENV, ask }, "boom", UID), (e: any) => e.code === "hook_event_required");
+});
+test("the quote: an instrument job at 76 credits; our own idea is sent as written; closed to non-admins", async () => {
+  const idea = { title: "Rooftop explosion", event: "Far away on a distant rooftop a fireball erupts and turns into a column of black smoke.", sound: "a distant boom" };
+  const { sb } = fakeSb({ ideas: { candidate: true, why: "sky", zone: { x0: 0, y0: 0, x1: 1, y1: 0.3 }, ideas: [idea] } });
+  const q = await quoteClipHook(sb, UID, { asset_id: AID, event: idea.event }, PLANS, { admin: true, env: ENV, deps: { ask: async () => { throw new Error("our own idea must not be screened again"); } } });
+  assert.equal(q.tool, "instrument"); assert.equal(q.credits, 76); assert.equal(q.options.endpoint, "clone8/clip-hook");
+  assert.equal(q.options.clip_hook.event, idea.event); assert.equal(q.options.clip_hook.from_ideas, true); assert.ok(q.options.clip_hook.zone); assert.equal(q.options.clip_hook.project_id, PID);
+  await assert.rejects(quoteClipHook(sb, UID, { asset_id: AID, event: idea.event }, PLANS, { admin: false, env: ENV }), (e: any) => e.code === "hook_unknown" && e.status === 404);
+  await assert.rejects(quoteClipHook(sb, UID, { asset_id: AID, event: idea.event }, PLANS, { admin: true, env: {} }), (e: any) => e.code === "hook_unknown");
+});
+
+function runFakes(o: { finish: Array<"ok" | "redrawn" | "no_event">; status?: string }) {
+  const calls: any = { hf: [] as string[], finish: 0, renew: [] as any[], fail: [] as any[], ran: 0 };
+  let n = 0;
+  const hooks = { renew: async (p: any) => { calls.renew.push(p); }, fail: async (code: string, retry: boolean) => { calls.fail.push({ code, retry }); return "failed"; },
+    hf: async (path: string, init: any) => { calls.hf.push(`${init?.method} ${path} ${init?.idempotency ?? ""}`.trim()); return init?.method === "POST" ? { status: 200, body: { request_id: `r${++n}` } } : { status: 200, body: { status: o.status ?? "completed", video: { url: "https://engine/take.mp4" } } }; } };
+  const deps: any = { env: ENV, sleep: async () => undefined, log: () => undefined, fetch: async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(16) }),
+    run: async (args: string[]) => { calls.ran++; await writeFile(args.at(-1)!, "x"); }, probe: async () => ({ w: 720, h: 1280, fps: 30, seconds: 30, start: 0 }), audio: async () => true, cuts: async () => [],
+    finish: async (_b: string, _t: string, out: string) => { const r = o.finish[calls.finish++] ?? "ok"; if (r === "ok") { await writeFile(out, "x"); return { ok: true, stats: { patch_peak_pct: 8.5 } }; } return { ok: false, reason: r, stats: {} }; },
+    sound: async () => Buffer.from("mp3"), gate: async (work: any) => work() };
+  return { calls, hooks, deps };
+}
+const JOB = (extra: any = {}) => ({ id: "job1", user_id: UID, tool: "instrument", lease_token: "lease1", credits_reserved: 76, attempts: 1, progress: {}, created_at: new Date().toISOString(),
+  options: { clip_hook: { asset_id: AID, project_id: PID, event: "Far away on a distant rooftop a fireball erupts and turns into black smoke.", sound: "a distant boom", zone: { x0: 0, y0: 0, x1: 1, y1: 0.35 }, title: "Speed on the roof", from_ideas: true } }, ...extra });
+
+test("a hook that comes out right: one take, a new library file beside the clip, charged in full", async () => {
+  const { sb, log } = fakeSb(), f = runFakes({ finish: ["ok"] });
+  assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "done");
+  assert.deepEqual(f.calls.hf.filter((c: string) => c.startsWith("POST")), ["POST /kling-video/v4.0/video-edit job1-hook-1"]);
+  const row = log.inserts.find((i: any) => i.name === "studio_assets").row;
+  assert.equal(row.name, "Speed on the roof (with hook).mp4"); assert.equal(row.collection_id, "c1"); assert.equal(row.probe.edited_from.asset_id, AID);
+  assert.equal(row.probe.clip_hook.job_id, "job1"); assert.equal(row.probe.clip_hook.ai_label, true); assert.equal(row.probe.title, "Speed on the roof");
+  assert.ok(log.uploads.some((k: string) => k === `studio-uploads:${UID}/${row.id}.mp4`)); assert.ok(log.uploads.some((k: string) => k.startsWith("studio-outputs:") && k.endsWith("/1.mp4")));
+  const done = log.rpc.find((r: any) => r.fn === "studio_complete").args;
+  assert.equal(done.p_credits_charged, 76); assert.equal(done.p_outputs[0].asset_id, row.id); assert.equal(done.p_outputs[0].source_asset, AID);
+  assert.equal(f.calls.fail.length, 0);
+});
+test("a take the check refuses is made once more; a second refusal fails the job (which refunds it) and nothing is saved", async () => {
+  let { sb, log } = fakeSb(), f = runFakes({ finish: ["redrawn", "ok"] });
+  assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "done");
+  assert.deepEqual(f.calls.hf.filter((c: string) => c.startsWith("POST")).map((c: string) => c.split(" ").at(-1)), ["job1-hook-1", "job1-hook-2"]);
+  assert.ok(log.rpc.some((r: any) => r.fn === "studio_complete"));
+  ({ sb, log } = fakeSb()); f = runFakes({ finish: ["redrawn", "no_event"] });
+  assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "failed");
+  assert.deepEqual(f.calls.fail, [{ code: "hook_take_rejected", retry: false }]);
+  assert.equal(log.inserts.length, 0); assert.equal(log.rpc.some((r: any) => r.fn === "studio_complete"), false);
+  assert.equal(f.calls.hf.filter((c: string) => c.startsWith("POST")).length, HOOK_LIMITS.tries, "never a third take");
+});
+test("an engine refusal fails the job without a retry; a restart picks the same request up instead of paying again", async () => {
+  let { sb } = fakeSb(), f = runFakes({ finish: ["ok"], status: "nsfw" });
+  assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "failed");
+  assert.deepEqual(f.calls.fail, [{ code: "hook_engine_refused", retry: false }]);
+  ({ sb } = fakeSb()); f = runFakes({ finish: ["ok"] });
+  assert.equal(await runClipHookJob(sb, f.deps, JOB({ progress: { request: "r-earlier", attempt: 1, submitted_at: Date.now() } }), f.hooks), "done");
+  assert.equal(f.calls.hf.filter((c: string) => c.startsWith("POST")).length, 0, "the take already sent is not sent again");
+  assert.ok(f.calls.hf.some((c: string) => c.includes("/requests/r-earlier/status")));
+});
+test("a cut found in the rendered opening refuses the hook before the engine is called", async () => {
+  const { sb } = fakeSb(), f = runFakes({ finish: ["ok"] }); f.deps.cuts = async () => [1.4];
+  assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "failed");
+  assert.deepEqual(f.calls.fail, [{ code: "hook_cut", retry: false }]); assert.equal(f.calls.hf.length, 0);
+});

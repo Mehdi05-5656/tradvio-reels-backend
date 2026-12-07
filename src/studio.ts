@@ -31,6 +31,7 @@ import { hookQuoteRequest, HookError } from "./studio-hooks.js";
 import { quoteAd, AdError } from "./studio-ads.js";
 import { quoteDrama } from "./studio-drama-run.js";
 import { quoteDramaJoin, quoteDramaScene } from "./studio-drama-studio.js";
+import { ClipHookError, quoteClipHook } from "./studio-clip-hook.js";
 import { DramaError } from "./studio-drama.js";
 import { characterQuoteRequest, shopPrice, shopQuoteRequest, shopStudioEnabled, shopStudioOpen, ShopStudioError } from "./studio-tiktok-shop.js";
 import { LookError } from "./studio-product-looks.js";
@@ -185,7 +186,10 @@ export function toolsEnabled(env: Record<string, string | undefined> = process.e
     // Clone (copy a video with your own people, outfits, products, places): admins see it always; everyone once STUDIO_CLONE_OPEN
     clone: /^(1|true|yes|on)$/i.test(String(env.STUDIO_CLONE_OPEN ?? "")),
     // Cliffhanger (studio-drama-run.ts): on for everyone once STUDIO_DRAMA_ENABLED and STUDIO_DRAMA_OPEN; admins see it while only enabled
-    drama: /^true$/i.test(String(env.STUDIO_DRAMA_ENABLED ?? "")) && /^true$/i.test(String(env.STUDIO_DRAMA_OPEN ?? "")) };
+    drama: /^true$/i.test(String(env.STUDIO_DRAMA_ENABLED ?? "")) && /^true$/i.test(String(env.STUDIO_DRAMA_OPEN ?? "")),
+    // Clip hooks (studio-clip-hook.ts): admins use them while only _ENABLED; everyone once _OPEN too
+    clip_hooks_on: /^(1|true|yes|on)$/i.test(String(env.STUDIO_CLIP_HOOKS_ENABLED ?? "")),
+    clip_hooks: /^(1|true|yes|on)$/i.test(String(env.STUDIO_CLIP_HOOKS_ENABLED ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_CLIP_HOOKS_OPEN ?? "")) };
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -681,7 +685,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
   if (deps.stripe === undefined && env.STRIPE_SECRET_KEY && env.STUDIO_AUTO_TOPUP !== "off") startAutoTopUpLoop(sbFn, stripeOrNull, log);
   const userId = (req: Request): string | null => (req.auth && "user_id" in req.auth ? req.auth.user_id : null);
   const fail = (res: Response, e: any) => {
-    if (e instanceof StudioError || e instanceof InstrumentError || e instanceof PresetError || e instanceof LookError || e instanceof ProductError || e instanceof HookError || e instanceof AdError || e instanceof DramaError || e instanceof ShopStudioError || e instanceof ClipsError || e instanceof KageError || e instanceof KageMotionError || e instanceof StoryError || e instanceof LongformError || e instanceof MotivationError) return res.status(e.status).json({ error: e.code, detail: e.message });
+    if (e instanceof StudioError || e instanceof InstrumentError || e instanceof PresetError || e instanceof LookError || e instanceof ProductError || e instanceof HookError || e instanceof AdError || e instanceof DramaError || e instanceof ClipHookError || e instanceof ShopStudioError || e instanceof ClipsError || e instanceof KageError || e instanceof KageMotionError || e instanceof StoryError || e instanceof LongformError || e instanceof MotivationError) return res.status(e.status).json({ error: e.code, detail: e.message });
     const msg = String(e?.message ?? e);
     const named = msg.match(/\b(subscription_required|insufficient_credits|too_many_jobs|asset_not_ready|job_not_found|job_not_cancelable|promo_unknown|promo_expired|promo_exhausted|promo_already_used|invalid_credits|member_limit_reached)\b/);
     // the no-plan answer carries words too: build 12 of the iPhone app shows `detail` under the button as it is
@@ -1350,6 +1354,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       if (body?.options?.drama != null) return (await quoteDrama(sb, u, body.options.drama, PLANS, { admin: !!o.owner, env })) as any;
       if (body?.options?.drama_scene != null) return (await quoteDramaScene(sb, u, body.options.drama_scene, PLANS, { admin: !!o.owner, env })) as any;
       if (body?.options?.drama_join != null) return (await quoteDramaJoin(sb, u, body.options.drama_join, { admin: !!o.owner, env })) as any;
+      if (body?.options?.clip_hook != null) return (await quoteClipHook(sb, u, body.options.clip_hook, PLANS, { admin: !!o.owner, env })) as any; // clip hooks (studio-clip-hook.ts)
       // a product look (studio-product-looks.ts) or a hook (studio-hooks.ts): the same path, the recipe joins at run time
       // a TikTok Shop video (studio-tiktok-shop.ts): the plan's variant becomes our prompt on the server
       if (body?.options?.shop != null) {
