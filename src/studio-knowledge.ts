@@ -6,6 +6,7 @@ import type { StudioCosts } from "./studio-pricing.js";
 import { STUDIO_TRENDS } from "./studio-trends.js";
 import { apiPath, instrumentsEnabled, listPrice, instrumentCredits, unitLabel, type Instrument } from "./studio-instruments.js";
 import type { PlanLike } from "./studio-pricing.js";
+import { openToolRules } from "./studio-chat-open.js";
 
 export const PRESET_CHARACTERS = [
   { id: "noah", name: "Noah", lede: "a man in his 30s, short dark hair, calm" }, { id: "maya", name: "Maya", lede: "a woman in her 20s, long dark hair" },
@@ -74,6 +75,17 @@ function instrumentLine(m: Instrument, plans: PlanLike[], env: Record<string, st
 
 /** The whole system prompt. Keep it factual and current: the model's answers are only as good as this text. */
 export function buildSystemPrompt(k: KnowledgeInput): string {
+  const p = buildSystemParts(k);
+  return `${p.fixed}\n${p.personal}`;
+}
+/** The prompt in two parts: what is the same for everyone (cached across people: the first reply of a new chat reads it
+ *  at a tenth of the price instead of writing ~20k tokens again) and what is about this person and this chat. */
+export function buildSystemParts(k: KnowledgeInput): { fixed: string; personal: string } {
+  const lines = systemLines(k);
+  const cut = lines.indexOf("ABOUT THIS PERSON'S ACCOUNTS AND POSTING") - 1;
+  return { fixed: lines.slice(0, cut).join("\n"), personal: lines.slice(cut).join("\n") };
+}
+function systemLines(k: KnowledgeInput): string[] {
   const t = k.tools, c = k.costs, u = k.user;
   const instruments = instrumentsEnabled(k.env);
   const open = (flag: boolean | undefined) => (flag ? "open" : "not taking jobs right now");
@@ -115,8 +127,9 @@ export function buildSystemPrompt(k: KnowledgeInput): string {
   lines.push("- Decline sexual, violent or hateful content, and anything the platform's content rules would refuse.");
   lines.push("- Prices: quote the credits the plan tool returns, never a guess. If the balance is short, say so and point to Plans.");
   lines.push("- When you have what you need (which file or link, which tool, which character or style, how many copies), call propose_plan once with every step in order. A later step can use an earlier step's output by writing \"$1\", \"$2\" as its source. After the tool answers, tell the person in two or three sentences what will happen and what it costs, and that they can confirm it in the card. Do not call propose_plan for questions, for chit-chat, or when a required input is missing.");
+  for (const l of openToolRules(t as any)) lines.push(l);
   lines.push(storyOpen
-    ? "- A pasted script or story (\"generate the scenes\", \"make this into a video\"): do not ask for footage. If they want one finished video and Stories fit (a Roblox or block-style story, a narrated short story, an explainer), plan one story step: Block Town keeps their exact words as script, so pass the script exactly as they wrote it, without headings or stage notes (\"Narrator:\", \"Scene 2\", genre lines); if it is over 400 words, offer to tighten it and show the new words first. Otherwise offer scenes: one picture to fix the look (an image instrument), then up to six short clips (image or text to video), each prompt two sentences at most, one step per scene. Say that scenes come back as separate clips in the library, not one joined video. When both fit, ask which they want in one short question, with the price of each once planned."
+    ? "- A pasted script or story (\"generate the scenes\", \"make this into a video\"): do not ask for footage. If they want one finished video and Stories fit (a Roblox or block-style story, a narrated short story, an explainer), open the story page with open_tool (or, when they ask you to run it here, plan one story step): Block Town keeps their exact words as script, so pass the script exactly as they wrote it, without headings or stage notes (\"Narrator:\", \"Scene 2\", genre lines); if it is over 400 words, offer to tighten it and show the new words first. Otherwise offer scenes: one picture to fix the look (an image instrument), then up to six short clips (image or text to video), each prompt two sentences at most, one step per scene. Say that scenes come back as separate clips in the library, not one joined video. When both fit, ask which they want in one short question, with the price of each once planned."
     : "- A pasted script or story (\"generate the scenes\"): do not ask for footage. Offer scenes: one picture to fix the look (an image instrument), then up to six short clips (image or text to video), each prompt two sentences at most, one step per scene, and say they come back as separate clips in the library.");
   lines.push("- Instruments: call them by their name (the second column below). The id in the first column is only for propose_plan; never say an id, a vendor or a provider to the person. Everything here is a Clone8 tool.");
   lines.push("- Memory: the remember tool keeps one short sentence that will matter in later chats: a standing preference (\"always Light model\", \"my brand voice is dry\"), a fact about their accounts or audience, a character they reuse. Never what they asked for once, never a file id, never anything sensitive. Call it only when the person states such a thing, then acknowledge in two words. They can see and delete every note.");
@@ -133,6 +146,17 @@ export function buildSystemPrompt(k: KnowledgeInput): string {
   lines.push("- Choosing a face: when the person wants someone new on screen (a cat, a character, anyone described) and has not given a photo, call preview_characters with their description (mode human or animal). The card shows their existing made characters as free picks, four new portraits for a small cost, Let Clone8 decide, and a photo upload. Even when a matching character exists in the library, use the card rather than deciding for them. Do not call propose_plan for the swap or recast until they have picked or uploaded; the picked face arrives as an attached image. After a pick, go straight to the plan; do not ask about the voice (there is nothing to choose yet), just mention once that the original voice stays.");
   lines.push("- Who plays them: whenever a swap, recast or trend needs a character for one or more people, call choose_characters (with the clip and the people who change) instead of listing presets or asking for photos in words. The card shows the presets first, the person's own characters (most used first) and a photo upload. Their answer starts with \"Who plays:\" and names each pick in order; attached pictures are the character_asset_id values in that order.");
   lines.push("- Automations: when a run is done and the person likes the result, offer once to save it as an automation. An automation keeps every step and setting; each part (the video, who plays each person, the character, the style, the trend, the words, a picture) either changes on every run or stays as it was. Never assume it is the video: someone who swapped new photos into the same clip wants the photos to change and the clip to stay. If they say \"make this an automation\" or similar, call save_automation: it shows a card where they tick what changes and press Save; pass changes only for what they said. It is saved only when they press Save on the card. When a new video has several people, the Automations card finds them and asks who changes before it runs.");
+  lines.push("- Keep replies under 120 words unless the person asks for detail.");
+  lines.push("");
+  lines.push("INSTRUMENT KINDS");
+  for (const [kind, help] of Object.entries(KIND_HELP)) lines.push(`- ${kind}: ${help}`);
+  lines.push("");
+  lines.push("INSTRUMENTS (id | name | kind | output | price | media fields | key settings)");
+  for (const m of instruments) lines.push(instrumentLine(m, k.plans, k.env));
+  // Everything above is the same for every person (today's tools, prices, rules): it is cached once for all of them.
+  // Everything below is about this person (their accounts, plan, library, memory, this chat).
+  lines.push("");
+  lines.push("ABOUT THIS PERSON'S ACCOUNTS AND POSTING");
   if (k.social?.enabled) {
     const names: Record<string, string> = { tiktok: "TikTok", instagram: "Instagram", youtube: "YouTube", facebook: "Facebook", twitter: "X", linkedin: "LinkedIn", threads: "Threads", bluesky: "Bluesky" };
     const linked = k.social.linked.map((x) => names[x] ?? x);
@@ -147,7 +171,6 @@ export function buildSystemPrompt(k: KnowledgeInput): string {
     lines.push("- After linking, the chat gets a message that names the newly linked networks; carry on with what they wanted (post now or schedule), without asking them to repeat it. Captions: pass their exact words as caption, or their wishes (tone, call to action, product) as note for the caption writer. Times: pass schedule_at only for an exact day and time they gave (with their offset when you know it); otherwise let them pick on the card.");
     lines.push("- Posting limits to mention when relevant: one video per post; TikTok allows about 15 posts a day and 6 a minute; Instagram 50 in 24 hours; YouTube Shorts up to 3 minutes. Posts can be scheduled up to 90 days ahead; each account takes up to 15 posts a day. A scheduled post can be moved, its caption changed, and a failed one retried on the Post page. Posting needs a plan. Scheduled and past posts, cancel, relink and unlink are on the Publish page.");
   }
-  lines.push("- Keep replies under 120 words unless the person asks for detail.");
   lines.push("");
   lines.push("THIS PERSON");
   lines.push(`Plan: ${u.plan ?? "none"} (${u.status ?? "no subscription"}). Balance: ${u.balance} credits. Jobs at once: ${u.parallel_jobs}.`);
@@ -165,11 +188,5 @@ export function buildSystemPrompt(k: KnowledgeInput): string {
   }
   if (k.memory?.length) { lines.push(""); lines.push("WHAT YOU REMEMBER ABOUT THIS PERSON (from earlier chats)"); for (const m of k.memory.slice(0, 30)) lines.push(`- ${m}`); }
   if (k.summary) { lines.push(""); lines.push("EARLIER IN THIS CHAT (summarized; the recent messages follow)"); lines.push(k.summary); }
-  lines.push("");
-  lines.push("INSTRUMENT KINDS");
-  for (const [kind, help] of Object.entries(KIND_HELP)) lines.push(`- ${kind}: ${help}`);
-  lines.push("");
-  lines.push("INSTRUMENTS (id | name | kind | output | price | media fields | key settings)");
-  for (const m of instruments) lines.push(instrumentLine(m, k.plans, k.env));
-  return lines.join("\n");
+  return lines;
 }

@@ -23,7 +23,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PLANS, quote, StudioError, fetchStyles, toolsEnabled, costsFor, publicJob, withAssetNames, withPosterUrls, downloadBase, type StudioStyle } from "./studio.js";
-import { buildSystemPrompt, PRESET_CHARACTERS, type KnowledgeUser } from "./studio-knowledge.js";
+import { buildSystemParts, PRESET_CHARACTERS, type KnowledgeUser } from "./studio-knowledge.js";
 import { skillForChat } from "./studio-skills.js";
 import { quoteInstrument, instrumentById, tableUsd, tableUnits, instrumentCredits, InstrumentError, inputAssetIds } from "./studio-instruments.js";
 import { trendById } from "./studio-trends.js";
@@ -36,6 +36,7 @@ import { searchLibrary, quoteImport } from "./studio-library.js";
 import { listProfilePage, profileOfPost } from "./studio-profile-import.js";
 import { profileLines } from "./studio-onboarding.js";
 import { quoteStory, StoryError, STORY_SCRIPT_LIMITS } from "./studio-stories.js";
+import { openCard, OpenError, OPEN_PAGES, type OpenCard } from "./studio-chat-open.js";
 import type { SetupCard } from "./studio-automations.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -86,7 +87,7 @@ export type PublishCard = {
   /** networks already acknowledged in this chat, so a new link is announced once */
   linked_seen?: string[]; post_ids?: string[]; outcome?: string | null;
 };
-export type Message = { id: string; role: "user" | "assistant"; text: string; attachments?: Attachment[]; links?: string[]; plan_id?: string | null; at: string; interrupted?: boolean; choice?: Choice | null; request?: RequestCard | null; people?: PeopleCard | null; voices?: VoiceCard | null; publish?: PublishCard | null; setup?: SetupCard | null; cast?: CastCard | null; context?: string | null };
+export type Message = { id: string; role: "user" | "assistant"; text: string; open?: OpenCard | null; attachments?: Attachment[]; links?: string[]; plan_id?: string | null; at: string; interrupted?: boolean; choice?: Choice | null; request?: RequestCard | null; people?: PeopleCard | null; voices?: VoiceCard | null; publish?: PublishCard | null; setup?: SetupCard | null; cast?: CastCard | null; context?: string | null };
 export type OutputKind = "video" | "image" | "audio" | "text";
 export type PlanStep = { index: number; tool: string; label: string; source: string | null; options: Record<string, any>; credits: number; estimate: boolean; output: OutputKind; seconds: number | null; summary: string };
 export type Plan = { id: string; title: string; steps: PlanStep[]; total_credits: number; estimate: boolean; status: "proposed" | "confirmed" | "superseded"; created_at: string; warnings: string[] };
@@ -98,6 +99,8 @@ export type TurnEvent = { type: "round" } | { type: "delta"; text: string } | { 
 export type MemoryNote = { id: string; note: string; created_at: string };
 
 export type AssistantDeps = {
+  /** the pause before the one retry of a busy Claude request (tests set 0) */
+  retryMs?: number;
   fetch?: typeof fetch; env?: Record<string, string | undefined>; log?: (line: string) => void; now?: () => number;
   /** Who the Claude calls are for and what they do, for the cost record (studio_events). */
   userId?: string | null; feature?: string;
@@ -190,6 +193,17 @@ export const TOOLS = [
     input_schema: { type: "object", additionalProperties: false, properties: { prompt: { type: "string", description: "The character in plain words, under 300 characters" }, mode: { type: "string", enum: ["human", "animal"] } }, required: ["prompt", "mode"] },
   },
   {
+    name: "open_tool",
+    description: "Open the tool page that makes what the person asked for, with every setting their words give already filled in (the page shows the price; they choose what is missing and press Generate there). Nothing is made or charged by this call.",
+    input_schema: {
+      type: "object", additionalProperties: false, required: ["page", "fields"],
+      properties: {
+        page: { type: "string", enum: OPEN_PAGES },
+        fields: { type: "object", additionalProperties: true, description: "Only the settings the person gave or clearly implied, named as the rules list them for that page" },
+      },
+    },
+  },
+  {
     name: "offer_post",
     description: "Show the posting card for videos the person wants on their own socials: their linked networks to tick, a caption (the card can write one from the video, or they type theirs), Post now or Schedule with a date and time, and Ignore. Use it when they ask to post, publish, upload or schedule a video, and when they say yes to posting a result. Nothing is posted until they press Post or Schedule on the card; never say something was posted or scheduled before the card reports it. With nothing linked the card asks them to connect first; you will be told when they have.",
     input_schema: {
@@ -274,12 +288,22 @@ export async function claude(deps: AssistantDeps, body: Record<string, any>, onT
   deps.signal?.addEventListener("abort", stop, { once: true });
   const aborted = () => new AssistantError("aborted", "Stopped", 499);
   try {
-    const r = await (deps.fetch ?? fetch)("https://api.anthropic.com/v1/messages", {
+    const send = () => (deps.fetch ?? fetch)("https://api.anthropic.com/v1/messages", {
       method: "POST", redirect: "error", signal: ctl.signal,
       headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
       // no temperature: the current models reject the parameter ("deprecated for this model", seen live Oct 29 2026)
       body: claudeBody({ model: env.STUDIO_ASSISTANT_MODEL || DEFAULT_MODEL, max_tokens: 1400, stream: !!onText, ...body }),
     }).catch(() => { throw deps.signal?.aborted ? aborted() : new AssistantError("assistant_unavailable", "The assistant did not answer", 503); });
+    let r = await send();
+    // busy or overloaded (429, 529, a 5xx): one more try after a short pause, before the person sees an error. Nothing
+    // has streamed yet at this point, so a retry cannot repeat words.
+    if (r.status === 429 || r.status === 529 || r.status >= 500) {
+      await r.text().catch(() => "");
+      const after = Math.min(4000, Math.max(800, Number(r.headers.get("retry-after")) * 1000 || deps.retryMs || 1500));
+      await new Promise((ok) => setTimeout(ok, deps.retryMs ?? after));
+      if (deps.signal?.aborted) throw aborted();
+      r = await send();
+    }
     if (!r.ok) {
       const text = await r.text().catch(() => "");
       throw new AssistantError("assistant_unavailable", `Claude ${r.status}: ${text.slice(0, 200)}`, r.status === 429 || r.status >= 500 ? 503 : 502);
@@ -741,8 +765,11 @@ export async function runTurn(sb: SupabaseClient, deps: AssistantDeps, convo: Co
   const [{ user: ku, assets, memory }, styles, social, perf] = await Promise.all([userContext(sb, convo.user_id), (deps.styles ?? fetchStyles)(env).catch(() => [] as StudioStyle[]), socialSnapshot(sb, convo.user_id, env).catch(() => ({ enabled: false, linked: [] as string[], quiet: false })), performanceForChat(sb, convo.user_id).catch(() => ({ brief: [] as string[], suggestions: [] }))]);
   const tools = toolsEnabled(env);
   const ctx: Ctx = { sb, u: convo.user_id, env, assets: new Map(assets.map((a) => [String(a.id).toLowerCase(), a])), styles, deps, tools };
-  const system = buildSystemPrompt({ tools, costs: costsFor(env), plans: PLANS, env, styles, user: ku, memory: memory.map((m) => m.note), summary: convo.summary ?? null, social, performance: perf.brief });
-  let plan: Plan | null = null, choice: Choice | null = null, request: RequestCard | null = null, people: PeopleCard | null = null, voices: VoiceCard | null = null, setup: SetupCard | null = null, cast: CastCard | null = null, publish: PublishCard | null = null;
+  const parts = buildSystemParts({ tools, costs: costsFor(env), plans: PLANS, env, styles, user: ku, memory: memory.map((m) => m.note), summary: convo.summary ?? null, social, performance: perf.brief });
+  // the shared part carries its own cache mark, so a new chat (anyone's) reads it instead of writing it again; the
+  // request-level mark still caches this chat up to its last message for the next round
+  const system = [{ type: "text", text: parts.fixed, cache_control: { type: "ephemeral" } }, { type: "text", text: parts.personal }];
+  let plan: Plan | null = null, choice: Choice | null = null, request: RequestCard | null = null, people: PeopleCard | null = null, voices: VoiceCard | null = null, setup: SetupCard | null = null, cast: CastCard | null = null, publish: PublishCard | null = null, open: OpenCard | null = null;
   // who is in a newly attached clip: found once (cached on the asset) and told to the model, so it can ask who changes
   const peopleNotes: string[] = [];
   for (const a of input.attachments.filter((x) => x.kind === "video").slice(0, 2)) {
@@ -796,6 +823,7 @@ export async function runTurn(sb: SupabaseClient, deps: AssistantDeps, convo: Co
         else if (use.name === "list_account") events?.({ type: "status", text: "Reading the account" });
         else if (use.name === "import_account_posts") events?.({ type: "status", text: "Starting the import" });
         else if (use.name === "remember") events?.({ type: "status", text: "Saving a note" });
+        else if (use.name === "open_tool") events?.({ type: "status", text: "Opening the page" });
         else if (use.name === "preview_characters") events?.({ type: "status", text: "Preparing options" });
         else if (use.name === "choose_people") events?.({ type: "status", text: "Finding the faces" });
         else if (use.name === "choose_characters") events?.({ type: "status", text: "Getting the characters ready" });
@@ -867,6 +895,16 @@ export async function runTurn(sb: SupabaseClient, deps: AssistantDeps, convo: Co
               result = { ok: true, shown: "setup card", parts: asked.map((i) => ({ part: i.label, this_time: i.from_name ?? null })), note: "The setup card is shown: they tick what changes on every run, name it and press Save. It is NOT saved yet; do not say it is. In one or two sentences, tell them to choose what changes each time on the card." };
             }
           }
+        } else if (use.name === "open_tool") {
+          // the first answer in a chat started from the home box opens the page by itself; later ones show the card
+          const first = convo.messages.filter((m) => m.role === "user").length === 1;
+          try {
+            open = openCard({ ...tools, ...(ctx.tools as any) }, use.input, { auto: first });
+            result = { ok: true, opened: open.label, filled: open.lines, they_choose_on_the_page: open.missing, note: first ? "The page is opening now with these settings." : "A card with an Open button is shown." };
+          } catch (e: any) {
+            if (!(e instanceof OpenError)) throw e;
+            result = { ok: false, error: e.code, detail: e.message };
+          }
         } else if (use.name === "remember") {
           const note = String(use.input?.note ?? "").replace(/\s+/g, " ").trim().slice(0, 240);
           if (note.length < 3) result = { ok: false, error: "note_empty" };
@@ -926,9 +964,10 @@ export async function runTurn(sb: SupabaseClient, deps: AssistantDeps, convo: Co
   if (!text && voices) text = "Play the samples and pick a voice.";
   if (!text && setup) text = "Choose what changes each time you run it, then press Save.";
   if (!text && cast) text = cast.slots.length > 1 ? "Pick who plays each person." : "Pick who plays them.";
+  if (!text && open) text = `Opening ${open.label} with what you asked for${open.missing.length ? `; you pick ${open.missing.join(" and ")} there` : ""}.`;
   if (!text && publish) text = social.linked.length ? "Pick where it goes, then post it now or schedule it." : "Connect your socials below and I will post it from here.";
   if (!text) text = interrupted ? "(stopped before answering)" : plan ? `Here is the plan: ${plan.title}, ${plan.total_credits} credits in ${plan.steps.length} ${plan.steps.length === 1 ? "step" : "steps"}. Confirm it in the card to start.` : "I did not get that. Could you say it another way?";
-  const assistant: Message = { id: randomUUID(), role: "assistant", text, plan_id: plan?.id ?? null, at: now(), ...(interrupted ? { interrupted: true } : {}), ...(choice ? { choice } : {}), ...(request ? { request } : {}), ...(people ? { people } : {}), ...(voices ? { voices } : {}), ...(publish ? { publish } : {}), ...(setup ? { setup } : {}), ...(cast ? { cast } : {}) };
+  const assistant: Message = { id: randomUUID(), role: "assistant", text, plan_id: plan?.id ?? null, at: now(), ...(interrupted ? { interrupted: true } : {}), ...(choice ? { choice } : {}), ...(request ? { request } : {}), ...(people ? { people } : {}), ...(voices ? { voices } : {}), ...(publish ? { publish } : {}), ...(open ? { open } : {}), ...(setup ? { setup } : {}), ...(cast ? { cast } : {}) };
   const voicePick = input.text.match(/^Use the voice .* \(voice ([A-Za-z0-9]+)\)/);
   if (voicePick) for (const m of convo.messages) if (m.voices?.status === "open") { m.voices.status = "done"; m.voices.picked = voicePick[1]; }
   if (/^(swap|change) (only|these|everyone)/i.test(input.text)) for (const m of convo.messages) if (m.people?.status === "open") m.people.status = "done";
@@ -1302,6 +1341,18 @@ export async function publishItems(sb: SupabaseClient, convo: Conversation, ctx:
 
 /** Chat replies, runs and character drafts cost us (Claude) or spend credits: people without a plan can look around
  *  the Studio, but these need a plan. The dashboard sends them to the plans first; this is the server's own check. */
+/** Messages one person may send the chat in an hour (STUDIO_CHAT_HOURLY, default 60): a reply costs us a few cents and
+ *  the chat is the home page's front door now, so a stuck script or a person pasting in a loop cannot run up the bill. */
+export async function checkChatRate(sb: SupabaseClient, u: string, env: Record<string, string | undefined>): Promise<void> {
+  const limit = Math.max(5, Number(env.STUDIO_CHAT_HOURLY) || 60);
+  const since = new Date(Date.now() - 3600_000).toISOString();
+  const r = await sb.from("studio_conversations").select("messages").eq("user_id", u).gte("updated_at", since);
+  if (r.error) return; // never block a person on a counting error
+  let sent = 0;
+  for (const row of (r.data ?? []) as any[]) for (const m of (Array.isArray(row.messages) ? row.messages : [])) if (m?.role === "user" && String(m.at ?? "") >= since) sent++;
+  if (sent >= limit) throw new AssistantError("chat_rate_limited", "That's a lot of messages this hour. Give it a few minutes and try again; your chats are all saved.", 429);
+}
+
 async function requirePlan(sb: SupabaseClient, u: string) {
   const c = await sb.from("studio_customers").select("status,owner_pass").eq("user_id", u).maybeSingle();
   if (c.error) throw c.error;
@@ -1575,6 +1626,7 @@ export function registerAssistant(app: Express, sbFn: () => SupabaseClient, deps
       if (!toolsEnabled(env).assistant) throw new AssistantError("assistant_unavailable", "The assistant is not switched on", 503);
       const sb = sbFn();
       await requirePlan(sb, u);
+      await checkChatRate(sb, u, env);
       const c = await load(sb, u, req.params.id);
       const text = String(req.body?.text ?? "").trim();
       const ids: string[] = Array.isArray(req.body?.attachments) ? req.body.attachments.map(String).filter((x: string) => UUID_RE.test(x)).slice(0, 20) : [];
