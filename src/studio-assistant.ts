@@ -35,12 +35,20 @@ import { CAPTION_LIMITS, captionCredits, cleanSettings, quoteCaptions } from "./
 import { searchLibrary, quoteImport } from "./studio-library.js";
 import { listProfilePage, profileOfPost } from "./studio-profile-import.js";
 import { profileLines } from "./studio-onboarding.js";
+import { quoteStory, StoryError, STORY_SCRIPT_LIMITS } from "./studio-stories.js";
 import type { SetupCard } from "./studio-automations.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const REF_RE = /^\$(\d{1,2})$/;
 export const DEFAULT_MODEL = "claude-sonnet-5-5";
 const MAX_TOOL_ROUNDS = 5, MAX_MESSAGES = 60, LINK_LIMIT = 536_870_912;
+/** A chat reply's length cap. It was 1,400 tokens: a plan for a pasted script (eight scenes, a prompt each) ran past it
+ *  and the reply was cut inside the plan, so the person read "I did not get that" (Nov 27-Dec 6 2026: 5 of 56 replies,
+ *  4 of 16 chats). 4,000 holds an eight-step plan with full prompts; a reply rarely uses a tenth of it. */
+export const CHAT_MAX_TOKENS = 4000;
+/** Said when a reply was cut off twice: what to do next, never "say it another way". */
+export const CUT_OFF_REPLY = "That was too much to plan in one reply. Tell me which part to start with, or say \"shorter\" and I will plan fewer steps.";
+const ALL_PLAN_TOOLS = ["blueprint", "recast", "swap", "restyle", "trend", "character", "instrument", "clips", "captions", "story"];
 
 export class AssistantError extends Error { constructor(public code: string, message = code, public status = 400) { super(message); } }
 
@@ -117,12 +125,12 @@ export const TOOLS = [
           items: {
             type: "object", additionalProperties: false,
             properties: {
-              tool: { type: "string", enum: ["blueprint", "recast", "swap", "restyle", "trend", "character", "instrument", "clips", "captions"] },
+              tool: { type: "string", enum: ALL_PLAN_TOOLS },
               label: { type: "string", description: "What this step does, in the person's words" },
               source: { type: ["string", "null"], description: "Video (or picture) asset id, or \"$N\". For a trend: null for a catalog trend (trend_id), or the video asset of a trend the person brought (a fetched link or an upload). Null for character and text-only instruments." },
               options: {
                 type: "object", additionalProperties: true,
-                description: "blueprint: {copies}. recast/swap: {model: light|full, character: preset id, or character_asset_id: library image id or \"$N\" of a character step; swap also takes prompt}. For several people, each with their own character, give cast instead: [{character or character_asset_id, label}] in left-to-right order, labels from choose_people. restyle: {style_name or style_id, prompt?}. trend: {trend_id (catalog) or a video source, trend_name?, model, character or character_asset_id, or cast as above}. character: {mode: human|animal, prompt}. instrument: {endpoint, params: {...}, inputs: {media_field: asset id or [ids] or \"$N\"}}. clips: {url: a YouTube link, or source = a library video of 2 minutes to 3 hours; format?: vertical|original; length?: short|standard|long|minute (minute = 61-70 s, never under a minute, for TikTok Creator Rewards); count?: how many clips, 1 to 50 (charged only for the clips made); language?: original (default, the video's own voice track) or an ISO code for one of YouTube's dubbed tracks; captions?: {style: {id: a caption style id}} to burn animated captions into every clip (+3 credits a clip)}; a clips step makes a whole collection of clips, so no later step can use it as \"$N\": the person picks clips afterwards. captions: {sources: [library video ids] (clips too; from search_library), style?: one of bold_pop|pill|one_word|karaoke|neon|comic|bubble|boxed|minimal|subtitle|typewriter|luxe|marker|headline (default bold_pop), keywords?: true}; source is null; captions take library videos only, never \"$N\".",
+                description: "blueprint: {copies}. recast/swap: {model: light|full, character: preset id, or character_asset_id: library image id or \"$N\" of a character step; swap also takes prompt}. For several people, each with their own character, give cast instead: [{character or character_asset_id, label}] in left-to-right order, labels from choose_people. restyle: {style_name or style_id, prompt?}. trend: {trend_id (catalog) or a video source, trend_name?, model, character or character_asset_id, or cast as above}. character: {mode: human|animal, prompt}. instrument: {endpoint, params: {...}, inputs: {media_field: asset id or [ids] or \"$N\"}}. clips: {url: a YouTube link, or source = a library video of 2 minutes to 3 hours; format?: vertical|original; length?: short|standard|long|minute (minute = 61-70 s, never under a minute, for TikTok Creator Rewards); count?: how many clips, 1 to 50 (charged only for the clips made); language?: original (default, the video's own voice track) or an ISO code for one of YouTube's dubbed tracks; captions?: {style: {id: a caption style id}} to burn animated captions into every clip (+3 credits a clip)}; a clips step makes a whole collection of clips, so no later step can use it as \"$N\": the person picks clips afterwards. captions: {sources: [library video ids] (clips too; from search_library), style?: one of bold_pop|pill|one_word|karaoke|neon|comic|bubble|boxed|minimal|subtitle|typewriter|luxe|marker|headline (default bold_pop), keywords?: true}; source is null; captions take library videos only, never \"$N\". story: a finished narrated vertical film made from words alone, no footage needed; source is null; {style: \"blocky\" (Block Town: toy-brick people act it out in a town; takes the person's own script word for word as script, 12 to 400 words, or a topic), \"explainer\" (no character: the thing itself is the star, a cut-open 3D scene, from a topic), or \"character\" (the house 3D \"If you...\" story with a narrator, from a topic); script?: their exact words (blocky only); topic: what it is about, one sentence; seconds: blocky 30|45|60|90|120, explainer 30|50, character 30|45|65|90}.",
               },
             },
             required: ["tool", "label", "options"],
@@ -347,6 +355,30 @@ export function expectedOutput(tool: string, options: any, sourceSeconds: number
   return { output: "video", seconds: options?.seconds ?? sourceSeconds };
 }
 
+/** A story step (script or topic to a finished film), priced exactly as the Stories page prices it. The chat never
+ *  makes a film "written in your own chat" (byo) and never splits the script stage off: one step, one film. */
+export function storyStep(env: Record<string, string | undefined>, o: any, i: number): { credits: number; summary: string; options: Record<string, any> } {
+  const style = String(o?.style ?? o?.kind ?? "").toLowerCase();
+  const script = typeof o?.script === "string" ? o.script.replace(/\r/g, "").trim() : "";
+  const topic = String(o?.topic ?? "").replace(/\s+/g, " ").trim() || (script ? script.replace(/\s+/g, " ").split(/(?<=[.!?])\s/)[0].slice(0, 200) : "");
+  const request: Record<string, any> = { style: style === "blocky" ? "blocky" : style === "explainer" ? "explainer" : "character", topic, seconds: Number(o?.seconds) || undefined, ...(style === "blocky" && script ? { script } : {}) };
+  if (script && style !== "blocky") throw new AssistantError("plan_invalid", `Step ${i}: only a Block Town story (style blocky) keeps the person's script word for word; the other stories are written from a topic`);
+  if (request.script) {
+    const words = request.script.split(/\s+/).filter(Boolean).length;
+    if (words < STORY_SCRIPT_LIMITS.wordsMin || words > STORY_SCRIPT_LIMITS.wordsMax || request.script.length > STORY_SCRIPT_LIMITS.charsMax) throw new AssistantError("plan_invalid", `Step ${i}: a Block Town script is ${STORY_SCRIPT_LIMITS.wordsMin} to ${STORY_SCRIPT_LIMITS.wordsMax} words; this one is ${words}. Ask the person to shorten it, or offer to tighten it and show them the new words before planning`);
+  }
+  const raw = request.style === "blocky" ? { style: "blocky", topic: request.topic, seconds: request.seconds, ...(request.script ? { script: request.script } : {}) }
+    : request.style === "explainer" ? { kind: "explainer", topic: request.topic, seconds: request.seconds }
+    : { topic: request.topic, seconds: request.seconds };
+  try {
+    const q = quoteStory(env, PLANS, raw, { owner: false });
+    return { credits: q.credits, summary: q.summary, options: { ...q.options, request } };
+  } catch (e: any) {
+    if (e instanceof StoryError) throw new AssistantError("plan_invalid", `Step ${i}: ${e.message}`);
+    throw e;
+  }
+}
+
 export async function pricePlan(ctx: Ctx, raw: any): Promise<Plan> {
   if (!raw || typeof raw !== "object" || !Array.isArray(raw.steps) || !raw.steps.length) throw new AssistantError("plan_invalid", "A plan needs at least one step");
   if (raw.steps.length > 8) throw new AssistantError("plan_invalid", "At most eight steps");
@@ -381,13 +413,16 @@ export async function pricePlan(ctx: Ctx, raw: any): Promise<Plan> {
   for (let i = 1; i <= raw.steps.length; i++) {
     const st = raw.steps[i - 1] ?? {};
     const tool = String(st.tool ?? "");
-    if (!["blueprint", "recast", "swap", "restyle", "trend", "character", "instrument", "clips", "captions"].includes(tool)) throw new AssistantError("plan_invalid", `Step ${i}: unknown tool ${tool}`);
-    if (!ctx.tools[tool]) throw new AssistantError("plan_invalid", `Step ${i}: ${tool} is not taking jobs right now`);
+    if (!ALL_PLAN_TOOLS.includes(tool)) throw new AssistantError("plan_invalid", `Step ${i}: unknown tool ${tool}`);
+    if (tool === "story" ? !(ctx.tools.story || ctx.tools.story_styles || ctx.tools.story_explainer) : !ctx.tools[tool]) throw new AssistantError("plan_invalid", `Step ${i}: ${tool} is not taking jobs right now`);
     const o = st.options && typeof st.options === "object" ? { ...st.options } : {};
     const label = String(st.label ?? tool).slice(0, 120);
     let credits = 0, estimate = false, summary = "", sourceStr: string | null = null, seconds: number | null = null, output: OutputKind = "video";
 
-    if (tool === "clips") {
+    if (tool === "story") {
+      const q = storyStep(ctx.env, o, i);
+      credits = q.credits; summary = q.summary; Object.assign(o, q.options); estimate = false;
+    } else if (tool === "clips") {
       let asset: any = null;
       if (st.source != null && st.source !== "") {
         const src = resolveRef(st.source, i, "video");
@@ -701,7 +736,7 @@ export async function runTurn(sb: SupabaseClient, deps: AssistantDeps, convo: Co
   // used to reach it only from the next message on)
   const messages = modelMessages(convo.messages, convo.summary_through ?? 0);
   // every round's words are kept, in order: what it says before a tool runs stays above what it says after
-  let text = "", streamed = "", interrupted = false;
+  let text = "", streamed = "", interrupted = false, cutOff = 0;
   const said: string[] = [];
   const keep = (t: string) => { const x = t.trim(); if (x && said[said.length - 1] !== x) said.push(x); text = said.join("\n\n"); };
   const costs = costsFor(env);
@@ -709,8 +744,21 @@ export async function runTurn(sb: SupabaseClient, deps: AssistantDeps, convo: Co
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
     events?.({ type: "round" }); streamed = "";
     // automatic caching: the instructions, tools and the chat so far are read back at a tenth of the price on the next round
-    const reply = await claude({ ...deps, userId: convo.user_id, feature: "assistant" }, { system, tools: social.enabled ? TOOLS : TOOLS.filter((t) => t.name !== "offer_post"), messages, cache_control: { type: "ephemeral" } }, events ? (t) => { streamed += t; events({ type: "delta", text: t }); } : undefined);
+    const reply = await claude({ ...deps, userId: convo.user_id, feature: "assistant" }, { system, max_tokens: CHAT_MAX_TOKENS, tools: social.enabled ? TOOLS : TOOLS.filter((t) => t.name !== "offer_post"), messages, cache_control: { type: "ephemeral" } }, events ? (t) => { streamed += t; events({ type: "delta", text: t }); } : undefined);
     const blocks: any[] = Array.isArray(reply?.content) ? reply.content : [];
+    // Cut off at the length cap: a half-written plan is useless and its words stop mid-sentence. Keep nothing from it,
+    // ask once for a shorter answer; a second cut ends the turn with what to do next.
+    if (reply?.stop_reason === "max_tokens") {
+      cutOff++;
+      log(`[assistant] reply cut off at ${CHAT_MAX_TOKENS} tokens (${cutOff}) in ${convo.id}`);
+      if (cutOff > 1) { keep(CUT_OFF_REPLY); break; }
+      const nudge = { type: "text", text: "(Your last answer was cut off at the length limit before it finished, and the person saw none of it. Answer again, much shorter: keep each step's prompt to two sentences and use at most eight steps, or ask the one question that is missing. Do not mention that you were cut off.)" };
+      // added to the last person turn (a plain message or the tool results), so the roles still alternate
+      const last = messages[messages.length - 1];
+      if (last?.role === "user") last.content = [...(typeof last.content === "string" ? [{ type: "text", text: last.content }] : last.content), nudge];
+      else messages.push({ role: "user", content: [nudge] });
+      continue;
+    }
     keep(blocks.filter((b) => b.type === "text").map((b) => String(b.text)).join("\n"));
     const uses = blocks.filter((b) => b.type === "tool_use");
     if (!uses.length || reply.stop_reason !== "tool_use") break;
@@ -1040,6 +1088,10 @@ export async function advanceRun(sb: SupabaseClient, deps: AssistantDeps, convo:
           // priced again at start against the library as it is now
           const q = await quoteCaptions(sb, convo.user_id, env, { items: o.items, style: o.style, keywords: o.keywords, fillers: o.fillers, censor: o.censor });
           credits = q.credits; options = q.options; assetId = null;
+        } else if (ps.tool === "story") {
+          // priced again at start from what was asked (a switch may have closed since); the job is a Kage Motion film
+          const q = storyStep(env, ps.options.request ?? {}, st.index);
+          credits = q.credits; options = { ...q.options, request: ps.options.request }; assetId = null;
         } else if (ps.tool !== "character") {
           const a = assetId ? await sb.from("studio_assets").select("id,kind,status,probe").eq("id", assetId).eq("user_id", convo.user_id).maybeSingle() : { data: null, error: null };
           if (a.error) throw a.error;
@@ -1050,7 +1102,7 @@ export async function advanceRun(sb: SupabaseClient, deps: AssistantDeps, convo:
         if (limit) { if (limit.code === "rate_limited") continue; throw new AssistantError(limit.code, limit.message, limit.status); }
         // where the job came from, for the admin panel: a chat, or a chat started by an automation
         options = { ...options, via: convo.automation_id ? "automation" : "chat", conversation_id: convo.id, ...(convo.automation_id ? { automation_id: convo.automation_id } : {}) };
-        const r = await sb.rpc("studio_create_job", { p_user: convo.user_id, p_tool: ps.tool, p_asset: assetId, p_options: options, p_credits: credits });
+        const r = await sb.rpc("studio_create_job", { p_user: convo.user_id, p_tool: ps.tool === "story" ? "kage_motion" : ps.tool, p_asset: assetId, p_options: options, p_credits: credits });
         if (ps.tool === "clips" && options.collection_id) {
           if (r.error) await sb.from("studio_collections").delete().eq("id", options.collection_id).eq("user_id", convo.user_id);
           else await sb.from("studio_collections").update({ job_id: r.data.id }).eq("id", options.collection_id);

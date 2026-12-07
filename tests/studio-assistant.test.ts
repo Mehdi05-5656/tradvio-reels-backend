@@ -5,7 +5,7 @@ import { writeFile } from "node:fs/promises";
 import { accountAccess } from "../src/account-access.js";
 import { COSTS, PLANS } from "../src/studio.js";
 import { buildSystemPrompt, PRESET_CHARACTERS } from "../src/studio-knowledge.js";
-import { mergeMessages, pricePlan, runTurn, startRun, advanceRun, importLink, linkPlatform, findMediaUrl, registerAssistant, startAssistantLoop, TOOLS, AssistantError, expectedOutput, readAnthropicStream, compactIfNeeded, needsCompaction, hydrateChoices, titleIfNeeded, COMPACT_AFTER, KEEP_RAW, MEMORY_LIMIT, type Conversation, type TurnEvent } from "../src/studio-assistant.js";
+import { CHAT_MAX_TOKENS, CUT_OFF_REPLY, storyStep, mergeMessages, pricePlan, runTurn, startRun, advanceRun, importLink, linkPlatform, findMediaUrl, registerAssistant, startAssistantLoop, TOOLS, AssistantError, expectedOutput, readAnthropicStream, compactIfNeeded, needsCompaction, hydrateChoices, titleIfNeeded, COMPACT_AFTER, KEEP_RAW, MEMORY_LIMIT, type Conversation, type TurnEvent } from "../src/studio-assistant.js";
 import { rankCharacters, characterIdsOf } from "../src/studio-character-library.js";
 import { templateFromPlan, instantiate, createAutomation, runAutomation, registerAutomations, applyAnswers, isEachRun, cleanGiven, settlePeople } from "../src/studio-automations.js";
 
@@ -1057,4 +1057,78 @@ test("the assistant knows how long a YouTube link Clips takes: 24 hours once lon
   assert.match(closed, /a YouTube link up to 3 hours, or an uploaded video up to 4 GB and 3 hours/);
   const open = buildSystemPrompt({ ...base, env: { ...ENV, STUDIO_CLIPS_LONG: "on" } });
   assert.match(open, /a YouTube link up to 24 hours; over 3 hours, reading it never costs more than 350 credits, or an uploaded video up to 4 GB and 3 hours/);
+});
+
+// ---------------------------------------------------------------------------------------------------
+// Dec 7 2026: replies cut off at the length cap, and stories from a pasted script
+// ---------------------------------------------------------------------------------------------------
+const cutReply = () => ({ stop_reason: "max_tokens", content: [{ type: "text", text: "I'll plan eight scenes: scene one, the timer above" }, { type: "tool_use", id: "tu_cut", name: "propose_plan", input: {} }] });
+const STORY_ENV: Record<string, string | undefined> = { ...ENV, STUDIO_STORIES_ENABLED: "true", STUDIO_KAGE_MOTION_ENABLED: "true", STUDIO_STORY_STYLES_ENABLED: "true", STUDIO_STORY_STYLES_OPEN: "true", STUDIO_STORY_PREMIUM_ENABLED: "true", STUDIO_STORY_EXPLAINER_ENABLED: "true", STUDIO_STORY_EXPLAINER_OPEN: "true" };
+const SCRIPT = "In this world, everyone has a timer above their head. It counts down to the moment they meet their soulmate. Mine has said zero for three years. Today a girl walks past me, and her timer says zero too. Then both timers turn red.";
+
+test("a reply cut off at the length cap is asked again, shorter; the cut words are never shown, and the cap is 4000", async () => {
+  const tables = baseTables(); const sb = fakeSb(tables, rpcs(tables));
+  const { fetchFn, asked } = fakeClaude([cutReply(), textReply("Do you want one finished film, or the scenes as separate clips?")]);
+  const c = convo(); tables.studio_conversations.push(c);
+  const out = await runTurn(sb, deps(fetchFn), c, { text: "generate the scenes from this script please", attachments: [], links: [] });
+  assert.equal(asked.length, 2);
+  assert.equal(asked[0].max_tokens, CHAT_MAX_TOKENS); assert.equal(CHAT_MAX_TOKENS, 4000);
+  assert.equal(out.messages[1].text, "Do you want one finished film, or the scenes as separate clips?");
+  assert.doesNotMatch(out.messages[1].text, /did not get that|timer above/);
+  // the retry note rides on the person's turn, so the roles still alternate
+  const roles = asked[1].messages.map((m: any) => m.role);
+  assert.deepEqual(roles, ["user"]);
+  assert.match(JSON.stringify(asked[1].messages[0].content), /cut off at the length limit/);
+});
+
+test("cut off twice: the reply says what to do next, never 'say it another way'", async () => {
+  const tables = baseTables(); const sb = fakeSb(tables, rpcs(tables));
+  const { fetchFn, asked } = fakeClaude([cutReply(), cutReply()]);
+  const c = convo(); tables.studio_conversations.push(c);
+  const out = await runTurn(sb, deps(fetchFn), c, { text: "make the whole series", attachments: [], links: [] });
+  assert.equal(asked.length, 2);
+  assert.equal(out.messages[1].text, CUT_OFF_REPLY);
+  assert.equal(out.plan, null);
+});
+
+test("story steps: a pasted script becomes one Block Town film, priced as the Stories page prices it, words kept exactly", async () => {
+  const q = storyStep(STORY_ENV, { style: "blocky", script: SCRIPT, topic: "Everyone has a timer" }, 1);
+  assert.ok(q.credits > 0);
+  assert.equal(q.options.story.style, "blocky"); assert.equal(q.options.story.script, SCRIPT.replace(/\s+/g, " "));
+  assert.equal(q.options.story.byo, undefined, "the chat never makes a film written in the person's own chat");
+  assert.equal(q.options.request.script, SCRIPT);
+  // the other kinds are written from a topic; a script there is refused with a reason the model can act on
+  assert.throws(() => storyStep(STORY_ENV, { style: "explainer", script: SCRIPT }, 2), (e: any) => e.code === "plan_invalid" && /Block Town/.test(e.message));
+  const ex = storyStep(STORY_ENV, { style: "explainer", topic: "a bunker under your backyard", seconds: 50 }, 1);
+  assert.equal(ex.options.story.kind, "explainer"); assert.equal(ex.options.seconds, 50);
+  // too long: refused before pricing, with the count
+  assert.throws(() => storyStep(STORY_ENV, { style: "blocky", script: "word ".repeat(450) }, 1), (e: any) => e.code === "plan_invalid" && /450/.test(e.message));
+  // closed switches say so instead of pricing a film nobody can make
+  assert.throws(() => storyStep({ ...STORY_ENV, STUDIO_STORY_STYLES_OPEN: undefined }, { style: "blocky", script: SCRIPT }, 1), (e: any) => e.code === "plan_invalid" && /not open/.test(e.message));
+});
+
+test("a story plan runs as a Kage Motion film job, re-priced at start from what was asked", async () => {
+  const tables = baseTables(); const sb = fakeSb(tables, rpcs(tables));
+  const ctx = { ...ctxFor(sb), env: STORY_ENV, tools: { ...ctxFor(sb).tools, story: true, story_styles: true } };
+  const plan = await pricePlan(ctx as any, { title: "Everyone has a timer", steps: [{ tool: "story", label: "The script as a Block Town film", source: null, options: { style: "blocky", script: SCRIPT } }] });
+  assert.equal(plan.steps[0].estimate, false); assert.ok(plan.total_credits > 0);
+  assert.equal(plan.steps[0].output, "video");
+  // without any story switch the step is refused
+  await assert.rejects(pricePlan({ ...ctxFor(sb), env: STORY_ENV } as any, { title: "x", steps: [{ tool: "story", label: "x", source: null, options: { style: "blocky", script: SCRIPT } }] }), (e: any) => /not taking jobs/.test(e.message));
+  const c = convo({ plan }); tables.studio_conversations.push(c);
+  startRun(c);
+  await advanceRun(sb, deps(fakeClaude([]).fetchFn, { env: STORY_ENV }), c);
+  const created = sb.calls.filter((x: any) => x.name === "studio_create_job");
+  assert.equal(created.length, 1);
+  assert.equal(created[0].args.p_tool, "kage_motion"); assert.equal(created[0].args.p_asset, null);
+  assert.equal(created[0].args.p_credits, plan.total_credits);
+  assert.equal(created[0].args.p_options.story.style, "blocky"); assert.equal(created[0].args.p_options.via, "chat");
+});
+
+test("knowledge: with stories open, a pasted script is planned as a film or as scenes, never answered with 'do you have footage'", () => {
+  const tools = { ...ctxFor(null).tools, story: true, story_styles: true, story_explainer: true };
+  const p = buildSystemPrompt({ tools, costs: COSTS, plans: PLANS, env: STORY_ENV, styles: STYLES, today: "2026-12-07", user: { plan: "starter", status: "active", balance: 300, parallel_jobs: 1, assets: [], recent_jobs: [] } });
+  assert.match(p, /Stories \(open\)/); assert.match(p, /Block Town/); assert.match(p, /do not ask for footage/);
+  const off = buildSystemPrompt({ tools: ctxFor(null).tools, costs: COSTS, plans: PLANS, env: ENV, styles: STYLES, today: "2026-12-07", user: { plan: "starter", status: "active", balance: 300, parallel_jobs: 1, assets: [], recent_jobs: [] } });
+  assert.doesNotMatch(off, /Stories \(open\)/); assert.match(off, /up to six short clips/);
 });
