@@ -23,7 +23,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PLANS, quote, StudioError, fetchStyles, toolsEnabled, costsFor, publicJob, withAssetNames, withPosterUrls, downloadBase, type StudioStyle } from "./studio.js";
-import { buildSystemPrompt, PRESET_CHARACTERS, type KnowledgeUser } from "./studio-knowledge.js";
+import { buildSystemParts, PRESET_CHARACTERS, type KnowledgeUser } from "./studio-knowledge.js";
 import { skillForChat } from "./studio-skills.js";
 import { quoteInstrument, instrumentById, tableUsd, tableUnits, instrumentCredits, InstrumentError, inputAssetIds } from "./studio-instruments.js";
 import { trendById } from "./studio-trends.js";
@@ -35,12 +35,21 @@ import { CAPTION_LIMITS, captionCredits, cleanSettings, quoteCaptions } from "./
 import { searchLibrary, quoteImport } from "./studio-library.js";
 import { listProfilePage, profileOfPost } from "./studio-profile-import.js";
 import { profileLines } from "./studio-onboarding.js";
+import { quoteStory, StoryError, STORY_SCRIPT_LIMITS } from "./studio-stories.js";
+import { openCard, OpenError, OPEN_PAGES, type OpenCard } from "./studio-chat-open.js";
 import type { SetupCard } from "./studio-automations.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const REF_RE = /^\$(\d{1,2})$/;
 export const DEFAULT_MODEL = "claude-sonnet-5-5";
 const MAX_TOOL_ROUNDS = 5, MAX_MESSAGES = 60, LINK_LIMIT = 536_870_912;
+/** A chat reply's length cap. It was 1,400 tokens: a plan for a pasted script (eight scenes, a prompt each) ran past it
+ *  and the reply was cut inside the plan, so the person read "I did not get that" (Nov 27-Dec 6 2026: 5 of 56 replies,
+ *  4 of 16 chats). 4,000 holds an eight-step plan with full prompts; a reply rarely uses a tenth of it. */
+export const CHAT_MAX_TOKENS = 4000;
+/** Said when a reply was cut off twice: what to do next, never "say it another way". */
+export const CUT_OFF_REPLY = "That was too much to plan in one reply. Tell me which part to start with, or say \"shorter\" and I will plan fewer steps.";
+const ALL_PLAN_TOOLS = ["blueprint", "recast", "swap", "restyle", "trend", "character", "instrument", "clips", "captions", "story"];
 
 export class AssistantError extends Error { constructor(public code: string, message = code, public status = 400) { super(message); } }
 
@@ -78,7 +87,7 @@ export type PublishCard = {
   /** networks already acknowledged in this chat, so a new link is announced once */
   linked_seen?: string[]; post_ids?: string[]; outcome?: string | null;
 };
-export type Message = { id: string; role: "user" | "assistant"; text: string; attachments?: Attachment[]; links?: string[]; plan_id?: string | null; at: string; interrupted?: boolean; choice?: Choice | null; request?: RequestCard | null; people?: PeopleCard | null; voices?: VoiceCard | null; publish?: PublishCard | null; setup?: SetupCard | null; cast?: CastCard | null; context?: string | null };
+export type Message = { id: string; role: "user" | "assistant"; text: string; open?: OpenCard | null; attachments?: Attachment[]; links?: string[]; plan_id?: string | null; at: string; interrupted?: boolean; choice?: Choice | null; request?: RequestCard | null; people?: PeopleCard | null; voices?: VoiceCard | null; publish?: PublishCard | null; setup?: SetupCard | null; cast?: CastCard | null; context?: string | null };
 export type OutputKind = "video" | "image" | "audio" | "text";
 export type PlanStep = { index: number; tool: string; label: string; source: string | null; options: Record<string, any>; credits: number; estimate: boolean; output: OutputKind; seconds: number | null; summary: string };
 export type Plan = { id: string; title: string; steps: PlanStep[]; total_credits: number; estimate: boolean; status: "proposed" | "confirmed" | "superseded"; created_at: string; warnings: string[] };
@@ -90,6 +99,8 @@ export type TurnEvent = { type: "round" } | { type: "delta"; text: string } | { 
 export type MemoryNote = { id: string; note: string; created_at: string };
 
 export type AssistantDeps = {
+  /** the pause before the one retry of a busy Claude request (tests set 0) */
+  retryMs?: number;
   fetch?: typeof fetch; env?: Record<string, string | undefined>; log?: (line: string) => void; now?: () => number;
   /** Who the Claude calls are for and what they do, for the cost record (studio_events). */
   userId?: string | null; feature?: string;
@@ -117,12 +128,12 @@ export const TOOLS = [
           items: {
             type: "object", additionalProperties: false,
             properties: {
-              tool: { type: "string", enum: ["blueprint", "recast", "swap", "restyle", "trend", "character", "instrument", "clips", "captions"] },
+              tool: { type: "string", enum: ALL_PLAN_TOOLS },
               label: { type: "string", description: "What this step does, in the person's words" },
               source: { type: ["string", "null"], description: "Video (or picture) asset id, or \"$N\". For a trend: null for a catalog trend (trend_id), or the video asset of a trend the person brought (a fetched link or an upload). Null for character and text-only instruments." },
               options: {
                 type: "object", additionalProperties: true,
-                description: "blueprint: {copies}. recast/swap: {model: light|full, character: preset id, or character_asset_id: library image id or \"$N\" of a character step; swap also takes prompt}. For several people, each with their own character, give cast instead: [{character or character_asset_id, label}] in left-to-right order, labels from choose_people. restyle: {style_name or style_id, prompt?}. trend: {trend_id (catalog) or a video source, trend_name?, model, character or character_asset_id, or cast as above}. character: {mode: human|animal, prompt}. instrument: {endpoint, params: {...}, inputs: {media_field: asset id or [ids] or \"$N\"}}. clips: {url: a YouTube link, or source = a library video of 2 minutes to 3 hours; format?: vertical|original; length?: short|standard|long|minute (minute = 61-70 s, never under a minute, for TikTok Creator Rewards); count?: how many clips, 1 to 50 (charged only for the clips made); language?: original (default, the video's own voice track) or an ISO code for one of YouTube's dubbed tracks; captions?: {style: {id: a caption style id}} to burn animated captions into every clip (+3 credits a clip)}; a clips step makes a whole collection of clips, so no later step can use it as \"$N\": the person picks clips afterwards. captions: {sources: [library video ids] (clips too; from search_library), style?: one of bold_pop|pill|one_word|karaoke|neon|comic|bubble|boxed|minimal|subtitle|typewriter|luxe|marker|headline (default bold_pop), keywords?: true}; source is null; captions take library videos only, never \"$N\".",
+                description: "blueprint: {copies}. recast/swap: {model: light|full, character: preset id, or character_asset_id: library image id or \"$N\" of a character step; swap also takes prompt}. For several people, each with their own character, give cast instead: [{character or character_asset_id, label}] in left-to-right order, labels from choose_people. restyle: {style_name or style_id, prompt?}. trend: {trend_id (catalog) or a video source, trend_name?, model, character or character_asset_id, or cast as above}. character: {mode: human|animal, prompt}. instrument: {endpoint, params: {...}, inputs: {media_field: asset id or [ids] or \"$N\"}}. clips: {url: a YouTube link, or source = a library video of 2 minutes to 3 hours; format?: vertical|original; length?: short|standard|long|minute (minute = 61-70 s, never under a minute, for TikTok Creator Rewards); count?: how many clips, 1 to 50 (charged only for the clips made); language?: original (default, the video's own voice track) or an ISO code for one of YouTube's dubbed tracks; captions?: {style: {id: a caption style id}} to burn animated captions into every clip (+3 credits a clip)}; a clips step makes a whole collection of clips, so no later step can use it as \"$N\": the person picks clips afterwards. captions: {sources: [library video ids] (clips too; from search_library), style?: one of bold_pop|pill|one_word|karaoke|neon|comic|bubble|boxed|minimal|subtitle|typewriter|luxe|marker|headline (default bold_pop), keywords?: true}; source is null; captions take library videos only, never \"$N\". story: a finished narrated vertical film made from words alone, no footage needed; source is null; {style: \"blocky\" (Block Town: toy-brick people act it out in a town; takes the person's own script word for word as script, 12 to 400 words, or a topic), \"explainer\" (no character: the thing itself is the star, a cut-open 3D scene, from a topic), or \"character\" (the house 3D \"If you...\" story with a narrator, from a topic); script?: their exact words (blocky only); topic: what it is about, one sentence; seconds: blocky 30|45|60|90|120, explainer 30|50, character 30|45|65|90}.",
               },
             },
             required: ["tool", "label", "options"],
@@ -180,6 +191,17 @@ export const TOOLS = [
     name: "preview_characters",
     description: "Offer the person four portrait options of a character they described, to pick a face before a swap, recast or trend. Nothing is generated until they press the button on the card (it costs a few credits); they can upload their own photo instead. Call it once per description, then wait for their pick, which arrives as an attached image.",
     input_schema: { type: "object", additionalProperties: false, properties: { prompt: { type: "string", description: "The character in plain words, under 300 characters" }, mode: { type: "string", enum: ["human", "animal"] } }, required: ["prompt", "mode"] },
+  },
+  {
+    name: "open_tool",
+    description: "Open the tool page that makes what the person asked for, with every setting their words give already filled in (the page shows the price; they choose what is missing and press Generate there). Nothing is made or charged by this call.",
+    input_schema: {
+      type: "object", additionalProperties: false, required: ["page", "fields"],
+      properties: {
+        page: { type: "string", enum: OPEN_PAGES },
+        fields: { type: "object", additionalProperties: true, description: "Only the settings the person gave or clearly implied, named as the rules list them for that page" },
+      },
+    },
   },
   {
     name: "offer_post",
@@ -266,12 +288,22 @@ export async function claude(deps: AssistantDeps, body: Record<string, any>, onT
   deps.signal?.addEventListener("abort", stop, { once: true });
   const aborted = () => new AssistantError("aborted", "Stopped", 499);
   try {
-    const r = await (deps.fetch ?? fetch)("https://api.anthropic.com/v1/messages", {
+    const send = () => (deps.fetch ?? fetch)("https://api.anthropic.com/v1/messages", {
       method: "POST", redirect: "error", signal: ctl.signal,
       headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
       // no temperature: the current models reject the parameter ("deprecated for this model", seen live Oct 29 2026)
       body: claudeBody({ model: env.STUDIO_ASSISTANT_MODEL || DEFAULT_MODEL, max_tokens: 1400, stream: !!onText, ...body }),
     }).catch(() => { throw deps.signal?.aborted ? aborted() : new AssistantError("assistant_unavailable", "The assistant did not answer", 503); });
+    let r = await send();
+    // busy or overloaded (429, 529, a 5xx): one more try after a short pause, before the person sees an error. Nothing
+    // has streamed yet at this point, so a retry cannot repeat words.
+    if (r.status === 429 || r.status === 529 || r.status >= 500) {
+      await r.text().catch(() => "");
+      const after = Math.min(4000, Math.max(800, Number(r.headers.get("retry-after")) * 1000 || deps.retryMs || 1500));
+      await new Promise((ok) => setTimeout(ok, deps.retryMs ?? after));
+      if (deps.signal?.aborted) throw aborted();
+      r = await send();
+    }
     if (!r.ok) {
       const text = await r.text().catch(() => "");
       throw new AssistantError("assistant_unavailable", `Claude ${r.status}: ${text.slice(0, 200)}`, r.status === 429 || r.status >= 500 ? 503 : 502);
@@ -347,6 +379,53 @@ export function expectedOutput(tool: string, options: any, sourceSeconds: number
   return { output: "video", seconds: options?.seconds ?? sourceSeconds };
 }
 
+/** The names the chat slips into for a model's frame shape, put right before the strict check: aspect, ratio,
+ *  aspectRatio, orientation and the like become aspect_ratio when the model has it, and words become its value
+ *  (vertical/portrait 9:16, horizontal/landscape 16:9, square 1:1) when the model offers that value. A model without
+ *  aspect_ratio is left to the check, which names its real settings. Nov 30 2026: Z-Image Turbo offers 9:16, the chat
+ *  wrote aspect, was refused, and told the person the model could not make a vertical picture. */
+export function chatParams(inst: { schema?: any }, raw: any): Record<string, any> {
+  const p: Record<string, any> = raw && typeof raw === "object" && !Array.isArray(raw) ? { ...raw } : {};
+  const def = inst.schema?.properties?.aspect_ratio;
+  if (!def) return p;
+  for (const alias of ["aspect", "ratio", "aspectRatio", "aspect ratio", "aspect-ratio", "orientation", "format", "frame", "shape"]) {
+    if (!(alias in p) || inst.schema?.properties?.[alias]) continue;
+    if (p.aspect_ratio == null) p.aspect_ratio = p[alias];
+    delete p[alias];
+  }
+  if (typeof p.aspect_ratio === "string" && Array.isArray(def.enum) && !def.enum.includes(p.aspect_ratio)) {
+    const v = p.aspect_ratio.toLowerCase().replace(/\s+/g, "");
+    const words: Record<string, string> = { vertical: "9:16", portrait: "9:16", tall: "9:16", story: "9:16", reel: "9:16", tiktok: "9:16", shorts: "9:16", horizontal: "16:9", landscape: "16:9", wide: "16:9", widescreen: "16:9", youtube: "16:9", square: "1:1" };
+    const want = words[v] ?? v.replace(/[x/]/, ":");
+    if (def.enum.includes(want)) p.aspect_ratio = want;
+  }
+  return p;
+}
+
+/** A story step (script or topic to a finished film), priced exactly as the Stories page prices it. The chat never
+ *  makes a film "written in your own chat" (byo) and never splits the script stage off: one step, one film. */
+export function storyStep(env: Record<string, string | undefined>, o: any, i: number): { credits: number; summary: string; options: Record<string, any> } {
+  const style = String(o?.style ?? o?.kind ?? "").toLowerCase();
+  const script = typeof o?.script === "string" ? o.script.replace(/\r/g, "").trim() : "";
+  const topic = String(o?.topic ?? "").replace(/\s+/g, " ").trim() || (script ? script.replace(/\s+/g, " ").split(/(?<=[.!?])\s/)[0].slice(0, 200) : "");
+  const request: Record<string, any> = { style: style === "blocky" ? "blocky" : style === "explainer" ? "explainer" : "character", topic, seconds: Number(o?.seconds) || undefined, ...(style === "blocky" && script ? { script } : {}) };
+  if (script && style !== "blocky") throw new AssistantError("plan_invalid", `Step ${i}: only a Block Town story (style blocky) keeps the person's script word for word; the other stories are written from a topic`);
+  if (request.script) {
+    const words = request.script.split(/\s+/).filter(Boolean).length;
+    if (words < STORY_SCRIPT_LIMITS.wordsMin || words > STORY_SCRIPT_LIMITS.wordsMax || request.script.length > STORY_SCRIPT_LIMITS.charsMax) throw new AssistantError("plan_invalid", `Step ${i}: a Block Town script is ${STORY_SCRIPT_LIMITS.wordsMin} to ${STORY_SCRIPT_LIMITS.wordsMax} words; this one is ${words}. Ask the person to shorten it, or offer to tighten it and show them the new words before planning`);
+  }
+  const raw = request.style === "blocky" ? { style: "blocky", topic: request.topic, seconds: request.seconds, ...(request.script ? { script: request.script } : {}) }
+    : request.style === "explainer" ? { kind: "explainer", topic: request.topic, seconds: request.seconds }
+    : { topic: request.topic, seconds: request.seconds };
+  try {
+    const q = quoteStory(env, PLANS, raw, { owner: false });
+    return { credits: q.credits, summary: q.summary, options: { ...q.options, request } };
+  } catch (e: any) {
+    if (e instanceof StoryError) throw new AssistantError("plan_invalid", `Step ${i}: ${e.message}`);
+    throw e;
+  }
+}
+
 export async function pricePlan(ctx: Ctx, raw: any): Promise<Plan> {
   if (!raw || typeof raw !== "object" || !Array.isArray(raw.steps) || !raw.steps.length) throw new AssistantError("plan_invalid", "A plan needs at least one step");
   if (raw.steps.length > 8) throw new AssistantError("plan_invalid", "At most eight steps");
@@ -381,13 +460,16 @@ export async function pricePlan(ctx: Ctx, raw: any): Promise<Plan> {
   for (let i = 1; i <= raw.steps.length; i++) {
     const st = raw.steps[i - 1] ?? {};
     const tool = String(st.tool ?? "");
-    if (!["blueprint", "recast", "swap", "restyle", "trend", "character", "instrument", "clips", "captions"].includes(tool)) throw new AssistantError("plan_invalid", `Step ${i}: unknown tool ${tool}`);
-    if (!ctx.tools[tool]) throw new AssistantError("plan_invalid", `Step ${i}: ${tool} is not taking jobs right now`);
+    if (!ALL_PLAN_TOOLS.includes(tool)) throw new AssistantError("plan_invalid", `Step ${i}: unknown tool ${tool}`);
+    if (tool === "story" ? !(ctx.tools.story || ctx.tools.story_styles || ctx.tools.story_explainer) : !ctx.tools[tool]) throw new AssistantError("plan_invalid", `Step ${i}: ${tool} is not taking jobs right now`);
     const o = st.options && typeof st.options === "object" ? { ...st.options } : {};
     const label = String(st.label ?? tool).slice(0, 120);
     let credits = 0, estimate = false, summary = "", sourceStr: string | null = null, seconds: number | null = null, output: OutputKind = "video";
 
-    if (tool === "clips") {
+    if (tool === "story") {
+      const q = storyStep(ctx.env, o, i);
+      credits = q.credits; summary = q.summary; Object.assign(o, q.options); estimate = false;
+    } else if (tool === "clips") {
       let asset: any = null;
       if (st.source != null && st.source !== "") {
         const src = resolveRef(st.source, i, "video");
@@ -423,6 +505,7 @@ export async function pricePlan(ctx: Ctx, raw: any): Promise<Plan> {
     } else if (tool === "instrument") {
       const inst = instrumentById(o.endpoint, ctx.env);
       if (!inst) throw new AssistantError("plan_invalid", `Step ${i}: instrument ${o.endpoint} is not offered`);
+      o.params = chatParams(inst, o.params);
       const inputs: Record<string, any> = o.inputs && typeof o.inputs === "object" ? o.inputs : {};
       const resolved: Record<string, string | string[]> = {}; let hasRef = false; let refSeconds: number | null = null;
       for (const [field, kind] of Object.entries(inst.media_fields)) {
@@ -682,8 +765,11 @@ export async function runTurn(sb: SupabaseClient, deps: AssistantDeps, convo: Co
   const [{ user: ku, assets, memory }, styles, social, perf] = await Promise.all([userContext(sb, convo.user_id), (deps.styles ?? fetchStyles)(env).catch(() => [] as StudioStyle[]), socialSnapshot(sb, convo.user_id, env).catch(() => ({ enabled: false, linked: [] as string[], quiet: false })), performanceForChat(sb, convo.user_id).catch(() => ({ brief: [] as string[], suggestions: [] }))]);
   const tools = toolsEnabled(env);
   const ctx: Ctx = { sb, u: convo.user_id, env, assets: new Map(assets.map((a) => [String(a.id).toLowerCase(), a])), styles, deps, tools };
-  const system = buildSystemPrompt({ tools, costs: costsFor(env), plans: PLANS, env, styles, user: ku, memory: memory.map((m) => m.note), summary: convo.summary ?? null, social, performance: perf.brief });
-  let plan: Plan | null = null, choice: Choice | null = null, request: RequestCard | null = null, people: PeopleCard | null = null, voices: VoiceCard | null = null, setup: SetupCard | null = null, cast: CastCard | null = null, publish: PublishCard | null = null;
+  const parts = buildSystemParts({ tools, costs: costsFor(env), plans: PLANS, env, styles, user: ku, memory: memory.map((m) => m.note), summary: convo.summary ?? null, social, performance: perf.brief });
+  // the shared part carries its own cache mark, so a new chat (anyone's) reads it instead of writing it again; the
+  // request-level mark still caches this chat up to its last message for the next round
+  const system = [{ type: "text", text: parts.fixed, cache_control: { type: "ephemeral" } }, { type: "text", text: parts.personal }];
+  let plan: Plan | null = null, choice: Choice | null = null, request: RequestCard | null = null, people: PeopleCard | null = null, voices: VoiceCard | null = null, setup: SetupCard | null = null, cast: CastCard | null = null, publish: PublishCard | null = null, open: OpenCard | null = null;
   // who is in a newly attached clip: found once (cached on the asset) and told to the model, so it can ask who changes
   const peopleNotes: string[] = [];
   for (const a of input.attachments.filter((x) => x.kind === "video").slice(0, 2)) {
@@ -701,7 +787,7 @@ export async function runTurn(sb: SupabaseClient, deps: AssistantDeps, convo: Co
   // used to reach it only from the next message on)
   const messages = modelMessages(convo.messages, convo.summary_through ?? 0);
   // every round's words are kept, in order: what it says before a tool runs stays above what it says after
-  let text = "", streamed = "", interrupted = false;
+  let text = "", streamed = "", interrupted = false, cutOff = 0;
   const said: string[] = [];
   const keep = (t: string) => { const x = t.trim(); if (x && said[said.length - 1] !== x) said.push(x); text = said.join("\n\n"); };
   const costs = costsFor(env);
@@ -709,8 +795,21 @@ export async function runTurn(sb: SupabaseClient, deps: AssistantDeps, convo: Co
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
     events?.({ type: "round" }); streamed = "";
     // automatic caching: the instructions, tools and the chat so far are read back at a tenth of the price on the next round
-    const reply = await claude({ ...deps, userId: convo.user_id, feature: "assistant" }, { system, tools: social.enabled ? TOOLS : TOOLS.filter((t) => t.name !== "offer_post"), messages, cache_control: { type: "ephemeral" } }, events ? (t) => { streamed += t; events({ type: "delta", text: t }); } : undefined);
+    const reply = await claude({ ...deps, userId: convo.user_id, feature: "assistant" }, { system, max_tokens: CHAT_MAX_TOKENS, tools: social.enabled ? TOOLS : TOOLS.filter((t) => t.name !== "offer_post"), messages, cache_control: { type: "ephemeral" } }, events ? (t) => { streamed += t; events({ type: "delta", text: t }); } : undefined);
     const blocks: any[] = Array.isArray(reply?.content) ? reply.content : [];
+    // Cut off at the length cap: a half-written plan is useless and its words stop mid-sentence. Keep nothing from it,
+    // ask once for a shorter answer; a second cut ends the turn with what to do next.
+    if (reply?.stop_reason === "max_tokens") {
+      cutOff++;
+      log(`[assistant] reply cut off at ${CHAT_MAX_TOKENS} tokens (${cutOff}) in ${convo.id}`);
+      if (cutOff > 1) { keep(CUT_OFF_REPLY); break; }
+      const nudge = { type: "text", text: "(Your last answer was cut off at the length limit before it finished, and the person saw none of it. Answer again, much shorter: keep each step's prompt to two sentences and use at most eight steps, or ask the one question that is missing. Do not mention that you were cut off.)" };
+      // added to the last person turn (a plain message or the tool results), so the roles still alternate
+      const last = messages[messages.length - 1];
+      if (last?.role === "user") last.content = [...(typeof last.content === "string" ? [{ type: "text", text: last.content }] : last.content), nudge];
+      else messages.push({ role: "user", content: [nudge] });
+      continue;
+    }
     keep(blocks.filter((b) => b.type === "text").map((b) => String(b.text)).join("\n"));
     const uses = blocks.filter((b) => b.type === "tool_use");
     if (!uses.length || reply.stop_reason !== "tool_use") break;
@@ -724,6 +823,7 @@ export async function runTurn(sb: SupabaseClient, deps: AssistantDeps, convo: Co
         else if (use.name === "list_account") events?.({ type: "status", text: "Reading the account" });
         else if (use.name === "import_account_posts") events?.({ type: "status", text: "Starting the import" });
         else if (use.name === "remember") events?.({ type: "status", text: "Saving a note" });
+        else if (use.name === "open_tool") events?.({ type: "status", text: "Opening the page" });
         else if (use.name === "preview_characters") events?.({ type: "status", text: "Preparing options" });
         else if (use.name === "choose_people") events?.({ type: "status", text: "Finding the faces" });
         else if (use.name === "choose_characters") events?.({ type: "status", text: "Getting the characters ready" });
@@ -795,6 +895,16 @@ export async function runTurn(sb: SupabaseClient, deps: AssistantDeps, convo: Co
               result = { ok: true, shown: "setup card", parts: asked.map((i) => ({ part: i.label, this_time: i.from_name ?? null })), note: "The setup card is shown: they tick what changes on every run, name it and press Save. It is NOT saved yet; do not say it is. In one or two sentences, tell them to choose what changes each time on the card." };
             }
           }
+        } else if (use.name === "open_tool") {
+          // the first answer in a chat started from the home box opens the page by itself; later ones show the card
+          const first = convo.messages.filter((m) => m.role === "user").length === 1;
+          try {
+            open = openCard({ ...tools, ...(ctx.tools as any), social: social.enabled }, use.input, { auto: first });
+            result = { ok: true, opened: open.label, filled: open.lines, they_choose_on_the_page: open.missing, note: first ? "The page is opening now with these settings." : "A card with an Open button is shown." };
+          } catch (e: any) {
+            if (!(e instanceof OpenError)) throw e;
+            result = { ok: false, error: e.code, detail: e.message };
+          }
         } else if (use.name === "remember") {
           const note = String(use.input?.note ?? "").replace(/\s+/g, " ").trim().slice(0, 240);
           if (note.length < 3) result = { ok: false, error: "note_empty" };
@@ -854,9 +964,10 @@ export async function runTurn(sb: SupabaseClient, deps: AssistantDeps, convo: Co
   if (!text && voices) text = "Play the samples and pick a voice.";
   if (!text && setup) text = "Choose what changes each time you run it, then press Save.";
   if (!text && cast) text = cast.slots.length > 1 ? "Pick who plays each person." : "Pick who plays them.";
+  if (!text && open) text = `Opening ${open.label} with what you asked for${open.missing.length ? `; you pick ${open.missing.join(" and ")} there` : ""}.`;
   if (!text && publish) text = social.linked.length ? "Pick where it goes, then post it now or schedule it." : "Connect your socials below and I will post it from here.";
   if (!text) text = interrupted ? "(stopped before answering)" : plan ? `Here is the plan: ${plan.title}, ${plan.total_credits} credits in ${plan.steps.length} ${plan.steps.length === 1 ? "step" : "steps"}. Confirm it in the card to start.` : "I did not get that. Could you say it another way?";
-  const assistant: Message = { id: randomUUID(), role: "assistant", text, plan_id: plan?.id ?? null, at: now(), ...(interrupted ? { interrupted: true } : {}), ...(choice ? { choice } : {}), ...(request ? { request } : {}), ...(people ? { people } : {}), ...(voices ? { voices } : {}), ...(publish ? { publish } : {}), ...(setup ? { setup } : {}), ...(cast ? { cast } : {}) };
+  const assistant: Message = { id: randomUUID(), role: "assistant", text, plan_id: plan?.id ?? null, at: now(), ...(interrupted ? { interrupted: true } : {}), ...(choice ? { choice } : {}), ...(request ? { request } : {}), ...(people ? { people } : {}), ...(voices ? { voices } : {}), ...(publish ? { publish } : {}), ...(open ? { open } : {}), ...(setup ? { setup } : {}), ...(cast ? { cast } : {}) };
   const voicePick = input.text.match(/^Use the voice .* \(voice ([A-Za-z0-9]+)\)/);
   if (voicePick) for (const m of convo.messages) if (m.voices?.status === "open") { m.voices.status = "done"; m.voices.picked = voicePick[1]; }
   if (/^(swap|change) (only|these|everyone)/i.test(input.text)) for (const m of convo.messages) if (m.people?.status === "open") m.people.status = "done";
@@ -1040,6 +1151,10 @@ export async function advanceRun(sb: SupabaseClient, deps: AssistantDeps, convo:
           // priced again at start against the library as it is now
           const q = await quoteCaptions(sb, convo.user_id, env, { items: o.items, style: o.style, keywords: o.keywords, fillers: o.fillers, censor: o.censor });
           credits = q.credits; options = q.options; assetId = null;
+        } else if (ps.tool === "story") {
+          // priced again at start from what was asked (a switch may have closed since); the job is a Kage Motion film
+          const q = storyStep(env, ps.options.request ?? {}, st.index);
+          credits = q.credits; options = { ...q.options, request: ps.options.request }; assetId = null;
         } else if (ps.tool !== "character") {
           const a = assetId ? await sb.from("studio_assets").select("id,kind,status,probe").eq("id", assetId).eq("user_id", convo.user_id).maybeSingle() : { data: null, error: null };
           if (a.error) throw a.error;
@@ -1050,7 +1165,7 @@ export async function advanceRun(sb: SupabaseClient, deps: AssistantDeps, convo:
         if (limit) { if (limit.code === "rate_limited") continue; throw new AssistantError(limit.code, limit.message, limit.status); }
         // where the job came from, for the admin panel: a chat, or a chat started by an automation
         options = { ...options, via: convo.automation_id ? "automation" : "chat", conversation_id: convo.id, ...(convo.automation_id ? { automation_id: convo.automation_id } : {}) };
-        const r = await sb.rpc("studio_create_job", { p_user: convo.user_id, p_tool: ps.tool, p_asset: assetId, p_options: options, p_credits: credits });
+        const r = await sb.rpc("studio_create_job", { p_user: convo.user_id, p_tool: ps.tool === "story" ? "kage_motion" : ps.tool, p_asset: assetId, p_options: options, p_credits: credits });
         if (ps.tool === "clips" && options.collection_id) {
           if (r.error) await sb.from("studio_collections").delete().eq("id", options.collection_id).eq("user_id", convo.user_id);
           else await sb.from("studio_collections").update({ job_id: r.data.id }).eq("id", options.collection_id);
@@ -1226,6 +1341,18 @@ export async function publishItems(sb: SupabaseClient, convo: Conversation, ctx:
 
 /** Chat replies, runs and character drafts cost us (Claude) or spend credits: people without a plan can look around
  *  the Studio, but these need a plan. The dashboard sends them to the plans first; this is the server's own check. */
+/** Messages one person may send the chat in an hour (STUDIO_CHAT_HOURLY, default 60): a reply costs us a few cents and
+ *  the chat is the home page's front door now, so a stuck script or a person pasting in a loop cannot run up the bill. */
+export async function checkChatRate(sb: SupabaseClient, u: string, env: Record<string, string | undefined>): Promise<void> {
+  const limit = Math.max(5, Number(env.STUDIO_CHAT_HOURLY) || 60);
+  const since = new Date(Date.now() - 3600_000).toISOString();
+  const r = await sb.from("studio_conversations").select("messages").eq("user_id", u).gte("updated_at", since);
+  if (r.error) return; // never block a person on a counting error
+  let sent = 0;
+  for (const row of (r.data ?? []) as any[]) for (const m of (Array.isArray(row.messages) ? row.messages : [])) if (m?.role === "user" && String(m.at ?? "") >= since) sent++;
+  if (sent >= limit) throw new AssistantError("chat_rate_limited", "That's a lot of messages this hour. Give it a few minutes and try again; your chats are all saved.", 429);
+}
+
 async function requirePlan(sb: SupabaseClient, u: string) {
   const c = await sb.from("studio_customers").select("status,owner_pass").eq("user_id", u).maybeSingle();
   if (c.error) throw c.error;
@@ -1499,6 +1626,7 @@ export function registerAssistant(app: Express, sbFn: () => SupabaseClient, deps
       if (!toolsEnabled(env).assistant) throw new AssistantError("assistant_unavailable", "The assistant is not switched on", 503);
       const sb = sbFn();
       await requirePlan(sb, u);
+      await checkChatRate(sb, u, env);
       const c = await load(sb, u, req.params.id);
       const text = String(req.body?.text ?? "").trim();
       const ids: string[] = Array.isArray(req.body?.attachments) ? req.body.attachments.map(String).filter((x: string) => UUID_RE.test(x)).slice(0, 20) : [];

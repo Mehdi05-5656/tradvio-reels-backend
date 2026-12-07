@@ -47,7 +47,7 @@ test("an audio quote never asks the platform for an estimate and names the unit 
   const t = await quoteInstrument({ fetch: fetchFn, env: ENV }, PLANS, { endpoint: "audio/text-to-speech", params: { text: "Welcome to the show", voice_id: VOICE } }, async () => new Map());
   assert.equal(t.options.output, "audio"); assert.match(t.summary, /characters · \d+$/);
   const pub = publicInstrument(instrumentById("audio/text-to-speech", ENV)!, ENV, PLANS) as any;
-  assert.equal(pub.provider, "Clone8", "the vendor is never named");
+  assert.equal(pub.provider, "ElevenLabs", "the model maker is named (owner rule Dec 6 2026)");
   assert.equal(pub.price_hint.per, "kchars"); assert.equal(pub.price_hint.unit, "1,000 characters"); assert.ok(pub.price_hint.credits >= 1);
   assert.equal(pub.fields.find((f: any) => f.name === "voice_id").format, "voice");
   assert.equal((publicInstrument(instrumentById("audio/dubbing", ENV)!, ENV, PLANS) as any).fields.find((f: any) => f.name === "target_language").format, "language");

@@ -5,7 +5,8 @@ import { writeFile } from "node:fs/promises";
 import { accountAccess } from "../src/account-access.js";
 import { COSTS, PLANS } from "../src/studio.js";
 import { buildSystemPrompt, PRESET_CHARACTERS } from "../src/studio-knowledge.js";
-import { mergeMessages, pricePlan, runTurn, startRun, advanceRun, importLink, linkPlatform, findMediaUrl, registerAssistant, startAssistantLoop, TOOLS, AssistantError, expectedOutput, readAnthropicStream, compactIfNeeded, needsCompaction, hydrateChoices, titleIfNeeded, COMPACT_AFTER, KEEP_RAW, MEMORY_LIMIT, type Conversation, type TurnEvent } from "../src/studio-assistant.js";
+import { checkChatRate, CHAT_MAX_TOKENS, CUT_OFF_REPLY, storyStep, chatParams, mergeMessages, pricePlan, runTurn, startRun, advanceRun, importLink, linkPlatform, findMediaUrl, registerAssistant, startAssistantLoop, TOOLS, AssistantError, expectedOutput, readAnthropicStream, compactIfNeeded, needsCompaction, hydrateChoices, titleIfNeeded, COMPACT_AFTER, KEEP_RAW, MEMORY_LIMIT, type Conversation, type TurnEvent } from "../src/studio-assistant.js";
+import { validateParams } from "../src/studio-instruments.js";
 import { rankCharacters, characterIdsOf } from "../src/studio-character-library.js";
 import { templateFromPlan, instantiate, createAutomation, runAutomation, registerAutomations, applyAnswers, isEachRun, cleanGiven, settlePeople } from "../src/studio-automations.js";
 
@@ -73,6 +74,8 @@ const rpcs = (tables: Record<string, any[]>) => (name: string, args: any) => {
   if (name === "studio_cancel") return { data: null, error: null };
   return { data: null, error: null };
 };
+/** The system prompt as sent: the shared block and the personal block, joined. */
+const sysText = (s: any) => (Array.isArray(s) ? s.map((b: any) => b.text).join("\n") : String(s));
 const convo = (over: Partial<Conversation> = {}): Conversation => ({ id: CONVO, user_id: ANN, title: "New chat", status: "open", messages: [], plan: null, run: null, created_at: "2026-10-29T00:00:00Z", updated_at: "2026-10-29T00:00:00Z", ...over });
 /** A Claude stand-in: answers each call from a script of replies; records what it was asked. */
 function fakeClaude(replies: any[], scrape?: (url: string) => any) {
@@ -100,7 +103,7 @@ function sse(reply: any): string {
 }
 const textReply = (text: string) => ({ stop_reason: "end_turn", content: [{ type: "text", text }] });
 const toolReply = (name: string, input: any, text?: string) => ({ stop_reason: "tool_use", content: [...(text ? [{ type: "text", text }] : []), { type: "tool_use", id: "tu_1", name, input }] });
-const deps = (fetchFn: any, over: any = {}) => ({ fetch: fetchFn, env: ENV, log: () => {}, styles: async () => STYLES, probeSeconds: async () => 7.5, poster: async (_v: string, target: string) => { await writeFile(target, new Uint8Array([0xff, 0xd8])); }, ...over });
+const deps = (fetchFn: any, over: any = {}) => ({ retryMs: 0, fetch: fetchFn, env: ENV, log: () => {}, styles: async () => STYLES, probeSeconds: async () => 7.5, poster: async (_v: string, target: string) => { await writeFile(target, new Uint8Array([0xff, 0xd8])); }, ...over });
 const ctxFor = (sb: any) => ({ sb, u: ANN, env: ENV, assets: new Map([[VID, video], [CAT, cat]]), styles: STYLES, deps: deps(fakeClaude([]).fetchFn), tools: { blueprint: true, recast: true, recast_full: true, swap: true, restyle: true, trend: true, character: true, instrument: true, assistant: true } });
 
 test("the system prompt teaches the tools, prices, library and rules, and never the Blueprint method or keys", () => {
@@ -112,7 +115,7 @@ test("the system prompt teaches the tools, prices, library and rules, and never 
   assert.ok(!p.includes("sk-test") && !p.includes("id:secret"));
   assert.match(p, /never say an id, a vendor or a provider/);
   assert.ok(PRESET_CHARACTERS.every((c) => p.includes(c.name)));
-  assert.equal(TOOLS.map((t) => t.name).join(","), "propose_plan,search_library,fetch_link,list_account,import_account_posts,request_video,choose_people,choose_characters,preview_voices,preview_characters,offer_post,save_automation,remember");
+  assert.equal(TOOLS.map((t) => t.name).join(","), "propose_plan,search_library,fetch_link,list_account,import_account_posts,request_video,choose_people,choose_characters,preview_voices,preview_characters,open_tool,offer_post,save_automation,remember");
 });
 
 test("plans are priced step by step: concrete sources through the Studio quote, chained steps estimated and flagged", async () => {
@@ -190,7 +193,7 @@ test("a turn: the model proposes a plan through the tool, the plan is priced and
   assert.equal(out.title, "Cat podcast, ten originals", "the plan names the chat");
   // the model saw the library and the attachment, and got the priced plan back as the tool result
   assert.equal(asked.length, 2);
-  assert.match(asked[0].system, /podcast\.mp4/);
+  assert.match(sysText(asked[0].system), /podcast\.mp4/);
   assert.match(asked[0].messages[0].content, /Attached: "podcast.mp4" \(video, 12 s\)/);
   const result = JSON.parse(asked[1].messages[2].content[0].content);
   assert.equal(result.ok, true);
@@ -490,7 +493,7 @@ test("remember: the model files a durable note, duplicates are fine, the limit i
   assert.equal(tables.studio_assistant_memory.length, 1, "the same note is not kept twice");
   assert.deepEqual(lastResult(asked[3]), { ok: true, already: true });
   await runTurn(sb, deps(fetchFn), c, { text: "hi", attachments: [], links: [] });
-  assert.match(asked[4].system, /WHAT YOU REMEMBER ABOUT THIS PERSON[\s\S]*Always use the Light model/);
+  assert.match(sysText(asked[4].system), /WHAT YOU REMEMBER ABOUT THIS PERSON[\s\S]*Always use the Light model/);
   // full memory refuses with a reason
   for (let i = 0; i < MEMORY_LIMIT; i++) tables.studio_assistant_memory.push({ id: `n${i}`, user_id: ANN, note: `note ${i}`, created_at: "2026-10-29T00:00:00Z" });
   const more = fakeClaude([toolReply("remember", { note: "one more thing" }), textReply("ok")]);
@@ -513,7 +516,7 @@ test("long chats fold: the older part becomes a summary the model reads, the rec
   // the next turn: the summary is in the system prompt and only the raw tail goes as messages
   const next = fakeClaude([textReply("Right, ten originals.")]);
   await runTurn(sb, deps(next.fetchFn), c, { text: "where were we?", attachments: [], links: [] });
-  assert.match(next.asked[0].system, /EARLIER IN THIS CHAT[\s\S]*ten originals/);
+  assert.match(sysText(next.asked[0].system), /EARLIER IN THIS CHAT[\s\S]*ten originals/);
   assert.equal(next.asked[0].messages.length, KEEP_RAW + 1);
   assert.ok(!JSON.stringify(next.asked[0].messages).includes("message 3"), "summarized messages are not resent");
   // the second fold merges the earlier summary
@@ -832,7 +835,7 @@ test("a request card asks for the video instead of guessing, the next attachment
     const m1 = await s.call("POST", `/api/studio/assistant/conversations/${id}/messages`, { text: "turn this into a cat video" });
     const req = m1.body.conversation.messages[1].request;
     assert.ok(req); assert.equal(req.kind, "video"); assert.equal(req.status, "open"); assert.match(req.reason, /cat video/);
-    assert.match(asked[0].system, /never pick a library file for them/);
+    assert.match(sysText(asked[0].system), /never pick a library file for them/);
     await new Promise((r) => setTimeout(r, 30)); // the naming call runs after the reply
     const m2 = await s.call("POST", `/api/studio/assistant/conversations/${id}/messages`, { text: "Here is the video.", attachments: [VID] });
     assert.equal(m2.body.conversation.messages[1].request.status, "done", "the attachment answered the card");
@@ -974,7 +977,7 @@ test("offer_post: the assistant shows a card for the latest video, prefilled wit
   assert.equal(card.suggested!.action, "schedule"); assert.deepEqual(card.suggested!.platforms, ["tiktok", "instagram"]); assert.equal(card.suggested!.note, "playful");
   const toolResult = JSON.parse(asked[1].messages.at(-1).content[0].content);
   assert.match(toolResult.note, /instagram is not linked/);
-  assert.match(asked[0].system, /Linked right now: TikTok/);
+  assert.match(sysText(asked[0].system), /Linked right now: TikTok/);
 });
 
 test("publish card routes: linking is noticed once, Post now goes out through the shared path, a used card is closed, Ignore closes", async () => {
@@ -1057,4 +1060,210 @@ test("the assistant knows how long a YouTube link Clips takes: 24 hours once lon
   assert.match(closed, /a YouTube link up to 3 hours, or an uploaded video up to 4 GB and 3 hours/);
   const open = buildSystemPrompt({ ...base, env: { ...ENV, STUDIO_CLIPS_LONG: "on" } });
   assert.match(open, /a YouTube link up to 24 hours; over 3 hours, reading it never costs more than 350 credits, or an uploaded video up to 4 GB and 3 hours/);
+});
+
+// ---------------------------------------------------------------------------------------------------
+// Dec 7 2026: replies cut off at the length cap, and stories from a pasted script
+// ---------------------------------------------------------------------------------------------------
+const cutReply = () => ({ stop_reason: "max_tokens", content: [{ type: "text", text: "I'll plan eight scenes: scene one, the timer above" }, { type: "tool_use", id: "tu_cut", name: "propose_plan", input: {} }] });
+const STORY_ENV: Record<string, string | undefined> = { ...ENV, STUDIO_STORIES_ENABLED: "true", STUDIO_KAGE_MOTION_ENABLED: "true", STUDIO_STORY_STYLES_ENABLED: "true", STUDIO_STORY_STYLES_OPEN: "true", STUDIO_STORY_PREMIUM_ENABLED: "true", STUDIO_STORY_EXPLAINER_ENABLED: "true", STUDIO_STORY_EXPLAINER_OPEN: "true" };
+const SCRIPT = "In this world, everyone has a timer above their head. It counts down to the moment they meet their soulmate. Mine has said zero for three years. Today a girl walks past me, and her timer says zero too. Then both timers turn red.";
+
+test("a reply cut off at the length cap is asked again, shorter; the cut words are never shown, and the cap is 4000", async () => {
+  const tables = baseTables(); const sb = fakeSb(tables, rpcs(tables));
+  const { fetchFn, asked } = fakeClaude([cutReply(), textReply("Do you want one finished film, or the scenes as separate clips?")]);
+  const c = convo(); tables.studio_conversations.push(c);
+  const out = await runTurn(sb, deps(fetchFn), c, { text: "generate the scenes from this script please", attachments: [], links: [] });
+  assert.equal(asked.length, 2);
+  assert.equal(asked[0].max_tokens, CHAT_MAX_TOKENS); assert.equal(CHAT_MAX_TOKENS, 4000);
+  assert.equal(out.messages[1].text, "Do you want one finished film, or the scenes as separate clips?");
+  assert.doesNotMatch(out.messages[1].text, /did not get that|timer above/);
+  // the retry note rides on the person's turn, so the roles still alternate
+  const roles = asked[1].messages.map((m: any) => m.role);
+  assert.deepEqual(roles, ["user"]);
+  assert.match(JSON.stringify(asked[1].messages[0].content), /cut off at the length limit/);
+});
+
+test("cut off twice: the reply says what to do next, never 'say it another way'", async () => {
+  const tables = baseTables(); const sb = fakeSb(tables, rpcs(tables));
+  const { fetchFn, asked } = fakeClaude([cutReply(), cutReply()]);
+  const c = convo(); tables.studio_conversations.push(c);
+  const out = await runTurn(sb, deps(fetchFn), c, { text: "make the whole series", attachments: [], links: [] });
+  assert.equal(asked.length, 2);
+  assert.equal(out.messages[1].text, CUT_OFF_REPLY);
+  assert.equal(out.plan, null);
+});
+
+test("story steps: a pasted script becomes one Block Town film, priced as the Stories page prices it, words kept exactly", async () => {
+  const q = storyStep(STORY_ENV, { style: "blocky", script: SCRIPT, topic: "Everyone has a timer" }, 1);
+  assert.ok(q.credits > 0);
+  assert.equal(q.options.story.style, "blocky"); assert.equal(q.options.story.script, SCRIPT.replace(/\s+/g, " "));
+  assert.equal(q.options.story.byo, undefined, "the chat never makes a film written in the person's own chat");
+  assert.equal(q.options.request.script, SCRIPT);
+  // the other kinds are written from a topic; a script there is refused with a reason the model can act on
+  assert.throws(() => storyStep(STORY_ENV, { style: "explainer", script: SCRIPT }, 2), (e: any) => e.code === "plan_invalid" && /Block Town/.test(e.message));
+  const ex = storyStep(STORY_ENV, { style: "explainer", topic: "a bunker under your backyard", seconds: 50 }, 1);
+  assert.equal(ex.options.story.kind, "explainer"); assert.equal(ex.options.seconds, 50);
+  // too long: refused before pricing, with the count
+  assert.throws(() => storyStep(STORY_ENV, { style: "blocky", script: "word ".repeat(450) }, 1), (e: any) => e.code === "plan_invalid" && /450/.test(e.message));
+  // closed switches say so instead of pricing a film nobody can make
+  assert.throws(() => storyStep({ ...STORY_ENV, STUDIO_STORY_STYLES_OPEN: undefined }, { style: "blocky", script: SCRIPT }, 1), (e: any) => e.code === "plan_invalid" && /not open/.test(e.message));
+});
+
+test("a story plan runs as a Kage Motion film job, re-priced at start from what was asked", async () => {
+  const tables = baseTables(); const sb = fakeSb(tables, rpcs(tables));
+  const ctx = { ...ctxFor(sb), env: STORY_ENV, tools: { ...ctxFor(sb).tools, story: true, story_styles: true } };
+  const plan = await pricePlan(ctx as any, { title: "Everyone has a timer", steps: [{ tool: "story", label: "The script as a Block Town film", source: null, options: { style: "blocky", script: SCRIPT } }] });
+  assert.equal(plan.steps[0].estimate, false); assert.ok(plan.total_credits > 0);
+  assert.equal(plan.steps[0].output, "video");
+  // without any story switch the step is refused
+  await assert.rejects(pricePlan({ ...ctxFor(sb), env: STORY_ENV } as any, { title: "x", steps: [{ tool: "story", label: "x", source: null, options: { style: "blocky", script: SCRIPT } }] }), (e: any) => /not taking jobs/.test(e.message));
+  const c = convo({ plan }); tables.studio_conversations.push(c);
+  startRun(c);
+  await advanceRun(sb, deps(fakeClaude([]).fetchFn, { env: STORY_ENV }), c);
+  const created = sb.calls.filter((x: any) => x.name === "studio_create_job");
+  assert.equal(created.length, 1);
+  assert.equal(created[0].args.p_tool, "kage_motion"); assert.equal(created[0].args.p_asset, null);
+  assert.equal(created[0].args.p_credits, plan.total_credits);
+  assert.equal(created[0].args.p_options.story.style, "blocky"); assert.equal(created[0].args.p_options.via, "chat");
+});
+
+test("knowledge: with stories open, a pasted script is planned as a film or as scenes, never answered with 'do you have footage'", () => {
+  const tools = { ...ctxFor(null).tools, story: true, story_styles: true, story_explainer: true };
+  const p = buildSystemPrompt({ tools, costs: COSTS, plans: PLANS, env: STORY_ENV, styles: STYLES, today: "2026-12-07", user: { plan: "starter", status: "active", balance: 300, parallel_jobs: 1, assets: [], recent_jobs: [] } });
+  assert.match(p, /Stories \(open\)/); assert.match(p, /Block Town/); assert.match(p, /do not ask for footage/);
+  const off = buildSystemPrompt({ tools: ctxFor(null).tools, costs: COSTS, plans: PLANS, env: ENV, styles: STYLES, today: "2026-12-07", user: { plan: "starter", status: "active", balance: 300, parallel_jobs: 1, assets: [], recent_jobs: [] } });
+  assert.doesNotMatch(off, /Stories \(open\)/); assert.match(off, /up to six short clips/);
+});
+
+test("frame shape: the chat's slips (aspect, ratio, vertical) become the model's aspect_ratio; a wrong name is answered with the real ones", () => {
+  const zimage = { schema: { properties: { prompt: { type: "string" }, aspect_ratio: { enum: ["1:1", "2:3", "3:2", "9:16", "16:9"] }, resolution: { enum: ["1k", "2k"] } } } };
+  assert.deepEqual(chatParams(zimage, { prompt: "a mansion", aspect: "9:16" }), { prompt: "a mansion", aspect_ratio: "9:16" });
+  assert.deepEqual(chatParams(zimage, { ratio: "vertical" }), { aspect_ratio: "9:16" });
+  assert.deepEqual(chatParams(zimage, { aspectRatio: "landscape" }), { aspect_ratio: "16:9" });
+  assert.deepEqual(chatParams(zimage, { aspect_ratio: "9x16" }), { aspect_ratio: "9:16" });
+  assert.deepEqual(chatParams(zimage, { orientation: "square" }), { aspect_ratio: "1:1" });
+  // the real name wins over a slip; a value the model does not offer is left for the strict check to refuse
+  assert.deepEqual(chatParams(zimage, { aspect_ratio: "2:3", aspect: "9:16" }), { aspect_ratio: "2:3" });
+  assert.deepEqual(chatParams(zimage, { aspect: "5:4" }), { aspect_ratio: "5:4" });
+  // a model without aspect_ratio is not touched (the check names its settings)
+  const edit = { schema: { properties: { prompt: { type: "string" } } } };
+  assert.deepEqual(chatParams(edit, { aspect: "9:16" }), { aspect: "9:16" });
+  // the prompt shows the setting by its real name
+  const p = buildSystemPrompt({ tools: ctxFor(null).tools, costs: COSTS, plans: PLANS, env: ENV, styles: STYLES, today: "2026-12-07", user: { plan: "starter", status: "active", balance: 300, parallel_jobs: 1, assets: [], recent_jobs: [] } });
+  assert.match(p, /aspect_ratio \d+:\d+\//); assert.doesNotMatch(p, /[|;] aspect \d/);
+});
+
+test("an unknown setting is refused with the model's real settings named", () => {
+  const inst: any = { schema: { properties: { prompt: { type: "string" }, aspect_ratio: { enum: ["9:16"] }, image_url: { type: "string" } } }, media_fields: { image_url: "image" }, required: [] };
+  assert.throws(() => validateParams(inst, { prompt: "x", aspect: "9:16" }), (e: any) => e.code === "param_unknown" && /settings are: prompt, aspect_ratio$/.test(e.message));
+});
+
+test("the prompt goes in two blocks: the shared part (cached for everyone) and the person's own part, with nothing personal in the shared one", async () => {
+  const tables = baseTables(); const sb = fakeSb(tables, rpcs(tables));
+  const { fetchFn, asked } = fakeClaude([textReply("Hi.")]);
+  const c = convo(); tables.studio_conversations.push(c);
+  await runTurn(sb, deps(fetchFn), c, { text: "hello", attachments: [], links: [] });
+  const sys = asked[0].system;
+  assert.ok(Array.isArray(sys) && sys.length === 2);
+  assert.deepEqual(sys[0].cache_control, { type: "ephemeral" }); assert.equal(sys[1].cache_control, undefined);
+  assert.match(sys[0].text, /THE TOOLS/); assert.match(sys[0].text, /INSTRUMENTS \(id/);
+  assert.doesNotMatch(sys[0].text, /podcast\.mp4|Balance:|THIS PERSON|Linked right now/);
+  assert.match(sys[1].text, /THIS PERSON[\s\S]*podcast\.mp4/);
+  // two different people get the very same shared block (so one cache serves both)
+  const other = { ...c, id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", user_id: "ffffffff-ffff-4fff-8fff-ffffffffffff", messages: [] };
+  tables.studio_conversations.push(other);
+  const two = fakeClaude([textReply("Hi.")]);
+  await runTurn(sb, deps(two.fetchFn), other, { text: "hello", attachments: [], links: [] });
+  assert.equal(two.asked[0].system[0].text, sys[0].text);
+});
+
+// ---------------------------------------------------------------------------------------------------
+// Dec 7 2026: the chat is the home page's front door: it opens tool pages ready to go, and holds up under load
+// ---------------------------------------------------------------------------------------------------
+import { openCard, channelOf, openToolRules } from "../src/studio-chat-open.js";
+const OPEN_TOOLS = { clips: true, live_clips: true, story_styles: true, story_explainer: true, motivation: true, image: true, drama: true, tiktok_shop: true };
+
+test("open_tool: '@name, 5 clips' opens Live Clips on that channel with the count set; the broadcast is left to pick", () => {
+  const c = openCard(OPEN_TOOLS, { page: "live", fields: { channel: "@KaiCenat", count: 5, length: "over a minute", captions: true } });
+  assert.equal(c.page, "live"); assert.equal(c.label, "Live Clips");
+  assert.deepEqual(c.fields, { platform: "twitch", channel: "kaicenat", count: 5, length: "minute", captions: "bold_pop" });
+  assert.match(c.missing.join(), /which broadcast/);
+  assert.deepEqual(channelOf("kick.com/xqc"), { platform: "kick", login: "xqc" });
+  assert.deepEqual(channelOf("@adin_ross", "kick"), { platform: "kick", login: "adin_ross" });
+  assert.equal(channelOf("not a name!"), null);
+  // a past broadcast's link needs no pick
+  const vod = openCard(OPEN_TOOLS, { page: "live", fields: { url: "https://www.twitch.tv/videos/2345678901", count: 60 } });
+  assert.equal(vod.fields.url, "https://www.twitch.tv/videos/2345678901"); assert.equal(vod.fields.count, 50, "capped at the page's 50"); assert.deepEqual(vod.missing, []);
+});
+
+test("open_tool: YouTube clips, Block Town scripts, explainers, motivation, images and cliffhangers are checked against what each page offers", () => {
+  const yt = openCard(OPEN_TOOLS, { page: "clips", fields: { url: "https://youtu.be/dQw4w9WgXcQ", count: 8, length: "45", format: "whole frame", captions: "karaoke" } });
+  assert.deepEqual(yt.fields, { url: "https://youtu.be/dQw4w9WgXcQ", count: 8, length: "long", captions: "karaoke", format: "original" });
+  assert.throws(() => openCard(OPEN_TOOLS, { page: "clips", fields: { url: "https://twitch.tv/videos/123456789" } }), /YouTube/);
+  const none = openCard(OPEN_TOOLS, { page: "clips", fields: {} });
+  assert.match(none.missing.join(), /YouTube link/);
+  const town = openCard(OPEN_TOOLS, { page: "town", fields: { script: SCRIPT, topic: "Everyone has a timer", seconds: 999 } });
+  assert.equal(town.fields.script, SCRIPT); assert.equal(town.fields.seconds, undefined, "a script sets its own length");
+  assert.throws(() => openCard(OPEN_TOOLS, { page: "town", fields: { script: "word ".repeat(500) } }), /500/);
+  const ex = openCard(OPEN_TOOLS, { page: "stories", fields: { topic: "what a bunker under your backyard looks like", seconds: 60 } });
+  assert.deepEqual(ex.fields, { topic: "what a bunker under your backyard looks like", seconds: 50 });
+  const mo = openCard(OPEN_TOOLS, { page: "motivation", fields: { topic: "waking up at 5am", seconds: 60, shape: "vertical" } });
+  assert.deepEqual(mo.fields, { topic: "waking up at 5am", seconds: 60, shape: "9:16" });
+  const img = openCard(OPEN_TOOLS, { page: "image", fields: { prompt: "a neon samurai in the rain", shape: "portrait", count: 9 } });
+  assert.deepEqual(img.fields, { prompt: "a neon samurai in the rain", shape: "9:16", count: 6 });
+  const dr = openCard(OPEN_TOOLS, { page: "cliffhanger", fields: { story: "She finds her husband's second phone ringing in the car", vibe: "Thriller", length: 75 } });
+  assert.equal(dr.fields.vibe, "thriller"); assert.ok(dr.fields.length === 60 || dr.fields.length === 90); assert.match(dr.missing.join(), /who plays/);
+  // a page that is not open, or not a page, is refused with a reason the model can act on
+  assert.throws(() => openCard({ clips: true }, { page: "live", fields: { channel: "@x1" } }), (e: any) => e.code === "open_closed");
+  assert.throws(() => openCard(OPEN_TOOLS, { page: "rocket", fields: {} }), (e: any) => e.code === "open_unknown" && /clips/.test(e.message));
+  // the rules only teach the pages that are open
+  const rules = openToolRules({ clips: true }).join("\n");
+  assert.match(rules, /YouTube/); assert.doesNotMatch(rules, /Block Town|Streams:/);
+});
+
+test("a turn: the model opens a page; the reply carries the card, and the first answer of a chat opens it by itself", async () => {
+  const tables = baseTables(); const sb = fakeSb(tables, rpcs(tables));
+  const env = { ...ENV, STUDIO_LIVE_CLIPS_ENABLED: "true", STUDIO_LIVE_CLIPS_OPEN: "true", ELEVENLABS_API_KEY: "el", TWITCH_CLIENT_ID: "t", TWITCH_CLIENT_SECRET: "s" };
+  const { fetchFn, asked } = fakeClaude([
+    toolReply("open_tool", { page: "live", fields: { channel: "@kaicenat", count: 5 } }),
+    textReply("Live Clips is opening on @kaicenat with 5 clips set. Pick the broadcast there."),
+    toolReply("open_tool", { page: "live", fields: { channel: "@xqc", count: 3 } }),
+    textReply("Opening xQc."),
+  ]);
+  const c = convo(); tables.studio_conversations.push(c);
+  const out = await runTurn(sb, deps(fetchFn, { env }), c, { text: "clip @kaicenat give me 5 clips", attachments: [], links: [] });
+  const live = (await import("../src/studio-live-clips.js")).liveClipsOpen(env);
+  assert.ok(live);
+  const m = out.messages[1];
+  assert.equal(m.open?.page, "live"); assert.equal(m.open?.auto, true); assert.equal(m.open?.fields.count, 5);
+  const result = JSON.parse(asked[1].messages[asked[1].messages.length - 1].content[0].content);
+  assert.equal(result.ok, true); assert.match(result.they_choose_on_the_page.join(), /broadcast/);
+  const again = await runTurn(sb, deps(fetchFn, { env }), out, { text: "now xqc, 3 clips", attachments: [], links: [] });
+  assert.equal(again.messages[3].open?.auto, undefined, "later answers show the card; only the first opens by itself");
+});
+
+test("busy Claude: one retry before an error; the hourly message limit stops a loop and counts only this hour's messages", async () => {
+  const tables = baseTables(); const sb = fakeSb(tables, rpcs(tables));
+  let calls = 0;
+  const flaky: any = async (url: string) => { if (!String(url).startsWith("https://api.anthropic.com")) throw new Error("unexpected"); calls++; return calls === 1 ? new Response("overloaded", { status: 529 }) : new Response(JSON.stringify(textReply("Here.")), { status: 200 }); };
+  const c = convo(); tables.studio_conversations.push(c);
+  const out = await runTurn(sb, deps(flaky), c, { text: "hi", attachments: [], links: [] });
+  assert.equal(calls, 2); assert.equal(out.messages[1].text, "Here.");
+  const now = Date.now();
+  const msgs = (n: number, agoMs: number) => Array.from({ length: n }, (_, k) => ({ id: `m${k}`, role: "user", text: "x", at: new Date(now - agoMs).toISOString() }));
+  const t2: any = { studio_conversations: [{ id: "c1", user_id: ANN, updated_at: new Date(now - 60_000).toISOString(), messages: [...msgs(9, 60_000), ...msgs(30, 2 * 3600_000)] }] };
+  await checkChatRate(fakeSb(t2), ANN, { STUDIO_CHAT_HOURLY: "10" });
+  t2.studio_conversations[0].messages.push(...msgs(1, 1000));
+  await assert.rejects(checkChatRate(fakeSb(t2), ANN, { STUDIO_CHAT_HOURLY: "10" }), (e: any) => e.code === "chat_rate_limited" && e.status === 429);
+});
+
+test("linking accounts opens Publish on its accounts list (only while posting is on); the paused managed service is never offered", () => {
+  const c = openCard({ social: true }, { page: "connect", fields: {} });
+  assert.equal(c.label, "Link your accounts"); assert.deepEqual(c.fields, {}); assert.match(c.missing.join(), /secure page/);
+  assert.throws(() => openCard({ clips: true }, { page: "connect", fields: {} }), (e: any) => e.code === "open_closed");
+  assert.match(openToolRules({ social: true }).join("\n"), /page connect/);
+  const p = buildSystemPrompt({ tools: ctxFor(null).tools, costs: COSTS, plans: PLANS, env: ENV, styles: STYLES, today: "2026-12-07", user: { plan: "starter", status: "active", balance: 300, parallel_jobs: 1, assets: [], recent_jobs: [] } });
+  assert.doesNotMatch(p, /clone8\.io\/apply|invite-only, by application/);
+  assert.match(p, /managed service is paused[^.]*never offer it/);
 });

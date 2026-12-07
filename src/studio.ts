@@ -65,6 +65,7 @@ import { ClipsError, clipsEnabled, clipsQueue, clipsCapacity, clipsTiming, etaFo
 import { isStreamLink } from "./live-sources.js";
 import { liveClipsOpen, quoteStreamClips } from "./studio-live-clips.js"; // Live Clips: a past Twitch/Kick broadcast as a Clips job
 import { importEnabled, quoteImport, registerLibrary } from "./studio-library.js";
+import { registerTrending } from "./studio-trending.js"; // "Trending on Clone8": features by people using them, 14 days
 import Stripe from "stripe";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -722,6 +723,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
   registerSplit(app, { sbFn, env, requireUser, fail, log, isOwner: (req, sb) => isStudioAdmin(req, sb, env) });
   registerReshoot(app, { sbFn, env, plans: PLANS, requireUser, fail, log, isOwner: (req, sb) => isStudioAdmin(req, sb, env) });
   registerBlueprints(app, { sbFn, env, plans: PLANS, requireUser, fail, log, isOwner: (req, sb) => isStudioAdmin(req, sb, env) });
+  registerTrending(app, sbFn, log);
   registerKage(app, { sbFn, env, requireUser, fail, log });
   // every price setting looked up once at start: a sandbox id left behind shows in the log by its setting's name
   if (deps.stripe === undefined && env === process.env && env.STRIPE_SECRET_KEY) setTimeout(() => {

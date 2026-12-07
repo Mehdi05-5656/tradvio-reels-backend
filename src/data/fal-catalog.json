@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-12-04",
-  "source": "Models served through our second picture host (host: fal). Schemas are ours, translated to the host's request in studio-fal.ts; read from the host's model pages Dec 4 2026.",
+  "generated_at": "2026-12-06",
+  "source": "Models served through our second host (fal). Schemas are ours, translated to the host's request in studio-fal.ts (falRequest); read from the host's model pages Dec 4 and Dec 6 2026.",
   "models": [
     {
       "id": "bytedance/seedream/v5.5/text-to-image",
@@ -11,18 +11,68 @@
       "kind": "text_to_image",
       "output": "image",
       "summary": "Sharp product shots, posters and illustrations from words, up to 4K, with clean see-through backgrounds when you want them.",
-      "notes": ["Up to 6 pictures a request.", "A see-through background comes back as a PNG."],
+      "notes": [
+        "Up to 6 pictures a request.",
+        "A see-through background comes back as a PNG."
+      ],
       "media_fields": {},
-      "required": ["prompt"],
+      "required": [
+        "prompt"
+      ],
       "schema": {
         "type": "object",
-        "required": ["prompt"],
+        "required": [
+          "prompt"
+        ],
         "properties": {
-          "prompt": { "type": "string", "minLength": 1, "description": "What the picture shows." },
-          "resolution": { "enum": ["1k", "1.5k", "2k", "4k"], "type": "string", "default": "2k", "description": "Picture size. 4K needs a shape other than auto." },
-          "aspect_ratio": { "enum": ["auto", "1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3", "21:9"], "type": "string", "default": "1:1" },
-          "num_images": { "type": "integer", "minimum": 1, "maximum": 6, "default": 1, "description": "How many pictures." },
-          "background": { "enum": ["auto", "opaque", "transparent"], "type": "string", "default": "auto", "description": "Transparent gives a see-through PNG (cut-outs, stickers, product shots)." }
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "description": "What the picture shows."
+          },
+          "resolution": {
+            "enum": [
+              "1k",
+              "1.5k",
+              "2k",
+              "4k"
+            ],
+            "type": "string",
+            "default": "2k",
+            "description": "Picture size. 4K needs a shape other than auto."
+          },
+          "aspect_ratio": {
+            "enum": [
+              "auto",
+              "1:1",
+              "4:3",
+              "3:4",
+              "16:9",
+              "9:16",
+              "3:2",
+              "2:3",
+              "21:9"
+            ],
+            "type": "string",
+            "default": "1:1"
+          },
+          "num_images": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 6,
+            "default": 1,
+            "description": "How many pictures."
+          },
+          "background": {
+            "enum": [
+              "auto",
+              "opaque",
+              "transparent"
+            ],
+            "type": "string",
+            "default": "auto",
+            "description": "Transparent gives a see-through PNG (cut-outs, stickers, product shots)."
+          }
         },
         "additionalProperties": false
       },
@@ -39,25 +89,794 @@
       "kind": "image_edit",
       "output": "image",
       "summary": "Change subjects, colours, text or layout using up to 10 pictures, up to 4K.",
-      "notes": ["Up to 6 pictures a request.", "Auto keeps the shape of your picture.", "A see-through background comes back as a PNG."],
-      "media_fields": { "image_urls": "image" },
-      "required": ["prompt", "image_urls"],
+      "notes": [
+        "Up to 6 pictures a request.",
+        "Auto keeps the shape of your picture.",
+        "A see-through background comes back as a PNG."
+      ],
+      "media_fields": {
+        "image_urls": "image"
+      },
+      "required": [
+        "prompt",
+        "image_urls"
+      ],
       "schema": {
         "type": "object",
-        "required": ["prompt", "image_urls"],
+        "required": [
+          "prompt",
+          "image_urls"
+        ],
         "properties": {
-          "prompt": { "type": "string", "minLength": 1, "description": "What to change." },
-          "image_urls": { "type": "array", "items": { "type": "string", "format": "uri" }, "title": "Reference pictures", "maxItems": 10, "minItems": 1 },
-          "resolution": { "enum": ["1k", "1.5k", "2k", "4k"], "type": "string", "default": "2k", "description": "Picture size. 4K needs a shape other than auto." },
-          "aspect_ratio": { "enum": ["auto", "1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3", "21:9"], "type": "string", "default": "auto" },
-          "num_images": { "type": "integer", "minimum": 1, "maximum": 6, "default": 1, "description": "How many pictures." },
-          "background": { "enum": ["auto", "opaque", "transparent"], "type": "string", "default": "auto", "description": "Transparent gives a see-through PNG." }
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "description": "What to change."
+          },
+          "image_urls": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uri"
+            },
+            "title": "Reference pictures",
+            "maxItems": 10,
+            "minItems": 1
+          },
+          "resolution": {
+            "enum": [
+              "1k",
+              "1.5k",
+              "2k",
+              "4k"
+            ],
+            "type": "string",
+            "default": "2k",
+            "description": "Picture size. 4K needs a shape other than auto."
+          },
+          "aspect_ratio": {
+            "enum": [
+              "auto",
+              "1:1",
+              "4:3",
+              "3:4",
+              "16:9",
+              "9:16",
+              "3:2",
+              "2:3",
+              "21:9"
+            ],
+            "type": "string",
+            "default": "auto"
+          },
+          "num_images": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 6,
+            "default": 1,
+            "description": "How many pictures."
+          },
+          "background": {
+            "enum": [
+              "auto",
+              "opaque",
+              "transparent"
+            ],
+            "type": "string",
+            "default": "auto",
+            "description": "Transparent gives a see-through PNG."
+          }
         },
         "additionalProperties": false
       },
       "docs": "",
       "preview": true,
       "added": "2026-12-04"
+    },
+    {
+      "id": "fal-ai/nano-banana-pro",
+      "title": "Nano Banana Pro — Text to image",
+      "family": "Nano Banana Pro",
+      "provider": "Google",
+      "host": "fal",
+      "kind": "text_to_image",
+      "output": "image",
+      "summary": "Google's top picture model: real-world understanding, sharp readable text and layouts, up to 4K.",
+      "notes": [
+        "Up to 4 pictures a request.",
+        "4K costs twice a 1K or 2K picture."
+      ],
+      "media_fields": {},
+      "required": [
+        "prompt"
+      ],
+      "schema": {
+        "type": "object",
+        "required": [
+          "prompt"
+        ],
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "description": "What the picture shows."
+          },
+          "resolution": {
+            "enum": [
+              "1K",
+              "2K",
+              "4K"
+            ],
+            "type": "string",
+            "default": "2K",
+            "description": "Picture size."
+          },
+          "aspect_ratio": {
+            "enum": [
+              "auto",
+              "1:1",
+              "4:5",
+              "5:4",
+              "3:4",
+              "4:3",
+              "2:3",
+              "3:2",
+              "9:16",
+              "16:9",
+              "21:9"
+            ],
+            "type": "string",
+            "default": "1:1"
+          },
+          "num_images": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4,
+            "default": 1,
+            "description": "How many pictures."
+          }
+        },
+        "additionalProperties": false
+      },
+      "docs": "",
+      "preview": true,
+      "added": "2026-12-06"
+    },
+    {
+      "id": "fal-ai/nano-banana-pro/edit",
+      "title": "Nano Banana Pro — Edit images",
+      "family": "Nano Banana Pro",
+      "provider": "Google",
+      "host": "fal",
+      "kind": "image_edit",
+      "output": "image",
+      "summary": "Change, combine or restyle up to 14 pictures with words; keeps faces and products consistent, up to 4K.",
+      "notes": [
+        "Up to 4 pictures a request.",
+        "Auto keeps the shape of your picture."
+      ],
+      "media_fields": {
+        "image_urls": "image"
+      },
+      "required": [
+        "prompt",
+        "image_urls"
+      ],
+      "schema": {
+        "type": "object",
+        "required": [
+          "prompt",
+          "image_urls"
+        ],
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "description": "What to change."
+          },
+          "image_urls": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uri"
+            },
+            "title": "Reference pictures",
+            "minItems": 1,
+            "maxItems": 14
+          },
+          "resolution": {
+            "enum": [
+              "1K",
+              "2K",
+              "4K"
+            ],
+            "type": "string",
+            "default": "2K"
+          },
+          "aspect_ratio": {
+            "enum": [
+              "auto",
+              "1:1",
+              "4:5",
+              "5:4",
+              "3:4",
+              "4:3",
+              "2:3",
+              "3:2",
+              "9:16",
+              "16:9",
+              "21:9"
+            ],
+            "type": "string",
+            "default": "auto"
+          },
+          "num_images": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4,
+            "default": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "docs": "",
+      "preview": true,
+      "added": "2026-12-06"
+    },
+    {
+      "id": "openai/gpt-image-2.6/sunburst/text-to-image",
+      "title": "GPT Image 2.6 — Text to image",
+      "family": "GPT Image 2.6",
+      "provider": "OpenAI",
+      "host": "fal",
+      "kind": "text_to_image",
+      "output": "image",
+      "summary": "OpenAI's newest picture model: follows long prompts closely, exact words on posters and packs, see-through backgrounds.",
+      "notes": [
+        "Higher quality costs more and takes longer.",
+        "A see-through background comes back as a PNG."
+      ],
+      "media_fields": {},
+      "required": [
+        "prompt"
+      ],
+      "schema": {
+        "type": "object",
+        "required": [
+          "prompt"
+        ],
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "description": "What the picture shows."
+          },
+          "aspect_ratio": {
+            "enum": [
+              "1:1",
+              "4:3",
+              "3:4",
+              "16:9",
+              "9:16",
+              "auto"
+            ],
+            "type": "string",
+            "default": "1:1"
+          },
+          "quality": {
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ],
+            "type": "string",
+            "default": "high",
+            "description": "Detail and accuracy; high is the best."
+          },
+          "background": {
+            "enum": [
+              "auto",
+              "opaque",
+              "transparent"
+            ],
+            "type": "string",
+            "default": "auto"
+          },
+          "num_images": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4,
+            "default": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "docs": "",
+      "preview": true,
+      "added": "2026-12-06"
+    },
+    {
+      "id": "openai/gpt-image-2.6/sunburst/edit",
+      "title": "GPT Image 2.6 — Edit images",
+      "family": "GPT Image 2.6",
+      "provider": "OpenAI",
+      "host": "fal",
+      "kind": "image_edit",
+      "output": "image",
+      "summary": "Edit or combine pictures with words: change text, products, outfits or the whole scene.",
+      "notes": [
+        "Auto keeps the shape of your picture.",
+        "A see-through background comes back as a PNG."
+      ],
+      "media_fields": {
+        "image_urls": "image"
+      },
+      "required": [
+        "prompt",
+        "image_urls"
+      ],
+      "schema": {
+        "type": "object",
+        "required": [
+          "prompt",
+          "image_urls"
+        ],
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "description": "What to change."
+          },
+          "image_urls": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uri"
+            },
+            "title": "Reference pictures",
+            "minItems": 1,
+            "maxItems": 10
+          },
+          "aspect_ratio": {
+            "enum": [
+              "auto",
+              "1:1",
+              "4:3",
+              "3:4",
+              "16:9",
+              "9:16"
+            ],
+            "type": "string",
+            "default": "auto"
+          },
+          "quality": {
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ],
+            "type": "string",
+            "default": "high"
+          },
+          "background": {
+            "enum": [
+              "auto",
+              "opaque",
+              "transparent"
+            ],
+            "type": "string",
+            "default": "auto"
+          },
+          "num_images": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4,
+            "default": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "docs": "",
+      "preview": true,
+      "added": "2026-12-06"
+    },
+    {
+      "id": "fal-ai/veo3.1/fast",
+      "title": "Veo 3.1 Fast — Text to video",
+      "family": "Veo 3.1 Fast",
+      "provider": "Google",
+      "host": "fal",
+      "kind": "text_to_video",
+      "output": "video",
+      "summary": "Google's Veo 3.1 at speed: lifelike motion with its own sound and voices, up to 4K.",
+      "notes": [
+        "Sound and voices are made with the video.",
+        "4, 6 or 8 seconds."
+      ],
+      "media_fields": {},
+      "required": [
+        "prompt"
+      ],
+      "schema": {
+        "type": "object",
+        "required": [
+          "prompt"
+        ],
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "description": "What happens: the subject, the action, the camera, the sound."
+          },
+          "duration": {
+            "type": "integer",
+            "enum": [
+              4,
+              6,
+              8
+            ],
+            "default": 8,
+            "description": "Seconds."
+          },
+          "resolution": {
+            "enum": [
+              "720p",
+              "1080p",
+              "4k"
+            ],
+            "type": "string",
+            "default": "720p"
+          },
+          "aspect_ratio": {
+            "enum": [
+              "16:9",
+              "9:16"
+            ],
+            "type": "string",
+            "default": "16:9"
+          }
+        },
+        "additionalProperties": false
+      },
+      "docs": "",
+      "preview": true,
+      "added": "2026-12-06"
+    },
+    {
+      "id": "fal-ai/veo3.1/fast/image-to-video",
+      "title": "Veo 3.1 Fast — Image to video",
+      "family": "Veo 3.1 Fast",
+      "provider": "Google",
+      "host": "fal",
+      "kind": "image_to_video",
+      "output": "video",
+      "summary": "Google's Veo 3.1 at speed: lifelike motion with its own sound and voices, up to 4K.",
+      "notes": [
+        "Starts from your picture; sound is made with it.",
+        "4, 6 or 8 seconds."
+      ],
+      "media_fields": {
+        "image_url": "image"
+      },
+      "required": [
+        "prompt",
+        "image_url"
+      ],
+      "schema": {
+        "type": "object",
+        "required": [
+          "prompt",
+          "image_url"
+        ],
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "description": "What happens next."
+          },
+          "image_url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "duration": {
+            "type": "integer",
+            "enum": [
+              4,
+              6,
+              8
+            ],
+            "default": 8,
+            "description": "Seconds."
+          },
+          "resolution": {
+            "enum": [
+              "720p",
+              "1080p",
+              "4k"
+            ],
+            "type": "string",
+            "default": "720p"
+          },
+          "aspect_ratio": {
+            "enum": [
+              "auto",
+              "16:9",
+              "9:16"
+            ],
+            "type": "string",
+            "default": "auto"
+          }
+        },
+        "additionalProperties": false
+      },
+      "docs": "",
+      "preview": true,
+      "added": "2026-12-06"
+    },
+    {
+      "id": "fal-ai/veo3.1/lite",
+      "title": "Veo 3.1 Lite — Text to video",
+      "family": "Veo 3.1 Lite",
+      "provider": "Google",
+      "host": "fal",
+      "kind": "text_to_video",
+      "output": "video",
+      "summary": "The lowest-cost Veo 3.1: lifelike clips with sound for quick ideas and drafts.",
+      "notes": [
+        "Sound and voices are made with the video.",
+        "4, 6 or 8 seconds."
+      ],
+      "media_fields": {},
+      "required": [
+        "prompt"
+      ],
+      "schema": {
+        "type": "object",
+        "required": [
+          "prompt"
+        ],
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "description": "What happens: the subject, the action, the camera, the sound."
+          },
+          "duration": {
+            "type": "integer",
+            "enum": [
+              4,
+              6,
+              8
+            ],
+            "default": 8,
+            "description": "Seconds."
+          },
+          "resolution": {
+            "enum": [
+              "720p",
+              "1080p"
+            ],
+            "type": "string",
+            "default": "720p"
+          },
+          "aspect_ratio": {
+            "enum": [
+              "16:9",
+              "9:16"
+            ],
+            "type": "string",
+            "default": "16:9"
+          }
+        },
+        "additionalProperties": false
+      },
+      "docs": "",
+      "preview": true,
+      "added": "2026-12-06"
+    },
+    {
+      "id": "fal-ai/veo3.1/lite/image-to-video",
+      "title": "Veo 3.1 Lite — Image to video",
+      "family": "Veo 3.1 Lite",
+      "provider": "Google",
+      "host": "fal",
+      "kind": "image_to_video",
+      "output": "video",
+      "summary": "The lowest-cost Veo 3.1: lifelike clips with sound for quick ideas and drafts.",
+      "notes": [
+        "Starts from your picture; sound is made with it.",
+        "4, 6 or 8 seconds."
+      ],
+      "media_fields": {
+        "image_url": "image"
+      },
+      "required": [
+        "prompt",
+        "image_url"
+      ],
+      "schema": {
+        "type": "object",
+        "required": [
+          "prompt",
+          "image_url"
+        ],
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "description": "What happens next."
+          },
+          "image_url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "duration": {
+            "type": "integer",
+            "enum": [
+              4,
+              6,
+              8
+            ],
+            "default": 8,
+            "description": "Seconds."
+          },
+          "resolution": {
+            "enum": [
+              "720p",
+              "1080p"
+            ],
+            "type": "string",
+            "default": "720p"
+          },
+          "aspect_ratio": {
+            "enum": [
+              "auto",
+              "16:9",
+              "9:16"
+            ],
+            "type": "string",
+            "default": "auto"
+          }
+        },
+        "additionalProperties": false
+      },
+      "docs": "",
+      "preview": true,
+      "added": "2026-12-06"
+    },
+    {
+      "id": "google/gemini-omni-flash/v1.2/text-to-video",
+      "title": "Gemini Omni Flash 1.2 — Text to video",
+      "family": "Gemini Omni Flash 1.2",
+      "provider": "Google",
+      "host": "fal",
+      "kind": "text_to_video",
+      "output": "video",
+      "summary": "Google's fast all-rounder: strong prompt-following and real-world motion with native sound, from 360p drafts to 4K.",
+      "notes": [
+        "Sound is included."
+      ],
+      "media_fields": {},
+      "required": [
+        "prompt"
+      ],
+      "schema": {
+        "type": "object",
+        "required": [
+          "prompt"
+        ],
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "description": "What happens."
+          },
+          "duration": {
+            "type": "integer",
+            "minimum": 4,
+            "maximum": 10,
+            "default": 8,
+            "description": "Seconds."
+          },
+          "resolution": {
+            "enum": [
+              "360p",
+              "720p",
+              "1080p",
+              "4k"
+            ],
+            "type": "string",
+            "default": "720p",
+            "description": "Video size."
+          },
+          "aspect_ratio": {
+            "enum": [
+              "16:9",
+              "9:16"
+            ],
+            "type": "string",
+            "default": "16:9"
+          }
+        },
+        "additionalProperties": false
+      },
+      "docs": "",
+      "preview": true,
+      "added": "2026-12-06"
+    },
+    {
+      "id": "google/gemini-omni-flash/v1.2/image-to-video",
+      "title": "Gemini Omni Flash 1.2 — Image to video",
+      "family": "Gemini Omni Flash 1.2",
+      "provider": "Google",
+      "host": "fal",
+      "kind": "image_to_video",
+      "output": "video",
+      "summary": "Your picture brought to life with native sound; a last frame can end it where you want.",
+      "notes": [
+        "Sound is included.",
+        "The last frame is optional."
+      ],
+      "media_fields": {
+        "image_url": "image",
+        "end_image_url": "image"
+      },
+      "required": [
+        "prompt",
+        "image_url"
+      ],
+      "schema": {
+        "type": "object",
+        "required": [
+          "prompt",
+          "image_url"
+        ],
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "description": "What happens next."
+          },
+          "image_url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "end_image_url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "duration": {
+            "type": "integer",
+            "minimum": 4,
+            "maximum": 10,
+            "default": 8,
+            "description": "Seconds."
+          },
+          "resolution": {
+            "enum": [
+              "360p",
+              "720p",
+              "1080p",
+              "4k"
+            ],
+            "type": "string",
+            "default": "720p",
+            "description": "Video size."
+          },
+          "aspect_ratio": {
+            "enum": [
+              "16:9",
+              "9:16"
+            ],
+            "type": "string",
+            "default": "16:9"
+          }
+        },
+        "additionalProperties": false
+      },
+      "docs": "",
+      "preview": true,
+      "added": "2026-12-06"
     }
   ]
 }

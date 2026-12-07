@@ -88,3 +88,68 @@ export async function falPoll(f: Fetch, env: Record<string, string | undefined>,
   if (r.body?.has_nsfw_concepts?.some?.((x: any) => x === true) && !(r.body?.images ?? []).length) throw new RecastError("recast_nsfw");
   return { state: "done", result: r.body };
 }
+
+// ------------------------------------------------------------------ more models on the same host (Dec 6 2026)
+// Owner, Dec 6 2026 ("make our own versions of these new releases that have a lot of demand"; docs/model-launches/
+// PLAN.md): Nano Banana Pro, GPT Image 2.6, Veo 3.1 Fast and Lite, Gemini Omni Flash 1.2. Each family turns our form
+// (the catalog schema in data/fal-catalog.json) into the host's request; the host's own names stay out of what a person
+// reads (the model's real name and maker are shown, owner rule Dec 6 2026; the host is not).
+
+export type FalFamily = "seedream55" | "nanoBananaPro" | "gptImage26" | "veo31" | "omniFlash";
+export function falFamily(endpoint: string): FalFamily | null {
+  if (endpoint.startsWith("bytedance/seedream/v5.5/")) return "seedream55";
+  if (endpoint.startsWith("fal-ai/nano-banana-pro")) return "nanoBananaPro";
+  if (endpoint.startsWith("openai/gpt-image-2.6/")) return "gptImage26";
+  if (endpoint.startsWith("fal-ai/veo3.1/")) return "veo31";
+  if (endpoint.startsWith("google/gemini-omni-flash/")) return "omniFlash";
+  return null;
+}
+
+/** GPT Image's sizes are named shapes; ours are ratios. */
+const GPT_SIZE: Record<string, string> = { "1:1": "square_hd", "4:3": "landscape_4_3", "3:4": "portrait_4_3", "16:9": "landscape_16_9", "9:16": "portrait_16_9", auto: "auto" };
+
+/** A setting the host cannot take, said before anything is charged (quote time). */
+export function falCheck(endpoint: string, params: Record<string, any>, hasImages: boolean): void {
+  const fam = falFamily(endpoint);
+  if (fam === "seedream55") { falSize(params.resolution ?? "2k", params.aspect_ratio ?? (hasImages ? "auto" : "1:1")); return; }
+  if (fam === "gptImage26" && params.aspect_ratio && !GPT_SIZE[params.aspect_ratio]) throw new FalSizeError(`aspect_ratio must be one of ${Object.keys(GPT_SIZE).join(", ")}`);
+  if (fam === "veo31" && endpoint.includes("/lite") && params.resolution === "4k") throw new FalSizeError("4K is not offered on Veo 3.1 Lite");
+}
+
+/** The host's request for any model on it: `media` holds the signed URLs by our field name. */
+export function falRequest(endpoint: string, params: Record<string, any>, media: Record<string, string[]>): Record<string, any> {
+  const fam = falFamily(endpoint);
+  const images = media.image_urls ?? [], first = (media.image_url ?? [])[0], last = (media.end_image_url ?? [])[0];
+  const prompt = String(params.prompt ?? "");
+  const n = (max: number) => Math.max(1, Math.min(max, Math.floor(Number(params.num_images ?? 1)) || 1));
+  switch (fam) {
+    case "seedream55": return falBody(params, images.length ? images : null);
+    case "nanoBananaPro": {
+      const b: Record<string, any> = { prompt, resolution: String(params.resolution ?? "2K").toUpperCase(), aspect_ratio: params.aspect_ratio ?? (images.length ? "auto" : "1:1"),
+        num_images: n(4), output_format: "png", sync_mode: false, limit_generations: true };
+      if (images.length) b.image_urls = images.slice(-14);
+      return b;
+    }
+    case "gptImage26": {
+      const transparent = params.background === "transparent";
+      const b: Record<string, any> = { prompt, image_size: GPT_SIZE[params.aspect_ratio ?? (images.length ? "auto" : "1:1")] ?? "auto", quality: params.quality ?? "high",
+        num_images: n(4), output_format: transparent ? "png" : "jpeg", enable_safety_checker: true, sync_mode: false };
+      if (params.background && params.background !== "auto") b.background = params.background;
+      if (images.length) b.image_urls = images.slice(-10);
+      return b;
+    }
+    case "veo31": {
+      const secs = [4, 6, 8].includes(Number(params.duration)) ? Number(params.duration) : 8;
+      const b: Record<string, any> = { prompt, duration: `${secs}s`, resolution: params.resolution ?? "720p", generate_audio: true, aspect_ratio: params.aspect_ratio ?? (first ? "auto" : "16:9") };
+      if (first) b.image_url = first;
+      return b;
+    }
+    case "omniFlash": {
+      const b: Record<string, any> = { prompt, duration: Math.max(4, Math.min(10, Math.round(Number(params.duration ?? 8)) || 8)), resolution: params.resolution ?? "720p", aspect_ratio: params.aspect_ratio ?? "16:9" };
+      if (first) b.image_url = first;
+      if (last) b.end_image_url = last;
+      return b;
+    }
+    default: throw new RecastError("recast_rejected", `no request mapping for ${endpoint}`);
+  }
+}
