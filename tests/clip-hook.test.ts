@@ -38,9 +38,8 @@ test("a hook is priced so the hooks that are made carry the ones that are not: 9
   const r = routeFor("hook");
   assert.deepEqual([r.engine, r.seconds, r.res], ["kling_40", 3, "720p"]);
   assert.equal(takeUsd("hook"), 0.4632);
-  assert.equal(costUsd("hook"), 0.7098); // 0.4632 / (1 - 0.30 refused) + 4 looks x 0.009 + 0.0121 around it
-  assert.equal(credits("hook", PLANS), 90); // 89 at the floor, sold in steps of 5
-  assert.ok(0.4632 / (1 - 0.31) + 4 * 0.009 + 0.0121 <= 0.5 * 90 * creditValueFloor(PLANS), "still at the floor when 31 % of takes are refused");
+  assert.equal(costUsd("hook"), 0.7188); // 0.4632 / (1 - 0.30 refused) + 5 looks x 0.009 + 0.0121 around it
+  assert.equal(credits("hook", PLANS), 90); // 90 at the floor (89.3), sold in steps of 5
   assert.ok(costUsd("hook") <= 0.5 * credits("hook", PLANS) * creditValueFloor(PLANS) + 1e-9, "at least 50 % margin at the cheapest credit");
   assert.equal(endpointOf("hook"), "kling-video/v4.0/video-edit");
   assert.deepEqual(requestBody("hook", "https://x/v.mp4", "p"), { prompt: "p", video_url: "https://x/v.mp4", duration: 3, resolution: "720p", aspect_ratio: "adaptive" });

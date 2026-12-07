@@ -90,7 +90,7 @@ test("when the run is done, one job is made for its hooks: best clips first, its
   const p = c.args.p_options.clip_hook_pack; assert.equal(c.args.p_options.endpoint, PACK_ENDPOINT);
   assert.deepEqual(p.clips, [A(1), A(2), A(4)], "by rank, and a clip under 5 seconds is left out");
   assert.deepEqual([p.run, p.count, p.mode, p.kind, p.per_hook, p.collection_id], [RUN, 3, "meteor" && "kind", "meteor", 90, "c1"]);
-  assert.equal(c.args.p_options.cost_usd, 2.1294, "three hooks at our cost, for the ledger");
+  assert.equal(c.args.p_options.cost_usd, 2.1564, "three hooks at our cost, for the ledger");
 });
 test("a run without hooks, or with hooks switched off since, hands nothing over", async () => {
   const { sb, log } = fakeSb();
