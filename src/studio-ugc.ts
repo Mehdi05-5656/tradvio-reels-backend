@@ -1,0 +1,367 @@
+// Clone8 Studio: UGC Skills, the job (docs/ugc-skills/PLAN.md). A creator's own takes + a template by Clone8 -> one
+// finished 1080x1920 video: their hook, then their body over the template's screen recording, with a stopwatch, step
+// labels and their own sound. No AI model: cutting, stacking and drawn text (src/ugc-compose.ts).
+//
+// What the owner asked the first build to do (Dec 7 2026): drop in recordings for hooks and for bodies, with room to
+// spare on file size; an OPTION to time the body to the screen (film along with the guide; lined up by sound,
+// src/ugc-sync.ts), never a requirement; and guidance on the setting that stays broad ("not trying to put them in a
+// box"). So the only refusals here are technical: a file that cannot be read, a take too short, a timed body in which
+// the guide is not heard (refused BEFORE anything is charged), and a hook line copied from a reference.
+//
+// How a run makes one video:
+//   1. Both takes are read where they are used, straight from the library (a 4 GB upload is never downloaded whole).
+//   2. A timed body's start comes from its sound (kept per take once read); a free body starts where the person said.
+//   3. The text layer is written (hook line, step labels, stopwatch) and one ffmpeg pass goes through the cutter.
+//   4. The result is checked (frame count; none of the guide's sounds in it), then poster, upload, charge.
+//
+// Off until STUDIO_UGC_ENABLED=true; until STUDIO_UGC_OPEN=true only Clone8's admins can use it.
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Express } from "express";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { assFilter, serverMeasure } from "./studio-caption-video.js";
+import { cutGate, roomForAnother } from "./studio-capacity.js";
+import { ClipsError, ffmpeg, type ClipsDeps } from "./studio-clips.js";
+import { withCostRun } from "./studio-costs.js";
+import { recordEvent } from "./studio-events.js";
+import { studioFail } from "./studio-fail.js";
+import { claimJob } from "./studio-leases.js";
+import type { LibraryHelpers } from "./studio-library.js";
+import { makePoster } from "./studio-recast.js";
+import { composeArgs, textAss, type Framing } from "./ugc-compose.js";
+import { guideLeak, lineUp, SYNC_RATE, type LineUp } from "./ugc-sync.js";
+import { bodySeconds, UGC_BUCKET, UGC_TEMPLATES, ugcTemplate, type UgcTemplateFull } from "./studio-ugc-templates.js";
+
+type Env = Record<string, string | undefined>;
+export class UgcError extends ClipsError {}
+type NoLineUp = Extract<LineUp, { ok: false }>; // (this project compiles without strict null checks, so `ok` does not narrow by itself)
+export const ugcEnabled = (env: Env = process.env) => env.STUDIO_UGC_ENABLED === "true";
+export const ugcOpen = (env: Env = process.env) => ugcEnabled(env) && env.STUDIO_UGC_OPEN === "true";
+
+// ---------------------------------------------------------------------------------------------------
+// Price: one flat price a finished video. 20 is the plan's recommendation (docs/ugc-skills/PLAN.md section 5: our
+// side is estimated at $0.02-0.07 a video, so the 50 % floor would allow 9); the owner has not confirmed it.
+// STUDIO_UGC_CREDITS changes it without a deploy.
+// ---------------------------------------------------------------------------------------------------
+export const UGC_CREDITS_DEFAULT = 20;
+export const ugcCredits = (env: Env = process.env) => { const n = Math.round(Number(env.STUDIO_UGC_CREDITS)); return n > 0 ? n : UGC_CREDITS_DEFAULT; };
+/** Room to spare (owner, Dec 7 2026): a take may be as big as the library takes (4 GB) and long; only the stretch used is read. */
+export const UGC_LIMITS = { take_max_seconds: 3600, timed_take_max_seconds: 600, line_chars: 60, lines: 2, ending_chars: 120 } as const;
+const round2 = (n: number) => Math.round(n * 100) / 100;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// ---------------------------------------------------------------------------------------------------
+// The hook is the creator's own (ported from ugc-lab/ugc-skills/phase1/tools/hook_check.py, same numbers)
+// ---------------------------------------------------------------------------------------------------
+const SWAP: Array<[string, string]> = [["$5k-10k", "5k 10k"], ["/", " a "], ["&", " and "]];
+export function hookWords(t: string): string[] {
+  let s = t.toLowerCase().replace(/\|/g, " ");
+  for (const [a, b] of SWAP) s = s.split(a).join(b);
+  return s.match(/[a-z0-9']+/g) ?? [];
+}
+/** 0..1: how much of line a is line b (pairs of neighbouring words shared; the longest shared run as a share of a). */
+export function closeness(a: string, b: string): number {
+  const wa = hookWords(a), wb = hookWords(b);
+  if (wa.length < 2 || wb.length < 2) return wa.join(" ") === wb.join(" ") ? 1 : 0;
+  const pairs = (w: string[]) => new Set(w.slice(1).map((x, i) => `${w[i]} ${x}`));
+  const pa = pairs(wa), pb = pairs(wb);
+  let shared = 0; for (const p of pa) if (pb.has(p)) shared++;
+  let run = 0;
+  for (let i = 0; i < wa.length; i++) for (let j = 0; j < wb.length; j++) { let k = 0; while (i + k < wa.length && j + k < wb.length && wa[i + k] === wb[j + k]) k++; if (k > run) run = k; }
+  return Math.round(Math.max(shared / pa.size, run / wa.length) * 1000) / 1000;
+}
+export type HookCheck = { ok: boolean; why: string; closest?: { line: string; closeness: number }; note?: string };
+/** `used`: the lines of this person's earlier videos with the template, newest first. */
+export function hookCheck(line: string, references: string[], used: string[] = [], refLimit = 0.6): HookCheck {
+  if (hookWords(line).length < 3) return { ok: false, why: "A hook line needs at least three words" };
+  let best = { line: "", closeness: 0 };
+  for (const r of references) { const c = closeness(line, r); if (c > best.closeness) best = { line: r, closeness: c }; }
+  if (best.closeness >= refLimit) return { ok: false, closest: best, why: `Too close to a reference hook ("${best.line}"). Say it your own way: a different angle, not a different word.` };
+  for (const u of used.slice(0, 3)) if (closeness(line, u) >= 0.8 && closeness(u, line) >= 0.8) return { ok: false, closest: best, why: `This was one of your last three hooks ("${u}")` };
+  const older = used.slice(3).find((u) => closeness(line, u) >= 0.8);
+  return { ok: true, why: "", closest: best, ...(older ? { note: `Close to an older hook of yours ("${older}")` } : {}) };
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Reading a take
+// ---------------------------------------------------------------------------------------------------
+export type TakeProbe = { w: number; h: number; fps: number; seconds: number; hasAudio: boolean };
+export type UgcDeps = ClipsDeps & {
+  probe?: (url: string) => Promise<TakeProbe>;
+  /** a take's sound, mono at SYNC_RATE, at most `seconds` of it */
+  sound?: (url: string, seconds: number) => Promise<Float64Array>;
+  render?: (args: string[]) => Promise<void>;
+  poster?: (video: string, target: string) => Promise<void>;
+  /** the checks on the finished file; null skips them (tests with a fake render) */
+  verify?: ((file: string) => Promise<{ frames: number; leak: { ok: boolean; countin: number; end: number } }>) | null;
+};
+const run = (bin: string, args: string[], timeoutMs: number, maxBuffer = 1 << 20) => new Promise<Buffer>((resolve, reject) => {
+  execFile(bin, args, { encoding: "buffer", maxBuffer, timeout: timeoutMs }, (err, stdout) => (err ? reject(err) : resolve(stdout as Buffer)));
+});
+const netIn = (url: string) => (/^https?:/.test(url) ? ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5", "-rw_timeout", "30000000"] : []);
+/** Size as shown (a phone's sideways recording is turned upright), frame rate, length, whether it has sound. */
+export async function probeTake(url: string): Promise<TakeProbe> {
+  const raw = await run("ffprobe", ["-v", "error", "-show_entries", "stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation:stream_tags=rotate:format=duration", "-of", "json", url], 60_000);
+  const p = JSON.parse(raw.toString()), v = (p.streams ?? []).find((s: any) => s.codec_type === "video");
+  if (!v) throw new UgcError("ugc_unreadable", "That file has no picture in it");
+  const rot = Math.abs(Number((v.side_data_list ?? []).map((s: any) => s.rotation).find((r: any) => r != null) ?? v.tags?.rotate ?? 0)) % 180;
+  const [w, h] = rot === 90 ? [v.height, v.width] : [v.width, v.height];
+  const rate = (s: string) => { const [n, d] = String(s ?? "").split("/").map(Number); return n > 0 && d > 0 ? n / d : 0; };
+  const fps = rate(v.avg_frame_rate) || rate(v.r_frame_rate) || 30;
+  return { w: Number(w), h: Number(h), fps: Math.min(240, fps), seconds: Number(p.format?.duration) || 0, hasAudio: (p.streams ?? []).some((s: any) => s.codec_type === "audio") };
+}
+async function takeSound(url: string, seconds: number): Promise<Float64Array> {
+  const raw = await run("ffmpeg", ["-v", "error", "-nostdin", ...netIn(url), "-t", String(Math.ceil(seconds)), "-i", url, "-vn", "-ac", "1", "-ar", String(SYNC_RATE), "-f", "f32le", "-"], 5 * 60_000, 64 << 20);
+  return Float64Array.from(new Float32Array(raw.buffer, raw.byteOffset, Math.floor(raw.byteLength / 4)));
+}
+async function ownVideo(sb: SupabaseClient, u: string, assetId: unknown, what: string) {
+  if (!UUID.test(String(assetId ?? ""))) throw new UgcError("video_not_found", `Pick ${what}`, 404);
+  const a = await sb.from("studio_assets").select("id,kind,name,object_key,status,probe").eq("id", assetId).eq("user_id", u).maybeSingle();
+  if (a.error) throw a.error;
+  if (!a.data || a.data.kind !== "video" || a.data.status === "deleted") throw new UgcError("video_not_found", `That ${what.replace(/^an? /, "")} is not in your library`, 404);
+  if (a.data.status !== "ready") throw new UgcError("asset_not_ready", "The upload has not finished", 409);
+  return a.data as { id: string; name: string; object_key: string; probe: any };
+}
+async function signed(sb: SupabaseClient, key: string, bucket = "studio-uploads", seconds = 3 * 3600): Promise<string> {
+  const s = await sb.storage.from(bucket).createSignedUrl(key, seconds);
+  if (s.error || !s.data?.signedUrl) throw new UgcError("source_missing", "The video could not be read", 502, true);
+  return s.data.signedUrl;
+}
+const takeKey = (u: string, assetId: string, tpl: string) => `${u}/ugc/${assetId}.${tpl}.txt`;
+
+/** Where the body starts in a take filmed along with the guide. Read once per take and template, then kept (the
+ *  bucket takes text/plain, not JSON). A take too long to be an act-along take is not read at all. */
+export async function readTake(sb: SupabaseClient, deps: UgcDeps, u: string, assetId: string, tpl: UgcTemplateFull): Promise<LineUp & { cached: boolean }> {
+  const a = await ownVideo(sb, u, assetId, "a body take");
+  const kept = await sb.storage.from(UGC_BUCKET).download(takeKey(u, assetId, tpl.id)).catch(() => null);
+  if (kept && !kept.error && kept.data) { try { const d = JSON.parse(await kept.data.text()); if (d?.v === 1 && d.read) return { ...d.read, cached: true }; } catch { /* read again */ } }
+  const seconds = Number(a.probe?.duration) || 0;
+  if (seconds > UGC_LIMITS.timed_take_max_seconds) return { ok: false, code: "ugc_guide_not_heard", why: `A take filmed along with the guide is under ${UGC_LIMITS.timed_take_max_seconds / 60} minutes. Use this one as a free take, or trim it.`, cached: false };
+  const url = await signed(sb, a.object_key);
+  const x = await (deps.sound ?? takeSound)(url, Math.min(seconds || UGC_LIMITS.timed_take_max_seconds, UGC_LIMITS.timed_take_max_seconds) + 1);
+  const read = lineUp(x, tpl.guide, bodySeconds(tpl));
+  await sb.storage.from(UGC_BUCKET).upload(takeKey(u, assetId, tpl.id), Buffer.from(JSON.stringify({ v: 1, read, at: new Date().toISOString() })), { contentType: "text/plain", upsert: true }).catch(() => undefined);
+  return { ...read, cached: false };
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The quote: everything that could fail is checked here, before any credit is reserved
+// ---------------------------------------------------------------------------------------------------
+const cleanFrame = (f: any): Framing => {
+  const n = (v: unknown, d: number, lo: number, hi: number) => { const x = Number(v); return Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : d; };
+  return f && typeof f === "object" ? { cx: round2(n(f.cx, 0.5, 0, 1)), cy: round2(n(f.cy, 0.5, 0, 1)), zoom: round2(n(f.zoom, 1, 1, 4)) } : { cx: 0.5, cy: 0.5, zoom: 1 };
+};
+const cleanLine = (v: unknown, max: number) => String(v ?? "").replace(/[\u0000-\u001f{}\\]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
+export type UgcQuote = { tool: "ugc_video"; credits: number; options: Record<string, any>; summary: string };
+/** The lines of this person's earlier videos with the template, newest first. A line belongs to its hook take: the
+ *  same take over another body carries the same line, so videos made from `exceptHook` are left out. */
+async function usedHooks(sb: SupabaseClient, u: string, tpl: string, exceptHook: string | null = null): Promise<string[]> {
+  const r = await sb.from("studio_jobs").select("options,created_at").eq("user_id", u).eq("tool", "ugc_video").in("status", ["queued", "running", "done"]).order("created_at", { ascending: false }).limit(40);
+  if (r.error) return [];
+  const seen = new Set<string>();
+  return (r.data ?? []).filter((j: any) => j.options?.template === tpl && (!exceptHook || j.options?.hook?.asset_id !== exceptHook)).map((j: any) => (Array.isArray(j.options?.hook_text) ? j.options.hook_text.join(" ") : "")).filter((l: string) => l && !seen.has(l) && !!seen.add(l));
+}
+export async function quoteUgc(sb: SupabaseClient, deps: UgcDeps, u: string, raw: any, who: { owner?: boolean } = {}): Promise<UgcQuote> {
+  const env = deps.env ?? process.env;
+  if (!ugcEnabled(env)) throw new UgcError("ugc_off", "UGC Skills is not switched on yet", 503);
+  if (!ugcOpen(env) && !who.owner) throw new UgcError("ugc_off", "UGC Skills is not open yet", 403);
+  const o = raw && typeof raw === "object" ? raw : {};
+  const tpl = ugcTemplate(o.template);
+  if (!tpl) throw new UgcError("ugc_no_template", "Pick a template", 404);
+  const fps = tpl.fps, bodyS = bodySeconds(tpl);
+  const hook = await ownVideo(sb, u, o.hook?.asset_id, "a hook take"), body = await ownVideo(sb, u, o.body?.asset_id, "a body take");
+  const hookLen = Number(hook.probe?.duration), bodyLen = Number(body.probe?.duration);
+  if (!(hookLen > 0) || !(bodyLen > 0)) throw new UgcError("asset_not_inspected", "The video is still being checked", 409);
+  if (Math.max(hookLen, bodyLen) > UGC_LIMITS.take_max_seconds) throw new UgcError("ugc_take_too_long", `A take can be up to ${UGC_LIMITS.take_max_seconds / 60} minutes long`);
+  // the hook: the stretch the person chose (the whole take by default, up to the template's longest hook)
+  const hIn = Math.max(0, Number(o.hook?.in) || 0);
+  const hOut = Number(o.hook?.out) > hIn ? Math.min(Number(o.hook.out), hookLen) : Math.min(hookLen, hIn + tpl.hook.frames.max / fps);
+  const frames = Math.round((hOut - hIn) * fps);
+  if (frames < tpl.hook.frames.min) throw new UgcError("ugc_hook_too_short", `A hook needs at least ${round2(tpl.hook.frames.min / fps)} seconds`);
+  if (frames > tpl.hook.frames.max) throw new UgcError("ugc_hook_too_long", `A hook can be up to ${round2(tpl.hook.frames.max / fps)} seconds; trim it`);
+  // the line above the hook: optional; when given, the creator's own
+  const lines = (Array.isArray(o.hook_text) ? o.hook_text : String(o.hook_text ?? "").split("|")).map((l: unknown) => cleanLine(l, UGC_LIMITS.line_chars)).filter(Boolean).slice(0, UGC_LIMITS.lines);
+  if (lines.length) {
+    const c = hookCheck(lines.join(" "), tpl.reference_hooks, await usedHooks(sb, u, tpl.id, hook.id));
+    if (!c.ok) throw new UgcError("ugc_hook_not_own", c.why, 409);
+  }
+  // the body: timed by the guide's sound, or free from where the person said
+  const timed = o.body?.timed === true;
+  let start = 0, rate = 1, match: number | null = null;
+  if (timed) {
+    const t = await readTake(sb, deps, u, body.id, tpl);
+    if (t.ok !== true) { const no = t as NoLineUp; throw new UgcError(no.code, no.why, 409); }
+    start = t.body_start_s; rate = t.rate; match = t.match;
+  } else {
+    start = Math.max(0, Number(o.body?.start) || 0);
+    if (start + bodyS > bodyLen + 0.05) throw new UgcError("ugc_body_too_short", bodyLen < bodyS ? `A body take needs to be at least ${Math.ceil(bodyS)} seconds; this one is ${Math.floor(bodyLen)}` : `Start the body earlier: it needs ${Math.ceil(bodyS)} seconds after its start`);
+  }
+  const ending = cleanLine(String(o.ending ?? "").replace(/\|/g, " | "), UGC_LIMITS.ending_chars).replace(/ \| /g, "|");
+  const seconds = round2((frames + tpl.body.frames) / fps);
+  return { tool: "ugc_video", credits: ugcCredits(env),
+    options: { template: tpl.id,
+      hook: { asset_id: hook.id, in: round2(hIn), frames, frame: cleanFrame(o.hook?.frame) },
+      body: { asset_id: body.id, timed, start: Math.round(start * 1e4) / 1e4, rate, match, frame: cleanFrame(o.body?.frame) },
+      hook_text: lines, ending: ending || null, seconds, name: (lines.join(" ") || String(hook.name ?? "")).slice(0, 120) },
+    summary: `${tpl.title} · ${Math.round(seconds)} s` };
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The run
+// ---------------------------------------------------------------------------------------------------
+type Job = { id: string; user_id: string; lease_token: string; asset_id: string | null; options: any; credits_reserved: number; progress: any; attempts: number };
+async function defaultVerify(file: string) {
+  const n = await run("ffprobe", ["-v", "error", "-count_packets", "-select_streams", "v:0", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", file], 60_000);
+  return { frames: Number(n.toString().trim()), leak: guideLeak(await takeSound(file, 600)) };
+}
+export async function runUgcJob(sb: SupabaseClient, deps: UgcDeps, job: Job): Promise<string> {
+  const env = deps.env ?? process.env, log = deps.log ?? ((l: string) => console.log(l));
+  const o = job.options ?? {}, u = job.user_id;
+  const renew = async (p: Record<string, any>) => {
+    const r = await sb.rpc("studio_renew", { p_job: job.id, p_token: job.lease_token, p_progress: { ...(job.progress ?? {}), ...p } });
+    if (r.error) throw r.error;
+    if (r.data !== true) throw new UgcError("lease_lost", "lease lost");
+    job.progress = { ...(job.progress ?? {}), ...p };
+  };
+  let dir: string | null = null;
+  const t0 = Date.now();
+  try {
+    const tpl = ugcTemplate(o.template);
+    if (!tpl || !o.hook?.asset_id || !o.body?.asset_id) throw new UgcError("ugc_no_template", "Nothing to make");
+    dir = await mkdtemp(join(tmpdir(), "studio-ugc-"));
+    const d = dir, order = { order: Date.parse(String((job as any).created_at ?? "")) || undefined };
+    await renew({ stage: "reading", message: "Reading your takes", stage_at: new Date().toISOString() });
+    const [hookA, bodyA] = [await ownVideo(sb, u, o.hook.asset_id, "a hook take"), await ownVideo(sb, u, o.body.asset_id, "a body take")];
+    const [hookUrl, bodyUrl, screen] = [await signed(sb, hookA.object_key), await signed(sb, bodyA.object_key), await signed(sb, tpl.media.screen, UGC_BUCKET).catch(() => { throw new UgcError("ugc_media_missing", "This template's screen recording is not in place yet", 503, true); })];
+    const probe = deps.probe ?? probeTake;
+    const [hp, bp] = [await probe(hookUrl), await probe(bodyUrl)];
+    const ass = join(d, "text.ass");
+    await writeFile(ass, textAss(tpl, { hook_lines: Array.isArray(o.hook_text) ? o.hook_text : [], ending: o.ending ?? null, hook_frames: Number(o.hook.frames) }, serverMeasure(env)));
+    await renew({ stage: "making", message: "Putting your video together", stage_at: new Date().toISOString() });
+    const out = join(d, "out.mp4"), still = join(d, "out.jpg");
+    const args = composeArgs({ tpl,
+      hook: { file: hookUrl, size: { w: hp.w, h: hp.h }, fps: hp.fps, hasAudio: hp.hasAudio, frame: o.hook.frame, in: Number(o.hook.in) || 0, frames: Number(o.hook.frames) },
+      body: { file: bodyUrl, size: { w: bp.w, h: bp.h }, fps: bp.fps, hasAudio: bp.hasAudio, frame: o.body.frame, start: Number(o.body.start) || 0, rate: Number(o.body.rate) > 0 ? Number(o.body.rate) : 1 },
+      screen, assFilter: assFilter(ass, env), target: out });
+    await cutGate(env).run(() => (deps.render ? deps.render(args) : ffmpeg(args, { timeoutMs: 15 * 60_000 }).then(() => undefined)), () => renew({ message: "In the queue" }).then(() => undefined), { ...order, quick: true });
+    // the finished file must be what was planned: every frame there, and none of the guide's sounds in it
+    const want = Number(o.hook.frames) + tpl.body.frames;
+    const verify = deps.verify === null ? null : deps.verify ?? (deps.render ? null : defaultVerify);
+    if (verify) {
+      const v = await verify(out);
+      if (v.frames !== want) throw new UgcError("ugc_bad_output", `the video came out with ${v.frames} frames, not ${want}`, 500, true);
+      if (!v.leak.ok) throw new UgcError("ugc_guide_sound", "The guide's sound ended up in the video, so the body was not lined up right. Nothing was charged; try the take as a free one.", 409, false);
+    }
+    let posterOk = true;
+    try { await (deps.poster ?? makePoster)(out, still); } catch { posterOk = false; }
+    const bytes = (await stat(out)).size, base = `${u}/${job.id}/${job.lease_token}/1`;
+    const up = await sb.storage.from("studio-outputs").upload(`${base}.mp4`, await readFile(out), { contentType: "video/mp4", upsert: false });
+    if (up.error) throw new UgcError("ugc_store_failed", String(up.error.message ?? up.error), 502, true);
+    if (posterOk) { const p = await sb.storage.from("studio-outputs").upload(`${base}.jpg`, await readFile(still), { contentType: "image/jpeg", upsert: false }); if (p.error) posterOk = false; }
+    const seconds = round2(want / tpl.fps);
+    const outputs = [{ index: 1, key: `${base}.mp4`, poster_key: posterOk ? `${base}.jpg` : undefined, kind: "video", bytes, duration: seconds, tool: "ugc_video", template: tpl.id, timed: o.body.timed === true }];
+    const charged = job.credits_reserved; // the flat price that was quoted and reserved
+    await renew({ stage: "done", charged }).catch(() => undefined);
+    const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: charged });
+    if (done.error) throw done.error;
+    recordEvent({ user_id: u, kind: "feature", name: "ugc_done", props: { job: job.id, template: tpl.id, timed: o.body.timed === true, seconds, hook_s: round2(Number(o.hook.frames) / tpl.fps), has_line: (o.hook_text ?? []).length > 0, credits: charged } });
+    log(`[ugc] made ${JSON.stringify({ job: job.id, template: tpl.id, timed: o.body.timed === true, seconds: Math.round(seconds), run_s: Math.round((Date.now() - t0) / 1000), charged })}`);
+    return "done";
+  } catch (e: any) {
+    const code = e instanceof ClipsError ? e.code : "ugc_failed";
+    if (code === "lease_lost") return code;
+    const retry = e instanceof ClipsError ? e.retry : true;
+    log(`[ugc] ${code} ${JSON.stringify({ job: job.id, detail: String(e?.message ?? e).slice(0, 200) })}`);
+    const f = await studioFail(sb, { p_job: job.id, p_token: job.lease_token, p_reason: code, p_retry: retry, p_detail: String(e?.message ?? e).slice(0, 4000) });
+    if (f.error) log(`[ugc] could not record the failure of ${job.id}: ${f.error.message}`);
+    return code;
+  } finally { if (dir) await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
+}
+
+/** One at a time by default (STUDIO_UGC_PARALLEL, at most 2): the render goes through the cutter shared with Clips,
+ *  Captions, Split screen and Stunts. */
+export function startUgcLoop(sbFn: () => SupabaseClient, deps: UgcDeps = {}, intervalMs = 8_000): NodeJS.Timeout | null {
+  const env = deps.env ?? process.env;
+  if (!ugcEnabled(env)) return null;
+  const log = deps.log ?? ((l: string) => console.log(l));
+  const worker = `ugc-${randomUUID()}`, max = Math.max(1, Math.min(2, Number(env.STUDIO_UGC_PARALLEL) || 1));
+  const active = new Set<string>();
+  let claiming = false;
+  const tick = async () => {
+    if (claiming || active.size >= max) return;
+    claiming = true;
+    try {
+      const sb = sbFn();
+      const room = await roomForAnother(env);
+      if (!room.ok) return;
+      const r = await claimJob(sb, "ugc_video", worker);
+      if (r.error) throw r.error;
+      const job = r.data as Job | null;
+      if (!job || !job.id) return;
+      active.add(job.id);
+      const keep = setInterval(() => { sb.rpc("studio_renew", { p_job: job.id, p_token: job.lease_token, p_progress: job.progress ?? {} }).then(() => undefined, () => undefined); }, 4 * 60_000);
+      withCostRun({ job_id: job.id, user_id: (job as any).user_id ?? null, tool: "ugc_video" }, () => runUgcJob(sb, { ...deps, log }, job)).then((s) => log(`[ugc] ${s} ${job.id}`)).catch((e) => log(`[ugc] crashed ${job.id} ${e?.message ?? e}`)).finally(() => { clearInterval(keep); active.delete(job.id); });
+    } catch (e: any) { log(`[ugc] claim failed ${String(e?.message ?? e).slice(0, 200)}`); }
+    finally { claiming = false; }
+  };
+  const t = setInterval(tick, intervalMs);
+  setTimeout(tick, 33_000);
+  return t;
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Routes
+// ---------------------------------------------------------------------------------------------------
+export function registerUgc(app: Express, h: Pick<LibraryHelpers, "sbFn" | "env" | "requireUser" | "fail" | "log"> & { isOwner: (req: any, sb: SupabaseClient) => Promise<boolean> }, deps: UgcDeps = {}): void {
+  const gate = async (req: any, sb: SupabaseClient) => {
+    if (!ugcEnabled(h.env) || (!ugcOpen(h.env) && !(await h.isOwner(req, sb)))) throw new UgcError("ugc_off", "UGC Skills is not open yet", 403);
+  };
+  // The templates (layout, cues, guidance, short-lived links to the example, the guide and the screen recording) and the price.
+  app.get("/api/studio/ugc/config", async (req, res) => {
+    const u = h.requireUser(req, res); if (!u) return;
+    try {
+      const sb = h.sbFn(); await gate(req, sb);
+      const keys = UGC_TEMPLATES.flatMap((t) => Object.values(t.media));
+      const s = await sb.storage.from(UGC_BUCKET).createSignedUrls(keys, 6 * 3600);
+      const url = new Map<string, string>(((s as any).data ?? []).filter((x: any) => x?.signedUrl).map((x: any) => [x.path, x.signedUrl]));
+      res.json({
+        price: { credits: ugcCredits(h.env) }, limits: UGC_LIMITS,
+        templates: UGC_TEMPLATES.map((t) => ({
+          id: t.id, title: t.title, line: t.line, size: t.size, fps: t.fps, hook: t.hook, body: t.body, guide: t.guide, body_seconds: round2(bodySeconds(t)),
+          cues: t.cues, guidance: t.guidance, endings: t.endings, keyword: t.keyword,
+          media: { screen: url.get(t.media.screen) ?? null, guide: url.get(t.media.guide) ?? null, example: url.get(t.media.example) ?? null, example_poster: url.get(t.media.example_poster) ?? null },
+          ready: !!url.get(t.media.screen),
+        })),
+      });
+    } catch (e) { h.fail(res, e); }
+  });
+  // A body take filmed along with the guide: where the body starts in it, or why it cannot be timed. Free to ask.
+  app.post("/api/studio/ugc/take", async (req, res) => {
+    const u = h.requireUser(req, res); if (!u) return;
+    try {
+      const sb = h.sbFn(); await gate(req, sb);
+      const tpl = ugcTemplate(req.body?.template);
+      if (!tpl) throw new UgcError("ugc_no_template", "Pick a template", 404);
+      const t = await readTake(sb, { ...deps, env: h.env, log: h.log }, u, String(req.body?.asset_id ?? ""), tpl);
+      const no = t.ok === true ? null : (t as NoLineUp);
+      if (!t.cached) recordEvent({ user_id: u, kind: "feature", name: "ugc_take_read", props: { template: tpl.id, timed: t.ok, code: no?.code ?? null } });
+      res.json(t.ok === true ? { timed: true, body_start_s: t.body_start_s, rate: t.rate, match: t.match } : { timed: false, why: no!.why, code: no!.code });
+    } catch (e) { h.fail(res, e); }
+  });
+  // Is this hook line the person's own? Free to ask; the quote asks again.
+  app.post("/api/studio/ugc/hook-check", async (req, res) => {
+    const u = h.requireUser(req, res); if (!u) return;
+    try {
+      const sb = h.sbFn(); await gate(req, sb);
+      const tpl = ugcTemplate(req.body?.template);
+      if (!tpl) throw new UgcError("ugc_no_template", "Pick a template", 404);
+      const line = cleanLine(String(req.body?.text ?? "").replace(/\|/g, " "), UGC_LIMITS.line_chars * UGC_LIMITS.lines);
+      if (!line) return res.json({ ok: true, why: "" });
+      const c = hookCheck(line, tpl.reference_hooks, await usedHooks(sb, u, tpl.id, UUID.test(String(req.body?.hook_asset_id ?? "")) ? String(req.body.hook_asset_id) : null));
+      res.json({ ok: c.ok, why: c.why, note: c.note ?? null });
+    } catch (e) { h.fail(res, e); }
+  });
+}
