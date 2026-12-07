@@ -58,7 +58,8 @@ function instrumentLine(m: Instrument, plans: PlanLike[], env: Record<string, st
   const bits: string[] = [];
   if (props.duration) bits.push(`duration ${props.duration.minimum ?? "?"}-${props.duration.maximum ?? "?"} s${props.duration.default != null ? ` (default ${props.duration.default})` : ""}`);
   if (props.resolution?.enum) bits.push(`resolution ${props.resolution.enum.join("/")}`);
-  if (props.aspect_ratio?.enum) bits.push(`aspect ${props.aspect_ratio.enum.join("/")}`);
+  // the setting by its real name: listed as "aspect", the model wrote aspect and was refused (Nov 30, Dec 7 2026)
+  if (props.aspect_ratio?.enum) bits.push(`aspect_ratio ${props.aspect_ratio.enum.join("/")}`);
   if (props.batch_size) bits.push(`batch_size ${props.batch_size.enum ? props.batch_size.enum.join("/") : `${props.batch_size.minimum ?? 1}-${props.batch_size.maximum ?? 4}`}`);
   // small schemas (every audio instrument, most editors) are listed in full so the model knows each setting by name
   const named = new Set(["duration", "resolution", "aspect_ratio", "batch_size"]);

@@ -144,7 +144,8 @@ export function validateParams(inst: Instrument, raw: any): Record<string, any> 
     if (inst.media_fields[name]) continue;
     if (out[name] === undefined) throw new InstrumentError("param_required", `${name} is required`);
   }
-  for (const name of Object.keys(input)) if (!(name in props)) throw new InstrumentError("param_unknown", `${name} is not a setting of this model`);
+  // the settings it does have are named, so a caller (the chat) can correct the name instead of giving up on the setting
+  for (const name of Object.keys(input)) if (!(name in props)) throw new InstrumentError("param_unknown", `${name} is not a setting of this model; its settings are: ${Object.keys(props).filter((n) => !inst.media_fields[n]).join(", ") || "none"}`);
   return out;
 }
 function checkValue(name: string, def: any, v: any): any {

@@ -5,7 +5,8 @@ import { writeFile } from "node:fs/promises";
 import { accountAccess } from "../src/account-access.js";
 import { COSTS, PLANS } from "../src/studio.js";
 import { buildSystemPrompt, PRESET_CHARACTERS } from "../src/studio-knowledge.js";
-import { CHAT_MAX_TOKENS, CUT_OFF_REPLY, storyStep, mergeMessages, pricePlan, runTurn, startRun, advanceRun, importLink, linkPlatform, findMediaUrl, registerAssistant, startAssistantLoop, TOOLS, AssistantError, expectedOutput, readAnthropicStream, compactIfNeeded, needsCompaction, hydrateChoices, titleIfNeeded, COMPACT_AFTER, KEEP_RAW, MEMORY_LIMIT, type Conversation, type TurnEvent } from "../src/studio-assistant.js";
+import { CHAT_MAX_TOKENS, CUT_OFF_REPLY, storyStep, chatParams, mergeMessages, pricePlan, runTurn, startRun, advanceRun, importLink, linkPlatform, findMediaUrl, registerAssistant, startAssistantLoop, TOOLS, AssistantError, expectedOutput, readAnthropicStream, compactIfNeeded, needsCompaction, hydrateChoices, titleIfNeeded, COMPACT_AFTER, KEEP_RAW, MEMORY_LIMIT, type Conversation, type TurnEvent } from "../src/studio-assistant.js";
+import { validateParams } from "../src/studio-instruments.js";
 import { rankCharacters, characterIdsOf } from "../src/studio-character-library.js";
 import { templateFromPlan, instantiate, createAutomation, runAutomation, registerAutomations, applyAnswers, isEachRun, cleanGiven, settlePeople } from "../src/studio-automations.js";
 
@@ -1131,4 +1132,27 @@ test("knowledge: with stories open, a pasted script is planned as a film or as s
   assert.match(p, /Stories \(open\)/); assert.match(p, /Block Town/); assert.match(p, /do not ask for footage/);
   const off = buildSystemPrompt({ tools: ctxFor(null).tools, costs: COSTS, plans: PLANS, env: ENV, styles: STYLES, today: "2026-12-07", user: { plan: "starter", status: "active", balance: 300, parallel_jobs: 1, assets: [], recent_jobs: [] } });
   assert.doesNotMatch(off, /Stories \(open\)/); assert.match(off, /up to six short clips/);
+});
+
+test("frame shape: the chat's slips (aspect, ratio, vertical) become the model's aspect_ratio; a wrong name is answered with the real ones", () => {
+  const zimage = { schema: { properties: { prompt: { type: "string" }, aspect_ratio: { enum: ["1:1", "2:3", "3:2", "9:16", "16:9"] }, resolution: { enum: ["1k", "2k"] } } } };
+  assert.deepEqual(chatParams(zimage, { prompt: "a mansion", aspect: "9:16" }), { prompt: "a mansion", aspect_ratio: "9:16" });
+  assert.deepEqual(chatParams(zimage, { ratio: "vertical" }), { aspect_ratio: "9:16" });
+  assert.deepEqual(chatParams(zimage, { aspectRatio: "landscape" }), { aspect_ratio: "16:9" });
+  assert.deepEqual(chatParams(zimage, { aspect_ratio: "9x16" }), { aspect_ratio: "9:16" });
+  assert.deepEqual(chatParams(zimage, { orientation: "square" }), { aspect_ratio: "1:1" });
+  // the real name wins over a slip; a value the model does not offer is left for the strict check to refuse
+  assert.deepEqual(chatParams(zimage, { aspect_ratio: "2:3", aspect: "9:16" }), { aspect_ratio: "2:3" });
+  assert.deepEqual(chatParams(zimage, { aspect: "5:4" }), { aspect_ratio: "5:4" });
+  // a model without aspect_ratio is not touched (the check names its settings)
+  const edit = { schema: { properties: { prompt: { type: "string" } } } };
+  assert.deepEqual(chatParams(edit, { aspect: "9:16" }), { aspect: "9:16" });
+  // the prompt shows the setting by its real name
+  const p = buildSystemPrompt({ tools: ctxFor(null).tools, costs: COSTS, plans: PLANS, env: ENV, styles: STYLES, today: "2026-12-07", user: { plan: "starter", status: "active", balance: 300, parallel_jobs: 1, assets: [], recent_jobs: [] } });
+  assert.match(p, /aspect_ratio \d+:\d+\//); assert.doesNotMatch(p, /[|;] aspect \d/);
+});
+
+test("an unknown setting is refused with the model's real settings named", () => {
+  const inst: any = { schema: { properties: { prompt: { type: "string" }, aspect_ratio: { enum: ["9:16"] }, image_url: { type: "string" } } }, media_fields: { image_url: "image" }, required: [] };
+  assert.throws(() => validateParams(inst, { prompt: "x", aspect: "9:16" }), (e: any) => e.code === "param_unknown" && /settings are: prompt, aspect_ratio$/.test(e.message));
 });

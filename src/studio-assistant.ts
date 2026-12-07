@@ -355,6 +355,29 @@ export function expectedOutput(tool: string, options: any, sourceSeconds: number
   return { output: "video", seconds: options?.seconds ?? sourceSeconds };
 }
 
+/** The names the chat slips into for a model's frame shape, put right before the strict check: aspect, ratio,
+ *  aspectRatio, orientation and the like become aspect_ratio when the model has it, and words become its value
+ *  (vertical/portrait 9:16, horizontal/landscape 16:9, square 1:1) when the model offers that value. A model without
+ *  aspect_ratio is left to the check, which names its real settings. Nov 30 2026: Z-Image Turbo offers 9:16, the chat
+ *  wrote aspect, was refused, and told the person the model could not make a vertical picture. */
+export function chatParams(inst: { schema?: any }, raw: any): Record<string, any> {
+  const p: Record<string, any> = raw && typeof raw === "object" && !Array.isArray(raw) ? { ...raw } : {};
+  const def = inst.schema?.properties?.aspect_ratio;
+  if (!def) return p;
+  for (const alias of ["aspect", "ratio", "aspectRatio", "aspect ratio", "aspect-ratio", "orientation", "format", "frame", "shape"]) {
+    if (!(alias in p) || inst.schema?.properties?.[alias]) continue;
+    if (p.aspect_ratio == null) p.aspect_ratio = p[alias];
+    delete p[alias];
+  }
+  if (typeof p.aspect_ratio === "string" && Array.isArray(def.enum) && !def.enum.includes(p.aspect_ratio)) {
+    const v = p.aspect_ratio.toLowerCase().replace(/\s+/g, "");
+    const words: Record<string, string> = { vertical: "9:16", portrait: "9:16", tall: "9:16", story: "9:16", reel: "9:16", tiktok: "9:16", shorts: "9:16", horizontal: "16:9", landscape: "16:9", wide: "16:9", widescreen: "16:9", youtube: "16:9", square: "1:1" };
+    const want = words[v] ?? v.replace(/[x/]/, ":");
+    if (def.enum.includes(want)) p.aspect_ratio = want;
+  }
+  return p;
+}
+
 /** A story step (script or topic to a finished film), priced exactly as the Stories page prices it. The chat never
  *  makes a film "written in your own chat" (byo) and never splits the script stage off: one step, one film. */
 export function storyStep(env: Record<string, string | undefined>, o: any, i: number): { credits: number; summary: string; options: Record<string, any> } {
@@ -458,6 +481,7 @@ export async function pricePlan(ctx: Ctx, raw: any): Promise<Plan> {
     } else if (tool === "instrument") {
       const inst = instrumentById(o.endpoint, ctx.env);
       if (!inst) throw new AssistantError("plan_invalid", `Step ${i}: instrument ${o.endpoint} is not offered`);
+      o.params = chatParams(inst, o.params);
       const inputs: Record<string, any> = o.inputs && typeof o.inputs === "object" ? o.inputs : {};
       const resolved: Record<string, string | string[]> = {}; let hasRef = false; let refSeconds: number | null = null;
       for (const [field, kind] of Object.entries(inst.media_fields)) {
