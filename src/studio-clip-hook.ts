@@ -34,7 +34,7 @@ import { compositionArgs, type MediaFacts } from "./studios-render.js";
 import { clipWordsInRecording, hasAudio, speechFrom, textAss, wordsOnTimeline, type TWord } from "./studios-export.js";
 import { fileOf, sceneCuts, windowDoc } from "./studios-gen-run.js";
 import { finishHook, type FinishResult, type Zone } from "./clip-hook-finish.js";
-import { HOOK_IDEAS_SCHEMA, HOOK_IDEAS_SYSTEM, HOOK_SCREEN_SCHEMA, HOOK_SCREEN_SYSTEM, REFUSALS, hookPrompt, quickScreen } from "./clip-hook-rules.js";
+import { HOOK_IDEAS_SCHEMA, HOOK_IDEAS_SYSTEM, HOOK_KINDS, HOOK_SCREEN_SCHEMA, HOOK_SCREEN_SYSTEM, REFUSALS, hookPrompt, quickScreen, type HookKind } from "./clip-hook-rules.js";
 import { costUsd, credits as hookCredits, endpointOf, minutesOf, requestBody, routeFor, takeUsd } from "./clip-studio-engines.js";
 
 type Env = Record<string, string | undefined>;
@@ -85,7 +85,7 @@ export async function loadClip(sb: SupabaseClient, u: string, assetId: unknown):
 // ---------------------------------------------------------------------------------------------------
 // Ideas (free): is the clip a candidate, where is its sky, what could happen there
 // ---------------------------------------------------------------------------------------------------
-export type Idea = { title: string; event: string; sound: string };
+export type Idea = { title: string; event: string; sound: string; /** which template this is (absent on ideas kept before Dec 7 2026) */ kind?: HookKind };
 export type Ideas = { candidate: boolean; why: string; zone: Zone | null; ideas: Idea[] };
 const clampZone = (z: any): Zone | null => {
   const c = (v: any, lo: number, hi: number) => Math.max(lo, Math.min(hi, Number(v)));
@@ -95,7 +95,7 @@ const clampZone = (z: any): Zone | null => {
   return x1 - x0 < 0.15 || y1 - y0 < 0.1 ? null : { x0: Math.max(0, x0), y0: Math.max(0, y0), x1: Math.min(1, x1), y1: Math.min(1, y1) };
 };
 export function cleanIdeas(raw: any): Ideas {
-  const ideas: Idea[] = (Array.isArray(raw?.ideas) ? raw.ideas : []).map((i: any) => ({ title: text(i?.title, 40), event: text(i?.event, HOOK_LIMITS.event_max), sound: text(i?.sound, 120) }))
+  const ideas: Idea[] = (Array.isArray(raw?.ideas) ? raw.ideas : []).map((i: any) => ({ title: text(i?.title, 40), event: text(i?.event, HOOK_LIMITS.event_max), sound: text(i?.sound, 120), ...((HOOK_KINDS as readonly string[]).includes(i?.kind) ? { kind: i.kind as HookKind } : {}) }))
     .filter((i: Idea) => i.title && i.event.length >= HOOK_LIMITS.event_min && quickScreen(i.event).ok).slice(0, 3);
   const zone = clampZone(raw?.zone), candidate = !!raw?.candidate && !!zone && ideas.length > 0;
   return { candidate, why: text(raw?.why, 200), zone: candidate ? zone : null, ideas: candidate ? ideas : [] };
@@ -103,12 +103,14 @@ export function cleanIdeas(raw: any): Ideas {
 const ideasKey = (u: string, assetId: string) => `${u}/clip-hook/${assetId}/ideas.txt`;
 const asked = new Map<string, { day: string; n: number }>(); // per person per day; in memory, so it restarts with the server
 /** Three far events for this clip, or why it is not a candidate. Kept, so a second look costs nothing. */
-export async function clipIdeas(sb: SupabaseClient, deps: HookDeps, u: string, assetId: string, o: { fresh?: boolean } = {}): Promise<Ideas> {
+export async function clipIdeas(sb: SupabaseClient, deps: HookDeps, u: string, assetId: string, o: { fresh?: boolean; /** a run choosing its clips: not counted against the person's ideas for the day */ run?: boolean } = {}): Promise<Ideas> {
   const clip = await loadClip(sb, u, assetId), key = ideasKey(u, clip.asset.id);
   if (!o.fresh) { const have = await sb.storage.from("studio-outputs").download(key); if (have.data) { try { return cleanIdeas(JSON.parse(await have.data.text())); } catch { /* remake */ } } }
   const day = new Date().toISOString().slice(0, 10), c = asked.get(u);
-  if (c && c.day === day && c.n >= HOOK_LIMITS.ideas_per_day) throw new ClipHookError("hook_ideas_limit", "That is enough ideas for today. Write your own, or come back tomorrow.", 429);
-  asked.set(u, { day, n: c && c.day === day ? c.n + 1 : 1 });
+  if (!o.run) {
+    if (c && c.day === day && c.n >= HOOK_LIMITS.ideas_per_day) throw new ClipHookError("hook_ideas_limit", "That is enough ideas for today. Write your own, or come back tomorrow.", 429);
+    asked.set(u, { day, n: c && c.day === day ? c.n + 1 : 1 });
+  }
   const dir = await mkdtemp(join(tmpdir(), "studio-clip-hook-ideas-"));
   try {
     const dl = await sb.storage.from("studio-uploads").download(clip.asset.object_key);
@@ -194,13 +196,18 @@ export function withHook(comp: CompositionDoc, o: { seconds: number; key: string
   return c;
 }
 
-export async function runClipHookJob(sb: SupabaseClient, deps: HookDeps, job: Job, h: Hooks): Promise<string> {
+/** What the making of one hook is given by the job that carries it: where its files go, the key that makes its engine
+ *  requests safe to repeat, and its own state (`st`, kept by `renew`, which must merge what it is handed into `st`). */
+export type MakeCtx = { user: string; job_id: string; created_at?: string; base: string; idem: string; input: HookInput; st: Record<string, any>;
+  renew: (p: Record<string, any>) => Promise<void>; hf: Hooks["hf"] };
+export type MadeHook = { asset_id: string; output: Record<string, any> };
+/** One hook on one clip, start to finish: the opening rendered, the take made and checked (once more if refused), the
+ *  sound, the whole clip rendered again, a new library file beside the clip. Throws a ClipHookError with the plain
+ *  reason when it cannot be made; charges nothing itself. */
+export async function makeHook(sb: SupabaseClient, deps: HookDeps, c: MakeCtx): Promise<MadeHook> {
   const env = deps.env ?? process.env, log = deps.log ?? (() => undefined), sleep = deps.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
-  const o: HookInput = job.options?.clip_hook, route = routeFor("hook"), S = route.seconds, u = job.user_id, base = `${u}/${job.id}/${job.lease_token}`;
+  const o: HookInput = c.input, route = routeFor("hook"), S = route.seconds, u = c.user, base = c.base, st = c.st, renew = c.renew, h = { hf: c.hf };
   const dir = await mkdtemp(join(tmpdir(), "studio-clip-hook-")), run = runFf(deps);
-  const beat = setInterval(() => { h.renew({}).catch(() => undefined); }, 4 * 60_000);
-  const st: Record<string, any> = { ...(job.progress ?? {}) };
-  const renew = async (p: Record<string, any>) => { Object.assign(st, p); await h.renew(p); };
   try {
     if (!o?.asset_id || !o.event) throw new ClipHookError("hook_bad_request", "The hook's request is incomplete");
     const clip = await loadClip(sb, u, o.asset_id), p = clip.project, comp = clip.comp;
@@ -230,7 +237,7 @@ export async function runClipHookJob(sb: SupabaseClient, deps: HookDeps, job: Jo
         const up = await sb.storage.from("studio-outputs").upload(key, await readFile(baseFile), { contentType: "video/mp4", upsert: true }); if (up.error) throw up.error;
         const signed = await sb.storage.from("studio-outputs").createSignedUrl(key, 8 * 3600); if (signed.error || !signed.data?.signedUrl) throw new RecastError("recast_source_gone", "could not sign the clip's opening", true);
         await renew({ stage: "making", message: attempt === 1 ? "Making the hook" : "Making it once more", attempt, request: null });
-        const r = await h.hf(`/${endpointOf("hook")}`, { method: "POST", body: JSON.stringify(requestBody("hook", signed.data.signedUrl, hookPrompt(o.event))), idempotency: `${job.id}-hook-${attempt}` });
+        const r = await h.hf(`/${endpointOf("hook")}`, { method: "POST", body: JSON.stringify(requestBody("hook", signed.data.signedUrl, hookPrompt(o.event))), idempotency: `${c.idem}-hook-${attempt}` });
         if (![200, 201, 202].includes(r.status) || !r.body?.request_id) throw new RecastError("recast_rejected", `engine ${r.status}: ${JSON.stringify(r.body).slice(0, 200)}`);
         await renew({ request: String(r.body.request_id), attempt, submitted_at: Date.now() });
       }
@@ -243,7 +250,7 @@ export async function runClipHookJob(sb: SupabaseClient, deps: HookDeps, job: Jo
         if (status === "completed") {
           if (!(st.booked ?? []).includes(st.request)) { // booked once, when the engine says it is done (it does not bill refused takes)
             const billed = billedUsdOf(q.body);
-            recordCost({ job_id: job.id, user_id: u, tool: "instrument", provider: "higgsfield", product: endpointOf("hook"), source: "clip_hook_take", units: { seconds: S }, usd: billed ?? takeUsd("hook"), basis: billed != null ? "metered" : "list", ref: `higgsfield:${st.request}`, note: `attempt ${attempt}` });
+            recordCost({ job_id: c.job_id, user_id: u, tool: "instrument", provider: "higgsfield", product: endpointOf("hook"), source: "clip_hook_take", units: { seconds: S }, usd: billed ?? takeUsd("hook"), basis: billed != null ? "metered" : "list", ref: `higgsfield:${st.request}`, note: `attempt ${attempt}` });
             await renew({ booked: [...(st.booked ?? []), st.request] });
           }
           url = q.body?.video?.url ?? q.body?.videos?.[0]?.url ?? q.body?.output?.video?.url ?? null;
@@ -259,7 +266,7 @@ export async function runClipHookJob(sb: SupabaseClient, deps: HookDeps, job: Jo
       await writeFile(take, Buffer.from(await dl.arrayBuffer()));
       await renew({ stage: "finishing", message: "Fitting it into the clip" });
       fin = await (deps.finish ?? finishHook)(baseFile, take, opening, { seconds: S, zone: o.zone ?? null });
-      log(`[clip-hook] finish ${JSON.stringify({ job: job.id, attempt, ...fin })}`);
+      log(`[clip-hook] finish ${JSON.stringify({ job: c.job_id, clip: o.asset_id, attempt, ...fin })}`);
       if (fin.ok) break;
       if (attempt < HOOK_LIMITS.tries) await renew({ request: null, attempt: attempt + 1, rejected: [...(st.rejected ?? []), (fin as any).reason] });
     }
@@ -274,7 +281,7 @@ export async function runClipHookJob(sb: SupabaseClient, deps: HookDeps, job: Jo
         const file = join(dir, "hook_sfx.mp4"), mp3 = join(dir, "sfx.mp3"); await writeFile(mp3, buf);
         await run(["-v", "error", "-nostdin", "-y", "-i", mp3, "-vn", "-c:a", "aac", "-b:a", "128k", file], 60_000);
         sfx = { file, key: `${base}/sfx.mp3`, seconds: 4 };
-        recordCost({ job_id: job.id, user_id: u, tool: "instrument", provider: "elevenlabs", product: "sound-generation", source: "clip_hook_sound", units: { seconds: 4 }, usd: 0.0079, basis: "estimated", note: "48 credits measured for 4 s in the bake-off" });
+        recordCost({ job_id: c.job_id, user_id: u, tool: "instrument", provider: "elevenlabs", product: "sound-generation", source: "clip_hook_sound", units: { seconds: 4 }, usd: 0.0079, basis: "estimated", note: "48 credits measured for 4 s in the bake-off" });
       }
     } catch (e: any) { log(`[clip-hook] no sound: ${String(e?.message ?? e).slice(0, 120)}`); }
 
@@ -296,7 +303,7 @@ export async function runClipHookJob(sb: SupabaseClient, deps: HookDeps, job: Jo
     if (cap?.on && cap.style && tw.length) { const f = join(dir, "captions.ass"); await writeFile(f, cv.captionAss(tw as any, cv.cleanSettings({ style: cap.style, keywords: true, fillers: true, censor: !!cap.censor }), frame, env)); filters.push(cv.assFilter(f, env)); }
     const txt = textAss(comp2, frame, cv.serverMeasure(env)); if (txt) { const f = join(dir, "text.ass"); await writeFile(f, txt); filters.push(cv.assFilter(f, env)); }
     const out = join(dir, "out.mp4"), plan = compositionArgs(comp2, media, out, { speech: speechFrom(tw), assFilter: filters.length ? filters.join(",") : null });
-    const gate = deps.gate ?? (<T>(work: () => Promise<T>, onWait: () => void) => cutGate(env).run(work, onWait, { order: job.created_at ? Date.parse(job.created_at) : undefined } as any));
+    const gate = deps.gate ?? (<T>(work: () => Promise<T>, onWait: () => void) => cutGate(env).run(work, onWait, { order: c.created_at ? Date.parse(c.created_at) : undefined } as any));
     await gate(() => run(plan.args, 15 * 60_000), () => { renew({ message: "In the queue" }).catch(() => undefined); });
 
     // 7. a new library file beside the clip
@@ -310,10 +317,22 @@ export async function runClipHookJob(sb: SupabaseClient, deps: HookDeps, job: Jo
     await sb.storage.from("studio-outputs").upload(`${base}/1.mp4`, buf, { contentType: "video/mp4", upsert: true });
     const ins = await sb.from("studio_assets").insert({ id: assetId, user_id: u, kind: "video", name: `${clip.title} (with hook).mp4`, object_key: key, bytes, status: "ready", collection_id: clip.asset.collection_id ?? null,
       probe: { ...(clip.asset.probe ?? {}), duration: r3(info.seconds), width: info.w, height: info.h, poster_key: pu.error ? undefined : posterKey, edited_from: { project_id: p.id, rev: p.composition_rev ?? 0, asset_id: clip.asset.id },
-        clip_hook: { job_id: job.id, event: o.event, seconds: S, engine: route.engine, patch_peak_pct: fin.stats.patch_peak_pct, ai_label: true } } });
+        clip_hook: { job_id: c.job_id, event: o.event, seconds: S, engine: route.engine, patch_peak_pct: fin.stats.patch_peak_pct, ai_label: true } } });
     if (ins.error) { await sb.storage.from("studio-uploads").remove([key]).catch(() => undefined); throw ins.error; }
     const outputs = [{ index: 1, key: `${base}/1.mp4`, poster_key: pu.error ? null : posterKey, kind: "video", duration: r3(info.seconds), tool: "instrument", endpoint: HOOK_ENDPOINT, title: `${clip.title} (with hook)`, asset_id: assetId, source_asset: clip.asset.id }];
-    const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: job.credits_reserved });
+    return { asset_id: assetId, output: outputs[0] };
+  } finally { await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
+}
+
+/** The job for one hook on one finished clip (the panel on a clip): made, then charged in full; any failure refunds. */
+export async function runClipHookJob(sb: SupabaseClient, deps: HookDeps, job: Job, h: Hooks): Promise<string> {
+  const log = deps.log ?? (() => undefined), u = job.user_id;
+  const beat = setInterval(() => { h.renew({}).catch(() => undefined); }, 4 * 60_000);
+  const st: Record<string, any> = { ...(job.progress ?? {}) };
+  const renew = async (p: Record<string, any>) => { Object.assign(st, p); await h.renew(p); };
+  try {
+    const made = await makeHook(sb, deps, { user: u, job_id: job.id, created_at: job.created_at, base: `${u}/${job.id}/${job.lease_token}`, idem: job.id, input: job.options?.clip_hook, st, renew, hf: h.hf });
+    const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: [made.output], p_credits_charged: job.credits_reserved });
     if (done.error) return "completion_unconfirmed";
     return "done";
   } catch (e: any) {
@@ -321,13 +340,14 @@ export async function runClipHookJob(sb: SupabaseClient, deps: HookDeps, job: Jo
     const code = e instanceof ClipHookError ? e.code : e instanceof RecastError ? e.code : "worker_error", retry = e instanceof RecastError ? e.retry : !(e instanceof ClipHookError);
     log(`[clip-hook] failed ${JSON.stringify({ job: job.id, code, retry, detail: String(e?.message ?? e).slice(0, 300) })}`);
     return h.fail(code, retry, e instanceof ClipHookError ? e.message : e);
-  } finally { clearInterval(beat); await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
+  } finally { clearInterval(beat); }
 }
 
 // ---------------------------------------------------------------------------------------------------
 // Routes: what the app needs before a job (the job itself is an ordinary instrument job: POST /api/studio/jobs)
 // ---------------------------------------------------------------------------------------------------
-export function registerClipHook(app: Express, sbFn: () => SupabaseClient, deps: HookDeps = {}) {
+/** What every hook route starts with: who is asking, and whether hooks are open to them; and how a route says no. */
+export function hookRoutes(sbFn: () => SupabaseClient, deps: HookDeps = {}) {
   const env = deps.env ?? process.env;
   const fail = (res: any, e: any) => e instanceof ClipHookError ? res.status(e.status).json({ error: e.code, detail: e.message }) : (deps.log?.(`[clip-hook] route ${String(e?.message ?? e).slice(0, 200)}`), res.status(500).json({ error: "internal_error" }));
   const gate = async (req: any, res: any): Promise<string | null> => {
@@ -336,6 +356,10 @@ export function registerClipHook(app: Express, sbFn: () => SupabaseClient, deps:
     if (!clipHooksOpen(env) && !(await isStudioAdmin(req, sbFn(), env))) { res.status(503).json({ error: "tool_not_open", detail: "Hooks open soon" }); return null; }
     return u;
   };
+  return { gate, fail };
+}
+export function registerClipHook(app: Express, sbFn: () => SupabaseClient, deps: HookDeps = {}) {
+  const { gate, fail } = hookRoutes(sbFn, deps);
   app.get("/api/studio/clip-hook/config", async (req: any, res: any) => {
     try { const u = await gate(req, res); if (!u) return; const { PLANS } = await import("./studio.js"); const r = routeFor("hook"), [m0, m1] = minutesOf("hook");
       res.json({ name: HOOK_NAME, credits: hookCredits("hook", PLANS), seconds: r.seconds, minutes: [m0 + 1, m1 + 2], limits: { event_min: HOOK_LIMITS.event_min, event_max: HOOK_LIMITS.event_max } }); } catch (e) { fail(res, e); }

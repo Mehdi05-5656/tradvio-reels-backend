@@ -34,12 +34,13 @@ test("the quick screen refuses the classes that are never allowed, with the reas
 });
 
 // ---- price -------------------------------------------------------------------------------------------
-test("a hook is priced from the routed engine at the 50 % floor: 76 credits for 3 s", () => {
+test("a hook is priced so the hooks that are made carry the ones that are not: 90 credits for 3 s", () => {
   const r = routeFor("hook");
   assert.deepEqual([r.engine, r.seconds, r.res], ["kling_40", 3, "720p"]);
   assert.equal(takeUsd("hook"), 0.4632);
-  assert.equal(costUsd("hook"), 0.609); // 0.4632 x 1.25 + 0.03
-  assert.equal(credits("hook", PLANS), 76);
+  assert.equal(costUsd("hook"), 0.7098); // 0.4632 / (1 - 0.30 refused) + 4 looks x 0.009 + 0.0121 around it
+  assert.equal(credits("hook", PLANS), 90); // 89 at the floor, sold in steps of 5
+  assert.ok(0.4632 / (1 - 0.31) + 4 * 0.009 + 0.0121 <= 0.5 * 90 * creditValueFloor(PLANS), "still at the floor when 31 % of takes are refused");
   assert.ok(costUsd("hook") <= 0.5 * credits("hook", PLANS) * creditValueFloor(PLANS) + 1e-9, "at least 50 % margin at the cheapest credit");
   assert.equal(endpointOf("hook"), "kling-video/v4.0/video-edit");
   assert.deepEqual(requestBody("hook", "https://x/v.mp4", "p"), { prompt: "p", video_url: "https://x/v.mp4", duration: 3, resolution: "720p", aspect_ratio: "adaptive" });
@@ -154,11 +155,11 @@ test("a typed idea is screened before a price: refused ideas cost nothing, and t
   await assert.rejects(screenEvent({ env: ENV, ask: async () => ({ allowed: false, class: "near_person", event: "", sound: "" }) }, "a pigeon lands on top of his head and sits there", UID), (e: any) => e.code === "hook_refused" && e.message === REFUSALS.near_person);
   await assert.rejects(screenEvent({ env: ENV, ask }, "boom", UID), (e: any) => e.code === "hook_event_required");
 });
-test("the quote: an instrument job at 76 credits; our own idea is sent as written; closed to non-admins", async () => {
+test("the quote: an instrument job at 90 credits; our own idea is sent as written; closed to non-admins", async () => {
   const idea = { title: "Rooftop explosion", event: "Far away on a distant rooftop a fireball erupts and turns into a column of black smoke.", sound: "a distant boom" };
   const { sb } = fakeSb({ ideas: { candidate: true, why: "sky", zone: { x0: 0, y0: 0, x1: 1, y1: 0.3 }, ideas: [idea] } });
   const q = await quoteClipHook(sb, UID, { asset_id: AID, event: idea.event }, PLANS, { admin: true, env: ENV, deps: { ask: async () => { throw new Error("our own idea must not be screened again"); } } });
-  assert.equal(q.tool, "instrument"); assert.equal(q.credits, 76); assert.equal(q.options.endpoint, "clone8/clip-hook");
+  assert.equal(q.tool, "instrument"); assert.equal(q.credits, 90); assert.equal(q.options.endpoint, "clone8/clip-hook");
   assert.equal(q.options.clip_hook.event, idea.event); assert.equal(q.options.clip_hook.from_ideas, true); assert.ok(q.options.clip_hook.zone); assert.equal(q.options.clip_hook.project_id, PID);
   await assert.rejects(quoteClipHook(sb, UID, { asset_id: AID, event: idea.event }, PLANS, { admin: false, env: ENV }), (e: any) => e.code === "hook_unknown" && e.status === 404);
   await assert.rejects(quoteClipHook(sb, UID, { asset_id: AID, event: idea.event }, PLANS, { admin: true, env: {} }), (e: any) => e.code === "hook_unknown");
@@ -175,7 +176,7 @@ function runFakes(o: { finish: Array<"ok" | "redrawn" | "no_event">; status?: st
     sound: async () => Buffer.from("mp3"), gate: async (work: any) => work() };
   return { calls, hooks, deps };
 }
-const JOB = (extra: any = {}) => ({ id: "job1", user_id: UID, tool: "instrument", lease_token: "lease1", credits_reserved: 76, attempts: 1, progress: {}, created_at: new Date().toISOString(),
+const JOB = (extra: any = {}) => ({ id: "job1", user_id: UID, tool: "instrument", lease_token: "lease1", credits_reserved: 90, attempts: 1, progress: {}, created_at: new Date().toISOString(),
   options: { clip_hook: { asset_id: AID, project_id: PID, event: "Far away on a distant rooftop a fireball erupts and turns into black smoke.", sound: "a distant boom", zone: { x0: 0, y0: 0, x1: 1, y1: 0.35 }, title: "Speed on the roof", from_ideas: true } }, ...extra });
 
 test("a hook that comes out right: one take, a new library file beside the clip, charged in full", async () => {
@@ -187,7 +188,7 @@ test("a hook that comes out right: one take, a new library file beside the clip,
   assert.equal(row.probe.clip_hook.job_id, "job1"); assert.equal(row.probe.clip_hook.ai_label, true); assert.equal(row.probe.title, "Speed on the roof");
   assert.ok(log.uploads.some((k: string) => k === `studio-uploads:${UID}/${row.id}.mp4`)); assert.ok(log.uploads.some((k: string) => k.startsWith("studio-outputs:") && k.endsWith("/1.mp4")));
   const done = log.rpc.find((r: any) => r.fn === "studio_complete").args;
-  assert.equal(done.p_credits_charged, 76); assert.equal(done.p_outputs[0].asset_id, row.id); assert.equal(done.p_outputs[0].source_asset, AID);
+  assert.equal(done.p_credits_charged, 90); assert.equal(done.p_outputs[0].asset_id, row.id); assert.equal(done.p_outputs[0].source_asset, AID);
   assert.equal(f.calls.fail.length, 0);
 });
 test("a take the check refuses is made once more; a second refusal fails the job (which refunds it) and nothing is saved", async () => {

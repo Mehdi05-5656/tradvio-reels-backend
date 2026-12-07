@@ -1,0 +1,194 @@
+// AI hooks chosen with a Clips run: the choice on the quote, the hand-over when the run is done, and the pack job that
+// makes them clip by clip, with every outside call faked.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { PLANS } from "../src/studio.js";
+import { RecastError } from "../src/studio-recast.js";
+import { ClipHookError } from "../src/studio-clip-hook.js";
+import { attachRunHooks, chooseEvent, cleanRunHooks, maxLooks, packWords, runClipHookPack, runHooksStatus, startRunHooks, PACK_ENDPOINT } from "../src/studio-clip-hook-run.js";
+
+const ENV = { STUDIO_CLIP_HOOKS_ENABLED: "true", HIGGSFIELD_API_KEY: "k", ANTHROPIC_API_KEY: "k" };
+const UID = "11111111-1111-4111-8111-111111111111", RUN = "99999999-9999-4999-8999-999999999999";
+const A = (n: number) => `${String(n).repeat(8)}-aaaa-4aaa-8aaa-aaaaaaaaaaaa`;
+
+// ---- the choice ----------------------------------------------------------------------------------------
+test("the choice is made safe: the counts offered, a known template, an idea long enough; never more hooks than clips", () => {
+  assert.deepEqual(cleanRunHooks({ count: 3, mode: "surprise" }, 10), { count: 3, mode: "surprise" });
+  assert.deepEqual(cleanRunHooks({ count: 5, mode: "kind", kind: "meteor" }, 10), { count: 5, mode: "kind", kind: "meteor" });
+  assert.deepEqual(cleanRunHooks({ count: 3 }, 2), { count: 2, mode: "surprise" }, "a run of two clips takes two hooks at most");
+  assert.equal(cleanRunHooks({ count: 4, mode: "surprise" }, 10), null, "only the counts on the slide");
+  assert.equal(cleanRunHooks({ count: 3, mode: "kind", kind: "ufo" }, 10), null, "only the three templates");
+  assert.equal(cleanRunHooks({ count: 1, mode: "own", event: "too short" }, 10), null);
+  assert.equal(cleanRunHooks(null, 10), null); assert.equal(cleanRunHooks("3", 10), null);
+  assert.equal(cleanRunHooks({ count: 1, mode: "own", event: "  A giant wave rises   behind the skyline, far away " }, 10)!.event, "A giant wave rises behind the skyline, far away");
+});
+
+const quote = (o: any = {}) => ({ credits: 120, options: { count: 8, youtube_direct: true, ...o } });
+test("on the quote: the hooks are carried with their price and the most they can come to; the run's own price is not touched", async () => {
+  const q = quote(); await attachRunHooks(q, { count: 3, mode: "surprise" }, PLANS, { env: ENV, admin: true, user: UID });
+  assert.equal(q.credits, 120, "the run holds what it always held");
+  assert.deepEqual(q.options.hooks, { count: 3, mode: "surprise", per_hook: 90, hold: 270 });
+  const few = quote({ count: 2 }); await attachRunHooks(few, { count: 5, mode: "kind", kind: "rocket" }, PLANS, { env: ENV, admin: true, user: UID });
+  assert.deepEqual(few.options.hooks, { count: 2, mode: "kind", kind: "rocket", per_hook: 90, hold: 180 });
+});
+test("on the quote: nothing where hooks are off, closed to this person, or the run makes no clips", async () => {
+  for (const [env, admin, o] of [[{}, true, {}], [ENV, false, {}], [ENV, true, { youtube_direct: false }], [ENV, true, { plan_from: "c1" }]] as const) {
+    const q = quote(o); await attachRunHooks(q, { count: 3, mode: "surprise" }, PLANS, { env: env as any, admin, user: UID }); assert.equal(q.options.hooks, undefined);
+  }
+  const open = quote(); await attachRunHooks(open, { count: 1, mode: "surprise" }, PLANS, { env: { ...ENV, STUDIO_CLIP_HOOKS_OPEN: "true" }, admin: false, user: UID });
+  assert.equal(open.options.hooks.count, 1, "open to everyone once the second switch is on");
+});
+test("on the quote: their own idea is screened; a refused one is said and dropped, and the run is still quoted", async () => {
+  const no = quote(); await attachRunHooks(no, { count: 3, mode: "own", event: "a plane flies into the tall tower on the left" }, PLANS, { env: ENV, admin: true, user: UID });
+  assert.equal(no.options.hooks, undefined); assert.match(no.options.hooks_refused, /real attack/); assert.equal(no.credits, 120);
+  const yes = quote(); await attachRunHooks(yes, { count: 1, mode: "own", event: "a giant wave rises behind the skyline, far away" }, PLANS, { env: ENV, admin: true, user: UID,
+    deps: { ask: async () => ({ allowed: true, class: "ok", event: "Far away behind the skyline a giant wave rises and sinks back out of sight.", sound: "a distant roar of water" }) } });
+  assert.equal(yes.options.hooks.event, "Far away behind the skyline a giant wave rises and sinks back out of sight."); assert.equal(yes.options.hooks.sound, "a distant roar of water");
+  const down = quote(); await attachRunHooks(down, { count: 1, mode: "own", event: "a giant whale swims slowly across the far sky" }, PLANS, { env: ENV, admin: true, user: UID, deps: { ask: async () => { throw new Error("model down"); } } });
+  assert.equal(down.options.hooks, undefined); assert.match(down.options.hooks_refused, /could not check/);
+});
+
+// ---- which event a clip gets -----------------------------------------------------------------------------
+const IDEAS = (kinds: string[]) => ({ candidate: true, why: "open sky", zone: { x0: 0, y0: 0, x1: 1, y1: 0.4 }, ideas: kinds.map((k) => ({ kind: k as any, title: k, event: `Far away, the ${k} happens behind the towers and is gone.`, sound: `a distant ${k}` })) });
+test("Surprise me spreads the templates across the run; a chosen template is used where it fits; their own idea is theirs", () => {
+  const all = IDEAS(["explosion", "meteor", "rocket"]);
+  assert.equal(chooseEvent({ mode: "surprise" }, all, [])!.kind, "explosion", "the one people react to most comes first");
+  assert.equal(chooseEvent({ mode: "surprise" }, all, ["explosion"])!.kind, "meteor");
+  assert.equal(chooseEvent({ mode: "surprise" }, all, ["explosion", "meteor"])!.kind, "rocket");
+  assert.equal(chooseEvent({ mode: "surprise" }, all, ["explosion", "meteor", "rocket"])!.kind, "explosion");
+  assert.equal(chooseEvent({ mode: "surprise" }, IDEAS(["meteor", "rocket"]), ["meteor"])!.kind, "rocket", "only what fits this clip");
+  assert.deepEqual([chooseEvent({ mode: "kind", kind: "rocket" }, all, [])!.kind, chooseEvent({ mode: "kind", kind: "rocket" }, all, [])!.swapped], ["rocket", false]);
+  const swap = chooseEvent({ mode: "kind", kind: "rocket" }, IDEAS(["explosion", "meteor"]), [])!; assert.equal(swap.kind, "explosion"); assert.equal(swap.swapped, true, "said when another template had to be used");
+  assert.deepEqual(chooseEvent({ mode: "own", event: "Their own far event.", sound: "" }, all, []), { event: "Their own far event.", sound: "a distant rumble, far away", kind: "own", swapped: false });
+  assert.equal(chooseEvent({ mode: "surprise" }, { ...all, ideas: [] }, []), null);
+});
+test("what the run page says when the hooks are over", () => {
+  assert.equal(packWords([{ asset_id: "a", state: "made" }, { asset_id: "b", state: "made" }], 2), "2 hooks added.");
+  assert.equal(packWords([{ asset_id: "a", state: "made" }, { asset_id: "b", state: "skipped" }, { asset_id: "c", state: "failed" }], 3), "1 hook added of the 3 asked for. 1 clip had no open sky or far view in the first 3 seconds; 1 did not come out right. Only hooks that were made are charged.");
+  assert.equal(packWords([{ asset_id: "a", state: "skipped" }, { asset_id: "b", state: "skipped" }], 1), "No hook could be added. 2 clips had no open sky or far view in the first 3 seconds. Only hooks that were made are charged.");
+});
+
+// ---- the hand-over when the run is done --------------------------------------------------------------------
+function fakeSb(o: { create?: { error?: any }; jobs?: any[] } = {}) {
+  const log: any = { rpc: [] as any[], notes: [] as string[] };
+  const sb: any = {
+    rpc: async (fn: string, args: any) => { log.rpc.push({ fn, args }); return fn === "studio_create_job" ? (o.create?.error ? { data: null, error: o.create.error } : { data: { id: "pack1" }, error: null }) : { data: true, error: null }; },
+    from: (name: string) => { const f: any[] = []; const q: any = { select: () => q, eq: (k: string, v: any) => { f.push([k, v]); return q; }, order: () => q, limit: () => q,
+      update: (row: any) => { if (name === "studio_collections" && row.note) log.notes.push(row.note); return q; },
+      maybeSingle: async () => ({ data: (o.jobs ?? []).find((j) => f.every(([k, v]) => !(k in j) || j[k] === v) && !j.options?.clip_hook_pack) ?? null, error: null }),
+      then: (ok: any) => ok({ data: (o.jobs ?? []).filter((j) => j.options?.clip_hook_pack?.run === f.find(([k]) => k === "options->clip_hook_pack->>run")?.[1]), error: null }) }; return q; },
+  };
+  return { sb, log };
+}
+const RUNJOB = (hooks: any) => ({ id: RUN, user_id: UID, options: { hooks, source: { title: "Speed on the roof" } } });
+const MADE = [{ rank: 2, asset_id: A(2), seconds: 31 }, { rank: 1, asset_id: A(1), seconds: 28 }, { rank: 3, asset_id: A(3), seconds: 4 }, { rank: 4, asset_id: A(4), seconds: 40 }];
+test("when the run is done, one job is made for its hooks: best clips first, its own hold at the price that was shown", async () => {
+  const { sb, log } = fakeSb();
+  const r = await startRunHooks(sb, { env: ENV }, { job: RUNJOB({ count: 3, mode: "kind", kind: "meteor", per_hook: 90, hold: 270 }), made: MADE, collection_id: "c1" });
+  assert.deepEqual(r, { started: true, job_id: "pack1" });
+  const c = log.rpc[0]; assert.equal(c.fn, "studio_create_job"); assert.equal(c.args.p_tool, "instrument"); assert.equal(c.args.p_user, UID); assert.equal(c.args.p_credits, 270);
+  const p = c.args.p_options.clip_hook_pack; assert.equal(c.args.p_options.endpoint, PACK_ENDPOINT);
+  assert.deepEqual(p.clips, [A(1), A(2), A(4)], "by rank, and a clip under 5 seconds is left out");
+  assert.deepEqual([p.run, p.count, p.mode, p.kind, p.per_hook, p.collection_id], [RUN, 3, "meteor" && "kind", "meteor", 90, "c1"]);
+  assert.equal(c.args.p_options.cost_usd, 2.1294, "three hooks at our cost, for the ledger");
+});
+test("a run without hooks, or with hooks switched off since, hands nothing over", async () => {
+  const { sb, log } = fakeSb();
+  assert.equal((await startRunHooks(sb, { env: ENV }, { job: RUNJOB(undefined), made: MADE, collection_id: "c1" })).started, false);
+  assert.equal((await startRunHooks(sb, { env: {} }, { job: RUNJOB({ count: 1, mode: "surprise", per_hook: 90, hold: 90 }), made: MADE, collection_id: "c1" })).started, false);
+  assert.equal(log.rpc.length, 0); assert.equal(log.notes.length, 0);
+});
+test("no credits left when the clips are done: no hooks, said on the run, nothing charged, and the run is not touched", async () => {
+  const { sb, log } = fakeSb({ create: { error: { code: "P0001", message: "insufficient_credits" } } });
+  const r = await startRunHooks(sb, { env: ENV }, { job: RUNJOB({ count: 1, mode: "surprise", per_hook: 90, hold: 90 }), made: MADE, collection_id: "c1" });
+  assert.equal(r.started, false);
+  assert.deepEqual(log.notes, ["No hooks were added: there were not enough credits left when the clips were done. Nothing was charged for them."]);
+  const thrown = fakeSb(); thrown.sb.rpc = async () => { throw new Error("database away"); };
+  assert.equal((await startRunHooks(thrown.sb, { env: ENV }, { job: RUNJOB({ count: 1, mode: "surprise", per_hook: 90, hold: 90 }), made: MADE, collection_id: "c1" })).started, false, "never throws into the run");
+});
+
+// ---- the pack job --------------------------------------------------------------------------------------
+function packFakes(o: { sky: Record<string, string[] | null>; make?: Record<string, "ok" | "rejected" | "refused" | "outage"> }) {
+  const calls: any = { looked: [] as string[], made: [] as any[], renew: [] as any[], fail: [] as any[] };
+  const hooks = { renew: async (p: any) => { calls.renew.push(p); }, fail: async (code: string, retry: boolean, detail?: any) => { calls.fail.push({ code, retry, detail: String(detail?.message ?? detail ?? "") }); return retry ? "requeued" : "failed"; }, hf: async () => ({ status: 200, body: {} }) };
+  const deps: any = { env: ENV, log: () => undefined,
+    ideas: async (_sb: any, _d: any, _u: string, id: string, opt: any) => { assert.equal(opt.run, true, "a run's looks are not the person's ideas for the day"); calls.looked.push(id); const k = o.sky[id]; if (k === undefined) throw new ClipHookError("hook_cut", "This clip changes shot at 1.2 s."); return k ? IDEAS(k) : { candidate: false, why: "a room", zone: null, ideas: [] }; },
+    load: async (_sb: any, _u: string, id: string) => ({ asset: { id }, project: { id: `p-${id}` }, title: `Clip ${id[0]}` }),
+    make: async (_sb: any, _d: any, c: any) => { calls.made.push({ clip: c.input.asset_id, event: c.input.event, base: c.base, idem: c.idem }); await c.renew({ stage: "making", message: "Making the hook", attempt: 1, request: "r1" });
+      const how = o.make?.[c.input.asset_id] ?? "ok";
+      if (how === "rejected") throw new ClipHookError("hook_take_rejected", "The hook did not come out right twice.", 422);
+      if (how === "refused") throw new ClipHookError("hook_engine_refused", "The engine refused this clip or this idea.", 422);
+      if (how === "outage") throw new RecastError("recast_unreachable", "engine away", true);
+      return { asset_id: `out-${c.input.asset_id[0]}`, output: { kind: "video", asset_id: `out-${c.input.asset_id[0]}`, source_asset: c.input.asset_id } }; } };
+  return { calls, hooks, deps };
+}
+const PACKJOB = (pack: any, extra: any = {}) => ({ id: "pack1", user_id: UID, tool: "instrument", lease_token: "lease1", credits_reserved: pack.count * 90, attempts: 1, progress: {}, created_at: new Date().toISOString(),
+  options: { clip_hook_pack: { run: RUN, collection_id: "c1", per_hook: 90, mode: "surprise", ...pack } }, ...extra });
+const complete = (log: any) => log.rpc.find((r: any) => r.fn === "studio_complete")?.args;
+
+test("the pack goes down the clips best first, skips the ones without sky, stops at the number asked, and charges for the hooks made", async () => {
+  const { sb, log } = fakeSb(), { calls, hooks, deps } = packFakes({ sky: { [A(1)]: null, [A(2)]: ["explosion", "meteor", "rocket"], [A(3)]: ["explosion", "meteor", "rocket"], [A(4)]: ["explosion"] } });
+  const out = await runClipHookPack(sb, deps, PACKJOB({ clips: [A(1), A(2), A(3), A(4)], count: 2 }), hooks);
+  assert.equal(out, "done");
+  assert.deepEqual(calls.looked, [A(1), A(2), A(3)], "the fourth clip is never looked at: the hooks asked for are placed");
+  assert.deepEqual(calls.made.map((m: any) => m.clip), [A(2), A(3)]);
+  assert.match(calls.made[0].event, /explosion/); assert.match(calls.made[1].event, /meteor/, "Surprise me does not repeat itself");
+  assert.notEqual(calls.made[0].base, calls.made[1].base); assert.notEqual(calls.made[0].idem, calls.made[1].idem, "each clip has its own files and its own engine key");
+  const done = complete(log); assert.equal(done.p_credits_charged, 180); assert.deepEqual(done.p_outputs.map((x: any) => [x.index, x.asset_id]), [[1, "out-2"], [2, "out-3"]]);
+  const last = calls.renew.filter((r: any) => r.items).at(-1);
+  assert.deepEqual(last.items.map((i: any) => [i.asset_id, i.state]), [[A(1), "skipped"], [A(2), "made"], [A(3), "made"]]);
+  assert.equal(calls.fail.length, 0);
+});
+test("a clip that cannot take a hook (a cut, too short) is skipped with its reason and costs the person nothing", async () => {
+  const { sb, log } = fakeSb(), { calls, hooks, deps } = packFakes({ sky: { [A(2)]: ["meteor"] } }); // A(1) is unknown to the look: it throws the plain reason
+  await runClipHookPack(sb, deps, PACKJOB({ clips: [A(1), A(2)], count: 1 }), hooks);
+  const items = calls.renew.filter((r: any) => r.items).at(-1).items;
+  assert.deepEqual([items[0].state, items[0].why], ["skipped", "This clip changes shot at 1.2 s."]); assert.equal(complete(log).p_credits_charged, 90);
+});
+test("no clip with sky: the pack stops after twice the hooks asked plus two looks, fails with the reason, and everything goes back", async () => {
+  const clips = [1, 2, 3, 4, 5, 6, 7].map(A), { sb, log } = fakeSb(), { calls, hooks, deps } = packFakes({ sky: Object.fromEntries(clips.map((c) => [c, null])) });
+  const out = await runClipHookPack(sb, deps, PACKJOB({ clips, count: 1 }), hooks);
+  assert.equal(maxLooks(1), 4); assert.equal(calls.looked.length, 4, "each look is ours to pay");
+  assert.equal(out, "failed"); assert.deepEqual([calls.fail[0].code, calls.fail[0].retry], ["hook_none_made", false]); assert.match(calls.fail[0].detail, /No hook could be added/);
+  assert.equal(complete(log), undefined, "nothing is charged");
+});
+test("a hook that does not come out is marked failed, the pack moves on, and only the hooks made are charged", async () => {
+  const sky = { [A(1)]: ["explosion"], [A(2)]: ["explosion"], [A(3)]: ["explosion"] };
+  const { sb, log } = fakeSb(), { calls, hooks, deps } = packFakes({ sky, make: { [A(1)]: "rejected", [A(2)]: "refused" } });
+  await runClipHookPack(sb, deps, PACKJOB({ clips: [A(1), A(2), A(3)], count: 2 }), hooks);
+  const items = calls.renew.filter((r: any) => r.items).at(-1).items;
+  assert.deepEqual(items.map((i: any) => i.state), ["failed", "failed", "made"]); assert.equal(complete(log).p_credits_charged, 90, "one made of two asked: one charged");
+});
+test("a restart picks the clip in hand up where it was: no second look, the same engine request", async () => {
+  const { sb, log } = fakeSb(), { calls, hooks, deps } = packFakes({ sky: { [A(3)]: ["rocket"] } });
+  const input = { asset_id: A(2), project_id: "p", event: "Far away, the meteor happens behind the towers and is gone.", sound: "s", zone: null, title: "Clip 2", from_ideas: true };
+  const job = PACKJOB({ clips: [A(1), A(2), A(3)], count: 2 }, { attempts: 2, progress: { looks: 2, items: [{ asset_id: A(1), state: "made", kind: "explosion", out: "out-1", output: { asset_id: "out-1" } }], cur: { asset_id: A(2), input, kind: "meteor", attempt: 1, request: "r-kept" } } });
+  let seen: any = null; const make0 = deps.make; deps.make = async (s: any, d: any, c: any) => { seen = { ...c.st }; return make0(s, d, c); };
+  await runClipHookPack(sb, deps, job, hooks);
+  assert.deepEqual(calls.looked, [], "the first is settled, the second is in hand, and with it the two asked for are placed");
+  assert.equal(seen.request, "r-kept"); assert.deepEqual(calls.made.map((m: any) => m.clip), [A(2)]);
+  assert.equal(complete(log).p_credits_charged, 180); assert.deepEqual(complete(log).p_outputs.map((x: any) => x.asset_id), ["out-1", "out-2"]);
+});
+test("an outage sends the whole pack back to the queue; on its last try the hooks already made are charged and the rest goes back", async () => {
+  const sky = { [A(1)]: ["explosion"], [A(2)]: ["meteor"] };
+  const first = packFakes({ sky, make: { [A(2)]: "outage" } }), a = fakeSb();
+  assert.equal(await runClipHookPack(a.sb, first.deps, PACKJOB({ clips: [A(1), A(2)], count: 2 }), first.hooks), "requeued");
+  assert.deepEqual([first.calls.fail[0].code, first.calls.fail[0].retry], ["recast_unreachable", true]); assert.equal(complete(a.log), undefined);
+  const last = packFakes({ sky, make: { [A(2)]: "outage" } }), b = fakeSb();
+  assert.equal(await runClipHookPack(b.sb, last.deps, PACKJOB({ clips: [A(1), A(2)], count: 2 }, { attempts: 3 }), last.hooks), "done");
+  assert.equal(complete(b.log).p_credits_charged, 90); assert.equal(last.calls.fail.length, 0);
+});
+
+// ---- what the run page is told ---------------------------------------------------------------------------
+test("the run page: nothing asked, waiting for the clips, being made, and over with each clip's outcome", async () => {
+  const run = (status: string, hooks?: any) => ({ id: RUN, user_id: UID, status, options: { ...(hooks ? { hooks } : {}) } });
+  const asked = { count: 2, mode: "surprise", per_hook: 90, hold: 180 };
+  assert.equal((await runHooksStatus(fakeSb({ jobs: [run("done")] }).sb, UID, RUN)).state, "none");
+  assert.deepEqual([(await runHooksStatus(fakeSb({ jobs: [run("running", asked)] }).sb, UID, RUN)).state, (await runHooksStatus(fakeSb({ jobs: [run("running", asked)] }).sb, UID, RUN)).asked], ["waiting", 2]);
+  const pack = (status: string, progress: any, charged: number | null = null) => ({ id: "pack1", user_id: UID, tool: "instrument", status, progress, credits_charged: charged, options: { clip_hook_pack: { run: RUN } } });
+  const making = await runHooksStatus(fakeSb({ jobs: [run("done", asked), pack("running", { message: "Making the hook · hook 1 of 2", items: [{ asset_id: A(1), state: "skipped", why: "no open sky" }] })] }).sb, UID, RUN);
+  assert.deepEqual([making.state, making.message, making.made], ["making", "Making the hook · hook 1 of 2", 0]);
+  const over = await runHooksStatus(fakeSb({ jobs: [run("done", asked), pack("done", { items: [{ asset_id: A(1), state: "skipped", why: "no open sky" }, { asset_id: A(2), state: "made", out: "out-2", output: { secret: 1 } }] }, 90)] }).sb, UID, RUN);
+  assert.deepEqual([over.state, over.made, (over as any).charged], ["done", 1, 90]); assert.match(over.message!, /1 hook added of the 2 asked for/); assert.equal((over.items[1] as any).output, undefined, "only what the page needs");
+  await assert.rejects(runHooksStatus(fakeSb().sb, UID, "nope"), (e: any) => e.code === "hook_bad_request");
+});

@@ -492,6 +492,7 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
     if (o.drama_scene) return await runDramaSceneJob(sb, deps, job, { renew: (p) => renew(sb, job, p), fail, hf: (path, init) => hf(deps, path, init) });
     if (o.drama_join) return await runDramaJoinJob(sb, deps, job, { renew: (p) => renew(sb, job, p), fail, hf: (path, init) => hf(deps, path, init) });
     if (o.clip_hook) return await runClipHookJob(sb, deps as any, job, { renew: (p) => renew(sb, job, p), fail, hf: (path, init) => hf(deps, path, init) }); // clip hooks (studio-clip-hook.ts)
+    if (o.clip_hook_pack) return await (await import("./studio-clip-hook-run.js")).runClipHookPack(sb, deps as any, job, { renew: (p) => renew(sb, job, p), fail, hf: (path, init) => hf(deps, path, init) }); // a run's hooks (studio-clip-hook-run.ts)
     const inst = allInstruments().find((m) => m.id === o.endpoint || apiPath(m) === o.endpoint) ?? null;
     if (!inst) throw new RecastError("instrument_unknown");
     if (inst.provider === "elevenlabs") return await runElevenJob(sb, deps, job, inst);

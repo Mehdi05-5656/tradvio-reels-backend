@@ -2025,6 +2025,9 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     await renew(sb, job, { stage: "done", outcome: made.length < asked && !o.plan_from ? "fewer" : "done", made_count: made.length, asked, charged }).catch(() => undefined);
     const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: [], p_credits_charged: charged });
     if (done.error) throw done.error;
+    // AI hooks chosen with this run (studio-clip-hook-run.ts): their own job, started only now that the run is completed
+    // and charged, and never awaited, so nothing there can change this run
+    if (o.hooks) void import("./studio-clip-hook-run.js").then((m) => m.startRunHooks(sb, { env, log }, { job, made, collection_id: collectionId })).catch((e) => log(`[clips] hooks not started for ${job.id}: ${String(e?.message ?? e).slice(0, 160)}`));
     if (longRun) await dropLongSound(sb, job.id, log);
     recordEvent({ user_id: u, kind: "feature", name: "clips_done", props: { job: job.id, platform: o.platform, length, clips: made.length, asked, planned: p.moments.length, minutes: Math.round(p.seconds / 60), credits: charged, reserved: job.credits_reserved, timing } });
     // (a lean run that cut at least one clip from a stretch, or fell back: the safety switch counts it)

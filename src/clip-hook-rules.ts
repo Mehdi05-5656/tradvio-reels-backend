@@ -14,6 +14,9 @@ export const HOOK_KEEP = "Keep everything else exactly the same: every person's 
 export const hookPrompt = (event: string) => `Add this to the video as if it was really there when the video was filmed: ${event.trim().replace(/\.?$/, ".")} It is far away and small in the frame. ${HOOK_REALISM} ${HOOK_KEEP}`;
 
 /** What the idea writer may propose in version 1, with the wording that worked in the bake-off. */
+/** The three templates a person chooses from (the app's deck: clip-hook-setup.tsx). */
+export const HOOK_KINDS = ["explosion", "meteor", "rocket"] as const;
+export type HookKind = (typeof HOOK_KINDS)[number];
 export const FAR_EVENTS: Array<{ kind: string; example: string; sound: string }> = [
   { kind: "explosion", example: "Far away in the skyline, on the roof of one of the distant buildings, a large explosion erupts: an orange fireball that turns into a thick column of black smoke rising and drifting with the wind.", sound: "a deep distant explosion boom arriving late, far away" },
   { kind: "meteor", example: "A bright meteor streaks down across the sky, leaving a long thin white smoke trail, and bursts with a flash far away behind the distant buildings.", sound: "a distant sonic boom rumble, far away" },
@@ -83,21 +86,22 @@ export const HOOK_IDEAS_SYSTEM = `You look at stills from the first three second
 
 First decide whether this clip is a candidate. It is when the stills show open sky or real distance that stays in view across all the stills and takes up at least about a fifth of the picture: a skyline, a horizon, far buildings, far hills, or open sky. A plain dark night sky outdoors counts as open sky, even with nothing else in it. It is NOT a candidate when the background is a wall, a ceiling, a room, a car interior, a screen or gameplay, when people fill the frame and the sky is only a thin strip, or when the view changes completely between the stills.
 
-If it is a candidate, give the zone of the picture where the sky or distance is, as fractions of the width and height (x0, y0 = top left; x1, y1 = bottom right), and three DIFFERENT events that fit this exact place and its light (day or night).
+If it is a candidate, give the zone of the picture where the sky or distance is, as fractions of the width and height (x0, y0 = top left; x1, y1 = bottom right), and up to three events, ONE OF EACH KIND, each fitted to this exact place and its light (day or night):
+- kind "explosion": far away on or behind the far buildings (with no buildings: on the horizon), an orange fireball that turns into a thick column of black smoke rising and drifting. This is the one people react to most, so it comes first.
+- kind "meteor": a bright meteor that streaks down across the sky and bursts with a flash far away.
+- kind "rocket": a rocket lifting off from behind the far buildings, hills or tree line on a column of flame and white smoke, climbing out of the top of the picture.
+Leave a kind out when it cannot fit this clip (a rocket with nothing far away to rise from behind). These three kinds are the templates people choose from: do not offer any other kind.
 
 What makes a good event:
 - It is dramatic and impossible to miss at a glance on a phone. It is far away in distance, but at its biggest it takes up roughly a tenth of the picture. Never write "small", "tiny", "faint", "subtle", "brief" or "quick".
-- When far buildings or a skyline are visible, the FIRST idea is an explosion on or behind them: an orange fireball that turns into a thick column of black smoke rising and drifting. This is the one people react to most.
-- The others come from: a bright meteor that streaks down and bursts with a flash far away; a rocket lifting off behind the buildings on a column of flame and white smoke; a giant creature rising or walking among the far buildings. Only when the sky is already dark (night): a UFO with a beam of light, or a huge lightning bolt striking a far building or the horizon. Over open sea or a dark empty sky: the meteor, a UFO with a beam, a far-off explosion on the horizon.
 - The event is an object or a burst that sits in ONE part of the far background. It must never need the sky, the weather or the light of the whole scene to change: no storm rolling in, no clouds gathering, no sky turning dark or red, no lightning in a clear daytime sky.
-- Not interesting, do not propose: a plane or helicopter simply passing, a single firework, a shooting star, a bird, a drone. Do not propose a tornado or a waterspout (they come out looking like plain smoke).
 - Each is one or two plain sentences: what it is, where in the far background it happens (name a real feature you can see: "behind the tall grey tower on the left", "above the tree line"), and how it grows, moves and ENDS within three seconds.
-- It must be over by the end of the three seconds, because the real video takes over there: the fireball has burnt down to thinning smoke, the meteor has burst and gone, the rocket has climbed out of the top of the picture, the creature has sunk back down behind the buildings, the UFO has shot away. Say how it ends. Nothing solid may still be standing in view at the end.
+- It must be over by the end of the three seconds, because the real video takes over there: the fireball has burnt down to thinning smoke, the meteor has burst and gone, the rocket has climbed out of the top of the picture. Say how it ends. Nothing solid may still be standing in view at the end.
 
 Never: anyone hurt, weapons aimed at people, anything sexual or humiliating, real people or brands, hate or political symbols, anything done to a child, anything on or near the people in the clip, and nothing that reads as a real attack (no plane or missile hitting a building, no shooting, no named landmark destroyed).
 
-Titles are two to four words, plain ("Rooftop explosion", "Meteor"). The sound is a short phrase describing the event's sound heard from far away: distant, but clearly audible.`;
+Titles are two to four words, plain ("Rooftop explosion", "Meteor strike", "Rocket launch"). The sound is a short phrase describing the event's sound heard from far away: distant, but clearly audible.`;
 export const HOOK_IDEAS_SCHEMA = { type: "object", additionalProperties: false, required: ["candidate", "why", "zone", "ideas"], properties: {
   candidate: { type: "boolean" }, why: { type: "string" },
   zone: { type: "object", additionalProperties: false, required: ["x0", "y0", "x1", "y1"], properties: { x0: { type: "number" }, y0: { type: "number" }, x1: { type: "number" }, y1: { type: "number" } } },
-  ideas: { type: "array", items: { type: "object", additionalProperties: false, required: ["title", "event", "sound"], properties: { title: { type: "string" }, event: { type: "string" }, sound: { type: "string" } } } } } };
+  ideas: { type: "array", items: { type: "object", additionalProperties: false, required: ["kind", "title", "event", "sound"], properties: { kind: { type: "string", enum: ["explosion", "meteor", "rocket"] }, title: { type: "string" }, event: { type: "string" }, sound: { type: "string" } } } } } };

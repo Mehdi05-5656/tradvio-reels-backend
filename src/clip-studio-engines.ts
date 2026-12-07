@@ -13,21 +13,30 @@ import { ENGINES, genBody, type Engine, type Res } from "./studios-gen.js";
 import { creditValueFloor, creditsForCost, MARGIN_TARGET, type PlanLike } from "./studio-pricing.js";
 
 export type ClipTool = "hook";
-export type Route = { engine: Engine; seconds: number; res: Res; /** share of takes that have to be made twice */ retry_share: number; /** our dollars for everything around the take */ overhead_usd: number };
+export type Route = { engine: Engine; seconds: number; res: Res;
+  /** share of takes the finish check refuses (a refused take is made once more; two refusals = no hook, no charge) */ refused_share: number;
+  /** clips the idea writer looks at for each hook that is made, and what one look costs */ looks: number; look_usd: number;
+  /** around each hook made: the sound, the re-render and storage, the screen of a typed idea */ around_usd: number;
+  /** the price is rounded up to a multiple of this many credits */ round_to: number };
 
-/** Version 1: one tier. 25 % of takes made twice (2 of 9 failed the check in the bake-off); $0.03 around each take
- *  (the idea about $0.012, the screen and checks about $0.003, two renders about $0.008, the sound $0.008 measured). */
+/** Version 1: one tier, priced so that the hooks which are made carry everything spent on the ones which are not
+ *  (owner, Dec 7 2026: "I'm not eating any cost"; docs/clipping-studio/HOOKS_IN_RUN.md section 2, prices-v3.mjs).
+ *  A person pays only for a hook that is made, so per hook MADE the engine costs take / (1 - refused share): 4 of 19
+ *  far takes were refused by Dec 7 (21 %); 30 % is used because 19 takes is a small sample. When a run picks the
+ *  clips, about 1 clip in 4 has open sky: 4 looks at $0.009 (measured over 49 calls). Around it: the sound $0.0079
+ *  (metered), re-render and storage $0.004, the screen $0.0002. That is $0.71, 89 credits at the floor, sold as 90.
+ *  Set again from the cost ledger after the first 50 real hooks. */
 export const ROUTES: Record<ClipTool, Route> = {
-  hook: { engine: "kling_40", seconds: 3, res: "720p", retry_share: 0.25, overhead_usd: 0.03 },
+  hook: { engine: "kling_40", seconds: 3, res: "720p", refused_share: 0.3, looks: 4, look_usd: 0.009, around_usd: 0.0121, round_to: 5 },
 };
 export const routeFor = (tool: ClipTool): Route => ROUTES[tool];
 
 /** Our cost of one take on the routed engine (list rate). */
 export const takeUsd = (tool: ClipTool): number => { const r = ROUTES[tool]; return Math.round(ENGINES[r.engine].usd(r.seconds, r.res) * 10000) / 10000; };
-/** What the price is built on: the take, the share made twice, and the work around it. */
-export const costUsd = (tool: ClipTool): number => { const r = ROUTES[tool]; return Math.round((takeUsd(tool) * (1 + r.retry_share) + r.overhead_usd) * 10000) / 10000; };
-/** Credits at the owner's floor: at least 50 % margin at the cheapest credit. */
-export const credits = (tool: ClipTool, plans: PlanLike[]): number => Math.max(1, creditsForCost(costUsd(tool), creditValueFloor(plans), MARGIN_TARGET));
+/** What the price is built on, per hook made: the takes (refused ones included), the looks, and the work around it. */
+export const costUsd = (tool: ClipTool): number => { const r = ROUTES[tool]; return Math.round((takeUsd(tool) / (1 - r.refused_share) + r.looks * r.look_usd + r.around_usd) * 10000) / 10000; };
+/** Credits at the owner's floor (at least 50 % margin at the cheapest credit), rounded up to the route's step. */
+export const credits = (tool: ClipTool, plans: PlanLike[]): number => { const r = ROUTES[tool], c = Math.max(1, creditsForCost(costUsd(tool), creditValueFloor(plans), MARGIN_TARGET)); return Math.ceil(c / r.round_to) * r.round_to; };
 /** The request body for the routed engine. */
 export const requestBody = (tool: ClipTool, url: string, prompt: string): Record<string, unknown> => { const r = ROUTES[tool]; return genBody(r.engine, url, prompt, { seconds: r.seconds, res: r.res }); };
 export const endpointOf = (tool: ClipTool): string => ENGINES[ROUTES[tool].engine].endpoint;
