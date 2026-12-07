@@ -89,7 +89,7 @@ test("the patch is soft, changes smoothly, and lets go at the end", () => {
   const mid = p[10][25 * W + 18]; assert.ok(mid > 0.02 && mid < 0.98, "a soft edge, not a cut-out");
   assert.ok(Math.max(...share.slice(1, 28).map((v, i) => Math.abs(v - share[i]))) < 0.01, "no popping between frames");
   assert.ok(share[39] < share[20] * 0.1, "it has let go by the last frame");
-  assert.equal(FINISH.max_share_pct, 34);
+  assert.deepEqual([FINISH.max_share_pct, FINISH.max_mean_pct], [40, 25]);
 });
 
 // ---- the job's pure parts -------------------------------------------------------------------------------

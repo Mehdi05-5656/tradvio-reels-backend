@@ -9,7 +9,8 @@
 //     let in, so a watermark the engine smudged or a building edge a pixel off never is;
 //   - it is let in through one soft patch, held over neighbouring frames, grown well past the thing and blurred
 //     wide in space and time, so its edge lies in open sky and moves smoothly;
-//   - a take whose patch would pass a third of the picture is refused: the engine redrew the scene.
+//   - a take whose patch would pass 40 % of the picture, or a quarter of it on average, is refused: the engine
+//     redrew the scene.
 // The analysis runs on small frames in plain code; ffmpeg does the decoding, the lining up and the merge.
 // A port of clipping-studio-rnd/steady.py (kept in docs/clipping-studio/bakeoff), minus its person model: on the
 // bake-off's open-sky clips the two gave the same patches, and a crowded street is refused instead of patched.
@@ -22,7 +23,7 @@ export type FinishStats = {
   patch_mean_pct: number; patch_peak_pct: number; patch_biggest_step_pct: number;
 };
 export type FinishResult = { ok: true; stats: FinishStats } | { ok: false; reason: "redrawn" | "no_event" | "too_short"; stats: Partial<FinishStats> };
-export const FINISH = { analysis_short_side: 180, seed_threshold: 22, min_area: 0.0004, track_keep: 0.4, hold: 4, grow: 0.045, blur: 0.03, time_sigma: 2.5, gain: 1.6, max_share_pct: 34, min_share_pct: 0.15, tail_frames: 20, max_shift_px: 8 };
+export const FINISH = { analysis_short_side: 180, seed_threshold: 22, min_area: 0.0004, track_keep: 0.4, hold: 4, grow: 0.045, blur: 0.03, time_sigma: 2.5, gain: 1.6, max_share_pct: 40, max_mean_pct: 25, min_share_pct: 0.15, tail_frames: 20, max_shift_px: 8 };
 
 // ---------------------------------------------------------------------------------------------------
 // Small-picture maths (pure; tested in tests/clip-hook-finish.test.ts)
@@ -207,7 +208,10 @@ export async function finishHook(base: string, take: string, out: string, o: { s
   const peak = Math.max(...share), mean = share.reduce((x, y) => x + y, 0) / n, step = Math.max(0, ...share.slice(1).map((v, i) => Math.abs(v - share[i])));
   const r2 = (v: number) => Math.round(v * 100) / 100;
   const stats: FinishStats = { frames: n, take_fps: t.fps, time_offset_s: Math.round(off * 1000) / 1000, shift_px: [r2(dx), r2(dy)], gains: [r2(gains[0][0]), r2(gains[1][0]), r2(gains[2][0])], patch_mean_pct: r2(mean), patch_peak_pct: r2(peak), patch_biggest_step_pct: r2(step) };
-  if (peak > FINISH.max_share_pct) return { ok: false, reason: "redrawn", stats };
+  // A redrawn scene changes much of the picture for the whole take; a tall event (a rocket's smoke column) changes a lot
+  // only at its peak. On the 16 far takes of Dec 6 2026: redrawn takes peaked at 45-100 % with a mean of 34-89 %; usable
+  // ones peaked at 8-36 % with a mean of 3-20 %. The first limit (34 % peak alone) refused a good rocket at 35 %.
+  if (peak > FINISH.max_share_pct || mean > FINISH.max_mean_pct) return { ok: false, reason: "redrawn", stats };
   if (peak < FINISH.min_share_pct) return { ok: false, reason: "no_event", stats };
   // the patch as a small grey video; ffmpeg lines the take up (same offset, shift, gains) and merges through it
   const mfile = `${d.tmp ?? out}.matte.raw`, mbuf = Buffer.alloc(px * n); patch.forEach((m, i) => { for (let q = 0; q < px; q++) mbuf[i * px + q] = Math.round(m[q] * 255); });
