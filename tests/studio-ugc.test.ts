@@ -51,6 +51,10 @@ test("line-up by sound: the body's start is found to the millisecond, quiet or l
     assert.equal(r.ok, true, JSON.stringify(r));
     if (r.ok) { assert.ok(Math.abs(r.body_start_s - at) < 0.002, `${at}: found ${r.body_start_s}`); assert.ok(Math.abs(r.rate - 1) < 0.0002); assert.ok(r.match > 2 * r.next_best); }
   }
+  // no countdown before the guide (owner, Dec 7 2026): they press record, take their time to sit, then press Start, and
+  // the beeps come a second later. 40 s of setting up before them, with typing noise, still lands on the millisecond.
+  const late = lineUp(take(45.3, { noise: 0.01 }), TPL.guide, BODY_S);
+  assert.equal(late.ok, true, JSON.stringify(late)); if (late.ok) assert.ok(Math.abs(late.body_start_s - 45.3) < 0.002, String(late.body_start_s));
   const none: any = lineUp(take(9, { guide: false }), TPL.guide, BODY_S);
   assert.equal(none.ok, false); assert.equal(none.code, "ugc_guide_not_heard");
   const cut: any = lineUp(take(9).subarray(0, Math.floor((9 + BODY_S - 2) * SYNC_RATE)), TPL.guide, BODY_S);
