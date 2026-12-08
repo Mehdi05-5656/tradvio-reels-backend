@@ -257,16 +257,21 @@ test("the writer's brief after the real-model run of Dec 7 2026: a moving camera
   // that run (29 of the owner's clips): a panning street was called sky by the writer's own words ("although the camera
   // pans and turns"); a crowded street with a patch of sky between near buildings was called sky; the low-rated hooks led
   const b = ideasBrief().system;
-  assert.match(b, /check that the camera is nearly still/); assert.match(b, /the scene is "none", even when sky or a wall stays in view the whole time/);
-  assert.ok(b.indexOf("check that the camera is nearly still") < b.indexOf('- scene "sky"'), "the camera comes before the scene");
+  // the first wording ("nearly still ... at about the same place in every still") was run the same day and refused 4 of the
+  // 7 good sky clips, the rooftop the Explosion card was made on among them (its background moves about a fifth of the
+  // width in 2.6 s, measured). So the rule names the degree: drift is fine, a view that has changed is not.
+  assert.match(b, /A hand-held camera that drifts a little is fine/); assert.match(b, /has left the picture by the last, or has moved across more than about a third of the picture's width/);
+  assert.doesNotMatch(b, /nearly still/); assert.match(b, /it is "none" even when sky or a wall stays in view the whole time/);
+  assert.ok(b.indexOf("check the camera") < b.indexOf('- scene "sky"'), "the camera comes before the scene");
+  assert.match(b, /Say why in one short sentence/);
   assert.match(b, /Buildings on the same street as the people are near, not distance/);
   assert.match(b, /a band between blurred or black bars/);
   assert.match(b, /Each list is in order, the hooks that work best first/);
   // while rooms are off the brief does not carry the room-only rule (a look is paid by its length)
   const skyOnly = ideasBrief(HOOK_KINDS, ["sky"]), sky = skyOnly.system; assert.ok(!sky.includes("Never from behind a plant") && b.includes("Never from behind a plant"));
   assert.ok(!sky.includes('- scene "room"') && !sky.includes("may never move, fall, break")); assert.deepEqual(skyOnly.schema.properties.scene.enum, ["sky", "none"]);
-  assert.ok(sky.length < 5200, `the sky-only brief is ${sky.length} characters: every look is paid by its length (live was 3,513; the price counts 5 looks a hook)`);
-  assert.match(sky, /check that the camera is nearly still/);
+  assert.ok(sky.length < 5300, `the sky-only brief is ${sky.length} characters: every look is paid by its length (live was 3,513; the price counts 5 looks a hook)`);
+  assert.match(sky, /A hand-held camera that drifts a little is fine/);
 });
 test("the writer's answer: an idea is kept only if its hook belongs to the scene found, so a surprise can never be of the wrong scene", () => {
   const zone = { x0: 0, y0: 0, x1: 1, y1: 0.6 }, idea = (kind: string) => ({ kind, title: "A hook", event: "It comes in from the edge of the picture, holds, and goes out again.", sound: "a soft shuffle" });
