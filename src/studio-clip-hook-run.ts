@@ -148,7 +148,7 @@ type Job = { id: string; user_id: string; tool: string; lease_token: string; opt
 type Hooks = { renew: (p: Record<string, any>) => Promise<void>; fail: (code: string, retry: boolean, detail?: unknown) => Promise<string>; hf: (path: string, init?: RequestInit & { idempotency?: string }) => Promise<{ status: number; body: any }> };
 export type PackItem = { asset_id: string; state: "made" | "skipped" | "failed"; why?: string; kind?: HookKind | "own"; /** what the clip was found to be */ scene?: HookScene; title?: string; out?: string; output?: Record<string, any>; /** the template asked for did not fit, this one was used */ swapped?: boolean };
 /** A hook that was tried and did not come out is "failed"; every other plain reason is a clip that did not fit. */
-const TRIED = new Set(["hook_take_rejected", "hook_engine_refused"]);
+const TRIED = new Set(["hook_take_rejected", "hook_engine_refused", "hook_engine_twice"]);
 
 /** Which event this clip gets, or null when nothing fits it.
  *  The writer has already looked at the clip and said what it is (`ideas.scene`); only hooks of THAT scene are in
@@ -196,6 +196,9 @@ export async function runClipHookPack(sb: SupabaseClient, deps: PackDeps, job: J
   const save = async (q: Record<string, any>) => { Object.assign(st, q); await h.renew(q); };
   const beat = setInterval(() => { h.renew({}).catch(() => undefined); }, 4 * 60_000);
   const madeOf = () => items.filter((i) => i.state === "made");
+  // "hook n of the count asked for": from the page every clip asked for is one hook, so n is the clip's place (a failed
+  // first clip used to leave the second one reading "hook 1 of 2"); a run has spare clips, so there n counts the hooks made
+  const nth = (made: number) => (p?.from === "page" ? Math.min(items.length + 1, Number(p.count) || 1) : made + 1);
   const settle = async () => {
     const made = madeOf(), charged = Math.min(job.credits_reserved, made.length * per), words = packWords(items, p.count);
     await save({ stage: "done", message: words, done: made.length, total: p.count, items, cur: null, charged });
@@ -213,7 +216,7 @@ export async function runClipHookPack(sb: SupabaseClient, deps: PackDeps, job: J
       let item: PackItem = { asset_id: assetId, state: "skipped" }; let seen: HookScene | undefined;
       try {
         if (!resuming) {
-          await save({ stage: "choosing", message: `Looking at the clip · hook ${made + 1} of ${p.count}`, done: made, total: p.count });
+          await save({ stage: "choosing", message: `Looking at the clip · hook ${nth(made)} of ${p.count}`, done: made, total: p.count });
           // the writer looks at the clip, says whether it is outdoors or indoors, and only offers hooks of that scene
           // (the page: the hook chosen for THIS clip; a run: the hooks picked for all of them)
           const own = p.picks?.[assetId];
@@ -234,7 +237,7 @@ export async function runClipHookPack(sb: SupabaseClient, deps: PackDeps, job: J
           cur = { asset_id: assetId, input, kind: pick.kind, swapped: pick.swapped, scene: ideas.scene ?? "sky" };
           await save({ looks, cur });
         }
-        const c = cur!, n = made + 1;
+        const c = cur!, n = nth(made);
         const out = await make(sb, deps, { user: u, job_id: job.id, created_at: job.created_at, base: `${u}/${job.id}/${job.lease_token}/${assetId}`, idem: `${job.id}-${assetId.slice(0, 8)}`, input: c.input, st: c,
           renew: async (q) => { const { stage, message, ...rest } = q; Object.assign(c, rest); await save({ ...(stage ? { stage } : {}), ...(message ? { message: `${message} · hook ${n} of ${p.count}` } : {}), cur: c }); }, hf: h.hf });
         item = { asset_id: assetId, state: "made", kind: c.kind, ...(c.scene ? { scene: c.scene } : {}), title: c.input.title, out: out.asset_id, output: out.output, ...(c.swapped ? { swapped: true } : {}) };

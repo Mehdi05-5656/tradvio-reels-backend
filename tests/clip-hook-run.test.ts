@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { PLANS } from "../src/studio.js";
 import { RecastError } from "../src/studio-recast.js";
-import { ClipHookError } from "../src/studio-clip-hook.js";
+import { ClipHookError, HOOK_ENGINE_NO } from "../src/studio-clip-hook.js";
 import { attachRunHooks, chooseEvent, cleanRunHooks, maxLooks, nameOfClip, packWords, runClipHookPack, runHooksStatus, startRunHooks, PACK_ENDPOINT } from "../src/studio-clip-hook-run.js";
 
 const ENV = { STUDIO_CLIP_HOOKS_ENABLED: "true", HIGGSFIELD_API_KEY: "k", ANTHROPIC_API_KEY: "k" };
@@ -139,7 +139,7 @@ test("no credits left when the clips are done: no hooks, said on the run, nothin
 });
 
 // ---- the pack job --------------------------------------------------------------------------------------
-function packFakes(o: { sky: Record<string, string[] | null>; make?: Record<string, "ok" | "rejected" | "refused" | "outage"> }) {
+function packFakes(o: { sky: Record<string, string[] | null>; make?: Record<string, "ok" | "rejected" | "refused" | "outage" | "engine_no"> }) {
   const calls: any = { looked: [] as string[], made: [] as any[], renew: [] as any[], fail: [] as any[] };
   const hooks = { renew: async (p: any) => { calls.renew.push(p); }, fail: async (code: string, retry: boolean, detail?: any) => { calls.fail.push({ code, retry, detail: String(detail?.message ?? detail ?? "") }); return retry ? "requeued" : "failed"; }, hf: async () => ({ status: 200, body: {} }) };
   const deps: any = { env: ENV, log: () => undefined,
@@ -149,6 +149,7 @@ function packFakes(o: { sky: Record<string, string[] | null>; make?: Record<stri
       const how = o.make?.[c.input.asset_id] ?? "ok";
       if (how === "rejected") throw new ClipHookError("hook_take_rejected", "The hook did not come out right twice.", 422);
       if (how === "refused") throw new ClipHookError("hook_engine_refused", "The engine refused this clip or this idea.", 422);
+      if (how === "engine_no") throw new ClipHookError("hook_engine_twice", HOOK_ENGINE_NO, 422);
       if (how === "outage") throw new RecastError("recast_unreachable", "engine away", true);
       return { asset_id: `out-${c.input.asset_id[0]}`, output: { kind: "video", asset_id: `out-${c.input.asset_id[0]}`, source_asset: c.input.asset_id } }; } };
   return { calls, hooks, deps };
@@ -286,6 +287,25 @@ test("every outcome carries its clip's name: a hook that failed after the clip w
   assert.equal(await nameOfClip(one({ name: "a.mp4", title: "Speed hears a voice" }), UID, A(1)), "Speed hears a voice");
   assert.equal(await nameOfClip(one({ name: "speed-voice.mp4", title: null }), UID, A(1)), "speed-voice");
   assert.equal(await nameOfClip(one(null), UID, A(1)), undefined); assert.equal(await nameOfClip(one(null, true), UID, A(1)), undefined);
+});
+test("a clip the engine would not work on: its outcome says another hook will not help, and the next clip is hook 2 of 2", async () => {
+  // Dec 8 2026, the third real job from the page: after the first clip failed, the second read "hook 1 of 2"
+  const { sb, log } = fakeSb(), { calls, hooks, deps } = packFakes({ sky: { [A(1)]: ["explosion"], [A(2)]: ["meteor"] }, make: { [A(1)]: "engine_no" } });
+  assert.equal(await runClipHookPack(sb, deps, PACKJOB({ run: "", from: "page", collection_id: null, clips: [A(1), A(2)], count: 2 }), hooks), "done");
+  const items = calls.renew.filter((r: any) => r.items).at(-1).items;
+  assert.deepEqual(items.map((i: any) => [i.state, i.why ?? null]), [["failed", HOOK_ENGINE_NO], ["made", null]]);
+  const said = calls.renew.map((r: any) => r.message).filter(Boolean);
+  assert.ok(said.includes("Making the hook · hook 1 of 2") && said.includes("Looking at the clip · hook 2 of 2") && said.includes("Making the hook · hook 2 of 2"), JSON.stringify(said));
+  assert.equal(complete(log).p_credits_charged, 90, "only the hook that was made");
+  // a clip already marked is refused when it is read, before any take: left out, with the reason, not a hook that failed
+  const m = packFakes({ sky: { [A(1)]: ["explosion"], [A(2)]: ["meteor"] } });
+  m.deps.load = async (_sb: any, _u: string, id: string) => { if (id === A(1)) throw new ClipHookError("hook_engine_no", "A hook could not be made on this clip: the engine failed on it twice, whatever the hook. It can be tried again in about 20 hours."); return { asset: { id }, project: { id: `p-${id}` }, title: `Clip ${id[0]}` }; };
+  await runClipHookPack(fakeSb().sb, m.deps, PACKJOB({ run: "", from: "page", collection_id: null, clips: [A(1), A(2)], count: 2 }), m.hooks);
+  assert.deepEqual(m.calls.renew.filter((q: any) => q.items).at(-1).items.map((i: any) => i.state), ["skipped", "made"]); assert.deepEqual(m.calls.made.map((x: any) => x.clip), [A(2)]);
+  // a run (spare clips) still counts the hooks made: after a skipped clip the next one is still hook 1
+  const r = packFakes({ sky: { [A(1)]: null, [A(2)]: ["meteor"] } });
+  await runClipHookPack(fakeSb().sb, r.deps, PACKJOB({ clips: [A(1), A(2)], count: 1 }), r.hooks);
+  assert.ok(r.calls.renew.map((q: any) => q.message).includes("Making the hook · hook 1 of 1"));
 });
 test("a job from the page with nothing to go on is refused as incomplete; a run's job still needs its run", async () => {
   const { sb } = fakeSb(), a = packFakes({ sky: {} }), b = packFakes({ sky: {} });
