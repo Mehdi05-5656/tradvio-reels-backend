@@ -33,13 +33,13 @@ test("on the quote: the hooks are carried with their price and the most they can
   assert.deepEqual(q.options.hooks, { count: 3, mode: "surprise", per_hook: 95, hold: 285 });
   const few = quote({ count: 2 }); await attachRunHooks(few, { count: 5, mode: "kind", kind: "rocket" }, PLANS, { env: ENV, admin: true, user: UID });
   assert.deepEqual(few.options.hooks, { count: 2, mode: "kind", kind: "rocket", kinds: ["rocket"], per_hook: 95, hold: 190 });
-  // rooms are not made yet (the finishing cannot keep people as filmed): a room pick is dropped, and said when nothing is left
-  const mixed = quote(); await attachRunHooks(mixed, { count: 3, mode: "kind", kinds: ["purple", "meteor"] }, PLANS, { env: { ...ENV, STUDIO_CLIP_HOOK_ROOMS: "true" }, admin: true, user: UID });
+  // rooms on a server that has not proven it can finish them: a room pick is dropped, and said when nothing is left
+  const mixed = quote(); await attachRunHooks(mixed, { count: 3, mode: "kind", kinds: ["purple", "meteor"] }, PLANS, { env: { ...ENV, STUDIO_CLIP_HOOK_ROOMS: "true" }, admin: true, user: UID, deps: { roomsReady: false } });
   assert.deepEqual(mixed.options.hooks.kinds, ["meteor"], "the switch alone does not open rooms");
   const rooms = quote(); await attachRunHooks(rooms, { count: 3, mode: "kind", kinds: ["purple", "face"] }, PLANS, { env: ENV, admin: true, user: UID });
   assert.equal(rooms.options.hooks, undefined); assert.match(rooms.options.hooks_refused, /cannot be made yet/); assert.equal(rooms.credits, 120);
   const ready = quote(); await attachRunHooks(ready, { count: 3, mode: "kind", kinds: ["purple", "meteor"] }, PLANS, { env: { ...ENV, STUDIO_CLIP_HOOK_ROOMS: "true" }, admin: true, user: UID, deps: { roomsReady: true } });
-  assert.deepEqual(ready.options.hooks.kinds, ["purple", "meteor"], "once the finishing can do rooms and the switch is on");
+  assert.deepEqual(ready.options.hooks.kinds, ["purple", "meteor"], "once the server can finish rooms and the switch is on");
 });
 test("on the quote: nothing where hooks are off, closed to this person, or the run makes no clips", async () => {
   for (const [env, admin, o] of [[{}, true, {}], [ENV, false, {}], [ENV, true, { youtube_direct: false }], [ENV, true, { plan_from: "c1" }]] as const) {

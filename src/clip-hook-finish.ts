@@ -31,14 +31,13 @@
 // bigger than a smudge, so the strongest-track rule holds; the case seen was a small far figure on a SKY clip sent
 // the room way, which the product never does. To spot it: a room hook whose patch sits on the overlay, not the event.
 import { spawn } from "node:child_process";
-import { writeFile, rm } from "node:fs/promises";
+import { mkdtemp, writeFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-/** Can this finishing put a ROOM hook into a clip? Not yet (Dec 7 2026). A room event passes behind the people, so
- *  the finishing must keep them as filmed (a person outline), undo the engine's small zoom as well as its shift, and
- *  guard fixed overlays, as the R&D finishing does (docs/clipping-studio/bakeoff/rooms/steady_room.py, HOOKS_IN_RUN.md
- *  sections 15 to 19). Until that is ported and tested here, room hooks are not offered at all, whatever the
- *  environment says: a room hook finished the sky way would paste the engine's people over the real ones. */
-export const ROOM_FINISHING = false;
+// Whether room hooks are OFFERED is not decided here by a constant any more (ROOM_FINISHING, false until Dec 7 2026,
+// when the room finishing below and the people's outline, clip-hook-people.ts, were checked on the 15 room takes of
+// the test rounds): the server proves it to itself, once, with roomProbe at the end of this file.
 export type Zone = { x0: number; y0: number; x1: number; y1: number }; // fractions of the picture; where the event may be
 export type FinishStats = {
   frames: number; take_fps: number; time_offset_s: number; shift_px: [number, number]; gains: [number, number, number];
@@ -290,6 +289,31 @@ async function frames(d: FinishDeps, file: string, w: number, h: number, fps: nu
   return out;
 }
 
+/** The ffmpeg graph that lets the take's event into the clip through the patch (inputs: 0 the clip's opening, 1 the
+ *  take, 2 the patch as a small grey video). `line` = a room take's size and place as straight lines in the frame
+ *  number (null = the sky way: one shift). One function, so that roomProbe tries the very graph a hook will use. */
+export function finishGraph(p: { w: number; h: number; n: number; off: number; gains: Array<[number, number]>; /** small pixels to real ones */ S: number; ix: number; iy: number; line: { k: [number, number]; u: [number, number]; v: [number, number] } | null }): string {
+  const P = p.line ? FINISH.margin_px : 16, gains = p.gains, lut = (c: number) => `clip(val*${gains[c][0].toFixed(4)}+${gains[c][1].toFixed(2)}\\,0\\,255)`;
+  const takeIn = `[1:v]setpts=PTS-STARTPTS-${p.off.toFixed(4)}/TB,fps=30:round=near:start_time=0,tpad=stop_mode=clone:stop_duration=2,trim=end_frame=${p.n},setpts=PTS-STARTPTS,scale=${p.w}:${p.h}:flags=lanczos,` +
+    `pad=${p.w + 2 * P}:${p.h + 2 * P}:${P}:${P},fillborders=${P}:${P}:${P}:${P}:mode=smear`;
+  // rooms: the take, with a smeared margin, is sized frame by frame (1 / k) and laid over a canvas of the clip's size
+  // so that the clip's pixel (x, y) shows the take's (k x + u, k y + v). k, u and v are straight lines in the frame number.
+  const ln = (l: [number, number], mul = 1) => `(${(l[1] * mul).toFixed(6)}+${(l[0] * mul).toFixed(8)}*n)`;
+  return p.line ? [
+    `[0:v]fps=30,trim=end_frame=${p.n},setpts=PTS-STARTPTS,format=gbrp,split[b][c]`,
+    `${takeIn},format=gbrp,lutrgb=r='${lut(0)}':g='${lut(1)}':b='${lut(2)}',scale=w='${p.w + 2 * P}/${ln(p.line.k)}':h='${p.h + 2 * P}/${ln(p.line.k)}':eval=frame:flags=bicubic[ts]`,
+    `[c][ts]overlay=x='-(${ln(p.line.u, p.S)}+${P})/${ln(p.line.k)}':y='-(${ln(p.line.v, p.S)}+${P})/${ln(p.line.k)}':eval=frame:format=gbrp[t]`,
+    `[2:v]scale=${p.w}:${p.h}:flags=bilinear,format=gbrp[m]`,
+    `[b][t][m]maskedmerge,format=yuv420p[v]`,
+  ].join(";") : [
+    `[0:v]fps=30,trim=end_frame=${p.n},setpts=PTS-STARTPTS,format=gbrp[b]`,
+    `${takeIn},crop=${p.w}:${p.h}:${P + p.ix}:${P + p.iy},format=gbrp,lutrgb=r='${lut(0)}':g='${lut(1)}':b='${lut(2)}'[t]`,
+    `[2:v]scale=${p.w}:${p.h}:flags=bilinear,format=gbrp[m]`,
+    `[b][t][m]maskedmerge,format=yuv420p[v]`,
+  ].join(";");
+}
+const ENCODE = ["-map", "[v]", "-an", "-fps_mode", "cfr", "-r", "30", "-c:v", "libx264", "-preset", "medium", "-crf", "15", "-pix_fmt", "yuv420p", "-threads", "2", "-movflags", "+faststart"];
+
 /** The finished opening: `base` (the clip's first seconds as rendered, 30 frames a second, no captions) with the
  *  take's event let in. Writes `out` (picture only, same size and length as `base`) or says why the take is refused. */
 export async function finishHook(base: string, take: string, out: string, o: { seconds: number; zone?: Zone | null; tail?: number; /** "room" = the event is behind the people (needs deps.people); default "sky" */ scene?: "sky" | "room"; /** the most of the picture the patch may take, at its peak and on average (a shadow across a wall is big by nature) */ max_share_pct?: number; max_mean_pct?: number }, d: FinishDeps = {}): Promise<FinishResult> {
@@ -346,26 +370,37 @@ export async function finishHook(base: string, take: string, out: string, o: { s
   const mfile = `${d.tmp ?? out}.matte.raw`, mbuf = Buffer.alloc(px * n); patch.forEach((m, i) => { for (let q = 0; q < px; q++) mbuf[i * px + q] = Math.round(m[q] * 255); });
   await writeFile(mfile, mbuf);
   try {
-    const ix = Math.round(dx), iy = Math.round(dy), P = sim ? FINISH.margin_px : 16, lut = (c: number) => `clip(val*${gains[c][0].toFixed(4)}+${gains[c][1].toFixed(2)}\\,0\\,255)`;
-    const takeIn = `[1:v]setpts=PTS-STARTPTS-${off.toFixed(4)}/TB,fps=30:round=near:start_time=0,tpad=stop_mode=clone:stop_duration=2,trim=end_frame=${n},setpts=PTS-STARTPTS,scale=${b.w}:${b.h}:flags=lanczos,` +
-      `pad=${b.w + 2 * P}:${b.h + 2 * P}:${P}:${P},fillborders=${P}:${P}:${P}:${P}:mode=smear`;
-    // rooms: the take, with a smeared margin, is sized frame by frame (1 / k) and laid over a canvas of the clip's size
-    // so that the clip's pixel (x, y) shows the take's (k x + u, k y + v). k, u and v are straight lines in the frame number.
-    const ln = (l: [number, number], mul = 1) => `(${(l[1] * mul).toFixed(6)}+${(l[0] * mul).toFixed(8)}*n)`;
-    const graph = sim ? [
-      `[0:v]fps=30,trim=end_frame=${n},setpts=PTS-STARTPTS,format=gbrp,split[b][c]`,
-      `${takeIn},format=gbrp,lutrgb=r='${lut(0)}':g='${lut(1)}':b='${lut(2)}',scale=w='${b.w + 2 * P}/${ln(sim.line.k)}':h='${b.h + 2 * P}/${ln(sim.line.k)}':eval=frame:flags=bicubic[ts]`,
-      `[c][ts]overlay=x='-(${ln(sim.line.u, S)}+${P})/${ln(sim.line.k)}':y='-(${ln(sim.line.v, S)}+${P})/${ln(sim.line.k)}':eval=frame:format=gbrp[t]`,
-      `[2:v]scale=${b.w}:${b.h}:flags=bilinear,format=gbrp[m]`,
-      `[b][t][m]maskedmerge,format=yuv420p[v]`,
-    ].join(";") : [
-      `[0:v]fps=30,trim=end_frame=${n},setpts=PTS-STARTPTS,format=gbrp[b]`,
-      `${takeIn},crop=${b.w}:${b.h}:${P + ix}:${P + iy},format=gbrp,lutrgb=r='${lut(0)}':g='${lut(1)}':b='${lut(2)}'[t]`,
-      `[2:v]scale=${b.w}:${b.h}:flags=bilinear,format=gbrp[m]`,
-      `[b][t][m]maskedmerge,format=yuv420p[v]`,
-    ].join(";");
-    await (d.run ?? run)(d.ffmpeg ?? "ffmpeg", ["-v", "error", "-nostdin", "-y", "-i", base, "-i", take, "-f", "rawvideo", "-pix_fmt", "gray", "-s", `${w}x${h}`, "-r", "30", "-i", mfile, "-filter_complex", graph, "-map", "[v]", "-an", "-fps_mode", "cfr", "-r", "30",
-      "-c:v", "libx264", "-preset", "medium", "-crf", "15", "-pix_fmt", "yuv420p", "-threads", "2", "-movflags", "+faststart", out]);
+    const graph = finishGraph({ w: b.w, h: b.h, n, off, gains, S, ix: Math.round(dx), iy: Math.round(dy), line: sim?.line ?? null });
+    await (d.run ?? run)(d.ffmpeg ?? "ffmpeg", ["-v", "error", "-nostdin", "-y", "-i", base, "-i", take, "-f", "rawvideo", "-pix_fmt", "gray", "-s", `${w}x${h}`, "-r", "30", "-i", mfile, "-filter_complex", graph, ...ENCODE, out]);
   } finally { await rm(mfile, { force: true }); }
   return { ok: true, stats };
+}
+
+
+/** Can THIS server finish a room hook? Asked of the server itself before a room hook is offered or paid for
+ *  (studio-clip-hook.ts roomsReady), so that a server that cannot never sells one:
+ *    - the people's outline on two small frames: the model is there, loads and answers with planes of 0 to 1;
+ *    - the room graph, the very one a hook uses (finishGraph), on a generated picture: this ffmpeg has every filter
+ *      and option in it (a size and a place set frame by frame, the smeared margin, the merge through a patch) and
+ *      the encoder. The Mac this was written on is not the server: its ffmpeg was never tried by hand. */
+export async function roomProbe(d: FinishDeps = {}): Promise<{ ok: boolean; why: string | null }> {
+  const short = (e: unknown) => String((e as any)?.message ?? e).replace(/\s+/g, " ").slice(0, 240);
+  if (!d.people) return { ok: false, why: "no people's outline" };
+  try {
+    const w = 36, h = 64, px = w * h, frames = [0, 1].map((f) => { const b = new Uint8Array(px * 3); for (let q = 0; q < px; q++) { b[3 * q] = (q * 7 + f * 40) & 255; b[3 * q + 1] = (q >> 3) & 255; b[3 * q + 2] = 128; } return b; });
+    const m = await d.people(frames, w, h);
+    if (m.length !== 2 || m.some((pl) => pl.length !== px || pl.some((v) => !(v >= 0 && v <= 1)))) return { ok: false, why: "the outline's answer is not a plane of 0 to 1 per frame" };
+  } catch (e) { return { ok: false, why: `outline: ${short(e)}` }; }
+  let dir: string | null = null;
+  try {
+    dir = await mkdtemp(join(tmpdir(), "clip-hook-probe-"));
+    const W = 180, H = 320, sw = 45, sh = 80, n = 12, mfile = join(dir, "patch.raw"), out = join(dir, "out.mp4"), mbuf = Buffer.alloc(sw * sh * n);
+    for (let i = 0; i < n; i++) for (let y = 20; y < 50; y++) for (let x = 10; x < 30; x++) mbuf[i * sw * sh + y * sw + x] = 255;
+    await writeFile(mfile, mbuf);
+    const graph = finishGraph({ w: W, h: H, n, off: 0.02, gains: [[1.02, -1], [0.98, 1], [1, 0]], S: 4, ix: 0, iy: 0, line: { k: [0.0002, 0.99], u: [0.01, 0.4], v: [-0.01, 0.6] } });
+    await (d.run ?? run)(d.ffmpeg ?? "ffmpeg", ["-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", `testsrc=s=${W}x${H}:r=30:d=0.5`, "-f", "lavfi", "-i", `testsrc=s=${W + 8}x${H + 16}:r=24:d=0.5`, "-f", "rawvideo", "-pix_fmt", "gray", "-s", `${sw}x${sh}`, "-r", "30", "-i", mfile, "-filter_complex", graph, ...ENCODE, out]);
+    if (!d.run && !((await stat(out)).size > 0)) return { ok: false, why: "ffmpeg wrote nothing" };
+    return { ok: true, why: null };
+  } catch (e) { return { ok: false, why: `ffmpeg: ${short(e)}` }; }
+  finally { if (dir) await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
 }

@@ -23,7 +23,7 @@ import { cleanKinds, isWide, sceneOf, type HookKind, type HookScene } from "./cl
 import { costUsd, credits as hookCredits, routeFor } from "./clip-studio-engines.js";
 import { RecastError } from "./studio-recast.js";
 import type { PlanLike } from "./studio-pricing.js";
-import { ClipHookError, HOOK_LIMITS, HOOK_NAME, clipHookScenes, clipHooksEnabled, clipHooksOpen, clipIdeas, hookRoutes, loadClip, makeHook, screenEvent, type HookDeps, type HookInput, type Ideas } from "./studio-clip-hook.js";
+import { ClipHookError, HOOK_LIMITS, HOOK_NAME, clipHookScenes, clipHooksEnabled, clipHooksOpen, clipIdeas, hookRoutes, loadClip, makeHook, roomsReady, screenEvent, type HookDeps, type HookInput, type Ideas } from "./studio-clip-hook.js";
 
 type Env = Record<string, string | undefined>;
 export const PACK_ENDPOINT = "clone8/clip-hook-pack";
@@ -54,7 +54,7 @@ export async function attachRunHooks(q: { credits: number; options: any }, raw: 
   if (!clipHooksEnabled(o.env) || (!clipHooksOpen(o.env) && !o.admin)) return;
   if (q.options.youtube_direct === false || q.options.plan_from) return; // (a run that only chooses moments makes no clips to hook)
   // (only hooks of the scenes the server can make: a pick it cannot make is left out; none left = said, never a refusal of the run)
-  const scenes = clipHookScenes(o.env, o.deps?.roomsReady), ask = cleanRunHooks(raw, Number(q.options.count) || 1, scenes);
+  const scenes = clipHookScenes(o.env, await roomsReady(o.deps ?? {}, o.env)), ask = cleanRunHooks(raw, Number(q.options.count) || 1, scenes);
   if (!ask) { if (raw?.mode === "kind" && cleanKinds(Array.isArray(raw.kinds) && raw.kinds.length ? raw.kinds : [raw.kind]).length) q.options.hooks_refused = "Those hooks cannot be made yet."; return; }
   let own: { event: string; sound: string } | null = null;
   if (ask.mode === "own") {

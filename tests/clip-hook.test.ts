@@ -8,8 +8,8 @@ import { PLANS } from "../src/studio.js";
 import { creditValueFloor } from "../src/studio-pricing.js";
 import { hookPrompt, quickScreen, REFUSALS, HOOK_REALISM, HOOK_KEEP, HOOK_CATALOG, HOOK_KINDS, SURPRISE_KINDS, HOOK_WIDE, isWide, cleanKinds, ideasBrief, sceneOf } from "../src/clip-hook-rules.js";
 import { costUsd, credits, requestBody, routeFor, takeUsd, endpointOf } from "../src/clip-studio-engines.js";
-import { blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH, boxMorph, peopleCore, blockShifts, similarityOf, lineOver, similarityOverTake, finishHook } from "../src/clip-hook-finish.js";
-import { ClipHookError, cleanIdeas, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS } from "../src/studio-clip-hook.js";
+import { blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH, boxMorph, peopleCore, blockShifts, similarityOf, lineOver, similarityOverTake, finishHook, finishGraph, roomProbe } from "../src/clip-hook-finish.js";
+import { ClipHookError, cleanIdeas, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, roomsReady, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS } from "../src/studio-clip-hook.js";
 
 const ENV = { STUDIO_CLIP_HOOKS_ENABLED: "true", HIGGSFIELD_API_KEY: "k", ANTHROPIC_API_KEY: "k" };
 
@@ -339,11 +339,68 @@ test("the writer's answer: an idea is kept only if its hook belongs to the scene
   // only wrong-scene ideas: nothing is left, so the clip is not a candidate
   assert.equal(cleanIdeas({ scene: "room", why: "a room", zone, ideas: [idea("meteor")] }).candidate, false);
 });
-test("rooms are offered only when the finishing can do them AND the switch is on", () => {
+test("rooms are offered only when the server can finish them AND the switch is on", () => {
   assert.deepEqual(clipHookScenes({}), ["sky"]);
-  assert.deepEqual(clipHookScenes({ STUDIO_CLIP_HOOK_ROOMS: "true" }), ["sky"], "the switch alone is not enough today: the finishing cannot keep people as filmed yet");
+  assert.deepEqual(clipHookScenes({ STUDIO_CLIP_HOOK_ROOMS: "true" }), ["sky"], "the switch alone is not enough: the server must have proven it can finish a room hook");
   assert.deepEqual(clipHookScenes({ STUDIO_CLIP_HOOK_ROOMS: "true" }, true), ["sky", "room"]);
   assert.deepEqual(clipHookScenes({}, true), ["sky"]);
   assert.deepEqual(clipHookKinds({}), ["explosion", "meteor", "rocket", "jetpack"]);
   assert.equal(clipHookKinds({ STUDIO_CLIP_HOOK_ROOMS: "true" }, true).length, 18);
+});
+
+// ---- rooms: the server proves it can finish one before it offers one (Dec 7 2026) ----------------------------
+test("the ffmpeg graph: the sky way is word for word what the live code sent; the room way sizes and places the take frame by frame", () => {
+  const sky = finishGraph({ w: 720, h: 1280, n: 90, off: 0.0417, gains: [[1.0123, -0.5], [0.99, 1.25], [1, 0]], S: 4, ix: 3, iy: -2, line: null });
+  assert.equal(sky, [
+    "[0:v]fps=30,trim=end_frame=90,setpts=PTS-STARTPTS,format=gbrp[b]",
+    "[1:v]setpts=PTS-STARTPTS-0.0417/TB,fps=30:round=near:start_time=0,tpad=stop_mode=clone:stop_duration=2,trim=end_frame=90,setpts=PTS-STARTPTS,scale=720:1280:flags=lanczos,pad=752:1312:16:16,fillborders=16:16:16:16:mode=smear,crop=720:1280:19:14,format=gbrp,lutrgb=r='clip(val*1.0123+-0.50\\,0\\,255)':g='clip(val*0.9900+1.25\\,0\\,255)':b='clip(val*1.0000+0.00\\,0\\,255)'[t]",
+    "[2:v]scale=720:1280:flags=bilinear,format=gbrp[m]",
+    "[b][t][m]maskedmerge,format=yuv420p[v]"].join(";"));
+  const roomG = finishGraph({ w: 720, h: 1280, n: 90, off: 0, gains: [[1, 0], [1, 0], [1, 0]], S: 4, ix: 0, iy: 0, line: { k: [0.0001, 0.99], u: [0.01, 0.5], v: [0, 0.25] } });
+  const P = FINISH.margin_px;
+  assert.ok(roomG.includes(`pad=${720 + 2 * P}:${1280 + 2 * P}:${P}:${P},fillborders=${P}:${P}:${P}:${P}:mode=smear`));
+  assert.ok(roomG.includes(`scale=w='${720 + 2 * P}/(0.990000+0.00010000*n)':h='${1280 + 2 * P}/(0.990000+0.00010000*n)':eval=frame:flags=bicubic[ts]`));
+  assert.ok(roomG.includes(`[c][ts]overlay=x='-((2.000000+0.04000000*n)+${P})/(0.990000+0.00010000*n)':y='-((1.000000+0.00000000*n)+${P})/(0.990000+0.00010000*n)':eval=frame:format=gbrp[t]`), "the place is in real pixels: small ones times S");
+  assert.ok(!roomG.includes("crop="));
+});
+test("the server's proof: the outline must answer and ffmpeg must run the room graph; either failing says why", async () => {
+  const good = async (f: Uint8Array[], w: number, h: number) => f.map(() => new Float32Array(w * h).fill(0.5));
+  const ran: string[][] = [], run = async (_bin: string, args: string[]) => { ran.push(args); return Buffer.alloc(0); };
+  assert.deepEqual(await roomProbe({ people: good, run }), { ok: true, why: null });
+  assert.equal(ran.length, 1); const g = ran[0][ran[0].indexOf("-filter_complex") + 1];
+  assert.ok(g.includes("eval=frame") && g.includes("maskedmerge") && g.includes("mode=smear"), "the graph tried is the room graph a hook uses");
+  assert.ok(ran[0].includes("libx264") && ran[0].includes("-fps_mode"));
+  assert.deepEqual(await roomProbe({ run }), { ok: false, why: "no people's outline" });
+  const noModel = await roomProbe({ people: async () => { throw new Error("the model file is missing"); }, run });
+  assert.equal(noModel.ok, false); assert.match(noModel.why!, /^outline: .*model file is missing/);
+  assert.equal((await roomProbe({ people: async (f, w, h) => f.map(() => new Float32Array(w * h).fill(NaN)), run })).ok, false);
+  assert.equal((await roomProbe({ people: async (f, w, h) => [new Float32Array(w * h)], run })).ok, false, "a plane for every frame");
+  const old = await roomProbe({ people: good, run: async () => { throw new Error("ffmpeg 1: Option 'eval' not found"); } });
+  assert.equal(old.ok, false); assert.match(old.why!, /^ffmpeg: .*eval/);
+  assert.equal(ran.length, 1, "ffmpeg is not tried when the outline has already failed");
+});
+test("rooms are ready only with the switch on; without it the server is not even asked", async () => {
+  const never = { people: async () => { throw new Error("the outline must not be asked"); } } as any;
+  assert.equal(await roomsReady(never, {}), false);
+  assert.equal(await roomsReady(never, { STUDIO_CLIP_HOOK_ROOMS: "false" }), false);
+  assert.equal(await roomsReady({ roomsReady: true }, {}), true, "tests say so themselves");
+  assert.equal(await roomsReady({ roomsReady: false }, { STUDIO_CLIP_HOOK_ROOMS: "true" }), false);
+});
+const ROOM_JOB = () => { const j: any = JOB(); j.options.clip_hook = { ...j.options.clip_hook, scene: "room", kind: "dust", wide: true, event: "A stream of dust and plaster rains down in front of the wall behind them and stops." }; return j; };
+test("a room hook on a server that cannot finish one is refused before anything is rendered or paid for", async () => {
+  const { sb } = fakeSb(), f = runFakes({ finish: ["ok"] }); f.deps.roomsReady = false;
+  assert.equal(await runClipHookJob(sb, f.deps, ROOM_JOB(), f.hooks), "failed");
+  assert.deepEqual(f.calls.fail, [{ code: "hook_take_rejected", retry: false }]);
+  assert.equal(f.calls.hf.length, 0, "the engine is never called"); assert.equal(f.calls.ran, 0); assert.equal(f.calls.finish, 0);
+});
+test("a room hook on a ready server: finished the room way, with the people's outline and the wider limit of a big hook", async () => {
+  const { sb } = fakeSb(), f = runFakes({ finish: ["ok"] }); f.deps.roomsReady = true;
+  const seen: any[] = [], fin = f.deps.finish; f.deps.finish = async (b: string, t: string, out: string, o: any, d: any) => { seen.push({ o, d }); return fin(b, t, out); };
+  const mine = async (fr: Uint8Array[], w: number, h: number) => fr.map(() => new Float32Array(w * h)); f.deps.people = mine;
+  assert.equal(await runClipHookJob(sb, f.deps, ROOM_JOB(), f.hooks), "done");
+  assert.equal(seen.length, 1); assert.equal(seen[0].o.scene, "room"); assert.equal(seen[0].o.zone, undefined, "a room event has no zone");
+  assert.equal(seen[0].o.max_share_pct, HOOK_WIDE.max_share_pct); assert.equal(seen[0].d.people, mine);
+  // with no outline handed in, the job brings the server's own (clip-hook-people.ts)
+  const g = runFakes({ finish: ["ok"] }); g.deps.roomsReady = true; const seen2: any[] = [], fin2 = g.deps.finish; g.deps.finish = async (b: string, t: string, out: string, o: any, d: any) => { seen2.push(d); return fin2(b, t, out); };
+  assert.equal(await runClipHookJob(fakeSb().sb, g.deps, ROOM_JOB(), g.hooks), "done"); assert.equal(typeof seen2[0].people, "function");
 });
