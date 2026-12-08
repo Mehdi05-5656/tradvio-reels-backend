@@ -33,8 +33,8 @@ import { RecastError, billedUsdOf } from "./studio-recast.js";
 import { compositionArgs, type MediaFacts } from "./studios-render.js";
 import { clipWordsInRecording, hasAudio, speechFrom, textAss, wordsOnTimeline, type TWord } from "./studios-export.js";
 import { fileOf, sceneCuts, windowDoc } from "./studios-gen-run.js";
-import { ROOM_FINISHING, finishHook, type FinishResult, type Zone } from "./clip-hook-finish.js";
-import { HOOK_KINDS, HOOK_SCENES, SURPRISE_KINDS, HOOK_SCREEN_SCHEMA, HOOK_SCREEN_SYSTEM, REFUSALS, cleanKinds, hookPrompt, ideasBrief, quickScreen, sceneOf, type HookKind, type HookScene } from "./clip-hook-rules.js";
+import { ROOM_FINISHING, finishHook, type FinishResult, type People, type Zone } from "./clip-hook-finish.js";
+import { HOOK_KINDS, HOOK_SCENES, HOOK_WIDE, SURPRISE_KINDS, isWide, HOOK_SCREEN_SCHEMA, HOOK_SCREEN_SYSTEM, REFUSALS, cleanKinds, hookPrompt, ideasBrief, quickScreen, sceneOf, type HookKind, type HookScene } from "./clip-hook-rules.js";
 import { costUsd, credits as hookCredits, endpointOf, minutesOf, requestBody, routeFor, takeUsd } from "./clip-studio-engines.js";
 
 type Env = Record<string, string | undefined>;
@@ -58,6 +58,7 @@ const text = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").t
 
 export type HookDeps = {
   /** tests only: act as if the finishing could do rooms (clip-hook-finish.ts ROOM_FINISHING) */ roomsReady?: boolean;
+  /** rooms: who is in each frame of the clip's opening (the one model in the finishing; clip-hook-finish.ts People). Without it no room hook is made. */ people?: People;
   env?: Env; fetch?: typeof fetch; log?: (l: string) => void; sleep?: (ms: number) => Promise<void>;
   run?: (args: string[], timeoutMs?: number) => Promise<unknown>; finish?: typeof finishHook; sound?: (p: { text: string; seconds: number }) => Promise<Buffer | null>;
   ask?: (body: Record<string, any>, feature: string, user: string) => Promise<any>; cuts?: typeof sceneCuts; probe?: typeof probeLocal; audio?: typeof hasAudio; gate?: <T>(work: () => Promise<T>, onWait: () => void) => Promise<T>;
@@ -171,7 +172,7 @@ export async function screenEvent(deps: HookDeps, raw: string, u: string): Promi
   return { event: s.event, sound: s.sound || "a distant rumble, far away" };
 }
 
-export type HookInput = { asset_id: string; project_id: string; event: string; sound: string; zone: Zone | null; title: string; from_ideas: boolean; /** the scene the event belongs to (absent = sky, as before Dec 7 2026) */ scene?: HookScene };
+export type HookInput = { asset_id: string; project_id: string; event: string; sound: string; zone: Zone | null; title: string; from_ideas: boolean; /** the scene the event belongs to (absent = sky, as before Dec 7 2026) */ scene?: HookScene; /** a hook that is big by nature (clip-hook-rules.ts wide): its patch may take more of the picture */ wide?: boolean };
 /** The price of one hook, and the job options. Throws a plain reason (and charges nothing) when the clip or the idea
  *  cannot be done. */
 export async function quoteClipHook(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env; deps?: HookDeps }) {
@@ -187,7 +188,7 @@ export async function quoteClipHook(sb: SupabaseClient, u: string, raw: any, pla
   // a typed idea is a far event (the screen only passes those): it needs a clip with open sky
   if (!ours && kept && kept.scene === "room") throw new ClipHookError("hook_no_sky", "Your own idea needs open sky, and this clip is indoors. Pick one of the ideas for this clip instead.");
   const scene: HookScene = ours ? kept?.scene ?? "sky" : "sky";
-  const input: HookInput = { asset_id: clip.asset.id, project_id: clip.project.id, event: ev.event, sound: ev.sound, zone: kept?.zone ?? null, title: clip.title, from_ideas: !!ours, scene };
+  const input: HookInput = { asset_id: clip.asset.id, project_id: clip.project.id, event: ev.event, sound: ev.sound, zone: kept?.zone ?? null, title: clip.title, from_ideas: !!ours, scene, ...(ours && isWide((ours as any).kind) ? { wide: true } : {}) };
   const usd = costUsd("hook"), credits = hookCredits("hook", plans), r = routeFor("hook"), [m0, m1] = minutesOf("hook");
   return { tool: "instrument" as const, credits,
     options: { endpoint: HOOK_ENDPOINT, clip_hook: input, look_title: `${HOOK_NAME} · ${clip.title}`.slice(0, 120), usd, cost_usd: usd, priced_by: "table" as const, units: r.seconds, output: "video" as const, params: {}, inputs: {} },
@@ -230,6 +231,9 @@ export async function makeHook(sb: SupabaseClient, deps: HookDeps, c: MakeCtx): 
   const dir = await mkdtemp(join(tmpdir(), "studio-clip-hook-")), run = runFf(deps);
   try {
     if (!o?.asset_id || !o.event) throw new ClipHookError("hook_bad_request", "The hook's request is incomplete");
+    // a room hook needs the room finishing and the people's outline: said here, before anything is spent
+    const room = (o.scene ?? "sky") === "room";
+    if (room && !((deps.roomsReady ?? ROOM_FINISHING) && deps.people)) throw new ClipHookError("hook_take_rejected", "Indoor hooks cannot be finished yet");
     const clip = await loadClip(sb, u, o.asset_id), p = clip.project, comp = clip.comp;
     const fetchTo = async (c: CompositionDoc, mid: string, file: string) => { const f = fileOf(p as any, c, mid); const dl = await sb.storage.from(f.bucket).download(f.key); if (dl.error || !dl.data) throw new RecastError("recast_source_gone", `could not read ${mid}`, true); await writeFile(file, Buffer.from(await dl.data.arrayBuffer())); };
     const factsFor = async (c: CompositionDoc, known: Record<string, MediaFacts> = {}) => {
@@ -285,8 +289,9 @@ export async function makeHook(sb: SupabaseClient, deps: HookDeps, c: MakeCtx): 
       if (!dl.ok) throw new RecastError("recast_bad_output", `download ${dl.status}`, true);
       await writeFile(take, Buffer.from(await dl.arrayBuffer()));
       await renew({ stage: "finishing", message: "Fitting it into the clip" });
-      if ((o.scene ?? "sky") === "room" && !(deps.roomsReady ?? ROOM_FINISHING)) throw new ClipHookError("hook_take_rejected", "Indoor hooks cannot be finished yet");
-      fin = await (deps.finish ?? finishHook)(baseFile, take, opening, { seconds: S, zone: o.zone ?? null });
+      fin = room
+        ? await (deps.finish ?? finishHook)(baseFile, take, opening, { seconds: S, scene: "room", ...(o.wide ? HOOK_WIDE : {}) }, { people: deps.people })
+        : await (deps.finish ?? finishHook)(baseFile, take, opening, { seconds: S, zone: o.zone ?? null });
       log(`[clip-hook] finish ${JSON.stringify({ job: c.job_id, clip: o.asset_id, attempt, ...fin })}`);
       if (fin.ok) break;
       if (attempt < HOOK_LIMITS.tries) await renew({ request: null, attempt: attempt + 1, rejected: [...(st.rejected ?? []), (fin as any).reason] });

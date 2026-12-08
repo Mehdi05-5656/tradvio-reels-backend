@@ -6,9 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PLANS } from "../src/studio.js";
 import { creditValueFloor } from "../src/studio-pricing.js";
-import { hookPrompt, quickScreen, REFUSALS, HOOK_REALISM, HOOK_KEEP, HOOK_CATALOG, HOOK_KINDS, SURPRISE_KINDS, cleanKinds, ideasBrief, sceneOf } from "../src/clip-hook-rules.js";
+import { hookPrompt, quickScreen, REFUSALS, HOOK_REALISM, HOOK_KEEP, HOOK_CATALOG, HOOK_KINDS, SURPRISE_KINDS, HOOK_WIDE, isWide, cleanKinds, ideasBrief, sceneOf } from "../src/clip-hook-rules.js";
 import { costUsd, credits, requestBody, routeFor, takeUsd, endpointOf } from "../src/clip-studio-engines.js";
-import { blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH } from "../src/clip-hook-finish.js";
+import { blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH, boxMorph, peopleCore, blockShifts, similarityOf, lineOver, similarityOverTake, finishHook } from "../src/clip-hook-finish.js";
 import { ClipHookError, cleanIdeas, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS } from "../src/studio-clip-hook.js";
 
 const ENV = { STUDIO_CLIP_HOOKS_ENABLED: "true", HIGGSFIELD_API_KEY: "k", ANTHROPIC_API_KEY: "k" };
@@ -214,6 +214,56 @@ test("a cut found in the rendered opening refuses the hook before the engine is 
   const { sb } = fakeSb(), f = runFakes({ finish: ["ok"] }); f.deps.cuts = async () => [1.4];
   assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "failed");
   assert.deepEqual(f.calls.fail, [{ code: "hook_cut", retry: false }]); assert.equal(f.calls.hf.length, 0);
+});
+
+// ---- the room finishing (Dec 7 2026; a port of bakeoff/rooms/steady_room.py) ------------------------------------
+const RW = 180, RH = 320, RN = RW * RH;   // the size the finishing analyses a 720 x 1280 clip at
+const room = (seed: number) => { let s = seed; const o = new Float32Array(RN); for (let i = 0; i < RN; i++) { s = (s * 1664525 + 1013904223) >>> 0; o[i] = 40 + (s % 170); } return blur(o, RW, RH, 2.2); };
+const bil = (p: Float32Array, x: number, y: number) => { x = Math.max(0, Math.min(RW - 1, x)); y = Math.max(0, Math.min(RH - 1, y)); const x0 = Math.floor(x), y0 = Math.floor(y), x1 = Math.min(RW - 1, x0 + 1), y1 = Math.min(RH - 1, y0 + 1), fx = x - x0, fy = y - y0; return (p[y0 * RW + x0] * (1 - fx) + p[y0 * RW + x1] * fx) * (1 - fy) + (p[y1 * RW + x0] * (1 - fx) + p[y1 * RW + x1] * fx) * fy; };
+/** A take of `clip` that the engine made `zoom` bigger about the centre and moved by (tx, ty): clip(p) = take(c + (1 + zoom)(p - c) + t). */
+const zoomed = (clip: Float32Array, zoom: number, tx: number, ty: number) => { const cx = (RW - 1) / 2, cy = (RH - 1) / 2, t = new Float32Array(RN), k = 1 + zoom;
+  for (let y = 0; y < RH; y++) for (let x = 0; x < RW; x++) t[y * RW + x] = bil(clip, cx + (x - cx - tx) / k, cy + (y - cy - ty) / k); return t; };
+
+test("rooms: nothing may start on or beside a person", () => {
+  const d = new Float32Array(N); for (let y = 20; y < 32; y++) for (let x = 20; x < 34; x++) d[y * W + x] = 60;
+  const person = new Uint8Array(N); for (let y = 24; y < 80; y++) for (let x = 30; x < 50; x++) person[y * W + x] = 1;
+  const band = boxMorph(person, W, H, FINISH.person_band, false);
+  assert.equal(band[20 * W + 26], 1, "the strip reaches 6 pixels out from the person"); assert.equal(band[10 * W + 10], 0);
+  const c = components(d, W, H, null, band);
+  assert.ok(c.length <= 1 && (c[0]?.px.length ?? 0) < 12 * 14, "the part of the change beside the person is not a seed");
+  for (const k of c) for (const q of k.px) assert.equal(band[q], 0);
+  const shrunk = boxMorph(person, W, H, 5, true); assert.equal(shrunk[24 * W + 30], 0, "pulled in from the outline"); assert.equal(shrunk[40 * W + 40], 1); assert.equal(shrunk[79 * W + 40], 1, "the picture's edge does not eat into a person");
+});
+test("rooms: the people stay the footage: fully inside them, not at all away from them, and one flickering frame of the outline does not show", () => {
+  const person = () => { const m = new Uint8Array(RN); for (let y = 100; y < 320; y++) for (let x = 40; x < 140; x++) m[y * RW + x] = 1; return m; };
+  const frames = Array.from({ length: 9 }, person); frames[4] = new Uint8Array(RN);   // the model misses the person in one frame
+  const core = peopleCore(frames, RW, RH);
+  assert.ok(core[0][200 * RW + 90] > 0.99, "inside"); assert.equal(core[0][20 * RW + 20], 0); assert.ok(core[0][100 * RW + 90] < 0.2, "the outline itself is left to the event (pulled in, then feathered)");
+  assert.ok(core[4][200 * RW + 90] > 0.9, `steadied over ${FINISH.core_frames} frames: ${core[4][200 * RW + 90]}`);
+});
+test("rooms: the take is lined up by a shift AND a scale; an event and a moved person do not throw it off", () => {
+  const clip = room(11), take = zoomed(clip, 0.016, 1.3, -0.9);
+  for (let y = 60; y < 130; y++) for (let x = 20; x < 80; x++) take[y * RW + x] = 230;   // the event, in the take only
+  const s = similarityOf(blockShifts(clip, take, RW, RH), RW, RH)!;
+  assert.ok(s, "measured"); assert.ok(Math.abs(s.a - 0.016) < 0.0015, `zoom ${s.a}`); assert.ok(Math.abs(s.tx - 1.3) < 0.12 && Math.abs(s.ty + 0.9) < 0.12, `shift ${s.tx}, ${s.ty}`);
+  assert.equal(similarityOf(blockShifts(room(5), room(6), RW, RH), RW, RH), null, "two unrelated pictures: no answer, not a wrong one");
+  assert.equal(blockShifts(new Float32Array(RN).fill(120), new Float32Array(RN).fill(120), RW, RH).length, 0, "a plain wall says nothing about where it sits");
+});
+test("rooms: one straight line over the take, never per frame: a zoom that drifts is followed, a frame measured wrong is left out", () => {
+  assert.deepEqual(lineOver([0, 5, 10, 15, 20, 25, 30, 35], [1, 2, 3, 4, 99, 6, 7, 8], 0.1).map((v) => Math.round(v * 1000) / 1000), [0.2, 1]);
+  const clip = room(23), n = 45, clips = Array.from({ length: n }, () => clip), takes = Array.from({ length: n }, (_, i) => zoomed(clip, 0.004 + 0.012 * (i / (n - 1)), 0.5, 0.2));
+  const sim = similarityOverTake(clips, takes, Array.from({ length: n }, (_, i) => i), RW, RH)!;
+  assert.ok(sim && sim.frames >= FINISH.sim_min_frames); assert.ok(Math.abs(sim.k[0] - 1.004) < 0.0015 && Math.abs(sim.k[n - 1] - 1.016) < 0.0015, `${sim.k[0]} to ${sim.k[n - 1]}`);
+  // take(k x + u, k y + v) ~ clip(x, y): checked at a corner, where a wrong scale shows most
+  const i = n - 1, x = 20, y = 30, cx = (RW - 1) / 2, cy = (RH - 1) / 2, wantX = cx + 1.016 * (x - cx) + 0.5, wantY = cy + 1.016 * (y - cy) + 0.2;
+  assert.ok(Math.abs(sim.k[i] * x + sim.u[i] - wantX) < 0.25 && Math.abs(sim.k[i] * y + sim.v[i] - wantY) < 0.25, `${sim.k[i] * x + sim.u[i]} for ${wantX}, ${sim.k[i] * y + sim.v[i]} for ${wantY}`);
+  assert.equal(similarityOverTake(clips.slice(0, 20), takes.slice(0, 20), Array.from({ length: 20 }, (_, j) => j), RW, RH), null, "too few frames to draw a line through: a shift only");
+});
+test("rooms: a room take is never finished without the people's outline, and a hook that is big by nature gets a wider limit", async () => {
+  await assert.rejects(finishHook("base.mp4", "take.mp4", "out.mp4", { seconds: 3, scene: "room" }, { run: async () => { throw new Error("ffmpeg must not be reached"); } }), /people's outline/);
+  assert.deepEqual(HOOK_CATALOG.filter((h: any) => h.wide).map((h) => h.kind), ["dust", "bighand", "creature", "balls", "trex", "shadow"]);
+  assert.ok(isWide("dust") && !isWide("purple") && !isWide("explosion") && !isWide("nope"));
+  assert.ok(HOOK_WIDE.max_share_pct > FINISH.max_share_pct && HOOK_WIDE.max_mean_pct > FINISH.max_mean_pct);   // the ceiling dust the owner called "great" peaks at 40.5 %
 });
 
 // ---- the catalog and the scene (Dec 7 2026) ----------------------------------------------------------------

@@ -27,7 +27,9 @@ export const HOOK_SCENES = ["sky", "room"] as const;
 export type HookScene = (typeof HOOK_SCENES)[number];
 export type HookEntry = { kind: string; scene: HookScene; name: string; /** what the writer is told: what it is, what the picture must hold for it, how it ends */ how: string;
   /** true = made only when a person picks it, never by "Surprise me": the owner turned these down in the test rounds
-   *  of Dec 7 2026 ("no good", "not believable", "looks normal") but kept them in the selection people choose from. */ picked_only?: true };
+   *  of Dec 7 2026 ("no good", "not believable", "looks normal") but kept them in the selection people choose from. */ picked_only?: true;
+  /** true = big by nature (dust across the wall, a shadow the size of the wall): the finishing lets its patch take
+   *  more of the picture before it calls the take redrawn (HOOK_WIDE; by hand in the test rounds: --max-share 55). */ wide?: true };
 export const HOOK_CATALOG = [
   { kind: "explosion", scene: "sky", name: "Rooftop explosion", how: "far away on or behind the far buildings (with no buildings: on the horizon), an orange fireball that turns into a thick column of black smoke rising and drifting. This is the one people react to most." },
   { kind: "meteor", scene: "sky", name: "Meteor strike", how: "a bright meteor that streaks down across the sky and bursts with a flash far away." },
@@ -36,21 +38,24 @@ export const HOOK_CATALOG = [
   { kind: "purple", scene: "room", name: "Purple man", how: "a very tall, very thin man with bright purple skin, in a neat grey suit, strolls across the back of the room with long slow steps and is gone. Needs some depth of room behind the people." },
   { kind: "face", scene: "room", name: "Face at the glass", how: "behind dark glass, a window or a dark doorway at the back, a tall thin figure with a pale blank face steps up, presses one hand flat against the glass (or rests it on the door frame) and stares in, then steps back into the dark. Needs dark glass, a window or a dark doorway behind the people." },
   { kind: "sparks", scene: "room", name: "Sparks", how: "a light that is really in the picture at the back (name it: the ceiling light, the lamp, the string of small lights) flickers and throws off a short shower of bright sparks that fall and go out, then burns steadily again. Needs a visible light behind the people." },
-  { kind: "dust", scene: "room", name: "Ceiling dust", how: "a stream of dust and small bits of plaster rains down from above the top of the picture, in front of the wall behind the people, for a second, as if something heavy moved upstairs, and stops; the dust clears. Needs a stretch of wall behind them." },
+  { kind: "dust", scene: "room", name: "Ceiling dust", how: "a stream of dust and small bits of plaster rains down from above the top of the picture, in front of the wall behind the people, for a second, as if something heavy moved upstairs, and stops; the dust clears. Needs a stretch of wall behind them.", wide: true },
   { kind: "hands", scene: "room", name: "Hidden hands", how: "two hands slowly curl around a hard edge just behind a person (name it: the post, the door frame, the corner of the wall), as if someone stands hidden behind it, hold for a moment, and slide back out of sight. Needs a post, door frame or wall corner behind them." },
   { kind: "eyes", scene: "room", name: "Peeking eyes", how: "the top of an adult's head and their eyes slowly rise from behind a piece of furniture behind the people (name it: the back of the sofa, the desk, the counter), watch for a moment, and slowly sink back out of sight. Needs furniture with a top edge behind them." },
   { kind: "horse", scene: "room", name: "Horse mask", how: "an adult wearing a rubber horse-head mask leans in from the edge of the picture behind the people, stares at the camera for a moment, and leans back out of sight." },
   { kind: "astronaut", scene: "room", name: "Astronaut", how: "a person in a full white astronaut suit with the visor down walks slowly and calmly across the back of the room and is gone. Needs some depth of room behind the people." },
   { kind: "deer", scene: "room", name: "Deer", how: "a real deer walks up behind a person, looks straight into the camera over their shoulder for a moment, and walks off out of sight." },
-  { kind: "bighand", scene: "room", name: "Giant hand", how: "on the wall behind the people, the dark shadow of a giant hand with long thin fingers reaches across the wall toward them, almost closes, then pulls back the way it came. Needs a lit stretch of plain wall behind them.", picked_only: true },
-  { kind: "creature", scene: "room", name: "Shadow creature", how: "on the wall behind the people, the huge dark shadow of a tall, thin creature with curved horns and long clawed fingers creeps across the wall, stops, turns its head, then slides away. Needs a lit stretch of plain wall behind them.", picked_only: true },
-  { kind: "balls", scene: "room", name: "Ball drop", how: "hundreds of bright orange ping-pong balls pour down from above the top of the picture behind the people and bounce out of sight below.", picked_only: true },
-  { kind: "trex", scene: "room", name: "Dinosaur", how: "on the wall behind the people, the big dark flat shadow of a tyrannosaurus with tiny arms stomps across the wall, its jaws opening and closing. Needs a lit stretch of plain wall behind them.", picked_only: true },
-  { kind: "shadow", scene: "room", name: "Shadow", how: "on the wall behind the people, the tall dark shadow of an unseen person walks across the wall, as if someone passed in front of a light off camera. Needs a lit stretch of plain wall behind them.", picked_only: true },
+  { kind: "bighand", scene: "room", name: "Giant hand", how: "on the wall behind the people, the dark shadow of a giant hand with long thin fingers reaches across the wall toward them, almost closes, then pulls back the way it came. Needs a lit stretch of plain wall behind them.", picked_only: true, wide: true },
+  { kind: "creature", scene: "room", name: "Shadow creature", how: "on the wall behind the people, the huge dark shadow of a tall, thin creature with curved horns and long clawed fingers creeps across the wall, stops, turns its head, then slides away. Needs a lit stretch of plain wall behind them.", picked_only: true, wide: true },
+  { kind: "balls", scene: "room", name: "Ball drop", how: "hundreds of bright orange ping-pong balls pour down from above the top of the picture behind the people and bounce out of sight below.", picked_only: true, wide: true },
+  { kind: "trex", scene: "room", name: "Dinosaur", how: "on the wall behind the people, the big dark flat shadow of a tyrannosaurus with tiny arms stomps across the wall, its jaws opening and closing. Needs a lit stretch of plain wall behind them.", picked_only: true, wide: true },
+  { kind: "shadow", scene: "room", name: "Shadow", how: "on the wall behind the people, the tall dark shadow of an unseen person walks across the wall, as if someone passed in front of a light off camera. Needs a lit stretch of plain wall behind them.", picked_only: true, wide: true },
 ] as const satisfies readonly HookEntry[];
 export type HookKind = (typeof HOOK_CATALOG)[number]["kind"];
 /** Every kind there is, in the catalog's order. */
 export const HOOK_KINDS = HOOK_CATALOG.map((h) => h.kind) as readonly HookKind[];
+/** The patch limits for a hook that is big by nature: at its peak, and on average over the take (per cent of the picture). */
+export const HOOK_WIDE = { max_share_pct: 55, max_mean_pct: 35 };
+export const isWide = (kind: unknown): boolean => !!(hookEntry(kind) as HookEntry | undefined)?.wide;
 /** The hooks "Surprise me" chooses among: every hook but the ones made only when picked. */
 export const SURPRISE_KINDS = (HOOK_CATALOG as readonly HookEntry[]).filter((h) => !h.picked_only).map((h) => h.kind) as readonly HookKind[];
 const BY_KIND = new Map<string, HookEntry>(HOOK_CATALOG.map((h) => [h.kind, h]));

@@ -19,7 +19,7 @@
 // What a person does not pay for is carried by the price of the hooks that are made (clip-studio-engines.ts).
 import type { Express } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { cleanKinds, sceneOf, type HookKind, type HookScene } from "./clip-hook-rules.js";
+import { cleanKinds, isWide, sceneOf, type HookKind, type HookScene } from "./clip-hook-rules.js";
 import { costUsd, credits as hookCredits, routeFor } from "./clip-studio-engines.js";
 import { RecastError } from "./studio-recast.js";
 import type { PlanLike } from "./studio-pricing.js";
@@ -172,7 +172,7 @@ export async function runClipHookPack(sb: SupabaseClient, deps: PackDeps, job: J
           const pick = chooseEvent(p, ideas, items.map((i) => i.kind));
           if (!pick) throw new ClipHookError("hook_no_sky", picks ? "none of the hooks you picked fits this clip" : "no hook fits this clip");
           const clip = await load(sb, u, assetId);
-          const input: HookInput = { asset_id: clip.asset.id, project_id: clip.project.id, event: pick.event, sound: pick.sound, zone: ideas.zone, title: clip.title, from_ideas: p.mode !== "own", scene: ideas.scene ?? "sky" };
+          const input: HookInput = { asset_id: clip.asset.id, project_id: clip.project.id, event: pick.event, sound: pick.sound, zone: ideas.zone, title: clip.title, from_ideas: p.mode !== "own", scene: ideas.scene ?? "sky", ...(pick.kind !== "own" && isWide(pick.kind) ? { wide: true } : {}) };
           cur = { asset_id: assetId, input, kind: pick.kind, swapped: pick.swapped, scene: ideas.scene ?? "sky" };
           await save({ looks, cur });
         }
