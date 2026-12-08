@@ -229,9 +229,29 @@ export async function skillUgcView(sb: SupabaseClient, skill: SkillRow, u: strin
     const m = await sb.from("studio_skill_members").select("user_id", { count: "exact", head: true }).eq("skill_id", skill.id).eq("status", "active");
     const v = await sb.from("studio_jobs").select("id", { count: "exact", head: true }).eq("tool", "ugc_video").eq("status", "done").contains("options", { skill_id: skill.id });
     out.creators = m.count ?? 0; out.videos = v.count ?? 0; out.can_make = canMake;
+    out.spent_month = await ownerSpentThisMonth(sb, skill.id);
   }
   return out;
 }
+/** What the owner's credits paid this calendar month (UTC, as the limit counts) for creators' videos with this skill:
+ *  the jobs that carry a payer (only a creator's video the owner pays for does), less any that failed (refunded). */
+export async function ownerSpentThisMonth(sb: SupabaseClient, skillId: string, now = new Date()): Promise<number> {
+  const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
+  const j = await sb.from("studio_jobs").select("credits_reserved,status,payer_id").eq("tool", "ugc_video").contains("options", { skill_id: skillId })
+    .gte("created_at", start).limit(5000);
+  if (j.error) return 0;
+  return (j.data ?? []).filter((r: any) => r.payer_id && ["queued", "running", "done"].includes(r.status)).reduce((n: number, r: any) => n + (Number(r.credits_reserved) || 0), 0);
+}
+/** Who pays for a creator's video, as the owner set it: "owner" (their credits, optionally up to a monthly limit per
+ *  creator) or "creator" (each creator's own plan). The limit is never below one video's price. */
+export function cleanPayer(b: any, price: number): { payer: "owner" | "creator"; cap: number | null } | null {
+  if (b?.payer !== "owner" && b?.payer !== "creator") return null;
+  if (b.payer === "creator" || b.cap == null || b.cap === "") return { payer: b.payer, cap: null };
+  const n = Math.round(Number(b.cap));
+  if (!Number.isFinite(n) || n < Math.max(1, price) || n > 1_000_000) return null;
+  return { payer: "owner", cap: n };
+}
+
 /** The skills shared with this creator (their ids). */
 export async function skillsSharedWith(sb: SupabaseClient, u: string): Promise<string[]> {
   const m = await sb.from("studio_skill_members").select("skill_id").eq("user_id", u).eq("status", "active").limit(100);
@@ -436,15 +456,33 @@ export function registerUgcSkills(app: Express, h: { sbFn: () => SupabaseClient;
     const u = h.requireUser(req, res); if (!u) return;
     try {
       const sb = h.sbFn(), skill = await ownSkill(req, sb, u);
-      const payer = req.body?.payer === "creator" ? "creator" : "owner";
-      const capRaw = req.body?.cap, cap = payer === "owner" && capRaw != null && capRaw !== "" ? Math.max(0, Math.min(1_000_000, Math.round(Number(capRaw) || 0))) : null;
-      const up = await sb.from("studio_skills").update({ ugc_payer: payer, ugc_cap: cap }).eq("id", skill.id);
-      if (up.error) throw up.error;
+      // who pays is its own setting now (POST .../payer); a page from before Dec 7 2026 still sends it with the link
+      if (req.body?.payer != null) {
+        const set = cleanPayer(req.body, ugcCredits(env));
+        if (set) { const up = await sb.from("studio_skills").update({ ugc_payer: set.payer, ugc_cap: set.cap }).eq("id", skill.id); if (up.error) throw up.error; }
+      }
+      const pay = await sb.from("studio_skills").select("ugc_payer,ugc_cap").eq("id", skill.id).maybeSingle();
+      const payer = pay.data?.ugc_payer ?? "owner", cap = pay.data?.ugc_cap ?? null;
       const token = randomBytes(18).toString("base64url"), expires = new Date(Date.now() + SKILL_UGC.invite_days * 864e5).toISOString();
       const ins = await sb.from("studio_skill_invites").insert({ skill_id: skill.id, token_hash: createHash("sha256").update(token).digest("hex"), created_by: u, expires_at: expires, uses_left: SKILL_UGC.invite_uses });
       if (ins.error) throw ins.error;
       const appUrl = String(env.STUDIO_APP_URL || "https://app.clone8.io").replace(/\/+$/, "");
       res.json({ url: `${appUrl}/#studio/join?code=${token}`, expires_at: expires, payer, cap });
+    } catch (e) { fail(res, e); }
+  });
+
+  // Who pays for the videos creators make with this skill (owner, Dec 7 2026: "the person that makes it chooses if they
+  // pay for people that use the skill or not"). Takes effect on the next video; nothing made before changes.
+  app.post("/api/studio/skills/:slug/payer", async (req, res) => {
+    const u = h.requireUser(req, res); if (!u) return;
+    try {
+      const sb = h.sbFn(), skill = await ownSkill(req, sb, u);
+      const set = cleanPayer(req.body, ugcCredits(env));
+      if (!set) throw new UgcError("payer_invalid", `Pick who pays. A monthly limit is at least ${ugcCredits(env)} credits (one video).`, 400);
+      const up = await sb.from("studio_skills").update({ ugc_payer: set.payer, ugc_cap: set.cap }).eq("id", skill.id);
+      if (up.error) throw up.error;
+      recordEvent({ user_id: u, kind: "feature", name: "ugc_skill_payer", props: { skill: skill.slug, payer: set.payer, cap: set.cap } });
+      res.json({ ...set, spent_month: await ownerSpentThisMonth(sb, skill.id) });
     } catch (e) { fail(res, e); }
   });
 

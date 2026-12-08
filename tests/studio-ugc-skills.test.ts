@@ -47,6 +47,7 @@ function db(seed: Record<string, any[]>) {
         eq: (k: string, v: any) => { filters.push((r) => r[k] === v); return q; },
         neq: (k: string, v: any) => { filters.push((r) => r[k] !== v); return q; },
         in: (k: string, v: any[]) => { filters.push((r) => v.includes(r[k])); return q; },
+        gte: (k: string, v: any) => { filters.push((r) => r[k] >= v); return q; },
         contains: (k: string, v: any) => { filters.push((r) => Object.entries(v).every(([a, b]) => r[k]?.[a] === b)); return q; },
         order: () => q, limit: () => q,
         update: (p: any) => { op = "update"; patch = p; return q; },
@@ -225,6 +226,38 @@ test("invite and join: the owner makes a link and says who pays; a creator joins
   s.t.studio_skill_invites[0].expires_at = new Date(Date.now() - 1000).toISOString();
   const late = await serve(s, STRANGER, {}, false);
   try { assert.equal((await late.post("/api/studio/skills/join", { code })).json.error, "invite_expired"); } finally { late.close(); }
+});
+
+test("who pays: the owner chooses (their credits, with or without a monthly limit, or each creator's); only the owner; the link no longer changes it", async () => {
+  const s = db(seed());
+  const own = await serve(s, OWNER);
+  try {
+    let r = await own.post("/api/studio/skills/clone8-clipping/payer", { payer: "creator", cap: 500 });
+    assert.equal(r.status, 200, JSON.stringify(r.json)); assert.equal(s.t.studio_skills[0].ugc_payer, "creator"); assert.equal(s.t.studio_skills[0].ugc_cap, null, "no limit when creators pay");
+    r = await own.post("/api/studio/skills/clone8-clipping/payer", { payer: "owner", cap: null });
+    assert.equal(s.t.studio_skills[0].ugc_payer, "owner"); assert.equal(s.t.studio_skills[0].ugc_cap, null, "the owner pays, no limit");
+    r = await own.post("/api/studio/skills/clone8-clipping/payer", { payer: "owner", cap: 400 });
+    assert.equal(r.json.cap, 400); assert.equal(s.t.studio_skills[0].ugc_cap, 400);
+    assert.equal((await own.post("/api/studio/skills/clone8-clipping/payer", { payer: "owner", cap: 5 })).json.error, "payer_invalid", "a limit below one video is refused");
+    assert.equal((await own.post("/api/studio/skills/clone8-clipping/payer", { payer: "someone" })).status, 400);
+    assert.equal(s.t.studio_skills[0].ugc_cap, 400, "a refused change changes nothing");
+    // a link made now leaves who pays alone
+    const inv = await own.post("/api/studio/skills/clone8-clipping/invite", {});
+    assert.equal(inv.status, 200); assert.equal(inv.json.payer, "owner"); assert.equal(inv.json.cap, 400); assert.equal(s.t.studio_skills[0].ugc_cap, 400);
+  } finally { own.close(); }
+  const c = await serve(s, CREATOR, {}, false);
+  try { assert.equal((await c.post("/api/studio/skills/clone8-clipping/payer", { payer: "creator" })).status, 403); } finally { c.close(); }
+  assert.equal(s.t.studio_skills[0].ugc_payer, "owner");
+});
+
+test("what the owner paid this month: creators' videos on the owner's credits, not failed ones, not their own, not last month", async () => {
+  const now = new Date(), month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 2)).toISOString(), before = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 20)).toISOString();
+  const job = (o: any) => ({ tool: "ugc_video", options: { skill_id: SKILL }, credits_reserved: 20, payer_id: OWNER, status: "done", created_at: month, ...o });
+  const s = db(seed({ studio_jobs: [job({ id: "a" }), job({ id: "b", status: "running" }), job({ id: "c", status: "failed" }), job({ id: "d", payer_id: null }), job({ id: "e", created_at: before }), job({ id: "f", options: { skill_id: "other" } })], studio_skill_members: [{ skill_id: SKILL, user_id: CREATOR, role: "creator", status: "active" }] }));
+  const v: any = await skillUgcView(s.sb, s.t.studio_skills[0], OWNER, { admin: true, env: ON });
+  assert.equal(v.spent_month, 40);
+  const cv: any = await skillUgcView(s.sb, s.t.studio_skills[0], CREATOR, { admin: false, env: ON });
+  assert.equal(cv.role, "creator"); assert.equal(cv.spent_month, undefined, "a creator never sees the owner's spending");
 });
 
 test("make: a creator's video goes to the skill's job function (the owner pays); a stranger cannot; the owner's empty wallet is said plainly", async () => {
