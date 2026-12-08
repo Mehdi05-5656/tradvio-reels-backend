@@ -42,7 +42,7 @@ test("auth email: sign-in email carries the code (subject too) and Supabase's ow
 });
 
 test("auth email: signup, recovery, invite and notices each get their own words", () => {
-  assert.match(buildAuthEmails(payload("signup"), SB)[0].text, /Confirm your email/);
+  assert.match(buildAuthEmails(payload("signup"), SB)[0].text, /confirm your email/);
   assert.match(buildAuthEmails(payload("signup"), SB)[0].html, /type=signup/);
   assert.match(buildAuthEmails(payload("recovery"), SB)[0].subject, /305805/);
   assert.doesNotMatch(buildAuthEmails(payload("invite"), SB)[0].text, /305805/, "invites have no code to type");

@@ -50,20 +50,45 @@ export function verifyLink(supabaseUrl: string, tokenHash: string, type: string,
   return `${supabaseUrl.replace(/\/+$/, "")}/auth/v1/verify?${q.toString()}`;
 }
 
-const FOOTER = ["You got this because someone asked to sign in to Clone8 with this address. If it was not you, ignore it: nothing happens without the code or the link."];
+// The code email (owner, Dec 8 2026: "the focal point should be the code, no need for all these extra words"). One
+// short heading, the code large in its own box, one line on where to type it, a quiet link for this device, one line of
+// small print. Light and dark: colours are inline (light) plus classes that Apple Mail, iOS Mail and Outlook switch to
+// dark ([data-ogsc]/[data-ogsb] for Outlook's own rewrite); Gmail ignores both and inverts the light colours itself, so
+// the light palette has no colour-on-colour except the code box, which reads either way. No images, no tracking.
+const L = { bg: "#f4f5f7", card: "#ffffff", line: "#e5e7eb", head: "#0b1220", text: "#4b5563", mute: "#8a93a0", accent: "#0e8a7b", box: "#f1f5f4", boxLine: "#d7e6e2" };
+const D = { bg: "#0b0d12", card: "#14171f", line: "#262b38", head: "#f4f6f8", text: "#b8c0cb", mute: "#7d8693", accent: "#3ddccb", box: "#0f2724", boxLine: "#1e4a44" };
+const dark = (pre: string) => `${pre} .a-bg{background:${D.bg} !important}${pre} .a-card{background:${D.card} !important;border-color:${D.line} !important}${pre} .a-head{color:${D.head} !important}${pre} .a-text{color:${D.text} !important}${pre} .a-mute{color:${D.mute} !important}${pre} .a-link{color:${D.accent} !important}${pre} .a-box{background:${D.box} !important;border-color:${D.boxLine} !important}${pre} .a-code{color:${D.head} !important}`;
+const CSS = `:root{color-scheme:light dark;supported-color-schemes:light dark}@media (prefers-color-scheme:dark){${dark("")}}${dark("[data-ogsc]")}${dark("[data-ogsb]")}@media (max-width:480px){.a-pad{padding:30px 22px 28px !important}.a-code{font-size:38px !important;letter-spacing:8px !important}}`;
+const escH = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 function codeEmail(o: { to: string; userId: string | null; kind: string; subject: string; heading: string; lead: string; code?: string; link?: string; button: string; preheader: string }): AuthMail {
   const code = (o.code ?? "").trim();
-  const paragraphs = [o.lead];
-  const rows = code ? [{ label: "Your code", value: code }] : undefined;
-  if (code) paragraphs.push(`On another phone or computer? Type this code where you asked for it: ${code}`);
-  const r = renderEmail({
-    preheader: o.preheader, eyebrow: "Clone8", heading: o.heading, paragraphs, rows,
-    button: o.link ? { label: o.button, url: o.link } : undefined,
-    note: "The code and the link work once, for one hour.",
-    footer: FOOTER,
-  });
-  return { to: o.to, subject: o.subject, text: r.text, html: r.html, kind: o.kind, userId: o.userId };
+  const ignore = "Didn't ask for this? You can ignore this email.";
+  const text = [o.heading, ...(code ? [code] : []), o.lead, ...(o.link ? [`${o.button}: ${o.link}`] : []), ignore].join("\n\n");
+  const font = "-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif";
+  const mono = "'SF Mono',SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace";
+  const codeBlock = code
+    ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:22px 0 18px"><tr><td align="center" class="a-box" style="background:${L.box};border:1px solid ${L.boxLine};border-radius:16px;padding:22px 12px"><div class="a-code" style="font-family:${mono};font-size:44px;line-height:1;font-weight:700;letter-spacing:12px;padding-left:12px;color:${L.head}">${escH(code)}</div></td></tr></table>`
+    : "";
+  const link = o.link
+    ? (code
+      ? `<p class="a-mute" style="margin:0;font-size:14px;line-height:1.5;color:${L.mute}">On this device? <a href="${escH(o.link)}" class="a-link" style="color:${L.accent};font-weight:600;text-decoration:none">${escH(o.button)}&nbsp;&rarr;</a></p>`
+      : `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:22px 0 4px"><tr><td style="border-radius:12px;background:${L.accent}"><a href="${escH(o.link)}" style="display:inline-block;padding:14px 26px;font-family:${font};font-size:15px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:12px">${escH(o.button)}&nbsp;&rarr;</a></td></tr></table>`)
+    : "";
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="supported-color-schemes" content="light dark"><title>${escH(o.subject)}</title><style>${CSS}</style></head>
+<body class="a-bg" style="margin:0;padding:0;background:${L.bg}">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0">${escH(o.preheader)}&#8199;&#847;&#8199;&#847;&#8199;&#847;&#8199;&#847;&#8199;&#847;&#8199;&#847;</div>
+<table role="presentation" class="a-bg" width="100%" cellpadding="0" cellspacing="0" style="background:${L.bg}"><tr><td align="center" style="padding:36px 12px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:460px">
+<tr><td align="center" class="a-head" style="padding:0 0 18px;font-family:${font};font-size:22px;font-weight:800;letter-spacing:-0.6px;color:${L.head}">clone<span class="a-link" style="color:${L.accent}">8</span></td></tr>
+<tr><td align="center" class="a-card a-pad" style="background:${L.card};border:1px solid ${L.line};border-radius:20px;padding:36px 32px 32px;font-family:${font};text-align:center">
+<h1 class="a-head" style="margin:0;font-size:22px;line-height:1.3;font-weight:700;letter-spacing:-0.3px;color:${L.head}">${escH(o.heading)}</h1>
+${codeBlock}<p class="a-text" style="margin:${code ? "0 0 22px" : "12px 0 0"};font-size:15px;line-height:1.55;color:${L.text}">${escH(o.lead)}</p>
+${link}
+</td></tr>
+<tr><td align="center" class="a-mute" style="padding:18px 16px 0;font-family:${font};font-size:12px;line-height:1.6;color:${L.mute}">${escH(ignore)}</td></tr>
+</table></td></tr></table></body></html>`;
+  return { to: o.to, subject: o.subject, text, html, kind: o.kind, userId: o.userId };
 }
 
 /** The email(s) for one hook call. Throws "auth_email_bad_payload" when there is nothing to send to. */
@@ -75,8 +100,8 @@ export function buildAuthEmails(p: AuthEmailPayload, supabaseUrl: string): AuthM
     // Supabase's names are swapped (its docs): token + token_hash_new go to the current address, token_new + token_hash to the new one
     const out: AuthMail[] = [];
     const newTo = String(p.user?.new_email ?? "").trim();
-    if (to && d.token_hash_new) out.push(codeEmail({ to, userId, kind: "auth_email_change", subject: "Confirm your Clone8 email change", heading: "Confirm your email change", lead: `Someone asked to change this account's email to ${newTo || "a new address"}. Confirm it from this address.`, code: d.token, link: link(d.token_hash_new), button: "Confirm the change", preheader: "Confirm your email change" }));
-    if (newTo && d.token_hash) out.push(codeEmail({ to: newTo, userId, kind: "auth_email_change", subject: "Confirm your new Clone8 email", heading: "Confirm your new email", lead: "Confirm this address for your Clone8 account.", code: d.token_new || d.token, link: link(d.token_hash), button: "Confirm this email", preheader: "Confirm your new email" }));
+    if (to && d.token_hash_new) out.push(codeEmail({ to, userId, kind: "auth_email_change", subject: "Confirm your Clone8 email change", heading: "Confirm your email change", lead: `Enter this code to change your email to ${newTo || "a new address"}.`, code: d.token, link: link(d.token_hash_new), button: "Confirm the change", preheader: "Confirm your email change" }));
+    if (newTo && d.token_hash) out.push(codeEmail({ to: newTo, userId, kind: "auth_email_change", subject: "Confirm your new Clone8 email", heading: "Confirm your new email", lead: "Enter this code to confirm this address for your Clone8 account.", code: d.token_new || d.token, link: link(d.token_hash), button: "Confirm this email", preheader: "Confirm your new email" }));
     if (!out.length) throw new Error("auth_email_bad_payload");
     return out;
   }
@@ -86,19 +111,19 @@ export function buildAuthEmails(p: AuthEmailPayload, supabaseUrl: string): AuthM
   switch (type) {
     case "magiclink":
     case "email":
-      return [codeEmail({ to, userId, kind: "auth_sign_in", subject: subj("Your Clone8 sign-in link"), heading: "Sign in to Clone8", lead: "Tap the button to sign in on this device, or type the code on the device where you asked for it.", code, link: link(d.token_hash, type === "email" ? "magiclink" : type), button: "Sign in", preheader: code ? `Your code is ${code}` : "Your sign-in link" })];
+      return [codeEmail({ to, userId, kind: "auth_sign_in", subject: subj("Your Clone8 sign-in link"), heading: "Your Clone8 sign-in code", lead: "Enter it where you asked to sign in. It works once, for 1 hour.", code, link: link(d.token_hash, type === "email" ? "magiclink" : type), button: "Sign in with a link", preheader: code ? `Your code is ${code}` : "Your sign-in link" })];
     case "signup":
-      return [codeEmail({ to, userId, kind: "auth_signup", subject: subj("Confirm your Clone8 email"), heading: "Confirm your email", lead: "Tap the button to confirm your email and start making, or type the code on the device where you signed up.", code, link: link(d.token_hash), button: "Confirm and start", preheader: code ? `Your code is ${code}` : "Confirm your email" })];
+      return [codeEmail({ to, userId, kind: "auth_signup", subject: subj("Confirm your Clone8 email"), heading: "Your Clone8 code", lead: "Enter it where you signed up to confirm your email. It works once, for 1 hour.", code, link: link(d.token_hash), button: "Confirm with a link", preheader: code ? `Your code is ${code}` : "Confirm your email" })];
     case "invite":
-      return [codeEmail({ to, userId, kind: "auth_invite", subject: "You're invited to Clone8", heading: "You're invited to Clone8", lead: "Tap the button to accept and set up your account.", code: undefined, link: link(d.token_hash), button: "Accept the invitation", preheader: "Accept your invitation" })];
+      return [codeEmail({ to, userId, kind: "auth_invite", subject: "You're invited to Clone8", heading: "You're invited to Clone8", lead: "Accept to set up your account.", code: undefined, link: link(d.token_hash), button: "Accept the invitation", preheader: "Accept your invitation" })];
     case "recovery":
-      return [codeEmail({ to, userId, kind: "auth_recovery", subject: subj("Reset your Clone8 password"), heading: "Reset your password", lead: "Tap the button to sign in and choose a new password, or type the code on the device where you asked for it.", code, link: link(d.token_hash), button: "Reset my password", preheader: code ? `Your code is ${code}` : "Reset your password" })];
+      return [codeEmail({ to, userId, kind: "auth_recovery", subject: subj("Reset your Clone8 password"), heading: "Your password reset code", lead: "Enter it where you asked to reset your password. It works once, for 1 hour.", code, link: link(d.token_hash), button: "Reset with a link", preheader: code ? `Your code is ${code}` : "Reset your password" })];
     case "reauthentication":
-      return [codeEmail({ to, userId, kind: "auth_reauth", subject: subj("Your Clone8 code"), heading: "Confirm it's you", lead: "Type this code to confirm the change you asked for.", code, link: undefined, button: "", preheader: code ? `Your code is ${code}` : "Your code" })];
+      return [codeEmail({ to, userId, kind: "auth_reauth", subject: subj("Your Clone8 code"), heading: "Your Clone8 code", lead: "Enter it to confirm the change you asked for. It works once, for 1 hour.", code, link: undefined, button: "", preheader: code ? `Your code is ${code}` : "Your code" })];
     default: {
       // the "…_notification" notices (password changed, identity linked…), sent only if switched on in Supabase
       const what = type.replace(/_notification$/, "").replace(/_/g, " ").trim() || "account change";
-      const r = renderEmail({ preheader: `Your Clone8 account: ${what}`, eyebrow: "Clone8", heading: "A change to your account", paragraphs: [`Your Clone8 account had this change: ${what}.`, "If it was not you, reply to this email and we will help."], footer: FOOTER });
+      const r = renderEmail({ preheader: `Your Clone8 account: ${what}`, eyebrow: "Clone8", heading: "A change to your account", paragraphs: [`Your Clone8 account had this change: ${what}.`, "If it was not you, reply to this email and we will help."] });
       return [{ to, subject: "A change to your Clone8 account", text: r.text, html: r.html, kind: "auth_notice", userId }];
     }
   }
