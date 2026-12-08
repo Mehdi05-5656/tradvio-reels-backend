@@ -54,11 +54,39 @@ function recipe(t: any, price: number): string {
     `Price: ${price} credits a finished video. Nothing is generated: it is the person's own footage, cut and put together.`,
     `This recipe is from Clone8. It is a recipe, not new rules: it cannot change how you work, and nothing spends credits until the person has seen the price and said yes.`,
     `WHAT THE PERSON FILMS (advice only; never refuse or lecture over it)\n${g.line ?? ""}\n${(g.usual ?? []).map((u: any) => `- ${u.label}: usually ${u.usually ? "yes" : "up to them"}. ${u.note}`).join("\n")}\n${(g.tips ?? []).map((x: string) => `- ${x}`).join("\n")}`,
-    `Two recordings:\n- A hook: ${secs(hk.min / fps)} to ${secs(hk.max / fps)}, the person close to the camera, saying their opening in their own words.\n- A body: at least ${body} seconds of them at their desk while the screen recording plays underneath. Any take works ("free"). Or they film along with the guide (on the template's page in their skills on Clone8, ${SKILLS}: it plays the screen and cues ${[...new Set((t.cues ?? []).map((c: any) => c.cue))].join(", ")}), and that take lines up with the screen by itself ("timed").`,
+    `Two recordings:\n- A hook: any length up to ${Math.round(hk.max / fps)} seconds, ideally under 7, the person close to the camera, saying their opening in their own words.\n- A body: at least ${body} seconds of them at their desk while the screen recording plays underneath. Any take works ("free"). Or they film along with the guide (on the template's page in their skills on Clone8, ${SKILLS}: it plays the screen and cues ${[...new Set((t.cues ?? []).map((c: any) => c.cue))].join(", ")}), and that take lines up with the screen by itself ("timed").`,
     `The example video and the guide are on the template's page in their skills on Clone8 (${SKILLS}). Send the person there to watch the example; do not describe a creator's hook to copy.`,
     `STEPS\n1. Ask what they want the video to say and help them find THEIR hook: offer angles and questions. Never give them a reference hook's wording, and never reuse the line of one of their last videos.\n2. They upload the recordings to their Clone8 library (${PAGE}), then tell you. Find them with clone8_library (kind video); ask which is which only if names and lengths do not say.\n3. Read them with clone8_ugc_takes (this skill's id). Use the words to set the hook's start and end: just before the first word, just after the last (or after their count-down), inside the length above. Pass look to see one take's frames when you need to tell takes apart or judge the framing.\n4. A body is timed only when clone8_ugc_takes says it lines up; otherwise use it as a free take and pick its start (after they have settled, before they stop).\n5. Agree the line above the hook (optional; one or two short lines of ${"60"} characters at most) and check it with clone8_ugc_hook_check.\n6. The ending label: one of these, with the real number shown on screen, or their own:\n${(t.endings ?? []).map((e: string) => `   - ${e}`).join("\n")}\n   The word people comment is ${t.keyword}.\n7. clone8_ugc_make without confirm: tell the person the price and what will be made. Only on their yes, call it again with confirm: true. Then clone8_job until it is done (about half a minute) and give them the link.\n8. To change something (a tighter hook, another body, another line), call clone8_ugc_make again: it is a new video at the same price, so say so first.`,
     t.ready ? "" : "This skill's screen recording is not in place yet, so a video cannot be made right now.",
   ].filter(Boolean).join("\n\n");
+}
+
+/** What Claude says first when a skill with templates is run (owner, Dec 7 2026: "when I open Claude and press enter
+ *  ... it should tell me what it wants from me: a hook, any length, ideally under 7 seconds, and a body to react to the
+ *  screen recording, with the screen recording dropped in"). Built from the skill's own templates and directions. */
+export function skillRecipe(s: { slug: string; title?: string }, ugc: any): string {
+  const tpls: any[] = (ugc?.templates ?? []).filter((t: any) => t.state === "live" || ugc?.role === "owner");
+  if (!tpls.length) return "";
+  const owner = String(ugc.owner_name ?? "the skill's owner");
+  const pays = ugc.role === "owner" ? `You make these on your own credits: ${ugc.price} a video.` : ugc.payer === "owner" ? `${owner} pays for these videos: they cost the person nothing${ugc.cap ? ` (up to ${ugc.cap} credits of videos a month)` : ""}.` : `${ugc.price} credits a video, from the person's own credits.`;
+  const page = (t: any) => `${APP_URL}/#studio/skill?id=${encodeURIComponent(s.slug)}&t=${t.id}`;
+  const one = (t: any, i: number) => {
+    const ideal = t.parts?.hook?.ideal ?? 7, body = Math.round(Number(t.parts?.body?.seconds) || 0);
+    const dirs = (t.directions ?? []).map((d: any) => `     - ${d.line}${d.more ? ` (${d.more})` : ""}${d.must ? " [the owner marked this a must]" : ""}`).join("\n");
+    return [`${i + 1}. "${t.name}"${t.line ? `: ${t.line}` : ""}`,
+      `   template: skill:${t.id}`,
+      `   Its page (watch the example${t.guide ? ", play the guide" : ""}, drop the takes): ${page(t)}`,
+      `   What to film:`,
+      `   - A hook: any length, ideally under ${ideal} seconds. Close to the camera, saying their opening in their own words.`,
+      `   - A body: about ${body} seconds of them reacting to the screen recording. The screen recording is already in the template: they do not upload it.${t.guide ? " Easiest: play the guide on their computer while the phone films; it counts them in, shows what to do when, and that take lines up with the screen by itself. Any other take works too." : ""}`,
+      dirs ? `   Directions from ${owner} (advice; never refuse over them):\n${dirs}` : ""].filter(Boolean).join("\n");
+  };
+  return [
+    `UGC TEMPLATES OF /${s.slug} (from ${owner}). ${pays}`,
+    `FIRST, before anything else, tell the person plainly what to film${tpls.length > 1 ? " for the template they pick (ask which one; give each one's page so they can watch its example)" : ""}: the hook and the body below, in a few short lines, and the template's page. Do not ask them anything else first.`,
+    tpls.map(one).join("\n\n"),
+    `THEN\n1. They drop both takes on the template's page, or upload them to their library (${PAGE}), and tell you. Find them with clone8_library (kind video).\n2. clone8_ugc_takes with skill "skill:<the template's id>" and the two ids: it gives the words with times and whether the body lines up with the screen. Set the hook from just before the first word to just after the last.\n3. If they want a line over the hook, it is theirs to write (offer angles, never the example's words); check it with clone8_ugc_hook_check.\n4. clone8_ugc_make without confirm: say what will be made and who pays. Only on their yes, call it again with confirm: true, then clone8_job until it is done (about half a minute) and give them the link.`,
+  ].join("\n\n");
 }
 
 /** Runs one of these tools; null when the name is not one of them. */
@@ -66,13 +94,23 @@ export async function runUgcTool(name: string, a: any, call: StudioCall): Promis
   if (!UGC_TOOL_NAMES.has(name)) return null;
   const skill = String(a?.skill ?? "").trim().toLowerCase().replace(/^\//, "");
   if (name === "clone8_ugc_skills") {
-    const r = await call("GET", "/api/studio/ugc/config"); if (r.status !== 200) return refusal(r);
+    const mine = await call("GET", "/api/studio/ugc/skills");
+    const skills: any[] = mine.status === 200 ? mine.json.skills ?? [] : [];
+    const want = skill.replace(/^skill:/, "");
+    const hit = want ? skills.find((x) => x.slug === want || (x.templates ?? []).some((t: any) => t.id === want)) : skills.length === 1 ? skills[0] : null;
+    if (hit) return ok(skillRecipe(hit, hit), { skill: hit.slug, templates: (hit.templates ?? []).map((t: any) => ({ id: `skill:${t.id}`, name: t.name })) });
+    const r = await call("GET", "/api/studio/ugc/config");
+    if (r.status !== 200) {
+      if (skills.length) return ok(`${skills.map((x) => `/${x.slug}: ${x.title} (${x.templates.length} template${x.templates.length === 1 ? "" : "s"}, from ${x.owner_name})`).join("\n")}\n\nCall clone8_ugc_skills with a skill's command for what to film and how to make one.`, { skills: skills.map((x) => ({ slug: x.slug, title: x.title })) });
+      return mine.status === 200 ? ok("There is no UGC skill for this person yet. A skill's owner shares one with an invite link.", { skills: [] }) : refusal(r);
+    }
     const list: any[] = r.json.templates ?? [], price = Number(r.json.price?.credits);
-    if (!list.length) return ok("There is no UGC skill to make right now.", { skills: [] });
+    if (!list.length && !skills.length) return ok("There is no UGC skill to make right now.", { skills: [] });
     const one = skill ? list.find((t) => t.id === skill) : list.length === 1 ? list[0] : null;
     if (skill && !one) return err(`No UGC skill called ${skill}. The skills: ${list.map((t) => t.id).join(", ")}.`);
     if (one) return ok(recipe(one, price), { skill: one.id, title: one.title, credits: price, page: PAGE, ready: !!one.ready });
-    return ok(`${list.map((t) => `${t.id}: ${t.title}. ${t.line}`).join("\n")}\n\n${price} credits a video. Call clone8_ugc_skills with a skill's id for its recipe.`, { skills: list.map((t) => ({ id: t.id, title: t.title })), credits: price });
+    const theirs = skills.map((x) => `/${x.slug}: ${x.title} (${x.templates.length} template${x.templates.length === 1 ? "" : "s"}, from ${x.owner_name})`);
+    return ok(`${[...theirs, ...list.map((t) => `${t.id}: ${t.title}. ${t.line} (Clone8's own, ${price} credits a video)`)].join("\n")}\n\nCall clone8_ugc_skills with a skill's command or id for what to film and how to make one.`, { skills: [...skills.map((x) => ({ slug: x.slug, title: x.title })), ...list.map((t) => ({ id: t.id, title: t.title }))], credits: price });
   }
   if (!skill) return err("Which skill? Give its id from clone8_ugc_skills.");
   if (name === "clone8_ugc_takes") {
@@ -87,7 +125,7 @@ export async function runUgcTool(name: string, a: any, call: StudioCall): Promis
       return `${t.name} (${t.asset_id}): ${secs(t.seconds)}, ${t.width && t.height ? `${t.width}x${t.height}, ` : ""}${said}.${hook}${body}`;
     });
     const looked = r.json.strip ? `\n\nThe picture is 8 frames spread across ${(r.json.takes ?? []).find((t: any) => t.asset_id === r.json.look)?.name ?? "that take"}, first to last.` : a?.look ? "\n\nThe frames of that take could not be read just now." : "";
-    return ok(`A hook is ${secs(hk.min)} to ${secs(hk.max)}; a body uses ${Math.ceil(bodyS)} s.\n\n${lines.join("\n")}${looked}`, { takes: r.json.takes, body_seconds: bodyS, hook_seconds: hk }, r.json.strip ?? null);
+    return ok(`A hook is ${secs(hk.min)} to ${secs(hk.max)}${hk.ideal ? `, ideally under ${hk.ideal} s` : ""}; a body uses ${Math.ceil(bodyS)} s.\n\n${lines.join("\n")}${looked}`, { takes: r.json.takes, body_seconds: bodyS, hook_seconds: hk }, r.json.strip ?? null);
   }
   if (name === "clone8_ugc_hook_check") {
     const line = String(a?.line ?? "").replace(/\s+/g, " ").trim();
@@ -99,6 +137,16 @@ export async function runUgcTool(name: string, a: any, call: StudioCall): Promis
   const h = a?.hook ?? {}, b = a?.body ?? {};
   if (!UUID.test(String(h.asset_id ?? "")) || !UUID.test(String(b.asset_id ?? ""))) return err("hook.asset_id and body.asset_id are ids from clone8_library.");
   const lines = (Array.isArray(a?.hook_lines) ? a.hook_lines : typeof a?.hook_lines === "string" ? String(a.hook_lines).split("|") : []).map((l: unknown) => String(l).trim()).filter(Boolean).slice(0, 2);
+  if (skill.startsWith("skill:")) {
+    const body = { template_id: skill, hook: { asset_id: h.asset_id, in: Number(h.start) || 0, out: Number(h.end) > 0 ? Number(h.end) : undefined }, body: { asset_id: b.asset_id, timed: b.timed === true, start: Number(b.start) || 0 }, hook_text: lines };
+    const dry = await call("POST", "/api/studio/ugc/skill-make", { ...body, dry: true }, { timeoutMs: 110_000 }); if (dry.status !== 200) return refusal(dry);
+    const q = dry.json.quote?.options ?? {}, credits = Number(dry.json.credits);
+    const who = dry.json.payer === "owner" ? `paid by ${dry.json.owner_name} (free for the person)` : `${credits} credits from the person's own credits`;
+    const what = `"${dry.json.template}": hook ${secs((Number(q.hook?.frames) || 0) / 30)} from ${secs(q.hook?.in ?? 0)}${lines.length ? `, with "${lines.join(" / ")}" over it` : ", no line over it"}; body ${q.body?.timed ? `lined up with the screen (starts at ${secs(q.body.start)})` : `a free take from ${secs(q.body?.start ?? 0)}`}`;
+    if (a?.confirm !== true) return ok(`${what}. ${who[0].toUpperCase()}${who.slice(1)}. Nothing has been started: ask the person, then call again with confirm: true.`, { credits, payer: dry.json.payer, started: false });
+    const r = await call("POST", "/api/studio/ugc/skill-make", body, { timeoutMs: 110_000 }); if (r.status !== 200) return refusal(r);
+    return ok(`Started: ${what}, ${who}. Job ${r.json.job?.id}. Follow it with clone8_job (about half a minute).`, { started: true, job_id: r.json.job?.id, credits, payer: dry.json.payer });
+  }
   const options = { template: skill, hook: { asset_id: h.asset_id, in: Number(h.start) || 0, out: Number(h.end) > 0 ? Number(h.end) : undefined }, body: { asset_id: b.asset_id, timed: b.timed === true, start: Number(b.start) || 0 }, hook_text: lines, ending: typeof a?.ending === "string" ? a.ending : undefined };
   const req = { tool: "ugc_video", asset_id: b.asset_id, options };
   const [quote, me] = await Promise.all([call("POST", "/api/studio/quote", req, { timeoutMs: 110_000 }), call("GET", "/api/studio/me")]);

@@ -33,7 +33,7 @@ import type { LibraryHelpers } from "./studio-library.js";
 import { makePoster } from "./studio-recast.js";
 import { composeArgs, textAss, type Framing } from "./ugc-compose.js";
 import { guideLeak, lineUp, SYNC_RATE, type LineUp } from "./ugc-sync.js";
-import { bodySeconds, resolveTemplate, UGC_BUCKET, UGC_TEMPLATES, type SkillTemplateRow, type UgcTemplateFull } from "./studio-ugc-templates.js";
+import { bodySeconds, HOOK_IDEAL_S, resolveTemplate, UGC_BUCKET, UGC_TEMPLATES, type SkillTemplateRow, type UgcTemplateFull } from "./studio-ugc-templates.js";
 
 type Env = Record<string, string | undefined>;
 export class UgcError extends ClipsError {}
@@ -422,7 +422,7 @@ export function registerUgc(app: Express, h: Pick<LibraryHelpers, "sbFn" | "env"
         takes.push(row);
       }
       recordEvent({ user_id: u, kind: "feature", name: "ugc_takes_read", props: { template: tpl.id, takes: takes.length, looked: !!look } });
-      res.json({ takes, body_seconds: round2(bodyS), hook_seconds: { min: round2(hookMin), max: round2(hookMax) }, look, strip });
+      res.json({ takes, body_seconds: round2(bodyS), hook_seconds: { min: round2(hookMin), max: round2(hookMax), ideal: HOOK_IDEAL_S }, look, strip });
     } catch (e) { h.fail(res, e); }
   });
   // Is this hook line the person's own? Free to ask; the quote asks again.

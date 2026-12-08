@@ -21,6 +21,7 @@ import { SKILL_TOOLS, runSkillTool } from "./studio-mcp-skills.js";
 import { SOCIAL_TOOLS, runSocialTool } from "./studio-mcp-social.js";
 import { UGC_TOOLS, runUgcTool } from "./studio-mcp-ugc.js";
 import { ugcEnabled, ugcOpen } from "./studio-ugc.js";
+import { skillsSharedWith } from "./studio-ugc-skills.js";
 
 type Env = Record<string, string | undefined>;
 export const mcpEnabled = (env: Env = process.env) => env.STUDIO_MCP_ENABLED === "true";
@@ -290,7 +291,8 @@ export function registerMcp(app: Express, sbFn: () => SupabaseClient, o: { env?:
     let admin: boolean | null = null; const isAdmin = async () => (admin ??= await isStudioAdmin(req, sbFn(), env));
     if (!mcpOpen(env) && !tester && !(await isAdmin())) return res.status(403).json({ error: "connector_not_open", detail: "The Clone8 connector is not open yet" });
     const byo = storyByoEnabled(env) && (storyByoOpen(env) || (await isAdmin()));
-    const ugc = ugcEnabled(env) && (ugcOpen(env) || (await isAdmin()));
+    // UGC tools: Clone8's admins until open, and anyone a skill with templates was shared with (they came by invite)
+    const ugc = ugcEnabled(env) && (ugcOpen(env) || (await isAdmin()) || (await skillsSharedWith(sbFn(), String(a.user_id)).catch(() => [] as string[])).length > 0);
     const auth = String(req.header("authorization") ?? ""); const loop = o.loopback ?? `http://127.0.0.1:${Number(env.PORT || 10000)}`;
     const call: StudioCall = async (method, path, body, co) => {
       const r = await fetchFn(`${loop}${path}`, { method, headers: { authorization: auth, "content-type": "application/json", "x-clone8-via": "mcp" }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(co?.timeoutMs ?? 30_000) });

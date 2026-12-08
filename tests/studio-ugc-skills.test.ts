@@ -260,3 +260,22 @@ test("suggest and frame: owner only; suggestions come back with pictures", async
   const c = await serve(s, CREATOR, media);
   try { assert.equal((await c.post("/api/studio/skills/clone8-clipping/frame", { template_id: T1, at: 5 })).status, 403); } finally { c.close(); }
 });
+
+test("make for the chat: price only first (who pays, nothing started), then by the template's id alone; the list of a creator's skills", async () => {
+  const s = db(seed({ studio_skill_members: [{ skill_id: SKILL, user_id: CREATOR, role: "creator", status: "active" }] }));
+  const body = { template_id: `skill:${T1}`, hook: { asset_id: HOOK, in: 0.5, out: 4.9 }, body: { asset_id: BODY, timed: false, start: 2 }, hook_text: [] };
+  const app = express(); app.use(express.json());
+  registerUgcSkills(app, { sbFn: () => s.sb, env: ON, log: () => undefined, requireUser: () => CREATOR, isOwner: async () => false }, {});
+  const srv = app.listen(0); const base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+  const go = async (m: string, p: string, b?: unknown) => { const r = await fetch(`${base}${p}`, { method: m, headers: { "content-type": "application/json" }, body: b ? JSON.stringify(b) : undefined }); return { status: r.status, json: await r.json() as any }; };
+  try {
+    const dry = await go("POST", "/api/studio/ugc/skill-make", { ...body, dry: true });
+    assert.equal(dry.status, 200, JSON.stringify(dry.json)); assert.equal(dry.json.payer, "owner"); assert.equal(dry.json.owner_name, "Mehdi"); assert.equal(dry.json.credits, 20); assert.equal(dry.json.started, false);
+    assert.equal(s.rpc.length, 0, "nothing started");
+    const real = await go("POST", "/api/studio/ugc/skill-make", body);
+    assert.equal(real.status, 200); assert.equal(s.rpc[0].name, "studio_create_skill_job"); assert.equal(real.json.payer, "owner");
+    assert.equal((await go("POST", "/api/studio/ugc/skill-make", { ...body, template_id: "skill:nope" })).status, 404);
+    const list = await go("GET", "/api/studio/ugc/skills");
+    assert.equal(list.json.skills.length, 1); assert.equal(list.json.skills[0].slug, "clone8-clipping"); assert.equal(list.json.skills[0].role, "creator"); assert.equal(list.json.skills[0].templates[0].parts.hook.ideal, 7);
+  } finally { srv.close(); }
+});

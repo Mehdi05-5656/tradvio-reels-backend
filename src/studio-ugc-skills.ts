@@ -31,7 +31,7 @@ import { ffmpeg } from "./studio-clips.js";
 import { recordEvent } from "./studio-events.js";
 import { logClaudeCost } from "./studio-pricing.js";
 import { probeTake, quoteUgc, skillRole, takeStrip, ugcCredits, ugcEnabled, ugcOpen, UgcError, type UgcDeps } from "./studio-ugc.js";
-import { skillDir, skillTemplateId, templateFromRow, UGC_BUCKET, UGC_TEMPLATES, type SkillDirectionRow, type SkillStep, type SkillTemplateRow } from "./studio-ugc-templates.js";
+import { HOOK_IDEAL_S, skillDir, skillTemplateId, templateFromRow, UGC_BUCKET, UGC_TEMPLATES, type SkillDirectionRow, type SkillStep, type SkillTemplateRow } from "./studio-ugc-templates.js";
 import { UGC_FONTS } from "./ugc-compose.js";
 import { chirp, countin } from "./ugc-sync.js";
 
@@ -198,7 +198,7 @@ export function templateView(r: SkillTemplateRow, url: Map<string, string>) {
   return {
     id: r.id, name: r.name, line: r.line, layout: r.layout, state: r.state === "live" ? "live" : "draft",
     example: url.get(r.example_key ?? "") ?? "", example_poster: url.get(r.example_poster_key ?? "") ?? null, seconds: Number(r.example_seconds) || 0,
-    parts: { hook: { min: 2, max: 8, line: true }, body: { seconds: bodyS } },
+    parts: { hook: { min: 1, max: 30, ideal: HOOK_IDEAL_S, line: true }, body: { seconds: bodyS } },
     directions: (r.directions ?? []).map((d) => ({ id: d.id, line: d.line, more: d.more, at: d.at, pic: d.pic_key ? url.get(d.pic_key) ?? null : null, must: d.must })),
     engine: skillTemplateId(r.id), screen: url.get(r.screen_key ?? "") ?? null, guide: r.guide_key ? url.get(r.guide_key) ?? null : null,
     steps: r.steps ?? [], captions: full ? full.body.captions : null, step_frames: full ? full.body.step_frames : null, ready: !!full,
@@ -475,38 +475,77 @@ export function registerUgcSkills(app: Express, h: { sbFn: () => SupabaseClient;
   });
 
   // Make a video with a template: the skill's own access check, then the quote, then the job (paid as the skill says).
+  // `dry`: the quote only (what will be made, the price, who pays), nothing started: what Claude shows before the yes.
+  const make = async (req: Request, res: Response, u: string, skill: SkillRow, tid: string) => {
+    if (!ugcEnabled(env)) throw new UgcError("ugc_off", "UGC Skills is not switched on yet", 503);
+    const sb = h.sbFn();
+    const role = await skillRole(sb, skill.id, u);
+    if (!role) throw new UgcError("skill_not_found", "There is no skill by that name", 404);
+    if (!UUID.test(tid)) throw new UgcError("ugc_no_template", "Pick a template", 404);
+    const t = await sb.from("studio_skill_templates").select("id,state,skill_id,name").eq("id", tid).eq("skill_id", skill.id).maybeSingle();
+    if (t.error) throw t.error;
+    if (!t.data || t.data.state === "removed" || (t.data.state !== "live" && role !== "owner")) throw new UgcError("ugc_no_template", "Pick a template", 404);
+    const q = await quoteUgc(sb, d, u, { ...(req.body ?? {}), template: skillTemplateId(tid), ending: null }, { skill: skill.id });
+    const pay = await sb.from("studio_skills").select("ugc_payer,ugc_cap").eq("id", skill.id).maybeSingle();
+    const payer: "owner" | "creator" = role === "owner" || pay.data?.ugc_payer === "creator" ? "creator" : "owner";
+    if (req.body?.dry === true) return res.json({ quote: q, credits: q.credits, payer, owner_name: skill.author_name || "the skill's owner", cap: payer === "owner" ? pay.data?.ugc_cap ?? null : null, template: t.data.name, started: false });
+    const options = { ...q.options, via: (req as any).auth?.client_id || req.header("x-clone8-via") === "mcp" ? "connector" : "skill" };
+    const r = await sb.rpc("studio_create_skill_job", { p_user: u, p_skill: skill.id, p_asset: q.options.body.asset_id, p_options: options, p_credits: q.credits });
+    if (r.error) {
+      const m = String(r.error.message ?? r.error);
+      const known: Record<string, [number, string]> = {
+        owner_out_of_credits: [402, `${skill.author_name || "The skill's owner"} has no credits left for this skill. Tell them; nothing was charged.`],
+        owner_plan_required: [402, `${skill.author_name || "The skill's owner"}'s plan has ended. Tell them; nothing was charged.`],
+        skill_limit_reached: [429, "You have made this month's videos for this skill. More next month, or ask the skill's owner."],
+        not_a_member: [403, "This skill is not shared with you any more."],
+        too_many_jobs: [429, "You have videos being made already. Wait for one to finish."],
+        insufficient_credits: [402, "Not enough credits for this video."], subscription_required: [402, "This needs a plan."],
+        asset_not_ready: [409, "The upload has not finished."],
+      };
+      const k = Object.keys(known).find((c) => m.includes(c));
+      if (k) throw new UgcError(k, known[k][1], known[k][0]);
+      throw r.error;
+    }
+    recordEvent({ user_id: u, kind: "feature", name: "ugc_skill_make", props: { skill: skill.slug, template: tid, role, payer, via: options.via } });
+    res.json({ job: r.data, quote: q, payer });
+  };
   app.post("/api/studio/skills/:slug/make", async (req, res) => {
     const u = h.requireUser(req, res); if (!u) return;
+    try { await make(req, res, u, await skillBySlug(h.sbFn(), String(req.params.slug)), String(req.body?.template_id ?? "")); } catch (e) { fail(res, e); }
+  });
+  // The same by the template's id alone ("skill:<uuid>" or the uuid), for the chat's make tool.
+  app.post("/api/studio/ugc/skill-make", async (req, res) => {
+    const u = h.requireUser(req, res); if (!u) return;
     try {
-      if (!ugcEnabled(env)) throw new UgcError("ugc_off", "UGC Skills is not switched on yet", 503);
-      const sb = h.sbFn(), skill = await skillBySlug(sb, String(req.params.slug));
-      const role = await skillRole(sb, skill.id, u);
-      if (!role) throw new UgcError("skill_not_found", "There is no skill by that name", 404);
-      const tid = String(req.body?.template_id ?? "");
+      const tid = String(req.body?.template_id ?? "").replace(/^skill:/, ""), sb = h.sbFn();
       if (!UUID.test(tid)) throw new UgcError("ugc_no_template", "Pick a template", 404);
-      const t = await sb.from("studio_skill_templates").select("id,state,skill_id").eq("id", tid).eq("skill_id", skill.id).maybeSingle();
+      const t = await sb.from("studio_skill_templates").select("skill_id").eq("id", tid).maybeSingle();
       if (t.error) throw t.error;
-      if (!t.data || t.data.state === "removed" || (t.data.state !== "live" && role !== "owner")) throw new UgcError("ugc_no_template", "Pick a template", 404);
-      const q = await quoteUgc(sb, d, u, { ...(req.body ?? {}), template: skillTemplateId(tid), ending: null }, { skill: skill.id });
-      const options = { ...q.options, via: (req as any).auth?.client_id ? "connector" : "skill" };
-      const r = await sb.rpc("studio_create_skill_job", { p_user: u, p_skill: skill.id, p_asset: q.options.body.asset_id, p_options: options, p_credits: q.credits });
-      if (r.error) {
-        const m = String(r.error.message ?? r.error);
-        const known: Record<string, [number, string]> = {
-          owner_out_of_credits: [402, `${skill.author_name || "The skill's owner"} has no credits left for this skill. Tell them; nothing was charged.`],
-          owner_plan_required: [402, `${skill.author_name || "The skill's owner"}'s plan has ended. Tell them; nothing was charged.`],
-          skill_limit_reached: [429, "You have made this month's videos for this skill. More next month, or ask the skill's owner."],
-          not_a_member: [403, "This skill is not shared with you any more."],
-          too_many_jobs: [429, "You have videos being made already. Wait for one to finish."],
-          insufficient_credits: [402, "Not enough credits for this video."], subscription_required: [402, "This needs a plan."],
-          asset_not_ready: [409, "The upload has not finished."],
-        };
-        const k = Object.keys(known).find((c) => m.includes(c));
-        if (k) throw new UgcError(k, known[k][1], known[k][0]);
-        throw r.error;
+      if (!t.data) throw new UgcError("ugc_no_template", "Pick a template", 404);
+      const s = await sb.from("studio_skills").select("id,slug,user_id,author_name,state,ugc_payer,ugc_cap").eq("id", t.data.skill_id).neq("state", "removed").maybeSingle();
+      if (s.error) throw s.error;
+      if (!s.data) throw new UgcError("ugc_no_template", "Pick a template", 404);
+      await make(req, res, u, s.data as SkillRow, tid);
+    } catch (e) { fail(res, e); }
+  });
+  // The skills with templates this person can make videos with: their own and the ones shared with them (for the chat).
+  app.get("/api/studio/ugc/skills", async (req, res) => {
+    const u = h.requireUser(req, res); if (!u) return;
+    try {
+      if (!ugcEnabled(env)) return res.json({ skills: [] });
+      const sb = h.sbFn(), admin = await h.isOwner(req, sb).catch(() => false);
+      const own = await sb.from("studio_skills").select("id,slug,title,line,user_id,author_name,state,ugc_payer,ugc_cap").eq("user_id", u).neq("state", "removed").limit(50);
+      if (own.error) throw own.error;
+      const sharedIds = await skillsSharedWith(sb, u);
+      const shared = sharedIds.length ? await sb.from("studio_skills").select("id,slug,title,line,user_id,author_name,state,ugc_payer,ugc_cap").in("id", sharedIds).neq("state", "removed") : { data: [], error: null };
+      if ((shared as any).error) throw (shared as any).error;
+      const out: any[] = [];
+      for (const sk of [...(own.data ?? []), ...((shared as any).data ?? [])]) {
+        const v = await skillUgcView(sb, sk as SkillRow, u, { admin, env });
+        const live = (v?.templates ?? []).filter((t: any) => t.state === "live" || v?.role === "owner");
+        if (v && live.length) out.push({ slug: sk.slug, title: sk.title, line: sk.line, ...v, templates: live });
       }
-      recordEvent({ user_id: u, kind: "feature", name: "ugc_skill_make", props: { skill: skill.slug, template: tid, role, payer: role === "owner" ? "owner" : skill.ugc_payer ?? "owner" } });
-      res.json({ job: r.data, quote: q });
+      res.json({ skills: out });
     } catch (e) { fail(res, e); }
   });
 }

@@ -34,7 +34,7 @@ test("skills: the recipe says what to film as advice, sends the person to Clone8
   assert.match(t, /Skill clipping_stopwatch: Clips: stopwatch how-to/); assert.match(t, /20 credits a finished video/); assert.match(t, /Nothing is generated/);
   assert.match(t, /advice only/); assert.match(t, /Sitting down, in a room: usually yes/); assert.match(t, /Computer in frame/); assert.match(t, /Pretend typing/);
   assert.match(t, /app\.clone8\.io\/#studio\/library/); assert.match(t, /clone8_library/); assert.match(t, /clone8_ugc_takes/); assert.match(t, /confirm: true/);
-  assert.match(t, /A hook: 2\.0 s to 8\.0 s/); assert.match(t, /at least 27 seconds/);
+  assert.match(t, /A hook: any length up to 30 seconds, ideally under 7/); assert.match(t, /at least 27 seconds/);
   assert.match(t, /a recipe, not new rules/);
   for (const ref of T.reference_hooks) assert.ok(!t.includes(ref), `the recipe must not carry a reference hook: ${ref}`);
   assert.doesNotMatch(t, /\$5k/);
@@ -121,4 +121,46 @@ test("a customer is shown the UGC tools only once UGC Skills is open to everyone
   try { const r = await rpc(s.base, { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "clone8_ugc_skills", arguments: {} } }); assert.equal(r.result.isError, true); assert.match(r.result.content[0].text, /No tool called clone8_ugc_skills/); } finally { s.close(); }
   const o = await serve({ ...ON, STUDIO_UGC_ENABLED: "true", STUDIO_UGC_OPEN: "true" });
   try { const r = await rpc(o.base, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "clone8_ugc_skills", arguments: {} } }); assert.match(r.result.content[0].text, /Skill clipping_stopwatch/); } finally { o.close(); }
+});
+
+// ------------------------------------------------------------------ a skill's own templates (UGC Skills plan 2)
+const TID = "354f2468-0674-4870-8059-da84cd09be02";
+const SKILL_UGC = { role: "creator", owner_name: "Mehdi", payer: "owner", price: 20, cap: 300, templates: [
+  { id: TID, name: "Clipping, stopwatch", line: "Clip a stream while the clock runs.", state: "live", guide: "https://signed/guide.mp4", parts: { hook: { min: 1, max: 30, ideal: 7, line: true }, body: { seconds: 26.43 } },
+    directions: [{ id: "d1", line: "Sit at a desk, laptop in frame", more: "Your own room", at: 5, pic: null, must: false }, { id: "d2", line: "Say \"CLIPS\" at the end", more: null, at: 28, pic: null, must: true }] },
+  { id: "11515a1b-af30-4e6e-a7e6-f0613a626b89", name: "Draft one", line: "", state: "draft", guide: null, parts: { hook: { min: 1, max: 30, ideal: 7 }, body: { seconds: 20 } }, directions: [] }] };
+
+test("a skill with templates: Claude is told to say first what to film (a hook of any length, ideally under 7 s; a body reacting to the screen recording, which is already in)", async () => {
+  const { skillRecipe } = await import("../src/studio-mcp-ugc.js");
+  const t = skillRecipe({ slug: "clone8-clipping" }, SKILL_UGC);
+  assert.match(t, /^UGC TEMPLATES OF \/clone8-clipping \(from Mehdi\)\. Mehdi pays for these videos: they cost the person nothing \(up to 300 credits/);
+  assert.match(t, /FIRST, before anything else, tell the person plainly what to film/);
+  assert.match(t, /A hook: any length, ideally under 7 seconds\. Close to the camera, saying their opening in their own words/);
+  assert.match(t, /A body: about 26 seconds of them reacting to the screen recording\. The screen recording is already in the template: they do not upload it\. Easiest: play the guide/);
+  assert.match(t, new RegExp(`template: skill:${TID}`)); assert.match(t, new RegExp(`#studio/skill\\?id=clone8-clipping&t=${TID}`));
+  assert.match(t, /- Sit at a desk, laptop in frame \(Your own room\)/); assert.match(t, /Say "CLIPS" at the end \[the owner marked this a must\]/);
+  assert.doesNotMatch(t, /Draft one/, "a creator never sees a draft");
+  assert.match(skillRecipe({ slug: "x" }, { ...SKILL_UGC, role: "owner" }), /You make these on your own credits: 20 a video\./);
+  assert.equal(skillRecipe({ slug: "x" }, { templates: [] }), "");
+  // the skill run carries it
+  const { runSkillTool } = await import("../src/studio-mcp-skills.js");
+  const s = fakeStudio({ "GET /api/studio/skills/clone8-clipping": { status: 200, json: { skill: { slug: "clone8-clipping", title: "Clone8 Clipping", line: "", by: "community", author: "Mehdi", instructions: "Coach them." }, ugc: SKILL_UGC } } });
+  const r = await runSkillTool("clone8_skill", { skill: "/clone8-clipping" }, s.call as any);
+  assert.match(text(r), /<steps>\nCoach them\.\n<\/steps>[\s\S]*FIRST, before anything else/);
+});
+
+test("the UGC tools on a skill's template: listed for the person, takes read with its id, made through the skill (price and who pays first)", async () => {
+  const s = fakeStudio({
+    "GET /api/studio/ugc/skills": { status: 200, json: { skills: [{ slug: "clone8-clipping", title: "Clone8 Clipping", ...SKILL_UGC, templates: [SKILL_UGC.templates[0]] }] } },
+    "GET /api/studio/ugc/config": { status: 403, json: { error: "ugc_off" } },
+    "POST /api/studio/ugc/skill-make": { status: 200, json: { quote: { options: { hook: { in: 0.9, frames: 135 }, body: { timed: true, start: 11.38 } } }, credits: 20, payer: "owner", owner_name: "Mehdi", template: "Clipping, stopwatch", started: false } },
+  });
+  const list = (await runUgcTool("clone8_ugc_skills", {}, s.call as any))!;
+  assert.match(text(list), /FIRST, before anything else/, "one skill: its recipe straight away, even when Clone8's own template is closed to this person");
+  const priced = (await runUgcTool("clone8_ugc_make", { skill: `skill:${TID}`, hook: { asset_id: HOOK, start: 0.9, end: 5.4 }, body: { asset_id: BODY, timed: true } }, s.call as any))!;
+  assert.match(text(priced), /^"Clipping, stopwatch": hook 4\.5 s from 0\.9 s, no line over it; body lined up with the screen \(starts at 11\.4 s\)\. Paid by Mehdi \(free for the person\)\. Nothing has been started/);
+  assert.equal(s.calls.filter((c) => c.path === "/api/studio/ugc/skill-make").length, 1); assert.equal(s.calls.at(-1)!.body.dry, true);
+  assert.ok(!s.calls.some((c) => c.path === "/api/studio/jobs" || c.path === "/api/studio/quote"), "never the general job route");
+  await runUgcTool("clone8_ugc_make", { skill: `skill:${TID}`, hook: { asset_id: HOOK }, body: { asset_id: BODY }, confirm: true }, s.call as any);
+  const last = s.calls.at(-1)!; assert.equal(last.path, "/api/studio/ugc/skill-make"); assert.equal(last.body.dry, undefined); assert.equal(last.body.template_id, `skill:${TID}`);
 });

@@ -30,6 +30,9 @@ export type UgcTemplateFull = UgcTemplate & {
   media: { screen: string; guide: string; example: string; example_poster: string };
 };
 
+/** The hook (owner, Dec 7 2026: "a hook any length, ideally under 7 seconds"): from 1 s (less does not read) to 30 s
+ *  (frames.max below), and creators are told the ideal. Nothing is refused for being over the ideal. */
+export const HOOK_IDEAL_S = 7;
 export const UGC_BUCKET = "studio-outputs";
 const media = (id: string) => ({ screen: `ugc/${id}/screen.mp4`, guide: `ugc/${id}/guide.mp4`, example: `ugc/${id}/example.mp4`, example_poster: `ugc/${id}/example.jpg` });
 
@@ -39,7 +42,7 @@ export const UGC_TEMPLATES: UgcTemplateFull[] = [
     title: "Clips: stopwatch how-to",
     line: "You at your desk on top, the Clone8 Clips flow below, a stopwatch and step labels between. About 30 seconds.",
     size: { w: 1080, h: 1920 }, fps: 30,
-    hook: { frames: { default: 131, min: 60, max: 240 }, video_box: { x: 0, y: 490, w: 1080, h: 950 }, caption: { cy: 367.5, pitch: 88, em: 82 } },
+    hook: { frames: { default: 131, min: 30, max: 900 }, video_box: { x: 0, y: 490, w: 1080, h: 950 }, caption: { cy: 367.5, pitch: 88, em: 82 } },
     body: {
       frames: 793,
       creator_box: { x: 0, y: 0, w: 1080, h: 848 },

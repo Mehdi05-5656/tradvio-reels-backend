@@ -201,8 +201,9 @@ test("quote: one flat price; a free body starts where the person said; everythin
   assert.deepEqual(q.options.hook_text, ["My roommate thinks clipping is fake", "so I timed it"]);
   assert.equal(q.options.ending, "5 clips ready to post|(comment \"CLIPS\" for the link)");
   assert.equal(q.options.seconds, 30.83);
-  assert.equal(await quoteCode(sb, {}, opts({ hook: { in: 0, out: 1 } })), "ugc_hook_too_short");
-  assert.equal(await quoteCode(fakeSb({ hook: 30 }).sb, {}, opts({ hook: { in: 0, out: 20 } })), "ugc_hook_too_long");
+  assert.equal(await quoteCode(sb, {}, opts({ hook: { in: 0, out: 0.6 } })), "ugc_hook_too_short", "under 1 s does not read");
+  assert.equal(await quoteCode(fakeSb({ hook: 40 }).sb, {}, opts({ hook: { in: 0, out: 31 } })), "ugc_hook_too_long", "a hook can be up to 30 s");
+  assert.equal(await quoteCode(fakeSb({ hook: 40 }).sb, {}, opts({ hook: { in: 0, out: 20 } })), "ok", "over the 7 s ideal is fine");
   assert.equal(await quoteCode(sb, {}, opts({ body: { start: 20 } })), "ugc_body_too_short");
   assert.equal(await quoteCode(fakeSb({ body: 12 }).sb, {}, opts({ body: { start: 0 } })), "ugc_body_too_short");
   assert.equal(await quoteCode(sb, {}, opts({ hook_text: ["How to make $5k-10k / month", "clipping streams"] })), "ugc_hook_not_own");
@@ -279,11 +280,11 @@ test("takes: the words give a hook its start and end; a body is read for the gui
     assert.equal(r.status, 200); assert.equal(r.json.takes.length, 2, "each take once; what is not an id is left out");
     const [h, b] = r.json.takes;
     assert.equal(h.long_enough_for_body, false); assert.deepEqual(h.words.map((w: any) => w.w), ["nobody", "believes", "this"]);
-    assert.deepEqual(h.hook_suggest, { start: 0.95, end: 2.95, fits: false }, "a 1 s line is stretched to the shortest hook and said not to fit as it is");
+    assert.deepEqual(h.hook_suggest, { start: 0.95, end: 2.5, fits: true }, "from just before the first word to just after the last (1 s at least)");
     assert.equal(h.timed, undefined, "a hook-length take is never read for the guide");
     assert.equal(b.long_enough_for_body, true); assert.equal(b.timed.timed, true); assert.ok(Math.abs(b.timed.body_start_s - 11.37) < 0.002);
     assert.equal(r.json.look, BODY); assert.equal(r.json.strip, Buffer.from("jpg").toString("base64")); assert.equal(looked, 1);
-    assert.deepEqual(r.json.hook_seconds, { min: 2, max: 8 }); assert.equal(r.json.body_seconds, 26.43);
+    assert.deepEqual(r.json.hook_seconds, { min: 1, max: 30, ideal: 7 }); assert.equal(r.json.body_seconds, 26.43);
     const none = await s.post("/api/studio/ugc/takes", { template: "clipping_stopwatch", asset_ids: [HOOK] });
     assert.equal(none.json.strip, null); assert.equal(looked, 1, "no frames unless asked");
     assert.equal((await s.post("/api/studio/ugc/takes", { template: "clipping_stopwatch", asset_ids: [] })).status, 400);
