@@ -23,7 +23,7 @@ import { cleanKinds, isWide, sceneOf, type HookKind, type HookScene } from "./cl
 import { costUsd, credits as hookCredits, routeFor } from "./clip-studio-engines.js";
 import { RecastError } from "./studio-recast.js";
 import { creditValueFloor, type PlanLike } from "./studio-pricing.js";
-import { ClipHookError, HOOK_LIMITS, HOOK_NAME, clipCant, clipHookScenes, clipHooksEnabled, clipHooksOpen, clipIdeas, hookRoutes, loadClip, makeHook, roomsReady, screenEvent, type HookDeps, type HookInput, type Ideas } from "./studio-clip-hook.js";
+import { ClipHookError, HOOK_LIMITS, HOOK_NAME, clipCant, clipHookScenes, clipHooksEnabled, clipHooksOpen, clipIdeas, hookRoutes, keptIdeas, loadClip, makeHook, roomsReady, screenEvent, type HookDeps, type HookInput, type Ideas } from "./studio-clip-hook.js";
 
 type Env = Record<string, string | undefined>;
 export const PACK_ENDPOINT = "clone8/clip-hook-pack";
@@ -180,9 +180,9 @@ export function packWords(items: PackItem[], count: number): string {
 }
 
 /** The pack's three outside steps can be replaced (tests): the look, the clip, the making of one hook. */
-export type PackDeps = HookDeps & { ideas?: typeof clipIdeas; load?: typeof loadClip; make?: typeof makeHook };
+export type PackDeps = HookDeps & { ideas?: typeof clipIdeas; kept?: typeof keptIdeas; load?: typeof loadClip; make?: typeof makeHook };
 export async function runClipHookPack(sb: SupabaseClient, deps: PackDeps, job: Job, h: Hooks): Promise<string> {
-  const lookAt = deps.ideas ?? clipIdeas, load = deps.load ?? loadClip, make = deps.make ?? makeHook;
+  const lookAt = deps.ideas ?? clipIdeas, keptLook = deps.kept ?? keptIdeas, load = deps.load ?? loadClip, make = deps.make ?? makeHook;
   const log = deps.log ?? (() => undefined), u = job.user_id, p: Pack = job.options?.clip_hook_pack, per = Number(p?.per_hook) || 0;
   const st: Record<string, any> = { ...(job.progress ?? {}) };
   const items: PackItem[] = Array.isArray(st.items) ? [...st.items] : [];
@@ -208,12 +208,16 @@ export async function runClipHookPack(sb: SupabaseClient, deps: PackDeps, job: J
       try {
         if (!resuming) {
           await save({ stage: "choosing", message: `Looking at the clip · hook ${made + 1} of ${p.count}`, done: made, total: p.count });
-          looks++;
           // the writer looks at the clip, says whether it is outdoors or indoors, and only offers hooks of that scene
           // (the page: the hook chosen for THIS clip; a run: the hooks picked for all of them)
           const own = p.picks?.[assetId];
           const picks = own ? [own] : p.mode === "kind" ? (p.kinds?.length ? p.kinds : p.kind ? [p.kind] : undefined) : undefined;
-          const ideas = await lookAt(sb, deps, u, assetId, { run: true, ...(picks ? { kinds: picks } : {}) });
+          // a hook picked on the page from the look it showed: that look is used as it is (the event made is the one
+          // shown, and the look is not paid for twice); only a pick the look did not hold is looked at again
+          const shown = own ? await keptLook(sb, deps, u, assetId).catch(() => null) : null;
+          const reuse = !!shown?.candidate && shown.ideas.some((i) => i.kind === own);
+          if (!reuse) looks++;
+          const ideas = reuse ? shown! : await lookAt(sb, deps, u, assetId, { run: true, ...(picks ? { kinds: picks } : {}) });
           seen = ideas.scene ?? undefined;
           if (!ideas.candidate) throw new ClipHookError("hook_no_sky", own ? "the hook you picked does not fit this clip" : picks ? "none of the hooks you picked fits this clip" : "nothing in the first 3 seconds a hook fits (no open sky, no steady room)");
           if (p.mode === "own" && ideas.scene !== "sky") throw new ClipHookError("hook_no_sky", "your own idea needs open sky, and this clip is indoors");

@@ -257,10 +257,16 @@ test("a job from the page: every chosen clip is tried, each with the hook picked
   const seen: Record<string, any> = { [A(1)]: IDEAS(["meteor"]), [A(2)]: IDEAS(["purple", "dust"], "room"), [A(3)]: { candidate: false, why: "a room, and the pick is a sky hook", scene: null, zone: null, ideas: [] }, [A(4)]: IDEAS(["explosion", "rocket"]) };
   deps.ideas = async (_sb: any, _d: any, _u: string, id: string, opt: any) => { assert.equal(opt.run, true); asked.push(opt.kinds); calls.looked.push(id); return seen[id]; };
   deps.make = async (a: any, b: any, c: any) => { made.push([c.input.asset_id, c.input.event, c.input.scene]); return make(a, b, c); };
+  // the page showed a look for clips 1 and 3: clip 1's holds its pick (meteor, with the words shown); clip 3's does not hold "rocket"
+  const shownLook: Record<string, any> = { [A(1)]: { ...IDEAS(["explosion", "meteor"]), ideas: [{ kind: "explosion", title: "x", event: "An explosion far away.", sound: "boom" }, { kind: "meteor", title: "m", event: "The meteor exactly as the page showed it.", sound: "whoosh" }] }, [A(3)]: IDEAS(["purple"], "room") };
+  const keptAsked: string[] = []; deps.kept = async (_sb: any, _d: any, _u: string, id: string) => { keptAsked.push(id); return shownLook[id] ?? null; };
   const pack = { run: "", from: "page", collection_id: null, clips: [A(1), A(2), A(3), A(4)], count: 4, picks: { [A(1)]: "meteor", [A(3)]: "rocket" } };
   assert.equal(await runClipHookPack(sb, deps, PACKJOB(pack), hooks), "done");
-  assert.deepEqual(asked, [["meteor"], undefined, ["rocket"], undefined], "a picked clip is looked at for its pick only; the others for whatever fits");
+  assert.deepEqual(keptAsked, [A(1), A(3)], "only picked clips have a look to reuse");
+  assert.deepEqual(asked, [undefined, ["rocket"], undefined], "clip 1 is not looked at again; clip 3's pick was not in what the page saw, so it is looked at for that pick; the others for whatever fits");
+  assert.equal(made[0][1], "The meteor exactly as the page showed it.", "the event made is the one the person was shown");
   assert.deepEqual(made.map((m) => [m[0], m[2]]), [[A(1), "sky"], [A(2), "room"], [A(4), "sky"]]);
+  assert.equal(calls.renew.filter((r: any) => r.looks != null).at(-1).looks, 3, "a reused look is not counted as a look");
   const items = calls.renew.filter((r: any) => r.items).at(-1).items;
   assert.deepEqual(items.map((i: any) => [i.asset_id, i.state, i.kind ?? null]), [[A(1), "made", "meteor"], [A(2), "made", "purple"], [A(3), "skipped", null], [A(4), "made", "explosion"]]);
   assert.match(items[2].why, /the hook you picked does not fit this clip/);

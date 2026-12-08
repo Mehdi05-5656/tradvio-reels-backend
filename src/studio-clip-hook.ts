@@ -142,6 +142,15 @@ export function cleanIdeas(raw: any, scenes: readonly HookScene[] = HOOK_SCENES)
 /** Where a clip's ideas are kept. An answer depends on what the writer was allowed to choose from, so each set of
  *  hooks keeps its own (v4 = the scene brief of Dec 7 2026; the plain name is the three-sky-hooks answer before it). */
 const ideasKey = (u: string, assetId: string, kinds?: readonly HookKind[]) => `${u}/clip-hook/${assetId}/ideas${kinds ? `-v4-${createHash("sha1").update([...kinds].sort().join(",")).digest("hex").slice(0, 10)}` : ""}.txt`;
+/** The look already kept for this clip (the one the Viral Hook page showed the person), or null: nothing is asked of
+ *  the model and nothing is paid. A job that makes the hook picked on the page uses it, so the event made is the one
+ *  that was shown, word for word, and the look is not paid for twice. */
+export async function keptIdeas(sb: SupabaseClient, deps: HookDeps, u: string, assetId: string): Promise<Ideas | null> {
+  const env = deps.env ?? process.env, scenes = clipHookScenes(env, await roomsReady(deps, env));
+  const have = await sb.storage.from("studio-outputs").download(ideasKey(u, assetId, ideasBrief(cleanKinds([...SURPRISE_KINDS], scenes), scenes).kinds));
+  if (!have.data) return null;
+  try { return cleanIdeas(JSON.parse(await have.data.text()), scenes); } catch { return null; }
+}
 const asked = new Map<string, { day: string; n: number }>(); // per person per day; in memory, so it restarts with the server
 /** Three far events for this clip, or why it is not a candidate. Kept, so a second look costs nothing. */
 export async function clipIdeas(sb: SupabaseClient, deps: HookDeps, u: string, assetId: string, o: { fresh?: boolean; /** a run choosing its clips: not counted against the person's ideas for the day */ run?: boolean; /** the hooks the writer may choose from (a person's picks); none = every hook that can be made */ kinds?: readonly HookKind[] } = {}): Promise<Ideas> {
