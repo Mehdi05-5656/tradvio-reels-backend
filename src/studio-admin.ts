@@ -33,7 +33,7 @@ export const TOOL_LABEL: Record<string, string> = { blueprint: "Blueprint", blue
   // everything that has shipped since: without a name here the panel showed the raw tool id
   clips: "Clips", captions: "Captions", kage_motion: "Kage", longform: "Films", kage: "Kage remix", import: "Import",
   // Nov 21 2026: the tools added since (these showed as raw ids), and the runs that share a worker shown apart
-  live: "Live Clips", stories: "Stories", motivation: "Motivation", reshoot: "Reshoot", stunts: "Stunts", splitscreen: "Split screen", blueprint_versions: "Blueprint versions" };
+  live: "Live Clips", stories: "Stories", motivation: "Motivation", reshoot: "Reshoot", stunts: "Stunts", splitscreen: "Split screen", blueprint_versions: "Blueprint versions", ugc_video: "UGC Skills" };
 /** The row a job counts under in the per-tool table: Stories and Motivation run on the Kage worker, Live Clips on Clips. */
 export function toolKey(j: any): string {
   if (j.tool === "kage_motion" && j.options?.story) return "stories";

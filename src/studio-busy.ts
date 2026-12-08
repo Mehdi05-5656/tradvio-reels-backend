@@ -13,7 +13,7 @@ export const poolOf = (tool: string): string => (OWN_POOL.has(tool) ? tool : "to
 const LABEL: Record<string, string> = {
   blueprint: "Blueprint", blueprint_plus: "Blueprint+", blueprint_versions: "Blueprint", recast: "Recast", swap: "Swap", restyle: "Styles",
   trend: "Trends", character: "Characters", instrument: "Instruments", clips: "Clips", captions: "Captions", import: "Import",
-  kage: "Kage remix", kage_motion: "Kage", longform: "Films", stunts: "Stunts", splitscreen: "Split screen", reshoot: "Reshoot",
+  kage: "Kage remix", kage_motion: "Kage", longform: "Films", stunts: "Stunts", splitscreen: "Split screen", reshoot: "Reshoot", ugc_video: "UGC Skills",
 };
 /** The name a person knows a run by: a Story or a Motivation film runs on the Kage worker. Pure. */
 export function runLabel(tool: string, options: any): string {

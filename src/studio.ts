@@ -58,6 +58,8 @@ import { MotivationError, motivationEnabled, motivationOpen, quoteMotivation } f
 import { quoteStunts, registerStunts, stuntsEnabled, stuntsOpen } from "./studio-stunts.js";
 import { quoteSplit, registerSplit } from "./studio-splitscreen-job.js";
 import { splitscreenEnabled, splitscreenOpen } from "./studio-splitscreen.js";
+import { quoteUgc, registerUgc, ugcEnabled, ugcOpen } from "./studio-ugc.js";
+import { isSkillMember, registerUgcSkills, skillsSharedWith, skillUgcView } from "./studio-ugc-skills.js";
 import { quoteReshoot, registerReshoot, reshootEnabled, reshootOpen } from "./studio-reshoot.js";
 import { blueprintsV2Enabled, blueprintsV2Open, quoteBlueprints, registerBlueprints, writePlan } from "./studio-blueprints-routes.js";
 import { cleanTraits, influencerName, influencerPrompt } from "./studio-influencer.js";
@@ -190,13 +192,16 @@ export function toolsEnabled(env: Record<string, string | undefined> = process.e
     drama: /^true$/i.test(String(env.STUDIO_DRAMA_ENABLED ?? "")) && /^true$/i.test(String(env.STUDIO_DRAMA_OPEN ?? "")),
     // Clip hooks (studio-clip-hook.ts): admins use them while only _ENABLED; everyone once _OPEN too
     clip_hooks_on: /^(1|true|yes|on)$/i.test(String(env.STUDIO_CLIP_HOOKS_ENABLED ?? "")),
-    clip_hooks: /^(1|true|yes|on)$/i.test(String(env.STUDIO_CLIP_HOOKS_ENABLED ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_CLIP_HOOKS_OPEN ?? "")) };
+    clip_hooks: /^(1|true|yes|on)$/i.test(String(env.STUDIO_CLIP_HOOKS_ENABLED ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_CLIP_HOOKS_OPEN ?? "")),
+    // UGC Skills (studio-ugc.ts): admins use it while only STUDIO_UGC_ENABLED; everyone once STUDIO_UGC_OPEN too
+    ugc_on: ugcEnabled(env),
+    ugc_video: ugcOpen(env) };
 }
 
 // ---------------------------------------------------------------------------------------------------
 // Quotes: the credits a job will reserve, computed from validated options before anything is queued.
 // ---------------------------------------------------------------------------------------------------
-export type Quote = { tool: "blueprint" | "blueprint_plus" | "recast" | "swap" | "restyle" | "trend" | "character" | "instrument" | "clips" | "import" | "captions" | "kage" | "kage_motion" | "longform" | "stunts" | "splitscreen" | "reshoot" | "blueprint_versions"; credits: number; options: Record<string, any>; summary: string };
+export type Quote = { tool: "blueprint" | "blueprint_plus" | "recast" | "swap" | "restyle" | "trend" | "character" | "instrument" | "clips" | "import" | "captions" | "kage" | "kage_motion" | "longform" | "stunts" | "splitscreen" | "reshoot" | "blueprint_versions" | "ugc_video"; credits: number; options: Record<string, any>; summary: string };
 const UUID_OPT = (v: unknown) => UUID_RE.test(String(v ?? ""));
 /** Clone (Dec 4 2026, after Everygen's Clone): the video to copy plus up to 8 of the person's own pictures, each a person,
  *  an outfit, a product or a place, and their words for the new scene. Replaces the character choice when present. */
@@ -264,6 +269,7 @@ export function jobLabel(j: { tool: string; options?: any }): string {
   if (j.tool === "longform") return `Film · ${String(o.longform?.prompt ?? "a story").slice(0, 60)}`;
   if (j.tool === "reshoot") { const n = Array.isArray(o.shots) ? o.shots.filter((x: any) => !x?.keep).length : 1; return `Reshoot · ${n} ${n === 1 ? "shot" : "shots"} · ${String(o.name ?? "a video").replace(/\.[a-z0-9]{2,4}$/i, "").slice(0, 50)}`; }
   if (j.tool === "blueprint_versions") { const n = Number(o.versions) || 1; return `Blueprint · ${n} ${n === 1 ? "version" : "versions"} · ${String(o.name ?? "a video").replace(/\.[a-z0-9]{2,4}$/i, "").slice(0, 50)}`; }
+  if (j.tool === "ugc_video") return `UGC video · ${String(o.name ?? "a video").replace(/\.[a-z0-9]{2,4}$/i, "").slice(0, 50)}`;
   if (j.tool === "splitscreen") return `Split screen · ${String(o.name ?? "a video").replace(/\.[a-z0-9]{2,4}$/i, "").slice(0, 50)}`;
   if (j.tool === "stunts") { const n = Array.isArray(o.gags) ? o.gags.length : 1; return `Stunts · ${n} ${n === 1 ? "stunt" : "stunts"} · ${String(o.name ?? "a video").replace(/\.[a-z0-9]{2,4}$/i, "").slice(0, 50)}`; }
   if (j.tool === "captions") { const n = Array.isArray(o.items) ? o.items.length : 1; return n === 1 ? `Captions · ${String(o.items?.[0]?.name ?? "a video").replace(/\.[a-z0-9]{2,4}$/i, "").slice(0, 60)}` : `Captions · ${n} videos`; }
@@ -715,12 +721,14 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
   registerLibrary(app, { sbFn, env, plans: PLANS, requireUser, fail, log, withPosterUrls });
   // a picture or clip from a public link, for the connector (studio-media-link.ts)
   registerMediaLink(app, { sbFn, requireUser, fail, posterKey: (u, id) => assetPosterKey(u, id) });
-  registerSkills(app, { sbFn, env, log, requireUser, isOwner: (req, sb) => isStudioAdmin(req, sb, env) });
+  registerSkills(app, { sbFn, env, log, requireUser, isOwner: (req, sb) => isStudioAdmin(req, sb, env), ugc: { view: (sb, row, u, admin) => skillUgcView(sb, row, u, { admin, env }), shared: skillsSharedWith, member: isSkillMember } });
   registerConnectorsMe(app, { sbFn, env, requireUser, isOwner: (req, sb) => isStudioAdmin(req, sb, env) });
   registerCaptions(app, { sbFn, env, requireUser, fail, log });
   registerStunts(app, { sbFn, env, plans: PLANS, requireUser, fail, log, isOwner: (req, sb) => isStudioAdmin(req, sb, env) });
   registerBusy(app, { sbFn, plans: PLANS, requireUser, fail });
   registerSplit(app, { sbFn, env, requireUser, fail, log, isOwner: (req, sb) => isStudioAdmin(req, sb, env) });
+  registerUgc(app, { sbFn, env, requireUser, fail, log, isOwner: (req, sb) => isStudioAdmin(req, sb, env) });
+  registerUgcSkills(app, { sbFn, env, requireUser, log, isOwner: (req, sb) => isStudioAdmin(req, sb, env) });
   registerReshoot(app, { sbFn, env, plans: PLANS, requireUser, fail, log, isOwner: (req, sb) => isStudioAdmin(req, sb, env) });
   registerBlueprints(app, { sbFn, env, plans: PLANS, requireUser, fail, log, isOwner: (req, sb) => isStudioAdmin(req, sb, env) });
   registerTrending(app, sbFn, log);
@@ -1398,6 +1406,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
     }
     if (String(body?.tool ?? "") === "captions") return quoteCaptions(sb, u, env, body?.options);
     if (String(body?.tool ?? "") === "stunts") return quoteStunts(env, PLANS, await loadAsset(sb, u, body?.asset_id), body?.options, { owner: o.owner });
+    if (String(body?.tool ?? "") === "ugc_video") return quoteUgc(sb, { env, log }, u, body?.options, { owner: o.owner });
     if (String(body?.tool ?? "") === "splitscreen") return quoteSplit(env, await loadAsset(sb, u, body?.asset_id), body?.options, { owner: o.owner });
     if (String(body?.tool ?? "") === "reshoot") return quoteReshoot(env, PLANS, await loadAsset(sb, u, body?.asset_id), body?.options, { owner: o.owner });
     if (String(body?.tool ?? "") === "blueprint_versions") return quoteBlueprints(env, PLANS, await loadAsset(sb, u, body?.asset_id), body?.options, { owner: o.owner });
@@ -1444,7 +1453,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       const asset = q.tool === "instrument" || q.tool === "captions" ? null : await loadAsset(sb, u, req.body?.asset_id);
       const tools = toolsEnabled(env);
       // Films before they open: the owner's own test films go through on the switch alone
-      if (!(tools as any)[q.tool] && !(q.tool === "longform" && longformEnabled(env) && owner) && !(q.tool === "stunts" && stuntsEnabled(env) && owner) && !(q.tool === "splitscreen" && splitscreenEnabled(env) && owner) && !(q.tool === "reshoot" && reshootEnabled(env) && owner) && !(q.tool === "blueprint_versions" && blueprintsV2Enabled(env) && owner)) throw new StudioError("tool_not_open", "This tool is not taking jobs yet", 503);
+      if (!(tools as any)[q.tool] && !(q.tool === "longform" && longformEnabled(env) && owner) && !(q.tool === "stunts" && stuntsEnabled(env) && owner) && !(q.tool === "splitscreen" && splitscreenEnabled(env) && owner) && !(q.tool === "ugc_video" && ugcEnabled(env) && owner) && !(q.tool === "reshoot" && reshootEnabled(env) && owner) && !(q.tool === "blueprint_versions" && blueprintsV2Enabled(env) && owner)) throw new StudioError("tool_not_open", "This tool is not taking jobs yet", 503);
       if ((q.tool === "recast" || q.tool === "swap" || q.tool === "trend") && q.options.model === "full" && !tools.recast_full) throw new StudioError("model_not_open", "The full model is not taking jobs yet", 503);
       // 1080p HD clips: Creator and up (the page locks it for Starter; this is the rule itself)
       if (q.tool === "clips" && q.options?.quality === "1080") {
