@@ -31,7 +31,7 @@ import { studioFail } from "./studio-fail.js";
 import { claimJob } from "./studio-leases.js";
 import type { LibraryHelpers } from "./studio-library.js";
 import { makePoster } from "./studio-recast.js";
-import { composeArgs, textAss, type Framing } from "./ugc-compose.js";
+import { composeArgs, HOOK_TEXT, hookLayout, textAss, type Framing } from "./ugc-compose.js";
 import { guideLeak, lineUp, lineUpPart, SYNC_RATE, type LineUp, type PartLineUp } from "./ugc-sync.js";
 import { usableSpan, type Span } from "./ugc-span.js";
 import { bodySeconds, faceFrame, fitBody, fitTemplate, HOOK_IDEAL_S, resolveTemplate, UGC_BUCKET, type BodyFit, type BodyLine, UGC_TEMPLATES, type SkillTemplateRow, type UgcTemplateFull } from "./studio-ugc-templates.js";
@@ -234,10 +234,16 @@ export async function quoteUgc(sb: SupabaseClient, deps: UgcDeps, u: string, raw
   if (frames < tpl.hook.frames.min) throw new UgcError("ugc_hook_too_short", `A hook needs at least ${round2(tpl.hook.frames.min / fps)} seconds`);
   if (frames > tpl.hook.frames.max) throw new UgcError("ugc_hook_too_long", `A hook can be up to ${round2(tpl.hook.frames.max / fps)} seconds; trim it`);
   // the line above the hook: optional; when given, the creator's own
-  const lines = (Array.isArray(o.hook_text) ? o.hook_text : String(o.hook_text ?? "").split("|")).map((l: unknown) => cleanLine(l, UGC_LIMITS.line_chars)).filter(Boolean).slice(0, UGC_LIMITS.lines);
+  // the line over the hook: one piece of text (or two the person broke themselves); it is laid out as the render will
+  // draw it, two balanced lines inside the safe width when one is too wide (owner, Dec 7 2026)
+  let lines = (Array.isArray(o.hook_text) ? o.hook_text : String(o.hook_text ?? "").split(/\||\n/)).map((l: unknown) => cleanLine(l, HOOK_TEXT.max_chars)).filter(Boolean).slice(0, UGC_LIMITS.lines);
+  if (lines.join(" ").length > HOOK_TEXT.max_chars) throw new UgcError("ugc_line_too_long", `Keep the line over your hook under ${HOOK_TEXT.max_chars} characters`);
   if (lines.length) {
     const c = hookCheck(lines.join(" "), tpl.reference_hooks, await usedHooks(sb, u, tpl.id, hook.id));
     if (!c.ok) throw new UgcError("ugc_hook_not_own", c.why, 409);
+    const laid = hookLayout(tpl, lines, serverMeasure(env));
+    if (!laid.ok) throw new UgcError("ugc_line_too_long", "This line is too long to read on a phone, even on two lines. Say it in fewer words.");
+    lines = laid.lines;
   }
   // the body: Clone8 decides how it plays (the guide's sound if any of it is there, where the person is set up, the
   // screen's part or speed); a start the person set by hand is kept as a free take from there
@@ -473,10 +479,14 @@ export function registerUgc(app: Express, h: Pick<LibraryHelpers, "sbFn" | "env"
     try {
       const sb = h.sbFn();
       const tpl = await templateFor(req, sb, u, req.body?.template);
-      const line = cleanLine(String(req.body?.text ?? "").replace(/\|/g, " "), UGC_LIMITS.line_chars * UGC_LIMITS.lines);
+      const raw = String(req.body?.text ?? "").split(/\||\n/).map((l) => cleanLine(l, HOOK_TEXT.max_chars)).filter(Boolean).slice(0, UGC_LIMITS.lines);
+      const line = raw.join(" ");
       if (!line) return res.json({ ok: true, why: "" });
+      // how it will be drawn: the lines and whether it reads on a phone (the page shows these exact breaks)
+      const laid = hookLayout(tpl, raw, serverMeasure(h.env));
+      const fit = { lines: laid.lines, ok: laid.ok && line.length <= HOOK_TEXT.max_chars };
       const c = hookCheck(line, tpl.reference_hooks, await usedHooks(sb, u, tpl.id, UUID.test(String(req.body?.hook_asset_id ?? "")) ? String(req.body.hook_asset_id) : null));
-      res.json({ ok: c.ok, why: c.why, note: c.note ?? null });
+      res.json({ ok: c.ok && fit.ok, why: !c.ok ? c.why : fit.ok ? "" : "This line is too long to read on a phone, even on two lines. Say it in fewer words.", note: c.note ?? null, fit });
     } catch (e) { h.fail(res, e); }
   });
 }

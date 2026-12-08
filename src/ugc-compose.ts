@@ -30,7 +30,22 @@ export const UGC_FONTS: { label: FontInfo; timer: FontInfo } = {
   label: { file: "Geist-SemiBold.ttf", name: "Geist SemiBold", label: "Geist SemiBold", upem: 1000, asc: 1088, desc: 262, cap: 710 },
   timer: { file: "Geist-Thin.ttf", name: "Geist Thin", label: "Geist Thin", upem: 1000, asc: 1088, desc: 262, cap: 710 },
 };
-export const LABEL = { one_em: 73.5, two_em: 66, two_pitch: 68, max_w: 1010, band_cy_one: 102, band_cy_two: 104 } as const;
+/** max_w is the safe width (owner, Dec 7 2026): TikTok and Instagram crop the sides a little and lay their buttons over
+ *  the right edge, so no text runs wider than 900 of the 1080 px (90 px clear on each side). It was 1010. */
+export const LABEL = { one_em: 73.5, two_em: 66, two_pitch: 68, max_w: 900, band_cy_one: 102, band_cy_two: 104 } as const;
+/** The hook line: two lines at most, shrunk no further than this before it counts as too long to read. */
+export const HOOK_TEXT = { min_em: 56, max_chars: 90 } as const;
+/** Two lines from one, split at the space that makes the wider of the two narrowest (a balanced break). */
+export function splitBalanced(text: string, width: (s: string) => number): [string, string] | null {
+  const words = text.split(/\s+/).filter(Boolean);
+  if (words.length < 2) return null;
+  let best: [string, string] | null = null, bestW = Infinity;
+  for (let i = 1; i < words.length; i++) {
+    const a = words.slice(0, i).join(" "), b = words.slice(i).join(" "), w = Math.max(width(a), width(b));
+    if (w < bestW) { bestW = w; best = [a, b]; }
+  }
+  return best;
+}
 export const TIMER = { em: 98, squeeze: 0.875, baseline: 0.89, colon_cell: 0.9 } as const;
 
 const even = (n: number) => Math.max(2, Math.floor(n / 2) * 2);
@@ -62,9 +77,12 @@ const posY = (f: FontInfo, em: number, capCy: number) => capCy + ((f.cap / 2 + (
 export type LabelLine = { text: string; em: number; cy: number };
 /** A label's lines sized to fit: every line the same size, the widest no wider than the limit. `|` breaks a line. */
 export function layLabel(text: string, measure: Measure, o: { em1: number; em2: number; pitch2: number; cy1: number; cy2: number; maxW?: number }): LabelLine[] {
-  const lines = text.split("|").map(assText).filter(Boolean).slice(0, 3);
+  let lines = text.split("|").map(assText).filter(Boolean).slice(0, 3);
   if (!lines.length) return [];
   const f = UGC_FONTS.label, maxW = o.maxW ?? LABEL.max_w;
+  // one line too wide for the safe width becomes two balanced lines before anything is shrunk
+  // (a line only a little too wide is shrunk a little instead: up to 10 %)
+  if (lines.length === 1 && measure(lines[0], f, o.em1) * 0.9 > maxW) { const two = splitBalanced(lines[0], (x) => measure(x, f, o.em2)); if (two) lines = two; }
   let em = lines.length === 1 ? o.em1 : o.em2, pitch = lines.length === 1 ? 0 : o.pitch2;
   const widest = Math.max(...lines.map((t) => measure(t, f, em)));
   if (widest > maxW) { pitch *= maxW / widest; em *= maxW / widest; }
@@ -73,6 +91,17 @@ export function layLabel(text: string, measure: Measure, o: { em1: number; em2: 
 }
 
 export type UgcText = { hook_lines: string[]; ending?: string | null; hook_frames: number };
+/** The hook line as it will be drawn: its lines (wrapped to two when one is too wide) and the size, or why it cannot be
+ *  read on a phone (shrunk below HOOK_TEXT.min_em). */
+export function hookLayout(tpl: UgcTemplate, lines: string[], measure: Measure): { lines: string[]; em: number; ok: boolean } {
+  const hc = tpl.hook.caption, lay = (ls: string[]) => layLabel(ls.join("|"), measure, { em1: hc.em, em2: hc.em, pitch2: hc.pitch, cy1: hc.cy, cy2: hc.cy });
+  let laid = lay(lines);
+  // a break the person typed that forces the text small: the whole line re-wrapped in two balanced lines reads bigger
+  if (lines.length > 1 && laid.length && laid[0].em < hc.em - 0.5) { const again = lay([lines.join(" ")]); if (again.length && again[0].em > laid[0].em) laid = again; }
+  const em = laid.length ? laid[0].em : hc.em;
+  return { lines: laid.map((l) => l.text), em, ok: laid.length <= 2 && em >= HOOK_TEXT.min_em };
+}
+
 /** The whole video's text as one ASS script: the hook line, each step's label in its window, the stopwatch.
  *  Times count from the video's first frame; the body starts after `hook_frames`. */
 export function textAss(tpl: UgcTemplate, t: UgcText, measure: Measure): string {

@@ -111,9 +111,10 @@ test("templates: step frames rise to the body's length, one label per step, cues
 test("labels: sized to fit the frame; a long line shrinks, never spills", () => {
   const m = serverMeasure({});
   const one = layLabel("Step 3: Copy the video link", m, { em1: LABEL.one_em, em2: LABEL.two_em, pitch2: LABEL.two_pitch, cy1: 950, cy2: 952 });
-  assert.equal(one.length, 1); assert.equal(one[0].em, LABEL.one_em);
+  assert.equal(one.length, 1, "a little too wide: shrunk a little, kept on one line"); assert.ok(one[0].em <= LABEL.one_em && one[0].em > LABEL.one_em * 0.9); assert.ok(m(one[0].text, UGC_FONTS.label, one[0].em) <= LABEL.max_w + 1);
+  assert.equal(LABEL.max_w, 900, "the safe width: 90 px clear on each side for TikTok and Instagram");
   const long = layLabel("Step 3: Copy the video link of the very long stream you picked", m, { em1: LABEL.one_em, em2: LABEL.two_em, pitch2: LABEL.two_pitch, cy1: 950, cy2: 952 });
-  assert.ok(long[0].em < LABEL.one_em); assert.ok(m(long[0].text, UGC_FONTS.label, long[0].em) <= LABEL.max_w + 1);
+  assert.equal(long.length, 2, "too wide for one line: two balanced lines"); for (const l of long) assert.ok(m(l.text, UGC_FONTS.label, l.em) <= LABEL.max_w + 1);
   const two = layLabel("5 viral clips from one stream|(comment \"CLIPS\" for the link)", m, { em1: LABEL.one_em, em2: LABEL.two_em, pitch2: LABEL.two_pitch, cy1: 950, cy2: 952 });
   assert.equal(two.length, 2); assert.ok(two[1].cy - two[0].cy > 50);
   assert.deepEqual(layLabel(" | ", m, { em1: 70, em2: 60, pitch2: 60, cy1: 0, cy2: 0 }), []);
@@ -198,7 +199,10 @@ test("quote: one flat price; a free body starts where the person said; everythin
   const q = await quoteUgc(sb, { env: OPEN }, U, opts({ ending: "5 clips ready to post|(comment \"CLIPS\" for the link)" }));
   assert.equal(q.tool, "ugc_video"); assert.equal(q.credits, 20);
   assert.equal(q.options.hook.frames, 132); assert.equal(q.options.body.start, 2); assert.equal(q.options.body.rate, 1); assert.equal(q.options.body.timed, false);
-  assert.deepEqual(q.options.hook_text, ["My roommate thinks clipping is fake", "so I timed it"]);
+  assert.deepEqual(q.options.hook_text, ["My roommate thinks", "clipping is fake so I timed it"], "a typed break that forced the text small is re-wrapped in two balanced lines");
+  // one long line: wrapped in two inside the safe width; too long to read even then: refused before any credit
+  assert.deepEqual((await quoteUgc(sb, { env: OPEN }, U, opts({ hook_text: ["Nobody tells you how much you can make clipping streams"] }))).options.hook_text.length, 2);
+  assert.equal(await quoteCode(sb, {}, opts({ hook_text: ["Nobody ever tells you how much money people are quietly making every single week clipping"] })), "ugc_line_too_long");
   assert.equal(q.options.ending, "5 clips ready to post|(comment \"CLIPS\" for the link)");
   assert.equal(q.options.seconds, 30.83);
   assert.equal(await quoteCode(sb, {}, opts({ hook: { in: 0, out: 0.6 } })), "ugc_hook_too_short", "under 1 s does not read");
@@ -217,7 +221,8 @@ test("quote: one flat price; a free body starts where the person said; everythin
   assert.equal(await quoteCode(sb, {}, opts({ hook: { asset_id: "nope" } })), "video_not_found");
   // no line above the hook is allowed; a person's braces and control characters never reach the text layer
   assert.deepEqual((await quoteUgc(sb, { env: OPEN }, U, opts({ hook_text: [] }))).options.hook_text, []);
-  assert.deepEqual((await quoteUgc(sb, { env: OPEN }, U, opts({ hook_text: ["my {\\fs200}own line here", "x".repeat(200)] }))).options.hook_text, ["my fs200 own line here", "x".repeat(UGC_LIMITS.line_chars)]);
+  assert.deepEqual((await quoteUgc(sb, { env: OPEN }, U, opts({ hook_text: ["my {\\fs200}own line here"] }))).options.hook_text, ["my fs200 own line here"]);
+  assert.equal(await quoteCode(sb, {}, opts({ hook_text: ["my own line", "x".repeat(200)] })), "ugc_line_too_long", "too long is said, never cut off silently");
   // the whole take when no end is given, up to the template's longest hook
   assert.equal((await quoteUgc(sb, { env: OPEN }, U, opts({ hook: { in: 0, out: undefined } }))).options.hook.frames, 186);
 });
