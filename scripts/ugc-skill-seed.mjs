@@ -82,7 +82,9 @@ if (!has("Clipping, stopwatch")) {
     steps: CLIP_STEPS.map(([f, name]) => ({ name, at: Math.round((f / 30) * 100) / 100 })), directions: dirs, reference_hooks: CLIP_REFS });
   if (r.error) die(`template: ${r.error.message}`);
 }
-if (!has("TikTok Shop, stopwatch")) {
+// (Owner, Dec 7 2026: the Clipping skill has one template, the clipping one. The TikTok Shop one below runs only with
+// --with-tiktok-shop, for a skill of its own later.)
+if (process.argv.includes("--with-tiktok-shop") && !has("TikTok Shop, stopwatch")) {
   const id = randomUUID(), base = `ugc/skills/${id}`;
   console.log(`template "TikTok Shop, stopwatch" (${id})`);
   const ex = path.join(tmp, "example.mp4"), po = path.join(tmp, "example.jpg"), sc = path.join(tmp, "screen.mp4");
