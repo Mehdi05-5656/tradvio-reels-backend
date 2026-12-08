@@ -30,9 +30,9 @@ const quote = (o: any = {}) => ({ credits: 120, options: { count: 8, youtube_dir
 test("on the quote: the hooks are carried with their price and the most they can come to; the run's own price is not touched", async () => {
   const q = quote(); await attachRunHooks(q, { count: 3, mode: "surprise" }, PLANS, { env: ENV, admin: true, user: UID });
   assert.equal(q.credits, 120, "the run holds what it always held");
-  assert.deepEqual(q.options.hooks, { count: 3, mode: "surprise", per_hook: 90, hold: 270 });
+  assert.deepEqual(q.options.hooks, { count: 3, mode: "surprise", per_hook: 95, hold: 285 });
   const few = quote({ count: 2 }); await attachRunHooks(few, { count: 5, mode: "kind", kind: "rocket" }, PLANS, { env: ENV, admin: true, user: UID });
-  assert.deepEqual(few.options.hooks, { count: 2, mode: "kind", kind: "rocket", kinds: ["rocket"], per_hook: 90, hold: 180 });
+  assert.deepEqual(few.options.hooks, { count: 2, mode: "kind", kind: "rocket", kinds: ["rocket"], per_hook: 95, hold: 190 });
   // rooms are not made yet (the finishing cannot keep people as filmed): a room pick is dropped, and said when nothing is left
   const mixed = quote(); await attachRunHooks(mixed, { count: 3, mode: "kind", kinds: ["purple", "meteor"] }, PLANS, { env: { ...ENV, STUDIO_CLIP_HOOK_ROOMS: "true" }, admin: true, user: UID });
   assert.deepEqual(mixed.options.hooks.kinds, ["meteor"], "the switch alone does not open rooms");
@@ -121,7 +121,7 @@ test("when the run is done, one job is made for its hooks: best clips first, its
   const p = c.args.p_options.clip_hook_pack; assert.equal(c.args.p_options.endpoint, PACK_ENDPOINT);
   assert.deepEqual(p.clips, [A(1), A(2), A(4)], "by rank, and a clip under 5 seconds is left out");
   assert.deepEqual([p.run, p.count, p.mode, p.kind, p.per_hook, p.collection_id], [RUN, 3, "meteor" && "kind", "meteor", 90, "c1"]);
-  assert.equal(c.args.p_options.cost_usd, 2.1564, "three hooks at our cost, for the ledger");
+  assert.equal(c.args.p_options.cost_usd, 2.2404, "three hooks at our cost (3 x 0.7468), for the ledger");
 });
 test("a run without hooks, or with hooks switched off since, hands nothing over", async () => {
   const { sb, log } = fakeSb();

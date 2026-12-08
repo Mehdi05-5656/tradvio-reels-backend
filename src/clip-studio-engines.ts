@@ -25,10 +25,14 @@ export type Route = { engine: Engine; seconds: number; res: Res;
  *  far takes were refused by Dec 7 (21 %); 30 % is used because 19 takes is a small sample. When a run picks the
  *  clips, about 1 clip in 5 qualifies (7 of 34 of the owner's clips with the three-template brief, Dec 7; the same
  *  three borderline clips refused on a second asking): 5 looks at $0.009 (measured, $0.0102 a call in that run).
- *  Around it: the sound $0.0079 (metered), re-render and storage $0.004, the screen $0.0002. That is $0.72: 90
- *  credits at the floor, with nothing to spare. Set again from the cost ledger after the first 50 real hooks. */
+ *  Around it: the sound $0.0079 (metered), re-render and storage $0.004, the screen $0.0002. That was $0.72: 90
+ *  credits at the floor, with nothing to spare.
+ *  Dec 7 2026, later: the scene brief (sky, room or neither; clip-hook-rules.ts ideasBrief) is longer than the
+ *  three-template one and a look with it was billed $0.0146 on average (19 looks, rooms off; HOOKS_IN_RUN.md section
+ *  23). 5 looks = $0.073, the hook $0.7468, and 90 credits would leave 48.4 %. Owner, same day: "Price it at 95"
+ *  (the floor needs 93; sold in steps of 5). Set again from the cost ledger after the first 50 real hooks. */
 export const ROUTES: Record<ClipTool, Route> = {
-  hook: { engine: "kling_40", seconds: 3, res: "720p", refused_share: 0.3, looks: 5, look_usd: 0.009, around_usd: 0.0121, round_to: 5 },
+  hook: { engine: "kling_40", seconds: 3, res: "720p", refused_share: 0.3, looks: 5, look_usd: 0.0146, around_usd: 0.0121, round_to: 5 },
 };
 export const routeFor = (tool: ClipTool): Route => ROUTES[tool];
 
