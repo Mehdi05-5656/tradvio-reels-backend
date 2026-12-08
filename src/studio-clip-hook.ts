@@ -50,8 +50,8 @@ export const clipHookScenes = (env: Env = process.env, ready: boolean = false): 
 /** The hooks that can be chosen right now, in the catalog's order. */
 export const clipHookKinds = (env: Env = process.env, ready: boolean = false): HookKind[] => cleanKinds([...HOOK_KINDS], clipHookScenes(env, ready));
 export const HOOK_ENDPOINT = "clone8/clip-hook";
-/** The name customers see. Not settled (PLAN §8, decision 3): changed here only. */
-export const HOOK_NAME = "AI hook";
+/** The name customers see. The owner's, Dec 7 2026: the feature is "Viral Hook" (the home card says "Add a Viral Hook"). Changed here only. */
+export const HOOK_NAME = "Viral hook";
 export class ClipHookError extends Error { constructor(public code: string, message: string, public status = 400) { super(message); } }
 export const HOOK_LIMITS = { min_clip_seconds: 5, event_min: 12, event_max: 500, ideas_per_day: 20, tries: 2, keep_days: 30 };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -87,6 +87,20 @@ const ask = (d: HookDeps) => d.ask ?? ((body: Record<string, any>, feature: stri
 // ---------------------------------------------------------------------------------------------------
 type Clip = { asset: { id: string; name: string | null; probe: any; collection_id: string | null; object_key: string }; project: { id: string; user_id: string; asset_id: string; source_key: string | null; doc: any; ai_doc: any; composition: any; composition_rev: number | null }; comp: CompositionDoc; seconds: number; title: string };
 /** The clip and its editable project, or the plain reason a hook cannot be made on it. Nothing is charged for a no. */
+/** Why a hook cannot be added to this clip, from what is stored about it (no look at the picture), or null when it can.
+ *  The Viral Hook page asks this for a whole run at once, so a clip that cannot take a hook says why before it is
+ *  ticked (studio-clip-hook-run.ts clipsCan); loadClip throws the same reason. */
+export function clipCant(a: any, p: any, now: number = Date.now()): { code: string; message: string; status?: number } | null {
+  if (!a || a.status !== "ready" || a.kind !== "video" || !a.object_key) return { code: "hook_clip_not_found", message: "That clip is not in your library", status: 404 };
+  if (a.probe?.clip_hook) return { code: "hook_already", message: "This clip already has a hook. Add one to the original clip instead." };
+  if (!p?.source_key || (p.source_expires_at && Date.parse(p.source_expires_at) < now))
+    return { code: "hook_no_recording", message: "This clip's original recording is no longer kept (clips keep it for 30 days), so a hook cannot be added to it." };
+  const seconds = Number(a.probe?.duration) || 0, need = routeFor("hook").seconds;
+  if (seconds < HOOK_LIMITS.min_clip_seconds) return { code: "hook_too_short", message: `A hook needs a clip of at least ${HOOK_LIMITS.min_clip_seconds} seconds` };
+  const firstCut = (Array.isArray(a.probe?.cuts) ? a.probe.cuts : []).map(Number).filter((t: number) => t > 0.2).sort((x: number, y: number) => x - y)[0];
+  if (firstCut != null && firstCut < need + 0.2) return { code: "hook_cut", message: `This clip changes shot at ${firstCut.toFixed(1)} s. A hook needs the first ${need} seconds in one shot.` };
+  return null;
+}
 export async function loadClip(sb: SupabaseClient, u: string, assetId: unknown): Promise<Clip> {
   if (!UUID.test(String(assetId ?? ""))) throw new ClipHookError("hook_clip_not_found", "That clip is not in your library", 404);
   const a = await sb.from("studio_assets").select("id,user_id,kind,status,object_key,name,probe,collection_id").eq("id", assetId).eq("user_id", u).maybeSingle();
@@ -95,13 +109,9 @@ export async function loadClip(sb: SupabaseClient, u: string, assetId: unknown):
   if (a.data.probe?.clip_hook) throw new ClipHookError("hook_already", "This clip already has a hook. Add one to the original clip instead.");
   const p = await sb.from("studio_projects").select("id,user_id,asset_id,source_key,source_expires_at,doc,ai_doc,composition,composition_rev").eq("asset_id", assetId).eq("user_id", u).maybeSingle();
   if (p.error) throw p.error;
-  if (!p.data?.source_key || (p.data.source_expires_at && Date.parse(p.data.source_expires_at) < Date.now()))
-    throw new ClipHookError("hook_no_recording", "This clip's original recording is no longer kept (clips keep it for 30 days), so a hook cannot be added to it.");
+  const no = clipCant(a.data, p.data); if (no) throw new ClipHookError(no.code, no.message, no.status);
   const { compositionOf } = await import("./studio-studios.js");
-  const comp = compositionOf(p.data as any), seconds = Number(a.data.probe?.duration) || 0, need = routeFor("hook").seconds;
-  if (seconds < HOOK_LIMITS.min_clip_seconds) throw new ClipHookError("hook_too_short", `A hook needs a clip of at least ${HOOK_LIMITS.min_clip_seconds} seconds`);
-  const firstCut = (Array.isArray(a.data.probe?.cuts) ? a.data.probe.cuts : []).map(Number).filter((t: number) => t > 0.2).sort((x: number, y: number) => x - y)[0];
-  if (firstCut != null && firstCut < need + 0.2) throw new ClipHookError("hook_cut", `This clip changes shot at ${firstCut.toFixed(1)} s. A hook needs the first ${need} seconds in one shot.`);
+  const comp = compositionOf(p.data as any), seconds = Number(a.data.probe?.duration) || 0;
   return { asset: a.data as any, project: p.data as any, comp, seconds, title: text(a.data.probe?.title ?? a.data.name ?? "Clip", 90).replace(/\.[a-z0-9]{2,4}$/i, "") };
 }
 
@@ -408,6 +418,7 @@ export function registerClipHook(app: Express, sbFn: () => SupabaseClient, deps:
       res.json({ name: HOOK_NAME, credits: hookCredits("hook", PLANS), seconds: r.seconds, minutes: [m0 + 1, m1 + 2], limits: { event_min: HOOK_LIMITS.event_min, event_max: HOOK_LIMITS.event_max }, scenes: clipHookScenes(env, ready), kinds: clipHookKinds(env, ready) }); } catch (e) { fail(res, e); }
   });
   app.post("/api/studio/clip-hook/ideas", async (req: any, res: any) => {
-    try { const u = await gate(req, res); if (!u) return; res.json(await clipIdeas(sbFn(), deps, u, String(req.body?.asset_id ?? ""), { fresh: req.body?.fresh === true })); } catch (e) { fail(res, e); }
+    try { const u = await gate(req, res); if (!u) return; const kinds = cleanKinds(Array.isArray(req.body?.kinds) ? req.body.kinds.slice(0, 3) : []);
+      res.json(await clipIdeas(sbFn(), deps, u, String(req.body?.asset_id ?? ""), { fresh: req.body?.fresh === true, ...(kinds.length ? { kinds } : {}) })); } catch (e) { fail(res, e); }
   });
 }

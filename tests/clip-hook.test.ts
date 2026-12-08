@@ -5,11 +5,12 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PLANS } from "../src/studio.js";
+import { PACK_ENDPOINT, PACK_MAX, clipsCan, quoteClipHookPack } from "../src/studio-clip-hook-run.js";
 import { creditValueFloor } from "../src/studio-pricing.js";
 import { hookPrompt, quickScreen, REFUSALS, HOOK_REALISM, HOOK_KEEP, HOOK_CATALOG, HOOK_KINDS, SURPRISE_KINDS, HOOK_WIDE, isWide, cleanKinds, ideasBrief, sceneOf } from "../src/clip-hook-rules.js";
 import { costUsd, credits, requestBody, routeFor, takeUsd, endpointOf } from "../src/clip-studio-engines.js";
 import { blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH, boxMorph, peopleCore, blockShifts, similarityOf, lineOver, similarityOverTake, finishHook, finishGraph, roomProbe } from "../src/clip-hook-finish.js";
-import { ClipHookError, cleanIdeas, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, roomsReady, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS } from "../src/studio-clip-hook.js";
+import { ClipHookError, cleanIdeas, clipCant, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, roomsReady, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS } from "../src/studio-clip-hook.js";
 
 const ENV = { STUDIO_CLIP_HOOKS_ENABLED: "true", HIGGSFIELD_API_KEY: "k", ANTHROPIC_API_KEY: "k" };
 
@@ -403,4 +404,64 @@ test("a room hook on a ready server: finished the room way, with the people's ou
   // with no outline handed in, the job brings the server's own (clip-hook-people.ts)
   const g = runFakes({ finish: ["ok"] }); g.deps.roomsReady = true; const seen2: any[] = [], fin2 = g.deps.finish; g.deps.finish = async (b: string, t: string, out: string, o: any, d: any) => { seen2.push(d); return fin2(b, t, out); };
   assert.equal(await runClipHookJob(fakeSb().sb, g.deps, ROOM_JOB(), g.hooks), "done"); assert.equal(typeof seen2[0].people, "function");
+});
+
+// ---- the Viral Hook page: hooks on chosen clips, a hook per clip (Dec 7 2026; docs/clipping-studio/HOOKS_AFTER.md) ----
+const B = (n: number) => `${String(n).repeat(8)}-bbbb-4bbb-8bbb-bbbbbbbbbbbb`;
+/** A database with several clips: each row is what fakeSb makes, changed by `rows[id]` (null = no such clip). */
+function manySb(rows: Record<string, { asset?: any; project?: any } | null>) {
+  const one = (id: string) => { const r = rows[id]; if (r == null) return { a: null, p: null };
+    const base = fakeSb({ asset: { id, ...(r.asset ?? {}) }, project: r.project === null ? null : { asset_id: id, id: `p-${id.slice(0, 8)}`, ...(r.project ?? {}) } }).sb;
+    return { a: base.from("studio_assets"), p: base.from("studio_projects") }; };
+  const table = (name: string) => { const f: any = {}; const q: any = { select: () => q, eq: (k: string, v: any) => { f[k] = v; return q; }, in: (k: string, v: any[]) => { f[k] = v; return q; }, order: () => q, limit: () => q,
+    maybeSingle: async () => { const r = one(String(f.id ?? f.asset_id)); const t = name === "studio_assets" ? r.a : r.p; return t ? t.maybeSingle() : { data: null, error: null }; },
+    then: async (done: any) => { const ids: string[] = f.id ?? f.asset_id ?? []; const out: any[] = []; for (const id of ids) { const r = one(id), t = name === "studio_assets" ? r.a : r.p; const d = t ? (await t.maybeSingle()).data : null; if (d) out.push(d); } return done({ data: out, error: null }); } }; return q; };
+  return { from: table, storage: fakeSb().sb.storage, rpc: async () => ({ data: true, error: null }) } as any;
+}
+test("what stops a clip is read from what is stored, in a fixed order, and a clip that can take a hook stops at nothing", () => {
+  const a = { status: "ready", kind: "video", object_key: "k", probe: { duration: 30, cuts: [12.5] } }, p = { source_key: "s", source_expires_at: new Date(Date.now() + 864e5).toISOString() };
+  assert.equal(clipCant(a, p), null);
+  assert.equal(clipCant(null, p)!.code, "hook_clip_not_found"); assert.equal(clipCant({ ...a, kind: "image" }, p)!.status, 404);
+  assert.equal(clipCant({ ...a, probe: { ...a.probe, clip_hook: { job_id: "j" } } }, p)!.code, "hook_already");
+  assert.equal(clipCant(a, null)!.code, "hook_no_recording"); assert.equal(clipCant(a, { ...p, source_expires_at: new Date(Date.now() - 1000).toISOString() })!.code, "hook_no_recording");
+  assert.match(clipCant(a, { source_key: null })!.message, /30 days/);
+  assert.equal(clipCant({ ...a, probe: { duration: 4 } }, p)!.code, "hook_too_short");
+  assert.match(clipCant({ ...a, probe: { duration: 30, cuts: [1.4] } }, p)!.message, /changes shot at 1\.4 s/);
+  assert.equal(clipCant({ ...a, probe: { duration: 30, cuts: [0.1, 3.3] } }, p), null, "a cut after the hook's 3 seconds is fine");
+});
+test("the page's list: for a run's clips, which can take a hook and why the others cannot, without looking at any", async () => {
+  const sb = manySb({ [B(1)]: {}, [B(2)]: { asset: { probe: { duration: 30, clip_hook: { job_id: "j" } } } }, [B(3)]: { project: null }, [B(4)]: { asset: { probe: { duration: 3 } } }, [B(5)]: null });
+  const r = await clipsCan(sb, UID, [B(1), B(2), B(3), B(4), B(5), B(1), "not-an-id"]);
+  assert.deepEqual(Object.keys(r), [B(1), B(2), B(3), B(4), B(5)], "each clip once, only real ids");
+  assert.deepEqual(r[B(1)], { ok: true });
+  assert.deepEqual([B(2), B(3), B(4), B(5)].map((id) => (r[id] as any).code), ["hook_already", "hook_no_recording", "hook_too_short", "hook_clip_not_found"]);
+  assert.match((r[B(3)] as any).why, /30 days/);
+  assert.deepEqual(await clipsCan(sb, UID, null), {});
+});
+test("hooks on chosen clips: one price for all of them, the hook chosen for each kept with its clip, the others left to us", async () => {
+  const sb = manySb({ [B(1)]: {}, [B(2)]: {}, [B(3)]: {} });
+  const q: any = await quoteClipHookPack(sb, UID, { items: [{ asset_id: B(1), kind: "meteor" }, { asset_id: B(2) }, { asset_id: B(3), kind: "surprise" }, { asset_id: B(1), kind: "rocket" }] }, PLANS, { admin: true, env: ENV });
+  assert.equal(q.tool, "instrument"); assert.equal(q.credits, 3 * 95, "three clips, the same clip named twice is one hook");
+  assert.equal(q.options.endpoint, PACK_ENDPOINT);
+  assert.deepEqual(q.options.clip_hook_pack, { run: "", from: "page", collection_id: null, clips: [B(1), B(2), B(3)], count: 3, mode: "surprise", picks: { [B(1)]: "meteor" }, per_hook: 95 });
+  assert.equal(q.options.usd, Math.round(costUsd("hook") * 3 * 10000) / 10000); assert.match(q.summary, /3 hooks · 95 credits each · only hooks that are made are charged/);
+  assert.equal(q.options.look_title, "Viral hooks · 3 clips");
+  const none: any = await quoteClipHookPack(sb, UID, { items: [{ asset_id: B(2) }] }, PLANS, { admin: true, env: ENV });
+  assert.equal(none.options.clip_hook_pack.picks, undefined); assert.equal(none.credits, 95); assert.match(none.summary, /^1 hook /);
+});
+test("hooks on chosen clips are refused with the reason, before any price: nothing chosen, too many, a clip that cannot, a hook that cannot be made here, closed", async () => {
+  const sb = manySb({ ...Object.fromEntries(Array.from({ length: 9 }, (_, k) => [B(k + 1), {}])), [`${"a".repeat(8)}-bbbb-4bbb-8bbb-bbbbbbbbbbbb`]: {}, [`${"c".repeat(8)}-bbbb-4bbb-8bbb-bbbbbbbbbbbb`]: {}, [`${"d".repeat(8)}-bbbb-4bbb-8bbb-bbbbbbbbbbbb`]: { asset: { probe: { duration: 30, cuts: [1.2] } } } });
+  const ids = [...Array.from({ length: 9 }, (_, k) => B(k + 1)), `${"a".repeat(8)}-bbbb-4bbb-8bbb-bbbbbbbbbbbb`, `${"c".repeat(8)}-bbbb-4bbb-8bbb-bbbbbbbbbbbb`];
+  const bad = async (raw: any, code: string, o: any = { admin: true, env: ENV }) => assert.rejects(quoteClipHookPack(sb, UID, raw, PLANS, o), (e: any) => e instanceof ClipHookError && e.code === code);
+  await bad({}, "hook_bad_request"); await bad({ items: [] }, "hook_bad_request");
+  assert.equal(PACK_MAX, 10); await bad({ items: ids.map((asset_id) => ({ asset_id })) }, "hook_bad_request");
+  assert.equal(((await quoteClipHookPack(sb, UID, { items: ids.slice(0, 10).map((asset_id) => ({ asset_id })) }, PLANS, { admin: true, env: ENV })) as any).credits, 950);
+  await bad({ items: [{ asset_id: B(1) }, { asset_id: `${"d".repeat(8)}-bbbb-4bbb-8bbb-bbbbbbbbbbbb` }] }, "hook_cut");
+  await bad({ items: [{ asset_id: `${"e".repeat(8)}-bbbb-4bbb-8bbb-bbbbbbbbbbbb` }] }, "hook_clip_not_found");
+  await bad({ items: [{ asset_id: B(1), kind: "ufo" }] }, "hook_bad_request");
+  await bad({ items: [{ asset_id: B(1), kind: "purple" }] }, "hook_bad_request");   // a room hook where rooms are not switched on
+  const rooms: any = await quoteClipHookPack(sb, UID, { items: [{ asset_id: B(1), kind: "purple" }] }, PLANS, { admin: true, env: { ...ENV, STUDIO_CLIP_HOOK_ROOMS: "true" }, deps: { roomsReady: true } });
+  assert.deepEqual(rooms.options.clip_hook_pack.picks, { [B(1)]: "purple" });
+  await bad({ items: [{ asset_id: B(1) }] }, "hook_unknown", { admin: false, env: ENV });
+  await bad({ items: [{ asset_id: B(1) }] }, "hook_unknown", { admin: true, env: {} });
 });

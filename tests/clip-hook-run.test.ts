@@ -249,3 +249,28 @@ test("the run page: nothing asked, waiting for the clips, being made, and over w
   assert.deepEqual([over.state, over.made, (over as any).charged], ["done", 1, 90]); assert.match(over.message!, /1 hook added of the 2 asked for/); assert.equal((over.items[1] as any).output, undefined, "only what the page needs");
   await assert.rejects(runHooksStatus(fakeSb().sb, UID, "nope"), (e: any) => e.code === "hook_bad_request");
 });
+
+// ---- started by the person on the Viral Hook page: chosen clips, a hook per clip (Dec 7 2026) ---------------------
+test("a job from the page: every chosen clip is tried, each with the hook picked for it; a pick that does not fit is skipped and not charged", async () => {
+  const { sb, log } = fakeSb(), { calls, hooks, deps } = packFakes({ sky: {} });
+  const asked: any[] = [], made: any[] = [], make = deps.make;
+  const seen: Record<string, any> = { [A(1)]: IDEAS(["meteor"]), [A(2)]: IDEAS(["purple", "dust"], "room"), [A(3)]: { candidate: false, why: "a room, and the pick is a sky hook", scene: null, zone: null, ideas: [] }, [A(4)]: IDEAS(["explosion", "rocket"]) };
+  deps.ideas = async (_sb: any, _d: any, _u: string, id: string, opt: any) => { assert.equal(opt.run, true); asked.push(opt.kinds); calls.looked.push(id); return seen[id]; };
+  deps.make = async (a: any, b: any, c: any) => { made.push([c.input.asset_id, c.input.event, c.input.scene]); return make(a, b, c); };
+  const pack = { run: "", from: "page", collection_id: null, clips: [A(1), A(2), A(3), A(4)], count: 4, picks: { [A(1)]: "meteor", [A(3)]: "rocket" } };
+  assert.equal(await runClipHookPack(sb, deps, PACKJOB(pack), hooks), "done");
+  assert.deepEqual(asked, [["meteor"], undefined, ["rocket"], undefined], "a picked clip is looked at for its pick only; the others for whatever fits");
+  assert.deepEqual(made.map((m) => [m[0], m[2]]), [[A(1), "sky"], [A(2), "room"], [A(4), "sky"]]);
+  const items = calls.renew.filter((r: any) => r.items).at(-1).items;
+  assert.deepEqual(items.map((i: any) => [i.asset_id, i.state, i.kind ?? null]), [[A(1), "made", "meteor"], [A(2), "made", "purple"], [A(3), "skipped", null], [A(4), "made", "explosion"]]);
+  assert.match(items[2].why, /the hook you picked does not fit this clip/);
+  assert.equal(complete(log).p_credits_charged, 270, "three made, three charged; the fourth's hold goes back");
+  assert.equal(calls.fail.length, 0);
+});
+test("a job from the page with nothing to go on is refused as incomplete; a run's job still needs its run", async () => {
+  const { sb } = fakeSb(), a = packFakes({ sky: {} }), b = packFakes({ sky: {} });
+  assert.equal(await runClipHookPack(sb, a.deps, PACKJOB({ run: "", from: "page", clips: [], count: 0 }), a.hooks), "failed");
+  assert.equal(a.calls.fail[0].code, "hook_bad_request");
+  assert.equal(await runClipHookPack(sb, b.deps, PACKJOB({ run: "", clips: [A(1)], count: 1 }), b.hooks), "failed");
+  assert.equal(b.calls.fail[0].code, "hook_bad_request"); assert.equal(b.calls.looked.length, 0);
+});

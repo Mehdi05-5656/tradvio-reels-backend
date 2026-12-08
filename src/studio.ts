@@ -1365,6 +1365,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       if (body?.options?.drama_scene != null) return (await quoteDramaScene(sb, u, body.options.drama_scene, PLANS, { admin: !!o.owner, env })) as any;
       if (body?.options?.drama_join != null) return (await quoteDramaJoin(sb, u, body.options.drama_join, { admin: !!o.owner, env })) as any;
       if (body?.options?.clip_hook != null) return (await quoteClipHook(sb, u, body.options.clip_hook, PLANS, { admin: !!o.owner, env })) as any; // clip hooks (studio-clip-hook.ts)
+      if (body?.options?.clip_hook_pack != null) return (await (await import("./studio-clip-hook-run.js")).quoteClipHookPack(sb, u, body.options.clip_hook_pack, PLANS, { admin: !!o.owner, env })) as any; // hooks on chosen clips, the Viral Hook page (studio-clip-hook-run.ts)
       // a product look (studio-product-looks.ts) or a hook (studio-hooks.ts): the same path, the recipe joins at run time
       // a TikTok Shop video (studio-tiktok-shop.ts): the plan's variant becomes our prompt on the server
       if (body?.options?.shop != null) {

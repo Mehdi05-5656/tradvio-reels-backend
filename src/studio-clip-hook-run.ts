@@ -22,8 +22,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { cleanKinds, isWide, sceneOf, type HookKind, type HookScene } from "./clip-hook-rules.js";
 import { costUsd, credits as hookCredits, routeFor } from "./clip-studio-engines.js";
 import { RecastError } from "./studio-recast.js";
-import type { PlanLike } from "./studio-pricing.js";
-import { ClipHookError, HOOK_LIMITS, HOOK_NAME, clipHookScenes, clipHooksEnabled, clipHooksOpen, clipIdeas, hookRoutes, loadClip, makeHook, roomsReady, screenEvent, type HookDeps, type HookInput, type Ideas } from "./studio-clip-hook.js";
+import { creditValueFloor, type PlanLike } from "./studio-pricing.js";
+import { ClipHookError, HOOK_LIMITS, HOOK_NAME, clipCant, clipHookScenes, clipHooksEnabled, clipHooksOpen, clipIdeas, hookRoutes, loadClip, makeHook, roomsReady, screenEvent, type HookDeps, type HookInput, type Ideas } from "./studio-clip-hook.js";
 
 type Env = Record<string, string | undefined>;
 export const PACK_ENDPOINT = "clone8/clip-hook-pack";
@@ -68,7 +68,53 @@ export async function attachRunHooks(q: { credits: number; options: any }, raw: 
 // ---------------------------------------------------------------------------------------------------
 // The hand-over at the end of a Clips run
 // ---------------------------------------------------------------------------------------------------
-export type Pack = { run: string; collection_id: string | null; clips: string[]; count: number; mode: RunHooks["mode"]; kind?: HookKind; kinds?: HookKind[]; event?: string; sound?: string; per_hook: number };
+export type Pack = { /** the Clips run that asked for it; "" when the person started it on the Viral Hook page */ run: string; from?: "page"; collection_id: string | null; clips: string[]; count: number; mode: RunHooks["mode"]; kind?: HookKind; kinds?: HookKind[];
+  /** the page: the hook chosen for a clip (clips not named here get the one that fits best: Surprise me) */ picks?: Record<string, HookKind>; event?: string; sound?: string; per_hook: number };
+
+// ---------------------------------------------------------------------------------------------------
+// The Viral Hook page (owner, Dec 7 2026: hooks leave the Find clips form; a page of its own where the person picks
+// clips from any run and a hook per clip; docs/clipping-studio/HOOKS_AFTER.md)
+// ---------------------------------------------------------------------------------------------------
+export const PACK_MAX = 10;
+/** Which of these clips can take a hook, and for the others why not: read from what is stored (no look, no cost). */
+export async function clipsCan(sb: SupabaseClient, u: string, ids: unknown): Promise<Record<string, { ok: true } | { ok: false; code: string; why: string }>> {
+  const list = [...new Set((Array.isArray(ids) ? ids : []).map(String).filter((x) => UUID.test(x)))].slice(0, 80), out: Record<string, any> = {};
+  if (!list.length) return out;
+  const [a, p] = await Promise.all([
+    sb.from("studio_assets").select("id,kind,status,object_key,probe").eq("user_id", u).in("id", list),
+    sb.from("studio_projects").select("asset_id,source_key,source_expires_at").eq("user_id", u).in("asset_id", list)]);
+  if (a.error) throw a.error; if (p.error) throw p.error;
+  const assets = new Map((a.data ?? []).map((r: any) => [r.id, r])), projects = new Map((p.data ?? []).map((r: any) => [r.asset_id, r]));
+  for (const id of list) { const no = clipCant(assets.get(id), projects.get(id)); out[id] = no ? { ok: false, code: no.code, why: no.message } : { ok: true }; }
+  return out;
+}
+/** The price of hooks on the clips a person chose, with the hook chosen for each, and the job's options. One hold of
+ *  clips x price; only hooks that are made are charged (runClipHookPack). Throws the plain reason, charging nothing,
+ *  when a clip cannot take a hook or a hook cannot be made here. */
+export async function quoteClipHookPack(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env; deps?: HookDeps }) {
+  const env = o.env ?? process.env, deps: HookDeps = { env, ...(o.deps ?? {}) };
+  if (!clipHooksEnabled(env) || (!clipHooksOpen(env) && !o.admin)) throw new ClipHookError("hook_unknown", "That is not available yet", 404);
+  const list: any[] = Array.isArray(raw?.items) ? raw.items : [];
+  if (!list.length) throw new ClipHookError("hook_bad_request", "Choose at least one clip");
+  if (list.length > 4 * PACK_MAX) throw new ClipHookError("hook_bad_request", `Up to ${PACK_MAX} clips at a time`);
+  const scenes = clipHookScenes(env, await roomsReady(deps, env)), clips: string[] = [], picks: Record<string, HookKind> = {};
+  for (const it of list) {
+    const clip = await loadClip(sb, u, it?.asset_id);   // (its own clip, ready, its recording kept, long enough, one shot at the start: or the plain reason)
+    if (clips.includes(clip.asset.id)) continue;       // (the same clip twice is one hook)
+    if (clips.length >= PACK_MAX) throw new ClipHookError("hook_bad_request", `Up to ${PACK_MAX} clips at a time`);
+    if (it?.kind != null && it.kind !== "surprise") {
+      const k = cleanKinds([it.kind], scenes)[0];
+      if (!k) throw new ClipHookError("hook_bad_request", "One of those hooks cannot be made yet. Pick another, or let us choose.");
+      picks[clip.asset.id] = k;
+    }
+    clips.push(clip.asset.id);
+  }
+  const count = clips.length, per = hookCredits("hook", plans), r = routeFor("hook"), usd = Math.round(costUsd("hook") * count * 10000) / 10000;
+  const pack: Pack = { run: "", from: "page", collection_id: null, clips, count, mode: "surprise", ...(Object.keys(picks).length ? { picks } : {}), per_hook: per };
+  return { tool: "instrument" as const, credits: count * per,
+    options: { endpoint: PACK_ENDPOINT, clip_hook_pack: pack, look_title: `${HOOK_NAME}s · ${count} ${count === 1 ? "clip" : "clips"}`, usd, cost_usd: usd, priced_by: "table" as const, units: count * r.seconds, output: "video" as const, params: {}, inputs: {} },
+    summary: `${count} ${count === 1 ? "hook" : "hooks"} · ${per} credits each · only hooks that are made are charged`, floor: creditValueFloor(plans) };
+}
 /** Called once the run is completed and charged. Creates the pack job (its own hold), or says on the run why no
  *  hooks will be added. Never throws: the run is finished whatever happens here. */
 export async function startRunHooks(sb: SupabaseClient, deps: { env?: Env; log?: (l: string) => void }, run: { job: { id: string; user_id: string; options: any }; made: Array<{ rank: number; asset_id: string; seconds: number }>; collection_id?: string | null }): Promise<{ started: boolean; job_id?: string; reason?: string }> {
@@ -151,7 +197,7 @@ export async function runClipHookPack(sb: SupabaseClient, deps: PackDeps, job: J
     return done.error ? "completion_unconfirmed" : "done";
   };
   try {
-    if (!p?.run || !Array.isArray(p.clips) || !p.count || !per) throw new ClipHookError("hook_bad_request", "The hooks' request is incomplete");
+    if ((!p?.run && p?.from !== "page") || !Array.isArray(p.clips) || !p.count || !per) throw new ClipHookError("hook_bad_request", "The hooks' request is incomplete");
     for (const assetId of p.clips) {
       const made = madeOf().length;
       if (made >= p.count) break;
@@ -164,13 +210,15 @@ export async function runClipHookPack(sb: SupabaseClient, deps: PackDeps, job: J
           await save({ stage: "choosing", message: `Looking at the clip · hook ${made + 1} of ${p.count}`, done: made, total: p.count });
           looks++;
           // the writer looks at the clip, says whether it is outdoors or indoors, and only offers hooks of that scene
-          const picks = p.mode === "kind" ? (p.kinds?.length ? p.kinds : p.kind ? [p.kind] : undefined) : undefined;
+          // (the page: the hook chosen for THIS clip; a run: the hooks picked for all of them)
+          const own = p.picks?.[assetId];
+          const picks = own ? [own] : p.mode === "kind" ? (p.kinds?.length ? p.kinds : p.kind ? [p.kind] : undefined) : undefined;
           const ideas = await lookAt(sb, deps, u, assetId, { run: true, ...(picks ? { kinds: picks } : {}) });
           seen = ideas.scene ?? undefined;
-          if (!ideas.candidate) throw new ClipHookError("hook_no_sky", picks ? "none of the hooks you picked fits this clip" : "nothing in the first 3 seconds a hook fits (no open sky, no steady room)");
+          if (!ideas.candidate) throw new ClipHookError("hook_no_sky", own ? "the hook you picked does not fit this clip" : picks ? "none of the hooks you picked fits this clip" : "nothing in the first 3 seconds a hook fits (no open sky, no steady room)");
           if (p.mode === "own" && ideas.scene !== "sky") throw new ClipHookError("hook_no_sky", "your own idea needs open sky, and this clip is indoors");
-          const pick = chooseEvent(p, ideas, items.map((i) => i.kind));
-          if (!pick) throw new ClipHookError("hook_no_sky", picks ? "none of the hooks you picked fits this clip" : "no hook fits this clip");
+          const pick = chooseEvent(own ? { mode: "kind", kinds: [own] } : p, ideas, items.map((i) => i.kind));
+          if (!pick) throw new ClipHookError("hook_no_sky", own ? "the hook you picked does not fit this clip" : picks ? "none of the hooks you picked fits this clip" : "no hook fits this clip");
           const clip = await load(sb, u, assetId);
           const input: HookInput = { asset_id: clip.asset.id, project_id: clip.project.id, event: pick.event, sound: pick.sound, zone: ideas.zone, title: clip.title, from_ideas: p.mode !== "own", scene: ideas.scene ?? "sky", ...(pick.kind !== "own" && isWide(pick.kind) ? { wide: true } : {}) };
           cur = { asset_id: assetId, input, kind: pick.kind, swapped: pick.swapped, scene: ideas.scene ?? "sky" };
@@ -227,6 +275,10 @@ export function registerClipHookRun(app: Express, sbFn: () => SupabaseClient, de
       try { await screenEvent(deps, String(req.body?.event ?? ""), u); res.json({ allowed: true }); }
       catch (e: any) { if (e instanceof ClipHookError && (e.code === "hook_refused" || e.code === "hook_event_required")) res.json({ allowed: false, reason: e.message }); else throw e; }
     } catch (e) { fail(res, e); }
+  });
+  // the Viral Hook page: which of a run's clips can take a hook (free, nothing is looked at)
+  app.post("/api/studio/clip-hook/can", async (req: any, res: any) => {
+    try { const u = await gate(req, res); if (!u) return; res.json({ clips: await clipsCan(sbFn(), u, req.body?.asset_ids) }); } catch (e) { fail(res, e); }
   });
   app.get("/api/studio/clip-hook/run", async (req: any, res: any) => {
     try { const u = await gate(req, res); if (!u) return; res.json(await runHooksStatus(sbFn(), u, String(req.query?.job ?? ""))); } catch (e) { fail(res, e); }
