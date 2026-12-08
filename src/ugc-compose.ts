@@ -127,6 +127,8 @@ export type UgcRender = {
   body: Take & { start: number; rate: number };
   /** the template's screen recording, already cut to the body's length */
   screen: string;
+  /** where the screen starts (seconds into it) and how fast it plays, when the body is fitted to the take (fitBody) */
+  screenFrom?: number; screenSpeed?: number;
   /** the text layer's ass filter (studio-caption-video's assFilter for the file textAss wrote); null draws no text */
   assFilter: string | null;
   target: string;
@@ -145,7 +147,7 @@ export function composeGraph(r: UgcRender): string {
   g.push(`[0:v]setpts=PTS-STARTPTS,fps=${fps},${part(cropFor(hook.size, hv, hook.frame), hv)},tpad=stop_mode=clone:stop_duration=1,trim=end_frame=${hn},setpts=PTS-STARTPTS[hk]`);
   g.push(`color=black:s=${W}x${H}:r=${fps}:d=${f3(hd)}[bgh];[bgh][hk]overlay=${hv.x}:${hv.y}[h1];[h1]trim=end_frame=${hn},setpts=PTS-STARTPTS[hookv]`);
   g.push(`[1:v]setpts=(PTS-STARTPTS)/${body.rate},fps=${fps},${part(cropFor(body.size, cb, body.frame), cb)},tpad=stop_mode=clone:stop_duration=1,trim=end_frame=${bn},setpts=PTS-STARTPTS[cr]`);
-  g.push(`[2:v]setpts=PTS-STARTPTS,fps=${fps},scale=${sb.w}:${sb.h}:flags=lanczos,setsar=1,tpad=stop_mode=clone:stop_duration=1,trim=end_frame=${bn},setpts=PTS-STARTPTS[sc]`);
+  g.push(`[2:v]setpts=(PTS-STARTPTS)/${(r.screenSpeed ?? 1).toFixed(4)},fps=${fps},scale=${sb.w}:${sb.h}:flags=lanczos,setsar=1,tpad=stop_mode=clone:stop_duration=1,trim=end_frame=${bn},setpts=PTS-STARTPTS[sc]`);
   const timer = b.timer_box ? `,drawbox=x=${b.timer_box.x}:y=${b.timer_box.y}:w=${b.timer_box.w}:h=${b.timer_box.h}:color=black:t=fill` : "";
   g.push(`color=black:s=${W}x${H}:r=${fps}:d=${f3(bd)}[bgb];[bgb][cr]overlay=${cb.x}:${cb.y}[b1];[b1][sc]overlay=${sb.x}:${sb.y}${timer}[b2];[b2]trim=end_frame=${bn},setpts=PTS-STARTPTS[bodyv]`);
   g.push(`[hookv][bodyv]concat=n=2:v=1:a=0[cat];[cat]${r.assFilter ? `${r.assFilter},` : ""}format=yuv420p[v]`);
@@ -165,7 +167,7 @@ export function composeArgs(r: UgcRender): string[] {
     "-v", "error", "-nostdin", "-y",
     ...net(hook.file), "-ss", f3(from(hook, hook.in)), "-t", f3(hd + 1), "-i", hook.file,
     ...net(body.file), "-ss", f3(from(body, body.start)), "-t", f3(bd * body.rate + 1), "-i", body.file,
-    ...net(r.screen), "-i", r.screen,
+    ...net(r.screen), ...((r.screenFrom ?? 0) > 0 ? ["-ss", f3(r.screenFrom!)] : []), "-i", r.screen,
     "-f", "lavfi", "-t", f3(hd + bd + 1), "-i", "anullsrc=r=48000:cl=stereo",
     "-filter_complex", composeGraph(r), "-map", "[v]", "-map", "[a]",
     "-frames:v", String(hook.frames + tpl.body.frames), "-fps_mode", "cfr",

@@ -204,7 +204,10 @@ test("quote: one flat price; a free body starts where the person said; everythin
   assert.equal(await quoteCode(sb, {}, opts({ hook: { in: 0, out: 0.6 } })), "ugc_hook_too_short", "under 1 s does not read");
   assert.equal(await quoteCode(fakeSb({ hook: 40 }).sb, {}, opts({ hook: { in: 0, out: 31 } })), "ugc_hook_too_long", "a hook can be up to 30 s");
   assert.equal(await quoteCode(fakeSb({ hook: 40 }).sb, {}, opts({ hook: { in: 0, out: 20 } })), "ok", "over the 7 s ideal is fine");
-  assert.equal(await quoteCode(sb, {}, opts({ body: { start: 20 } })), "ugc_body_too_short");
+  // a body started by hand late in the take: the screen plays faster to fit (up to 1.5x); shorter than that is refused
+  const fast = await quoteUgc(sb, { env: OPEN }, U, opts({ body: { start: 20 } }));
+  assert.equal(fast.options.fit.how, "free_fast"); assert.ok(Math.abs(fast.options.fit.screen_speed - 26.433 / 22) < 0.01); assert.equal(fast.options.fit.frames, 660);
+  assert.equal(await quoteCode(sb, {}, opts({ body: { start: 30 } })), "ugc_body_too_short");
   assert.equal(await quoteCode(fakeSb({ body: 12 }).sb, {}, opts({ body: { start: 0 } })), "ugc_body_too_short");
   assert.equal(await quoteCode(sb, {}, opts({ hook_text: ["How to make $5k-10k / month", "clipping streams"] })), "ugc_hook_not_own");
   const earlier = (hookAsset: string) => [{ options: { template: "clipping_stopwatch", hook: { asset_id: hookAsset }, hook_text: ["My roommate thinks clipping is fake", "so I timed it"] } }];
@@ -223,9 +226,14 @@ test("quote, a timed body: lined up by its sound; refused before any credit when
   const { sb, uploads } = fakeSb();
   const q = await quoteUgc(sb, { env: OPEN, sound: async () => take(11.37) }, U, opts({ body: { timed: true } }));
   assert.equal(q.options.body.timed, true); assert.ok(Math.abs(q.options.body.start - 11.37) < 0.002); assert.ok(q.options.body.match > 0.25);
-  assert.equal(uploads.length, 1); assert.match(uploads[0].key, new RegExp(`^${U}/ugc/${BODY}\\.clipping_stopwatch\\.txt$`)); assert.equal(uploads[0].type, "text/plain");
-  assert.equal(await quoteCode(sb, { sound: async () => take(9, { guide: false }) }, opts({ body: { timed: true } })), "ugc_guide_not_heard");
-  assert.equal(await quoteCode(fakeSb({ body: 900 }).sb, { sound: async () => { throw new Error("a take this long is never read"); } }, opts({ body: { timed: true } })), "ugc_guide_not_heard");
+  assert.equal(uploads.length, 1); assert.match(uploads[0].key, new RegExp(`^${U}/ugc/${BODY}\\.clipping_stopwatch\\.body\\.txt$`)); assert.equal(uploads[0].type, "text/plain");
+  // no guide in the take: a free take from where the person is set up (nothing refused)
+  const free = await quoteUgc(fakeSb().sb, { env: OPEN, sound: async () => take(9, { guide: false }), span: async () => ({ from: 1.5, to: 41, how: "seen" as const }) }, U, opts({ body: { timed: true } }));
+  assert.equal(free.options.body.timed, false); assert.equal(free.options.body.start, 1.5); assert.equal(free.options.fit.how, "free");
+  // started late: only the closing sweep is there; the video starts where they came in
+  const late = await quoteUgc(fakeSb().sb, { env: OPEN, sound: async () => take(11.37).subarray(Math.floor(17.37 * 16000)), span: async () => ({ from: 0.2, to: 23, how: "whole" as const }) }, U, opts({ body: { timed: true } }));
+  assert.equal(late.options.fit.how, "synced_part"); assert.ok(Math.abs(late.options.fit.screen_from - 6.2) < 0.05, String(late.options.fit.screen_from)); assert.match(late.options.fit.note, /you came in 6\.2 s into the screen/); assert.ok(Math.abs(late.options.body.start - 0.2) < 0.05, "the creator plays from where they came in");
+  assert.equal(await quoteCode(fakeSb({ body: 900 }).sb, { sound: async () => { throw new Error("a take this long is never read"); }, span: async () => ({ from: 0, to: 900, how: "whole" as const }) }, opts({ body: { timed: true } })), "ok", "too long to listen to: a free take");
 });
 
 const jobOf = (options: any) => ({ id: J, user_id: U, lease_token: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", asset_id: BODY, credits_reserved: 20, attempts: 1, progress: {}, options });
@@ -294,7 +302,7 @@ test("takes: the words give a hook its start and end; a body is read for the gui
   try {
     const r = await notHeard.post("/api/studio/ugc/takes", { template: "clipping_stopwatch", asset_ids: [HOOK, BODY] });
     assert.equal(r.status, 200, "a take whose words cannot be heard is still listed");
-    assert.match(r.json.takes[0].words_note, /could not be heard/); assert.equal(r.json.takes[1].timed.timed, false); assert.match(r.json.takes[1].timed.why, /count-in is not heard/);
+    assert.match(r.json.takes[0].words_note, /could not be heard/); assert.equal(r.json.takes[1].timed.timed, false); assert.match(r.json.takes[1].timed.why, /None of the guide's sounds/); assert.equal(r.json.takes[1].body_fit.how, "free", "it still plays, as a free take");
   } finally { notHeard.close(); }
   const customer = await serveUgc(ON, {}, false);
   try { assert.equal((await customer.post("/api/studio/ugc/takes", { template: "clipping_stopwatch", asset_ids: [HOOK] })).status, 403); } finally { customer.close(); }

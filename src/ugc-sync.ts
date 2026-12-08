@@ -130,3 +130,34 @@ export function guideLeak(samples: Float64Array, sr = SYNC_RATE): { ok: boolean;
   const a = max(xcorr(x, band(countin(sr), sr).subarray(0, Math.floor(3.2 * sr)))), b = max(xcorr(x, band(chirp(sr, false), sr)));
   return { ok: a < 0.2 && b < 0.3, countin: r3(a), end: r3(b) };
 }
+
+/** A take that holds only part of the guide (owner, Dec 7 2026: "it should account for if they start recording late
+ *  and fall into the video"): the whole guide when it is there (lineUp), else the count-in alone (the phone stopped
+ *  early), else the closing sweep alone (the phone started late). `covers` is the stretch of the body, in body
+ *  seconds, that the take has; `body_start_s` may be negative (the body began before the phone started). */
+export type PartLineUp =
+  | { ok: true; body_start_s: number; rate: number; covers: { from: number; to: number }; by: "both" | "countin" | "end"; match: number }
+  | { ok: false; code: "ugc_no_sound" | "ugc_guide_not_heard" | "ugc_speed_differs"; why: string; match?: number };
+export function lineUpPart(samples: Float64Array, guide: GuideTiming, bodySeconds: number, sr = SYNC_RATE): PartLineUp {
+  const takeS = samples.length / sr;
+  const cover = (start: number, rate: number) => ({ from: r3(Math.max(0, -start / rate)), to: r3(Math.min(bodySeconds, (takeS - start) / rate)) });
+  const full = lineUp(samples, guide, bodySeconds, sr);
+  if (full.ok === true) { const f = full as Extract<LineUp, { ok: true }>; return { ok: true, body_start_s: f.body_start_s, rate: f.rate, covers: cover(f.body_start_s, f.rate), by: "both", match: f.match }; }
+  const no = full as Extract<LineUp, { ok: false }>;
+  if (no.code === "ugc_no_sound" || no.code === "ugc_speed_differs") return { ok: false, code: no.code, why: no.why, match: no.match };
+  if (no.code === "ugc_end_missing") {
+    // the count-in is there and clear: the body starts right after it; the phone stopped before the end
+    const x = band(samples, sr), ci = band(countin(sr, guide.countin_s), sr).subarray(0, Math.floor(3.2 * sr));
+    const p = peak(xcorr(x, ci), 0, x.length, sr, sr)!;
+    const start = r4(p.t + guide.countin_s);
+    return { ok: true, body_start_s: start, rate: 1, covers: cover(start, 1), by: "countin", match: r3(p.v) };
+  }
+  // no count-in: the closing sweep alone, if it stands out in the whole take
+  const x = band(samples, sr);
+  const q = peak(xcorr(x, band(chirp(sr, false), sr)), 0, x.length, Math.floor(sr / 2), sr);
+  if (q && q.v >= SYNC_LIMITS.end && q.v >= SYNC_LIMITS.countin_over_next * q.second) {
+    const start = r4(q.t - guide.end_marker_after_s - bodySeconds);
+    return { ok: true, body_start_s: start, rate: 1, covers: cover(start, 1), by: "end", match: r3(q.v) };
+  }
+  return { ok: false, code: "ugc_guide_not_heard", match: no.match, why: "None of the guide's sounds are in this take (its count-in at the start or its sweep at the end)." };
+}

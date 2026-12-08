@@ -84,7 +84,7 @@ test("make: without confirm the price and what will be made, nothing started; wi
   const price = (await runUgcTool("clone8_ugc_make", args, s.call))!;
   assert.match(text(price), /20 credits \(balance 900\)\. Nothing has been spent/); assert.match(text(price), /Hook 2\.0 s from 0\.9 s, with "Nobody believes this \/ so I timed it" above it; body timed to the screen \(starts at 11\.4 s\)/);
   assert.ok(!s.calls.some((c) => c.path === "/api/studio/jobs"), "no job without confirm");
-  assert.deepEqual(s.calls.find((c) => c.path === "/api/studio/quote")!.body, { tool: "ugc_video", asset_id: BODY, options: { template: "clipping_stopwatch", hook: { asset_id: HOOK, in: 0.95, out: 2.95 }, body: { asset_id: BODY, timed: true, start: 0 }, hook_text: ["Nobody believes this", "so I timed it"], ending: "5 clips ready to post|(comment \"CLIPS\" for the link)" } });
+  assert.deepEqual(s.calls.find((c) => c.path === "/api/studio/quote")!.body, { tool: "ugc_video", asset_id: BODY, options: { template: "clipping_stopwatch", hook: { asset_id: HOOK, in: 0.95, out: 2.95 }, body: { asset_id: BODY, auto: true }, hook_text: ["Nobody believes this", "so I timed it"], ending: "5 clips ready to post|(comment \"CLIPS\" for the link)" } });
   const go = (await runUgcTool("clone8_ugc_make", { ...args, confirm: true }, s.call))!;
   assert.equal(go.structuredContent?.job_id, "job-9"); assert.match(text(go), /clone8_job/); assert.match(text(go), /#studio\/library/);
   // the Studio refuses before any credit: its words reach the chat, nothing is started

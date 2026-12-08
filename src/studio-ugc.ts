@@ -32,8 +32,9 @@ import { claimJob } from "./studio-leases.js";
 import type { LibraryHelpers } from "./studio-library.js";
 import { makePoster } from "./studio-recast.js";
 import { composeArgs, textAss, type Framing } from "./ugc-compose.js";
-import { guideLeak, lineUp, SYNC_RATE, type LineUp } from "./ugc-sync.js";
-import { bodySeconds, HOOK_IDEAL_S, resolveTemplate, UGC_BUCKET, UGC_TEMPLATES, type SkillTemplateRow, type UgcTemplateFull } from "./studio-ugc-templates.js";
+import { guideLeak, lineUp, lineUpPart, SYNC_RATE, type LineUp, type PartLineUp } from "./ugc-sync.js";
+import { usableSpan, type Span } from "./ugc-span.js";
+import { bodySeconds, faceFrame, fitBody, fitTemplate, HOOK_IDEAL_S, resolveTemplate, UGC_BUCKET, type BodyFit, type BodyLine, UGC_TEMPLATES, type SkillTemplateRow, type UgcTemplateFull } from "./studio-ugc-templates.js";
 
 type Env = Record<string, string | undefined>;
 export class UgcError extends ClipsError {}
@@ -99,6 +100,8 @@ export type UgcDeps = ClipsDeps & {
   poster?: (video: string, target: string) => Promise<void>;
   /** a row of small frames across a take, as a JPEG (what the chat's AI looks at to tell a hook from a body) */
   strip?: (url: string, seconds: number) => Promise<Buffer | null>;
+  /** where a body take is usable (ugc-span.ts); swappable in tests */
+  span?: (url: string, seconds: number) => Promise<Span>;
   /** what is said in a take, word by word */
   heard?: (u: string, assetId: string) => Promise<Array<{ text: string; start: number; end: number }>>;
   /** the checks on the finished file; null skips them (tests with a fake render) */
@@ -173,6 +176,25 @@ export async function skillRole(sb: SupabaseClient, skillId: string, u: string):
   return m.data?.status === "active" ? "creator" : null;
 }
 
+/** Everything about a body take that decides how it plays (owner, Dec 7 2026: "it should be smart"): whatever part of
+ *  the guide is in it (lineUpPart) and where the person is set up (usableSpan). Read once per take and template, kept. */
+export async function readBody(sb: SupabaseClient, deps: UgcDeps, u: string, assetId: string, tpl: UgcTemplateFull): Promise<{ seconds: number; line: PartLineUp | null; span: Span; cached: boolean }> {
+  const a = await ownVideo(sb, u, assetId, "a body take");
+  const seconds = Number(a.probe?.duration) || 0, key = `${u}/ugc/${assetId}.${tpl.id}.body.txt`;
+  const kept = await sb.storage.from(UGC_BUCKET).download(key).catch(() => null);
+  if (kept && !kept.error && kept.data) { try { const d = JSON.parse(await kept.data.text()); if (d?.v === 2 && d.span) return { seconds, line: d.line ?? null, span: d.span, cached: true }; } catch { /* read again */ } }
+  const url = await signed(sb, a.object_key);
+  let line: PartLineUp | null = null;
+  if (seconds > 0 && seconds <= UGC_LIMITS.timed_take_max_seconds) {
+    const x = await (deps.sound ?? takeSound)(url, Math.min(seconds, UGC_LIMITS.timed_take_max_seconds) + 1);
+    line = lineUpPart(x, tpl.guide, bodySeconds(tpl));
+  }
+  const span = await (deps.span ? deps.span(url, seconds) : usableSpan(url, seconds, { env: deps.env, log: deps.log, user: u }));
+  await sb.storage.from(UGC_BUCKET).upload(key, Buffer.from(JSON.stringify({ v: 2, line, span, at: new Date().toISOString() })), { contentType: "text/plain", upsert: true }).catch(() => undefined);
+  return { seconds, line, span, cached: false };
+}
+const lineOf = (l: PartLineUp | null): BodyLine => (l && l.ok === true ? (l as BodyLine) : null);
+
 // ---------------------------------------------------------------------------------------------------
 // The quote: everything that could fail is checked here, before any credit is reserved
 // ---------------------------------------------------------------------------------------------------
@@ -180,6 +202,7 @@ const cleanFrame = (f: any): Framing => {
   const n = (v: unknown, d: number, lo: number, hi: number) => { const x = Number(v); return Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : d; };
   return f && typeof f === "object" ? { cx: round2(n(f.cx, 0.5, 0, 1)), cy: round2(n(f.cy, 0.5, 0, 1)), zoom: round2(n(f.zoom, 1, 1, 4)) } : { cx: 0.5, cy: 0.5, zoom: 1 };
 };
+const isCentre = (f: any) => Math.abs((Number(f?.cx) || 0.5) - 0.5) < 0.001 && Math.abs((Number(f?.cy) || 0.5) - 0.5) < 0.001 && Math.abs((Number(f?.zoom) || 1) - 1) < 0.001;
 const cleanLine = (v: unknown, max: number) => String(v ?? "").replace(/[\u0000-\u001f{}\\]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
 export type UgcQuote = { tool: "ugc_video"; credits: number; options: Record<string, any>; summary: string };
 /** The lines of this person's earlier videos with the template, newest first. A line belongs to its hook take: the
@@ -216,23 +239,31 @@ export async function quoteUgc(sb: SupabaseClient, deps: UgcDeps, u: string, raw
     const c = hookCheck(lines.join(" "), tpl.reference_hooks, await usedHooks(sb, u, tpl.id, hook.id));
     if (!c.ok) throw new UgcError("ugc_hook_not_own", c.why, 409);
   }
-  // the body: timed by the guide's sound, or free from where the person said
-  const timed = o.body?.timed === true;
-  let start = 0, rate = 1, match: number | null = null;
-  if (timed) {
-    const t = await readTake(sb, deps, u, body.id, tpl);
-    if (t.ok !== true) { const no = t as NoLineUp; throw new UgcError(no.code, no.why, 409); }
-    start = t.body_start_s; rate = t.rate; match = t.match;
+  // the body: Clone8 decides how it plays (the guide's sound if any of it is there, where the person is set up, the
+  // screen's part or speed); a start the person set by hand is kept as a free take from there
+  let fit: BodyFit, heard: number | null = null, framed: { cx: number; cy: number; zoom: number } | null = null;
+  if (o.body?.start != null && o.body?.auto !== true && o.body?.timed !== true) {
+    const from = Math.max(0, Number(o.body.start) || 0);
+    const f = fitBody(tpl, { seconds: bodyLen }, { from, to: bodyLen }, null);
+    if ("error" in f) throw new UgcError(f.error, f.why);
+    fit = f;
   } else {
-    start = Math.max(0, Number(o.body?.start) || 0);
-    if (start + bodyS > bodyLen + 0.05) throw new UgcError("ugc_body_too_short", bodyLen < bodyS ? `A body take needs to be at least ${Math.ceil(bodyS)} seconds; this one is ${Math.floor(bodyLen)}` : `Start the body earlier: it needs ${Math.ceil(bodyS)} seconds after its start`);
+    const r = await readBody(sb, deps, u, body.id, tpl);
+    const f = fitBody(tpl, { seconds: bodyLen }, r.span, lineOf(r.line));
+    heard = r.line && r.line.ok === true ? (r.line as Extract<PartLineUp, { ok: true }>).match : null;
+    framed = faceFrame(r.span.face_y, { w: Number(body.probe?.width) || 0, h: Number(body.probe?.height) || 0 }, tpl.body.creator_box);
+    if ("error" in f) throw new UgcError(f.error, f.why);
+    fit = f;
   }
+  const start = fit.start, rate = fit.rate, timed = fit.how.startsWith("synced"), match = timed ? heard : null;
   const ending = cleanLine(String(o.ending ?? "").replace(/\|/g, " | "), UGC_LIMITS.ending_chars).replace(/ \| /g, "|");
-  const seconds = round2((frames + tpl.body.frames) / fps);
+  const seconds = round2((frames + fit.frames) / fps);
   return { tool: "ugc_video", credits: ugcCredits(env),
     options: { template: tpl.id, ...(row ? { skill_id: row.skill_id, skill_template: row.id } : {}),
       hook: { asset_id: hook.id, in: round2(hIn), frames, frame: cleanFrame(o.hook?.frame) },
-      body: { asset_id: body.id, timed, start: Math.round(start * 1e4) / 1e4, rate, match, frame: cleanFrame(o.body?.frame) },
+      // the framing: the person's own when they moved it, else their face where Clone8 saw it
+      body: { asset_id: body.id, timed, start: Math.round(start * 1e4) / 1e4, rate, match, frame: o.body?.frame && !isCentre(o.body.frame) ? cleanFrame(o.body.frame) : framed ?? cleanFrame(o.body?.frame) },
+      fit: { screen_from: fit.screen_from, screen_speed: fit.screen_speed, frames: fit.frames, how: fit.how, note: fit.note },
       hook_text: lines, ending: ending || null, seconds, name: (lines.join(" ") || String(hook.name ?? "")).slice(0, 120) },
     summary: `${tpl.title} · ${Math.round(seconds)} s` };
 }
@@ -257,8 +288,9 @@ export async function runUgcJob(sb: SupabaseClient, deps: UgcDeps, job: Job): Pr
   let dir: string | null = null;
   const t0 = Date.now();
   try {
-    const tpl = (await resolveTemplate(sb, o.template))?.tpl ?? null;
-    if (!tpl || !o.hook?.asset_id || !o.body?.asset_id) throw new UgcError("ugc_no_template", "Nothing to make");
+    const plain = (await resolveTemplate(sb, o.template))?.tpl ?? null;
+    if (!plain || !o.hook?.asset_id || !o.body?.asset_id) throw new UgcError("ugc_no_template", "Nothing to make");
+    const tpl = fitTemplate(plain, o.fit ?? null);
     dir = await mkdtemp(join(tmpdir(), "studio-ugc-"));
     const d = dir, order = { order: Date.parse(String((job as any).created_at ?? "")) || undefined };
     await renew({ stage: "reading", message: "Reading your takes", stage_at: new Date().toISOString() });
@@ -273,7 +305,7 @@ export async function runUgcJob(sb: SupabaseClient, deps: UgcDeps, job: Job): Pr
     const args = composeArgs({ tpl,
       hook: { file: hookUrl, size: { w: hp.w, h: hp.h }, fps: hp.fps, hasAudio: hp.hasAudio, frame: o.hook.frame, in: Number(o.hook.in) || 0, frames: Number(o.hook.frames) },
       body: { file: bodyUrl, size: { w: bp.w, h: bp.h }, fps: bp.fps, hasAudio: bp.hasAudio, frame: o.body.frame, start: Number(o.body.start) || 0, rate: Number(o.body.rate) > 0 ? Number(o.body.rate) : 1 },
-      screen, assFilter: assFilter(ass, env), target: out });
+      screen, screenFrom: Number(o.fit?.screen_from) || 0, screenSpeed: Number(o.fit?.screen_speed) || 1, assFilter: assFilter(ass, env), target: out });
     await cutGate(env).run(() => (deps.render ? deps.render(args) : ffmpeg(args, { timeoutMs: 15 * 60_000 }).then(() => undefined)), () => renew({ message: "In the queue" }).then(() => undefined), { ...order, quick: true });
     // the finished file must be what was planned: every frame there, and none of the guide's sounds in it
     const want = Number(o.hook.frames) + tpl.body.frames;
@@ -399,6 +431,8 @@ export function registerUgc(app: Express, h: Pick<LibraryHelpers, "sbFn" | "env"
       const ids = [...new Set<string>((Array.isArray(req.body?.asset_ids) ? req.body.asset_ids : []).map((x: unknown) => String(x)))].filter((x) => UUID.test(x)).slice(0, TAKES_AT_ONCE);
       if (!ids.length) throw new UgcError("video_not_found", "Give the asset ids of the takes to read");
       const look = ids.includes(String(req.body?.look ?? "")) ? String(req.body.look) : null;
+      // the takes the page or the chat says are bodies (only those are read as one); without it, any take of 8 s or more
+      const bodies = Array.isArray(req.body?.bodies) ? new Set<string>(req.body.bodies.map((x: unknown) => String(x))) : null;
       const d: UgcDeps = { ...deps, env: h.env, log: h.log }, fps = tpl.fps, bodyS = bodySeconds(tpl), hookMin = tpl.hook.frames.min / fps, hookMax = tpl.hook.frames.max / fps;
       const takes: any[] = []; let strip: string | null = null;
       for (const id of ids) {
@@ -414,9 +448,17 @@ export function registerUgc(app: Express, h: Pick<LibraryHelpers, "sbFn" | "env"
             }
           } catch (e: any) { row.words_note = "The words could not be heard just now."; h.log(`[ugc] words ${id}: ${String(e?.message ?? e).slice(0, 120)}`); }
         }
-        if (seconds >= bodyS && seconds <= UGC_LIMITS.timed_take_max_seconds) {
-          const t = await readTake(sb, d, u, id, tpl);
-          row.timed = t.ok === true ? { timed: true, body_start_s: t.body_start_s, rate: t.rate } : { timed: false, why: (t as NoLineUp).why };
+        // as a body: how Clone8 would play it (the part of the guide in it, where the person is set up, the fit), or why not
+        const asBody = bodies ? bodies.has(id) : seconds >= 8;
+        if (asBody && seconds > 0 && seconds <= UGC_LIMITS.take_max_seconds) {
+          const r = await readBody(sb, d, u, id, tpl);
+          const f = fitBody(tpl, { seconds }, r.span, lineOf(r.line));
+          row.body_fit = "error" in f ? { ok: false, why: f.why } : { ok: true, how: f.how, note: f.note, start: f.start, rate: f.rate, screen_from: f.screen_from, screen_speed: f.screen_speed, seconds: round2(f.frames / fps),
+            frame: faceFrame(r.span.face_y, { w: Number(a.probe?.width) || 0, h: Number(a.probe?.height) || 0 }, tpl.body.creator_box) };
+          row.long_enough_for_body = !("error" in f);
+          row.usable = { from: r.span.from, to: r.span.to, seen: r.span.how === "seen" };
+          const l = r.line && r.line.ok === true ? (r.line as Extract<PartLineUp, { ok: true }>) : null;
+          row.timed = l ? { timed: true, body_start_s: l.body_start_s, rate: l.rate, by: l.by } : { timed: false, why: r.line && r.line.ok === false ? (r.line as Extract<PartLineUp, { ok: false }>).why : "Too long to listen for the guide." };
         }
         if (id === look && seconds > 0) { const jpg = await (d.strip ?? takeStrip)(await signed(sb, a.object_key), seconds); strip = jpg ? jpg.toString("base64") : null; }
         takes.push(row);

@@ -157,3 +157,63 @@ export async function resolveTemplate(sb: Db, id: unknown): Promise<{ tpl: UgcTe
   const tpl = templateFromRow(r.data as SkillTemplateRow);
   return tpl ? { tpl, row: r.data as SkillTemplateRow } : null;
 }
+
+// ---------------------------------------------------------------------------------------------------
+// Fitting a body take to the screen (owner, Dec 7 2026: "it should be smart"). The take's usable stretch (where the
+// person is set up, ugc-span.ts) and whatever part of the guide is in it decide how the screen plays:
+//   - lined up by the guide's sound: the screen plays in step; if the take covers only part of it (they started late
+//     or stopped early), the video uses that part of the screen;
+//   - a free take: from where they are set up; if it is shorter than the screen, the screen plays faster to fit, up to
+//     SCREEN_FAST_MAX; shorter still is refused with what to do.
+// ---------------------------------------------------------------------------------------------------
+export const SCREEN_FAST_MAX = 1.5;
+export const BODY_MIN_S = 10;
+export type BodyFit = { start: number; rate: number; screen_from: number; screen_speed: number; frames: number; how: "synced" | "synced_part" | "free" | "free_fast"; note: string };
+export type BodyLine = { ok: true; body_start_s: number; rate: number; covers: { from: number; to: number }; by: "both" | "countin" | "end" } | null;
+const rr = (n: number) => Math.round(n * 100) / 100;
+const s1 = (n: number) => `${n.toFixed(1)} s`;
+export function fitBody(tpl: UgcTemplate, take: { seconds: number }, span: { from: number; to: number }, line: BodyLine): BodyFit | { error: string; why: string } {
+  const fps = tpl.fps, B = tpl.body.frames / fps, minS = Math.min(B, Math.max(BODY_MIN_S, B * 0.4));
+  if (line) {
+    const s = line.body_start_s, r = line.rate || 1;
+    const b0 = Math.max(0, line.covers.from, (span.from - s) / r), b1 = Math.min(B, line.covers.to, (span.to - s) / r);
+    if (b1 - b0 >= minS) {
+      const part = b0 > 0.05 || b1 < B - 0.05;
+      const bits = [b0 > 0.05 ? `you came in ${s1(b0)} into the screen, so the video starts there` : "", b1 < B - 0.05 ? `you stopped ${s1(B - b1)} before its end, so it ends there` : ""].filter(Boolean);
+      return { start: rr(s + b0 * r) , rate: r, screen_from: rr(b0), screen_speed: 1, frames: Math.round((b1 - b0) * fps), how: part ? "synced_part" : "synced",
+        note: part ? `Lined up with the screen by the guide's sound; ${bits.join(" and ")}.` : "Lined up with the screen by the guide's sound." };
+    }
+  }
+  const L = Math.max(0, Math.min(take.seconds, span.to) - Math.max(0, span.from));
+  const trimmed = span.from > 0.5 || span.to < take.seconds - 0.5 ? " (the setting up and the stop are left out)" : "";
+  if (L >= B - 0.02) return { start: rr(Math.max(0, span.from)), rate: 1, screen_from: 0, screen_speed: 1, frames: tpl.body.frames, how: "free", note: `Uses ${s1(B)} of you at the desk${trimmed}.` };
+  if (L * SCREEN_FAST_MAX >= B && L >= 5) {
+    const speed = Math.round((B / L) * 1000) / 1000;
+    return { start: rr(Math.max(0, span.from)), rate: 1, screen_from: 0, screen_speed: speed, frames: Math.floor(L * fps), how: "free_fast", note: `${s1(L)} of you at the desk${trimmed}: the screen plays ${speed.toFixed(2)}× faster to fit.` };
+  }
+  return { error: "ugc_body_too_short", why: `This take has ${s1(L)} of you at the desk${trimmed}. This screen needs at least ${s1(Math.ceil((B / SCREEN_FAST_MAX) * 10) / 10)} (it can play up to ${SCREEN_FAST_MAX}× faster), or film with the guide and the take lines up by itself.` };
+}
+/** The template as this body plays it: the screen's part and speed, the labels moved with it. */
+export function fitTemplate<T extends UgcTemplate>(tpl: T, fit: { screen_from?: number; screen_speed?: number; frames?: number } | null | undefined): T {
+  if (!fit || !fit.frames) return tpl;
+  const fps = tpl.fps, from = Number(fit.screen_from) || 0, speed = Number(fit.screen_speed) || 1, frames = Math.round(fit.frames);
+  const sf = tpl.body.step_frames, caps = tpl.body.captions;
+  const at = (f: number) => Math.round(((f / fps - from) / speed) * fps);
+  const steps: number[] = [], labels: string[] = [];
+  for (let i = 0; i < sf.length - 1; i++) {
+    const a = Math.max(0, at(sf[i])), b = Math.min(frames, at(sf[i + 1]));
+    if (b <= a) continue;
+    if (steps.length && a <= steps[steps.length - 1]) continue;
+    steps.push(a); labels.push(caps[i] ?? caps[caps.length - 1] ?? "");
+  }
+  if (!steps.length || steps[0] !== 0) { steps.unshift(0); labels.unshift(labels[0] ?? caps[0] ?? ""); }
+  return { ...tpl, body: { ...tpl.body, frames, step_frames: [...steps, frames], captions: labels } };
+}
+
+/** The body's framing that puts the face about 40 % down the creator's box (owner, Dec 7 2026: an upright 4K take
+ *  was cut through the middle and lost the top of the head). From the face height ugc-span.ts saw; null without one. */
+export function faceFrame(faceY: number | null | undefined, src: { w: number; h: number }, slot: { w: number; h: number }): { cx: number; cy: number; zoom: number } | null {
+  if (faceY == null || !(faceY > 0 && faceY < 1) || !(src.w > 0 && src.h > 0)) return null;
+  const hf = Math.min(1, src.w / (slot.w / slot.h) / src.h); // the crop's height as a share of the frame's
+  return { cx: 0.5, cy: Math.round(Math.min(1, Math.max(0, faceY + 0.1 * hf)) * 1000) / 1000, zoom: 1 };
+}
