@@ -59,6 +59,7 @@ import { quoteStunts, registerStunts, stuntsEnabled, stuntsOpen } from "./studio
 import { quoteSplit, registerSplit } from "./studio-splitscreen-job.js";
 import { splitscreenEnabled, splitscreenOpen } from "./studio-splitscreen.js";
 import { quoteUgc, registerUgc, ugcEnabled, ugcOpen } from "./studio-ugc.js";
+import { isSkillMember, registerUgcSkills, skillsSharedWith, skillUgcView } from "./studio-ugc-skills.js";
 import { quoteReshoot, registerReshoot, reshootEnabled, reshootOpen } from "./studio-reshoot.js";
 import { blueprintsV2Enabled, blueprintsV2Open, quoteBlueprints, registerBlueprints, writePlan } from "./studio-blueprints-routes.js";
 import { cleanTraits, influencerName, influencerPrompt } from "./studio-influencer.js";
@@ -720,13 +721,14 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
   registerLibrary(app, { sbFn, env, plans: PLANS, requireUser, fail, log, withPosterUrls });
   // a picture or clip from a public link, for the connector (studio-media-link.ts)
   registerMediaLink(app, { sbFn, requireUser, fail, posterKey: (u, id) => assetPosterKey(u, id) });
-  registerSkills(app, { sbFn, env, log, requireUser, isOwner: (req, sb) => isStudioAdmin(req, sb, env) });
+  registerSkills(app, { sbFn, env, log, requireUser, isOwner: (req, sb) => isStudioAdmin(req, sb, env), ugc: { view: (sb, row, u, admin) => skillUgcView(sb, row, u, { admin, env }), shared: skillsSharedWith, member: isSkillMember } });
   registerConnectorsMe(app, { sbFn, env, requireUser, isOwner: (req, sb) => isStudioAdmin(req, sb, env) });
   registerCaptions(app, { sbFn, env, requireUser, fail, log });
   registerStunts(app, { sbFn, env, plans: PLANS, requireUser, fail, log, isOwner: (req, sb) => isStudioAdmin(req, sb, env) });
   registerBusy(app, { sbFn, plans: PLANS, requireUser, fail });
   registerSplit(app, { sbFn, env, requireUser, fail, log, isOwner: (req, sb) => isStudioAdmin(req, sb, env) });
   registerUgc(app, { sbFn, env, requireUser, fail, log, isOwner: (req, sb) => isStudioAdmin(req, sb, env) });
+  registerUgcSkills(app, { sbFn, env, requireUser, log, isOwner: (req, sb) => isStudioAdmin(req, sb, env) });
   registerReshoot(app, { sbFn, env, plans: PLANS, requireUser, fail, log, isOwner: (req, sb) => isStudioAdmin(req, sb, env) });
   registerBlueprints(app, { sbFn, env, plans: PLANS, requireUser, fail, log, isOwner: (req, sb) => isStudioAdmin(req, sb, env) });
   registerTrending(app, sbFn, log);

@@ -22,7 +22,7 @@ export const SKILL_LIMITS = { title: [3, 60], line: [0, 140], instructions: [40,
 export const REPORTS_TO_HOLD = 3;
 const SLUG_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const RESERVED = new Set(["new", "mine", "create", "edit", "admin", "clone8", "official", "skills", "skill", "explore", "saved"]);
+const RESERVED = new Set(["new", "mine", "create", "edit", "admin", "clone8", "official", "skills", "skill", "explore", "saved", "join"]);
 
 export type SkillInput = { title: string; line: string; category: SkillCategory; instructions: string; example: string; visibility: "public" | "private"; author_name: string; cover_job_id: string | null; slug: string | null };
 export class SkillError extends Error { constructor(public code: string, message: string, public status = 400) { super(message); } }
@@ -181,7 +181,10 @@ export async function skillForChat(sb: SupabaseClient, user: string, text: strin
 
 // ------------------------------------------------------------------ routes
 
-export type SkillsHelpers = { sbFn: () => SupabaseClient; requireUser: (req: Request, res: Response) => string | null; isOwner: (req: Request, sb: SupabaseClient) => Promise<boolean> } & SkillDeps;
+export type SkillsHelpers = { sbFn: () => SupabaseClient; requireUser: (req: Request, res: Response) => string | null; isOwner: (req: Request, sb: SupabaseClient) => Promise<boolean>;
+  /** UGC Skills plan 2 (studio-ugc-skills.ts): a skill's templates for this viewer, the skills shared with a creator,
+   *  and whether a creator was given a (private) skill. Each fails soft: a skill page never breaks over them. */
+  ugc?: { view: (sb: SupabaseClient, row: any, u: string, admin: boolean) => Promise<any>; shared: (sb: SupabaseClient, u: string) => Promise<string[]>; member: (sb: SupabaseClient, skillId: string, u: string) => Promise<boolean> } } & SkillDeps;
 
 export function registerSkills(app: Express, h: SkillsHelpers): void {
   const env = h.env ?? process.env; const log = h.log ?? console.log;
@@ -211,6 +214,10 @@ export function registerSkills(app: Express, h: SkillsHelpers): void {
         const r = await w.sb.from("studio_skills").select(COLS).eq("user_id", w.u).neq("state", "removed").order("created_at", { ascending: false }).limit(100); if (r.error) throw r.error; rows = (r.data ?? []) as Row[];
         const others = [...saved].filter((s) => !officialSkill(s) && !rows.some((x) => x.slug === s));
         if (others.length) { const o = await w.sb.from("studio_skills").select(COLS).in("slug", others.slice(0, 100)); if (o.error) throw o.error; rows = rows.concat(((o.data ?? []) as Row[]).filter((x) => canSee(x, w.u, w.admin))); }
+        // skills a creator was invited to (UGC Skills): listed with the ones they saved
+        const shared = h.ugc ? await h.ugc.shared(w.sb, w.u).catch(() => [] as string[]) : [];
+        const more = shared.filter((id) => !rows.some((x) => x.id === id));
+        if (more.length) { const o = await w.sb.from("studio_skills").select(COLS).in("id", more.slice(0, 100)).neq("state", "removed"); if (!o.error) rows = rows.concat((o.data ?? []) as Row[]); }
       } else {
         const r = await w.sb.from("studio_skills").select(COLS).eq("visibility", "public").eq("state", "live").order("runs", { ascending: false }).order("created_at", { ascending: false }).limit(200); if (r.error) throw r.error; rows = (r.data ?? []) as Row[];
       }
@@ -232,14 +239,20 @@ export function registerSkills(app: Express, h: SkillsHelpers): void {
       const related = (list: string[]) => list.map((s) => officialSkill(s)).filter((s): s is OfficialSkill => !!s).map((s) => officialView(s, saved.has(s.slug)));
       if (off) return res.json({ skill: officialView(off, saved.has(slug), true), related: related(off.related), can_private: canBePrivate(w.cust, w.admin) });
       let r = await rowBySlug(w.sb, slug);
-      if (!r || !canSee(r, w.u, w.admin)) return res.status(404).json({ error: "skill_not_found", message: "There is no skill by that name, or it is private" });
+      const given = !!r && r.state !== "removed" && !canSee(r, w.u, w.admin) && !!h.ugc && (await h.ugc.member(w.sb, r.id, w.u).catch(() => false));
+      if (!r || (!canSee(r, w.u, w.admin) && !given)) return res.status(404).json({ error: "skill_not_found", message: "There is no skill by that name, or it is private" });
       if (req.query.run === "1" && r.user_id !== w.u && r.state === "live") {
         const k = `${w.u}:${r.id}`, now = (h.now ?? Date.now)();
         if ((lastRun.get(k) ?? 0) < now - 600_000) { lastRun.set(k, now); if (lastRun.size > 5000) lastRun.clear(); const runs = r.runs + 1; const up = await w.sb.from("studio_skills").update({ runs }).eq("id", r.id); if (!up.error) r = { ...r, runs }; }
       }
       const urls = await coverUrls(w.sb, [r]);
       const more = CLONE8_SKILLS.filter((s) => s.category === r.category).slice(0, 3).map((s) => s.slug);
-      res.json({ skill: rowView(r, w.u, saved.has(slug), urls, true), related: related(more.length ? more : CLONE8_SKILLS.slice(0, 3).map((s) => s.slug)), can_private: canBePrivate(w.cust, w.admin) });
+      let ugc: any = null;
+      if (h.ugc) { try { ugc = await h.ugc.view(w.sb, r, w.u, w.admin); } catch (e: any) { log(`[skills] templates of ${r.slug}: ${String(e?.message ?? e).slice(0, 160)}`); } }
+      // a creator sees the skill's templates, never the text it tells Claude
+      const view = rowView(r, w.u, saved.has(slug), urls, true);
+      if (given) delete (view as any).instructions;
+      res.json({ skill: view, related: related(more.length ? more : CLONE8_SKILLS.slice(0, 3).map((s) => s.slug)), can_private: canBePrivate(w.cust, w.admin), ugc });
     } catch (e) { fail(res, e); }
   });
 

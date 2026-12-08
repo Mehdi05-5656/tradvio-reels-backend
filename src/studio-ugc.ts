@@ -33,7 +33,7 @@ import type { LibraryHelpers } from "./studio-library.js";
 import { makePoster } from "./studio-recast.js";
 import { composeArgs, textAss, type Framing } from "./ugc-compose.js";
 import { guideLeak, lineUp, SYNC_RATE, type LineUp } from "./ugc-sync.js";
-import { bodySeconds, UGC_BUCKET, UGC_TEMPLATES, ugcTemplate, type UgcTemplateFull } from "./studio-ugc-templates.js";
+import { bodySeconds, resolveTemplate, UGC_BUCKET, UGC_TEMPLATES, type SkillTemplateRow, type UgcTemplateFull } from "./studio-ugc-templates.js";
 
 type Env = Record<string, string | undefined>;
 export class UgcError extends ClipsError {}
@@ -162,6 +162,17 @@ export async function readTake(sb: SupabaseClient, deps: UgcDeps, u: string, ass
   return { ...read, cached: false };
 }
 
+/** Who someone is to a skill: its owner, one of the creators it was shared with, or nobody. */
+export async function skillRole(sb: SupabaseClient, skillId: string, u: string): Promise<"owner" | "creator" | null> {
+  const s = await sb.from("studio_skills").select("user_id,state").eq("id", skillId).maybeSingle();
+  if (s.error) throw s.error;
+  if (!s.data || s.data.state === "removed") return null;
+  if (s.data.user_id === u) return "owner";
+  const m = await sb.from("studio_skill_members").select("status").eq("skill_id", skillId).eq("user_id", u).maybeSingle();
+  if (m.error) throw m.error;
+  return m.data?.status === "active" ? "creator" : null;
+}
+
 // ---------------------------------------------------------------------------------------------------
 // The quote: everything that could fail is checked here, before any credit is reserved
 // ---------------------------------------------------------------------------------------------------
@@ -179,13 +190,15 @@ async function usedHooks(sb: SupabaseClient, u: string, tpl: string, exceptHook:
   const seen = new Set<string>();
   return (r.data ?? []).filter((j: any) => j.options?.template === tpl && (!exceptHook || j.options?.hook?.asset_id !== exceptHook)).map((j: any) => (Array.isArray(j.options?.hook_text) ? j.options.hook_text.join(" ") : "")).filter((l: string) => l && !seen.has(l) && !!seen.add(l));
 }
-export async function quoteUgc(sb: SupabaseClient, deps: UgcDeps, u: string, raw: any, who: { owner?: boolean } = {}): Promise<UgcQuote> {
+export async function quoteUgc(sb: SupabaseClient, deps: UgcDeps, u: string, raw: any, who: { owner?: boolean; /** set only by a skill's own make route, after its access check */ skill?: string } = {}): Promise<UgcQuote> {
   const env = deps.env ?? process.env;
   if (!ugcEnabled(env)) throw new UgcError("ugc_off", "UGC Skills is not switched on yet", 503);
-  if (!ugcOpen(env) && !who.owner) throw new UgcError("ugc_off", "UGC Skills is not open yet", 403);
   const o = raw && typeof raw === "object" ? raw : {};
-  const tpl = ugcTemplate(o.template);
-  if (!tpl) throw new UgcError("ugc_no_template", "Pick a template", 404);
+  const found = await resolveTemplate(sb, o.template);
+  if (!found) throw new UgcError("ugc_no_template", "Pick a template", 404);
+  const { tpl, row } = found;
+  // a skill's template runs only through its skill (who pays and who may use it are the skill's), Clone8's through the switch
+  if (row ? who.skill !== row.skill_id : !ugcOpen(env) && !who.owner) throw new UgcError("ugc_off", row ? "Open this template from its skill" : "UGC Skills is not open yet", 403);
   const fps = tpl.fps, bodyS = bodySeconds(tpl);
   const hook = await ownVideo(sb, u, o.hook?.asset_id, "a hook take"), body = await ownVideo(sb, u, o.body?.asset_id, "a body take");
   const hookLen = Number(hook.probe?.duration), bodyLen = Number(body.probe?.duration);
@@ -217,7 +230,7 @@ export async function quoteUgc(sb: SupabaseClient, deps: UgcDeps, u: string, raw
   const ending = cleanLine(String(o.ending ?? "").replace(/\|/g, " | "), UGC_LIMITS.ending_chars).replace(/ \| /g, "|");
   const seconds = round2((frames + tpl.body.frames) / fps);
   return { tool: "ugc_video", credits: ugcCredits(env),
-    options: { template: tpl.id,
+    options: { template: tpl.id, ...(row ? { skill_id: row.skill_id, skill_template: row.id } : {}),
       hook: { asset_id: hook.id, in: round2(hIn), frames, frame: cleanFrame(o.hook?.frame) },
       body: { asset_id: body.id, timed, start: Math.round(start * 1e4) / 1e4, rate, match, frame: cleanFrame(o.body?.frame) },
       hook_text: lines, ending: ending || null, seconds, name: (lines.join(" ") || String(hook.name ?? "")).slice(0, 120) },
@@ -244,7 +257,7 @@ export async function runUgcJob(sb: SupabaseClient, deps: UgcDeps, job: Job): Pr
   let dir: string | null = null;
   const t0 = Date.now();
   try {
-    const tpl = ugcTemplate(o.template);
+    const tpl = (await resolveTemplate(sb, o.template))?.tpl ?? null;
     if (!tpl || !o.hook?.asset_id || !o.body?.asset_id) throw new UgcError("ugc_no_template", "Nothing to make");
     dir = await mkdtemp(join(tmpdir(), "studio-ugc-"));
     const d = dir, order = { order: Date.parse(String((job as any).created_at ?? "")) || undefined };
@@ -334,6 +347,16 @@ export function registerUgc(app: Express, h: Pick<LibraryHelpers, "sbFn" | "env"
   const gate = async (req: any, sb: SupabaseClient) => {
     if (!ugcEnabled(h.env) || (!ugcOpen(h.env) && !(await h.isOwner(req, sb)))) throw new UgcError("ugc_off", "UGC Skills is not open yet", 403);
   };
+  /** The template a request names, if this person may use it: Clone8's behind the switch, a skill's for its owner and
+   *  the creators it was shared with. */
+  const templateFor = async (req: any, sb: SupabaseClient, u: string, id: unknown): Promise<UgcTemplateFull> => {
+    if (!ugcEnabled(h.env)) throw new UgcError("ugc_off", "UGC Skills is not switched on yet", 503);
+    const found = await resolveTemplate(sb, id);
+    if (!found) throw new UgcError("ugc_no_template", "Pick a template", 404);
+    if (found.row) { if (!(await skillRole(sb, (found.row as SkillTemplateRow).skill_id, u)) && !(await h.isOwner(req, sb))) throw new UgcError("ugc_no_template", "Pick a template", 404); }
+    else await gate(req, sb);
+    return found.tpl;
+  };
   // The templates (layout, cues, guidance, short-lived links to the example, the guide and the screen recording) and the price.
   app.get("/api/studio/ugc/config", async (req, res) => {
     const u = h.requireUser(req, res); if (!u) return;
@@ -357,9 +380,8 @@ export function registerUgc(app: Express, h: Pick<LibraryHelpers, "sbFn" | "env"
   app.post("/api/studio/ugc/take", async (req, res) => {
     const u = h.requireUser(req, res); if (!u) return;
     try {
-      const sb = h.sbFn(); await gate(req, sb);
-      const tpl = ugcTemplate(req.body?.template);
-      if (!tpl) throw new UgcError("ugc_no_template", "Pick a template", 404);
+      const sb = h.sbFn();
+      const tpl = await templateFor(req, sb, u, req.body?.template);
       const t = await readTake(sb, { ...deps, env: h.env, log: h.log }, u, String(req.body?.asset_id ?? ""), tpl);
       const no = t.ok === true ? null : (t as NoLineUp);
       if (!t.cached) recordEvent({ user_id: u, kind: "feature", name: "ugc_take_read", props: { template: tpl.id, timed: t.ok, code: no?.code ?? null } });
@@ -372,9 +394,8 @@ export function registerUgc(app: Express, h: Pick<LibraryHelpers, "sbFn" | "env"
   app.post("/api/studio/ugc/takes", async (req, res) => {
     const u = h.requireUser(req, res); if (!u) return;
     try {
-      const sb = h.sbFn(); await gate(req, sb);
-      const tpl = ugcTemplate(req.body?.template);
-      if (!tpl) throw new UgcError("ugc_no_template", "Pick a template", 404);
+      const sb = h.sbFn();
+      const tpl = await templateFor(req, sb, u, req.body?.template);
       const ids = [...new Set<string>((Array.isArray(req.body?.asset_ids) ? req.body.asset_ids : []).map((x: unknown) => String(x)))].filter((x) => UUID.test(x)).slice(0, TAKES_AT_ONCE);
       if (!ids.length) throw new UgcError("video_not_found", "Give the asset ids of the takes to read");
       const look = ids.includes(String(req.body?.look ?? "")) ? String(req.body.look) : null;
@@ -408,9 +429,8 @@ export function registerUgc(app: Express, h: Pick<LibraryHelpers, "sbFn" | "env"
   app.post("/api/studio/ugc/hook-check", async (req, res) => {
     const u = h.requireUser(req, res); if (!u) return;
     try {
-      const sb = h.sbFn(); await gate(req, sb);
-      const tpl = ugcTemplate(req.body?.template);
-      if (!tpl) throw new UgcError("ugc_no_template", "Pick a template", 404);
+      const sb = h.sbFn();
+      const tpl = await templateFor(req, sb, u, req.body?.template);
       const line = cleanLine(String(req.body?.text ?? "").replace(/\|/g, " "), UGC_LIMITS.line_chars * UGC_LIMITS.lines);
       if (!line) return res.json({ ok: true, why: "" });
       const c = hookCheck(line, tpl.reference_hooks, await usedHooks(sb, u, tpl.id, UUID.test(String(req.body?.hook_asset_id ?? "")) ? String(req.body.hook_asset_id) : null));

@@ -91,3 +91,66 @@ export const UGC_TEMPLATES: UgcTemplateFull[] = [
 ];
 export const ugcTemplate = (id: unknown): UgcTemplateFull | null => UGC_TEMPLATES.find((t) => t.id === id) ?? null;
 export const bodySeconds = (t: UgcTemplate) => t.body.frames / t.fps;
+
+// ---------------------------------------------------------------------------------------------------
+// Templates a skill's owner made (UGC Skills plan 2, docs/ugc-skills/PLAN2_SKILL_TEMPLATES.md). They live in
+// studio_skill_templates and use the stopwatch layout above with their own screen recording, step labels, length and
+// cues. Their id in a job or a cache key is "skill:<uuid>", so they never collide with Clone8's own.
+// ---------------------------------------------------------------------------------------------------
+export type SkillStep = { name: string; at: number };
+export type SkillDirectionRow = { id: string; line: string; more: string | null; at: number | null; pic_key: string | null; must: boolean };
+export type SkillTemplateRow = {
+  id: string; skill_id: string; name: string; line: string; layout: "stopwatch" | "selfie" | "over_screen"; state: "live" | "draft" | "removed"; position: number;
+  example_key: string | null; example_poster_key: string | null; example_seconds: number | null; hook_seconds: number | null;
+  screen_key: string | null; guide_key: string | null; body_frames: number | null;
+  steps: SkillStep[]; directions: SkillDirectionRow[]; reference_hooks: string[]; created_at?: string; updated_at?: string;
+};
+export const SKILL_TEMPLATE_PREFIX = "skill:";
+export const skillTemplateId = (id: string) => `${SKILL_TEMPLATE_PREFIX}${id}`;
+export const skillDir = (id: string) => `ugc/skills/${id}`;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The frames at which each label starts, for a body of `frames` frames (the last label runs to the end). */
+export function stepFrames(steps: SkillStep[], frames: number, fps = 30): number[] {
+  const at = steps.map((s) => Math.max(0, Math.min(frames - 1, Math.round(Number(s.at) * fps)))).sort((a, b) => a - b);
+  const out: number[] = [];
+  for (const f of at) if (!out.length || f > out[out.length - 1]) out.push(f);
+  if (!out.length || out[0] !== 0) out.unshift(0);
+  return [...out, frames];
+}
+
+/** A row as a full template on the stopwatch layout: what the quote, the line-up and the renderer read. */
+export function templateFromRow(r: SkillTemplateRow): UgcTemplateFull | null {
+  if (r.layout !== "stopwatch" || !r.screen_key || !r.body_frames) return null;
+  const base = UGC_TEMPLATES[0], fps = base.fps, frames = r.body_frames;
+  const steps = [...(r.steps ?? [])].sort((a, b) => a.at - b.at);
+  const sf = stepFrames(steps, frames, fps);
+  const names = steps.length ? steps.map((s) => s.name) : [""];
+  // one label per start frame: when two steps fell on one frame, the later name wins
+  const captions = sf.slice(0, -1).map((f) => { let n = ""; steps.forEach((s, i) => { if (Math.round(s.at * fps) <= f) n = names[i]; }); return n || names[0]; });
+  const hookS = Number(r.hook_seconds) || 0;
+  const cues: Cue[] = (r.directions ?? []).filter((d) => d.at != null && Number(d.at) >= hookS && Number(d.at) - hookS < frames / fps)
+    .map((d) => ({ t: Math.round((Number(d.at) - hookS) * 100) / 100, cue: d.line.toUpperCase().slice(0, 24), say: d.more ?? d.line }))
+    .sort((a, b) => a.t - b.t);
+  return {
+    ...base, id: skillTemplateId(r.id), title: r.name, line: r.line,
+    body: { ...base.body, frames, step_frames: sf, captions },
+    cues, reference_hooks: (r.reference_hooks ?? []).filter(Boolean), endings: [], keyword: "",
+    guidance: { line: "", usual: [], tips: [] },
+    media: { screen: r.screen_key, guide: r.guide_key ?? "", example: r.example_key ?? "", example_poster: r.example_poster_key ?? "" },
+  };
+}
+
+type Db = { from: (t: string) => any };
+/** Clone8's template by its name, or a skill's template by "skill:<uuid>" (with its row, for who may use it). */
+export async function resolveTemplate(sb: Db, id: unknown): Promise<{ tpl: UgcTemplateFull; row: SkillTemplateRow | null } | null> {
+  const s = String(id ?? "");
+  if (!s.startsWith(SKILL_TEMPLATE_PREFIX)) { const t = ugcTemplate(s); return t ? { tpl: t, row: null } : null; }
+  const uuid = s.slice(SKILL_TEMPLATE_PREFIX.length);
+  if (!UUID_RE.test(uuid)) return null;
+  const r = await sb.from("studio_skill_templates").select("*").eq("id", uuid).neq("state", "removed").maybeSingle();
+  if (r.error) throw r.error;
+  if (!r.data) return null;
+  const tpl = templateFromRow(r.data as SkillTemplateRow);
+  return tpl ? { tpl, row: r.data as SkillTemplateRow } : null;
+}
