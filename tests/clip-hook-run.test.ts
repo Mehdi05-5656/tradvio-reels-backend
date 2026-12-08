@@ -14,10 +14,13 @@ const A = (n: number) => `${String(n).repeat(8)}-aaaa-4aaa-8aaa-aaaaaaaaaaaa`;
 // ---- the choice ----------------------------------------------------------------------------------------
 test("the choice is made safe: the counts offered, a known template, an idea long enough; never more hooks than clips", () => {
   assert.deepEqual(cleanRunHooks({ count: 3, mode: "surprise" }, 10), { count: 3, mode: "surprise" });
-  assert.deepEqual(cleanRunHooks({ count: 5, mode: "kind", kind: "meteor" }, 10), { count: 5, mode: "kind", kind: "meteor" });
+  assert.deepEqual(cleanRunHooks({ count: 5, mode: "kind", kind: "meteor" }, 10), { count: 5, mode: "kind", kind: "meteor", kinds: ["meteor"] }, "one pick, as apps sent it before picks were a list");
+  assert.deepEqual(cleanRunHooks({ count: 3, mode: "kind", kind: "purple", kinds: ["purple", "nope", "explosion", "purple"] }, 10), { count: 3, mode: "kind", kind: "purple", kinds: ["purple", "explosion"] }, "several picks: known hooks, each once, in the order picked");
+  assert.deepEqual(cleanRunHooks({ count: 3, mode: "kind", kinds: ["purple", "explosion"] }, 10, ["sky"]), { count: 3, mode: "kind", kind: "explosion", kinds: ["explosion"] }, "where rooms cannot be made, a room pick is left out");
+  assert.equal(cleanRunHooks({ count: 3, mode: "kind", kinds: ["purple", "face"] }, 10, ["sky"]), null, "and nothing is left when every pick was a room hook");
   assert.deepEqual(cleanRunHooks({ count: 3 }, 2), { count: 2, mode: "surprise" }, "a run of two clips takes two hooks at most");
   assert.equal(cleanRunHooks({ count: 4, mode: "surprise" }, 10), null, "only the counts on the slide");
-  assert.equal(cleanRunHooks({ count: 3, mode: "kind", kind: "ufo" }, 10), null, "only the three templates");
+  assert.equal(cleanRunHooks({ count: 3, mode: "kind", kind: "ufo" }, 10), null, "only hooks of the catalog");
   assert.equal(cleanRunHooks({ count: 1, mode: "own", event: "too short" }, 10), null);
   assert.equal(cleanRunHooks(null, 10), null); assert.equal(cleanRunHooks("3", 10), null);
   assert.equal(cleanRunHooks({ count: 1, mode: "own", event: "  A giant wave rises   behind the skyline, far away " }, 10)!.event, "A giant wave rises behind the skyline, far away");
@@ -27,9 +30,16 @@ const quote = (o: any = {}) => ({ credits: 120, options: { count: 8, youtube_dir
 test("on the quote: the hooks are carried with their price and the most they can come to; the run's own price is not touched", async () => {
   const q = quote(); await attachRunHooks(q, { count: 3, mode: "surprise" }, PLANS, { env: ENV, admin: true, user: UID });
   assert.equal(q.credits, 120, "the run holds what it always held");
-  assert.deepEqual(q.options.hooks, { count: 3, mode: "surprise", per_hook: 90, hold: 270 });
+  assert.deepEqual(q.options.hooks, { count: 3, mode: "surprise", per_hook: 95, hold: 285 });
   const few = quote({ count: 2 }); await attachRunHooks(few, { count: 5, mode: "kind", kind: "rocket" }, PLANS, { env: ENV, admin: true, user: UID });
-  assert.deepEqual(few.options.hooks, { count: 2, mode: "kind", kind: "rocket", per_hook: 90, hold: 180 });
+  assert.deepEqual(few.options.hooks, { count: 2, mode: "kind", kind: "rocket", kinds: ["rocket"], per_hook: 95, hold: 190 });
+  // rooms on a server that has not proven it can finish them: a room pick is dropped, and said when nothing is left
+  const mixed = quote(); await attachRunHooks(mixed, { count: 3, mode: "kind", kinds: ["purple", "meteor"] }, PLANS, { env: { ...ENV, STUDIO_CLIP_HOOK_ROOMS: "true" }, admin: true, user: UID, deps: { roomsReady: false } });
+  assert.deepEqual(mixed.options.hooks.kinds, ["meteor"], "the switch alone does not open rooms");
+  const rooms = quote(); await attachRunHooks(rooms, { count: 3, mode: "kind", kinds: ["purple", "face"] }, PLANS, { env: ENV, admin: true, user: UID });
+  assert.equal(rooms.options.hooks, undefined); assert.match(rooms.options.hooks_refused, /cannot be made yet/); assert.equal(rooms.credits, 120);
+  const ready = quote(); await attachRunHooks(ready, { count: 3, mode: "kind", kinds: ["purple", "meteor"] }, PLANS, { env: { ...ENV, STUDIO_CLIP_HOOK_ROOMS: "true" }, admin: true, user: UID, deps: { roomsReady: true } });
+  assert.deepEqual(ready.options.hooks.kinds, ["purple", "meteor"], "once the server can finish rooms and the switch is on");
 });
 test("on the quote: nothing where hooks are off, closed to this person, or the run makes no clips", async () => {
   for (const [env, admin, o] of [[{}, true, {}], [ENV, false, {}], [ENV, true, { youtube_direct: false }], [ENV, true, { plan_from: "c1" }]] as const) {
@@ -49,23 +59,44 @@ test("on the quote: their own idea is screened; a refused one is said and droppe
 });
 
 // ---- which event a clip gets -----------------------------------------------------------------------------
-const IDEAS = (kinds: string[]) => ({ candidate: true, why: "open sky", zone: { x0: 0, y0: 0, x1: 1, y1: 0.4 }, ideas: kinds.map((k) => ({ kind: k as any, title: k, event: `Far away, the ${k} happens behind the towers and is gone.`, sound: `a distant ${k}` })) });
-test("Surprise me spreads the templates across the run; a chosen template is used where it fits; their own idea is theirs", () => {
+const IDEAS = (kinds: string[], scene: "sky" | "room" = "sky") => ({ candidate: true, why: scene === "sky" ? "open sky" : "a room", scene, zone: { x0: 0, y0: 0, x1: 1, y1: 0.4 }, ideas: kinds.map((k) => ({ kind: k as any, title: k, event: `The ${k} happens in the background and is gone.`, sound: `the ${k}` })) });
+test("Surprise me spreads the hooks across the run; picks are used where they fit, and nothing else in their place; their own idea is theirs", () => {
   const all = IDEAS(["explosion", "meteor", "rocket"]);
-  assert.equal(chooseEvent({ mode: "surprise" }, all, [])!.kind, "explosion", "the one people react to most comes first");
+  assert.equal(chooseEvent({ mode: "surprise" }, all, [])!.kind, "explosion", "the writer's best fit comes first");
   assert.equal(chooseEvent({ mode: "surprise" }, all, ["explosion"])!.kind, "meteor");
   assert.equal(chooseEvent({ mode: "surprise" }, all, ["explosion", "meteor"])!.kind, "rocket");
   assert.equal(chooseEvent({ mode: "surprise" }, all, ["explosion", "meteor", "rocket"])!.kind, "explosion");
   assert.equal(chooseEvent({ mode: "surprise" }, IDEAS(["meteor", "rocket"]), ["meteor"])!.kind, "rocket", "only what fits this clip");
   assert.deepEqual([chooseEvent({ mode: "kind", kind: "rocket" }, all, [])!.kind, chooseEvent({ mode: "kind", kind: "rocket" }, all, [])!.swapped], ["rocket", false]);
-  const swap = chooseEvent({ mode: "kind", kind: "rocket" }, IDEAS(["explosion", "meteor"]), [])!; assert.equal(swap.kind, "explosion"); assert.equal(swap.swapped, true, "said when another template had to be used");
+  assert.equal(chooseEvent({ mode: "kind", kind: "rocket" }, IDEAS(["explosion", "meteor"]), []), null, "a pick that does not fit is never swapped for something they did not choose");
   assert.deepEqual(chooseEvent({ mode: "own", event: "Their own far event.", sound: "" }, all, []), { event: "Their own far event.", sound: "a distant rumble, far away", kind: "own", swapped: false });
   assert.equal(chooseEvent({ mode: "surprise" }, { ...all, ideas: [] }, []), null);
+  // ideas kept before hooks had kinds: explosion, meteor, rocket, in the order written
+  const old = { candidate: true, why: "open sky", scene: "sky" as const, zone: all.zone, ideas: all.ideas.map(({ kind, ...i }) => i) };
+  assert.equal(chooseEvent({ mode: "kind", kind: "meteor" }, old, [])!.event, all.ideas[1].event);
+});
+test("the surprise follows the scene: an outdoor clip gets a sky hook, an indoor clip a room hook, never the other way round", () => {
+  const sky = IDEAS(["explosion", "jetpack"]), room = IDEAS(["purple", "face", "sparks"], "room");
+  // a run of five clips, outdoors and indoors mixed, on Surprise me
+  const used: any[] = [];
+  for (const clip of [sky, room, room, sky, room]) { const pick = chooseEvent({ mode: "surprise" }, clip, used)!; used.push(pick.kind); }
+  assert.deepEqual(used, ["explosion", "purple", "face", "jetpack", "sparks"], "each clip gets a hook of its own scene, and no hook twice while another is unused");
+  // even if the writer slipped a hook of the wrong scene in, it is not used
+  assert.equal(chooseEvent({ mode: "surprise" }, IDEAS(["explosion"], "room"), []), null, "a sky hook is never put on a room");
+  assert.equal(chooseEvent({ mode: "surprise" }, IDEAS(["purple", "meteor"], "sky"), [])!.kind, "meteor", "a room hook is never put under open sky");
+  // several picks: each clip gets one of them that fits its scene, a different one from the clip before
+  const picks = { mode: "kind" as const, kind: "purple" as const, kinds: ["purple", "explosion", "hands"] as any };
+  assert.equal(chooseEvent(picks, sky, [])!.kind, "explosion");
+  assert.equal(chooseEvent(picks, IDEAS(["hands", "purple"], "room"), ["explosion"])!.kind, "hands", "the writer's best fit among the picks");
+  assert.equal(chooseEvent(picks, IDEAS(["hands", "purple"], "room"), ["explosion", "hands"])!.kind, "purple", "then the one not used yet");
+  assert.equal(chooseEvent(picks, IDEAS(["face", "sparks"], "room"), []), null, "a room clip none of the picks fits gets no hook");
+  // their own idea is a far event: only under open sky
+  assert.equal(chooseEvent({ mode: "own", event: "Their own far event." }, room, []), null);
 });
 test("what the run page says when the hooks are over", () => {
   assert.equal(packWords([{ asset_id: "a", state: "made" }, { asset_id: "b", state: "made" }], 2), "2 hooks added.");
-  assert.equal(packWords([{ asset_id: "a", state: "made" }, { asset_id: "b", state: "skipped" }, { asset_id: "c", state: "failed" }], 3), "1 hook added of the 3 asked for. 1 clip had no open sky or far view in the first 3 seconds; 1 did not come out right. Only hooks that were made are charged.");
-  assert.equal(packWords([{ asset_id: "a", state: "skipped" }, { asset_id: "b", state: "skipped" }], 1), "No hook could be added. 2 clips had no open sky or far view in the first 3 seconds. Only hooks that were made are charged.");
+  assert.equal(packWords([{ asset_id: "a", state: "made" }, { asset_id: "b", state: "skipped" }, { asset_id: "c", state: "failed" }], 3), "1 hook added of the 3 asked for. 1 clip had nothing in the first 3 seconds a hook fits; 1 did not come out right. Only hooks that were made are charged.");
+  assert.equal(packWords([{ asset_id: "a", state: "skipped" }, { asset_id: "b", state: "skipped" }], 1), "No hook could be added. 2 clips had nothing in the first 3 seconds a hook fits. Only hooks that were made are charged.");
 });
 
 // ---- the hand-over when the run is done --------------------------------------------------------------------
@@ -90,7 +121,7 @@ test("when the run is done, one job is made for its hooks: best clips first, its
   const p = c.args.p_options.clip_hook_pack; assert.equal(c.args.p_options.endpoint, PACK_ENDPOINT);
   assert.deepEqual(p.clips, [A(1), A(2), A(4)], "by rank, and a clip under 5 seconds is left out");
   assert.deepEqual([p.run, p.count, p.mode, p.kind, p.per_hook, p.collection_id], [RUN, 3, "meteor" && "kind", "meteor", 90, "c1"]);
-  assert.equal(c.args.p_options.cost_usd, 2.1564, "three hooks at our cost, for the ledger");
+  assert.equal(c.args.p_options.cost_usd, 2.2404, "three hooks at our cost (3 x 0.7468), for the ledger");
 });
 test("a run without hooks, or with hooks switched off since, hands nothing over", async () => {
   const { sb, log } = fakeSb();
@@ -138,6 +169,32 @@ test("the pack goes down the clips best first, skips the ones without sky, stops
   const last = calls.renew.filter((r: any) => r.items).at(-1);
   assert.deepEqual(last.items.map((i: any) => [i.asset_id, i.state]), [[A(1), "skipped"], [A(2), "made"], [A(3), "made"]]);
   assert.equal(calls.fail.length, 0);
+});
+test("a mixed run on Surprise me: the writer says outdoors or indoors per clip and each clip gets a hook of its own scene", async () => {
+  const { sb, log } = fakeSb(), { calls, hooks, deps } = packFakes({ sky: {} });
+  const seen: Record<string, any> = { [A(1)]: IDEAS(["explosion", "jetpack"]), [A(2)]: IDEAS(["purple", "face"], "room"), [A(3)]: { candidate: false, why: "gameplay", scene: null, zone: null, ideas: [] }, [A(4)]: IDEAS(["face", "purple"], "room") };
+  const asked: any[] = [], scenes: any[] = [], make = deps.make;
+  deps.ideas = async (_sb: any, _d: any, _u: string, id: string, opt: any) => { asked.push(opt.kinds); calls.looked.push(id); return seen[id]; };
+  deps.make = async (a: any, b: any, c: any) => { scenes.push([c.input.asset_id, c.input.scene]); return make(a, b, c); };
+  assert.equal(await runClipHookPack(sb, deps, PACKJOB({ clips: [A(1), A(2), A(3), A(4)], count: 3 }), hooks), "done");
+  assert.deepEqual(asked, [undefined, undefined, undefined, undefined], "Surprise me lets the writer choose from every hook that can be made");
+  assert.deepEqual(scenes, [[A(1), "sky"], [A(2), "room"], [A(4), "room"]], "the scene goes with the event to the engine and the finishing");
+  const items = calls.renew.filter((r: any) => r.items).at(-1).items;
+  assert.deepEqual(items.map((i: any) => [i.state, i.kind ?? null, i.scene ?? null]), [["made", "explosion", "sky"], ["made", "purple", "room"], ["skipped", null, null], ["made", "face", "room"]]);
+  assert.match(items[2].why, /no open sky, no steady room/);
+  assert.equal(complete(log).p_credits_charged, 270);
+});
+test("a run with picks: the writer is asked about the picks only, and a clip none of them fits is skipped, not given something else", async () => {
+  const { sb, log } = fakeSb(), { calls, hooks, deps } = packFakes({ sky: {} });
+  const asked: any[] = [];
+  const seen: Record<string, any> = { [A(1)]: { candidate: false, why: "open sky, but only room hooks were picked", scene: null, zone: null, ideas: [] }, [A(2)]: IDEAS(["hands"], "room") };
+  deps.ideas = async (_sb: any, _d: any, _u: string, id: string, opt: any) => { asked.push(opt.kinds); calls.looked.push(id); return seen[id]; };
+  assert.equal(await runClipHookPack(sb, deps, PACKJOB({ clips: [A(1), A(2)], count: 2, mode: "kind", kind: "purple", kinds: ["purple", "hands"] }), hooks), "done");
+  assert.deepEqual(asked, [["purple", "hands"], ["purple", "hands"]]);
+  const items = calls.renew.filter((r: any) => r.items).at(-1).items;
+  assert.deepEqual(items.map((i: any) => [i.state, i.kind ?? null]), [["skipped", null], ["made", "hands"]]);
+  assert.match(items[0].why, /none of the hooks you picked fits this clip/);
+  assert.equal(complete(log).p_credits_charged, 90, "one hook made, one charged");
 });
 test("a clip that cannot take a hook (a cut, too short) is skipped with its reason and costs the person nothing", async () => {
   const { sb, log } = fakeSb(), { calls, hooks, deps } = packFakes({ sky: { [A(2)]: ["meteor"] } }); // A(1) is unknown to the look: it throws the plain reason

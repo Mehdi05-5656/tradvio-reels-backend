@@ -6,10 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PLANS } from "../src/studio.js";
 import { creditValueFloor } from "../src/studio-pricing.js";
-import { hookPrompt, quickScreen, REFUSALS, HOOK_REALISM, HOOK_KEEP } from "../src/clip-hook-rules.js";
+import { hookPrompt, quickScreen, REFUSALS, HOOK_REALISM, HOOK_KEEP, HOOK_CATALOG, HOOK_KINDS, SURPRISE_KINDS, HOOK_WIDE, isWide, cleanKinds, ideasBrief, sceneOf } from "../src/clip-hook-rules.js";
 import { costUsd, credits, requestBody, routeFor, takeUsd, endpointOf } from "../src/clip-studio-engines.js";
-import { blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH } from "../src/clip-hook-finish.js";
-import { ClipHookError, cleanIdeas, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS } from "../src/studio-clip-hook.js";
+import { blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH, boxMorph, peopleCore, blockShifts, similarityOf, lineOver, similarityOverTake, finishHook, finishGraph, roomProbe } from "../src/clip-hook-finish.js";
+import { ClipHookError, cleanIdeas, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, roomsReady, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS } from "../src/studio-clip-hook.js";
 
 const ENV = { STUDIO_CLIP_HOOKS_ENABLED: "true", HIGGSFIELD_API_KEY: "k", ANTHROPIC_API_KEY: "k" };
 
@@ -34,12 +34,12 @@ test("the quick screen refuses the classes that are never allowed, with the reas
 });
 
 // ---- price -------------------------------------------------------------------------------------------
-test("a hook is priced so the hooks that are made carry the ones that are not: 90 credits for 3 s", () => {
+test("a hook is priced so the hooks that are made carry the ones that are not: 95 credits for 3 s", () => {
   const r = routeFor("hook");
   assert.deepEqual([r.engine, r.seconds, r.res], ["kling_40", 3, "720p"]);
   assert.equal(takeUsd("hook"), 0.4632);
-  assert.equal(costUsd("hook"), 0.7188); // 0.4632 / (1 - 0.30 refused) + 5 looks x 0.009 + 0.0121 around it
-  assert.equal(credits("hook", PLANS), 90); // 90 at the floor (89.3), sold in steps of 5
+  assert.equal(costUsd("hook"), 0.7468); // 0.4632 / (1 - 0.30 refused) + 5 looks x 0.0146 (the scene brief, measured Dec 7 2026) + 0.0121 around it
+  assert.equal(credits("hook", PLANS), 95); // the floor needs 93 (92.8), sold in steps of 5; owner, Dec 7 2026: "Price it at 95"
   assert.ok(costUsd("hook") <= 0.5 * credits("hook", PLANS) * creditValueFloor(PLANS) + 1e-9, "at least 50 % margin at the cheapest credit");
   assert.equal(endpointOf("hook"), "kling-video/v4.0/video-edit");
   assert.deepEqual(requestBody("hook", "https://x/v.mp4", "p"), { prompt: "p", video_url: "https://x/v.mp4", duration: 3, resolution: "720p", aspect_ratio: "adaptive" });
@@ -154,11 +154,11 @@ test("a typed idea is screened before a price: refused ideas cost nothing, and t
   await assert.rejects(screenEvent({ env: ENV, ask: async () => ({ allowed: false, class: "near_person", event: "", sound: "" }) }, "a pigeon lands on top of his head and sits there", UID), (e: any) => e.code === "hook_refused" && e.message === REFUSALS.near_person);
   await assert.rejects(screenEvent({ env: ENV, ask }, "boom", UID), (e: any) => e.code === "hook_event_required");
 });
-test("the quote: an instrument job at 90 credits; our own idea is sent as written; closed to non-admins", async () => {
+test("the quote: an instrument job at 95 credits; our own idea is sent as written; closed to non-admins", async () => {
   const idea = { title: "Rooftop explosion", event: "Far away on a distant rooftop a fireball erupts and turns into a column of black smoke.", sound: "a distant boom" };
   const { sb } = fakeSb({ ideas: { candidate: true, why: "sky", zone: { x0: 0, y0: 0, x1: 1, y1: 0.3 }, ideas: [idea] } });
   const q = await quoteClipHook(sb, UID, { asset_id: AID, event: idea.event }, PLANS, { admin: true, env: ENV, deps: { ask: async () => { throw new Error("our own idea must not be screened again"); } } });
-  assert.equal(q.tool, "instrument"); assert.equal(q.credits, 90); assert.equal(q.options.endpoint, "clone8/clip-hook");
+  assert.equal(q.tool, "instrument"); assert.equal(q.credits, 95); assert.equal(q.options.endpoint, "clone8/clip-hook");
   assert.equal(q.options.clip_hook.event, idea.event); assert.equal(q.options.clip_hook.from_ideas, true); assert.ok(q.options.clip_hook.zone); assert.equal(q.options.clip_hook.project_id, PID);
   await assert.rejects(quoteClipHook(sb, UID, { asset_id: AID, event: idea.event }, PLANS, { admin: false, env: ENV }), (e: any) => e.code === "hook_unknown" && e.status === 404);
   await assert.rejects(quoteClipHook(sb, UID, { asset_id: AID, event: idea.event }, PLANS, { admin: true, env: {} }), (e: any) => e.code === "hook_unknown");
@@ -214,4 +214,193 @@ test("a cut found in the rendered opening refuses the hook before the engine is 
   const { sb } = fakeSb(), f = runFakes({ finish: ["ok"] }); f.deps.cuts = async () => [1.4];
   assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "failed");
   assert.deepEqual(f.calls.fail, [{ code: "hook_cut", retry: false }]); assert.equal(f.calls.hf.length, 0);
+});
+
+// ---- the room finishing (Dec 7 2026; a port of bakeoff/rooms/steady_room.py) ------------------------------------
+const RW = 180, RH = 320, RN = RW * RH;   // the size the finishing analyses a 720 x 1280 clip at
+const room = (seed: number) => { let s = seed; const o = new Float32Array(RN); for (let i = 0; i < RN; i++) { s = (s * 1664525 + 1013904223) >>> 0; o[i] = 40 + (s % 170); } return blur(o, RW, RH, 2.2); };
+const bil = (p: Float32Array, x: number, y: number) => { x = Math.max(0, Math.min(RW - 1, x)); y = Math.max(0, Math.min(RH - 1, y)); const x0 = Math.floor(x), y0 = Math.floor(y), x1 = Math.min(RW - 1, x0 + 1), y1 = Math.min(RH - 1, y0 + 1), fx = x - x0, fy = y - y0; return (p[y0 * RW + x0] * (1 - fx) + p[y0 * RW + x1] * fx) * (1 - fy) + (p[y1 * RW + x0] * (1 - fx) + p[y1 * RW + x1] * fx) * fy; };
+/** A take of `clip` that the engine made `zoom` bigger about the centre and moved by (tx, ty): clip(p) = take(c + (1 + zoom)(p - c) + t). */
+const zoomed = (clip: Float32Array, zoom: number, tx: number, ty: number) => { const cx = (RW - 1) / 2, cy = (RH - 1) / 2, t = new Float32Array(RN), k = 1 + zoom;
+  for (let y = 0; y < RH; y++) for (let x = 0; x < RW; x++) t[y * RW + x] = bil(clip, cx + (x - cx - tx) / k, cy + (y - cy - ty) / k); return t; };
+
+test("rooms: nothing may start on or beside a person", () => {
+  const d = new Float32Array(N); for (let y = 20; y < 32; y++) for (let x = 20; x < 34; x++) d[y * W + x] = 60;
+  const person = new Uint8Array(N); for (let y = 24; y < 80; y++) for (let x = 30; x < 50; x++) person[y * W + x] = 1;
+  const band = boxMorph(person, W, H, FINISH.person_band, false);
+  assert.equal(band[20 * W + 26], 1, "the strip reaches 6 pixels out from the person"); assert.equal(band[10 * W + 10], 0);
+  const c = components(d, W, H, null, band);
+  assert.ok(c.length <= 1 && (c[0]?.px.length ?? 0) < 12 * 14, "the part of the change beside the person is not a seed");
+  for (const k of c) for (const q of k.px) assert.equal(band[q], 0);
+  const shrunk = boxMorph(person, W, H, 5, true); assert.equal(shrunk[24 * W + 30], 0, "pulled in from the outline"); assert.equal(shrunk[40 * W + 40], 1); assert.equal(shrunk[79 * W + 40], 1, "the picture's edge does not eat into a person");
+});
+test("rooms: the people stay the footage: fully inside them, not at all away from them, and one flickering frame of the outline does not show", () => {
+  const person = () => { const m = new Uint8Array(RN); for (let y = 100; y < 320; y++) for (let x = 40; x < 140; x++) m[y * RW + x] = 1; return m; };
+  const frames = Array.from({ length: 9 }, person); frames[4] = new Uint8Array(RN);   // the model misses the person in one frame
+  const core = peopleCore(frames, RW, RH);
+  assert.ok(core[0][200 * RW + 90] > 0.99, "inside"); assert.equal(core[0][20 * RW + 20], 0); assert.ok(core[0][100 * RW + 90] < 0.2, "the outline itself is left to the event (pulled in, then feathered)");
+  assert.ok(core[4][200 * RW + 90] > 0.9, `steadied over ${FINISH.core_frames} frames: ${core[4][200 * RW + 90]}`);
+});
+test("rooms: the take is lined up by a shift AND a scale; an event and a moved person do not throw it off", () => {
+  const clip = room(11), take = zoomed(clip, 0.016, 1.3, -0.9);
+  for (let y = 60; y < 130; y++) for (let x = 20; x < 80; x++) take[y * RW + x] = 230;   // the event, in the take only
+  const s = similarityOf(blockShifts(clip, take, RW, RH), RW, RH)!;
+  assert.ok(s, "measured"); assert.ok(Math.abs(s.a - 0.016) < 0.0015, `zoom ${s.a}`); assert.ok(Math.abs(s.tx - 1.3) < 0.12 && Math.abs(s.ty + 0.9) < 0.12, `shift ${s.tx}, ${s.ty}`);
+  assert.equal(similarityOf(blockShifts(room(5), room(6), RW, RH), RW, RH), null, "two unrelated pictures: no answer, not a wrong one");
+  assert.equal(blockShifts(new Float32Array(RN).fill(120), new Float32Array(RN).fill(120), RW, RH).length, 0, "a plain wall says nothing about where it sits");
+});
+test("rooms: one straight line over the take, never per frame: a zoom that drifts is followed, a frame measured wrong is left out", () => {
+  assert.deepEqual(lineOver([0, 5, 10, 15, 20, 25, 30, 35], [1, 2, 3, 4, 99, 6, 7, 8], 0.1).map((v) => Math.round(v * 1000) / 1000), [0.2, 1]);
+  const clip = room(23), n = 45, clips = Array.from({ length: n }, () => clip), takes = Array.from({ length: n }, (_, i) => zoomed(clip, 0.004 + 0.012 * (i / (n - 1)), 0.5, 0.2));
+  const sim = similarityOverTake(clips, takes, Array.from({ length: n }, (_, i) => i), RW, RH)!;
+  assert.ok(sim && sim.frames >= FINISH.sim_min_frames); assert.ok(Math.abs(sim.k[0] - 1.004) < 0.0015 && Math.abs(sim.k[n - 1] - 1.016) < 0.0015, `${sim.k[0]} to ${sim.k[n - 1]}`);
+  // take(k x + u, k y + v) ~ clip(x, y): checked at a corner, where a wrong scale shows most
+  const i = n - 1, x = 20, y = 30, cx = (RW - 1) / 2, cy = (RH - 1) / 2, wantX = cx + 1.016 * (x - cx) + 0.5, wantY = cy + 1.016 * (y - cy) + 0.2;
+  assert.ok(Math.abs(sim.k[i] * x + sim.u[i] - wantX) < 0.25 && Math.abs(sim.k[i] * y + sim.v[i] - wantY) < 0.25, `${sim.k[i] * x + sim.u[i]} for ${wantX}, ${sim.k[i] * y + sim.v[i]} for ${wantY}`);
+  assert.equal(similarityOverTake(clips.slice(0, 20), takes.slice(0, 20), Array.from({ length: 20 }, (_, j) => j), RW, RH), null, "too few frames to draw a line through: a shift only");
+});
+test("rooms: a room take is never finished without the people's outline, and a hook that is big by nature gets a wider limit", async () => {
+  await assert.rejects(finishHook("base.mp4", "take.mp4", "out.mp4", { seconds: 3, scene: "room" }, { run: async () => { throw new Error("ffmpeg must not be reached"); } }), /people's outline/);
+  assert.deepEqual(HOOK_CATALOG.filter((h: any) => h.wide).map((h) => h.kind), ["dust", "bighand", "creature", "balls", "trex", "shadow"]);
+  assert.ok(isWide("dust") && !isWide("purple") && !isWide("explosion") && !isWide("nope"));
+  assert.ok(HOOK_WIDE.max_share_pct > FINISH.max_share_pct && HOOK_WIDE.max_mean_pct > FINISH.max_mean_pct);   // the ceiling dust the owner called "great" peaks at 40.5 %
+});
+
+// ---- the catalog and the scene (Dec 7 2026) ----------------------------------------------------------------
+test("the catalog: 18 hooks, each of one scene, each written so the server's own word filter lets it through", () => {
+  assert.equal(HOOK_CATALOG.length, 18); assert.equal(new Set(HOOK_KINDS).size, 18);
+  assert.deepEqual(HOOK_KINDS.filter((k) => sceneOf(k) === "sky"), ["explosion", "meteor", "rocket", "jetpack"]);
+  assert.equal(HOOK_KINDS.filter((k) => sceneOf(k) === "room").length, 14);
+  for (const h of HOOK_CATALOG) assert.ok(quickScreen(h.how).ok, `${h.kind}: its own wording would be thrown away by the quick screen`);
+  assert.deepEqual(cleanKinds(["purple", "nope", "meteor", "purple", 7]), ["purple", "meteor"]);
+  assert.deepEqual(cleanKinds(["purple", "meteor"], ["sky"]), ["meteor"]);
+  assert.equal(sceneOf("nope"), null);
+});
+test("the words to the engine: a sky event is far and small, a room event is behind everyone", () => {
+  assert.match(hookPrompt("A meteor streaks down."), /far away and small in the frame/);
+  const room = hookPrompt("Two hands curl around the post", "room");
+  assert.match(room, /^Make this happen in the video/); assert.match(room, /in the background of the room, behind everyone in the video, and touches nobody/);
+  assert.doesNotMatch(room, /far away and small/); assert.ok(room.includes(HOOK_REALISM) && room.includes(HOOK_KEEP));
+});
+test("the writer's brief: the scene is decided first, each scene lists only its own hooks, and only the hooks asked about", () => {
+  const all = ideasBrief();
+  assert.match(all.system, /FIRST decide the scene/); assert.match(all.system, /An outdoor hook is never put on an indoor clip/);
+  assert.ok(all.system.indexOf('Kinds for scene "sky"') < all.system.indexOf('kind "jetpack"') && all.system.indexOf('kind "jetpack"') < all.system.indexOf('Kinds for scene "room"') && all.system.indexOf('Kinds for scene "room"') < all.system.indexOf('kind "purple"'));
+  assert.deepEqual(all.schema.properties.scene.enum, ["sky", "room", "none"]); assert.equal(all.schema.properties.ideas.items.properties.kind.enum.length, 18);
+  const picks = ideasBrief(["purple", "explosion"]);
+  assert.deepEqual(picks.kinds, ["purple", "explosion"]); assert.deepEqual(picks.schema.properties.ideas.items.properties.kind.enum, ["purple", "explosion"]);
+  assert.ok(!picks.system.includes('kind "meteor"') && !picks.system.includes('kind "hands"'));
+  const skyOnly = ideasBrief(HOOK_KINDS, ["sky"]);
+  assert.equal(skyOnly.kinds.length, 4); assert.ok(!skyOnly.system.includes('Kinds for scene "room"')); assert.match(skyOnly.system, /a clip that is indoors is scene "none"/);
+  // it never asks for the things the test rounds showed the engine gets wrong
+  assert.match(all.system, /It is ONE thing/); assert.match(all.system, /may never move, fall, break, open, switch on or change/); assert.match(all.system, /Never write "glowing"/);
+});
+test("Surprise me never makes the five hooks the owner turned down; a person can still pick them", () => {
+  // owner, Dec 7 2026: plain shadow "looks normal", giant hand "sucks", demon and dinosaur "not believable", balls "no good";
+  // "let's add [them] anyways to the library/selection the users can choose from"
+  const turnedDown = ["bighand", "creature", "balls", "trex", "shadow"];
+  assert.equal(SURPRISE_KINDS.length, 13); for (const k of turnedDown) assert.ok(!SURPRISE_KINDS.includes(k as any) && HOOK_KINDS.includes(k as any), k);
+  const surprise = ideasBrief(SURPRISE_KINDS); for (const k of turnedDown) assert.ok(!surprise.system.includes(`kind "${k}"`) && !surprise.schema.properties.ideas.items.properties.kind.enum.includes(k), k);
+  assert.deepEqual(ideasBrief(["shadow", "trex"]).kinds, ["shadow", "trex"], "picked, they are asked about");
+});
+test("the writer's brief after the real-model run of Dec 7 2026: a moving camera, near buildings and a picture in a band are scene none", () => {
+  // that run (29 of the owner's clips): a panning street was called sky by the writer's own words ("although the camera
+  // pans and turns"); a crowded street with a patch of sky between near buildings was called sky; the low-rated hooks led
+  const b = ideasBrief().system;
+  // the first wording ("nearly still ... at about the same place in every still") was run the same day and refused 4 of the
+  // 7 good sky clips, the rooftop the Explosion card was made on among them (its background moves about a fifth of the
+  // width in 2.6 s, measured). So the rule names the degree: drift is fine, a view that has changed is not.
+  assert.match(b, /A hand-held camera that drifts a little is fine/); assert.match(b, /has left the picture by the last, or has moved across more than about a third of the picture's width/);
+  assert.doesNotMatch(b, /nearly still/); assert.match(b, /it is "none" even when sky or a wall stays in view the whole time/);
+  assert.ok(b.indexOf("check the camera") < b.indexOf('- scene "sky"'), "the camera comes before the scene");
+  assert.match(b, /Say why in one short sentence/);
+  assert.match(b, /Buildings on the same street as the people are near, not distance/);
+  assert.match(b, /a band between blurred or black bars/);
+  assert.match(b, /Each list is in order, the hooks that work best first/);
+  // while rooms are off the brief does not carry the room-only rule (a look is paid by its length)
+  const skyOnly = ideasBrief(HOOK_KINDS, ["sky"]), sky = skyOnly.system; assert.ok(!sky.includes("Never from behind a plant") && b.includes("Never from behind a plant"));
+  assert.ok(!sky.includes('- scene "room"') && !sky.includes("may never move, fall, break")); assert.deepEqual(skyOnly.schema.properties.scene.enum, ["sky", "none"]);
+  assert.ok(sky.length < 5300, `the sky-only brief is ${sky.length} characters: every look is paid by its length (live was 3,513; the price counts 5 looks a hook)`);
+  assert.match(sky, /A hand-held camera that drifts a little is fine/);
+});
+test("the writer's answer: an idea is kept only if its hook belongs to the scene found, so a surprise can never be of the wrong scene", () => {
+  const zone = { x0: 0, y0: 0, x1: 1, y1: 0.6 }, idea = (kind: string) => ({ kind, title: "A hook", event: "It comes in from the edge of the picture, holds, and goes out again.", sound: "a soft shuffle" });
+  const room = cleanIdeas({ scene: "room", why: "a living room", zone, ideas: [idea("purple"), idea("explosion"), idea("face")] });
+  assert.equal(room.scene, "room"); assert.deepEqual(room.ideas.map((i) => i.kind), ["purple", "face"], "the sky hook the model slipped in is dropped");
+  const sky = cleanIdeas({ scene: "sky", why: "a rooftop", zone, ideas: [idea("hands"), idea("jetpack")] });
+  assert.equal(sky.scene, "sky"); assert.deepEqual(sky.ideas.map((i) => i.kind), ["jetpack"]);
+  const none = cleanIdeas({ scene: "none", why: "gameplay", zone, ideas: [idea("purple")] });
+  assert.equal(none.candidate, false); assert.equal(none.scene, null); assert.equal(none.ideas.length, 0);
+  // a room where rooms cannot be made is not a candidate
+  assert.equal(cleanIdeas({ scene: "room", why: "a room", zone, ideas: [idea("purple")] }, ["sky"]).candidate, false);
+  // an answer kept before the scene existed was an open-sky clip
+  const old = cleanIdeas({ candidate: true, why: "open sky", zone, ideas: [idea("meteor")] });
+  assert.equal(old.scene, "sky"); assert.equal(old.candidate, true);
+  // only wrong-scene ideas: nothing is left, so the clip is not a candidate
+  assert.equal(cleanIdeas({ scene: "room", why: "a room", zone, ideas: [idea("meteor")] }).candidate, false);
+});
+test("rooms are offered only when the server can finish them AND the switch is on", () => {
+  assert.deepEqual(clipHookScenes({}), ["sky"]);
+  assert.deepEqual(clipHookScenes({ STUDIO_CLIP_HOOK_ROOMS: "true" }), ["sky"], "the switch alone is not enough: the server must have proven it can finish a room hook");
+  assert.deepEqual(clipHookScenes({ STUDIO_CLIP_HOOK_ROOMS: "true" }, true), ["sky", "room"]);
+  assert.deepEqual(clipHookScenes({}, true), ["sky"]);
+  assert.deepEqual(clipHookKinds({}), ["explosion", "meteor", "rocket", "jetpack"]);
+  assert.equal(clipHookKinds({ STUDIO_CLIP_HOOK_ROOMS: "true" }, true).length, 18);
+});
+
+// ---- rooms: the server proves it can finish one before it offers one (Dec 7 2026) ----------------------------
+test("the ffmpeg graph: the sky way is word for word what the live code sent; the room way sizes and places the take frame by frame", () => {
+  const sky = finishGraph({ w: 720, h: 1280, n: 90, off: 0.0417, gains: [[1.0123, -0.5], [0.99, 1.25], [1, 0]], S: 4, ix: 3, iy: -2, line: null });
+  assert.equal(sky, [
+    "[0:v]fps=30,trim=end_frame=90,setpts=PTS-STARTPTS,format=gbrp[b]",
+    "[1:v]setpts=PTS-STARTPTS-0.0417/TB,fps=30:round=near:start_time=0,tpad=stop_mode=clone:stop_duration=2,trim=end_frame=90,setpts=PTS-STARTPTS,scale=720:1280:flags=lanczos,pad=752:1312:16:16,fillborders=16:16:16:16:mode=smear,crop=720:1280:19:14,format=gbrp,lutrgb=r='clip(val*1.0123+-0.50\\,0\\,255)':g='clip(val*0.9900+1.25\\,0\\,255)':b='clip(val*1.0000+0.00\\,0\\,255)'[t]",
+    "[2:v]scale=720:1280:flags=bilinear,format=gbrp[m]",
+    "[b][t][m]maskedmerge,format=yuv420p[v]"].join(";"));
+  const roomG = finishGraph({ w: 720, h: 1280, n: 90, off: 0, gains: [[1, 0], [1, 0], [1, 0]], S: 4, ix: 0, iy: 0, line: { k: [0.0001, 0.99], u: [0.01, 0.5], v: [0, 0.25] } });
+  const P = FINISH.margin_px;
+  assert.ok(roomG.includes(`pad=${720 + 2 * P}:${1280 + 2 * P}:${P}:${P},fillborders=${P}:${P}:${P}:${P}:mode=smear`));
+  assert.ok(roomG.includes(`scale=w='${720 + 2 * P}/(0.990000+0.00010000*n)':h='${1280 + 2 * P}/(0.990000+0.00010000*n)':eval=frame:flags=bicubic[ts]`));
+  assert.ok(roomG.includes(`[c][ts]overlay=x='-((2.000000+0.04000000*n)+${P})/(0.990000+0.00010000*n)':y='-((1.000000+0.00000000*n)+${P})/(0.990000+0.00010000*n)':eval=frame:format=gbrp[t]`), "the place is in real pixels: small ones times S");
+  assert.ok(!roomG.includes("crop="));
+});
+test("the server's proof: the outline must answer and ffmpeg must run the room graph; either failing says why", async () => {
+  const good = async (f: Uint8Array[], w: number, h: number) => f.map(() => new Float32Array(w * h).fill(0.5));
+  const ran: string[][] = [], run = async (_bin: string, args: string[]) => { ran.push(args); return Buffer.alloc(0); };
+  assert.deepEqual(await roomProbe({ people: good, run }), { ok: true, why: null });
+  assert.equal(ran.length, 1); const g = ran[0][ran[0].indexOf("-filter_complex") + 1];
+  assert.ok(g.includes("eval=frame") && g.includes("maskedmerge") && g.includes("mode=smear"), "the graph tried is the room graph a hook uses");
+  assert.ok(ran[0].includes("libx264") && ran[0].includes("-fps_mode"));
+  assert.deepEqual(await roomProbe({ run }), { ok: false, why: "no people's outline" });
+  const noModel = await roomProbe({ people: async () => { throw new Error("the model file is missing"); }, run });
+  assert.equal(noModel.ok, false); assert.match(noModel.why!, /^outline: .*model file is missing/);
+  assert.equal((await roomProbe({ people: async (f, w, h) => f.map(() => new Float32Array(w * h).fill(NaN)), run })).ok, false);
+  assert.equal((await roomProbe({ people: async (f, w, h) => [new Float32Array(w * h)], run })).ok, false, "a plane for every frame");
+  const old = await roomProbe({ people: good, run: async () => { throw new Error("ffmpeg 1: Option 'eval' not found"); } });
+  assert.equal(old.ok, false); assert.match(old.why!, /^ffmpeg: .*eval/);
+  assert.equal(ran.length, 1, "ffmpeg is not tried when the outline has already failed");
+});
+test("rooms are ready only with the switch on; without it the server is not even asked", async () => {
+  const never = { people: async () => { throw new Error("the outline must not be asked"); } } as any;
+  assert.equal(await roomsReady(never, {}), false);
+  assert.equal(await roomsReady(never, { STUDIO_CLIP_HOOK_ROOMS: "false" }), false);
+  assert.equal(await roomsReady({ roomsReady: true }, {}), true, "tests say so themselves");
+  assert.equal(await roomsReady({ roomsReady: false }, { STUDIO_CLIP_HOOK_ROOMS: "true" }), false);
+});
+const ROOM_JOB = () => { const j: any = JOB(); j.options.clip_hook = { ...j.options.clip_hook, scene: "room", kind: "dust", wide: true, event: "A stream of dust and plaster rains down in front of the wall behind them and stops." }; return j; };
+test("a room hook on a server that cannot finish one is refused before anything is rendered or paid for", async () => {
+  const { sb } = fakeSb(), f = runFakes({ finish: ["ok"] }); f.deps.roomsReady = false;
+  assert.equal(await runClipHookJob(sb, f.deps, ROOM_JOB(), f.hooks), "failed");
+  assert.deepEqual(f.calls.fail, [{ code: "hook_take_rejected", retry: false }]);
+  assert.equal(f.calls.hf.length, 0, "the engine is never called"); assert.equal(f.calls.ran, 0); assert.equal(f.calls.finish, 0);
+});
+test("a room hook on a ready server: finished the room way, with the people's outline and the wider limit of a big hook", async () => {
+  const { sb } = fakeSb(), f = runFakes({ finish: ["ok"] }); f.deps.roomsReady = true;
+  const seen: any[] = [], fin = f.deps.finish; f.deps.finish = async (b: string, t: string, out: string, o: any, d: any) => { seen.push({ o, d }); return fin(b, t, out); };
+  const mine = async (fr: Uint8Array[], w: number, h: number) => fr.map(() => new Float32Array(w * h)); f.deps.people = mine;
+  assert.equal(await runClipHookJob(sb, f.deps, ROOM_JOB(), f.hooks), "done");
+  assert.equal(seen.length, 1); assert.equal(seen[0].o.scene, "room"); assert.equal(seen[0].o.zone, undefined, "a room event has no zone");
+  assert.equal(seen[0].o.max_share_pct, HOOK_WIDE.max_share_pct); assert.equal(seen[0].d.people, mine);
+  // with no outline handed in, the job brings the server's own (clip-hook-people.ts)
+  const g = runFakes({ finish: ["ok"] }); g.deps.roomsReady = true; const seen2: any[] = [], fin2 = g.deps.finish; g.deps.finish = async (b: string, t: string, out: string, o: any, d: any) => { seen2.push(d); return fin2(b, t, out); };
+  assert.equal(await runClipHookJob(fakeSb().sb, g.deps, ROOM_JOB(), g.hooks), "done"); assert.equal(typeof seen2[0].people, "function");
 });
