@@ -22,7 +22,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Express } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { assFilter, serverMeasure } from "./studio-caption-video.js";
+import { assFilter, docWords, serverMeasure, wordsFor } from "./studio-caption-video.js";
 import { cutGate, roomForAnother } from "./studio-capacity.js";
 import { ClipsError, ffmpeg, type ClipsDeps } from "./studio-clips.js";
 import { withCostRun } from "./studio-costs.js";
@@ -51,6 +51,8 @@ export const ugcCredits = (env: Env = process.env) => { const n = Math.round(Num
 /** Room to spare (owner, Dec 7 2026): a take may be as big as the library takes (4 GB) and long; only the stretch used is read. */
 export const UGC_LIMITS = { take_max_seconds: 3600, timed_take_max_seconds: 600, line_chars: 60, lines: 2, ending_chars: 120 } as const;
 const round2 = (n: number) => Math.round(n * 100) / 100;
+/** How many takes one reading takes, and the longest take whose words are heard (a hook is seconds; a body under a minute). */
+export const TAKES_AT_ONCE = 6, WORDS_MAX_SECONDS = 120;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // ---------------------------------------------------------------------------------------------------
@@ -95,6 +97,10 @@ export type UgcDeps = ClipsDeps & {
   sound?: (url: string, seconds: number) => Promise<Float64Array>;
   render?: (args: string[]) => Promise<void>;
   poster?: (video: string, target: string) => Promise<void>;
+  /** a row of small frames across a take, as a JPEG (what the chat's AI looks at to tell a hook from a body) */
+  strip?: (url: string, seconds: number) => Promise<Buffer | null>;
+  /** what is said in a take, word by word */
+  heard?: (u: string, assetId: string) => Promise<Array<{ text: string; start: number; end: number }>>;
   /** the checks on the finished file; null skips them (tests with a fake render) */
   verify?: ((file: string) => Promise<{ frames: number; leak: { ok: boolean; countin: number; end: number } }>) | null;
 };
@@ -129,6 +135,15 @@ async function signed(sb: SupabaseClient, key: string, bucket = "studio-uploads"
   const s = await sb.storage.from(bucket).createSignedUrl(key, seconds);
   if (s.error || !s.data?.signedUrl) throw new UgcError("source_missing", "The video could not be read", 502, true);
   return s.data.signedUrl;
+}
+/** Eight small frames spread over a take, side by side, each fitting a 224 px box (a portrait row stays small enough
+ *  for a chat). Each is read by seeking, so a long or large file costs the same as a short one. */
+export async function takeStrip(url: string, seconds: number, n = 8): Promise<Buffer | null> {
+  if (!(seconds > 0)) return null;
+  const ins: string[] = [], parts: string[] = [];
+  for (let k = 0; k < n; k++) { ins.push(...netIn(url), "-ss", ((seconds * (k + 0.5)) / n).toFixed(2), "-i", url); parts.push(`[${k}:v]scale='if(gt(iw,ih),224,-2)':'if(gt(iw,ih),-2,224)',setsar=1[s${k}]`); }
+  try { return await run("ffmpeg", ["-v", "error", "-nostdin", ...ins, "-filter_complex", `${parts.join(";")};${Array.from({ length: n }, (_, k) => `[s${k}]`).join("")}hstack=inputs=${n},format=yuvj420p[v]`, "-map", "[v]", "-frames:v", "1", "-q:v", "7", "-f", "image2pipe", "-c:v", "mjpeg", "-"], 90_000, 4 << 20); }
+  catch { return null; }
 }
 const takeKey = (u: string, assetId: string, tpl: string) => `${u}/ugc/${assetId}.${tpl}.txt`;
 
@@ -349,6 +364,44 @@ export function registerUgc(app: Express, h: Pick<LibraryHelpers, "sbFn" | "env"
       const no = t.ok === true ? null : (t as NoLineUp);
       if (!t.cached) recordEvent({ user_id: u, kind: "feature", name: "ugc_take_read", props: { template: tpl.id, timed: t.ok, code: no?.code ?? null } });
       res.json(t.ok === true ? { timed: true, body_start_s: t.body_start_s, rate: t.rate, match: t.match } : { timed: false, why: no!.why, code: no!.code });
+    } catch (e) { h.fail(res, e); }
+  });
+  // What is in a few takes, for whoever plans the video (the chat's AI through the connector): what is said and when,
+  // where a hook could start and end, whether a body lines up with the guide, and on request a row of frames of one
+  // take. Free to ask; the words are heard once per take and kept (the Captions tool's own store).
+  app.post("/api/studio/ugc/takes", async (req, res) => {
+    const u = h.requireUser(req, res); if (!u) return;
+    try {
+      const sb = h.sbFn(); await gate(req, sb);
+      const tpl = ugcTemplate(req.body?.template);
+      if (!tpl) throw new UgcError("ugc_no_template", "Pick a template", 404);
+      const ids = [...new Set<string>((Array.isArray(req.body?.asset_ids) ? req.body.asset_ids : []).map((x: unknown) => String(x)))].filter((x) => UUID.test(x)).slice(0, TAKES_AT_ONCE);
+      if (!ids.length) throw new UgcError("video_not_found", "Give the asset ids of the takes to read");
+      const look = ids.includes(String(req.body?.look ?? "")) ? String(req.body.look) : null;
+      const d: UgcDeps = { ...deps, env: h.env, log: h.log }, fps = tpl.fps, bodyS = bodySeconds(tpl), hookMin = tpl.hook.frames.min / fps, hookMax = tpl.hook.frames.max / fps;
+      const takes: any[] = []; let strip: string | null = null;
+      for (const id of ids) {
+        const a = await ownVideo(sb, u, id, "a take"), seconds = Number(a.probe?.duration) || 0;
+        const row: any = { asset_id: a.id, name: a.name, seconds: round2(seconds), width: Number(a.probe?.width) || null, height: Number(a.probe?.height) || null, long_enough_for_body: seconds >= bodyS };
+        if (seconds > 0 && seconds <= WORDS_MAX_SECONDS) {
+          try {
+            const words = d.heard ? await d.heard(u, id) : docWords(await wordsFor(sb, d, u, id));
+            row.words = words.slice(0, 120).map((w) => ({ w: w.text, t0: round2(w.start), t1: round2(w.end) }));
+            if (words.length) {
+              const start = Math.max(0, words[0].start - 0.25), end = Math.min(seconds, words[words.length - 1].end + 0.3);
+              row.hook_suggest = { start: round2(start), end: round2(Math.min(Math.max(end, start + hookMin), start + hookMax)), fits: end - start >= hookMin - 0.01 && end - start <= hookMax + 0.01 };
+            }
+          } catch (e: any) { row.words_note = "The words could not be heard just now."; h.log(`[ugc] words ${id}: ${String(e?.message ?? e).slice(0, 120)}`); }
+        }
+        if (seconds >= bodyS && seconds <= UGC_LIMITS.timed_take_max_seconds) {
+          const t = await readTake(sb, d, u, id, tpl);
+          row.timed = t.ok === true ? { timed: true, body_start_s: t.body_start_s, rate: t.rate } : { timed: false, why: (t as NoLineUp).why };
+        }
+        if (id === look && seconds > 0) { const jpg = await (d.strip ?? takeStrip)(await signed(sb, a.object_key), seconds); strip = jpg ? jpg.toString("base64") : null; }
+        takes.push(row);
+      }
+      recordEvent({ user_id: u, kind: "feature", name: "ugc_takes_read", props: { template: tpl.id, takes: takes.length, looked: !!look } });
+      res.json({ takes, body_seconds: round2(bodyS), hook_seconds: { min: round2(hookMin), max: round2(hookMax) }, look, strip });
     } catch (e) { h.fail(res, e); }
   });
   // Is this hook line the person's own? Free to ask; the quote asks again.

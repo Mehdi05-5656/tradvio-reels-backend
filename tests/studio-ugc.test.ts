@@ -9,7 +9,9 @@ import opentype from "opentype.js";
 import { toolsEnabled } from "../src/studio.js";
 import { resetCutGate } from "../src/studio-capacity.js";
 import { assFilter, fontsDir, serverMeasure } from "../src/studio-caption-video.js";
-import { closeness, hookCheck, quoteUgc, runUgcJob, ugcCredits, UgcError, UGC_LIMITS } from "../src/studio-ugc.js";
+import type { AddressInfo } from "node:net";
+import express from "express";
+import { closeness, hookCheck, quoteUgc, registerUgc, runUgcJob, takeStrip, ugcCredits, UgcError, UGC_LIMITS } from "../src/studio-ugc.js";
 import { bodySeconds, UGC_TEMPLATES, ugcTemplate } from "../src/studio-ugc-templates.js";
 import { composeArgs, composeGraph, cropFor, frameEdge, layLabel, LABEL, textAss, UGC_FONTS } from "../src/ugc-compose.js";
 import { chirp, countin, guideLeak, lineUp, SYNC_RATE } from "../src/ugc-sync.js";
@@ -257,6 +259,45 @@ test("a run that comes out wrong is not delivered: a missing frame is retried, t
   assert.equal(leak.out, "ugc_guide_sound"); assert.equal(leak.fail.p_retry, false); assert.equal(leak.charged, false);
   const fine = await mk(async () => ({ frames: 925, leak: { ok: true, countin: 0.05, end: 0.1 } }));
   assert.equal(fine.out, "done");
+});
+
+// ------------------------------------------------------------------ reading takes for whoever plans the video
+async function serveUgc(env: Record<string, string>, deps: any, owner = true) {
+  const { sb, uploads } = fakeSb();
+  const app = express(); app.use(express.json());
+  registerUgc(app, { sbFn: () => sb, env, requireUser: () => U, fail: (res: any, e: any) => res.status(e?.status ?? 500).json({ error: e?.code ?? "failed", detail: String(e?.message ?? e) }), log: () => undefined, isOwner: async () => owner } as any, deps);
+  const srv = app.listen(0); const base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+  const post = async (path: string, body: unknown) => { const r = await fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }); return { status: r.status, json: await r.json() as any }; };
+  return { post, uploads, close: () => srv.close() };
+}
+test("takes: the words give a hook its start and end; a body is read for the guide; frames only for the take asked for; admins only until open", async () => {
+  const heard = async (_u: string, id: string) => (id === HOOK ? [{ text: "nobody", start: 1.2, end: 1.5 }, { text: "believes", start: 1.5, end: 1.9 }, { text: "this", start: 1.9, end: 2.2 }] : []);
+  let looked = 0;
+  const s = await serveUgc(ON, { heard, sound: async () => take(11.37), strip: async () => { looked++; return Buffer.from("jpg"); } });
+  try {
+    const r = await s.post("/api/studio/ugc/takes", { template: "clipping_stopwatch", asset_ids: [HOOK, BODY, HOOK, "nope"], look: BODY });
+    assert.equal(r.status, 200); assert.equal(r.json.takes.length, 2, "each take once; what is not an id is left out");
+    const [h, b] = r.json.takes;
+    assert.equal(h.long_enough_for_body, false); assert.deepEqual(h.words.map((w: any) => w.w), ["nobody", "believes", "this"]);
+    assert.deepEqual(h.hook_suggest, { start: 0.95, end: 2.95, fits: false }, "a 1 s line is stretched to the shortest hook and said not to fit as it is");
+    assert.equal(h.timed, undefined, "a hook-length take is never read for the guide");
+    assert.equal(b.long_enough_for_body, true); assert.equal(b.timed.timed, true); assert.ok(Math.abs(b.timed.body_start_s - 11.37) < 0.002);
+    assert.equal(r.json.look, BODY); assert.equal(r.json.strip, Buffer.from("jpg").toString("base64")); assert.equal(looked, 1);
+    assert.deepEqual(r.json.hook_seconds, { min: 2, max: 8 }); assert.equal(r.json.body_seconds, 26.43);
+    const none = await s.post("/api/studio/ugc/takes", { template: "clipping_stopwatch", asset_ids: [HOOK] });
+    assert.equal(none.json.strip, null); assert.equal(looked, 1, "no frames unless asked");
+    assert.equal((await s.post("/api/studio/ugc/takes", { template: "clipping_stopwatch", asset_ids: [] })).status, 400);
+    assert.equal((await s.post("/api/studio/ugc/takes", { template: "nope", asset_ids: [HOOK] })).status, 404);
+  } finally { s.close(); }
+  const notHeard = await serveUgc(ON, { heard: async () => { throw new Error("stt down"); }, sound: async () => take(9, { guide: false }) });
+  try {
+    const r = await notHeard.post("/api/studio/ugc/takes", { template: "clipping_stopwatch", asset_ids: [HOOK, BODY] });
+    assert.equal(r.status, 200, "a take whose words cannot be heard is still listed");
+    assert.match(r.json.takes[0].words_note, /could not be heard/); assert.equal(r.json.takes[1].timed.timed, false); assert.match(r.json.takes[1].timed.why, /count-in is not heard/);
+  } finally { notHeard.close(); }
+  const customer = await serveUgc(ON, {}, false);
+  try { assert.equal((await customer.post("/api/studio/ugc/takes", { template: "clipping_stopwatch", asset_ids: [HOOK] })).status, 403); } finally { customer.close(); }
+  assert.equal(await takeStrip("nowhere.mp4", 0), null);
 });
 
 // ------------------------------------------------------------------ one real render, where an ffmpeg with libass is on the machine
