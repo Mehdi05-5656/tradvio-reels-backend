@@ -202,6 +202,8 @@ export function templateView(r: SkillTemplateRow, url: Map<string, string>) {
     directions: (r.directions ?? []).map((d) => ({ id: d.id, line: d.line, more: d.more, at: d.at, pic: d.pic_key ? url.get(d.pic_key) ?? null : null, must: d.must })),
     engine: skillTemplateId(r.id), screen: url.get(r.screen_key ?? "") ?? null, guide: r.guide_key ? url.get(r.guide_key) ?? null : null,
     steps: r.steps ?? [], captions: full ? full.body.captions : null, step_frames: full ? full.body.step_frames : null, ready: !!full,
+    // what the page's phone needs to draw the video as it will render (creators cannot read the admin-only config)
+    render: full ? { size: full.size, fps: full.fps, hook: full.hook, body: full.body, cues: full.cues, guide: full.guide, body_seconds: bodyS } : null,
   };
 }
 const templateKeys = (r: SkillTemplateRow) => [r.example_key, r.example_poster_key, r.screen_key, r.guide_key, ...(r.directions ?? []).map((d) => d.pic_key)].filter(Boolean) as string[];

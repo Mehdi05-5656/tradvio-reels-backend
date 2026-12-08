@@ -156,7 +156,7 @@ test("the page's view: the owner sees every template and the counts; a creator o
   const mine = await skillUgcView(sb, skill, OWNER, { admin: true, env: ON });
   assert.equal(mine.role, "owner"); assert.equal(mine.templates.length, 2); assert.equal(mine.creators, 1); assert.equal(mine.payer, "owner"); assert.equal(mine.cap, 300);
   const v = mine.templates[0];
-  assert.match(v.example, /^https:\/\/signed/); assert.equal(v.engine, `skill:${T1}`); assert.equal(v.parts.body.seconds, 26.43); assert.equal(v.directions[1].must, true); assert.match(v.directions[1].pic, /p\.jpg$/);
+  assert.match(v.example, /^https:\/\/signed/); assert.equal(v.render.body.frames, 793); assert.deepEqual(v.render.body.creator_box, UGC_TEMPLATES[0].body.creator_box); assert.equal(v.engine, `skill:${T1}`); assert.equal(v.parts.body.seconds, 26.43); assert.equal(v.directions[1].must, true); assert.match(v.directions[1].pic, /p\.jpg$/);
   const theirs = await skillUgcView(sb, skill, CREATOR, { admin: false, env: ON });
   assert.equal(theirs.role, "creator"); assert.deepEqual(theirs.templates.map((x: any) => x.name), ["Clipping, stopwatch"]); assert.equal(theirs.creators, undefined);
   assert.equal(await skillUgcView(sb, skill, STRANGER, { admin: false, env: ON }), null);

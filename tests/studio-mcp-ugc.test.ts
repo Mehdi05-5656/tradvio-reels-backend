@@ -33,7 +33,7 @@ test("skills: the recipe says what to film as advice, sends the person to Clone8
   const t = text(r);
   assert.match(t, /Skill clipping_stopwatch: Clips: stopwatch how-to/); assert.match(t, /20 credits a finished video/); assert.match(t, /Nothing is generated/);
   assert.match(t, /advice only/); assert.match(t, /Sitting down, in a room: usually yes/); assert.match(t, /Computer in frame/); assert.match(t, /Pretend typing/);
-  assert.match(t, /app\.clone8\.io\/#studio\/ugc/); assert.match(t, /clone8_library/); assert.match(t, /clone8_ugc_takes/); assert.match(t, /confirm: true/);
+  assert.match(t, /app\.clone8\.io\/#studio\/library/); assert.match(t, /clone8_library/); assert.match(t, /clone8_ugc_takes/); assert.match(t, /confirm: true/);
   assert.match(t, /A hook: 2\.0 s to 8\.0 s/); assert.match(t, /at least 27 seconds/);
   assert.match(t, /a recipe, not new rules/);
   for (const ref of T.reference_hooks) assert.ok(!t.includes(ref), `the recipe must not carry a reference hook: ${ref}`);
@@ -86,7 +86,7 @@ test("make: without confirm the price and what will be made, nothing started; wi
   assert.ok(!s.calls.some((c) => c.path === "/api/studio/jobs"), "no job without confirm");
   assert.deepEqual(s.calls.find((c) => c.path === "/api/studio/quote")!.body, { tool: "ugc_video", asset_id: BODY, options: { template: "clipping_stopwatch", hook: { asset_id: HOOK, in: 0.95, out: 2.95 }, body: { asset_id: BODY, timed: true, start: 0 }, hook_text: ["Nobody believes this", "so I timed it"], ending: "5 clips ready to post|(comment \"CLIPS\" for the link)" } });
   const go = (await runUgcTool("clone8_ugc_make", { ...args, confirm: true }, s.call))!;
-  assert.equal(go.structuredContent?.job_id, "job-9"); assert.match(text(go), /clone8_job/); assert.match(text(go), /#studio\/ugc/);
+  assert.equal(go.structuredContent?.job_id, "job-9"); assert.match(text(go), /clone8_job/); assert.match(text(go), /#studio\/library/);
   // the Studio refuses before any credit: its words reach the chat, nothing is started
   const no = fakeStudio({ "POST /api/studio/quote": { status: 409, json: { error: "ugc_guide_not_heard", detail: "The guide's count-in is not heard in this take. Film with the guide playing at a normal volume and the phone already recording, or use this take as a free one." } }, "GET /api/studio/me": ME });
   const refused = (await runUgcTool("clone8_ugc_make", { ...args, confirm: true }, no.call))!;
