@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PLANS } from "../src/studio.js";
 import { creditValueFloor } from "../src/studio-pricing.js";
-import { hookPrompt, quickScreen, REFUSALS, HOOK_REALISM, HOOK_KEEP, HOOK_CATALOG, HOOK_KINDS, cleanKinds, ideasBrief, sceneOf } from "../src/clip-hook-rules.js";
+import { hookPrompt, quickScreen, REFUSALS, HOOK_REALISM, HOOK_KEEP, HOOK_CATALOG, HOOK_KINDS, SURPRISE_KINDS, cleanKinds, ideasBrief, sceneOf } from "../src/clip-hook-rules.js";
 import { costUsd, credits, requestBody, routeFor, takeUsd, endpointOf } from "../src/clip-studio-engines.js";
 import { blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH } from "../src/clip-hook-finish.js";
 import { ClipHookError, cleanIdeas, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS } from "../src/studio-clip-hook.js";
@@ -244,6 +244,29 @@ test("the writer's brief: the scene is decided first, each scene lists only its 
   assert.equal(skyOnly.kinds.length, 4); assert.ok(!skyOnly.system.includes('Kinds for scene "room"')); assert.match(skyOnly.system, /a clip that is indoors is scene "none"/);
   // it never asks for the things the test rounds showed the engine gets wrong
   assert.match(all.system, /It is ONE thing/); assert.match(all.system, /may never move, fall, break, open, switch on or change/); assert.match(all.system, /Never write "glowing"/);
+});
+test("Surprise me never makes the five hooks the owner turned down; a person can still pick them", () => {
+  // owner, Dec 7 2026: plain shadow "looks normal", giant hand "sucks", demon and dinosaur "not believable", balls "no good";
+  // "let's add [them] anyways to the library/selection the users can choose from"
+  const turnedDown = ["bighand", "creature", "balls", "trex", "shadow"];
+  assert.equal(SURPRISE_KINDS.length, 13); for (const k of turnedDown) assert.ok(!SURPRISE_KINDS.includes(k as any) && HOOK_KINDS.includes(k as any), k);
+  const surprise = ideasBrief(SURPRISE_KINDS); for (const k of turnedDown) assert.ok(!surprise.system.includes(`kind "${k}"`) && !surprise.schema.properties.ideas.items.properties.kind.enum.includes(k), k);
+  assert.deepEqual(ideasBrief(["shadow", "trex"]).kinds, ["shadow", "trex"], "picked, they are asked about");
+});
+test("the writer's brief after the real-model run of Dec 7 2026: a moving camera, near buildings and a picture in a band are scene none", () => {
+  // that run (29 of the owner's clips): a panning street was called sky by the writer's own words ("although the camera
+  // pans and turns"); a crowded street with a patch of sky between near buildings was called sky; the low-rated hooks led
+  const b = ideasBrief().system;
+  assert.match(b, /check that the camera is nearly still/); assert.match(b, /the scene is "none", even when sky or a wall stays in view the whole time/);
+  assert.ok(b.indexOf("check that the camera is nearly still") < b.indexOf('- scene "sky"'), "the camera comes before the scene");
+  assert.match(b, /Buildings on the same street as the people are near, not distance/);
+  assert.match(b, /a band between blurred or black bars/);
+  assert.match(b, /Each list is in order, the hooks that work best first/);
+  // while rooms are off the brief does not carry the room-only rule (a look is paid by its length)
+  const skyOnly = ideasBrief(HOOK_KINDS, ["sky"]), sky = skyOnly.system; assert.ok(!sky.includes("Never from behind a plant") && b.includes("Never from behind a plant"));
+  assert.ok(!sky.includes('- scene "room"') && !sky.includes("may never move, fall, break")); assert.deepEqual(skyOnly.schema.properties.scene.enum, ["sky", "none"]);
+  assert.ok(sky.length < 5200, `the sky-only brief is ${sky.length} characters: every look is paid by its length (live was 3,513; the price counts 5 looks a hook)`);
+  assert.match(sky, /check that the camera is nearly still/);
 });
 test("the writer's answer: an idea is kept only if its hook belongs to the scene found, so a surprise can never be of the wrong scene", () => {
   const zone = { x0: 0, y0: 0, x1: 1, y1: 0.6 }, idea = (kind: string) => ({ kind, title: "A hook", event: "It comes in from the edge of the picture, holds, and goes out again.", sound: "a soft shuffle" });

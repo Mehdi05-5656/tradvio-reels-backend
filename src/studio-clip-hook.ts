@@ -34,7 +34,7 @@ import { compositionArgs, type MediaFacts } from "./studios-render.js";
 import { clipWordsInRecording, hasAudio, speechFrom, textAss, wordsOnTimeline, type TWord } from "./studios-export.js";
 import { fileOf, sceneCuts, windowDoc } from "./studios-gen-run.js";
 import { ROOM_FINISHING, finishHook, type FinishResult, type Zone } from "./clip-hook-finish.js";
-import { HOOK_KINDS, HOOK_SCENES, HOOK_SCREEN_SCHEMA, HOOK_SCREEN_SYSTEM, REFUSALS, cleanKinds, hookPrompt, ideasBrief, quickScreen, sceneOf, type HookKind, type HookScene } from "./clip-hook-rules.js";
+import { HOOK_KINDS, HOOK_SCENES, SURPRISE_KINDS, HOOK_SCREEN_SCHEMA, HOOK_SCREEN_SYSTEM, REFUSALS, cleanKinds, hookPrompt, ideasBrief, quickScreen, sceneOf, type HookKind, type HookScene } from "./clip-hook-rules.js";
 import { costUsd, credits as hookCredits, endpointOf, minutesOf, requestBody, routeFor, takeUsd } from "./clip-studio-engines.js";
 
 type Env = Record<string, string | undefined>;
@@ -119,7 +119,7 @@ const asked = new Map<string, { day: string; n: number }>(); // per person per d
 /** Three far events for this clip, or why it is not a candidate. Kept, so a second look costs nothing. */
 export async function clipIdeas(sb: SupabaseClient, deps: HookDeps, u: string, assetId: string, o: { fresh?: boolean; /** a run choosing its clips: not counted against the person's ideas for the day */ run?: boolean; /** the hooks the writer may choose from (a person's picks); none = every hook that can be made */ kinds?: readonly HookKind[] } = {}): Promise<Ideas> {
   const env0 = deps.env ?? process.env, scenes = clipHookScenes(env0, deps.roomsReady);
-  const picked = cleanKinds(o.kinds ? [...o.kinds] : [...HOOK_KINDS], scenes), brief = ideasBrief(picked.length ? picked : cleanKinds([...HOOK_KINDS], scenes), scenes);
+  const picked = cleanKinds(o.kinds ? [...o.kinds] : [...SURPRISE_KINDS], scenes), brief = ideasBrief(picked.length ? picked : cleanKinds([...SURPRISE_KINDS], scenes), scenes);
   const clip = await loadClip(sb, u, assetId), key = ideasKey(u, clip.asset.id, brief.kinds);
   if (!o.fresh) { const have = await sb.storage.from("studio-outputs").download(key); if (have.data) { try { return cleanIdeas(JSON.parse(await have.data.text()), scenes); } catch { /* remake */ } } }
   const day = new Date().toISOString().slice(0, 10), c = asked.get(u);
@@ -180,7 +180,7 @@ export async function quoteClipHook(sb: SupabaseClient, u: string, raw: any, pla
   const clip = await loadClip(sb, u, raw?.asset_id);
   // one of our own ideas for this clip is already inside the rules and is sent as written; anything else is screened
   let kept: Ideas | null = null;
-  const scenes = clipHookScenes(env, deps.roomsReady), all = cleanKinds([...HOOK_KINDS], scenes);
+  const scenes = clipHookScenes(env, deps.roomsReady), all = cleanKinds([...SURPRISE_KINDS], scenes);   // the set clipIdeas asks about when nobody picked
   for (const key of [ideasKey(u, clip.asset.id, all), ideasKey(u, clip.asset.id)]) { if (kept) break; try { const have = await sb.storage.from("studio-outputs").download(key); if (have.data) kept = cleanIdeas(JSON.parse(await have.data.text()), scenes); } catch { kept = null; } }
   const typed = text(raw?.event, HOOK_LIMITS.event_max), ours = kept?.ideas.find((i) => i.event === typed) ?? null;
   const ev = ours ? { event: ours.event, sound: ours.sound } : await screenEvent(deps, typed, u);

@@ -25,7 +25,9 @@ export const HOOK_KEEP = "Keep everything else exactly the same: every person's 
 // The app shows the same list (tradvio-reels-v2: src/pages/studio/clip-hook-catalog.ts); the order is his verdicts.
 export const HOOK_SCENES = ["sky", "room"] as const;
 export type HookScene = (typeof HOOK_SCENES)[number];
-export type HookEntry = { kind: string; scene: HookScene; name: string; /** what the writer is told: what it is, what the picture must hold for it, how it ends */ how: string };
+export type HookEntry = { kind: string; scene: HookScene; name: string; /** what the writer is told: what it is, what the picture must hold for it, how it ends */ how: string;
+  /** true = made only when a person picks it, never by "Surprise me": the owner turned these down in the test rounds
+   *  of Dec 7 2026 ("no good", "not believable", "looks normal") but kept them in the selection people choose from. */ picked_only?: true };
 export const HOOK_CATALOG = [
   { kind: "explosion", scene: "sky", name: "Rooftop explosion", how: "far away on or behind the far buildings (with no buildings: on the horizon), an orange fireball that turns into a thick column of black smoke rising and drifting. This is the one people react to most." },
   { kind: "meteor", scene: "sky", name: "Meteor strike", how: "a bright meteor that streaks down across the sky and bursts with a flash far away." },
@@ -40,15 +42,17 @@ export const HOOK_CATALOG = [
   { kind: "horse", scene: "room", name: "Horse mask", how: "an adult wearing a rubber horse-head mask leans in from the edge of the picture behind the people, stares at the camera for a moment, and leans back out of sight." },
   { kind: "astronaut", scene: "room", name: "Astronaut", how: "a person in a full white astronaut suit with the visor down walks slowly and calmly across the back of the room and is gone. Needs some depth of room behind the people." },
   { kind: "deer", scene: "room", name: "Deer", how: "a real deer walks up behind a person, looks straight into the camera over their shoulder for a moment, and walks off out of sight." },
-  { kind: "bighand", scene: "room", name: "Giant hand", how: "on the wall behind the people, the dark shadow of a giant hand with long thin fingers reaches across the wall toward them, almost closes, then pulls back the way it came. Needs a lit stretch of plain wall behind them." },
-  { kind: "creature", scene: "room", name: "Shadow creature", how: "on the wall behind the people, the huge dark shadow of a tall, thin creature with curved horns and long clawed fingers creeps across the wall, stops, turns its head, then slides away. Needs a lit stretch of plain wall behind them." },
-  { kind: "balls", scene: "room", name: "Ball drop", how: "hundreds of bright orange ping-pong balls pour down from above the top of the picture behind the people and bounce out of sight below." },
-  { kind: "trex", scene: "room", name: "Dinosaur", how: "on the wall behind the people, the big dark flat shadow of a tyrannosaurus with tiny arms stomps across the wall, its jaws opening and closing. Needs a lit stretch of plain wall behind them." },
-  { kind: "shadow", scene: "room", name: "Shadow", how: "on the wall behind the people, the tall dark shadow of an unseen person walks across the wall, as if someone passed in front of a light off camera. Needs a lit stretch of plain wall behind them." },
+  { kind: "bighand", scene: "room", name: "Giant hand", how: "on the wall behind the people, the dark shadow of a giant hand with long thin fingers reaches across the wall toward them, almost closes, then pulls back the way it came. Needs a lit stretch of plain wall behind them.", picked_only: true },
+  { kind: "creature", scene: "room", name: "Shadow creature", how: "on the wall behind the people, the huge dark shadow of a tall, thin creature with curved horns and long clawed fingers creeps across the wall, stops, turns its head, then slides away. Needs a lit stretch of plain wall behind them.", picked_only: true },
+  { kind: "balls", scene: "room", name: "Ball drop", how: "hundreds of bright orange ping-pong balls pour down from above the top of the picture behind the people and bounce out of sight below.", picked_only: true },
+  { kind: "trex", scene: "room", name: "Dinosaur", how: "on the wall behind the people, the big dark flat shadow of a tyrannosaurus with tiny arms stomps across the wall, its jaws opening and closing. Needs a lit stretch of plain wall behind them.", picked_only: true },
+  { kind: "shadow", scene: "room", name: "Shadow", how: "on the wall behind the people, the tall dark shadow of an unseen person walks across the wall, as if someone passed in front of a light off camera. Needs a lit stretch of plain wall behind them.", picked_only: true },
 ] as const satisfies readonly HookEntry[];
 export type HookKind = (typeof HOOK_CATALOG)[number]["kind"];
 /** Every kind there is, in the catalog's order. */
 export const HOOK_KINDS = HOOK_CATALOG.map((h) => h.kind) as readonly HookKind[];
+/** The hooks "Surprise me" chooses among: every hook but the ones made only when picked. */
+export const SURPRISE_KINDS = (HOOK_CATALOG as readonly HookEntry[]).filter((h) => !h.picked_only).map((h) => h.kind) as readonly HookKind[];
 const BY_KIND = new Map<string, HookEntry>(HOOK_CATALOG.map((h) => [h.kind, h]));
 export const hookEntry = (kind: unknown): HookEntry | undefined => BY_KIND.get(String(kind));
 export const sceneOf = (kind: unknown): HookScene | null => hookEntry(kind)?.scene ?? null;
@@ -127,14 +131,15 @@ export function ideasBrief(kinds: readonly HookKind[] = HOOK_KINDS, scenes: read
 What makes it work: it is something this camera could really have filmed. It is the right size, in the right place for this setting, it happens quietly in the background, and it is wrong enough that a viewer goes back to check whether they really saw it. Not an ordinary thing (a person simply walking past is nothing), and not a spectacle that fills the picture.
 
 FIRST decide the scene. Look at all the stills.
-- scene "sky": outdoors, with open sky or real distance (a skyline, a horizon, far buildings, far hills, or open sky) that stays in view across all the stills and takes up at least about a fifth of the picture. A plain dark night sky outdoors counts, even with nothing else in it.
-- scene "room": indoors, in a real room (a home, an office, a studio, a shop, a hall), where the background behind the people (walls, glass, doors, furniture, the back of the room) stays in view across all the stills and takes up at least about a sixth of the picture.
-- scene "none": anything else. Gameplay, a screen recording or a split screen; the inside of a car; people filling the frame with only a thin strip around them; a view that changes completely between the stills (a cut, or a hard pan); a camera that swings so much that nothing behind the people stays put.
-${scenes.includes("room") ? "" : 'On this run only the scene "sky" can be made: a clip that is indoors is scene "none".\n'}An outdoor hook is never put on an indoor clip, and an indoor hook never on an outdoor clip. Choose only from the list under the scene you found.
+Before anything else, check that the camera is nearly still: the things in the background (a roofline, a window, a door frame, a shelf) sit at about the same place in every still. If they have slid across the picture, because the camera pans, turns or walks along, the scene is "none", even when sky or a wall stays in view the whole time. The effect cannot follow a moving camera.
+- scene "sky": outdoors, with open sky or real distance (a skyline, a horizon, far buildings, far hills, or open sky) that stays in view across all the stills and takes up at least about a fifth of the picture. A plain dark night sky outdoors counts, even with nothing else in it. Buildings on the same street as the people are near, not distance: when near buildings and people fill the picture and the open sky is only a thin strip or a patch between them, the scene is "none".
+${room.length ? `- scene "room": indoors, in a real room (a home, an office, a studio, a shop, a hall), where the background behind the people (walls, glass, doors, furniture, the back of the room) stays in view across all the stills and takes up at least about a sixth of the picture.
+` : ""}- scene "none": anything else. Gameplay, a screen recording or a split screen; the inside of a car; people filling the frame with only a thin strip around them; a view that changes completely between the stills (a cut, or a hard pan); a camera that moves (see above); a real picture shown small as a band between blurred or black bars, taking up less than about half of the frame (a hook there is too small to see).
+${room.length ? "An outdoor hook is never put on an indoor clip, and an indoor hook never on an outdoor clip. Choose only from the list under the scene you found." : 'On this run only the scene "sky" can be made: a clip that is indoors is scene "none".'}
 
-Then give the zone: the part of the picture where that sky or distance is (scene "sky"), or where the free background of the room is (scene "room"), as fractions of the width and height (x0, y0 = top left; x1, y1 = bottom right).
+Then give the zone: the part of the picture where that sky or distance is${room.length ? ' (scene "sky"), or where the free background of the room is (scene "room")' : ""}, as fractions of the width and height (x0, y0 = top left; x1, y1 = bottom right).
 
-Then write up to three hooks, each a different kind from the list for that scene, best fit first, each fitted to this exact picture and its light.${sky.length ? `
+Then write up to three hooks, each a different kind from the list for that scene, best fit first, each fitted to this exact picture and its light. Each list is in order, the hooks that work best first: when several fit this picture equally well, take the ones higher up.${sky.length ? `
 
 Kinds for scene "sky" (each is big enough to see at a glance on a phone, far away in distance, and sits in ONE part of the far background; it never needs the sky, the weather or the light of the whole scene to change):
 ${list(sky)}` : ""}${room.length ? `
@@ -145,18 +150,18 @@ ${list(room)}` : ""}
 Leave a kind out when the picture does not hold what it needs (it says what it needs). If no kind on the list fits, give no hooks.
 
 Rules for every hook:
-- One or two plain sentences: what it is, where exactly it happens (name a real thing you can see: "behind the tall grey tower on the left", "around the wooden post behind his right shoulder", "on the pale wall above the sofa"), how it moves, and how it ENDS.
+- One or two plain sentences: what it is, where exactly it happens (name a real thing you can see: "behind the tall grey tower on the left"${room.length ? ', "around the wooden post behind his right shoulder", "on the pale wall above the sofa"' : ""}), how it moves, and how it ENDS.
 - It is ONE thing. Never two things at once (a man and something he leads, a creature and its shadow).
-- It must be over by two and a half seconds, and the picture must then look exactly as it did before, because the real video takes over at three seconds. A thing that is really in the picture (a plant, a door, a lamp, a frame, a screen) may never move, fall, break, open, switch on or change: only something that comes in and goes out again.
-- Something that comes in comes from outside the picture, from behind a hard edge (a post, a door frame, a sofa back, the edge of the picture) or out of the dark. Never from behind a plant or anything soft.
-- Never write "glowing", "giant" (except for the kinds named so), "tiny", "faint", "subtle" or "brief".
+- It must be over by two and a half seconds, and the picture must then look exactly as it did before, because the real video takes over at three seconds.${room.length ? " A thing that is really in the picture (a plant, a door, a lamp, a frame, a screen) may never move, fall, break, open, switch on or change: only something that comes in and goes out again." : ""}
+${room.length ? `- Something that comes in comes from outside the picture, from behind a hard edge (a post, a door frame, a sofa back, the edge of the picture) or out of the dark. Never from behind a plant or anything soft.
+` : ""}- Never write "glowing", "giant" (except for the kinds named so), "tiny", "faint", "subtle" or "brief".
 - Any person or figure that appears is an adult, a stranger, never a child, and looks like nobody in particular. Do not name a character from a film, game or cartoon.
 
 Never: anyone hurt, weapons aimed at people, anything sexual or humiliating, real people or brands, hate or political symbols, anything done to a child, anything on or touching the people in the clip, and nothing that reads as a real attack (no plane or missile hitting a building, no shooting, no named landmark destroyed).
 
 Titles are two to four words, plain. The sound is a short phrase describing the event's sound as it would be heard from where the camera is.`;
   const schema = { type: "object", additionalProperties: false, required: ["scene", "why", "zone", "ideas"], properties: {
-    scene: { type: "string", enum: ["sky", "room", "none"] }, why: { type: "string" },
+    scene: { type: "string", enum: room.length ? ["sky", "room", "none"] : ["sky", "none"] }, why: { type: "string" },
     zone: { type: "object", additionalProperties: false, required: ["x0", "y0", "x1", "y1"], properties: { x0: { type: "number" }, y0: { type: "number" }, x1: { type: "number" }, y1: { type: "number" } } },
     ideas: { type: "array", items: { type: "object", additionalProperties: false, required: ["kind", "title", "event", "sound"], properties: { kind: { type: "string", enum: allowed.length ? allowed : [...HOOK_KINDS] }, title: { type: "string" }, event: { type: "string" }, sound: { type: "string" } } } } } };
   return { system, schema, kinds: allowed };
