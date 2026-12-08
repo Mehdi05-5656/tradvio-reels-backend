@@ -42,6 +42,9 @@ export type Zone = { x0: number; y0: number; x1: number; y1: number }; // fracti
 export type FinishStats = {
   frames: number; take_fps: number; time_offset_s: number; shift_px: [number, number]; gains: [number, number, number];
   patch_mean_pct: number; patch_peak_pct: number; patch_biggest_step_pct: number;
+  /** how long the event itself can be seen (the frames the one thing that lasts is found in, before the patch's hold and
+   *  fade are added), in frames and in seconds, and the first frame it is found in (-1 = never) */
+  event_frames: number; event_seconds: number; event_first_frame: number;
   /** rooms: the take's size against the clip's at the first and last frame (1 = the same), and on how many frames it was measured; null = a shift only */
   scale?: [number, number] | null; scale_frames?: number;
   /** rooms: the lines themselves, [per frame, at frame 0], in small pixels: take(k x + u, k y + v) ~ clip(x, y) */ scale_line?: { k: [number, number]; u: [number, number]; v: [number, number] } | null;
@@ -166,6 +169,14 @@ export function strongestTrack(frames: Array<Array<{ px: Int32Array; mass: numbe
   frames.forEach((comps, i) => comps.forEach((c, k) => { const r = find(id[i][k]); total[r] = (total[r] ?? 0) + c.mass; }));
   const best = total.reduce((a, b) => Math.max(a, b ?? 0), 0);
   return frames.map((comps, i) => { const m = new Uint8Array(w * h); comps.forEach((c, k) => { if (best > 0 && (total[find(id[i][k])] ?? 0) >= FINISH.track_keep * best) for (const p of c.px) m[p] = 1; }); return m; });
+}
+/** How long the event itself can be seen: the frames the kept thing is found in, and the first of them (-1 = none).
+ *  Measured and logged with every take since Dec 8 2026, when a hook was called "over in half a second" by eye from
+ *  small screenshots and turned out to last a second (HOOKS_AFTER.md, second real job). Nothing is refused on it:
+ *  the takes the owner approved run from 0.43 s (sparks) to the whole 3 s (a shadow). */
+export function eventSpan(kept: Uint8Array[]): { frames: number; first: number } {
+  const seen = kept.map((m) => m.some((v) => v !== 0));
+  return { frames: seen.filter(Boolean).length, first: seen.indexOf(true) };
 }
 /** The soft patch per frame (0-1): the kept pixels held a few frames either side, grown, blurred in space, smoothed in time. */
 export function softPatch(kept: Uint8Array[], w: number, h: number, tail: number = FINISH.tail_frames): F32[] {
@@ -351,6 +362,7 @@ export async function finishHook(base: string, take: string, out: string, o: { s
     comps.push(components(dd, w, h, room ? null : o.zone ?? null, band ? band[i] : null));
   }
   const kept = strongestTrack(comps, w, h);
+  const span = eventSpan(kept), eventFrames = span.frames, eventFirst = span.first;
   // rooms: once the event is known, the strip between it and a person belongs to it
   if (band) for (let i = 0; i < n; i++) { if (!kept[i].some((v) => v)) continue; const near = boxMorph(kept[i], w, h, FINISH.person_join, false), b = band[i]; for (let q = 0; q < px; q++) if (near[q] && b[q]) kept[i][q] = 1; }
   const patch = softPatch(kept, w, h, o.tail ?? FINISH.tail_frames);
@@ -359,7 +371,7 @@ export async function finishHook(base: string, take: string, out: string, o: { s
   const share = patch.map((m) => { let s = 0; for (let q = 0; q < px; q++) s += m[q]; return (s / px) * 100; });
   const peak = Math.max(...share), mean = share.reduce((x, y) => x + y, 0) / n, step = Math.max(0, ...share.slice(1).map((v, i) => Math.abs(v - share[i])));
   const r2 = (v: number) => Math.round(v * 100) / 100;
-  const stats: FinishStats = { frames: n, take_fps: t.fps, time_offset_s: Math.round(off * 1000) / 1000, shift_px: [r2(dx), r2(dy)], gains: [r2(gains[0][0]), r2(gains[1][0]), r2(gains[2][0])], patch_mean_pct: r2(mean), patch_peak_pct: r2(peak), patch_biggest_step_pct: r2(step),
+  const stats: FinishStats = { frames: n, take_fps: t.fps, time_offset_s: Math.round(off * 1000) / 1000, shift_px: [r2(dx), r2(dy)], gains: [r2(gains[0][0]), r2(gains[1][0]), r2(gains[2][0])], patch_mean_pct: r2(mean), patch_peak_pct: r2(peak), patch_biggest_step_pct: r2(step), event_frames: eventFrames, event_seconds: r2(eventFrames / 30), event_first_frame: eventFirst,
     ...(room ? { scale: sim ? [Math.round(sim.k[0] * 10000) / 10000, Math.round(sim.k[n - 1] * 10000) / 10000] as [number, number] : null, scale_frames: sim?.frames ?? 0, scale_line: sim?.line ?? null, people_pct: r2(people!.reduce((a, m) => { let c = 0; for (let q = 0; q < px; q++) c += m[q]; return a + c / px; }, 0) / n * 100) } : {}) };
   // A redrawn scene changes much of the picture for the whole take; a tall event (a rocket's smoke column) changes a lot
   // only at its peak. On the 16 far takes of Dec 6 2026: redrawn takes peaked at 45-100 % with a mean of 34-89 %; usable

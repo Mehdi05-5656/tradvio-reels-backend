@@ -9,8 +9,8 @@ import { PACK_ENDPOINT, PACK_MAX, clipsCan, quoteClipHookPack } from "../src/stu
 import { creditValueFloor } from "../src/studio-pricing.js";
 import { hookPrompt, quickScreen, REFUSALS, HOOK_REALISM, HOOK_KEEP, HOOK_CATALOG, HOOK_KINDS, SURPRISE_KINDS, HOOK_WIDE, isWide, cleanKinds, ideasBrief, sceneOf } from "../src/clip-hook-rules.js";
 import { costUsd, credits, requestBody, routeFor, takeUsd, endpointOf } from "../src/clip-studio-engines.js";
-import { blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH, boxMorph, peopleCore, blockShifts, similarityOf, lineOver, similarityOverTake, finishHook, finishGraph, roomProbe } from "../src/clip-hook-finish.js";
-import { ClipHookError, cleanIdeas, clipCant, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, roomsReady, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS, clipTitle } from "../src/studio-clip-hook.js";
+import { blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH, eventSpan, boxMorph, peopleCore, blockShifts, similarityOf, lineOver, similarityOverTake, finishHook, finishGraph, roomProbe } from "../src/clip-hook-finish.js";
+import { ClipHookError, cleanIdeas, clipCant, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, roomsReady, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS, clipTitle, askModel, LOOK_PATIENCE, LOOK_FAILED } from "../src/studio-clip-hook.js";
 
 const ENV = { STUDIO_CLIP_HOOKS_ENABLED: "true", HIGGSFIELD_API_KEY: "k", ANTHROPIC_API_KEY: "k" };
 
@@ -243,6 +243,37 @@ test("a clip's name in a hook's outcome: its own title, else its file name witho
   assert.equal(clipTitle({ name: "speed-roof.mp4", probe: { title: "Speed on the roof" } }), "Speed on the roof");
   assert.equal(clipTitle({ name: "speed-roof.mp4", probe: {} }), "speed-roof"); assert.equal(clipTitle({ name: "x.mp4", title: "From the column" }), "From the column");
   assert.equal(clipTitle(null), "Clip");
+});
+test("how long the event shows is measured for every take: the frames it is found in and the first of them", () => {
+  const none = new Uint8Array(12), some = new Uint8Array(12); some[5] = 1;
+  assert.deepEqual(eventSpan([none, none, some, some, none, some, none]), { frames: 3, first: 2 });
+  assert.deepEqual(eventSpan([none, none]), { frames: 0, first: -1 });
+});
+test("the look has a person's patience: an attempt that gives no answer is given up and asked once more, both are logged, and after two the person is told plainly", async () => {
+  const answer = (o: any) => new Response(JSON.stringify({ model: "claude-sonnet-5-5", usage: { input_tokens: 10, output_tokens: 5 }, content: [{ type: "text", text: JSON.stringify(o) }] }), { status: 200 });
+  const run = async (replies: Array<Response | "no answer">) => { const log: string[] = [], seen: any[] = []; let n = 0;
+    const fetchFake: any = async (_url: string, init: any) => { seen.push(init); const r = replies[n++]; if (r === "no answer" || !r) throw new Error("timed out"); return r; };
+    const got = await askModel({ env: ENV, fetch: fetchFake, log: (l) => log.push(l), sleep: async () => undefined }, { model: "claude-sonnet-5-5", max_tokens: 10, messages: [] }, "clip_hook_ideas", UID).then((v) => ({ v }), (e) => ({ e }));
+    return { got: got as any, log, calls: n, seen }; };
+  // the first attempt never answers, the second does: the person gets the answer, and the log says an attempt was lost
+  const a = await run(["no answer", answer({ scene: "room" })]);
+  assert.deepEqual(a.got.v, { scene: "room" }); assert.equal(a.calls, 2);
+  assert.ok(a.seen.every((i) => i.signal instanceof AbortSignal), "every attempt carries its own time limit");
+  assert.ok(a.log.some((l) => l.startsWith("[clip-hook] ask lost") && l.includes('"attempt":1') && l.includes("no answer")));
+  assert.ok(a.log.some((l) => l.startsWith("[clip-hook] ask {") && l.includes('"attempt":2')));
+  // a quick answer on the first attempt says nothing in the log beyond its cost
+  const q = await run([answer({ ok: 1 })]); assert.deepEqual(q.got.v, { ok: 1 }); assert.equal(q.log.filter((l) => l.startsWith("[clip-hook] ask")).length, 0);
+  // the model is busy, then silent: two attempts and no more, and the words are the page's own
+  const b = await run([new Response("overloaded", { status: 529 }), "no answer", answer({ never: 1 })]);
+  assert.ok(b.got.e instanceof ClipHookError); assert.equal(b.got.e.code, "hook_look_failed"); assert.equal(b.got.e.status, 503); assert.equal(b.got.e.message, LOOK_FAILED);
+  assert.equal(b.calls, LOOK_PATIENCE.tries); assert.equal(b.log.filter((l) => l.startsWith("[clip-hook] ask lost")).length, 2);
+  // a request the model turns down as wrong is not asked again
+  const c = await run([new Response("bad request", { status: 400 }), answer({ never: 1 })]);
+  assert.equal(c.got.e.code, "hook_look_failed"); assert.equal(c.calls, 1);
+  // an answer that is not the form asked for is asked once more
+  const d = await run([new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "text", text: "not json" }] }), { status: 200 }), answer({ ok: 2 })]);
+  assert.deepEqual(d.got.v, { ok: 2 });
+  assert.ok(LOOK_PATIENCE.attempt_ms * LOOK_PATIENCE.tries + LOOK_PATIENCE.pause_ms < 90_000, "the longest a person can wait stays under a minute and a half");
 });
 test("a cut found in the rendered opening refuses the hook before the engine is called", async () => {
   const { sb } = fakeSb(), f = runFakes({ finish: ["ok"] }); f.deps.cuts = async () => [1.4];

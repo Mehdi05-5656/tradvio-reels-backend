@@ -23,12 +23,13 @@ import { join } from "node:path";
 import type { Express } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { applyAll, mainTrack, takeMedia, type CompositionDoc, type EditLayer, type VideoItem } from "./composition.js";
-import { claudeJson, ffmpeg, probeLocal } from "./studio-clips.js";
+import { claudeBody } from "./claude-body.js";
+import { ffmpeg, probeLocal } from "./studio-clips.js";
 import { cutGate } from "./studio-capacity.js";
 import { recordCost } from "./studio-costs.js";
 import { isStudioAdmin } from "./studio-admin-auth.js";
 import { checkUpload } from "./studio-limits.js";
-import { creditValueFloor, type PlanLike } from "./studio-pricing.js";
+import { creditValueFloor, logClaudeCost, type PlanLike } from "./studio-pricing.js";
 import { RecastError, billedUsdOf, failureCode, isGenericFailure, isTransientFailure } from "./studio-recast.js";
 import { compositionArgs, type MediaFacts } from "./studios-render.js";
 import { clipWordsInRecording, hasAudio, speechFrom, textAss, wordsOnTimeline, type TWord } from "./studios-export.js";
@@ -80,7 +81,38 @@ export async function roomsReady(deps: HookDeps = {}, env: Env = deps.env ?? pro
   return roomsProof.ok;
 }
 const runFf = (d: HookDeps) => d.run ?? ((args: string[], timeoutMs = 5 * 60_000) => ffmpeg(args, { timeoutMs }));
-const ask = (d: HookDeps) => d.ask ?? ((body: Record<string, any>, feature: string, user: string) => claudeJson({ env: d.env ?? process.env, log: d.log, fetch: d.fetch } as any, body, feature, user));
+/** How long the look and the screen wait for the model. Both are asked while a person watches a spinner on the page,
+ *  so they have a person's patience, not a job's. Until Dec 8 2026 they used the clip chooser's call
+ *  (studio-clips.ts claudeJson: ten minutes an attempt, three attempts, nothing logged in between); that day a "More
+ *  hooks" fit answered after 112 s where a look takes 13 s, and no log could say why (HOOKS_AFTER.md, second real
+ *  job). Now: an attempt is given up after `attempt_ms`, it is asked `tries` times in all, every attempt that fails
+ *  and every slow answer is in the log, and after the last one the person is told in plain words. */
+export const LOOK_PATIENCE = { attempt_ms: 40_000, tries: 2, pause_ms: 1_500, slow_ms: 25_000 };
+export const LOOK_FAILED = "This clip could not be checked just now. Try again in a moment.";
+/** One structured answer from the model, with the patience above. */
+export async function askModel(d: HookDeps, body: Record<string, any>, feature: string, user: string): Promise<any> {
+  const env = d.env ?? process.env, key = env.ANTHROPIC_API_KEY, log = d.log ?? (() => undefined), pause = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  if (!key) throw new ClipHookError("hook_unknown", "That is not available yet", 404);
+  for (let n = 1; ; n++) {
+    const t0 = Date.now(); let status = 0, out: any = null;
+    try {
+      const r = await (d.fetch ?? fetch)("https://api.anthropic.com/v1/messages", { method: "POST", redirect: "error", signal: AbortSignal.timeout(LOOK_PATIENCE.attempt_ms),
+        headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" }, body: claudeBody(body) });
+      status = r.status; if (r.ok) out = await r.json();
+    } catch { status = 0; }   // no answer in time, or the connection dropped
+    const ms = Date.now() - t0;
+    if (out) {
+      logClaudeCost(d.log, feature, String(out?.model ?? body.model), out?.usage, user);
+      if (n > 1 || ms > LOOK_PATIENCE.slow_ms) log(`[clip-hook] ask ${JSON.stringify({ feature, attempt: n, ms, slow: ms > LOOK_PATIENCE.slow_ms })}`);
+      if (out?.stop_reason === "refusal") throw new ClipHookError("hook_look_refused", "This clip could not be read for a hook.", 422);
+      try { return JSON.parse((out?.content ?? []).filter((b: any) => b?.type === "text").map((b: any) => b.text).join("")); } catch { status = -1; }   // an answer that is not the form asked for: asked once more
+    }
+    log(`[clip-hook] ask lost ${JSON.stringify({ feature, attempt: n, of: LOOK_PATIENCE.tries, status: status === 0 ? "no answer" : status === -1 ? "unreadable" : status, ms })}`);
+    if (n >= LOOK_PATIENCE.tries || !(status <= 0 || status === 429 || status >= 500)) throw new ClipHookError("hook_look_failed", LOOK_FAILED, 503);
+    await pause(LOOK_PATIENCE.pause_ms);
+  }
+}
+const ask = (d: HookDeps) => d.ask ?? ((body: Record<string, any>, feature: string, user: string) => askModel(d, body, feature, user));
 
 // ---------------------------------------------------------------------------------------------------
 // The clip
@@ -165,7 +197,7 @@ export async function clipIdeas(sb: SupabaseClient, deps: HookDeps, u: string, a
     if (c && c.day === day && c.n >= HOOK_LIMITS.ideas_per_day) throw new ClipHookError("hook_ideas_limit", "That is enough ideas for today. Write your own, or come back tomorrow.", 429);
     asked.set(u, { day, n: c && c.day === day ? c.n + 1 : 1 });
   }
-  const dir = await mkdtemp(join(tmpdir(), "studio-clip-hook-ideas-"));
+  const dir = await mkdtemp(join(tmpdir(), "studio-clip-hook-ideas-")); let looked = false;
   try {
     const dl = await sb.storage.from("studio-uploads").download(clip.asset.object_key);
     if (dl.error || !dl.data) throw new ClipHookError("hook_clip_not_found", "That clip could not be read", 404);
@@ -180,9 +212,14 @@ export async function clipIdeas(sb: SupabaseClient, deps: HookDeps, u: string, a
     const env = deps.env ?? process.env;
     const out = cleanIdeas(await ask(deps)({ model: env.STUDIO_CLIP_HOOKS_MODEL || "claude-sonnet-5-5", max_tokens: 1500, system: brief.system, output_config: { format: { type: "json_schema", schema: brief.schema } }, messages: [{ role: "user", content }] }, "clip_hook_ideas", u), scenes);
     // the bucket takes text/plain, not JSON (studio-stunts.ts learned this on live)
+    looked = true;
     await sb.storage.from("studio-outputs").upload(key, Buffer.from(JSON.stringify(out)), { contentType: "text/plain", upsert: true }).catch(() => undefined);
     return out;
-  } finally { await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
+  } finally {
+    // a look that gave no answer is not one of the person's looks for the day
+    if (!looked && !o.run) { const n = asked.get(u); if (n && n.day === day && n.n > 0) asked.set(u, { day, n: n.n - 1 }); }
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------
