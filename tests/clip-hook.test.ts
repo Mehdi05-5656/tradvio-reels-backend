@@ -6,10 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PLANS } from "../src/studio.js";
 import { creditValueFloor } from "../src/studio-pricing.js";
-import { hookPrompt, quickScreen, REFUSALS, HOOK_REALISM, HOOK_KEEP } from "../src/clip-hook-rules.js";
+import { hookPrompt, quickScreen, REFUSALS, HOOK_REALISM, HOOK_KEEP, HOOK_CATALOG, HOOK_KINDS, cleanKinds, ideasBrief, sceneOf } from "../src/clip-hook-rules.js";
 import { costUsd, credits, requestBody, routeFor, takeUsd, endpointOf } from "../src/clip-studio-engines.js";
 import { blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH } from "../src/clip-hook-finish.js";
-import { ClipHookError, cleanIdeas, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS } from "../src/studio-clip-hook.js";
+import { ClipHookError, cleanIdeas, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS } from "../src/studio-clip-hook.js";
 
 const ENV = { STUDIO_CLIP_HOOKS_ENABLED: "true", HIGGSFIELD_API_KEY: "k", ANTHROPIC_API_KEY: "k" };
 
@@ -214,4 +214,58 @@ test("a cut found in the rendered opening refuses the hook before the engine is 
   const { sb } = fakeSb(), f = runFakes({ finish: ["ok"] }); f.deps.cuts = async () => [1.4];
   assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "failed");
   assert.deepEqual(f.calls.fail, [{ code: "hook_cut", retry: false }]); assert.equal(f.calls.hf.length, 0);
+});
+
+// ---- the catalog and the scene (Dec 7 2026) ----------------------------------------------------------------
+test("the catalog: 18 hooks, each of one scene, each written so the server's own word filter lets it through", () => {
+  assert.equal(HOOK_CATALOG.length, 18); assert.equal(new Set(HOOK_KINDS).size, 18);
+  assert.deepEqual(HOOK_KINDS.filter((k) => sceneOf(k) === "sky"), ["explosion", "meteor", "rocket", "jetpack"]);
+  assert.equal(HOOK_KINDS.filter((k) => sceneOf(k) === "room").length, 14);
+  for (const h of HOOK_CATALOG) assert.ok(quickScreen(h.how).ok, `${h.kind}: its own wording would be thrown away by the quick screen`);
+  assert.deepEqual(cleanKinds(["purple", "nope", "meteor", "purple", 7]), ["purple", "meteor"]);
+  assert.deepEqual(cleanKinds(["purple", "meteor"], ["sky"]), ["meteor"]);
+  assert.equal(sceneOf("nope"), null);
+});
+test("the words to the engine: a sky event is far and small, a room event is behind everyone", () => {
+  assert.match(hookPrompt("A meteor streaks down."), /far away and small in the frame/);
+  const room = hookPrompt("Two hands curl around the post", "room");
+  assert.match(room, /^Make this happen in the video/); assert.match(room, /in the background of the room, behind everyone in the video, and touches nobody/);
+  assert.doesNotMatch(room, /far away and small/); assert.ok(room.includes(HOOK_REALISM) && room.includes(HOOK_KEEP));
+});
+test("the writer's brief: the scene is decided first, each scene lists only its own hooks, and only the hooks asked about", () => {
+  const all = ideasBrief();
+  assert.match(all.system, /FIRST decide the scene/); assert.match(all.system, /An outdoor hook is never put on an indoor clip/);
+  assert.ok(all.system.indexOf('Kinds for scene "sky"') < all.system.indexOf('kind "jetpack"') && all.system.indexOf('kind "jetpack"') < all.system.indexOf('Kinds for scene "room"') && all.system.indexOf('Kinds for scene "room"') < all.system.indexOf('kind "purple"'));
+  assert.deepEqual(all.schema.properties.scene.enum, ["sky", "room", "none"]); assert.equal(all.schema.properties.ideas.items.properties.kind.enum.length, 18);
+  const picks = ideasBrief(["purple", "explosion"]);
+  assert.deepEqual(picks.kinds, ["purple", "explosion"]); assert.deepEqual(picks.schema.properties.ideas.items.properties.kind.enum, ["purple", "explosion"]);
+  assert.ok(!picks.system.includes('kind "meteor"') && !picks.system.includes('kind "hands"'));
+  const skyOnly = ideasBrief(HOOK_KINDS, ["sky"]);
+  assert.equal(skyOnly.kinds.length, 4); assert.ok(!skyOnly.system.includes('Kinds for scene "room"')); assert.match(skyOnly.system, /a clip that is indoors is scene "none"/);
+  // it never asks for the things the test rounds showed the engine gets wrong
+  assert.match(all.system, /It is ONE thing/); assert.match(all.system, /may never move, fall, break, open, switch on or change/); assert.match(all.system, /Never write "glowing"/);
+});
+test("the writer's answer: an idea is kept only if its hook belongs to the scene found, so a surprise can never be of the wrong scene", () => {
+  const zone = { x0: 0, y0: 0, x1: 1, y1: 0.6 }, idea = (kind: string) => ({ kind, title: "A hook", event: "It comes in from the edge of the picture, holds, and goes out again.", sound: "a soft shuffle" });
+  const room = cleanIdeas({ scene: "room", why: "a living room", zone, ideas: [idea("purple"), idea("explosion"), idea("face")] });
+  assert.equal(room.scene, "room"); assert.deepEqual(room.ideas.map((i) => i.kind), ["purple", "face"], "the sky hook the model slipped in is dropped");
+  const sky = cleanIdeas({ scene: "sky", why: "a rooftop", zone, ideas: [idea("hands"), idea("jetpack")] });
+  assert.equal(sky.scene, "sky"); assert.deepEqual(sky.ideas.map((i) => i.kind), ["jetpack"]);
+  const none = cleanIdeas({ scene: "none", why: "gameplay", zone, ideas: [idea("purple")] });
+  assert.equal(none.candidate, false); assert.equal(none.scene, null); assert.equal(none.ideas.length, 0);
+  // a room where rooms cannot be made is not a candidate
+  assert.equal(cleanIdeas({ scene: "room", why: "a room", zone, ideas: [idea("purple")] }, ["sky"]).candidate, false);
+  // an answer kept before the scene existed was an open-sky clip
+  const old = cleanIdeas({ candidate: true, why: "open sky", zone, ideas: [idea("meteor")] });
+  assert.equal(old.scene, "sky"); assert.equal(old.candidate, true);
+  // only wrong-scene ideas: nothing is left, so the clip is not a candidate
+  assert.equal(cleanIdeas({ scene: "room", why: "a room", zone, ideas: [idea("meteor")] }).candidate, false);
+});
+test("rooms are offered only when the finishing can do them AND the switch is on", () => {
+  assert.deepEqual(clipHookScenes({}), ["sky"]);
+  assert.deepEqual(clipHookScenes({ STUDIO_CLIP_HOOK_ROOMS: "true" }), ["sky"], "the switch alone is not enough today: the finishing cannot keep people as filmed yet");
+  assert.deepEqual(clipHookScenes({ STUDIO_CLIP_HOOK_ROOMS: "true" }, true), ["sky", "room"]);
+  assert.deepEqual(clipHookScenes({}, true), ["sky"]);
+  assert.deepEqual(clipHookKinds({}), ["explosion", "meteor", "rocket", "jetpack"]);
+  assert.equal(clipHookKinds({ STUDIO_CLIP_HOOK_ROOMS: "true" }, true).length, 18);
 });

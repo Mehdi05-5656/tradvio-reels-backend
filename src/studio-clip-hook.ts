@@ -33,8 +33,8 @@ import { RecastError, billedUsdOf } from "./studio-recast.js";
 import { compositionArgs, type MediaFacts } from "./studios-render.js";
 import { clipWordsInRecording, hasAudio, speechFrom, textAss, wordsOnTimeline, type TWord } from "./studios-export.js";
 import { fileOf, sceneCuts, windowDoc } from "./studios-gen-run.js";
-import { finishHook, type FinishResult, type Zone } from "./clip-hook-finish.js";
-import { HOOK_IDEAS_SCHEMA, HOOK_IDEAS_SYSTEM, HOOK_KINDS, HOOK_SCREEN_SCHEMA, HOOK_SCREEN_SYSTEM, REFUSALS, hookPrompt, quickScreen, type HookKind } from "./clip-hook-rules.js";
+import { ROOM_FINISHING, finishHook, type FinishResult, type Zone } from "./clip-hook-finish.js";
+import { HOOK_KINDS, HOOK_SCENES, HOOK_SCREEN_SCHEMA, HOOK_SCREEN_SYSTEM, REFUSALS, cleanKinds, hookPrompt, ideasBrief, quickScreen, sceneOf, type HookKind, type HookScene } from "./clip-hook-rules.js";
 import { costUsd, credits as hookCredits, endpointOf, minutesOf, requestBody, routeFor, takeUsd } from "./clip-studio-engines.js";
 
 type Env = Record<string, string | undefined>;
@@ -42,6 +42,11 @@ const on = (v: unknown) => /^(1|true|yes|on)$/i.test(String(v ?? ""));
 export const clipHooksEnabled = (env: Env = process.env) => on(env.STUDIO_CLIP_HOOKS_ENABLED) && !!env.HIGGSFIELD_API_KEY && !!env.ANTHROPIC_API_KEY;
 /** Open to every paying customer. Until then only Studio admins. */
 export const clipHooksOpen = (env: Env = process.env) => clipHooksEnabled(env) && on(env.STUDIO_CLIP_HOOKS_OPEN);
+/** The scenes hooks can be made for: sky always; rooms only when they are switched on (STUDIO_CLIP_HOOK_ROOMS) AND the
+ *  finishing can do them (clip-hook-finish.ts ROOM_FINISHING). The app shows only the hooks of these scenes. */
+export const clipHookScenes = (env: Env = process.env, roomsReady: boolean = ROOM_FINISHING): HookScene[] => HOOK_SCENES.filter((s) => s === "sky" || (roomsReady && on(env.STUDIO_CLIP_HOOK_ROOMS)));
+/** The hooks that can be chosen right now, in the catalog's order. */
+export const clipHookKinds = (env: Env = process.env, roomsReady: boolean = ROOM_FINISHING): HookKind[] => cleanKinds([...HOOK_KINDS], clipHookScenes(env, roomsReady));
 export const HOOK_ENDPOINT = "clone8/clip-hook";
 /** The name customers see. Not settled (PLAN §8, decision 3): changed here only. */
 export const HOOK_NAME = "AI hook";
@@ -52,6 +57,7 @@ const r3 = (n: number) => Math.round(n * 1000) / 1000;
 const text = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 
 export type HookDeps = {
+  /** tests only: act as if the finishing could do rooms (clip-hook-finish.ts ROOM_FINISHING) */ roomsReady?: boolean;
   env?: Env; fetch?: typeof fetch; log?: (l: string) => void; sleep?: (ms: number) => Promise<void>;
   run?: (args: string[], timeoutMs?: number) => Promise<unknown>; finish?: typeof finishHook; sound?: (p: { text: string; seconds: number }) => Promise<Buffer | null>;
   ask?: (body: Record<string, any>, feature: string, user: string) => Promise<any>; cuts?: typeof sceneCuts; probe?: typeof probeLocal; audio?: typeof hasAudio; gate?: <T>(work: () => Promise<T>, onWait: () => void) => Promise<T>;
@@ -85,8 +91,9 @@ export async function loadClip(sb: SupabaseClient, u: string, assetId: unknown):
 // ---------------------------------------------------------------------------------------------------
 // Ideas (free): is the clip a candidate, where is its sky, what could happen there
 // ---------------------------------------------------------------------------------------------------
-export type Idea = { title: string; event: string; sound: string; /** which template this is (absent on ideas kept before Dec 7 2026) */ kind?: HookKind };
-export type Ideas = { candidate: boolean; why: string; zone: Zone | null; ideas: Idea[] };
+export type Idea = { title: string; event: string; sound: string; /** which hook of the catalog this is (absent on ideas kept before Dec 7 2026) */ kind?: HookKind };
+/** `scene` = what the writer found in the clip's first seconds; null when no hook fits it (then `candidate` is false). */
+export type Ideas = { candidate: boolean; why: string; zone: Zone | null; ideas: Idea[]; scene: HookScene | null };
 const clampZone = (z: any): Zone | null => {
   const c = (v: any, lo: number, hi: number) => Math.max(lo, Math.min(hi, Number(v)));
   if (!z || ![z.x0, z.y0, z.x1, z.y1].every((v) => Number.isFinite(Number(v)))) return null;
@@ -94,18 +101,27 @@ const clampZone = (z: any): Zone | null => {
   const x0 = c(z.x0, 0, 1) - 0.05, y0 = c(z.y0, 0, 1) - 0.05, x1 = c(z.x1, 0, 1) + 0.05, y1 = c(z.y1, 0, 1) + 0.08;
   return x1 - x0 < 0.15 || y1 - y0 < 0.1 ? null : { x0: Math.max(0, x0), y0: Math.max(0, y0), x1: Math.min(1, x1), y1: Math.min(1, y1) };
 };
-export function cleanIdeas(raw: any): Ideas {
+/** The writer's answer made safe. THE SCENE RULES: an idea is kept only if its hook belongs to the scene the writer
+ *  found, so an outdoor hook can never land on an indoor clip or the other way round, whatever the model wrote.
+ *  (Answers kept before the scene existed carry `candidate` only: those were all open-sky clips.) */
+export function cleanIdeas(raw: any, scenes: readonly HookScene[] = HOOK_SCENES): Ideas {
+  const said = raw?.scene === "sky" || raw?.scene === "room" ? (raw.scene as HookScene) : raw?.scene == null && raw?.candidate ? "sky" : null;
+  const scene = said && scenes.includes(said) ? said : null;
   const ideas: Idea[] = (Array.isArray(raw?.ideas) ? raw.ideas : []).map((i: any) => ({ title: text(i?.title, 40), event: text(i?.event, HOOK_LIMITS.event_max), sound: text(i?.sound, 120), ...((HOOK_KINDS as readonly string[]).includes(i?.kind) ? { kind: i.kind as HookKind } : {}) }))
-    .filter((i: Idea) => i.title && i.event.length >= HOOK_LIMITS.event_min && quickScreen(i.event).ok).slice(0, 3);
-  const zone = clampZone(raw?.zone), candidate = !!raw?.candidate && !!zone && ideas.length > 0;
-  return { candidate, why: text(raw?.why, 200), zone: candidate ? zone : null, ideas: candidate ? ideas : [] };
+    .filter((i: Idea) => i.title && i.event.length >= HOOK_LIMITS.event_min && quickScreen(i.event).ok && (!i.kind || sceneOf(i.kind) === scene)).slice(0, 3);
+  const zone = clampZone(raw?.zone), candidate = !!scene && !!zone && ideas.length > 0;
+  return { candidate, why: text(raw?.why, 200), zone: candidate ? zone : null, ideas: candidate ? ideas : [], scene: candidate ? scene : null };
 }
-const ideasKey = (u: string, assetId: string) => `${u}/clip-hook/${assetId}/ideas.txt`;
+/** Where a clip's ideas are kept. An answer depends on what the writer was allowed to choose from, so each set of
+ *  hooks keeps its own (v4 = the scene brief of Dec 7 2026; the plain name is the three-sky-hooks answer before it). */
+const ideasKey = (u: string, assetId: string, kinds?: readonly HookKind[]) => `${u}/clip-hook/${assetId}/ideas${kinds ? `-v4-${createHash("sha1").update([...kinds].sort().join(",")).digest("hex").slice(0, 10)}` : ""}.txt`;
 const asked = new Map<string, { day: string; n: number }>(); // per person per day; in memory, so it restarts with the server
 /** Three far events for this clip, or why it is not a candidate. Kept, so a second look costs nothing. */
-export async function clipIdeas(sb: SupabaseClient, deps: HookDeps, u: string, assetId: string, o: { fresh?: boolean; /** a run choosing its clips: not counted against the person's ideas for the day */ run?: boolean } = {}): Promise<Ideas> {
-  const clip = await loadClip(sb, u, assetId), key = ideasKey(u, clip.asset.id);
-  if (!o.fresh) { const have = await sb.storage.from("studio-outputs").download(key); if (have.data) { try { return cleanIdeas(JSON.parse(await have.data.text())); } catch { /* remake */ } } }
+export async function clipIdeas(sb: SupabaseClient, deps: HookDeps, u: string, assetId: string, o: { fresh?: boolean; /** a run choosing its clips: not counted against the person's ideas for the day */ run?: boolean; /** the hooks the writer may choose from (a person's picks); none = every hook that can be made */ kinds?: readonly HookKind[] } = {}): Promise<Ideas> {
+  const env0 = deps.env ?? process.env, scenes = clipHookScenes(env0, deps.roomsReady);
+  const picked = cleanKinds(o.kinds ? [...o.kinds] : [...HOOK_KINDS], scenes), brief = ideasBrief(picked.length ? picked : cleanKinds([...HOOK_KINDS], scenes), scenes);
+  const clip = await loadClip(sb, u, assetId), key = ideasKey(u, clip.asset.id, brief.kinds);
+  if (!o.fresh) { const have = await sb.storage.from("studio-outputs").download(key); if (have.data) { try { return cleanIdeas(JSON.parse(await have.data.text()), scenes); } catch { /* remake */ } } }
   const day = new Date().toISOString().slice(0, 10), c = asked.get(u);
   if (!o.run) {
     if (c && c.day === day && c.n >= HOOK_LIMITS.ideas_per_day) throw new ClipHookError("hook_ideas_limit", "That is enough ideas for today. Write your own, or come back tomorrow.", 429);
@@ -122,9 +138,9 @@ export async function clipIdeas(sb: SupabaseClient, deps: HookDeps, u: string, a
       await runFf(deps)(["-v", "error", "-nostdin", "-y", "-ss", at.toFixed(2), "-i", file, "-frames:v", "1", "-vf", "scale=512:-2", "-q:v", "5", still], 60_000);
       content.push({ type: "text", text: `Still at ${at.toFixed(1)} s` }, { type: "image", source: { type: "base64", media_type: "image/jpeg", data: (await readFile(still)).toString("base64") } });
     }
-    content.push({ type: "text", text: "Is this clip a candidate, where is its sky or distance, and which three far events fit it?" });
+    content.push({ type: "text", text: "What is the scene (sky, room or none), where is its free background, and which hooks from the list for that scene fit this exact picture?" });
     const env = deps.env ?? process.env;
-    const out = cleanIdeas(await ask(deps)({ model: env.STUDIO_CLIP_HOOKS_MODEL || "claude-sonnet-5-5", max_tokens: 1500, system: HOOK_IDEAS_SYSTEM, output_config: { format: { type: "json_schema", schema: HOOK_IDEAS_SCHEMA } }, messages: [{ role: "user", content }] }, "clip_hook_ideas", u));
+    const out = cleanIdeas(await ask(deps)({ model: env.STUDIO_CLIP_HOOKS_MODEL || "claude-sonnet-5-5", max_tokens: 1500, system: brief.system, output_config: { format: { type: "json_schema", schema: brief.schema } }, messages: [{ role: "user", content }] }, "clip_hook_ideas", u), scenes);
     // the bucket takes text/plain, not JSON (studio-stunts.ts learned this on live)
     await sb.storage.from("studio-outputs").upload(key, Buffer.from(JSON.stringify(out)), { contentType: "text/plain", upsert: true }).catch(() => undefined);
     return out;
@@ -155,7 +171,7 @@ export async function screenEvent(deps: HookDeps, raw: string, u: string): Promi
   return { event: s.event, sound: s.sound || "a distant rumble, far away" };
 }
 
-export type HookInput = { asset_id: string; project_id: string; event: string; sound: string; zone: Zone | null; title: string; from_ideas: boolean };
+export type HookInput = { asset_id: string; project_id: string; event: string; sound: string; zone: Zone | null; title: string; from_ideas: boolean; /** the scene the event belongs to (absent = sky, as before Dec 7 2026) */ scene?: HookScene };
 /** The price of one hook, and the job options. Throws a plain reason (and charges nothing) when the clip or the idea
  *  cannot be done. */
 export async function quoteClipHook(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env; deps?: HookDeps }) {
@@ -164,10 +180,14 @@ export async function quoteClipHook(sb: SupabaseClient, u: string, raw: any, pla
   const clip = await loadClip(sb, u, raw?.asset_id);
   // one of our own ideas for this clip is already inside the rules and is sent as written; anything else is screened
   let kept: Ideas | null = null;
-  try { const have = await sb.storage.from("studio-outputs").download(ideasKey(u, clip.asset.id)); if (have.data) kept = cleanIdeas(JSON.parse(await have.data.text())); } catch { kept = null; }
+  const scenes = clipHookScenes(env, deps.roomsReady), all = cleanKinds([...HOOK_KINDS], scenes);
+  for (const key of [ideasKey(u, clip.asset.id, all), ideasKey(u, clip.asset.id)]) { if (kept) break; try { const have = await sb.storage.from("studio-outputs").download(key); if (have.data) kept = cleanIdeas(JSON.parse(await have.data.text()), scenes); } catch { kept = null; } }
   const typed = text(raw?.event, HOOK_LIMITS.event_max), ours = kept?.ideas.find((i) => i.event === typed) ?? null;
   const ev = ours ? { event: ours.event, sound: ours.sound } : await screenEvent(deps, typed, u);
-  const input: HookInput = { asset_id: clip.asset.id, project_id: clip.project.id, event: ev.event, sound: ev.sound, zone: kept?.zone ?? null, title: clip.title, from_ideas: !!ours };
+  // a typed idea is a far event (the screen only passes those): it needs a clip with open sky
+  if (!ours && kept && kept.scene === "room") throw new ClipHookError("hook_no_sky", "Your own idea needs open sky, and this clip is indoors. Pick one of the ideas for this clip instead.");
+  const scene: HookScene = ours ? kept?.scene ?? "sky" : "sky";
+  const input: HookInput = { asset_id: clip.asset.id, project_id: clip.project.id, event: ev.event, sound: ev.sound, zone: kept?.zone ?? null, title: clip.title, from_ideas: !!ours, scene };
   const usd = costUsd("hook"), credits = hookCredits("hook", plans), r = routeFor("hook"), [m0, m1] = minutesOf("hook");
   return { tool: "instrument" as const, credits,
     options: { endpoint: HOOK_ENDPOINT, clip_hook: input, look_title: `${HOOK_NAME} · ${clip.title}`.slice(0, 120), usd, cost_usd: usd, priced_by: "table" as const, units: r.seconds, output: "video" as const, params: {}, inputs: {} },
@@ -237,7 +257,7 @@ export async function makeHook(sb: SupabaseClient, deps: HookDeps, c: MakeCtx): 
         const up = await sb.storage.from("studio-outputs").upload(key, await readFile(baseFile), { contentType: "video/mp4", upsert: true }); if (up.error) throw up.error;
         const signed = await sb.storage.from("studio-outputs").createSignedUrl(key, 8 * 3600); if (signed.error || !signed.data?.signedUrl) throw new RecastError("recast_source_gone", "could not sign the clip's opening", true);
         await renew({ stage: "making", message: attempt === 1 ? "Making the hook" : "Making it once more", attempt, request: null });
-        const r = await h.hf(`/${endpointOf("hook")}`, { method: "POST", body: JSON.stringify(requestBody("hook", signed.data.signedUrl, hookPrompt(o.event))), idempotency: `${c.idem}-hook-${attempt}` });
+        const r = await h.hf(`/${endpointOf("hook")}`, { method: "POST", body: JSON.stringify(requestBody("hook", signed.data.signedUrl, hookPrompt(o.event, o.scene ?? "sky"))), idempotency: `${c.idem}-hook-${attempt}` });
         if (![200, 201, 202].includes(r.status) || !r.body?.request_id) throw new RecastError("recast_rejected", `engine ${r.status}: ${JSON.stringify(r.body).slice(0, 200)}`);
         await renew({ request: String(r.body.request_id), attempt, submitted_at: Date.now() });
       }
@@ -265,6 +285,7 @@ export async function makeHook(sb: SupabaseClient, deps: HookDeps, c: MakeCtx): 
       if (!dl.ok) throw new RecastError("recast_bad_output", `download ${dl.status}`, true);
       await writeFile(take, Buffer.from(await dl.arrayBuffer()));
       await renew({ stage: "finishing", message: "Fitting it into the clip" });
+      if ((o.scene ?? "sky") === "room" && !(deps.roomsReady ?? ROOM_FINISHING)) throw new ClipHookError("hook_take_rejected", "Indoor hooks cannot be finished yet");
       fin = await (deps.finish ?? finishHook)(baseFile, take, opening, { seconds: S, zone: o.zone ?? null });
       log(`[clip-hook] finish ${JSON.stringify({ job: c.job_id, clip: o.asset_id, attempt, ...fin })}`);
       if (fin.ok) break;
@@ -362,7 +383,8 @@ export function registerClipHook(app: Express, sbFn: () => SupabaseClient, deps:
   const { gate, fail } = hookRoutes(sbFn, deps);
   app.get("/api/studio/clip-hook/config", async (req: any, res: any) => {
     try { const u = await gate(req, res); if (!u) return; const { PLANS } = await import("./studio.js"); const r = routeFor("hook"), [m0, m1] = minutesOf("hook");
-      res.json({ name: HOOK_NAME, credits: hookCredits("hook", PLANS), seconds: r.seconds, minutes: [m0 + 1, m1 + 2], limits: { event_min: HOOK_LIMITS.event_min, event_max: HOOK_LIMITS.event_max } }); } catch (e) { fail(res, e); }
+      const env = deps.env ?? process.env;
+      res.json({ name: HOOK_NAME, credits: hookCredits("hook", PLANS), seconds: r.seconds, minutes: [m0 + 1, m1 + 2], limits: { event_min: HOOK_LIMITS.event_min, event_max: HOOK_LIMITS.event_max }, scenes: clipHookScenes(env, deps.roomsReady), kinds: clipHookKinds(env, deps.roomsReady) }); } catch (e) { fail(res, e); }
   });
   app.post("/api/studio/clip-hook/ideas", async (req: any, res: any) => {
     try { const u = await gate(req, res); if (!u) return; res.json(await clipIdeas(sbFn(), deps, u, String(req.body?.asset_id ?? ""), { fresh: req.body?.fresh === true })); } catch (e) { fail(res, e); }

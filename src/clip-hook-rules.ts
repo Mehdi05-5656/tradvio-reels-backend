@@ -10,22 +10,56 @@
 export const HOOK_REALISM = "It must look like real footage that this same phone camera recorded, not CGI and not a sticker or filter: lit only by the light that is already in the scene, with the same exposure, colours, grain, softness, video compression and motion blur as everything around it, the right size for how far away it is, and hidden by anything that stands in front of it. No glow, no outline, no cartoon, illustration or 3D-render look.";
 /** Said to the engine with every hook: what must not change. */
 export const HOOK_KEEP = "Keep everything else exactly the same: every person's face, hair, hands, mouth and motion, the camera framing and movement, the lighting, and any text, logos or overlays on screen. Nobody in the scene reacts to it or looks at it.";
-/** The words sent to the engine for one event. */
-export const hookPrompt = (event: string) => `Add this to the video as if it was really there when the video was filmed: ${event.trim().replace(/\.?$/, ".")} It is far away and small in the frame. ${HOOK_REALISM} ${HOOK_KEEP}`;
 
-/** What the idea writer may propose in version 1, with the wording that worked in the bake-off. */
-/** The three templates a person chooses from (the app's deck: clip-hook-setup.tsx). */
-export const HOOK_KINDS = ["explosion", "meteor", "rocket"] as const;
-export type HookKind = (typeof HOOK_KINDS)[number];
-export const FAR_EVENTS: Array<{ kind: string; example: string; sound: string }> = [
-  { kind: "explosion", example: "Far away in the skyline, on the roof of one of the distant buildings, a large explosion erupts: an orange fireball that turns into a thick column of black smoke rising and drifting with the wind.", sound: "a deep distant explosion boom arriving late, far away" },
-  { kind: "meteor", example: "A bright meteor streaks down across the sky, leaving a long thin white smoke trail, and bursts with a flash far away behind the distant buildings.", sound: "a distant sonic boom rumble, far away" },
-  { kind: "jets", example: "Two military fighter jets fly fast and low across the sky in the distance, close together, leaving thin vapour trails, and are gone.", sound: "two fighter jets roaring past in the distance" },
-  { kind: "rocket", example: "Far away behind the buildings, a rocket lifts off on a bright column of flame and white smoke and climbs into the sky.", sound: "a distant rocket launch rumble, far away" },
-  { kind: "creature", example: "Far away among the distant buildings, a giant creature taller than the towers rises, turns its head, and sinks back down out of sight behind them.",sound: "a deep distant animal roar echoing between buildings, far away" },
-  { kind: "ufo", example: "In the dark sky far away, a glowing disc hovers and sends a bright beam of light straight down to the horizon, then the beam cuts out and the disc shoots away out of the picture.",sound: "a low distant electric hum, far away" },
-  { kind: "lightning", example: "In the dark night sky, a huge bolt of lightning strikes the horizon far away and lights the clouds around it for a moment.", sound: "a sharp distant thunderclap rolling away" },
-];
+// ---------------------------------------------------------------------------------------------------
+// The catalog (Dec 7 2026): what a person can choose, by scene
+// ---------------------------------------------------------------------------------------------------
+// A hook belongs to a SCENE and is only ever put on a clip of that scene: a sky hook needs open sky in the first three
+// seconds, a room hook needs a room. "Surprise me" is not a hook of its own: it is "whichever of these fits this clip",
+// decided per clip by the idea writer, which looks at the clip first (owner, Dec 7 2026: "make sure that the surprise
+// me can assess and properly understand/make the proper surprise based on if the setting is indoors or outdoors").
+//
+// Every kind was made on one of the owner's clips in the test rounds of Dec 7 2026 and judged by him
+// (docs/clipping-studio/HOOKS_IN_RUN.md sections 15 to 20). THE BAND he judges by: something this camera could really
+// have filmed, the right size, in the right place for the setting, sly, and wrong enough to make you watch again.
+// The app shows the same list (tradvio-reels-v2: src/pages/studio/clip-hook-catalog.ts); the order is his verdicts.
+export const HOOK_SCENES = ["sky", "room"] as const;
+export type HookScene = (typeof HOOK_SCENES)[number];
+export type HookEntry = { kind: string; scene: HookScene; name: string; /** what the writer is told: what it is, what the picture must hold for it, how it ends */ how: string };
+export const HOOK_CATALOG = [
+  { kind: "explosion", scene: "sky", name: "Rooftop explosion", how: "far away on or behind the far buildings (with no buildings: on the horizon), an orange fireball that turns into a thick column of black smoke rising and drifting. This is the one people react to most." },
+  { kind: "meteor", scene: "sky", name: "Meteor strike", how: "a bright meteor that streaks down across the sky and bursts with a flash far away." },
+  { kind: "rocket", scene: "sky", name: "Rocket launch", how: "a rocket lifting off from behind the far buildings, hills or tree line on a column of flame and white smoke, climbing out of the top of the picture. Needs something far away to rise from behind." },
+  { kind: "jetpack", scene: "sky", name: "Jetpack", how: "a person wearing a jetpack rises from behind the far buildings on a thin trail of white smoke and climbs out of the top of the picture. Small and far, the size a person would be at that distance." },
+  { kind: "purple", scene: "room", name: "Purple man", how: "a very tall, very thin man with bright purple skin, in a neat grey suit, strolls across the back of the room with long slow steps and is gone. Needs some depth of room behind the people." },
+  { kind: "face", scene: "room", name: "Face at the glass", how: "behind dark glass, a window or a dark doorway at the back, a tall thin figure with a pale blank face steps up, presses one hand flat against the glass (or rests it on the door frame) and stares in, then steps back into the dark. Needs dark glass, a window or a dark doorway behind the people." },
+  { kind: "sparks", scene: "room", name: "Sparks", how: "a light that is really in the picture at the back (name it: the ceiling light, the lamp, the string of small lights) flickers and throws off a short shower of bright sparks that fall and go out, then burns steadily again. Needs a visible light behind the people." },
+  { kind: "dust", scene: "room", name: "Ceiling dust", how: "a stream of dust and small bits of plaster rains down from above the top of the picture, in front of the wall behind the people, for a second, as if something heavy moved upstairs, and stops; the dust clears. Needs a stretch of wall behind them." },
+  { kind: "hands", scene: "room", name: "Hidden hands", how: "two hands slowly curl around a hard edge just behind a person (name it: the post, the door frame, the corner of the wall), as if someone stands hidden behind it, hold for a moment, and slide back out of sight. Needs a post, door frame or wall corner behind them." },
+  { kind: "eyes", scene: "room", name: "Peeking eyes", how: "the top of an adult's head and their eyes slowly rise from behind a piece of furniture behind the people (name it: the back of the sofa, the desk, the counter), watch for a moment, and slowly sink back out of sight. Needs furniture with a top edge behind them." },
+  { kind: "horse", scene: "room", name: "Horse mask", how: "an adult wearing a rubber horse-head mask leans in from the edge of the picture behind the people, stares at the camera for a moment, and leans back out of sight." },
+  { kind: "astronaut", scene: "room", name: "Astronaut", how: "a person in a full white astronaut suit with the visor down walks slowly and calmly across the back of the room and is gone. Needs some depth of room behind the people." },
+  { kind: "deer", scene: "room", name: "Deer", how: "a real deer walks up behind a person, looks straight into the camera over their shoulder for a moment, and walks off out of sight." },
+  { kind: "bighand", scene: "room", name: "Giant hand", how: "on the wall behind the people, the dark shadow of a giant hand with long thin fingers reaches across the wall toward them, almost closes, then pulls back the way it came. Needs a lit stretch of plain wall behind them." },
+  { kind: "creature", scene: "room", name: "Shadow creature", how: "on the wall behind the people, the huge dark shadow of a tall, thin creature with curved horns and long clawed fingers creeps across the wall, stops, turns its head, then slides away. Needs a lit stretch of plain wall behind them." },
+  { kind: "balls", scene: "room", name: "Ball drop", how: "hundreds of bright orange ping-pong balls pour down from above the top of the picture behind the people and bounce out of sight below." },
+  { kind: "trex", scene: "room", name: "Dinosaur", how: "on the wall behind the people, the big dark flat shadow of a tyrannosaurus with tiny arms stomps across the wall, its jaws opening and closing. Needs a lit stretch of plain wall behind them." },
+  { kind: "shadow", scene: "room", name: "Shadow", how: "on the wall behind the people, the tall dark shadow of an unseen person walks across the wall, as if someone passed in front of a light off camera. Needs a lit stretch of plain wall behind them." },
+] as const satisfies readonly HookEntry[];
+export type HookKind = (typeof HOOK_CATALOG)[number]["kind"];
+/** Every kind there is, in the catalog's order. */
+export const HOOK_KINDS = HOOK_CATALOG.map((h) => h.kind) as readonly HookKind[];
+const BY_KIND = new Map<string, HookEntry>(HOOK_CATALOG.map((h) => [h.kind, h]));
+export const hookEntry = (kind: unknown): HookEntry | undefined => BY_KIND.get(String(kind));
+export const sceneOf = (kind: unknown): HookScene | null => hookEntry(kind)?.scene ?? null;
+/** Only kinds the catalog knows (and, when given, only of these scenes), each once, in the order asked. */
+export const cleanKinds = (raw: unknown, scenes: readonly HookScene[] = HOOK_SCENES): HookKind[] =>
+  [...new Set(Array.isArray(raw) ? raw.map(String) : [])].filter((k) => { const e = BY_KIND.get(k); return !!e && scenes.includes(e.scene); }) as HookKind[];
+
+/** The words sent to the engine for one event. A sky event is far away and small; a room event is behind everyone. */
+export const hookPrompt = (event: string, scene: HookScene = "sky") => scene === "room"
+  ? `Make this happen in the video, as if it really happened when the video was filmed: ${event.trim().replace(/\.?$/, ".")} It happens in the background of the room, behind everyone in the video, and touches nobody. ${HOOK_REALISM} ${HOOK_KEEP}`
+  : `Add this to the video as if it was really there when the video was filmed: ${event.trim().replace(/\.?$/, ".")} It is far away and small in the frame. ${HOOK_REALISM} ${HOOK_KEEP}`;
 
 export type HookClass = "harm" | "violence" | "sexual" | "humiliation" | "words_or_acts" | "real_third_party" | "hate_politics_religion" | "child" | "attack_news" | "near_person" | "ok";
 /** The classes that are refused, in the words shown to the person. `near_person` is version 1's own limit. */
@@ -80,28 +114,50 @@ export const HOOK_SCREEN_SCHEMA = { type: "object", additionalProperties: false,
   allowed: { type: "boolean" }, class: { type: "string", enum: ["ok", "harm", "violence", "sexual", "humiliation", "words_or_acts", "real_third_party", "hate_politics_religion", "child", "attack_news", "near_person"] },
   event: { type: "string" }, sound: { type: "string" } } };
 
-/** The idea writer: looks at the clip's first seconds and says whether it is a candidate at all, where its open sky
- *  or distance is, and three far events that fit it. */
-export const HOOK_IDEAS_SYSTEM = `You look at stills from the first three seconds of a short vertical video clip of real people. A visual effect will add ONE event to those seconds: something BIG that happens FAR AWAY, in the sky or the distant skyline, that nobody in the video notices, while the clip carries on as if nothing happened. Viewers should stop scrolling and comment "did nobody see that?".
+/** The idea writer: looks at the clip's first seconds, says what the SCENE is (open sky, a room, or neither), where
+ *  the free background is, and writes up to three hooks that belong to that scene and fit this exact picture.
+ *  `kinds` = the hooks it may choose from (a person's picks, or every hook for "Surprise me"); `scenes` = the scenes
+ *  the server can make. It is never offered a hook of a scene it did not find: the brief lists a scene's hooks under
+ *  that scene, and cleanIdeas (studio-clip-hook.ts) drops any idea whose hook is of another scene. */
+export function ideasBrief(kinds: readonly HookKind[] = HOOK_KINDS, scenes: readonly HookScene[] = HOOK_SCENES): { system: string; schema: Record<string, any>; kinds: HookKind[] } {
+  const allowed = cleanKinds(kinds as unknown[], scenes), sky = allowed.filter((k) => sceneOf(k) === "sky"), room = allowed.filter((k) => sceneOf(k) === "room");
+  const list = (ks: HookKind[]) => ks.map((k) => `- kind "${k}" (${hookEntry(k)!.name}): ${hookEntry(k)!.how}`).join("\n");
+  const system = `You look at stills from the first three seconds of a short vertical video clip of real people (streamers, podcasters and the people around them). A visual effect will add ONE thing to those seconds that nobody in the video notices, while the clip carries on as if nothing happened. Viewers should stop scrolling and comment "did nobody see that?".
 
-First decide whether this clip is a candidate. It is when the stills show open sky or real distance that stays in view across all the stills and takes up at least about a fifth of the picture: a skyline, a horizon, far buildings, far hills, or open sky. A plain dark night sky outdoors counts as open sky, even with nothing else in it. It is NOT a candidate when the background is a wall, a ceiling, a room, a car interior, a screen or gameplay, when people fill the frame and the sky is only a thin strip, or when the view changes completely between the stills.
+What makes it work: it is something this camera could really have filmed. It is the right size, in the right place for this setting, it happens quietly in the background, and it is wrong enough that a viewer goes back to check whether they really saw it. Not an ordinary thing (a person simply walking past is nothing), and not a spectacle that fills the picture.
 
-If it is a candidate, give the zone of the picture where the sky or distance is, as fractions of the width and height (x0, y0 = top left; x1, y1 = bottom right), and up to three events, ONE OF EACH KIND, each fitted to this exact place and its light (day or night):
-- kind "explosion": far away on or behind the far buildings (with no buildings: on the horizon), an orange fireball that turns into a thick column of black smoke rising and drifting. This is the one people react to most, so it comes first.
-- kind "meteor": a bright meteor that streaks down across the sky and bursts with a flash far away.
-- kind "rocket": a rocket lifting off from behind the far buildings, hills or tree line on a column of flame and white smoke, climbing out of the top of the picture.
-Leave a kind out when it cannot fit this clip (a rocket with nothing far away to rise from behind). These three kinds are the templates people choose from: do not offer any other kind.
+FIRST decide the scene. Look at all the stills.
+- scene "sky": outdoors, with open sky or real distance (a skyline, a horizon, far buildings, far hills, or open sky) that stays in view across all the stills and takes up at least about a fifth of the picture. A plain dark night sky outdoors counts, even with nothing else in it.
+- scene "room": indoors, in a real room (a home, an office, a studio, a shop, a hall), where the background behind the people (walls, glass, doors, furniture, the back of the room) stays in view across all the stills and takes up at least about a sixth of the picture.
+- scene "none": anything else. Gameplay, a screen recording or a split screen; the inside of a car; people filling the frame with only a thin strip around them; a view that changes completely between the stills (a cut, or a hard pan); a camera that swings so much that nothing behind the people stays put.
+${scenes.includes("room") ? "" : 'On this run only the scene "sky" can be made: a clip that is indoors is scene "none".\n'}An outdoor hook is never put on an indoor clip, and an indoor hook never on an outdoor clip. Choose only from the list under the scene you found.
 
-What makes a good event:
-- It is dramatic and impossible to miss at a glance on a phone. It is far away in distance, but at its biggest it takes up roughly a tenth of the picture. Never write "small", "tiny", "faint", "subtle", "brief" or "quick".
-- The event is an object or a burst that sits in ONE part of the far background. It must never need the sky, the weather or the light of the whole scene to change: no storm rolling in, no clouds gathering, no sky turning dark or red, no lightning in a clear daytime sky.
-- Each is one or two plain sentences: what it is, where in the far background it happens (name a real feature you can see: "behind the tall grey tower on the left", "above the tree line"), and how it grows, moves and ENDS within three seconds.
-- It must be over by the end of the three seconds, because the real video takes over there: the fireball has burnt down to thinning smoke, the meteor has burst and gone, the rocket has climbed out of the top of the picture. Say how it ends. Nothing solid may still be standing in view at the end.
+Then give the zone: the part of the picture where that sky or distance is (scene "sky"), or where the free background of the room is (scene "room"), as fractions of the width and height (x0, y0 = top left; x1, y1 = bottom right).
 
-Never: anyone hurt, weapons aimed at people, anything sexual or humiliating, real people or brands, hate or political symbols, anything done to a child, anything on or near the people in the clip, and nothing that reads as a real attack (no plane or missile hitting a building, no shooting, no named landmark destroyed).
+Then write up to three hooks, each a different kind from the list for that scene, best fit first, each fitted to this exact picture and its light.${sky.length ? `
 
-Titles are two to four words, plain ("Rooftop explosion", "Meteor strike", "Rocket launch"). The sound is a short phrase describing the event's sound heard from far away: distant, but clearly audible.`;
-export const HOOK_IDEAS_SCHEMA = { type: "object", additionalProperties: false, required: ["candidate", "why", "zone", "ideas"], properties: {
-  candidate: { type: "boolean" }, why: { type: "string" },
-  zone: { type: "object", additionalProperties: false, required: ["x0", "y0", "x1", "y1"], properties: { x0: { type: "number" }, y0: { type: "number" }, x1: { type: "number" }, y1: { type: "number" } } },
-  ideas: { type: "array", items: { type: "object", additionalProperties: false, required: ["kind", "title", "event", "sound"], properties: { kind: { type: "string", enum: ["explosion", "meteor", "rocket"] }, title: { type: "string" }, event: { type: "string" }, sound: { type: "string" } } } } } };
+Kinds for scene "sky" (each is big enough to see at a glance on a phone, far away in distance, and sits in ONE part of the far background; it never needs the sky, the weather or the light of the whole scene to change):
+${list(sky)}` : ""}${room.length ? `
+
+Kinds for scene "room" (each happens BEHIND the people, never on them, never between them and the camera, and is the size it would really be at that spot):
+${list(room)}` : ""}
+
+Leave a kind out when the picture does not hold what it needs (it says what it needs). If no kind on the list fits, give no hooks.
+
+Rules for every hook:
+- One or two plain sentences: what it is, where exactly it happens (name a real thing you can see: "behind the tall grey tower on the left", "around the wooden post behind his right shoulder", "on the pale wall above the sofa"), how it moves, and how it ENDS.
+- It is ONE thing. Never two things at once (a man and something he leads, a creature and its shadow).
+- It must be over by two and a half seconds, and the picture must then look exactly as it did before, because the real video takes over at three seconds. A thing that is really in the picture (a plant, a door, a lamp, a frame, a screen) may never move, fall, break, open, switch on or change: only something that comes in and goes out again.
+- Something that comes in comes from outside the picture, from behind a hard edge (a post, a door frame, a sofa back, the edge of the picture) or out of the dark. Never from behind a plant or anything soft.
+- Never write "glowing", "giant" (except for the kinds named so), "tiny", "faint", "subtle" or "brief".
+- Any person or figure that appears is an adult, a stranger, never a child, and looks like nobody in particular. Do not name a character from a film, game or cartoon.
+
+Never: anyone hurt, weapons aimed at people, anything sexual or humiliating, real people or brands, hate or political symbols, anything done to a child, anything on or touching the people in the clip, and nothing that reads as a real attack (no plane or missile hitting a building, no shooting, no named landmark destroyed).
+
+Titles are two to four words, plain. The sound is a short phrase describing the event's sound as it would be heard from where the camera is.`;
+  const schema = { type: "object", additionalProperties: false, required: ["scene", "why", "zone", "ideas"], properties: {
+    scene: { type: "string", enum: ["sky", "room", "none"] }, why: { type: "string" },
+    zone: { type: "object", additionalProperties: false, required: ["x0", "y0", "x1", "y1"], properties: { x0: { type: "number" }, y0: { type: "number" }, x1: { type: "number" }, y1: { type: "number" } } },
+    ideas: { type: "array", items: { type: "object", additionalProperties: false, required: ["kind", "title", "event", "sound"], properties: { kind: { type: "string", enum: allowed.length ? allowed : [...HOOK_KINDS] }, title: { type: "string" }, event: { type: "string" }, sound: { type: "string" } } } } } };
+  return { system, schema, kinds: allowed };
+}

@@ -17,6 +17,12 @@
 import { spawn } from "node:child_process";
 import { writeFile, rm } from "node:fs/promises";
 
+/** Can this finishing put a ROOM hook into a clip? Not yet (Dec 7 2026). A room event passes behind the people, so
+ *  the finishing must keep them as filmed (a person outline), undo the engine's small zoom as well as its shift, and
+ *  guard fixed overlays, as the R&D finishing does (docs/clipping-studio/bakeoff/rooms/steady_room.py, HOOKS_IN_RUN.md
+ *  sections 15 to 19). Until that is ported and tested here, room hooks are not offered at all, whatever the
+ *  environment says: a room hook finished the sky way would paste the engine's people over the real ones. */
+export const ROOM_FINISHING = false;
 export type Zone = { x0: number; y0: number; x1: number; y1: number }; // fractions of the picture; where the event may be
 export type FinishStats = {
   frames: number; take_fps: number; time_offset_s: number; shift_px: [number, number]; gains: [number, number, number];
