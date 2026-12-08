@@ -23,7 +23,7 @@ import { cleanKinds, isWide, sceneOf, type HookKind, type HookScene } from "./cl
 import { costUsd, credits as hookCredits, routeFor } from "./clip-studio-engines.js";
 import { RecastError } from "./studio-recast.js";
 import { creditValueFloor, type PlanLike } from "./studio-pricing.js";
-import { ClipHookError, HOOK_LIMITS, HOOK_NAME, clipCant, clipHookScenes, clipHooksEnabled, clipHooksOpen, clipIdeas, hookRoutes, keptIdeas, loadClip, makeHook, roomsReady, screenEvent, type HookDeps, type HookInput, type Ideas } from "./studio-clip-hook.js";
+import { ClipHookError, HOOK_LIMITS, HOOK_NAME, clipCant, clipTitle, clipHookScenes, clipHooksEnabled, clipHooksOpen, clipIdeas, hookRoutes, keptIdeas, loadClip, makeHook, roomsReady, screenEvent, type HookDeps, type HookInput, type Ideas } from "./studio-clip-hook.js";
 
 type Env = Record<string, string | undefined>;
 export const PACK_ENDPOINT = "clone8/clip-hook-pack";
@@ -180,9 +180,15 @@ export function packWords(items: PackItem[], count: number): string {
 }
 
 /** The pack's three outside steps can be replaced (tests): the look, the clip, the making of one hook. */
-export type PackDeps = HookDeps & { ideas?: typeof clipIdeas; kept?: typeof keptIdeas; load?: typeof loadClip; make?: typeof makeHook };
+export type PackDeps = HookDeps & { ideas?: typeof clipIdeas; kept?: typeof keptIdeas; load?: typeof loadClip; make?: typeof makeHook; /** a clip's name, for a clip that was never loaded */ name?: typeof nameOfClip };
+/** A clip's name read on its own, for the outcome of a clip that was left out or failed before it was loaded (the page
+ *  lists every clip by name; Dec 8 2026: a failed one read "A clip"). Never a reason to fail: no name is no name. */
+export async function nameOfClip(sb: SupabaseClient, u: string, assetId: string): Promise<string | undefined> {
+  try { const a = await sb.from("studio_assets").select("name,title:probe->>title").eq("id", assetId).eq("user_id", u).maybeSingle(); return a.data ? clipTitle(a.data as any) : undefined; }
+  catch { return undefined; }
+}
 export async function runClipHookPack(sb: SupabaseClient, deps: PackDeps, job: Job, h: Hooks): Promise<string> {
-  const lookAt = deps.ideas ?? clipIdeas, keptLook = deps.kept ?? keptIdeas, load = deps.load ?? loadClip, make = deps.make ?? makeHook;
+  const lookAt = deps.ideas ?? clipIdeas, keptLook = deps.kept ?? keptIdeas, load = deps.load ?? loadClip, make = deps.make ?? makeHook, nameOf = deps.name ?? nameOfClip;
   const log = deps.log ?? (() => undefined), u = job.user_id, p: Pack = job.options?.clip_hook_pack, per = Number(p?.per_hook) || 0;
   const st: Record<string, any> = { ...(job.progress ?? {}) };
   const items: PackItem[] = Array.isArray(st.items) ? [...st.items] : [];
@@ -235,7 +241,8 @@ export async function runClipHookPack(sb: SupabaseClient, deps: PackDeps, job: J
       } catch (e: any) {
         if (e instanceof RecastError && (e.code === "lease_lost" || e.retry)) throw e; // (an outage: the whole job is tried again, and picks up here)
         const plain = e instanceof ClipHookError;
-        item = { asset_id: assetId, state: plain && !TRIED.has(e.code) ? "skipped" : "failed", why: plain ? e.message : "something went wrong on our side", ...(cur?.kind ? { kind: cur.kind } : {}), ...(cur?.scene ?? seen ? { scene: cur?.scene ?? seen } : {}) };
+        const title = cur?.asset_id === assetId && cur?.input?.title ? String(cur.input.title) : await nameOf(sb, u, assetId);
+        item = { asset_id: assetId, state: plain && !TRIED.has(e.code) ? "skipped" : "failed", why: plain ? e.message : "something went wrong on our side", ...(cur?.kind ? { kind: cur.kind } : {}), ...(cur?.scene ?? seen ? { scene: cur?.scene ?? seen } : {}), ...(title ? { title } : {}) };
         log(`[clip-hook] pack ${job.id} clip ${assetId}: ${item.state} ${JSON.stringify({ code: e?.code ?? "error", detail: String(e?.message ?? e).slice(0, 200) })}`);
       }
       items.push(item); cur = null;

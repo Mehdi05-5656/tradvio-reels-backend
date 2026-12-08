@@ -29,7 +29,7 @@ import { recordCost } from "./studio-costs.js";
 import { isStudioAdmin } from "./studio-admin-auth.js";
 import { checkUpload } from "./studio-limits.js";
 import { creditValueFloor, type PlanLike } from "./studio-pricing.js";
-import { RecastError, billedUsdOf } from "./studio-recast.js";
+import { RecastError, billedUsdOf, failureCode, isGenericFailure, isTransientFailure } from "./studio-recast.js";
 import { compositionArgs, type MediaFacts } from "./studios-render.js";
 import { clipWordsInRecording, hasAudio, speechFrom, textAss, wordsOnTimeline, type TWord } from "./studios-export.js";
 import { fileOf, sceneCuts, windowDoc } from "./studios-gen-run.js";
@@ -112,8 +112,10 @@ export async function loadClip(sb: SupabaseClient, u: string, assetId: unknown):
   const no = clipCant(a.data, p.data); if (no) throw new ClipHookError(no.code, no.message, no.status);
   const { compositionOf } = await import("./studio-studios.js");
   const comp = compositionOf(p.data as any), seconds = Number(a.data.probe?.duration) || 0;
-  return { asset: a.data as any, project: p.data as any, comp, seconds, title: text(a.data.probe?.title ?? a.data.name ?? "Clip", 90).replace(/\.[a-z0-9]{2,4}$/i, "") };
+  return { asset: a.data as any, project: p.data as any, comp, seconds, title: clipTitle(a.data) };
 }
+/** The name a clip goes by in a hook's outcome: its own title, else its file name without the ending. */
+export const clipTitle = (a: { name?: string | null; title?: string | null; probe?: any } | null | undefined): string => text(a?.probe?.title ?? a?.title ?? a?.name ?? "Clip", 90).replace(/\.[a-z0-9]{2,4}$/i, "") || "Clip";
 
 // ---------------------------------------------------------------------------------------------------
 // Ideas (free): is the clip a candidate, where is its sky, what could happen there
@@ -300,7 +302,7 @@ export async function makeHook(sb: SupabaseClient, deps: HookDeps, c: MakeCtx): 
         if (![200, 201, 202].includes(r.status) || !r.body?.request_id) throw new RecastError("recast_rejected", `engine ${r.status}: ${JSON.stringify(r.body).slice(0, 200)}`);
         await renew({ request: String(r.body.request_id), attempt, submitted_at: Date.now() });
       }
-      const started = Number(st.submitted_at) || Date.now(); let url: string | null = null;
+      const started = Number(st.submitted_at) || Date.now(); let url: string | null = null, lost: string | null = null;
       for (;;) {
         if (Date.now() - started > MAX_WAIT_MS) throw new RecastError("recast_timeout");
         let q: { status: number; body: any };
@@ -317,8 +319,22 @@ export async function makeHook(sb: SupabaseClient, deps: HookDeps, c: MakeCtx): 
           break;
         }
         if (status === "nsfw") throw new ClipHookError("hook_engine_refused", "The engine refused this clip or this idea. Nothing was charged.", 422);
-        if (["failed", "canceled", "cancelled", "error"].includes(status)) throw new RecastError("recast_failed", JSON.stringify(q.body).slice(0, 200));
+        if (["failed", "canceled", "cancelled", "error"].includes(status)) {
+          // The engine failed the take and gave no reason about the clip ("Generation failed" and nothing else, or its
+          // queue timed out). It does not bill a failed request, and the same take has gone through minutes later
+          // (studio-recast.ts isGenericFailure), so this uses one of the hook's tries instead of ending it. A failure
+          // about our account (balance, key) is not sent again. Dec 8 2026: the first real job from the page lost a
+          // hook to one such failure on its first take (docs/clipping-studio/HOOKS_AFTER.md).
+          const again = (status === "failed" || status === "error") && attempt < HOOK_LIMITS.tries && failureCode(q.body) === "recast_failed" && (isGenericFailure(q.body) || isTransientFailure(q.body));
+          if (again) { lost = "engine_failed"; break; }
+          throw new RecastError("recast_failed", JSON.stringify(q.body).slice(0, 200));
+        }
         await sleep(POLL_MS);
+      }
+      if (lost) {
+        log(`[clip-hook] take lost ${JSON.stringify({ job: c.job_id, clip: o.asset_id, attempt, request: st.request, why: lost })}`);
+        await renew({ request: null, attempt: attempt + 1, rejected: [...(st.rejected ?? []), lost] });
+        continue;
       }
       const take = join(dir, `take-${attempt}.mp4`), dl = await (deps.fetch ?? fetch)(url, { signal: AbortSignal.timeout(300_000) });
       if (!dl.ok) throw new RecastError("recast_bad_output", `download ${dl.status}`, true);

@@ -10,7 +10,7 @@ import { creditValueFloor } from "../src/studio-pricing.js";
 import { hookPrompt, quickScreen, REFUSALS, HOOK_REALISM, HOOK_KEEP, HOOK_CATALOG, HOOK_KINDS, SURPRISE_KINDS, HOOK_WIDE, isWide, cleanKinds, ideasBrief, sceneOf } from "../src/clip-hook-rules.js";
 import { costUsd, credits, requestBody, routeFor, takeUsd, endpointOf } from "../src/clip-studio-engines.js";
 import { blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH, boxMorph, peopleCore, blockShifts, similarityOf, lineOver, similarityOverTake, finishHook, finishGraph, roomProbe } from "../src/clip-hook-finish.js";
-import { ClipHookError, cleanIdeas, clipCant, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, roomsReady, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS } from "../src/studio-clip-hook.js";
+import { ClipHookError, cleanIdeas, clipCant, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, roomsReady, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS, clipTitle } from "../src/studio-clip-hook.js";
 
 const ENV = { STUDIO_CLIP_HOOKS_ENABLED: "true", HIGGSFIELD_API_KEY: "k", ANTHROPIC_API_KEY: "k" };
 
@@ -165,11 +165,13 @@ test("the quote: an instrument job at 95 credits; our own idea is sent as writte
   await assert.rejects(quoteClipHook(sb, UID, { asset_id: AID, event: idea.event }, PLANS, { admin: true, env: {} }), (e: any) => e.code === "hook_unknown");
 });
 
-function runFakes(o: { finish: Array<"ok" | "redrawn" | "no_event">; status?: string }) {
+function runFakes(o: { finish: Array<"ok" | "redrawn" | "no_event">; status?: string; /** what the engine answers for the 1st, 2nd... take it is sent (the rest come out) */ takes?: any[] }) {
   const calls: any = { hf: [] as string[], finish: 0, renew: [] as any[], fail: [] as any[], ran: 0 };
   let n = 0;
   const hooks = { renew: async (p: any) => { calls.renew.push(p); }, fail: async (code: string, retry: boolean) => { calls.fail.push({ code, retry }); return "failed"; },
-    hf: async (path: string, init: any) => { calls.hf.push(`${init?.method} ${path} ${init?.idempotency ?? ""}`.trim()); return init?.method === "POST" ? { status: 200, body: { request_id: `r${++n}` } } : { status: 200, body: { status: o.status ?? "completed", video: { url: "https://engine/take.mp4" } } }; } };
+    hf: async (path: string, init: any) => { calls.hf.push(`${init?.method} ${path} ${init?.idempotency ?? ""}`.trim()); if (init?.method === "POST") return { status: 200, body: { request_id: `r${++n}` } };
+      const k = Number(/\/requests\/r(\d+)\//.exec(path)?.[1]) - 1, own = o.takes?.[k];
+      return { status: 200, body: own ?? { status: o.status ?? "completed", video: { url: "https://engine/take.mp4" } } }; } };
   const deps: any = { env: ENV, sleep: async () => undefined, log: () => undefined, fetch: async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(16) }),
     run: async (args: string[]) => { calls.ran++; await writeFile(args.at(-1)!, "x"); }, probe: async () => ({ w: 720, h: 1280, fps: 30, seconds: 30, start: 0 }), audio: async () => true, cuts: async () => [],
     finish: async (_b: string, _t: string, out: string) => { const r = o.finish[calls.finish++] ?? "ok"; if (r === "ok") { await writeFile(out, "x"); return { ok: true, stats: { patch_peak_pct: 8.5 } }; } return { ok: false, reason: r, stats: {} }; },
@@ -210,6 +212,37 @@ test("an engine refusal fails the job without a retry; a restart picks the same 
   assert.equal(await runClipHookJob(sb, f.deps, JOB({ progress: { request: "r-earlier", attempt: 1, submitted_at: Date.now() } }), f.hooks), "done");
   assert.equal(f.calls.hf.filter((c: string) => c.startsWith("POST")).length, 0, "the take already sent is not sent again");
   assert.ok(f.calls.hf.some((c: string) => c.includes("/requests/r-earlier/status")));
+});
+test("a take the engine fails without a reason is sent once more (it is not billed); twice, or with a reason, and the hook ends", async () => {
+  // Dec 8 2026, the first real job from the page: {"status":"failed","error":"Generation failed"} on the first take ended the hook
+  const NOREASON = { status: "failed", error: "Generation failed", request_id: "x" };
+  let { sb, log } = fakeSb(), f = runFakes({ finish: ["ok"], takes: [NOREASON] });
+  assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "done");
+  assert.deepEqual(f.calls.hf.filter((c: string) => c.startsWith("POST")).map((c: string) => c.split(" ").at(-1)), ["job1-hook-1", "job1-hook-2"], "a second take, under its own key");
+  assert.deepEqual(f.calls.renew.find((r: any) => r.rejected)?.rejected, ["engine_failed"]); assert.equal(f.calls.finish, 1, "the lost take is never finished");
+  assert.equal(log.rpc.find((r: any) => r.fn === "studio_complete").args.p_credits_charged, 90); assert.equal(f.calls.fail.length, 0);
+  // the engine's queue timing out is the same case
+  ({ sb, log } = fakeSb()); f = runFakes({ finish: ["ok"], takes: [{ status: "failed", error: "The request took too long, try again" }] });
+  assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "done");
+  // twice: the hook ends, nothing saved, never a third take
+  ({ sb, log } = fakeSb()); f = runFakes({ finish: ["ok"], takes: [NOREASON, NOREASON] });
+  assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "failed");
+  assert.deepEqual(f.calls.fail, [{ code: "recast_failed", retry: false }]); assert.equal(log.inserts.length, 0);
+  assert.equal(f.calls.hf.filter((c: string) => c.startsWith("POST")).length, HOOK_LIMITS.tries, "never a third take");
+  // a take the check refused has used a try too: a reasonless failure on the second take ends the hook
+  ({ sb, log } = fakeSb()); f = runFakes({ finish: ["redrawn"], takes: [undefined, NOREASON] });
+  assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "failed"); assert.equal(f.calls.hf.filter((c: string) => c.startsWith("POST")).length, 2);
+  // a failure with a reason (about the clip, or about our account), or a cancelled take, is not sent again
+  for (const body of [{ status: "failed", error: "The input video could not be read" }, { status: "failed", error: "Insufficient credits, please top up" }, { status: "canceled" }]) {
+    ({ sb, log } = fakeSb()); f = runFakes({ finish: ["ok"], takes: [body] });
+    assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "failed");
+    assert.equal(f.calls.hf.filter((c: string) => c.startsWith("POST")).length, 1, JSON.stringify(body));
+  }
+});
+test("a clip's name in a hook's outcome: its own title, else its file name without the ending", () => {
+  assert.equal(clipTitle({ name: "speed-roof.mp4", probe: { title: "Speed on the roof" } }), "Speed on the roof");
+  assert.equal(clipTitle({ name: "speed-roof.mp4", probe: {} }), "speed-roof"); assert.equal(clipTitle({ name: "x.mp4", title: "From the column" }), "From the column");
+  assert.equal(clipTitle(null), "Clip");
 });
 test("a cut found in the rendered opening refuses the hook before the engine is called", async () => {
   const { sb } = fakeSb(), f = runFakes({ finish: ["ok"] }); f.deps.cuts = async () => [1.4];

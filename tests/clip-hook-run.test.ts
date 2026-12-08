@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { PLANS } from "../src/studio.js";
 import { RecastError } from "../src/studio-recast.js";
 import { ClipHookError } from "../src/studio-clip-hook.js";
-import { attachRunHooks, chooseEvent, cleanRunHooks, maxLooks, packWords, runClipHookPack, runHooksStatus, startRunHooks, PACK_ENDPOINT } from "../src/studio-clip-hook-run.js";
+import { attachRunHooks, chooseEvent, cleanRunHooks, maxLooks, nameOfClip, packWords, runClipHookPack, runHooksStatus, startRunHooks, PACK_ENDPOINT } from "../src/studio-clip-hook-run.js";
 
 const ENV = { STUDIO_CLIP_HOOKS_ENABLED: "true", HIGGSFIELD_API_KEY: "k", ANTHROPIC_API_KEY: "k" };
 const UID = "11111111-1111-4111-8111-111111111111", RUN = "99999999-9999-4999-8999-999999999999";
@@ -272,6 +272,20 @@ test("a job from the page: every chosen clip is tried, each with the hook picked
   assert.match(items[2].why, /the hook you picked does not fit this clip/);
   assert.equal(complete(log).p_credits_charged, 270, "three made, three charged; the fourth's hold goes back");
   assert.equal(calls.fail.length, 0);
+});
+test("every outcome carries its clip's name: a hook that failed after the clip was read, and a clip left out before it was", async () => {
+  // Dec 8 2026, the first real job from the page: the failed clip read "A clip" on the result list
+  const { sb } = fakeSb(), { calls, hooks, deps } = packFakes({ sky: { [A(2)]: ["explosion"], [A(3)]: null, [A(4)]: ["meteor"] }, make: { [A(2)]: "rejected" } }); // A(1): the look throws (a cut)
+  const asked: string[] = []; deps.name = async (_sb: any, _u: string, id: string) => { asked.push(id); return id === A(3) ? undefined : `Named ${id[0]}`; };
+  await runClipHookPack(sb, deps, PACKJOB({ run: "", from: "page", collection_id: null, clips: [A(1), A(2), A(3), A(4)], count: 4 }), hooks);
+  const items = calls.renew.filter((r: any) => r.items).at(-1).items;
+  assert.deepEqual(items.map((i: any) => [i.state, i.title ?? null]), [["skipped", "Named 1"], ["failed", "Clip 2"], ["skipped", null], ["made", "Clip 4"]]);
+  assert.deepEqual(asked, [A(1), A(3)], "asked only for a clip that was never read; no name is no name, never a failure");
+  // the read itself: the clip's own title, and a failing read is no name
+  const one = (data: any, boom = false): any => ({ from: () => { const q: any = { select: () => q, eq: () => q, maybeSingle: async () => { if (boom) throw new Error("db away"); return { data, error: null }; } }; return q; } });
+  assert.equal(await nameOfClip(one({ name: "a.mp4", title: "Speed hears a voice" }), UID, A(1)), "Speed hears a voice");
+  assert.equal(await nameOfClip(one({ name: "speed-voice.mp4", title: null }), UID, A(1)), "speed-voice");
+  assert.equal(await nameOfClip(one(null), UID, A(1)), undefined); assert.equal(await nameOfClip(one(null, true), UID, A(1)), undefined);
 });
 test("a job from the page with nothing to go on is refused as incomplete; a run's job still needs its run", async () => {
   const { sb } = fakeSb(), a = packFakes({ sky: {} }), b = packFakes({ sky: {} });
