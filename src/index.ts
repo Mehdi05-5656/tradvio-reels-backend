@@ -8,6 +8,7 @@ import { registerV2Routes } from "./v2-routes.js";
 import { registerCreatorVaultRoutes } from "./creatorvault.js";
 import { registerReelsScheduleRoutes } from "./reels-schedule.js";
 import { registerOnboardingRoutes } from "./onboarding-routes.js";
+import { registerAuthEmail } from "./auth-email.js";
 import { registerAccountInventory } from "./account-inventory.js";
 import { registerAccountHistory } from "./account-history.js";
 import { registerOpsPipeline } from "./ops-pipeline.js";
@@ -229,6 +230,7 @@ async function main() {
   registerCreatorVaultRoutes(app, getSb);
   registerReelsScheduleRoutes(app, getSb);
   registerOnboardingRoutes(app, getSb);
+  registerAuthEmail(app); // sign-in emails with a code, sent by us through Resend (Supabase Send Email Hook; off until AUTH_EMAIL_HOOK_SECRET)
 
   // Sprint 3.3: background ingestion worker (setInterval poller).
   // Disabled by setting INGESTION_WORKER_DISABLED=1 (e.g. in tests).
