@@ -3,7 +3,7 @@
 // Build it outside .test-build (node --test runs every file there):
 //   npx esbuild scripts/ugc-talk-dryrun.ts --bundle --packages=external --platform=node --format=esm --outfile=.dryrun/ugc-talk-dryrun.mjs   (inside the repo, so its packages resolve; delete .dryrun after)
 // Usage: FFMPEG=<an ffmpeg with libass> node .dryrun/ugc-talk-dryrun.mjs <template dir> <out.mp4> "<opening line>" <role>=<take>=<words.json> ...
-//   LOOK=none renders the creator's picture as filmed (the default is the night look); SOUND=none leaves the voice as recorded.
+//   LOOK=none renders the creator's picture as filmed (the default is the night look).
 //   role is hook or body; give the hook first when it has its own take, then the body's clips in order.
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -32,5 +32,5 @@ writeFileSync(ass, talkAss(plan, { open: open || tpl.open_line, close: tpl.close
 writeFileSync(out.replace(/\.mp4$/, ".plan.json"), JSON.stringify({ hits, plan }, null, 1));
 const look = process.env.LOOK === "none" ? null : "night" as const, lumas = await Promise.all(takes.map((t) => takeLuma(t.file)));
 console.log(`look: ${look ?? "none"}; brightness of each take: ${lumas.join(", ")}`);
-execFileSync(process.env.FFMPEG || "ffmpeg", talkArgs({ takes: takes.map((t, k) => ({ file: t.file, size: t.size, fps: t.fps, hasAudio: true, luma: lumas[k] })), plan, assFilter: assFilter(ass), target: out, look, sound: process.env.SOUND === "none" ? null : "headset" }), { stdio: ["ignore", "ignore", "pipe"] });
+execFileSync(process.env.FFMPEG || "ffmpeg", talkArgs({ takes: takes.map((t, k) => ({ file: t.file, size: t.size, fps: t.fps, hasAudio: true, luma: lumas[k] })), plan, assFilter: assFilter(ass), target: out, look }), { stdio: ["ignore", "ignore", "pipe"] });
 console.log(`wrote ${out}`);

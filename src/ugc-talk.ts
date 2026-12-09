@@ -57,32 +57,6 @@ export function lookFilter(look: TalkLook | null | undefined, luma: number | nul
   const L = TALK_LOOKS[look], k = lookGain(look, luma);
   return `gblur=sigma=${L.blur},eq=saturation=${L.sat},colorchannelmixer=rr=${L.r}:gg=${L.g}:bb=${L.b},lutyuv=y='clip(16+${L.lift}+(val-16)*${k.toFixed(3)}\\,16\\,235)',curves=all='0/0 0.25/${L.curve[0]} 0.6/${L.curve[1]} 1/${L.curve[2]}',vignette=a=${L.vignette},scale=iw*${L.grain_scale}:ih*${L.grain_scale}:flags=bilinear,noise=alls=${L.grain}:allf=t,scale=iw/${L.grain_scale}:ih/${L.grain_scale}:flags=bilinear,format=yuv420p`;
 }
-/** The sounds a talking template may put on the creator's voice. "headset" is the example's (owner, Dec 9 2026: "it
- *  sounds like it's coming from a wired headphone mic ... slightly bad ... without changing the tone / putting AI in
- *  it"). Measured on the example's voice against two phone takes: about 10 dB less below 250 Hz than a phone gives
- *  (the body of a deep voice is still there), strong from 2 to 6 kHz (3 to 6 dB under the middle, where a phone's
- *  own mic is 12 to 19 under), nothing above about 6 kHz, a noise floor only 17 dB under the voice, a little
- *  clipping. Plain filters on the same voice, no model: the voice is levelled first (so a quiet take and a loud one
- *  clip the same), rumble out, a bass shelf down, two boosts, pushed into a soft clip, a little hiss, and the
- *  cut-off of a phone line. On two real phone takes (a deep voice, a high one) the result is within 3 dB of the
- *  example from 120 Hz to 4 kHz and 5 dB up to 6 kHz; a take that is boomy to begin with stays a little fuller.
- *  Measured, not judged by ear by us: the owner's ear decides. */
-export const TALK_SOUNDS = {
-  headset: { level: -20, rumble: 70, shelf: { f: 280, g: -13 }, presence: [{ f: 3300, w: 0.8, g: 9 }, { f: 5200, w: 1.4, g: 5 }], drive: 2.5, hiss: 0.025, band_hz: 11800 },
-} as const;
-export type TalkSound = keyof typeof TALK_SOUNDS;
-export const talkSoundOf = (v: unknown): TalkSound | null => (typeof v === "string" && v in TALK_SOUNDS ? (v as TalkSound) : null);
-/** The filters for a sound, in three parts: on the voice, the hiss to mix in (its level), and after the mix. */
-export function soundFilter(sound: TalkSound | null | undefined): { voice: string; hiss: number; after: string } | null {
-  if (!sound) return null;
-  const S = TALK_SOUNDS[sound];
-  return {
-    voice: [`loudnorm=I=${S.level}:TP=-3:LRA=11`, "aresample=48000", `highpass=f=${S.rumble}`, `lowshelf=f=${S.shelf.f}:g=${S.shelf.g}`, ...S.presence.map((p) => `equalizer=f=${p.f}:t=q:w=${p.w}:g=${p.g}`), `volume=${S.drive}`].join(","),
-    hiss: S.hiss,
-    // the soft clip first, then the phone line's cut-off (so what the clip adds is cut off too)
-    after: `asoftclip=type=tanh,aresample=${S.band_hz},aresample=48000`,
-  };
-}
 export const TALK_FONTS: { line: FontInfo; caption: FontInfo } = { line: UGC_FONTS.label, caption: FONTS.dm_serif };
 
 /** One moment of the template. `keys`: what is usually said when it comes up (lower case, any of them); `say`: the
@@ -463,7 +437,7 @@ export function talkAss(plan: TalkPlan, t: { open: string; close: string }, meas
 // The one ffmpeg command
 // ---------------------------------------------------------------------------------------------------
 export type TalkTake = { file: string; size: { w: number; h: number }; fps: number; hasAudio: boolean; frame?: Framing; /** its mean brightness, 0-255 (for the look) */ luma?: number | null };
-export type TalkRender = { takes: TalkTake[]; plan: TalkPlan; assFilter: string | null; target: string; /** the look on the creator's picture; none when absent */ look?: TalkLook | null; /** the sound on their voice; none when absent */ sound?: TalkSound | null };
+export type TalkRender = { takes: TalkTake[]; plan: TalkPlan; assFilter: string | null; target: string; /** the look on the creator's picture; none when absent */ look?: TalkLook | null };
 const net = (file: string) => (/^https?:/.test(file) ? ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5", "-rw_timeout", "30000000"] : []);
 const f3 = (n: number) => n.toFixed(4);
 /** The takes that have something kept, in order, each with its kept stretches. */
@@ -500,9 +474,7 @@ export function talkGraph(r: TalkRender): string {
     g.push(`[v${i}][k${i}]overlay=${k.box.x}:${k.box.y}:eof_action=pass:enable='between(t,${f3(k.at)},${f3(k.until)})'[v${i + 1}]`);
   });
   g.push(`[v${plan.clips.length}]${r.assFilter ? `${r.assFilter},` : ""}trim=end_frame=${n},setpts=PTS-STARTPTS,format=yuv420p[v]`);
-  const fx = soundFilter(r.sound), joined = `${used.map((_, i) => `[ta${i}]`).join("")}concat=n=${T}:v=0:a=1,atrim=end=${f3(d)},apad=whole_dur=${f3(d)}`;
-  if (fx) g.push(`${joined},${fx.voice}[vx];anoisesrc=color=pink:sample_rate=48000:amplitude=${fx.hiss}:duration=${f3(d)}[hs];[vx][hs]amix=inputs=2:normalize=0:duration=first,${fx.after},loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000[a]`);
-  else g.push(`${joined},loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000[a]`);
+  g.push(`${used.map((_, i) => `[ta${i}]`).join("")}concat=n=${T}:v=0:a=1,atrim=end=${f3(d)},apad=whole_dur=${f3(d)},loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000[a]`);
   return g.join(";");
 }
 export function talkArgs(r: TalkRender): string[] {

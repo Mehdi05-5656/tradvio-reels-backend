@@ -206,7 +206,7 @@ export function templateView(r: SkillTemplateRow, url: Map<string, string>) {
         limits: { take_max_s: TALK.limits.take_max_s, video_max_s: TALK.limits.video_max_s },
         layout: { size: TALK.size, creator_box: TALK.creator_box, clip_w: TALK.clip.w, line: TALK.line, caption: TALK.caption },
         // the look on the creator's picture, with its numbers so the page's preview can show it
-        look: talk.look, look_spec: talk.look ? TALK_LOOKS[talk.look] : null, sound: talk.sound,
+        look: talk.look, look_spec: talk.look ? TALK_LOOKS[talk.look] : null,
         beats: talk.beats.map((b) => ({ id: b.id, name: b.name, say: b.say, at: b.at ?? 0, end: b.end === true, clip: b.clip && url.get(b.clip.src) ? { src: url.get(b.clip.src)!, w: b.clip.w, h: b.clip.h, seconds: b.clip.seconds } : null })) },
     };
   }
