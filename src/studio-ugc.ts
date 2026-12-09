@@ -35,7 +35,7 @@ import { composeArgs, HOOK_TEXT, hookLayout, textAss, type Framing } from "./ugc
 import { guideLeak, lineUp, lineUpPart, SYNC_RATE, type LineUp, type PartLineUp } from "./ugc-sync.js";
 import { usableSpan, type Span } from "./ugc-span.js";
 import { bodySeconds, faceFrame, fitBody, fitTemplate, HOOK_IDEAL_S, resolveTalk, resolveTemplate, UGC_BUCKET, type BodyFit, type BodyLine, UGC_TEMPLATES, type SkillTemplateRow, type TalkTemplate, type UgcTemplateFull } from "./studio-ugc-templates.js";
-import { brokenOff, findBeats, lookGain, mergeRanges, TALK, TALK_RULES, talkArgs, talkAss, talkLine, talkLookOf, talkPlan, talkSoundOf, tidyWords, type BeatHit, type TalkBeat, type TalkLook, type TalkPlan, type Word } from "./ugc-talk.js";
+import { brokenOff, findBeats, lookGain, mergeRanges, saidAgain, TALK, TALK_RULES, talkArgs, talkAss, talkLine, talkLookOf, talkPlan, talkSoundOf, tidyWords, type BeatHit, type TalkBeat, type TalkLook, type TalkPlan, type Word } from "./ugc-talk.js";
 import { askBeats, askRedos } from "./ugc-talk-ai.js";
 import { takeQuiet, type Quiet } from "./ugc-quiet.js";
 
@@ -196,6 +196,7 @@ export async function readBody(sb: SupabaseClient, deps: UgcDeps, u: string, ass
   const a = await ownVideo(sb, u, assetId, "a body take");
   const seconds = Number(a.probe?.duration) || 0, key = `${u}/ugc/${assetId}.${tpl.id}.body.txt`;
   const kept = await sb.storage.from(UGC_BUCKET).download(key).catch(() => null);
+  let before: { faces: Array<number | null>; quiet: Array<Quiet[] | null>; lumas: Array<number | null> } | null = null;
   if (kept && !kept.error && kept.data) { try { const d = JSON.parse(await kept.data.text()); if (d?.v === 2 && d.span) return { seconds, line: d.line ?? null, span: d.span, cached: true }; } catch { /* read again */ } }
   const url = await signed(sb, a.object_key);
   let line: PartLineUp | null = null;
@@ -347,7 +348,12 @@ export async function readTalk(sb: SupabaseClient, deps: UgcDeps, u: string, ids
   const sig = createHash("sha1").update(`${order.map((x) => `${x.role}:${x.id}`).join("|")}|${tt.id}|${tt.beats.map((b) => b.id).join(",")}`).digest("hex").slice(0, 24), key = `${u}/ugc/talk/${sig}.txt`;
   const meta = (faces: Array<number | null>, lumas: Array<number | null> = []): TalkTakeRead[] => assets.map((a, k) => ({ asset_id: a.id, name: String(a.name ?? ""), seconds: Number(a.probe?.duration) || 0, w: Number(a.probe?.width) || 0, h: Number(a.probe?.height) || 0, face_y: faces[k] ?? null, luma: lumas[k] ?? null, role: order[k].role, object_key: a.object_key }));
   const kept = await sb.storage.from(UGC_BUCKET).download(key).catch(() => null);
-  if (kept && !kept.error && kept.data) { try { const d = JSON.parse(await kept.data.text()); if (d?.v === 5 && d.rules === TALK_RULES && Array.isArray(d.words) && Array.isArray(d.hits)) return { takes: meta(d.faces ?? [], d.lumas ?? []), words: d.words, hits: d.hits, redos: Array.isArray(d.redos) ? d.redos : [], from: Number(d.from) || 0, quiet: Array.isArray(d.quiet) ? d.quiet : [], cached: true }; } catch { /* read again */ } }
+  let before: { faces: Array<number | null>; quiet: Array<Quiet[] | null>; lumas: Array<number | null> } | null = null;
+  if (kept && !kept.error && kept.data) { try { const d = JSON.parse(await kept.data.text()); if (d?.v === 5 && d.rules === TALK_RULES && Array.isArray(d.words) && Array.isArray(d.hits)) return { takes: meta(d.faces ?? [], d.lumas ?? []), words: d.words, hits: d.hits, redos: Array.isArray(d.redos) ? d.redos : [], from: Number(d.from) || 0, quiet: Array.isArray(d.quiet) ? d.quiet : [], cached: true }; 
+    // (made under other rules: the words are cut again, but what was measured on the pictures and the sound does not
+    //  depend on the rules and is kept: measuring a 4K take again took about 3 minutes on Dec 9 2026)
+    if (d?.v === 5 && [d.faces, d.quiet, d.lumas].every((x) => Array.isArray(x) && x.length === assets.length)) before = { faces: d.faces, quiet: d.quiet, lumas: d.lumas };
+  } catch { /* read again */ } }
   const words: Word[] = [], faces: Array<number | null> = [], quiet: Array<Quiet[] | null> = [], lumas: Array<number | null> = [];
   for (let k = 0; k < assets.length; k++) {
     const a = assets[k], seconds = Number(a.probe?.duration) || 0;
@@ -355,6 +361,7 @@ export async function readTalk(sb: SupabaseClient, deps: UgcDeps, u: string, ids
     if (seconds > TALK.limits.take_max_s) throw new UgcError("ugc_take_too_long", `A take for this template can be up to ${TALK.limits.take_max_s / 60} minutes long`);
     const heard = deps.heard ? await deps.heard(u, a.id) : docWords(await wordsFor(sb, deps, u, a.id));
     for (const w of heard) words.push({ w: w.text, t0: round2(w.start), t1: round2(w.end), k });
+    if (before) { quiet.push(before.quiet[k] ?? null); lumas.push(before.lumas[k] ?? null); faces.push(before.faces[k] ?? null); continue; }
     // where the take is really quiet: the dead space is cut there (they stop to read the next step, then go on)
     let url = "";
     try { url = await signed(sb, a.object_key); quiet.push(heard.length ? await (deps.quiet ? deps.quiet(url, seconds) : takeQuiet(url, seconds)) : null); } catch { quiet.push(null); }
@@ -369,7 +376,7 @@ export async function readTalk(sb: SupabaseClient, deps: UgcDeps, u: string, ids
   const tidy = tidyWords(words, tt.vocab), hookK = ids.hook ? 1 : 0, at = tidy.findIndex((w) => (w.k ?? 0) >= hookK), from = at < 0 ? tidy.length : at;
   // earlier tries a later one replaced: the plain rule for sentences broken off, then a model for the rest (a step
   // said again in other words). Kept with the reading, so the preview and the video are cut the same way.
-  const broken = brokenOff(tidy), asked = await (deps.redos ?? ((w, b, f, al) => askRedos(w, b, f, al, { env: deps.env, log: deps.log, user: u })))(tidy, tt.beats, from, broken).catch(() => null);
+  const broken = mergeRanges([...brokenOff(tidy), ...saidAgain(tidy)]), asked = await (deps.redos ?? ((w, b, f, al) => askRedos(w, b, f, al, { env: deps.env, log: deps.log, user: u })))(tidy, tt.beats, from, broken).catch(() => null);
   const redos = mergeRanges([...broken, ...(asked ?? [])]), skip = new Set<number>(); for (const [a, b] of redos) for (let i = a; i < b; i++) skip.add(i);
   let hits = findBeats(tidy, tt.beats, from, skip);
   if (hits.some((h) => h.word == null) && tidy.length - from > 4) hits = await (deps.moments ?? ((w, b, h, f) => askBeats(w, b, h, { env: deps.env, log: deps.log, user: u, from: f })))(tidy, tt.beats, hits, from);

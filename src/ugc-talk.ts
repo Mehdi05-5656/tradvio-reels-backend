@@ -159,7 +159,7 @@ const RETAKE_GAP = 0.6;
 /** Bump whenever a rule that decides what is cut or where a moment starts changes: a reading kept before the change
  *  holds the old rule's answer and must be made again (Dec 9 2026: the redo rule was fixed and deployed, and the
  *  owner's takes, read an hour earlier, kept the old wrong cut). */
-export const TALK_RULES = 5;
+export const TALK_RULES = 6;
 /** How a transcriber writes a sentence that was broken off: "and then you're gonna go...", "choose if you--". */
 const BROKEN = /(\.{2,}|…|--+|—|–)["')]*$/;
 // Telling a redo from someone simply saying more (owner, Dec 9 2026: a wrong cut "removes good content, which is worse
@@ -336,6 +336,38 @@ export function brokenOff(words: Word[], dropped: Set<number> = new Set()): Arra
   }
   return out;
 }
+const ENDS = /[.!?]["')]*$/;
+/** Where the sentence that holds word `i` starts and ends ([start, end)): it runs inside one take, between words that
+ *  close a sentence (".", "!", "?", or a break the transcriber marked) and words already cut. */
+function sentenceAt(words: Word[], i: number, dropped: Set<number> = new Set()): [number, number] {
+  const closes = (k: number) => ENDS.test(words[k].w) || BROKEN.test(words[k].w);
+  let a = i; while (a > 0 && !dropped.has(a - 1) && tk(words[a - 1]) === tk(words[i]) && !closes(a - 1)) a--;
+  let b = i; while (b + 1 < words.length && !dropped.has(b + 1) && tk(words[b + 1]) === tk(words[i]) && !closes(b)) b++;
+  return [a, b + 1];
+}
+/** A sentence without its figures: "This one pays 1,000 dollars per 1,000 views." and "This one pays 1 dollar per
+ *  1,000 views." are the same sentence. */
+const frameOf = (ws: Word[]) => ws.flatMap((w) => plain(w.w).split(" ")).filter((t) => t && !/\d/.test(t)).map((t) => t.replace(/s$/, ""));
+const sameFrame = (x: string[], y: string[]) => x.length >= 4 && x.length === y.length && x.every((t, i) => t === y[i]);
+/** The same whole sentence said again right after itself, word for word or with only its figures changed: "This one
+ *  pays 1,000 dollars per 1,000 views. This one pays 100 dollars per 1,000 views. [stop] This one pays 1 dollar per
+ *  1,000 views." (the owner's own take, Dec 9 2026: "it should've only taken the final take, I messed up the first
+ *  two times"; until then the engine and the model were told to keep such lines as a list). Each earlier one is cut,
+ *  with or without a stop between them: nobody says a whole sentence twice in a row on purpose in a how-to, and a
+ *  real list names different things. Sentences that differ in a word are left to the model (redoQuestion). */
+export function saidAgain(words: Word[], dropped: Set<number> = new Set()): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  for (let i = 0; i < words.length;) {
+    if (dropped.has(i)) { i++; continue; }
+    const [a, b] = sentenceAt(words, i, dropped);
+    if (b < words.length && !dropped.has(b) && tk(words[b]) === tk(words[a]) && ENDS.test(words[b - 1].w) && !BROKEN.test(words[b - 1].w)) {
+      const [c, d] = sentenceAt(words, b, dropped);
+      if (c === b && ENDS.test(words[d - 1].w) && !BROKEN.test(words[d - 1].w) && sameFrame(frameOf(words.slice(a, b)), frameOf(words.slice(c, d)))) out.push([a, b]);
+    }
+    i = Math.max(b, i + 1);
+  }
+  return mergeRanges(out);
+}
 /** What to ask a model so that only the LAST try of each thing stays (owner, Dec 9 2026: "go with their latest take
  *  per step"). The rules above only know a retry said in nearly the same words or visibly broken off; a step said
  *  again in other words ("choose if you-- the style of captions that you want. [stop] And once you're there, you're
@@ -354,7 +386,7 @@ export function redoQuestion(words: Word[], beats: TalkBeat[], from = 0): { syst
       "A creator filmed themselves talking through a short how-to in one go. When they slipped, they stopped and said it again, without stopping the camera. You are the editor's assistant: find every stretch that a LATER try replaces, so the video keeps only the last try of each thing.",
       "You get the steps the video covers, then their words, each with its number. [stop 1.2s] marks a silence. \"...\" or \"--\" at the end of a word means the transcriber heard the sentence break off.",
       "Mark a stretch to cut when one of these is true:\n1. They say a step, then after it say the same step again (in the same or in other words). Cut the earlier try, all of it.\n2. They start a sentence, break off, and start it again or go on to something else. Cut the broken-off start.\n3. They say they are redoing it (\"wait\", \"sorry\", \"let me say that again\"). Cut the try before it and those words.",
-      "Do NOT cut:\n- the last try of anything, ever;\n- a sentence that adds to a step (an explanation, an example, a detail) even if it names the step again;\n- lines built the same way that give different facts (\"this one pays 1,000 dollars\", \"this one pays 100 dollars\"): that is a list, every line stays;\n- a step that is simply said once, however clumsy.",
+      "Do NOT cut:\n- the last try of anything, ever;\n- a sentence that adds to a step (an explanation, an example, a detail) even if it names the step again;\n- a list: lines that name different things (\"the first one pays 1,000 dollars\", \"the second one pays 100 dollars\", or different names). But the very same sentence said again with only a figure or a word changed (\"this one pays 1,000 dollars per 1,000 views. This one pays 100 dollars per 1,000 views.\") is them correcting themselves: only the last one stays;\n- a step that is simply said once, however clumsy.",
       "Cutting something that was not a retry removes good content, and that is worse than leaving a slip in. When you are not sure, do not cut.",
       "Work in two passes. First, in `reading`, go through the words from the first to the last and note, with word numbers, every place where they stop and start over, break a sentence off, or say a step a second time; for each, say which words are the last try. A take with no slips is common: then say so. Second, list the cuts that follow from your reading.",
       "Each cut is whole clauses: `from` is the number of the first word of the abandoned try, `to` is the number of the first word that STAYS (the first word of the try that replaces it). The words from `from` up to `to` minus one are removed, so `to` is never past the start of the last try. In `why`, say in a few words which later words replace it. If nothing needs cutting, return an empty list.",
@@ -366,7 +398,8 @@ export function redoQuestion(words: Word[], beats: TalkBeat[], from = 0): { syst
 const numbersIn = (ws: Word[]) => ws.map((w) => w.w.replace(/[^0-9]/g, "")).filter(Boolean);
 /** Which of a model's proposed cuts are made. A cut is kept only when it is a whole stretch between two edges (a
  *  stop, or the end of a clause) inside one take, short, with talking after it in that take (there is a later try);
- *  when its figures all come again right after it (different figures are different facts: a list, not a retry);
+ *  when its figures all come again right after it, or what follows is the same sentence said again (other figures in
+ *  another sentence are other facts);
  *  when, with all the cuts made, every step that was heard is still heard; and when together they do not take more
  *  than a third of the words. Otherwise that cut, or all of them, is dropped: a slip left in beats good words lost. */
 export function redoCuts(words: Word[], beats: TalkBeat[], from: number, answers: Array<{ from: number; to: number }>, already: Array<[number, number]> = []): Array<[number, number]> {
@@ -377,7 +410,9 @@ export function redoCuts(words: Word[], beats: TalkBeat[], from: number, answers
     if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b <= a || b >= words.length || b - a > 45) continue;
     if (tk(words[a]) !== tk(words[b - 1]) || tk(words[b]) !== tk(words[a]) || !edge(a) || !edge(b)) continue;
     const mine = numbersIn(words.slice(a, b)), next = numbersIn(words.slice(b, b + (b - a) + 6));
-    if (mine.some((n) => { const k = next.indexOf(n); if (k < 0) return true; next.splice(k, 1); return false; })) continue;
+    // (figures that do not come again are other facts, unless what follows is the same sentence said again)
+    const [la, lb] = sentenceAt(words, b - 1), [na, nb] = sentenceAt(words, b), again = lb === b && na === b && sameFrame(frameOf(words.slice(la, lb)), frameOf(words.slice(na, nb)));
+    if (!again && mine.some((n) => { const k = next.indexOf(n); if (k < 0) return true; next.splice(k, 1); return false; })) continue;
     cuts.push([a, b]);
   }
   const setOf = (rs: Array<[number, number]>) => { const d = new Set<number>(); for (const [a, b] of [...already, ...rs]) for (let i = a; i < b; i++) d.add(i); return d; };

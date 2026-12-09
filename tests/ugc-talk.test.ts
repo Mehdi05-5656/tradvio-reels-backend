@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { beatQuestion, brokenOff, captionGroups, findBeats, keepSegs, mergeRanges, redoCuts, redoQuestion, lookFilter, lookGain, segFrames, takeCuts, mergeBeatAnswers, onVideo, restarts, strayWords, soundFilter, TALK, TALK_LOOKS, TALK_SOUNDS, talkLookOf, talkSoundOf, talkArgs, talkAss, talkGraph, talkLine, talkPlan, tidyWords, type TalkBeat, type Word } from "../src/ugc-talk.js";
+import { beatQuestion, brokenOff, saidAgain, captionGroups, findBeats, keepSegs, mergeRanges, redoCuts, redoQuestion, lookFilter, lookGain, segFrames, takeCuts, mergeBeatAnswers, onVideo, restarts, strayWords, soundFilter, TALK, TALK_LOOKS, TALK_SOUNDS, talkLookOf, talkSoundOf, talkArgs, talkAss, talkGraph, talkLine, talkPlan, tidyWords, type TalkBeat, type Word } from "../src/ugc-talk.js";
 import { levels, quietSpans } from "../src/ugc-quiet.js";
 
 // the owner's example (Dec 8 2026): its words as heard by the local transcriber, and the template's moments
@@ -306,8 +306,12 @@ test("a model's cuts are made only when safe: whole stretches, a later try after
   // the real retry: made
   assert.deepEqual(redoCuts(w, BEATS, 0, [{ from: style[0], to: style[1] }], broken), [style]);
   assert.equal(textOf(w, [style])[0], "And from there, choose if you-- the style of captions that you want.");
-  // a list is not a retry: lines built the same way with different figures all stay
-  assert.deepEqual(redoCuts(w, BEATS, 0, [{ from: i("This one pays 1,000"), to: i("This one pays 100") }, { from: i("This one pays 100"), to: i("This one pays 1 dollar") }], broken), []);
+  // the same sentence said again with another figure is them correcting themselves (owner, Dec 9 2026): made
+  const pays: Array<[number, number]> = [[i("This one pays 1,000"), i("This one pays 100")], [i("This one pays 100"), i("This one pays 1 dollar")]];
+  assert.deepEqual(redoCuts(w, BEATS, 0, pays.map(([from, to]) => ({ from, to })), broken), pays);
+  // a figure that does not come again, in a sentence that is not said again, is another fact: refused
+  const f = sayIt("It pays 1,000 dollars per 1,000 views. /1/ And it can go up to 5,000 dollars a month. /1/ Then comment clip.");
+  assert.deepEqual(redoCuts(f, BEATS, 0, [{ from: 0, to: idx(f, "And it can") }], []), []);
   // not a whole stretch (it starts or ends inside a clause), no words after it, not numbers: refused
   assert.deepEqual(redoCuts(w, BEATS, 0, [{ from: style[0] + 2, to: style[1] }, { from: style[0], to: style[1] + 2 }, { from: i("Comment the word"), to: w.length }, { from: 3.5, to: 9 } as any, { from: 9, to: 4 }], broken), []);
   // a cut that would lose a step is refused on its own; the good cut beside it is still made
@@ -320,20 +324,36 @@ test("a model's cuts are made only when safe: whole stretches, a later try after
   assert.deepEqual(redoCuts(m, BEATS, 0, [{ from: 0, to: 3 }, { from: 3, to: 7 }, { from: 7, to: 11 }], []), [], "11 of 22 words: nothing is cut");
 });
 
-test("with the cuts, the video says each thing once, each clip starts on the last try, and the three 'pays' lines stay", () => {
-  const w = sayIt(OWNER), style: [number, number] = [idx(w, "And from there, choose"), idx(w, "And once you're there,")], redos = mergeRanges([...brokenOff(w), style]);
+test("the same whole sentence said again, word for word or with another figure, keeps only the last one", () => {
+  const w = sayIt(OWNER);
+  assert.deepEqual(textOf(w, saidAgain(w)), ["This one pays 1,000 dollars per 1,000 views. This one pays 100 dollars per 1,000 views."]);
+  // word for word, with or without a stop
+  assert.deepEqual(textOf(sayIt("Then you join the campaign today. Then you join the campaign today. /1/ Comment clip."), saidAgain(sayIt("Then you join the campaign today. Then you join the campaign today. /1/ Comment clip."))), ["Then you join the campaign today."]);
+  // a list names different things; another word changed is the model's call; a short line said twice can be meant
+  assert.deepEqual(saidAgain(sayIt("The first one pays 1,000 dollars per 1,000 views. The second one pays 100 dollars per 1,000 views.")), []);
+  assert.deepEqual(saidAgain(sayIt("Then you click the blue button there. Then you click the red button there.")), []);
+  assert.deepEqual(saidAgain(sayIt("Comment clip. Comment clip. /1/ Do it now.")), []);
+  // not across two takes, not when the first one was broken off (that is brokenOff's), not over words already cut
+  const two = [...sayIt("This one pays 100 dollars per 1,000 views.").map((x) => ({ ...x, k: 0 })), ...sayIt("This one pays 1 dollar per 1,000 views.").map((x) => ({ ...x, k: 1 }))];
+  assert.deepEqual(saidAgain(two), []);
+  assert.deepEqual(saidAgain(sayIt("This one pays 100 dollars per... /1/ This one pays 1 dollar per 1,000 views.")), []);
+});
+
+test("with the cuts, the video says each thing once, each clip starts on the last try, and only the last 'pays' line stays", () => {
+  const w = sayIt(OWNER), style: [number, number] = [idx(w, "And from there, choose"), idx(w, "And once you're there,")], redos = mergeRanges([...brokenOff(w), ...saidAgain(w), style]);
   const skip = new Set<number>(); for (const [a, b] of redos) for (let k = a; k < b; k++) skip.add(k);
   const hits = findBeats(w, BEATS, 0, skip), plan = talkPlan(w, BEATS, hits, { takes: [w[w.length - 1].t1 + 1], redos });
-  assert.equal(plan.retakes, 3); assert.equal(plan.found, BEATS.length);
+  assert.equal(plan.retakes, 4); assert.equal(plan.found, BEATS.length);
   const styleAt = hits.find((h) => h.id === "style")!.word!;
   assert.ok(styleAt >= style[1], "the caption-style clip starts on the try that stays"); assert.equal(w.slice(styleAt, styleAt + 6).map((x) => x.w).join(" "), "you're gonna choose the caption style");
   const said = plan.captions.map((c) => c.text).join(" ");
   assert.ok(!/choose if you/.test(said) && !/gonna go\b/.test(said) && !/then you're and then/.test(said), said);
   assert.match(said, /with YouTube clipping of course you can clip whatever content they have there and then you're gonna pick any streamer/i);
   assert.match(said, /choose how many clips you want and once you're there from there you're gonna choose the caption style that you want and then Clone8 is gonna watch/i);
-  assert.equal((said.match(/this one pays/gi) ?? []).length, 3);
+  assert.equal((said.match(/this one pays/gi) ?? []).length, 1); assert.match(said, /this one pays 1 dollar per 1,000 views/i);
+  assert.equal(w[hits.find((h) => h.id === "pay")!.word!].w, "This"); assert.equal(hits.find((h) => h.id === "pay")!.word, idx(w, "This one pays 1 dollar"), "the pay step is found on the last try");
   // the same cut given twice (by the rule and by the model) is one cut
-  assert.equal(talkPlan(w, BEATS, hits, { takes: [w[w.length - 1].t1 + 1], redos: [...redos, ...brokenOff(w)] }).retakes, 3);
+  assert.equal(talkPlan(w, BEATS, hits, { takes: [w[w.length - 1].t1 + 1], redos: [...redos, ...brokenOff(w)] }).retakes, 4);
 });
 
 test("what the model is asked: the steps, every word with its number, the stops, the hook apart; its reading first, then cuts", () => {
@@ -341,5 +361,5 @@ test("what the model is asked: the steps, every word with its number, the stops,
   const q = redoQuestion(w, BEATS, hook.length);
   assert.match(q.user, /^STEPS, in order:\n- /); assert.match(q.user, /--- THE HOOK \(said before the steps\) ---\n0:I'm 1:gonna/); assert.match(q.user, new RegExp(`--- THE STEPS ---\\n${hook.length}:You're`));
   assert.match(q.user, /\[stop 2\.9s\] \d+:And \d+:then \d+:Clone8/); assert.match(q.user, /\d+:go\.\.\./);
-  assert.deepEqual(q.schema.required, ["reading", "cuts"]); assert.match(q.system, /worse than leaving a slip in/); assert.match(q.system, /that is a list, every line stays/);
+  assert.deepEqual(q.schema.required, ["reading", "cuts"]); assert.match(q.system, /worse than leaving a slip in/); assert.match(q.system, /only the last one stays/); assert.match(q.system, /lines that name different things/);
 });

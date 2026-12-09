@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { assFilter, serverMeasure } from "../src/studio-caption-video.js";
-import { brokenOff, findBeats, mergeRanges, talkArgs, talkAss, talkPlan, tidyWords, type TalkBeat, type Word } from "../src/ugc-talk.js";
+import { brokenOff, findBeats, mergeRanges, saidAgain, talkArgs, talkAss, talkPlan, tidyWords, type TalkBeat, type Word } from "../src/ugc-talk.js";
 import { askRedos } from "../src/ugc-talk-ai.js";
 import { takeQuiet } from "../src/ugc-quiet.js";
 import { takeLuma } from "../src/studio-ugc.js";
@@ -23,8 +23,9 @@ const words = tidyWords(takes.flatMap((t, k) => t.words.map((w) => ({ ...w, k })
 const hookN = takes.filter((t) => t.role === "hook").length, at = words.findIndex((w) => (w.k ?? 0) >= hookN), from = at < 0 ? words.length : at;
 const quiet = process.env.NO_QUIET ? [] : await Promise.all(takes.map((t) => takeQuiet(t.file, t.seconds)));
 console.log(`quiet stretches heard: ${quiet.map((q) => (q ? q.length : "none")).join(", ") || "not listened for"}`);
-// earlier tries a later one replaced: the plain rule, plus a model's with REDO=1 (needs ANTHROPIC_API_KEY; about $0.003 a call)
-const broken = brokenOff(words), asked = process.env.REDO === "1" ? await askRedos(words, beats, from, broken, { log: (l) => console.log(l) }) : null;
+// earlier tries a later one replaced: the plain rules, plus a model's with REDO=1 (needs ANTHROPIC_API_KEY; about $0.003 a call)
+// or cuts already known with REDOS='[[112,125],...]' (word numbers, as the server logs them: no call)
+const broken = mergeRanges([...brokenOff(words), ...saidAgain(words)]), asked = process.env.REDOS ? JSON.parse(process.env.REDOS) as Array<[number, number]> : process.env.REDO === "1" ? await askRedos(words, beats, from, broken, { log: (l) => console.log(l) }) : null;
 const redos = mergeRanges([...broken, ...(asked ?? [])]), skip = new Set<number>(); for (const [a, b] of redos) for (let i = a; i < b; i++) skip.add(i);
 for (const [a, b] of redos) console.log(`cut as an earlier try: "${words.slice(a, b).map((w) => w.w).join(" ")}"`);
 const hits = findBeats(words, beats, from, skip), plan = talkPlan(words, beats, hits, { takes: takes.map((t) => t.seconds), vocab: tpl.vocab, quiet, redos });

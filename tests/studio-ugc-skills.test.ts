@@ -76,7 +76,7 @@ function db(seed: Record<string, any[]>) {
     storage: { from: (bucket: string) => ({
       createSignedUrl: async (key: string) => ({ data: { signedUrl: `https://signed.example/${bucket}/${key}` }, error: null }),
       createSignedUrls: async (keys: string[]) => ({ data: keys.map((k) => ({ path: k, signedUrl: `https://signed.example/${bucket}/${k}` })), error: null }),
-      download: async () => ({ data: null, error: { message: "none" } }),
+      download: async (key: string) => { const u = [...uploads].reverse().find((x) => x.key === key && x.body); return u ? { data: { text: async () => u.body }, error: null } : { data: null, error: { message: "none" } }; },
       upload: async (key: string, body: Buffer, opt: any) => { uploads.push({ bucket, key, bytes: body.length, type: opt?.contentType, ...(key.includes("/ugc/talk/") ? { body: body.toString() } : {}) }); return { data: {}, error: null }; },
     }) },
   };
@@ -337,8 +337,8 @@ test("a talking template on the skill's page: its moments with their clips, one 
 });
 
 test("a talking take, made: heard once, every moment found, priced, the owner pays; the example's line and a silent take are refused first", async () => {
-  const s = db(talkSeed());
-  const c = await serve(s, CREATOR, { heard, moments: async (_w: any, _b: any, h: any) => h, redos: async () => null, quiet: async () => null, luma: async () => null }, false);
+  const s = db(talkSeed()); let measured = 0;
+  const c = await serve(s, CREATOR, { heard, moments: async (_w: any, _b: any, h: any) => h, redos: async () => null, quiet: async () => { measured++; return null; }, luma: async () => { measured++; return null; } }, false);
   try {
     const dry = await c.post("/api/studio/skills/clone8-clipping/make", { template_id: T2, take: { asset_id: TALKTAKE }, open_line: "nobody shows you this part", dry: true });
     assert.equal(dry.status, 200, JSON.stringify(dry.json)); assert.equal(dry.json.started, false); assert.equal(dry.json.credits, 20); assert.equal(dry.json.payer, "owner");
@@ -359,6 +359,14 @@ test("a talking take, made: heard once, every moment found, priced, the owner pa
     assert.ok(s.uploads.some((u) => u.key.startsWith(`${CREATOR}/ugc/talk/`)), "the reading is kept");
     // kept with the version of the cutting rules it was made by: a reading from before a rule changed is made again
     const kept = JSON.parse(String(s.uploads.filter((u) => u.key.startsWith(`${CREATOR}/ugc/talk/`)).pop()!.body)); assert.equal(kept.v, 5); assert.equal(kept.rules, TALK_RULES); assert.deepEqual(kept.redos, []); assert.equal(kept.redo_by, null);
+    // the kept reading is used as it is; one made under older rules is cut again from the words, but the take's
+    // picture and sound are not measured again (minutes on a 4K take): they do not depend on the rules
+    const talkUploads = () => s.uploads.filter((u) => u.key.startsWith(`${CREATOR}/ugc/talk/`));
+    assert.equal(talkUploads().length, 1, "read once for the four calls above"); assert.equal(measured, 2, "its sound and its brightness, once");
+    talkUploads()[0].body = JSON.stringify({ ...kept, rules: TALK_RULES - 1, lumas: [77], hits: [] });
+    const again = await c.post("/api/studio/skills/clone8-clipping/make", { template_id: T2, take: { asset_id: TALKTAKE }, dry: true });
+    assert.equal(again.json.quote.options.found, 12, "the steps are found again under today's rules"); assert.equal(measured, 2, "nothing measured again");
+    const remade = JSON.parse(String(talkUploads().pop()!.body)); assert.equal(talkUploads().length, 2); assert.equal(remade.rules, TALK_RULES); assert.deepEqual(remade.lumas, [77]);
   } finally { c.close(); }
   const quiet = db(talkSeed());
   const q = await serve(quiet, CREATOR, { heard: async () => [], quiet: async () => null, luma: async () => null }, false);
