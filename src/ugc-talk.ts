@@ -87,7 +87,7 @@ function clauseStart(words: Word[], i: number, floor: number): number {
   if (k > floor && /,$/.test(words[k - 1].w) && words[k].t0 - words[k - 1].t1 <= 0.3) {
     let j = k - 1;
     while (j > floor && k - j < 4 && !/[.!?,]$/.test(words[j - 1].w) && words[j].t0 - words[j - 1].t1 <= 0.3) j--;
-    if (j === 0 || j === floor || /[.!?]$/.test(words[j - 1].w) || words[j].t0 - words[j - 1].t1 > 0.3) k = j;
+    if (j === 0 || /[.!?]$/.test(words[j - 1].w) || words[j].t0 - words[j - 1].t1 > 0.3) k = j;
   }
   // "and ... Clone8 is gonna": a joining word left hanging before a breath is the end of the thought before
   if (k < i && JOINERS.has(plain(words[k].w)) && (words[k + 1].t0 - words[k].t1 >= 0.2 || words[k + 1].t0 - words[k].t0 >= 0.45)) k++;
