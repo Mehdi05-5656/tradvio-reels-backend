@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cleanShots, cleanStory, compileStoryPrompt, noEmoji, keepEmoji, layoutCaption, storyOverlay, emojiCode, STORY_EMOJI, planStories, realSpans, shotsToDrop, storiesOffered, storyExtraCredits, storyMusicUsd, storyOverlayAss, STORY_FORMAT, STORY_SYSTEM, labelShots, type RealShot } from "../src/studio-product-ads.js";
+import { cleanShots, cleanStory, compileStoryPrompt, noEmoji, keepEmoji, layoutCaption, storyOverlay, emojiCode, STORY_EMOJI, planStories, realSpans, shotsToDrop, storiesOffered, storyExtraCredits, storyMusicUsd, storyOverlayAss, STORY_FORMAT, STORY_SYSTEM, labelShots, storyCheck, type RealShot } from "../src/studio-product-ads.js";
 import { cleanRun, formatById, SHOP_FORMATS } from "../src/studio-tiktok-shop.js";
 import { MAX_PROMPT } from "../src/studio-instruments.js";
 import { creditValueFloor } from "../src/studio-pricing.js";
@@ -47,8 +47,8 @@ test("the story prompt: devices described, the product absent before its reveal,
   const v = cleanStory(raw, 15);
   const p = compileStoryPrompt(v, facts, 15, { cast: false, refs: 2 });
   assert.ok(p.length <= MAX_PROMPT, `${p.length}`);
-  assert.match(p, /infrared night vision/); assert.match(p, /not seen or not in use before its reveal/);
-  assert.match(p, /0\.0-3\.0s \(nightcam\)/); assert.match(p, /No text of any kind in the picture/);
+  assert.match(p, /infrared night vision/); assert.match(p, /It first appears at 5\.0 s; before that it is not in the picture at all/);
+  assert.match(p, /0\.0-3\.0s \(nightcam, before the product: it is nowhere in the picture\)/); assert.match(p, /5\.0-8\.5s \(pov\):/); assert.match(p, /No text of any kind in the picture/);
   // long plans are shortened, never cut past the limit
   const long = cleanStory({ ...raw, person: "x ".repeat(400), shots: raw.shots.map((s) => ({ ...s, shot: `${s.shot} `.repeat(6) })) }, 15);
   assert.ok(compileStoryPrompt(long, facts, 15, { cast: true, refs: 3 }).length <= MAX_PROMPT);
@@ -147,4 +147,13 @@ test("live job 5105b84e: captions and their emoji change on the same frame (time
   assert.equal(ov.emoji.find((e) => e.file === "2728")!.from, 11.2);
   const p = compileStoryPrompt(v, facts, 15, { cast: false, refs: 2 });
   assert.match(p, /No text of any kind in the picture/); assert.ok(p.length <= MAX_PROMPT);
+});
+
+test("a story's product check: from the shot labels; a story may end without the product; early showings counted", () => {
+  const v = cleanStory(raw, 15).story;
+  assert.deepEqual(storyCheck(null, v), { ok: null });
+  assert.deepEqual(storyCheck({ shots: [{ plan: 1, product: "absent" }, { plan: 3, product: "right" }, { plan: 5, product: "absent" }] }, v), { ok: true, problem: null });
+  assert.deepEqual(storyCheck({ shots: [{ plan: 1, product: "right" }, { plan: 2, product: "absent" }, { plan: 4, product: "right" }] }, v), { ok: true, problem: null, early: 1 });
+  assert.equal(storyCheck({ shots: [{ plan: 1, product: "absent" }, { plan: 3, product: "absent" }] }, v).problem, "The product is not seen after the problem");
+  assert.match(STORY_SYSTEM, /frame every problem shot on a part of the place where the product will not stand/);
 });

@@ -103,3 +103,25 @@ test("a face that did not come out clear: made once more without the video; a se
   assert.equal(await runInstrumentJob(b.sb, b.deps, b.job as any), "failed");
   assert.equal(b.rpc.find((x) => x.name === "studio_fail").args.p_reason, "shop_refused");
 });
+
+test("a story's product check is its shot labels, not the end frame; a music-only story is not listened to (live job ff398c2b)", async () => {
+  const make = async (sound: "music" | "real", shots: any[]) => {
+    const r = rig({ req_1: { status: "completed", video: { url: "https://cdn/s.mp4" } } });
+    const seen = { look: 0, speech: 0, story: 0 };
+    r.deps.finishLook = async () => { seen.look++; return { ok: false, problem: "The final frame shows only a cat" }; };
+    r.deps.shopSpeech = async () => { seen.speech++; return null; };
+    r.deps.finishStory = async () => { seen.story++; return { seconds: 15, shots }; };
+    const plan = { shots: [{ role: "problem" }, { role: "problem" }, { role: "fix" }, { role: "payoff" }] };
+    r.job.options = { ...r.job.options, inputs: { image_urls: [PRODUCT] }, shop: { params: { prompt: "story", duration: 15 }, variant: { story: { ...plan, sound } } } } as any;
+    assert.equal(await runInstrumentJob(r.sb, r.deps, r.job as any), "done");
+    return { seen, check: r.rpc.find((x) => x.name === "studio_complete").args.p_outputs[0].check, charged: r.rpc.find((x) => x.name === "studio_complete").args.p_credits_charged };
+  };
+  // ff398c2b's shape: the toy in the middle, the last shot on the cat alone
+  const a = await make("music", [{ plan: 1, product: "absent" }, { plan: 3, product: "right" }, { plan: 4, product: "absent" }]);
+  assert.deepEqual(a.seen, { look: 0, speech: 0, story: 1 });
+  assert.equal(a.check.ok, true); assert.equal(a.charged, 397);
+  const b = await make("real", [{ plan: 1, product: "right" }, { plan: 3, product: "wrong" }, { plan: 4, product: "right" }]);
+  assert.equal(b.seen.speech, 1, "real sound: stray words still replaced");
+  assert.equal(b.check.ok, false); assert.match(b.check.problem, /different in 1 shot/); assert.equal(b.check.early, 1);
+  assert.equal(b.charged, 397, "a story is never refunded on this check");
+});
