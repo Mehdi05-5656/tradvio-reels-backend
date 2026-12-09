@@ -10,7 +10,7 @@ import { creditValueFloor } from "../src/studio-pricing.js";
 import { hookPrompt, quickScreen, REFUSALS, HOOK_REALISM, HOOK_KEEP, HOOK_CATALOG, HOOK_KINDS, SURPRISE_KINDS, HOOK_WIDE, isWide, cleanKinds, ideasBrief, sceneOf } from "../src/clip-hook-rules.js";
 import { costUsd, credits, requestBody, routeFor, takeUsd, endpointOf } from "../src/clip-studio-engines.js";
 import { blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH, eventSpan, boxMorph, peopleCore, blockShifts, similarityOf, lineOver, similarityOverTake, finishHook, finishGraph, roomProbe } from "../src/clip-hook-finish.js";
-import { ClipHookError, cleanIdeas, clipCant, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, roomsReady, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS, clipTitle, askModel, LOOK_PATIENCE, LOOK_FAILED, HOOK_REFUSED, HOOK_ENGINE_NO, refusedMark, refusedOf } from "../src/studio-clip-hook.js";
+import { ClipHookError, cleanIdeas, clipCant, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, roomsReady, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS, clipTitle, askModel, LOOK_PATIENCE, LOOK_FAILED, HOOK_REFUSED, HOOK_ENGINE_NO, refusedMark, refusedOf, HOOK_OPENING, windowSeconds, openingArgs } from "../src/studio-clip-hook.js";
 
 const ENV = { STUDIO_CLIP_HOOKS_ENABLED: "true", HIGGSFIELD_API_KEY: "k", ANTHROPIC_API_KEY: "k" };
 
@@ -165,7 +165,7 @@ test("the quote: an instrument job at 95 credits; our own idea is sent as writte
   await assert.rejects(quoteClipHook(sb, UID, { asset_id: AID, event: idea.event }, PLANS, { admin: true, env: {} }), (e: any) => e.code === "hook_unknown");
 });
 
-function runFakes(o: { finish: Array<"ok" | "redrawn" | "no_event">; status?: string; /** what the engine answers for the 1st, 2nd... take it is sent (the rest come out) */ takes?: any[] }) {
+function runFakes(o: { finish: Array<"ok" | "redrawn" | "no_event">; status?: string; /** how long the opening that is sent came out, in seconds (3 unless said) */ opening?: number; /** what the engine answers for the 1st, 2nd... take it is sent (the rest come out) */ takes?: any[] }) {
   const calls: any = { hf: [] as string[], finish: 0, renew: [] as any[], fail: [] as any[], ran: 0 };
   let n = 0;
   const hooks = { renew: async (p: any) => { calls.renew.push(p); }, fail: async (code: string, retry: boolean) => { calls.fail.push({ code, retry }); return "failed"; },
@@ -173,7 +173,8 @@ function runFakes(o: { finish: Array<"ok" | "redrawn" | "no_event">; status?: st
       const k = Number(/\/requests\/r(\d+)\//.exec(path)?.[1]) - 1, own = o.takes?.[k];
       return { status: 200, body: own ?? { status: o.status ?? "completed", video: { url: "https://engine/take.mp4" } } }; } };
   const deps: any = { env: ENV, sleep: async () => undefined, log: () => undefined, fetch: async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(16) }),
-    run: async (args: string[]) => { calls.ran++; await writeFile(args.at(-1)!, "x"); }, probe: async () => ({ w: 720, h: 1280, fps: 30, seconds: 30, start: 0 }), audio: async () => true, cuts: async () => [],
+    run: async (args: string[]) => { calls.ran++; (calls.args ??= []).push(args); await writeFile(args.at(-1)!, "x"); },
+    probe: async (file: string) => (file.endsWith("base.mp4") ? { w: 720, h: 1280, fps: 30, seconds: o.opening ?? 3, vSeconds: o.opening ?? 3, start: 0 } : { w: 720, h: 1280, fps: 30, seconds: 30, start: 0 }), audio: async () => true, cuts: async () => [],
     finish: async (_b: string, _t: string, out: string) => { const r = o.finish[calls.finish++] ?? "ok"; if (r === "ok") { await writeFile(out, "x"); return { ok: true, stats: { patch_peak_pct: 8.5 } }; } return { ok: false, reason: r, stats: {} }; },
     sound: async () => Buffer.from("mp3"), gate: async (work: any) => work() };
   return { calls, hooks, deps };
@@ -253,6 +254,26 @@ test("a take the engine fails without a reason is sent once more (it is not bill
     assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "failed");
     assert.equal(f.calls.hf.filter((c: string) => c.startsWith("POST")).length, 1, JSON.stringify(body));
   }
+});
+test("the opening sent to the engine is 3 seconds to the frame: the window is cut longer, a short one is filled, and a short opening is never sent", async () => {
+  // Dec 8 2026: 89 frames (2.967 s) instead of 90 on every clip rendered with one picture laid over another (36.5 % of
+  // clips); the engine refuses anything under 3 s at once with a bare "Generation failed"
+  assert.equal(windowSeconds(3, 30), 3 + HOOK_OPENING.spare_s); assert.equal(windowSeconds(3, 3.2), 3.2, "never past the clip's own end"); assert.equal(windowSeconds(3, 0), 3 + HOOK_OPENING.spare_s);
+  const a = openingArgs("win.mp4", "base.mp4", 3, { w: 720, h: 1280 }), vf = a[a.indexOf("-vf") + 1];
+  assert.equal(a[a.indexOf("-t") + 1], "3"); assert.ok(a.indexOf("-t") > a.indexOf("-i"), "the length is cut on the way out, after the fill");
+  assert.match(vf, /^fps=30,tpad=stop_mode=clone:stop_duration=1,scale=720:1280/, "30 frames a second first, then the last frame held if the window is short");
+  // in a job: the window render covers the opening and the spare, the opening is cut from it
+  let { sb } = fakeSb(), f = runFakes({ finish: ["ok"] });
+  assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "done");
+  const win = f.calls.args.find((x: string[]) => String(x.at(-1)).endsWith("window.mp4"))!, base = f.calls.args.find((x: string[]) => String(x.at(-1)).endsWith("base.mp4"))!;
+  assert.equal(win[win.lastIndexOf("-t") + 1], String(3 + HOOK_OPENING.spare_s), "the window is the opening and a little more"); assert.equal(base[base.indexOf("-t") + 1], "3");
+  // an opening that still comes out short is not sent: the engine would refuse it, and the person would wait for nothing
+  ({ sb } = fakeSb()); f = runFakes({ finish: ["ok"], opening: 2.966667 });
+  assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "failed");
+  assert.equal(f.calls.hf.filter((c: string) => c.startsWith("POST")).length, 0, "nothing is sent to the engine");
+  // a frame's rounding is not "short"
+  ({ sb } = fakeSb()); f = runFakes({ finish: ["ok"], opening: 2.9999 });
+  assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "done");
 });
 test("a clip the engine will not work on says so before it is tried again: for a day, then a week once it has happened twice", () => {
   const now = Date.parse("2026-12-08T23:16:37Z"), asset = (probe: any) => ({ id: AID, kind: "video", status: "ready", object_key: "k", probe: { duration: 30, ...probe } }), project = { source_key: "s", source_expires_at: null };

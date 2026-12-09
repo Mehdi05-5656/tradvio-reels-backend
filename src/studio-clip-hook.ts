@@ -322,6 +322,21 @@ export function withHook(comp: CompositionDoc, o: { seconds: number; key: string
 export type MakeCtx = { user: string; job_id: string; created_at?: string; base: string; idem: string; input: HookInput; st: Record<string, any>;
   renew: (p: Record<string, any>) => Promise<void>; hf: Hooks["hf"] };
 export type MadeHook = { asset_id: string; output: Record<string, any> };
+/** The opening that is sent to the engine: exactly the route's seconds, to the frame.
+ *  Dec 8 2026 (docs/clipping-studio/HOOKS_AFTER.md, "The real cause"): one clip failed 5 takes of 5 with a bare
+ *  "Generation failed" inside ten seconds. Its opening was 89 frames (2.967 s), not 90. The engine's floor is 3.0 s
+ *  (its own documents; and proven both ways: a clip that worked, cut to 89 frames, was refused in 9 s; the failing
+ *  clip, filled to 90, came out). Why it was short: the server's ffmpeg (5.1) drops the last frame of any render that
+ *  lays one picture over another, and a clip with a "whole picture over a blurred background" stretch ANYWHERE in it
+ *  is rendered that way from its first frame. That is 906 of the 2,479 clips that could take a hook that day (36.5 %).
+ *  `spare_s`: how much longer than the opening the window is cut, so the frame that is lost is never one of ours. */
+export const HOOK_OPENING = { spare_s: 0.5, slack_s: 0.004 };
+/** How long the window is cut: the opening and a little more, never past the clip's own end. */
+export const windowSeconds = (S: number, clipSeconds: number): number => (clipSeconds > S ? Math.min(S + HOOK_OPENING.spare_s, clipSeconds) : S + HOOK_OPENING.spare_s);
+/** ffmpeg: the first S seconds of the window at 30 frames a second and the engine's size, picture only. A window that
+ *  is still short is filled by holding its last frame (tpad), so the file is never under S. */
+export const openingArgs = (win: string, out: string, S: number, size: { w: number; h: number }): string[] =>
+  ["-v", "error", "-nostdin", "-y", "-i", win, "-t", String(S), "-an", "-vf", `fps=30,tpad=stop_mode=clone:stop_duration=1,scale=${size.w}:${size.h}:flags=lanczos,setsar=1,format=yuv420p`, "-c:v", "libx264", "-preset", "medium", "-crf", "14", "-g", "15", "-movflags", "+faststart", out];
 /** One hook on one clip, start to finish: the opening rendered, the take made and checked (once more if refused), the
  *  sound, the whole clip rendered again, a new library file beside the clip. Throws a ClipHookError with the plain
  *  reason when it cannot be made; charges nothing itself. */
@@ -343,13 +358,20 @@ export async function makeHook(sb: SupabaseClient, deps: HookDeps, c: MakeCtx): 
       return facts;
     };
 
-    // 1. the clip's first seconds as the viewer sees them, without captions, at the size the engine works at
+    // 1. the clip's first seconds as the viewer sees them, without captions, at the size the engine works at.
+    // The opening must be S seconds to the frame: the engine refuses anything shorter at once, with a bare "Generation
+    // failed" (HOOK_OPENING above says how it came out a frame short for a third of all clips). So the window is cut a
+    // little longer than the opening, the opening is its first S seconds, a short window is filled by holding its last
+    // frame, and what comes out is measured before it is sent.
     await renew({ stage: "preparing", message: "Reading the clip" });
-    const L: EditLayer = { id: "hook", tool: "restyle" as any, lane: 1e9, from: 0, to: S, gen: { take: null, versions: [] } };
+    const L: EditLayer = { id: "hook", tool: "restyle" as any, lane: 1e9, from: 0, to: windowSeconds(S, clip.seconds), gen: { take: null, versions: [] } };
     const w = windowDoc(comp, L), facts = await factsFor(w), win = join(dir, "window.mp4"), baseFile = join(dir, "base.mp4");
     await run(compositionArgs({ ...w, media: comp.media }, facts, win, { level: -16 }).args, 3 * 60_000);
     const size = sendSize(comp.canvas.w, comp.canvas.h);
-    await run(["-v", "error", "-nostdin", "-y", "-i", win, "-t", String(S), "-an", "-vf", `fps=30,scale=${size.w}:${size.h}:flags=lanczos,setsar=1,format=yuv420p`, "-c:v", "libx264", "-preset", "medium", "-crf", "14", "-g", "15", "-movflags", "+faststart", baseFile], 2 * 60_000);
+    await run(openingArgs(win, baseFile, S, size), 2 * 60_000);
+    const sent = await (deps.probe ?? probeLocal)(baseFile), sentSeconds = Number(sent.vSeconds) || Number(sent.seconds) || 0;
+    log(`[clip-hook] opening ${JSON.stringify({ job: c.job_id, clip: o.asset_id, seconds: r3(sentSeconds), window: r3(L.to) })}`);
+    if (sentSeconds < S - HOOK_OPENING.slack_s) throw new Error(`clip-hook: the opening came out at ${sentSeconds.toFixed(3)} s, under the ${S} s the engine needs; it was not sent`);
     const cuts = await (deps.cuts ?? sceneCuts)(baseFile, S).catch(() => [] as number[]);
     if (cuts.length) throw new ClipHookError("hook_cut", `This clip changes shot at ${cuts[0].toFixed(1)} s. A hook needs the first ${S} seconds in one shot.`);
 
