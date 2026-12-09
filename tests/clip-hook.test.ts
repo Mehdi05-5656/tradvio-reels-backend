@@ -10,7 +10,7 @@ import { creditValueFloor } from "../src/studio-pricing.js";
 import { hookPrompt, quickScreen, REFUSALS, HOOK_REALISM, HOOK_KEEP, HOOK_CATALOG, HOOK_KINDS, SURPRISE_KINDS, HOOK_WIDE, isWide, cleanKinds, ideasBrief, sceneOf } from "../src/clip-hook-rules.js";
 import { costUsd, credits, requestBody, routeFor, takeUsd, endpointOf } from "../src/clip-studio-engines.js";
 import { blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH, eventSpan, boxMorph, peopleCore, blockShifts, similarityOf, lineOver, similarityOverTake, finishHook, finishGraph, roomProbe } from "../src/clip-hook-finish.js";
-import { ClipHookError, cleanIdeas, clipCant, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, roomsReady, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS, clipTitle, askModel, LOOK_PATIENCE, LOOK_FAILED, HOOK_REFUSED, HOOK_ENGINE_NO, refusedMark, refusedOf, HOOK_OPENING, windowSeconds, openingArgs } from "../src/studio-clip-hook.js";
+import { ClipHookError, cleanIdeas, clipCant, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, roomsReady, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS, clipTitle, askModel, LOOK_PATIENCE, LOOK_FAILED, HOOK_ENGINE_TWICE, HOOK_OPENING, windowSeconds, openingArgs } from "../src/studio-clip-hook.js";
 
 const ENV = { STUDIO_CLIP_HOOKS_ENABLED: "true", HIGGSFIELD_API_KEY: "k", ANTHROPIC_API_KEY: "k" };
 
@@ -230,18 +230,15 @@ test("a take the engine fails without a reason is sent once more (it is not bill
   assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "failed");
   assert.deepEqual(f.calls.fail, [{ code: "hook_engine_twice", retry: false }]); assert.equal(log.inserts.length, 0);
   assert.equal(f.calls.hf.filter((c: string) => c.startsWith("POST")).length, HOOK_LIMITS.tries, "never a third take");
-  // ... and the clip is marked (Dec 8 2026: one clip failed 5 takes of 5, two hooks, three jobs, and nothing remembered it)
-  assert.equal(log.updates.length, 1); assert.equal(log.updates[0].name, "studio_assets");
-  const mark = log.updates[0].row.probe.clip_hook_refused;
-  assert.equal(mark.times, 1); assert.equal(mark.job_id, "job1"); assert.equal(mark.request, "r2");
-  assert.ok(Math.abs(Date.parse(mark.until) - Date.parse(mark.at) - HOOK_REFUSED.first_hours * 3_600_000) < 1000, "a day the first time");
-  assert.equal(log.updates[0].row.probe.title, "Speed on the roof", "the rest of what is stored about the clip is kept");
-  // a take the check refused has used a try too: a reasonless failure on the second take ends the hook, and marks nothing
-  // (one engine failure is not two)
+  // ... and nothing is written on the clip: two failures with no reason are not proof that the engine cannot work on it
+  // (Dec 8 2026: a clip that failed 5 takes of 5 was about to be locked for a day; the cause was our own file, a frame short)
+  assert.equal(log.updates.length, 0);
+  // a take the check refused has used a try too: a reasonless failure on the second take ends the hook as a plain
+  // failure (one engine failure is not two)
   ({ sb, log } = fakeSb()); f = runFakes({ finish: ["redrawn"], takes: [undefined, NOREASON] });
   assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "failed"); assert.equal(f.calls.hf.filter((c: string) => c.startsWith("POST")).length, 2);
   assert.deepEqual(f.calls.fail, [{ code: "recast_failed", retry: false }]); assert.equal(log.updates.length, 0);
-  // the engine's queue timing out, twice or once before a reasonless failure, is the engine being busy: never a mark
+  // the engine's queue timing out, twice or once before a reasonless failure, is the engine being busy: a plain failure
   const BUSY = { status: "failed", error: "The request took too long, try again" };
   for (const takes of [[BUSY, BUSY], [BUSY, NOREASON], [NOREASON, BUSY]]) {
     ({ sb, log } = fakeSb()); f = runFakes({ finish: ["ok"], takes });
@@ -275,23 +272,11 @@ test("the opening sent to the engine is 3 seconds to the frame: the window is cu
   ({ sb } = fakeSb()); f = runFakes({ finish: ["ok"], opening: 2.9999 });
   assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "done");
 });
-test("a clip the engine will not work on says so before it is tried again: for a day, then a week once it has happened twice", () => {
-  const now = Date.parse("2026-12-08T23:16:37Z"), asset = (probe: any) => ({ id: AID, kind: "video", status: "ready", object_key: "k", probe: { duration: 30, ...probe } }), project = { source_key: "s", source_expires_at: null };
-  const first = refusedMark({ duration: 30 }, { job_id: "j1", request: "r2" }, now);
-  assert.deepEqual([first.times, first.until, first.job_id, first.request], [1, "2026-12-09T23:16:37.000Z", "j1", "r2"]);
-  // in force: the clip is refused with the reason and when it can be tried again, like any other clip that cannot take a hook
-  const no = clipCant(asset({ clip_hook_refused: first }), project, now + 60_000)!;
-  assert.equal(no.code, "hook_engine_no"); assert.match(no.message, /the engine failed on it twice, whatever the hook/); assert.match(no.message, /tried again in about 24 hours\.$/);
-  assert.match(clipCant(asset({ clip_hook_refused: first }), project, now + 23.5 * 3_600_000)!.message, /in about an hour\.$/);
-  // run out: the clip can be tried again, and the mark still counts
-  assert.equal(clipCant(asset({ clip_hook_refused: first }), project, now + 25 * 3_600_000), null);
-  assert.equal(refusedOf({ clip_hook_refused: first }, now + 25 * 3_600_000), null);
-  const second = refusedMark({ clip_hook_refused: first }, {}, now + 25 * 3_600_000);
-  assert.equal(second.times, 2); assert.equal(Date.parse(second.until) - Date.parse(second.at), HOOK_REFUSED.again_days * 86_400_000);
-  assert.match(clipCant(asset({ clip_hook_refused: second }), project, now + 26 * 3_600_000)!.message, /tried again in 7 days\.$/);
-  // what is always true of a clip is said first: a shot change at the start does not wait for a mark to run out
-  assert.equal(clipCant(asset({ cuts: [1.2], clip_hook_refused: first }), project, now)!.code, "hook_cut");
-  assert.ok(!/charged/i.test(HOOK_ENGINE_NO) && /Another hook will not help/.test(HOOK_ENGINE_NO), "the page adds 'Not charged.' itself");
+test("two engine failures with no reason: the outcome says what happened and that it can be tried again, and no clip is ever refused for it", () => {
+  assert.ok(/twice/.test(HOOK_ENGINE_TWICE) && /try it again/.test(HOOK_ENGINE_TWICE) && !/charged/i.test(HOOK_ENGINE_TWICE), "the page adds 'Not charged.' itself");
+  // whatever an earlier build may have left on a clip, it does not stop a hook
+  const asset = { id: AID, kind: "video", status: "ready", object_key: "k", probe: { duration: 30, clip_hook_refused: { at: "2026-12-08T23:16:37Z", until: "2099-01-01T00:00:00Z", times: 1 } } };
+  assert.equal(clipCant(asset, { source_key: "s", source_expires_at: null }), null);
 });
 test("a clip's name in a hook's outcome: its own title, else its file name without the ending", () => {
   assert.equal(clipTitle({ name: "speed-roof.mp4", probe: { title: "Speed on the roof" } }), "Speed on the roof");

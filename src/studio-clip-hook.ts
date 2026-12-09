@@ -131,34 +131,12 @@ export function clipCant(a: any, p: any, now: number = Date.now()): { code: stri
   if (seconds < HOOK_LIMITS.min_clip_seconds) return { code: "hook_too_short", message: `A hook needs a clip of at least ${HOOK_LIMITS.min_clip_seconds} seconds` };
   const firstCut = (Array.isArray(a.probe?.cuts) ? a.probe.cuts : []).map(Number).filter((t: number) => t > 0.2).sort((x: number, y: number) => x - y)[0];
   if (firstCut != null && firstCut < need + 0.2) return { code: "hook_cut", message: `This clip changes shot at ${firstCut.toFixed(1)} s. A hook needs the first ${need} seconds in one shot.` };
-  const refused = refusedOf(a.probe, now);
-  if (refused) return { code: "hook_engine_no", message: `A hook could not be made on this clip: the engine failed on it twice, whatever the hook. It can be tried again ${waitWords(Date.parse(refused.until) - now)}.` };
   return null;
 }
-// ---------------------------------------------------------------------------------------------------
-// A clip the engine will not work on
-// ---------------------------------------------------------------------------------------------------
-// Dec 8 2026 (docs/clipping-studio/HOOKS_AFTER.md, findings 11 and 14): one clip failed 5 takes of 5 at the engine,
-// with two different hooks, over three jobs, each "Generation failed" and no reason, while the same hooks came out on
-// the clip next to it. Nothing remembered it: the page went on offering a hook on that clip and said "something went
-// wrong on our side" each time. Now a hook whose TWO takes both fail that way leaves a mark on the clip
-// (probe.clip_hook_refused), and clipCant refuses the clip with the reason until the mark runs out, before any hold.
-// The mark runs out because the same failure has also been a passing fault of the engine (studio-recast.ts
-// isGenericFailure: Oct 31, two failures and then the same files went through): a day the first time, a week once it
-// has happened on a second occasion (which, with the first mark in force for a day, is at least a day later).
-// A failure with a reason, about our account, or the engine's queue timing out never marks a clip.
-export const HOOK_REFUSED = { first_hours: 24, again_days: 7 };
-export type HookRefused = { at: string; until: string; times: number; job_id?: string; request?: string };
-/** The mark in force on a clip, or null. */
-export const refusedOf = (probe: any, now: number = Date.now()): HookRefused | null => { const r = probe?.clip_hook_refused; return r && Date.parse(r.until) > now ? (r as HookRefused) : null; };
-/** The mark a clip gets now, given what its probe already holds. */
-export function refusedMark(probe: any, o: { job_id?: string; request?: string }, now: number = Date.now()): HookRefused {
-  const times = (Number(probe?.clip_hook_refused?.times) || 0) + 1, ms = times >= 2 ? HOOK_REFUSED.again_days * 86_400_000 : HOOK_REFUSED.first_hours * 3_600_000;
-  return { at: new Date(now).toISOString(), until: new Date(now + ms).toISOString(), times, ...(o.job_id ? { job_id: o.job_id } : {}), ...(o.request ? { request: o.request } : {}) };
-}
-const waitWords = (ms: number) => { const h = Math.max(1, Math.ceil(ms / 3_600_000)); return h <= 48 ? (h === 1 ? "in about an hour" : `in about ${h} hours`) : `in ${Math.ceil(h / 24)} days`; };
-/** Said in the hook's outcome when both takes failed at the engine with no reason. */
-export const HOOK_ENGINE_NO = "The engine could not work on this clip (it tried twice). Another hook will not help: pick another clip";
+/** Said in the hook's outcome when both takes failed at the engine and it gave no reason either time. It says what
+ *  happened and no more: on Dec 8 2026 such a pair was read as "the engine will not work on this clip" and the clip
+ *  was going to be locked for a day, when the cause was our own file, one frame short (HOOK_OPENING below). */
+export const HOOK_ENGINE_TWICE = "The engine failed on this clip twice and gave no reason. You can try it again";
 export async function loadClip(sb: SupabaseClient, u: string, assetId: unknown): Promise<Clip> {
   if (!UUID.test(String(assetId ?? ""))) throw new ClipHookError("hook_clip_not_found", "That clip is not in your library", 404);
   const a = await sb.from("studio_assets").select("id,user_id,kind,status,object_key,name,probe,collection_id").eq("id", assetId).eq("user_id", u).maybeSingle();
@@ -412,14 +390,11 @@ export async function makeHook(sb: SupabaseClient, deps: HookDeps, c: MakeCtx): 
           // hook to one such failure on its first take (docs/clipping-studio/HOOKS_AFTER.md).
           const ours = (status === "failed" || status === "error") && failureCode(q.body) === "recast_failed", noReason = ours && isGenericFailure(q.body);
           if (ours && attempt < HOOK_LIMITS.tries && (noReason || isTransientFailure(q.body))) { lost = noReason ? "engine_failed" : "engine_busy"; break; }
-          // The second take failed with no reason too, as the first did: the engine will not work on this clip's
-          // opening. The clip is marked, so that it says so before anyone tries it again (see HOOK_REFUSED), and the
-          // outcome says it plainly. Leaving the mark never fails the job.
+          // The second take failed with no reason too, as the first did. The outcome says so plainly, and it is logged
+          // with both requests so that a run of these can be looked into (the file we sent first: its frame count).
           if (noReason && (st.rejected ?? []).includes("engine_failed")) {
-            const mark = refusedMark(clip.asset.probe, { job_id: c.job_id, request: String(st.request) });
-            const up = await sb.from("studio_assets").update({ probe: { ...(clip.asset.probe ?? {}), clip_hook_refused: mark } }).eq("id", clip.asset.id).eq("user_id", u).then((r: any) => r, (e: any) => ({ error: e }));
-            log(`[clip-hook] clip refused ${JSON.stringify({ job: c.job_id, clip: o.asset_id, request: st.request, times: mark.times, until: mark.until, marked: !up?.error })}`);
-            throw new ClipHookError("hook_engine_twice", HOOK_ENGINE_NO, 422);   // tried and lost (clipCant's "hook_engine_no" is the clip refused before a try)
+            log(`[clip-hook] engine failed twice ${JSON.stringify({ job: c.job_id, clip: o.asset_id, request: st.request })}`);
+            throw new ClipHookError("hook_engine_twice", HOOK_ENGINE_TWICE, 422);
           }
           throw new RecastError("recast_failed", JSON.stringify(q.body).slice(0, 200));
         }
@@ -487,7 +462,7 @@ export async function makeHook(sb: SupabaseClient, deps: HookDeps, c: MakeCtx): 
     const pu = await sb.storage.from("studio-outputs").upload(posterKey, await readFile(still), { contentType: "image/jpeg", upsert: true });
     await sb.storage.from("studio-outputs").upload(`${base}/1.mp4`, buf, { contentType: "video/mp4", upsert: true });
     const ins = await sb.from("studio_assets").insert({ id: assetId, user_id: u, kind: "video", name: `${clip.title} (with hook).mp4`, object_key: key, bytes, status: "ready", collection_id: clip.asset.collection_id ?? null,
-      probe: { ...(clip.asset.probe ?? {}), clip_hook_refused: undefined, duration: r3(info.seconds), width: info.w, height: info.h, poster_key: pu.error ? undefined : posterKey, edited_from: { project_id: p.id, rev: p.composition_rev ?? 0, asset_id: clip.asset.id },
+      probe: { ...(clip.asset.probe ?? {}), duration: r3(info.seconds), width: info.w, height: info.h, poster_key: pu.error ? undefined : posterKey, edited_from: { project_id: p.id, rev: p.composition_rev ?? 0, asset_id: clip.asset.id },
         clip_hook: { job_id: c.job_id, event: o.event, seconds: S, engine: route.engine, patch_peak_pct: fin.stats.patch_peak_pct, ai_label: true } } });
     if (ins.error) { await sb.storage.from("studio-uploads").remove([key]).catch(() => undefined); throw ins.error; }
     const outputs = [{ index: 1, key: `${base}/1.mp4`, poster_key: pu.error ? null : posterKey, kind: "video", duration: r3(info.seconds), tool: "instrument", endpoint: HOOK_ENDPOINT, title: `${clip.title} (with hook)`, asset_id: assetId, source_asset: clip.asset.id }];
