@@ -86,21 +86,23 @@ test("the words: the person's own goal, one button to the plans, a way out, both
 });
 
 // a small stand-in for the two tables, the jobs table and the sign-in directory
-function fakeDb(customers: NudgeCustomer[], opts: { emails?: Record<string, string>; jobs?: string[]; nudges?: any[]; onClaim?: (u: string) => void } = {}) {
+function fakeDb(customers: NudgeCustomer[], opts: { emails?: Record<string, string>; jobs?: string[]; nudges?: any[]; onClaim?: (u: string) => void; /** the most rows one read returns, as the live API does (1,000) */ cap?: number } = {}) {
   const nudges: any[] = [...(opts.nudges ?? [])];
+  const seen = { claims: 0 };
   let seq = 0;
   const from = (table: string) => {
     const st: any = { filters: [] as Array<(r: any) => boolean>, op: "select", payload: null, head: false };
     const rowsOf = () => (table === "studio_customers" ? customers : table === "studio_nudges" ? nudges : (opts.jobs ?? []).map((u) => ({ id: `j-${u}`, user_id: u })));
     const run = () => {
       if (table === "studio_nudges" && st.op === "insert") {
+        seen.claims++;
         if (nudges.some((r) => r.user_id === st.payload.user_id && r.step === st.payload.step)) return { data: null, error: { code: "23505", message: "duplicate key" } };
         opts.onClaim?.(st.payload.user_id);
         const row = { id: `n${++seq}`, created_at: NOW.toISOString(), sent_at: null, ...st.payload }; nudges.push(row); return { data: row, error: null };
       }
       const hit = rowsOf().filter((r: any) => st.filters.every((f: any) => f(r)));
       if (st.op === "update") { for (const r of hit) Object.assign(r, st.payload); return { data: null, error: null }; }
-      return st.head ? { data: null, count: hit.length, error: null } : { data: hit, error: null };
+      return st.head ? { data: null, count: hit.length, error: null } : { data: opts.cap ? hit.slice(0, opts.cap) : hit, error: null };
     };
     const q: any = {
       select: (_c?: string, o?: any) => { if (o?.head) st.head = true; return q; },
@@ -116,7 +118,7 @@ function fakeDb(customers: NudgeCustomer[], opts: { emails?: Record<string, stri
     return q;
   };
   const sb: any = { from, auth: { admin: { getUserById: async (id: string) => ({ data: { user: { email: opts.emails?.[id] ?? `p${id.slice(-3)}@synthetic.invalid` } } }) } } };
-  return { sb, nudges };
+  return { sb, nudges, seen };
 }
 function fakeResend(status = 200) {
   const sent: any[] = [];
@@ -173,4 +175,16 @@ test("version 4: the email names the tool they picked under their goal", async (
   assert.ok(!isClipper({ version: 4, goal: "earn", goals: ["earn"], wants: ["stories"] }), "paid for views with stories is not a clipper");
   assert.ok(isClipper({ version: 4, goal: "earn", goals: ["earn"], wants: ["live_streams"] }));
   assert.ok(isClipper({ goal: "earn", goals: ["earn"] }), "a version-3 earn answer still counts");
+});
+
+test("with more claimed steps than one read returns, a pass still sees its own people's: no claim is tried twice and the second email goes out", async () => {
+  // live, Dec 9 2026: 7,021 rows, one read returned the 1,000 oldest, so every pass tried about 900 claims it had made
+  const others = Array.from({ length: 1200 }, (_, i) => ({ id: `x${i}`, user_id: U(5000 + i), step: "plan_30m", status: "sent", created_at: ago(60 * 24 * 20), sent_at: ago(60 * 24 * 20) }));
+  const mine = [1, 2, 3].map((i) => ({ id: `m${i}`, user_id: U(i), step: "plan_30m", status: "sent", created_at: ago(60 * 25), sent_at: ago(60 * 25) }));
+  const db = fakeDb([cust(1, 60 * 26), cust(2, 60 * 26), cust(3, 60 * 26)], { nudges: [...others, ...mine], cap: 1000 });
+  const r = fakeResend();
+  assert.deepEqual(await nudgesTick(db.sb, { env: ENV, fetch: r.fetchFn, now: () => NOW }), { sent: 1, skipped: 0, failed: 0, waiting: 3 });
+  assert.equal(db.seen.claims, 1, "one claim, for the one email this pass may send");
+  assert.equal(db.nudges.filter((n) => n.step === "plan_day1" && n.status === "sent").length, 1);
+  assert.equal(r.sent.length, 1);
 });

@@ -24,6 +24,8 @@ export const FIRST_AFTER_MS = 30 * 60_000;
 export const SECOND_AFTER_MS = 24 * 3600_000;
 /** People who signed up longer ago than this are left alone. */
 export const MAX_AGE_MS = 60 * 86400_000;
+/** People asked about in one read of their claimed steps: two steps each, so a read stays far under the API's 1,000 rows. */
+const CLAIMS_PER_READ = 100;
 const EUROPE = new Set("AT BE BG HR CY CZ DK EE FI FR DE GR HU IE IT LV LT LU MT NL PL PT RO SK SI ES SE IS LI NO GB CH".split(" "));
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const n = (x: number) => new Intl.NumberFormat("en-US").format(Math.round(x));
@@ -189,9 +191,17 @@ export async function nudgesTick(sb: SupabaseClient, deps: NudgeDeps = {}, perTi
   let room = Math.min(perTick, maxPerHour(env) - (hour.count ?? 0));
   const custs = await sb.from("studio_customers").select("user_id,status,created_at,onboarding,country,email_opt_out,owner_pass,stripe_subscription_id").eq("status", "none").gte("created_at", new Date(now.getTime() - MAX_AGE_MS).toISOString()).order("created_at", { ascending: false }).limit(1000);
   if (custs.error) throw custs.error;
-  const rows = await sb.from("studio_nudges").select("user_id,step,status,created_at,sent_at").gte("created_at", new Date(now.getTime() - MAX_AGE_MS - 2 * 86400_000).toISOString()).limit(5000);
-  if (rows.error) throw rows.error;
-  const due = dueNudges((custs.data ?? []) as NudgeCustomer[], (rows.data ?? []) as NudgeRow[], now, env);
+  // The steps already claimed for these people, asked for by person and in small groups. One read of the whole table
+  // returned the API's 1,000 oldest rows only (Dec 9 2026, 7,021 rows): every pass then tried about 900 claims it had
+  // already made (a duplicate-key error each, 14 a second all day) and never saw a first email to follow with the second.
+  const ids = [...new Set(((custs.data ?? []) as NudgeCustomer[]).map((c) => c.user_id).filter((id) => UUID_RE.test(id)))];
+  const rows: NudgeRow[] = [];
+  for (let i = 0; i < ids.length; i += CLAIMS_PER_READ) {
+    const r = await sb.from("studio_nudges").select("user_id,step,status,created_at,sent_at").in("user_id", ids.slice(i, i + CLAIMS_PER_READ)).limit(1000);
+    if (r.error) throw r.error;
+    rows.push(...((r.data ?? []) as NudgeRow[]));
+  }
+  const due = dueNudges((custs.data ?? []) as NudgeCustomer[], rows, now, env);
   out.waiting = due.length;
   for (const d of due) {
     if (room <= 0) break;
