@@ -332,7 +332,7 @@ test("a talking template on the skill's page: its moments with their clips, one 
   const t = v.templates.find((x: any) => x.id === T2);
   assert.equal(t.layout, "talk"); assert.equal(t.ready, true); assert.equal(t.parts.hook, null); assert.equal(t.talk.beats.length, 12);
   assert.match(t.talk.beats[0].clip.src, /signed\.example.*clips\/site\.mp4/); assert.equal(t.talk.beats.at(-1).end, true); assert.equal(t.talk.beats.at(-1).clip, null);
-  assert.equal(t.talk.open_line, "deleting in 12 hours!!"); assert.equal(t.talk.look, "night"); assert.equal(t.talk.look_spec.target, 56); assert.equal(v.templates.find((x: any) => x.id === T1).layout, "stopwatch");
+  assert.equal(t.talk.open_line, "deleting in 12 hours!!"); assert.equal(t.talk.look, "night"); assert.equal(t.talk.sound, "headset"); assert.equal(t.talk.look_spec.target, 56); assert.equal(v.templates.find((x: any) => x.id === T1).layout, "stopwatch");
 });
 
 test("a talking take, made: heard once, every moment found, priced, the owner pays; the example's line and a silent take are refused first", async () => {
@@ -350,8 +350,11 @@ test("a talking take, made: heard once, every moment found, priced, the owner pa
     const call = s.rpc.find((x) => x.name === "studio_create_skill_job")!;
     assert.equal(call.args.p_asset, TALKTAKE); assert.equal(call.args.p_options.layout, "talk"); assert.equal(call.args.p_options.take.asset_id, TALKTAKE); assert.deepEqual(call.args.p_options.talk.body, [TALKTAKE]); assert.equal(call.args.p_options.talk.hook, null);
     assert.equal(call.args.p_options.talk.look, "night", "the template's look, unless the creator turned it off");
+    assert.equal(call.args.p_options.talk.sound, "headset", "and the template's sound");
     const plainLook = await c.post("/api/studio/skills/clone8-clipping/make", { template_id: T2, take: { asset_id: TALKTAKE }, look: "none", dry: true });
-    assert.equal(plainLook.json.quote.options.talk.look, "none"); assert.deepEqual(call.args.p_options.hook_text, ["nobody shows you this part"]);
+    assert.equal(plainLook.json.quote.options.talk.look, "none"); assert.equal(plainLook.json.quote.options.talk.sound, "headset", "each is its own switch");
+    const plainSound = await c.post("/api/studio/skills/clone8-clipping/make", { template_id: T2, take: { asset_id: TALKTAKE }, sound: "none", dry: true });
+    assert.equal(plainSound.json.quote.options.talk.sound, "none"); assert.equal(plainSound.json.quote.options.talk.look, "night"); assert.deepEqual(call.args.p_options.hook_text, ["nobody shows you this part"]);
     assert.ok(s.uploads.some((u) => u.key.startsWith(`${CREATOR}/ugc/talk/`)), "the reading is kept");
   } finally { c.close(); }
   const quiet = db(talkSeed());
@@ -376,6 +379,7 @@ test("a talking job: the take and its ten clips in one render, the closing line,
   assert.equal(args.filter((a) => /signed\.example\/studio-outputs\/ugc\/skills\/.*\/clips\//.test(a)).length, 10);
   assert.equal(args[args.indexOf("-frames:v") + 1], "1279");
   assert.match(args[args.indexOf("-filter_complex") + 1], /colorchannelmixer=rr=0\.8.*\*0\.377/, "the night look, darkened for this take's brightness (130)");
+  assert.match(args[args.indexOf("-filter_complex") + 1], /lowshelf=f=280:g=-13.*anoisesrc.*asoftclip=type=tanh,aresample=11800/, "the headset sound on the voice");
   assert.match(ass, /nobody shows you this part/); assert.match(ass, /comment "clip"/);
   const done = s.rpc.find((r) => r.name === "studio_complete")!;
   assert.equal(done.args.p_credits_charged, 20); assert.equal(done.args.p_outputs[0].layout, "talk"); assert.equal(done.args.p_outputs[0].duration, 42.633, "1,279 whole frames"); assert.equal(done.args.p_outputs[0].moments, 12);

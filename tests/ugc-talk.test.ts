@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { beatQuestion, captionGroups, findBeats, keepSegs, lookFilter, lookGain, segFrames, takeCuts, mergeBeatAnswers, onVideo, restarts, strayWords, TALK, TALK_LOOKS, talkLookOf, talkArgs, talkAss, talkGraph, talkLine, talkPlan, tidyWords, type TalkBeat, type Word } from "../src/ugc-talk.js";
+import { beatQuestion, captionGroups, findBeats, keepSegs, lookFilter, lookGain, segFrames, takeCuts, mergeBeatAnswers, onVideo, restarts, strayWords, soundFilter, TALK, TALK_LOOKS, TALK_SOUNDS, talkLookOf, talkSoundOf, talkArgs, talkAss, talkGraph, talkLine, talkPlan, tidyWords, type TalkBeat, type Word } from "../src/ugc-talk.js";
 import { levels, quietSpans } from "../src/ugc-quiet.js";
 
 // the owner's example (Dec 8 2026): its words as heard by the local transcriber, and the template's moments
@@ -219,6 +219,22 @@ test("the night look: every take is darkened to the same level from its own brig
   assert.ok(!/gblur|vignette|noise=/.test(off), "no look, nothing added");
   assert.equal((on.match(/gblur/g) ?? []).length, 1, "the clips and the text are never touched");
   assert.ok(on.indexOf("vignette") < on.indexOf("overlay=202:"), "the clip goes over the finished creator picture");
+});
+
+// ------------------------------------------------------------------ the sound on the creator's voice
+test("the headset sound: plain filters on the joined voice, levelled first, hiss mixed in, a phone line's cut-off; off leaves the sound as it was", () => {
+  const w = [...W("one two three four five six seven eight", 2)], beats: TalkBeat[] = [{ id: "a", name: "A", say: "", keys: ["three"], clip: { src: "a.mp4", w: 676, h: 300, seconds: 2 } }];
+  const plan = talkPlan(w, beats, findBeats(w, beats), { takes: [8] });
+  const base = { takes: [{ file: "t.mov", size: { w: 1920, h: 1080 }, fps: 30, hasAudio: true, luma: 130 }], plan, assFilter: "ass=t.ass", target: "o.mp4" };
+  const on = talkGraph({ ...base, sound: "headset" }), off = talkGraph(base);
+  const audio = on.slice(on.indexOf("concat=n=1:v=0:a=1"));
+  assert.match(audio, /^concat=n=1:v=0:a=1,atrim=end=[\d.]+,apad=whole_dur=[\d.]+,loudnorm=I=-20:TP=-3:LRA=11,aresample=48000,highpass=f=70,lowshelf=f=280:g=-13,equalizer=f=3300:t=q:w=0\.8:g=9,equalizer=f=5200:t=q:w=1\.4:g=5,volume=2\.5\[vx\];/, "on the voice after the cuts are joined, levelled before it is pushed");
+  assert.match(audio, /anoisesrc=color=pink:sample_rate=48000:amplitude=0\.025:duration=[\d.]+\[hs\];\[vx\]\[hs\]amix=inputs=2:normalize=0:duration=first,asoftclip=type=tanh,aresample=11800,aresample=48000,loudnorm=I=-16:TP=-1\.5:LRA=11,aresample=48000\[a\]$/, "hiss as long as the video, then the clip, the cut-off, and the usual loudness");
+  assert.ok(!/anoisesrc|asoftclip|lowshelf/.test(off), "no sound chosen, nothing added"); assert.match(off, /apad=whole_dur=[\d.]+,loudnorm=I=-16:TP=-1\.5:LRA=11,aresample=48000\[a\]$/);
+  // the same pieces of the take are kept either way: the sound never moves a cut
+  assert.equal(on.slice(0, on.indexOf("concat=n=1:v=0:a=1")), off.slice(0, off.indexOf("concat=n=1:v=0:a=1")));
+  assert.equal(soundFilter(null), null); assert.equal(talkSoundOf("headset"), "headset"); assert.equal(talkSoundOf("none"), null); assert.equal(talkSoundOf("radio"), null);
+  assert.ok(TALK_SOUNDS.headset.band_hz / 2 < 6000, "nothing above about 6 kHz, like the example");
 });
 
 test("many cuts do not move the lips: each stretch is whole frames, so picture and sound never drift apart", () => {
