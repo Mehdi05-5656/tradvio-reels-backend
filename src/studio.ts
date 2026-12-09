@@ -1374,7 +1374,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
         if (body.options.shop?.format === "story" && !storiesOffered(env, !!o.owner)) throw new StudioError("tool_unknown", "That tool is not offered", 404); // studio-product-ads.ts
         const l = await shopQuoteRequest(sb, u, body.options, { env, log });
         const q: InstrumentQuote = await quoteInstrument({ env, log }, PLANS, l.req, resolveAssets(sb, u), { preview: true });
-        if (l.run.format === "story") q.credits += storyExtraCredits(PLANS, l.run.seconds); // the story's music bed
+        if (l.run.format === "story") q.credits += storyExtraCredits(PLANS, l.run.seconds, (l.run.variant as any).story?.sound === "real"); // the story's music, Claude, and a sound bed when it keeps its own sound
         const { params: _full, ...rest } = q.options;
         q.options = { ...rest, ...l.keep } as any;
         // a video made without the reference after a refusal costs the person what one without it costs (never more)

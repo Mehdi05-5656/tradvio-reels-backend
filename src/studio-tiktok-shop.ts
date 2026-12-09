@@ -629,7 +629,8 @@ export async function shopQuoteRequest(sb: SupabaseClient, u: string, options: a
   const line = covered ? placeholderLine(!!run.cast) : null;
   const body = format.id === "story" ? compileStoryPrompt(run.variant as StoryVariant, facts, run.seconds, { cast: !!run.cast, refs: refs.length }) : compilePrompt(run.variant, facts, format, run.seconds, { ...shape, withVideo: !!inputs.video_urls }, line ? MAX_PROMPT - line.length - 2 : MAX_PROMPT);
   const prompt = line ? `${line}\n\n${body}` : body;
-  const params = { prompt, duration: run.seconds, resolution: quality.resolution, aspect_ratio: "9:16", generate_audio: true };
+  // a music-only story (studio-product-ads.ts) asks for no sound: nothing stray to replace, our music goes on after
+  const params = { prompt, duration: run.seconds, resolution: quality.resolution, aspect_ratio: "9:16", generate_audio: format.id === "story" ? (run.variant as StoryVariant).story?.sound === "real" : true };
   // the same video without the reference, ready for the rare refusal (the runner sends it once, studio-instruments.ts)
   const fallback_params = inputs.video_urls ? { ...params, prompt: compilePrompt(run.variant, facts, format, run.seconds, { ...shape, withVideo: false }) } : undefined;
   return {
@@ -810,7 +811,7 @@ export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, pla
     try {
       const admin = await isStudioAdmin(req, sbFn(), env);
       const prices = SHOP_QUALITIES.map((q) => ({ id: q.id, title: q.title, line: q.line, resolution: q.resolution, credits: Object.fromEntries(SHOP_SECONDS.map((s) => [s, shopPrice(plans, q, s, false, env).credits])), closer: Object.fromEntries(SHOP_SECONDS.map((s) => [s, shopPrice(plans, q, s, true, env).credits])) }));
-      const stories = storiesOffered(env, admin) ? [STORY_FORMAT].map(({ recipe: _r, ...f }) => ({ ...f, extra_credits: Object.fromEntries(SHOP_SECONDS.map((s) => [s, storyExtraCredits(plans, s)])) })) : []; // studio-product-ads.ts
+      const stories = storiesOffered(env, admin) ? [STORY_FORMAT].map(({ recipe: _r, ...f }) => ({ ...f, extra_credits: Object.fromEntries(SHOP_SECONDS.map((s) => [s, storyExtraCredits(plans, s, false)])), extra_credits_real: Object.fromEntries(SHOP_SECONDS.map((s) => [s, storyExtraCredits(plans, s, true)])) })) : []; // studio-product-ads.ts
       res.json({ formats: [...SHOP_FORMATS.map(({ recipe: _r, ...f }) => f), ...stories], qualities: prices, seconds: SHOP_SECONDS, default_quality: "standard", limits: SHOP_LIMITS,
         cast: castFor({ admin }).filter((c) => !!c.image).map(publicCast) });
     } catch (e) { fail(res, e); }
