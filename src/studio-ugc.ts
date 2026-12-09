@@ -37,6 +37,7 @@ import { usableSpan, type Span } from "./ugc-span.js";
 import { bodySeconds, faceFrame, fitBody, fitTemplate, HOOK_IDEAL_S, resolveTalk, resolveTemplate, UGC_BUCKET, type BodyFit, type BodyLine, UGC_TEMPLATES, type SkillTemplateRow, type TalkTemplate, type UgcTemplateFull } from "./studio-ugc-templates.js";
 import { findBeats, TALK, talkArgs, talkAss, talkLine, talkPlan, tidyWords, type BeatHit, type TalkBeat, type TalkPlan, type Word } from "./ugc-talk.js";
 import { askBeats } from "./ugc-talk-ai.js";
+import { takeQuiet, type Quiet } from "./ugc-quiet.js";
 
 type Env = Record<string, string | undefined>;
 export class UgcError extends ClipsError {}
@@ -111,6 +112,8 @@ export type UgcDeps = ClipsDeps & {
   heard?: (u: string, assetId: string) => Promise<Array<{ text: string; start: number; end: number }>>;
   /** the moments of a talking template the word search missed, found by meaning (ugc-talk-ai.ts); swappable in tests */
   moments?: (words: Word[], beats: TalkBeat[], hits: BeatHit[], from: number) => Promise<BeatHit[]>;
+  /** a take's quiet stretches, from its sound (ugc-quiet.ts); swappable in tests */
+  quiet?: (url: string, seconds: number) => Promise<Quiet[] | null>;
   /** the checks on the finished file; null skips them (tests with a fake render) */
   verify?: ((file: string) => Promise<{ frames: number; leak: { ok: boolean; countin: number; end: number } }>) | null;
 };
@@ -311,7 +314,7 @@ async function allowedLines(sb: SupabaseClient, templateId: string): Promise<str
 // pause makes one file per step). Everything is joined in order, silences and false starts cut.
 // ---------------------------------------------------------------------------------------------------
 export type TalkTakeRead = { asset_id: string; name: string; seconds: number; w: number; h: number; face_y: number | null; role: "hook" | "body"; object_key: string };
-export type TalkRead = { takes: TalkTakeRead[]; words: Word[]; hits: BeatHit[]; /** the first word of the body */ from: number; cached: boolean };
+export type TalkRead = { takes: TalkTakeRead[]; words: Word[]; hits: BeatHit[]; /** the first word of the body */ from: number; /** each take's quiet stretches, from its sound (null: not heard) */ quiet: Array<Quiet[] | null>; cached: boolean };
 export const TALK_BODY_CLIPS_MAX = 12;
 /** The takes a request names: the hook's (optional) and the body's, in the order filmed. */
 export function talkTakeIds(o: any): { hook: string | null; body: string[] } {
@@ -331,46 +334,52 @@ export async function readTalk(sb: SupabaseClient, deps: UgcDeps, u: string, ids
   const sig = createHash("sha1").update(`${order.map((x) => `${x.role}:${x.id}`).join("|")}|${tt.id}|${tt.beats.map((b) => b.id).join(",")}`).digest("hex").slice(0, 24), key = `${u}/ugc/talk/${sig}.txt`;
   const meta = (faces: Array<number | null>): TalkTakeRead[] => assets.map((a, k) => ({ asset_id: a.id, name: String(a.name ?? ""), seconds: Number(a.probe?.duration) || 0, w: Number(a.probe?.width) || 0, h: Number(a.probe?.height) || 0, face_y: faces[k] ?? null, role: order[k].role, object_key: a.object_key }));
   const kept = await sb.storage.from(UGC_BUCKET).download(key).catch(() => null);
-  if (kept && !kept.error && kept.data) { try { const d = JSON.parse(await kept.data.text()); if (d?.v === 2 && Array.isArray(d.words) && Array.isArray(d.hits)) return { takes: meta(d.faces ?? []), words: d.words, hits: d.hits, from: Number(d.from) || 0, cached: true }; } catch { /* read again */ } }
-  const words: Word[] = [], faces: Array<number | null> = [];
+  if (kept && !kept.error && kept.data) { try { const d = JSON.parse(await kept.data.text()); if (d?.v === 3 && Array.isArray(d.words) && Array.isArray(d.hits)) return { takes: meta(d.faces ?? []), words: d.words, hits: d.hits, from: Number(d.from) || 0, quiet: Array.isArray(d.quiet) ? d.quiet : [], cached: true }; } catch { /* read again */ } }
+  const words: Word[] = [], faces: Array<number | null> = [], quiet: Array<Quiet[] | null> = [];
   for (let k = 0; k < assets.length; k++) {
     const a = assets[k], seconds = Number(a.probe?.duration) || 0;
     if (!(seconds > 0)) throw new UgcError("asset_not_inspected", "The video is still being checked", 409);
     if (seconds > TALK.limits.take_max_s) throw new UgcError("ugc_take_too_long", `A take for this template can be up to ${TALK.limits.take_max_s / 60} minutes long`);
     const heard = deps.heard ? await deps.heard(u, a.id) : docWords(await wordsFor(sb, deps, u, a.id));
     for (const w of heard) words.push({ w: w.text, t0: round2(w.start), t1: round2(w.end), k });
+    // where the take is really quiet: the dead space is cut there (they stop to read the next step, then go on)
+    let url = "";
+    try { url = await signed(sb, a.object_key); quiet.push(heard.length ? await (deps.quiet ? deps.quiet(url, seconds) : takeQuiet(url, seconds)) : null); } catch { quiet.push(null); }
     // an upright take is cut to the wide box around the face
     let face: number | null = null;
     const w = Number(a.probe?.width) || 0, h = Number(a.probe?.height) || 0;
-    if (h > w && w > 0) { try { const url = await signed(sb, a.object_key); face = (await (deps.span ? deps.span(url, seconds) : usableSpan(url, seconds, { env: deps.env, log: deps.log, user: u }))).face_y ?? null; } catch { /* centred */ } }
+    if (h > w && w > 0 && url) { try { face = (await (deps.span ? deps.span(url, seconds) : usableSpan(url, seconds, { env: deps.env, log: deps.log, user: u }))).face_y ?? null; } catch { /* centred */ } }
     faces.push(face);
   }
   const tidy = tidyWords(words, tt.vocab), hookK = ids.hook ? 1 : 0, at = tidy.findIndex((w) => (w.k ?? 0) >= hookK), from = at < 0 ? tidy.length : at;
   let hits = findBeats(tidy, tt.beats, from);
   if (hits.some((h) => h.word == null) && tidy.length - from > 4) hits = await (deps.moments ?? ((w, b, h, f) => askBeats(w, b, h, { env: deps.env, log: deps.log, user: u, from: f })))(tidy, tt.beats, hits, from);
-  await sb.storage.from(UGC_BUCKET).upload(key, Buffer.from(JSON.stringify({ v: 2, words: tidy, hits, from, faces, at: new Date().toISOString() })), { contentType: "text/plain", upsert: true }).catch(() => undefined);
-  return { takes: meta(faces), words: tidy, hits, from, cached: false };
+  await sb.storage.from(UGC_BUCKET).upload(key, Buffer.from(JSON.stringify({ v: 3, words: tidy, hits, from, faces, quiet, at: new Date().toISOString() })), { contentType: "text/plain", upsert: true }).catch(() => undefined);
+  return { takes: meta(faces), words: tidy, hits, from, quiet, cached: false };
 }
 /** What the takes make, or why they cannot be used (said before anything is charged). */
 export function talkCheck(r: TalkRead, tt: TalkTemplate): { ok: true; plan: TalkPlan } | { ok: false; code: string; why: string } {
   const L = TALK.limits, bodyWords = r.words.length - r.from;
   if (bodyWords < L.words_min) return { ok: false, code: "ugc_no_speech", why: bodyWords > 0 ? "There is hardly any talking in your body take. Talk through the steps, out loud, to the camera." : "No talking was heard in your body take. Check the sound, then film it again." };
-  const plan = talkPlan(r.words, tt.beats, r.hits, { takes: r.takes.map((t) => t.seconds), vocab: tt.vocab });
+  const plan = talkPlan(r.words, tt.beats, r.hits, { takes: r.takes.map((t) => t.seconds), vocab: tt.vocab, quiet: r.quiet });
   if (plan.seconds < L.speech_min_s) return { ok: false, code: "ugc_no_speech", why: `Only ${plan.seconds.toFixed(0)} seconds of talking were heard. Talk it through from your hook to the end.` };
   if (plan.seconds > L.video_max_s) return { ok: false, code: "ugc_take_too_long", why: `This comes out at ${Math.round(plan.seconds)} seconds. Keep it under ${L.video_max_s}: say it tighter.` };
   const clips = tt.beats.filter((b) => b.clip).length;
   if (clips && plan.clips.length < Math.ceil(clips / 2)) return { ok: false, code: "ugc_moments_missing", why: `Only ${plan.clips.length} of the ${clips} steps were heard in what you said. Say each step out loud (${plan.missing.slice(0, 4).join(", ")}${plan.missing.length > 4 ? ", ..." : ""}), in order.` };
   return { ok: true, plan };
 }
-/** In a sentence: what the takes make. */
+const mins = (n: number) => (n >= 90 ? `${Math.floor(n / 60)} min ${Math.round(n % 60)} s` : `${Math.round(n)} s`);
+/** In a sentence or two: what the takes make, and what was left out of them. */
 export function talkNote(plan: TalkPlan, r?: TalkRead): string {
   const hook = plan.hook_s >= 1.5 ? `a ${Math.round(plan.hook_s)} s hook, then ` : "", own = r?.takes.some((t) => t.role === "hook"), n = r ? r.takes.filter((t) => t.role === "body").length : 1;
-  const cut = [plan.cut_s > 0.6 ? `${plan.cut_s.toFixed(1)} s of pauses` : "", plan.retakes ? `${plan.retakes} false start${plan.retakes === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ");
-  return `${Math.round(plan.seconds)} s: ${hook}${plan.found} of ${plan.of} points heard${n > 1 ? `, ${n} clips joined` : ""}${plan.hook_s < 1.5 && !own ? ". No hook before the first step" : ""}.${cut ? ` ${cut[0].toUpperCase()}${cut.slice(1)} cut out.` : ""}`;
+  const filmed = r ? r.takes.reduce((a, t) => a + t.seconds, 0) : plan.seconds + plan.cut_s;
+  const also = [plan.retakes ? `${plan.retakes} false start${plan.retakes === 1 ? "" : "s"}` : "", plan.ums ? `${plan.ums} um${plan.ums === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ");
+  const cut = plan.cut_s > 0.6 ? ` Cut from the ${mins(filmed)} you filmed: ${mins(plan.cut_s)} of dead space${also ? `, ${also}` : ""}.` : "";
+  return `${Math.round(plan.seconds)} s: ${hook}${plan.found} of ${plan.of} points heard${n > 1 ? `, ${n} clips joined` : ""}${plan.hook_s < 1.5 && !own ? ". No hook before the first step" : ""}.${cut}`;
 }
 /** What the page shows for a set of takes: the plan it previews, the points ticked off, where the hook is. */
 function talkFitView(r: TalkRead, plan: TalkPlan) {
-  return { ok: true as const, note: talkNote(plan, r), seconds: plan.seconds, found: plan.found, of: plan.of, missing: plan.missing, points: plan.points, cut_s: plan.cut_s, retakes: plan.retakes, hook_s: plan.hook_s,
+  return { ok: true as const, note: talkNote(plan, r), seconds: plan.seconds, found: plan.found, of: plan.of, missing: plan.missing, points: plan.points, cut_s: plan.cut_s, retakes: plan.retakes, ums: plan.ums, cuts: plan.cuts, filmed_s: round2(r.takes.reduce((a, t) => a + t.seconds, 0)), hook_s: plan.hook_s,
     hook_in: r.takes.some((t) => t.role === "hook") ? "own" : plan.hook_s >= 1.5 ? "body" : "none", segs: plan.segs, open_until: plan.open_until, close_from: plan.close_from,
     clips: plan.clips.map((k) => ({ id: k.id, at: k.at, until: k.until, speed: k.speed })), captions: plan.captions,
     takes: r.takes.map((t) => ({ asset_id: t.asset_id, role: t.role, seconds: t.seconds, frame: faceFrame(t.face_y, { w: t.w, h: t.h }, TALK.creator_box) })) };
@@ -412,7 +421,7 @@ async function runTalkJob(sb: SupabaseClient, deps: UgcDeps, job: Job, renew: (p
   const r = await readTalk(sb, deps, u, ids, tt);
   const beats = await talkBeatsSigned(sb, tt);
   if (tt.beats.some((b) => b.clip) && !beats.some((b) => b.clip)) throw new UgcError("ugc_media_missing", "This template's screen clips are not in place yet", 503, true);
-  const plan = talkPlan(r.words, beats, r.hits, { takes: r.takes.map((t) => t.seconds), vocab: tt.vocab });
+  const plan = talkPlan(r.words, beats, r.hits, { takes: r.takes.map((t) => t.seconds), vocab: tt.vocab, quiet: r.quiet });
   if (!(plan.frames > 0)) throw new UgcError("ugc_no_speech", "No talking was heard in your takes.");
   const framed: Record<string, any> = Object.fromEntries((Array.isArray(o.talk?.takes) ? o.talk.takes : []).map((t: any) => [String(t.asset_id), t.frame]));
   const takes = [];

@@ -9,6 +9,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { assFilter, serverMeasure } from "../src/studio-caption-video.js";
 import { findBeats, talkArgs, talkAss, talkPlan, tidyWords, type TalkBeat, type Word } from "../src/ugc-talk.js";
+import { takeQuiet } from "../src/ugc-quiet.js";
 
 const [dir, out, open, ...parts] = process.argv.slice(2);
 const tpl = JSON.parse(readFileSync(join(dir, "template.json"), "utf8"));
@@ -17,8 +18,11 @@ const takes = parts.map((p) => { const [role, file, wf] = p.split("="); const pr
   const s = pr.streams[0], [fn, fd] = String(s.r_frame_rate).split("/").map(Number); return { role, file, words: JSON.parse(readFileSync(wf, "utf8").trim().split("\n").pop()!).words as Word[], seconds: Number(pr.format.duration), size: { w: s.width, h: s.height }, fps: fn / (fd || 1) }; });
 const words = tidyWords(takes.flatMap((t, k) => t.words.map((w) => ({ ...w, k }))), tpl.vocab);
 const hookN = takes.filter((t) => t.role === "hook").length, at = words.findIndex((w) => (w.k ?? 0) >= hookN), from = at < 0 ? words.length : at;
-const hits = findBeats(words, beats, from), plan = talkPlan(words, beats, hits, { takes: takes.map((t) => t.seconds), vocab: tpl.vocab });
-console.log(`${takes.length} take(s), ${takes.reduce((n, t) => n + t.seconds, 0).toFixed(2)} s -> video ${plan.seconds} s (${plan.frames} frames); hook ${plan.hook_s} s; cut ${plan.cut_s} s, ${plan.retakes} false start(s), ${plan.segs.length} stretch(es)`);
+const quiet = process.env.NO_QUIET ? [] : await Promise.all(takes.map((t) => takeQuiet(t.file, t.seconds)));
+console.log(`quiet stretches heard: ${quiet.map((q) => (q ? q.length : "none")).join(", ") || "not listened for"}`);
+const hits = findBeats(words, beats, from), plan = talkPlan(words, beats, hits, { takes: takes.map((t) => t.seconds), vocab: tpl.vocab, quiet });
+console.log(`${takes.length} take(s), ${takes.reduce((n, t) => n + t.seconds, 0).toFixed(2)} s -> video ${plan.seconds} s (${plan.frames} frames); hook ${plan.hook_s} s; cut ${plan.cut_s} s in ${plan.cuts} cut(s), ${plan.retakes} false start(s), ${plan.ums} um(s)`);
+console.log(`  kept: ${plan.segs.map((s) => `${s.from.toFixed(2)}-${s.to.toFixed(2)}`).join("  ")}`);
 for (const p of plan.points) console.log(`  ${p.ok ? "ok" : "--"} ${p.id.padEnd(9)} ${p.at == null ? "" : `${p.at.toFixed(2)} s  "${p.said}"`}`);
 for (const c of plan.clips) console.log(`  clip ${c.id.padEnd(9)} ${c.at.toFixed(2)} - ${c.until.toFixed(2)}  x${c.speed}`);
 const ass = out.replace(/\.mp4$/, ".ass");

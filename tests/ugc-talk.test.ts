@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { beatQuestion, captionGroups, findBeats, keepSegs, mergeBeatAnswers, onVideo, TALK, talkArgs, talkAss, talkGraph, talkLine, talkPlan, tidyWords, type TalkBeat, type Word } from "../src/ugc-talk.js";
+import { beatQuestion, captionGroups, findBeats, keepSegs, mergeBeatAnswers, onVideo, restarts, strayWords, TALK, talkArgs, talkAss, talkGraph, talkLine, talkPlan, tidyWords, type TalkBeat, type Word } from "../src/ugc-talk.js";
+import { levels, quietSpans } from "../src/ugc-quiet.js";
 
 // the owner's example (Dec 8 2026): its words as heard by the local transcriber, and the template's moments
 const FX = JSON.parse(readFileSync("tests/fixtures/ugc-talk-example.json", "utf8"));
@@ -147,4 +148,48 @@ test("a step started, stopped and said again: the false start is cut, the clip s
   assert.equal(findBeats(W("open the site yes the site and hit clipping then comment"), B3)[0].retakes, undefined);
   const far = [...W("open the site", 1), ...W("hit clipping now", 3), ...W("back on the site you comment", 6)];
   assert.equal(findBeats(far, B3)[0].retakes, undefined, "the site said again after the next step is not a retake of it");
+});
+
+// ------------------------------------------------------------------ one take, with stops: the dead space is cut
+test("quiet stretches from the sound: set by the take's own room and voice; a click in a pause does not end it; no contrast, nothing", () => {
+  const rate = 8000, sec = (n: number) => Math.round(n * rate), pcm = new Int16Array(sec(10));
+  let seed = 3; const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 32 - 0.5; };
+  for (let i = 0; i < pcm.length; i++) pcm[i] = Math.round(rnd() * 120); // room tone
+  const voice = (a: number, b: number) => { for (let i = sec(a); i < sec(b); i++) pcm[i] += Math.round(9000 * Math.sin((2 * Math.PI * 190 * i) / rate) * (0.6 + 0.4 * Math.sin(i / 300))); };
+  voice(1, 3); voice(6.5, 9);
+  for (let i = sec(4.6); i < sec(4.63); i++) pcm[i] = 16000; // a key press in the pause
+  const q = quietSpans(levels(pcm));
+  assert.equal(q.length, 3, JSON.stringify(q));
+  assert.ok(Math.abs(q[0].to - 1) < 0.05 && Math.abs(q[1].from - 3) < 0.05 && Math.abs(q[1].to - 6.5) < 0.05 && Math.abs(q[2].from - 9) < 0.05, JSON.stringify(q));
+  const flat = new Int16Array(sec(4)); for (let i = 0; i < flat.length; i++) flat[i] = Math.round(rnd() * 3000);
+  assert.deepEqual(quietSpans(levels(flat)), [], "all noise: the word times are used alone");
+});
+
+test("cuts land in the real silence: a word's end stretched over a pause is still cut, and no cut clips a word", () => {
+  // heard: "one two three" then "four five"; the transcriber stretched "three" to 5.9 s, the real stop is 3.0 to 6.0
+  const words: Word[] = [{ w: "one", t0: 2, t1: 2.3 }, { w: "two", t0: 2.3, t1: 2.6 }, { w: "three", t0: 2.6, t1: 5.9 }, { w: "four", t0: 6.05, t1: 6.3 }, { w: "five", t0: 6.3, t1: 6.6 }];
+  assert.equal(keepSegs(words, 10).length, 1, "by the word times there is no stop at all");
+  const quiet = [[{ from: 0, to: 1.95 }, { from: 3.0, to: 6.0 }, { from: 6.7, to: 10 }]];
+  const segs = keepSegs(words, 10, new Set(), quiet);
+  assert.equal(segs.length, 2); assert.equal(segs[0].from, 1.8, "0.15 s before the sound starts"); assert.equal(segs[0].to, 3.15, "0.15 s into the silence, not at 5.9");
+  assert.equal(segs[1].from, 5.85); assert.equal(segs[1].to, 7.05, "0.35 s after the sound ends");
+  // a quiet stretch that would swallow a word is not trusted for it
+  const odd = keepSegs(words, 10, new Set(), [[{ from: 2.0, to: 6.2 }]]);
+  assert.equal(odd.length, 1); assert.equal(odd[0].from, 1.85);
+});
+
+test("stray sounds and restarts in one take: an um alone is cut, 'okay' alone is cut, a sentence begun twice keeps its second start", () => {
+  const w = [...W("open the site um", 1), ...W("hit clipping okay", 4), ...W("then you can", 8)];
+  w[3].t0 = 2.6; w[3].t1 = 2.8; w[6].t0 = 6; w[6].t1 = 6.3; // um after a breath; okay on its own
+  assert.deepEqual(strayWords(w), [3, 6]);
+  assert.deepEqual(strayWords(W("so open the site and um hit clipping okay")), [], "inside a sentence nothing is touched");
+  const twice = [...W("now pick somebody who is streaming", 1), ...W("now pick somebody who is streaming live right now", 5)];
+  assert.deepEqual(restarts(twice), [[0, 6]]);
+  assert.deepEqual(restarts([...W("pick a campaign.", 1), ...W("pick a style now", 4)]), [], "two different sentences that open alike are both kept");
+  assert.deepEqual(restarts([...W("so first you open", 1), ...W("so first you go ahead and open the site", 4)]), [[0, 4]]);
+  assert.deepEqual(restarts([...W("then hit the join.", 1), ...W("then hit the submit button", 4)]), [], "a whole sentence is only a false start when it is said again whole");
+  assert.deepEqual(restarts([...W("then hit the join.", 1), ...W("then hit the join. and submit", 4)]), [[0, 4]]);
+  const plan = talkPlan(twice, [{ id: "live", name: "Live", say: "", keys: ["live"], clip: { src: "l.mp4", w: 676, h: 300, seconds: 2 } }], findBeats(twice, [{ id: "live", name: "Live", say: "", keys: ["live"] }]), { takes: [12] });
+  assert.equal(plan.retakes, 1); assert.ok(plan.segs[0].from > 4.5); assert.equal(plan.captions.filter((c) => /now pick/.test(c.text)).length, 1);
+  assert.match(plan.points[0].said, /pick somebody who is streaming live/);
 });

@@ -15,6 +15,7 @@
 // This file is the pure part (the plan, the text layer, the one ffmpeg command). Plain ffmpeg and drawn text.
 import { assSize, FONTS, type FontInfo, type Measure } from "./caption-engine.js";
 import { cropFor, frameEdge, splitBalanced, UGC_FONTS, type Box, type Framing } from "./ugc-compose.js";
+import type { Quiet } from "./ugc-quiet.js";
 
 export const TALK = {
   size: { w: 1080, h: 1920 }, fps: 30,
@@ -29,7 +30,8 @@ export const TALK = {
   cut: { gap: 0.8, keep: 0.3, lead: 0.15, tail: 0.35 },
   /** a clip plays between these speeds to fit the time they talk about it, then holds its last frame */
   clip_speed: { min: 0.6, max: 1.6 }, clip_min_s: 0.5,
-  limits: { take_max_s: 180, speech_min_s: 8, words_min: 15, video_max_s: 120 },
+  /** a take may be long (they stop to read the next step); the finished video may not */
+  limits: { take_max_s: 600, speech_min_s: 8, words_min: 15, video_max_s: 120 },
 } as const;
 export const TALK_FONTS: { line: FontInfo; caption: FontInfo } = { line: UGC_FONTS.label, caption: FONTS.dm_serif };
 
@@ -178,31 +180,88 @@ export type TalkPlan = {
   /** the hook's length: the talking before the first step (0: they went straight into the steps) */
   hook_s: number;
   found: number; of: number; missing: string[]; points: TalkPoint[];
-  /** seconds left out: silences, false starts */ cut_s: number; retakes: number;
+  /** seconds left out (silences, false starts, stray ums); how many false starts and ums; how many cuts inside the takes */ cut_s: number; retakes: number; ums: number; cuts: number;
 };
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
+/** Sounds people make while they think, cut when they stand alone: "um" with a pause on either side; "okay", "so",
+ *  "right" only with a pause on both. */
+const UMS = new Set(["um", "uh", "uhm", "umm", "uhh", "erm", "er", "hmm", "hm", "mm", "mhm", "ah"]);
+const MUTTERS = new Set(["okay", "ok", "so", "alright", "right", "yeah", "yep", "and"]);
+export function strayWords(words: Word[], dropped: Set<number> = new Set()): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < words.length; i++) {
+    if (dropped.has(i)) continue;
+    const t = plain(words[i].w), before = i === 0 ? Infinity : gapOf(words[i - 1], words[i]), after = i === words.length - 1 ? Infinity : gapOf(words[i], words[i + 1]);
+    if ((UMS.has(t) && (before >= 0.3 || after >= 0.3)) || (MUTTERS.has(t) && before >= 0.5 && after >= 0.5)) out.push(i);
+  }
+  return out;
+}
+/** Sentences started, dropped and started again (owner, Dec 8 2026: one take, "plan and pause and then resume"):
+ *  after a stop, when the next words say again what the try before the stop said (all of it when it read as a whole
+ *  sentence; give or take a word in four when it was left hanging), that earlier try is cut. "Pick a campaign." then "Pick a style." is not a restart: the first was whole and
+ *  the second goes elsewhere. Returns stretches of words (first, one past last). */
+export function restarts(words: Word[], dropped: Set<number> = new Set()): Array<[number, number]> {
+  const live = words.map((w, i) => ({ w, i })).filter((x) => !dropped.has(x.i)), out: Array<[number, number]> = [];
+  const stop = (n: number) => n > 0 && (live[n].i - live[n - 1].i > 1 || gapOf(live[n - 1].w, live[n].w) > RETAKE_GAP);
+  for (let n = 1; n < live.length; n++) {
+    if (!stop(n)) continue;
+    // the try before the stop: back to the start of its sentence (or the stop before it)
+    let a = n - 1; while (a > 0 && !stop(a) && !/[.!?]$/.test(live[a - 1].w.w)) a--;
+    const first = live.slice(a, n).map((x) => plain(x.w.w)).filter(Boolean); if (first.length < 3) continue;
+    const again = live.slice(n, n + first.length + 1).map((x) => plain(x.w.w));
+    let same = 0; for (let k = 0; k < first.length; k++) if (again[k] === first[k] || again[k + 1] === first[k] || (k > 0 && again[k - 1] === first[k])) same++;
+    // a try that reads as a whole sentence must be said again whole; one left hanging may differ by a word in four
+    const whole = /[.!?]$/.test(live[n - 1].w.w);
+    if (same >= 3 && same / first.length >= (whole ? 1 : 0.75) && again[0] === first[0]) out.push([live[a].i, live[n].i]);
+  }
+  return out;
+}
 /** The stretches that are kept, take by take in order: from just before a take's first word to just after its last,
- *  every silence longer than TALK.cut.gap shortened to TALK.cut.keep, every dropped word (a false start) cut out. */
-export function keepSegs(words: Word[], takes: number | number[], dropped: Set<number> = new Set()): Seg[] {
+ *  every silence longer than TALK.cut.gap shortened to TALK.cut.keep, every dropped word (a false start, a stray
+ *  "um") cut out. `quiet`: each take's quiet stretches from its sound (ugc-quiet.ts). With them a cut is placed
+ *  inside the real silence, and dead space the word times hide (a word's end stretched over a pause) is still found. */
+export function keepSegs(words: Word[], takes: number | number[], dropped: Set<number> = new Set(), quiet: Array<Quiet[] | null | undefined> = []): Seg[] {
   const len = Array.isArray(takes) ? takes : [takes], c = TALK.cut, segs: Seg[] = [];
   const kept = words.map((w, i) => ({ w, i })).filter((x) => !dropped.has(x.i));
+  const end = (k: number) => (len[k] > 0 ? len[k] : Infinity);
+  /** the longest quiet stretch of take k between where word a starts and where word b ends (it may run under a
+   *  stretched word end), not counting one that swallows either word */
+  const between = (k: number, a: Word | null, b: Word | null): Quiet | null => {
+    let best: Quiet | null = null;
+    for (const q of quiet[k] ?? []) {
+      if (a && q.from < a.t0 + 0.06) continue; if (b && q.to > b.t1 - 0.06) continue;
+      if (a && q.to < a.t1 - 0.3) continue; if (b && q.from > b.t0 + 0.3) continue;
+      if (a && !b && q.from > a.t1 + 0.4) continue; if (b && !a && q.to < b.t0 - 0.4) continue;
+      if (!best || q.to - q.from > best.to - best.from) best = q;
+    }
+    return best;
+  };
   let from = 0, open = false;
+  const close = (last: Word) => { const k = tk(last), q = between(k, last, null); segs.push({ k, from, to: Math.min(end(k), (q ? Math.max(q.from, last.t0 + 0.08) : last.t1) + c.tail) }); };
   kept.forEach((x, n) => {
     const prev = kept[n - 1], k = tk(x.w);
     if (!prev || tk(prev.w) !== k) {
-      if (prev && open) segs.push({ k: tk(prev.w), from, to: Math.min(len[tk(prev.w)] > 0 ? len[tk(prev.w)] : Infinity, prev.w.t1 + c.tail) });
-      from = Math.max(0, x.w.t0 - c.lead); open = true; return;
+      if (prev && open) close(prev.w);
+      const q = between(k, null, x.w);
+      from = Math.max(0, (q ? Math.min(q.to, x.w.t1 - 0.08) : x.w.t0) - c.lead); open = true; return;
     }
     const skipped = x.i - prev.i > 1; // words between them were dropped
-    if (skipped || x.w.t0 - prev.w.t1 > c.gap) {
+    const q = skipped ? null : between(k, prev.w, x.w);
+    if (skipped || x.w.t0 - prev.w.t1 > c.gap || (q && q.to - q.from > c.gap)) {
       const firstDropped = skipped ? words[prev.i + 1] : null, lastDropped = skipped ? words[x.i - 1] : null;
-      const to = firstDropped && tk(firstDropped) === k ? Math.min(prev.w.t1 + c.keep / 2, Math.max(prev.w.t1 + 0.02, firstDropped.t0 - 0.02)) : prev.w.t1 + c.keep / 2;
+      const qa = skipped ? between(k, prev.w, firstDropped && tk(firstDropped) === k ? firstDropped : null) : q, qb = skipped ? between(k, lastDropped && tk(lastDropped) === k ? lastDropped : null, x.w) : q;
+      let to = (qa ? Math.max(qa.from, prev.w.t0 + 0.08) : prev.w.t1) + c.keep / 2;
+      if (firstDropped && tk(firstDropped) === k) to = Math.min(to, Math.max(prev.w.t1 + 0.02, firstDropped.t0 - 0.02));
+      if (qa) to = Math.min(to, qa.to);
       segs.push({ k, from, to });
-      from = lastDropped && tk(lastDropped) === k ? Math.max(x.w.t0 - c.keep / 2, Math.min(x.w.t0 - 0.02, lastDropped.t1 + 0.02)) : x.w.t0 - c.keep / 2;
+      from = (qb ? Math.min(qb.to, x.w.t1 - 0.08) : x.w.t0) - c.keep / 2;
+      if (lastDropped && tk(lastDropped) === k) from = Math.max(from, Math.min(x.w.t0 - 0.02, lastDropped.t1 + 0.02));
+      if (qb) from = Math.max(from, qb.from);
+      from = Math.max(from, to + 0.01);
     }
   });
   const last = kept[kept.length - 1];
-  if (last && open) segs.push({ k: tk(last.w), from, to: Math.min(len[tk(last.w)] > 0 ? len[tk(last.w)] : Infinity, last.w.t1 + c.tail) });
+  if (last && open) close(last.w);
   return segs.map((s) => ({ k: s.k, from: r3(s.from), to: r3(s.to) })).filter((s) => s.to - s.from > 0.05);
 }
 /** A moment of take `k` on the finished video's clock. (One take: onVideo(segs, t).) */
@@ -239,12 +298,15 @@ export function captionGroups(words: Word[], segs: Seg[], vocab: TalkVocab = [],
   return out.filter((c) => c.text && c.until > c.at);
 }
 /** The whole plan. `takes`: each take's length in order (the hook's take first when it is its own); one number for one take. */
-export function talkPlan(words: Word[], beats: TalkBeat[], hits: BeatHit[], o: { takeSeconds?: number; takes?: number[]; vocab?: TalkVocab }): TalkPlan {
+export function talkPlan(words: Word[], beats: TalkBeat[], hits: BeatHit[], o: { takeSeconds?: number; takes?: number[]; vocab?: TalkVocab; /** each take's quiet stretches (ugc-quiet.ts) */ quiet?: Array<Quiet[] | null | undefined> }): TalkPlan {
   const fps = TALK.fps, takes = o.takes ?? [o.takeSeconds ?? 0];
   const dropped = new Set<number>(); let retakes = 0;
   for (const h of hits) for (const [a, b] of h.retakes ?? []) { retakes++; for (let i = a; i < b; i++) dropped.add(i); }
-  const segs = keepSegs(words, takes, dropped), seconds = segs.reduce((n, s) => n + (s.to - s.from), 0), frames = Math.round(seconds * fps);
-  const at = (h: BeatHit | undefined) => (h && h.word != null && words[h.word] ? onVideo(segs, tk(words[h.word]), Math.max(0, words[h.word].t0 - 0.05)) : null);
+  const ums = strayWords(words, dropped); for (const i of ums) dropped.add(i);
+  for (const [a, b] of restarts(words, dropped)) { retakes++; for (let i = a; i < b; i++) dropped.add(i); }
+  const liveFrom = (i: number) => { let k = i; while (k < words.length && dropped.has(k)) k++; return k < words.length ? k : i; };
+  const segs = keepSegs(words, takes, dropped, o.quiet ?? []), seconds = segs.reduce((n, s) => n + (s.to - s.from), 0), frames = Math.round(seconds * fps);
+  const at = (h: BeatHit | undefined) => { if (!h || h.word == null || !words[h.word]) return null; const w = words[liveFrom(h.word)]; return onVideo(segs, tk(w), Math.max(0, w.t0 - 0.05)); };
   const starts = beats.map((b) => at(hits.find((h) => h.id === b.id)));
   const clips: TalkClip[] = [];
   beats.forEach((b, i) => {
@@ -260,11 +322,11 @@ export function talkPlan(words: Word[], beats: TalkBeat[], hits: BeatHit[], o: {
   const endBeat = beats.findIndex((b) => b.end), closeFrom = endBeat >= 0 ? starts[endBeat] : null;
   const firstStep = starts.find((x) => x != null) ?? null, firstShown = clips.length ? clips[0].at : firstStep ?? Math.min(seconds, 12);
   const points: TalkPoint[] = beats.map((b, i) => { const h = hits.find((x) => x.id === b.id);
-    return { id: b.id, name: b.name, ok: starts[i] != null, at: starts[i] == null ? null : r3(starts[i]!), said: h && h.word != null ? words.slice(h.word, h.word + 7).map((w) => w.w).join(" ") : "" }; });
+    return { id: b.id, name: b.name, ok: starts[i] != null, at: starts[i] == null ? null : r3(starts[i]!), said: h && h.word != null ? words.map((w, k) => ({ w, k })).slice(liveFrom(h.word)).filter((x) => !dropped.has(x.k)).slice(0, 7).map((x) => x.w.w).join(" ") : "" }; });
   const total = takes.reduce((n, x) => n + (x > 0 ? x : 0), 0);
   return { segs, seconds: r3(seconds), frames, clips, captions: captionGroups(words, segs, o.vocab, dropped), open_until: r3(firstShown), close_from: closeFrom == null ? null : r3(closeFrom),
     hook_s: firstStep == null ? 0 : r3(firstStep), found: points.filter((p) => p.ok).length, of: beats.length, missing: points.filter((p) => !p.ok).map((p) => p.name), points,
-    cut_s: r3(Math.max(0, total - seconds)), retakes };
+    cut_s: r3(Math.max(0, total - seconds)), retakes, ums: ums.length, cuts: Math.max(0, segs.length - takes.filter((x) => x > 0).length) };
 }
 
 // ---------------------------------------------------------------------------------------------------
