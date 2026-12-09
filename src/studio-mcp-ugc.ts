@@ -75,9 +75,11 @@ export function skillRecipe(s: { slug: string; title?: string }, ugc: any): stri
       // the talking layout: one take, made on its page (the clips come in where the person mentions each step)
       const steps = (t.talk.beats ?? []).map((b: any, k: number) => `     ${k + 1}. ${b.say || b.name}`).join("\n");
       return [`${i + 1}. "${t.name}"${t.line ? `: ${t.line}` : ""}`,
-        `   Its page (watch the example, practise, drop the take, make it): ${page(t)}`,
-        `   What to film: ONE take of them talking to the camera, in their own words, about ${Math.round(Number(t.seconds) || 40)} seconds. They start with their own opening (never the example's), then say each of these steps out loud, in this order. Clone8 hears their words and brings each screen clip in when they mention its step, so nothing has to be timed:`,
-        steps, `   Help them write their own opening and practise the order. This one is made on its page, not with the chat's make tool.`].filter(Boolean).join("\n");
+        `   Its page (watch the example, open the Walkthrough, drop the takes, make it): ${page(t)}`,
+        `   What to film, in their own words, talking to the camera. TWO parts, which Clone8 joins:`,
+        `   - THE HOOK: just them, nothing else on screen. Why someone should watch. Ideally under 12 seconds. It can be its own take, or simply the start of the body's.`,
+        `   - THE BODY: them talking through these steps out loud, in this order. While they say a step, its picture shows above them. They can say it in one go, or stop between steps (one video with pauses, or a clip per step): Clone8 cuts the pauses and false starts, joins it all, and ticks off each step it heard, so nothing has to be timed:`,
+        steps, `   The page has a Walkthrough of the body (each step with its picture) and the hook examples. Help them write their hook and get every step said. This one is made on its page, not with the chat's make tool.`].filter(Boolean).join("\n");
     }
     const ideal = t.parts?.hook?.ideal ?? 7, body = Math.round(Number(t.parts?.body?.seconds) || 0);
     const dirs = (t.directions ?? []).map((d: any) => `     - ${d.line}${d.more ? ` (${d.more})` : ""}${d.must ? " [the owner marked this a must]" : ""}`).join("\n");
