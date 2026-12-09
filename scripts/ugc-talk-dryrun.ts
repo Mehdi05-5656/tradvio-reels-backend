@@ -9,7 +9,8 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { assFilter, serverMeasure } from "../src/studio-caption-video.js";
-import { findBeats, talkArgs, talkAss, talkPlan, tidyWords, type TalkBeat, type Word } from "../src/ugc-talk.js";
+import { brokenOff, findBeats, mergeRanges, talkArgs, talkAss, talkPlan, tidyWords, type TalkBeat, type Word } from "../src/ugc-talk.js";
+import { askRedos } from "../src/ugc-talk-ai.js";
 import { takeQuiet } from "../src/ugc-quiet.js";
 import { takeLuma } from "../src/studio-ugc.js";
 
@@ -22,7 +23,11 @@ const words = tidyWords(takes.flatMap((t, k) => t.words.map((w) => ({ ...w, k })
 const hookN = takes.filter((t) => t.role === "hook").length, at = words.findIndex((w) => (w.k ?? 0) >= hookN), from = at < 0 ? words.length : at;
 const quiet = process.env.NO_QUIET ? [] : await Promise.all(takes.map((t) => takeQuiet(t.file, t.seconds)));
 console.log(`quiet stretches heard: ${quiet.map((q) => (q ? q.length : "none")).join(", ") || "not listened for"}`);
-const hits = findBeats(words, beats, from), plan = talkPlan(words, beats, hits, { takes: takes.map((t) => t.seconds), vocab: tpl.vocab, quiet });
+// earlier tries a later one replaced: the plain rule, plus a model's with REDO=1 (needs ANTHROPIC_API_KEY; about $0.003 a call)
+const broken = brokenOff(words), asked = process.env.REDO === "1" ? await askRedos(words, beats, from, broken, { log: (l) => console.log(l) }) : null;
+const redos = mergeRanges([...broken, ...(asked ?? [])]), skip = new Set<number>(); for (const [a, b] of redos) for (let i = a; i < b; i++) skip.add(i);
+for (const [a, b] of redos) console.log(`cut as an earlier try: "${words.slice(a, b).map((w) => w.w).join(" ")}"`);
+const hits = findBeats(words, beats, from, skip), plan = talkPlan(words, beats, hits, { takes: takes.map((t) => t.seconds), vocab: tpl.vocab, quiet, redos });
 console.log(`${takes.length} take(s), ${takes.reduce((n, t) => n + t.seconds, 0).toFixed(2)} s -> video ${plan.seconds} s (${plan.frames} frames); hook ${plan.hook_s} s; cut ${plan.cut_s} s in ${plan.cuts} cut(s), ${plan.retakes} false start(s), ${plan.ums} um(s)`);
 console.log(`  kept: ${plan.segs.map((s) => `${s.from.toFixed(2)}-${s.to.toFixed(2)}`).join("  ")}`);
 for (const p of plan.points) console.log(`  ${p.ok ? "ok" : "--"} ${p.id.padEnd(9)} ${p.at == null ? "" : `${p.at.toFixed(2)} s  "${p.said}"`}`);

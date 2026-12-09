@@ -10,6 +10,7 @@ import { writeFile } from "node:fs/promises";
 import { resetCutGate } from "../src/studio-capacity.js";
 import { resolveTemplate, stepFrames, templateFromRow, UGC_TEMPLATES, type SkillTemplateRow } from "../src/studio-ugc-templates.js";
 import { lineUp, SYNC_RATE } from "../src/ugc-sync.js";
+import { TALK_RULES } from "../src/ugc-talk.js";
 
 const OWNER = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", CREATOR = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", STRANGER = "ffffffff-ffff-4fff-8fff-ffffffffffff";
 const SKILL = "11111111-1111-4111-8111-111111111111", T1 = "22222222-2222-4222-8222-222222222222";
@@ -76,7 +77,7 @@ function db(seed: Record<string, any[]>) {
       createSignedUrl: async (key: string) => ({ data: { signedUrl: `https://signed.example/${bucket}/${key}` }, error: null }),
       createSignedUrls: async (keys: string[]) => ({ data: keys.map((k) => ({ path: k, signedUrl: `https://signed.example/${bucket}/${k}` })), error: null }),
       download: async () => ({ data: null, error: { message: "none" } }),
-      upload: async (key: string, body: Buffer, opt: any) => { uploads.push({ bucket, key, bytes: body.length, type: opt?.contentType }); return { data: {}, error: null }; },
+      upload: async (key: string, body: Buffer, opt: any) => { uploads.push({ bucket, key, bytes: body.length, type: opt?.contentType, ...(key.includes("/ugc/talk/") ? { body: body.toString() } : {}) }); return { data: {}, error: null }; },
     }) },
   };
   return { sb, t, rpc, uploads };
@@ -337,7 +338,7 @@ test("a talking template on the skill's page: its moments with their clips, one 
 
 test("a talking take, made: heard once, every moment found, priced, the owner pays; the example's line and a silent take are refused first", async () => {
   const s = db(talkSeed());
-  const c = await serve(s, CREATOR, { heard, moments: async (_w: any, _b: any, h: any) => h, quiet: async () => null, luma: async () => null }, false);
+  const c = await serve(s, CREATOR, { heard, moments: async (_w: any, _b: any, h: any) => h, redos: async () => null, quiet: async () => null, luma: async () => null }, false);
   try {
     const dry = await c.post("/api/studio/skills/clone8-clipping/make", { template_id: T2, take: { asset_id: TALKTAKE }, open_line: "nobody shows you this part", dry: true });
     assert.equal(dry.status, 200, JSON.stringify(dry.json)); assert.equal(dry.json.started, false); assert.equal(dry.json.credits, 20); assert.equal(dry.json.payer, "owner");
@@ -356,20 +357,22 @@ test("a talking take, made: heard once, every moment found, priced, the owner pa
     const plainSound = await c.post("/api/studio/skills/clone8-clipping/make", { template_id: T2, take: { asset_id: TALKTAKE }, sound: "none", dry: true });
     assert.equal(plainSound.json.quote.options.talk.sound, "none"); assert.equal(plainSound.json.quote.options.talk.look, "night"); assert.deepEqual(call.args.p_options.hook_text, ["nobody shows you this part"]);
     assert.ok(s.uploads.some((u) => u.key.startsWith(`${CREATOR}/ugc/talk/`)), "the reading is kept");
+    // kept with the version of the cutting rules it was made by: a reading from before a rule changed is made again
+    const kept = JSON.parse(String(s.uploads.filter((u) => u.key.startsWith(`${CREATOR}/ugc/talk/`)).pop()!.body)); assert.equal(kept.v, 5); assert.equal(kept.rules, TALK_RULES); assert.deepEqual(kept.redos, []); assert.equal(kept.redo_by, null);
   } finally { c.close(); }
   const quiet = db(talkSeed());
   const q = await serve(quiet, CREATOR, { heard: async () => [], quiet: async () => null, luma: async () => null }, false);
   try { const r = await q.post("/api/studio/skills/clone8-clipping/make", { template_id: T2, take: { asset_id: TALKTAKE } }); assert.equal(r.json.error, "ugc_no_speech"); assert.match(r.json.message, /No talking was heard/); } finally { q.close(); }
   // said without half the steps: refused with which ones, before any credit
   const half = db(talkSeed());
-  const hc = await serve(half, CREATOR, { heard: async () => (await heard()).slice(0, 62), moments: async (_w: any, _b: any, h: any) => h, quiet: async () => null, luma: async () => null }, false);
+  const hc = await serve(half, CREATOR, { heard: async () => (await heard()).slice(0, 62), moments: async (_w: any, _b: any, h: any) => h, redos: async () => null, quiet: async () => null, luma: async () => null }, false);
   try { const r = await hc.post("/api/studio/skills/clone8-clipping/make", { template_id: T2, take: { asset_id: TALKTAKE } }); assert.equal(r.json.error, "ugc_moments_missing", JSON.stringify(r.json)); assert.match(r.json.message, /Only 1 of the 10 steps were heard/); } finally { hc.close(); }
 });
 
 test("a talking job: the take and its ten clips in one render, the closing line, every frame counted, the flat price charged", async () => {
   resetCutGate();
   const s = db(talkSeed());
-  const deps: any = { env: ON, log: () => undefined, heard, moments: async (_w: any, _b: any, h: any) => h, quiet: async () => null, luma: async () => 130, probe: async () => ({ w: 1920, h: 1080, fps: 30, seconds: 42.63, hasAudio: true }) };
+  const deps: any = { env: ON, log: () => undefined, heard, moments: async (_w: any, _b: any, h: any) => h, redos: async () => null, quiet: async () => null, luma: async () => 130, probe: async () => ({ w: 1920, h: 1080, fps: 30, seconds: 42.63, hasAudio: true }) };
   const q = await quoteUgc(s.sb, deps, CREATOR, { template: `skill:${T2}`, take: { asset_id: TALKTAKE }, open_line: "nobody shows you this part" }, { skill: SKILL });
   let args: string[] = [], ass = "";
   const job: any = { id: "job-t", user_id: CREATOR, lease_token: "tok", asset_id: TALKTAKE, options: q.options, credits_reserved: q.credits, progress: {}, attempts: 1 };
@@ -407,7 +410,7 @@ test("a hook example's line may be used as it is; another reference still may no
   assert.equal(hookCheck("deleting in 12 hours!!", refs, ["deleting in 12 hours"], undefined, ["deleting in 12 hours!!"]).ok, false, "their own last hook");
   // through the route: the talking template's own example line is one of the skill's hook examples
   const s = db(talkSeed()); s.t.studio_skills[0].ugc_hook_examples = HOOKS;
-  const c = await serve(s, CREATOR, { heard, moments: async (_w: any, _b: any, h: any) => h, quiet: async () => null, luma: async () => null }, false);
+  const c = await serve(s, CREATOR, { heard, moments: async (_w: any, _b: any, h: any) => h, redos: async () => null, quiet: async () => null, luma: async () => null }, false);
   try {
     const r = await c.post("/api/studio/skills/clone8-clipping/make", { template_id: T2, take: { asset_id: TALKTAKE }, open_line: "deleting in 12 hours!!", dry: true });
     assert.equal(r.status, 200, JSON.stringify(r.json)); assert.equal(r.json.quote.options.open_line, "deleting in 12 hours!!");
@@ -421,7 +424,7 @@ test("the hook as its own take and the body as two clips: read together, each po
   // the example's words split where its sentences end: the opening (to 11.4 s), steps 1-7 (to 26 s), the rest
   const all = FX.words as Array<{ w: string; t0: number; t1: number }>, cut = (a: number, b: number) => all.filter((w) => w.t0 >= a && w.t0 < b).map((w) => ({ text: w.w, start: Math.round((w.t0 - a + 0.5) * 100) / 100, end: Math.round((w.t1 - a + 0.5) * 100) / 100 }));
   const said: Record<string, any[]> = { [HK]: cut(0, 11.4), [B1]: cut(11.4, 26.1), [B2]: cut(26.1, 43) };
-  const deps = { heard: async (_u: string, id: string) => said[id] ?? [], moments: async (_w: any, _b: any, h: any) => h, quiet: async () => null, luma: async () => null };
+  const deps = { heard: async (_u: string, id: string) => said[id] ?? [], moments: async (_w: any, _b: any, h: any) => h, redos: async () => null, quiet: async () => null, luma: async () => null };
   const c = await serve(s, CREATOR, deps, false);
   try {
     const dry = await c.post("/api/studio/skills/clone8-clipping/make", { template_id: T2, hook: { asset_id: HK }, body: [{ asset_id: B1 }, { asset_id: B2 }], dry: true });

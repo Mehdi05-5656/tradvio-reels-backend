@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { beatQuestion, captionGroups, findBeats, keepSegs, lookFilter, lookGain, segFrames, takeCuts, mergeBeatAnswers, onVideo, restarts, strayWords, soundFilter, TALK, TALK_LOOKS, TALK_SOUNDS, talkLookOf, talkSoundOf, talkArgs, talkAss, talkGraph, talkLine, talkPlan, tidyWords, type TalkBeat, type Word } from "../src/ugc-talk.js";
+import { beatQuestion, brokenOff, captionGroups, findBeats, keepSegs, mergeRanges, redoCuts, redoQuestion, lookFilter, lookGain, segFrames, takeCuts, mergeBeatAnswers, onVideo, restarts, strayWords, soundFilter, TALK, TALK_LOOKS, TALK_SOUNDS, talkLookOf, talkSoundOf, talkArgs, talkAss, talkGraph, talkLine, talkPlan, tidyWords, type TalkBeat, type Word } from "../src/ugc-talk.js";
 import { levels, quietSpans } from "../src/ugc-quiet.js";
 
 // the owner's example (Dec 8 2026): its words as heard by the local transcriber, and the template's moments
@@ -272,4 +272,74 @@ test("a redo is cut only on a sign of one: saying more about a step after a paus
   const said = cutOf(`Go to clone8.io and open the wait sorry let me redo that. /2/ Go to clone8.io and open the clipping section. ${rest}`); assert.equal(said.n, 1); assert.ok(!/sorry/.test(said.kept), "they said so");
   const other = cutOf(`Head to clone8.io and click the clip thing. /2/ So first you go to clone8.io and open the clipping section. ${rest}`); assert.equal(other.n, 1); assert.ok(!/clip thing/.test(other.kept), "the step done again in other words, opening its sentence both times");
   const three = cutOf(`Go to clone8.io and /2/ Go to clone8.io and open /2/ Go to clone8.io and open the clipping section. ${rest}`); assert.equal(three.n, 2); assert.ok(three.kept.startsWith("Go to clone8.io and open the clipping section."));
+});
+
+// ------------------------------------------------------------------ only the last try of each thing stays
+// The owner's own first take on live (Dec 9 2026, job e561ad4c), in its words and stops. What went wrong with it:
+// "With YouTube clipping ... who is live right now" was cut as a retry (it was not one); "and then you're gonna go...",
+// "and then you're..." and the first try at the caption style stayed in.
+const OWNER = "You're gonna wanna go to clone8.io, and from there, you're gonna choose the clipping section. Once you're there, you're gonna choose between the YouTube clipping or live clipping. With live clipping, you can clip up until literally the latest moment. With YouTube clipping, of course, you can clip whatever content they have there. /0.9/ And then you're gonna pick any streamer who is live right now or any YouTube video, and once you do that, you're gonna choose how many clips you want. And from there, choose if you-- the style of captions that you want. /0.7/ And once you're there, from there, you're gonna choose the caption style that you want, and then you're gonna go... /2.8/ And then Clone8 is gonna watch it all and make the clips for you. Then go to contentrewards.com, /0.5/ find a campaign that works with you, /0.8/ and then you're... /1.5/ And then join the campaign and submit the clips. /9/ This one pays 1,000 dollars per 1,000 views. This one pays 100 dollars per 1,000 views. /1.7/ This one pays 1 dollar per 1,000 views. /3/ Comment the word clip if you want the link.";
+const sayIt = (text: string): Word[] => { const out: Word[] = []; let t = 0.5; for (const tok of text.split(/\s+/)) { const m = /^\/([\d.]+)\/$/.exec(tok); if (m) { t += Number(m[1]); continue; } out.push({ w: tok, t0: Math.round(t * 100) / 100, t1: Math.round((t + 0.24) * 100) / 100 }); t += 0.3; } return out; };
+const idx = (w: Word[], phrase: string, nth = 0) => { const p = phrase.split(" "); let seen = 0; for (let i = 0; i + p.length <= w.length; i++) if (p.every((x, j) => w[i + j].w === x) && seen++ === nth) return i; throw new Error(`not in the words: ${phrase}`); };
+const textOf = (w: Word[], rs: Array<[number, number]>) => rs.map(([a, b]) => w.slice(a, b).map((x) => x.w).join(" "));
+
+test("a step's word coming again later in the same sentence is not a retry: nothing of the owner's take is cut for it", () => {
+  const w = sayIt(OWNER), hits = findBeats(w, BEATS);
+  assert.deepEqual(hits.flatMap((h) => h.retakes ?? []), [], "no key-twice cut (25 words were lost here on live)");
+  assert.equal(hits.filter((h) => h.word != null).length, BEATS.length);
+  assert.equal(w[hits.find((h) => h.id === "youtube")!.word!].w, "With", "the YouTube step starts where they start on it");
+});
+
+test("sentences broken off and begun again are cut by the plain rule; a break inside a sentence is not", () => {
+  const w = sayIt(OWNER);
+  assert.deepEqual(textOf(w, brokenOff(w)), ["and then you're gonna go...", "and then you're..."]);
+  // no stop after the break, or what follows opens on another word, or it is the take's last words: left alone
+  assert.deepEqual(brokenOff(sayIt("Choose if you-- the style of captions that you want.")), []);
+  assert.deepEqual(brokenOff(sayIt("Pick a campaign, and then you're... /2/ Now comment clip.")), []);
+  assert.deepEqual(brokenOff(sayIt("Pick a campaign, and then...")), []);
+  assert.deepEqual(mergeRanges([[5, 9], [1, 3], [8, 12], [3, 4]]), [[1, 4], [5, 12]]);
+});
+
+test("a model's cuts are made only when safe: whole stretches, a later try after them, the same figures, no step lost, not too much", () => {
+  const w = sayIt(OWNER), i = (p: string, n = 0) => idx(w, p, n);
+  const style: [number, number] = [i("And from there, choose"), i("And once you're there,")], broken = brokenOff(w);
+  // the real retry: made
+  assert.deepEqual(redoCuts(w, BEATS, 0, [{ from: style[0], to: style[1] }], broken), [style]);
+  assert.equal(textOf(w, [style])[0], "And from there, choose if you-- the style of captions that you want.");
+  // a list is not a retry: lines built the same way with different figures all stay
+  assert.deepEqual(redoCuts(w, BEATS, 0, [{ from: i("This one pays 1,000"), to: i("This one pays 100") }, { from: i("This one pays 100"), to: i("This one pays 1 dollar") }], broken), []);
+  // not a whole stretch (it starts or ends inside a clause), no words after it, not numbers: refused
+  assert.deepEqual(redoCuts(w, BEATS, 0, [{ from: style[0] + 2, to: style[1] }, { from: style[0], to: style[1] + 2 }, { from: i("Comment the word"), to: w.length }, { from: 3.5, to: 9 } as any, { from: 9, to: 4 }], broken), []);
+  // a cut that would lose a step is refused on its own; the good cut beside it is still made
+  const both: [number, number] = [style[0], i("and then you're gonna go...")];
+  assert.deepEqual(redoCuts(w, BEATS, 0, [{ from: both[0], to: both[1] }], broken), [], "both tries at the caption style: the step would be gone");
+  assert.deepEqual(redoCuts(w, BEATS, 0, [{ from: both[0], to: both[1] }, { from: style[0], to: style[1] }], broken), [style]);
+  // more than a third of what they said: the model lost the plot, nothing is cut
+  const m = sayIt("Go to clone8.io. /1/ Go to clone8.io now. /1/ Go to clone8.io then. /1/ Go to clone8.io and open the clipping section. /1.5/ Then comment clip.");
+  assert.deepEqual(redoCuts(m, BEATS, 0, [{ from: 0, to: 3 }], []), [[0, 3]], "one retry of three words: made");
+  assert.deepEqual(redoCuts(m, BEATS, 0, [{ from: 0, to: 3 }, { from: 3, to: 7 }, { from: 7, to: 11 }], []), [], "11 of 22 words: nothing is cut");
+});
+
+test("with the cuts, the video says each thing once, each clip starts on the last try, and the three 'pays' lines stay", () => {
+  const w = sayIt(OWNER), style: [number, number] = [idx(w, "And from there, choose"), idx(w, "And once you're there,")], redos = mergeRanges([...brokenOff(w), style]);
+  const skip = new Set<number>(); for (const [a, b] of redos) for (let k = a; k < b; k++) skip.add(k);
+  const hits = findBeats(w, BEATS, 0, skip), plan = talkPlan(w, BEATS, hits, { takes: [w[w.length - 1].t1 + 1], redos });
+  assert.equal(plan.retakes, 3); assert.equal(plan.found, BEATS.length);
+  const styleAt = hits.find((h) => h.id === "style")!.word!;
+  assert.ok(styleAt >= style[1], "the caption-style clip starts on the try that stays"); assert.equal(w.slice(styleAt, styleAt + 6).map((x) => x.w).join(" "), "you're gonna choose the caption style");
+  const said = plan.captions.map((c) => c.text).join(" ");
+  assert.ok(!/choose if you/.test(said) && !/gonna go\b/.test(said) && !/then you're and then/.test(said), said);
+  assert.match(said, /with YouTube clipping of course you can clip whatever content they have there and then you're gonna pick any streamer/i);
+  assert.match(said, /choose how many clips you want and once you're there from there you're gonna choose the caption style that you want and then Clone8 is gonna watch/i);
+  assert.equal((said.match(/this one pays/gi) ?? []).length, 3);
+  // the same cut given twice (by the rule and by the model) is one cut
+  assert.equal(talkPlan(w, BEATS, hits, { takes: [w[w.length - 1].t1 + 1], redos: [...redos, ...brokenOff(w)] }).retakes, 3);
+});
+
+test("what the model is asked: the steps, every word with its number, the stops, the hook apart; its reading first, then cuts", () => {
+  const hook = sayIt("I'm gonna delete this video in 12 hours.").map((x) => ({ ...x, k: 0 })), body = sayIt(OWNER).map((x) => ({ ...x, k: 1 })), w = [...hook, ...body];
+  const q = redoQuestion(w, BEATS, hook.length);
+  assert.match(q.user, /^STEPS, in order:\n- /); assert.match(q.user, /--- THE HOOK \(said before the steps\) ---\n0:I'm 1:gonna/); assert.match(q.user, new RegExp(`--- THE STEPS ---\\n${hook.length}:You're`));
+  assert.match(q.user, /\[stop 2\.9s\] \d+:And \d+:then \d+:Clone8/); assert.match(q.user, /\d+:go\.\.\./);
+  assert.deepEqual(q.schema.required, ["reading", "cuts"]); assert.match(q.system, /worse than leaving a slip in/); assert.match(q.system, /that is a list, every line stays/);
 });

@@ -156,6 +156,12 @@ function clauseStart(words: Word[], i: number, floor: number): number {
   return k;
 }
 const RETAKE_GAP = 0.6;
+/** Bump whenever a rule that decides what is cut or where a moment starts changes: a reading kept before the change
+ *  holds the old rule's answer and must be made again (Dec 9 2026: the redo rule was fixed and deployed, and the
+ *  owner's takes, read an hour earlier, kept the old wrong cut). */
+export const TALK_RULES = 5;
+/** How a transcriber writes a sentence that was broken off: "and then you're gonna go...", "choose if you--". */
+const BROKEN = /(\.{2,}|…|--+|—|–)["')]*$/;
 // Telling a redo from someone simply saying more (owner, Dec 9 2026: a wrong cut "removes good content, which is worse
 // than leaving a mistake in"). Found in the audit that day: "open the clipping section. [pause] In the clipping
 // section you'll see ..." lost its first sentence, because the step's key word came twice around a pause.
@@ -172,8 +178,15 @@ const content = (ws: Word[]) => new Set(ws.map((w) => plain(w.w)).filter((t) => 
  *  `from` on (the body: the hook's words are not searched). A moment started, stopped and said again before the next
  *  one is taken from where it was last started and the false start is marked to be cut, but only on a sign that it
  *  was one (see below): saying more about a step after a pause is not a redo. */
-export function findBeats(words: Word[], beats: TalkBeat[], from = 0): BeatHit[] {
-  const toks = words.map((w) => plain(w.w));
+export function findBeats(words: Word[], beats: TalkBeat[], from = 0, /** words already cut (earlier tries): never matched, and a moment never starts before one */ skip: Set<number> = new Set()): BeatHit[] {
+  const toks = words.map((w, i) => (skip.has(i) ? "" : plain(w.w)));
+  const afterSkip = (i: number) => { let k = i; while (k > 0 && !skip.has(k - 1)) k--; return k; };
+  // The later try has to START after the stop: the stop sits right before its first word, or before a few soft words
+  // leading into it ("um, so, ..."). Found on the owner's own take, Dec 9 2026: "With YouTube clipping ... [pause] And
+  // then pick any streamer who is live right now or any YouTube video" lost 25 words, because the step's word came
+  // again LATER IN THE SAME SENTENCE as the words after the pause.
+  const soft = (w: Word) => { const t = plain(w.w); return JOINERS.has(t) || UMS.has(t) || MUTTERS.has(t) || REDO_WORDS.has(t) || ["let", "me", "that", "i", "mean", "no", "actually"].includes(t); };
+  const startsAfterStop = (i: number) => { for (let k = i; k > 0 && i - k <= 5; k--) { if (gapOf(words[k - 1], words[k]) > RETAKE_GAP || BROKEN.test(words[k - 1].w)) return true; if (!soft(words[k - 1])) return false; } return false; };
   const match = (b: TalkBeat, at: number): { i: number; n: number } | null => {
     let best: { i: number; n: number } | null = null;
     for (const key of b.keys) {
@@ -189,7 +202,7 @@ export function findBeats(words: Word[], beats: TalkBeat[], from = 0): BeatHit[]
   beats.forEach((b, bi) => {
     let best = match(b, at);
     if (!best) { hits.push({ id: b.id, word: null, at: null, by: null }); return; }
-    let start = clauseStart(words, best.i, at);
+    let start = clauseStart(words, best.i, Math.max(at, afterSkip(best.i)));
     // said again after a stop, before the next moment comes up: the earlier try was a false start
     const retakes: Array<[number, number]> = [];
     for (let guard = 0; guard < 6; guard++) {
@@ -197,7 +210,7 @@ export function findBeats(words: Word[], beats: TalkBeat[], from = 0): BeatHit[]
       const next = beats.slice(bi + 1, bi + 3).map((n) => match(n, best!.i + best!.n)?.i ?? Infinity).reduce((m, x) => Math.min(m, x), Infinity);
       if (again.i >= next || !stopBetween(best.i, again.i)) break;
       const s2 = clauseStart(words, again.i, best.i + best.n);
-      if (s2 <= start) break;
+      if (s2 <= start || !startsAfterStop(s2)) break;
       // Is the earlier try really a false start? Cut it only on a sign of one:
       const first = words.slice(start, s2), tail = plain(first[first.length - 1]?.w ?? "");
       //   it was left hanging (no end to the sentence, or it stops on a word no sentence ends on);
@@ -301,6 +314,83 @@ export function restarts(words: Word[], dropped: Set<number> = new Set()): Array
   }
   return out;
 }
+/** Stretches of words put in order, the overlapping ones made one. */
+export function mergeRanges(rs: Array<[number, number]>): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  for (const [a, b] of [...rs].sort((x, y) => x[0] - y[0] || x[1] - y[1])) { const last = out[out.length - 1]; if (last && a <= last[1]) last[1] = Math.max(last[1], b); else out.push([a, b]); }
+  return out;
+}
+/** Sentences broken off and started again with the same opening word: "... and then you're gonna go... [stop] And
+ *  then Clone8 watches it all", "and then you're... [stop] And then join the campaign" (both from the owner's own
+ *  take, Dec 9 2026, where both stayed in the video). The transcriber marks the break ("..." or "--"); the try is
+ *  short, a stop follows it, and what comes after opens on the same word. A break with no stop after it ("choose if
+ *  you-- the style of ...") is a correction inside a sentence and is left to the model (redoQuestion). */
+export function brokenOff(words: Word[], dropped: Set<number> = new Set()): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  for (let i = 0; i + 1 < words.length; i++) {
+    if (dropped.has(i) || !BROKEN.test(words[i].w) || gapOf(words[i], words[i + 1]) <= RETAKE_GAP || gapOf(words[i], words[i + 1]) === Infinity) continue;
+    const edge = (k: number) => k === 0 || dropped.has(k - 1) || /[.!?,;:]$/.test(words[k - 1].w) || gapOf(words[k - 1], words[k]) > 0.3;
+    let a = i; while (!edge(a) && i - a < 8) a--;
+    if (!edge(a) || plain(words[a].w) !== plain(words[i + 1].w)) continue;
+    out.push([a, i + 1]);
+  }
+  return out;
+}
+/** What to ask a model so that only the LAST try of each thing stays (owner, Dec 9 2026: "go with their latest take
+ *  per step"). The rules above only know a retry said in nearly the same words or visibly broken off; a step said
+ *  again in other words ("choose if you-- the style of captions that you want. [stop] And once you're there, you're
+ *  gonna choose the caption style that you want") needs reading. The model only proposes; redoCuts decides. */
+export function redoQuestion(words: Word[], beats: TalkBeat[], from = 0): { system: string; user: string; schema: any } {
+  const lines: string[] = []; let line: string[] = [];
+  words.forEach((w, i) => {
+    const p = words[i - 1];
+    if (!p || tk(p) !== tk(w)) { if (line.length) lines.push(line.join(" ")); line = []; lines.push(`--- ${i < from ? "THE HOOK (said before the steps)" : i === from || !p ? "THE STEPS" : "THE STEPS, next clip"} ---`); }
+    else if (w.t0 - p.t1 > 0.45) { lines.push(line.join(" ")); line = [`[stop ${(w.t0 - p.t1).toFixed(1)}s]`]; }
+    line.push(`${i}:${w.w}`);
+  });
+  if (line.length) lines.push(line.join(" "));
+  return {
+    system: [
+      "A creator filmed themselves talking through a short how-to in one go. When they slipped, they stopped and said it again, without stopping the camera. You are the editor's assistant: find every stretch that a LATER try replaces, so the video keeps only the last try of each thing.",
+      "You get the steps the video covers, then their words, each with its number. [stop 1.2s] marks a silence. \"...\" or \"--\" at the end of a word means the transcriber heard the sentence break off.",
+      "Mark a stretch to cut when one of these is true:\n1. They say a step, then after it say the same step again (in the same or in other words). Cut the earlier try, all of it.\n2. They start a sentence, break off, and start it again or go on to something else. Cut the broken-off start.\n3. They say they are redoing it (\"wait\", \"sorry\", \"let me say that again\"). Cut the try before it and those words.",
+      "Do NOT cut:\n- the last try of anything, ever;\n- a sentence that adds to a step (an explanation, an example, a detail) even if it names the step again;\n- lines built the same way that give different facts (\"this one pays 1,000 dollars\", \"this one pays 100 dollars\"): that is a list, every line stays;\n- a step that is simply said once, however clumsy.",
+      "Cutting something that was not a retry removes good content, and that is worse than leaving a slip in. When you are not sure, do not cut.",
+      "Work in two passes. First, in `reading`, go through the words from the first to the last and note, with word numbers, every place where they stop and start over, break a sentence off, or say a step a second time; for each, say which words are the last try. A take with no slips is common: then say so. Second, list the cuts that follow from your reading.",
+      "Each cut is whole clauses: `from` is the number of the first word of the abandoned try, `to` is the number of the first word that STAYS (the first word of the try that replaces it). The words from `from` up to `to` minus one are removed, so `to` is never past the start of the last try. In `why`, say in a few words which later words replace it. If nothing needs cutting, return an empty list.",
+    ].join("\n\n"),
+    user: `STEPS, in order:\n${beats.map((b) => `- ${b.name}: ${b.say}`).join("\n")}\n\nWORDS:\n${lines.join("\n")}`,
+    schema: { type: "object", additionalProperties: false, required: ["reading", "cuts"], properties: { reading: { type: "string" }, cuts: { type: "array", items: { type: "object", additionalProperties: false, required: ["from", "to", "why"], properties: { from: { type: "integer" }, to: { type: "integer" }, why: { type: "string" } } } } } },
+  };
+}
+const numbersIn = (ws: Word[]) => ws.map((w) => w.w.replace(/[^0-9]/g, "")).filter(Boolean);
+/** Which of a model's proposed cuts are made. A cut is kept only when it is a whole stretch between two edges (a
+ *  stop, or the end of a clause) inside one take, short, with talking after it in that take (there is a later try);
+ *  when its figures all come again right after it (different figures are different facts: a list, not a retry);
+ *  when, with all the cuts made, every step that was heard is still heard; and when together they do not take more
+ *  than a third of the words. Otherwise that cut, or all of them, is dropped: a slip left in beats good words lost. */
+export function redoCuts(words: Word[], beats: TalkBeat[], from: number, answers: Array<{ from: number; to: number }>, already: Array<[number, number]> = []): Array<[number, number]> {
+  const edge = (k: number) => k <= 0 || k >= words.length || tk(words[k - 1]) !== tk(words[k]) || /[.!?,;:]$/.test(words[k - 1].w) || BROKEN.test(words[k - 1].w) || gapOf(words[k - 1], words[k]) > 0.25;
+  let cuts: Array<[number, number]> = [];
+  for (const x of answers ?? []) {
+    const a = Number(x?.from), b = Number(x?.to);
+    if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b <= a || b >= words.length || b - a > 45) continue;
+    if (tk(words[a]) !== tk(words[b - 1]) || tk(words[b]) !== tk(words[a]) || !edge(a) || !edge(b)) continue;
+    const mine = numbersIn(words.slice(a, b)), next = numbersIn(words.slice(b, b + (b - a) + 6));
+    if (mine.some((n) => { const k = next.indexOf(n); if (k < 0) return true; next.splice(k, 1); return false; })) continue;
+    cuts.push([a, b]);
+  }
+  const setOf = (rs: Array<[number, number]>) => { const d = new Set<number>(); for (const [a, b] of [...already, ...rs]) for (let i = a; i < b; i++) d.add(i); return d; };
+  const base = findBeats(words, beats, from, setOf([])).filter((h) => h.word != null).map((h) => h.id);
+  const loses = (rs: Array<[number, number]>) => { const got = new Set(findBeats(words, beats, from, setOf(rs)).filter((h) => h.word != null).map((h) => h.id)); return base.some((id) => !got.has(id)); };
+  // a cut that loses a step is not made: each on its own first (one bad cut must not take the good ones with it),
+  // then together, the latest dropped first (an earlier cut is the likelier real retry)
+  cuts = cuts.filter((c) => !loses([c])).sort((x, y) => x[0] - y[0]);
+  while (cuts.length && loses(cuts)) cuts = cuts.slice(0, -1);
+  const body = words.length - from, taken = cuts.reduce((n, [a, b]) => n + (b - Math.max(a, from)), 0);
+  if (body > 0 && taken / body > 1 / 3) return [];
+  return cuts;
+}
 /** The stretches that are kept, take by take in order: from just before a take's first word to just after its last,
  *  every silence longer than TALK.cut.gap shortened to TALK.cut.keep, every dropped word (a false start, a stray
  *  "um") cut out. `quiet`: each take's quiet stretches from its sound (ugc-quiet.ts). With them a cut is placed
@@ -392,10 +482,11 @@ export function captionGroups(words: Word[], segs: Seg[], vocab: TalkVocab = [],
   return out.filter((c) => c.text && c.until > c.at);
 }
 /** The whole plan. `takes`: each take's length in order (the hook's take first when it is its own); one number for one take. */
-export function talkPlan(words: Word[], beats: TalkBeat[], hits: BeatHit[], o: { takeSeconds?: number; takes?: number[]; vocab?: TalkVocab; /** each take's quiet stretches (ugc-quiet.ts) */ quiet?: Array<Quiet[] | null | undefined> }): TalkPlan {
+export function talkPlan(words: Word[], beats: TalkBeat[], hits: BeatHit[], o: { takeSeconds?: number; takes?: number[]; vocab?: TalkVocab; /** each take's quiet stretches (ugc-quiet.ts) */ quiet?: Array<Quiet[] | null | undefined>; /** earlier tries a later one replaced (brokenOff, redoCuts): cut */ redos?: Array<[number, number]> }): TalkPlan {
   const fps = TALK.fps, takes = o.takes ?? [o.takeSeconds ?? 0];
   const dropped = new Set<number>(); let retakes = 0;
-  for (const h of hits) for (const [a, b] of h.retakes ?? []) { retakes++; for (let i = a; i < b; i++) dropped.add(i); }
+  for (const [a, b] of mergeRanges(o.redos ?? [])) { retakes++; for (let i = a; i < b; i++) dropped.add(i); }
+  for (const h of hits) for (const [a, b] of h.retakes ?? []) { let fresh = false; for (let i = a; i < b; i++) if (!dropped.has(i)) { dropped.add(i); fresh = true; } if (fresh) retakes++; }
   const ums = strayWords(words, dropped); for (const i of ums) dropped.add(i);
   for (const [a, b] of restarts(words, dropped)) { retakes++; for (let i = a; i < b; i++) dropped.add(i); }
   const liveFrom = (i: number) => { let k = i; while (k < words.length && dropped.has(k)) k++; return k < words.length ? k : i; };
