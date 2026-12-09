@@ -159,7 +159,7 @@ const RETAKE_GAP = 0.6;
 /** Bump whenever a rule that decides what is cut or where a moment starts changes: a reading kept before the change
  *  holds the old rule's answer and must be made again (Dec 9 2026: the redo rule was fixed and deployed, and the
  *  owner's takes, read an hour earlier, kept the old wrong cut). */
-export const TALK_RULES = 6;
+export const TALK_RULES = 7;
 /** How a transcriber writes a sentence that was broken off: "and then you're gonna go...", "choose if you--". */
 const BROKEN = /(\.{2,}|…|--+|—|–)["')]*$/;
 // Telling a redo from someone simply saying more (owner, Dec 9 2026: a wrong cut "removes good content, which is worse
@@ -406,8 +406,11 @@ export function redoCuts(words: Word[], beats: TalkBeat[], from: number, answers
   const edge = (k: number) => k <= 0 || k >= words.length || tk(words[k - 1]) !== tk(words[k]) || /[.!?,;:]$/.test(words[k - 1].w) || BROKEN.test(words[k - 1].w) || gapOf(words[k - 1], words[k]) > 0.25;
   let cuts: Array<[number, number]> = [];
   for (const x of answers ?? []) {
-    const a = Number(x?.from), b = Number(x?.to);
+    let a = Number(x?.from); const b = Number(x?.to);
     if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b <= a || b >= words.length || b - a > 45) continue;
+    // a start given one or two joining words late ("And [from there, choose if you-- ...", the owner's take on live,
+    // Dec 9 2026: the cut was refused and the retry stayed): the clause's own opening words go with it
+    for (let n = 0; n < 2 && a > 0 && !edge(a) && tk(words[a - 1]) === tk(words[a]) && (JOINERS.has(plain(words[a - 1].w)) || MUTTERS.has(plain(words[a - 1].w))); n++) a--;
     if (tk(words[a]) !== tk(words[b - 1]) || tk(words[b]) !== tk(words[a]) || !edge(a) || !edge(b)) continue;
     const mine = numbersIn(words.slice(a, b)), next = numbersIn(words.slice(b, b + (b - a) + 6));
     // (figures that do not come again are other facts, unless what follows is the same sentence said again)

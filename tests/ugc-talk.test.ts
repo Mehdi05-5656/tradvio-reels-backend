@@ -312,8 +312,10 @@ test("a model's cuts are made only when safe: whole stretches, a later try after
   // a figure that does not come again, in a sentence that is not said again, is another fact: refused
   const f = sayIt("It pays 1,000 dollars per 1,000 views. /1/ And it can go up to 5,000 dollars a month. /1/ Then comment clip.");
   assert.deepEqual(redoCuts(f, BEATS, 0, [{ from: 0, to: idx(f, "And it can") }], []), []);
+  // a start one joining word late ("And [from there, choose ...") is moved back to the clause's opening word
+  assert.deepEqual(redoCuts(w, BEATS, 0, [{ from: style[0] + 1, to: style[1] }], broken), [style]);
   // not a whole stretch (it starts or ends inside a clause), no words after it, not numbers: refused
-  assert.deepEqual(redoCuts(w, BEATS, 0, [{ from: style[0] + 2, to: style[1] }, { from: style[0], to: style[1] + 2 }, { from: i("Comment the word"), to: w.length }, { from: 3.5, to: 9 } as any, { from: 9, to: 4 }], broken), []);
+  assert.deepEqual(redoCuts(w, BEATS, 0, [{ from: style[0] + 5, to: style[1] }, { from: style[0], to: style[1] + 2 }, { from: i("Comment the word"), to: w.length }, { from: 3.5, to: 9 } as any, { from: 9, to: 4 }], broken), []);
   // a cut that would lose a step is refused on its own; the good cut beside it is still made
   const both: [number, number] = [style[0], i("and then you're gonna go...")];
   assert.deepEqual(redoCuts(w, BEATS, 0, [{ from: both[0], to: both[1] }], broken), [], "both tries at the caption style: the step would be gone");

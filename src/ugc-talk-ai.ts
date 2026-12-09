@@ -41,7 +41,7 @@ export async function askRedos(words: Word[], beats: TalkBeat[], from: number, a
     const body: any = await r.json(); logClaudeCost(o.log, "ugc talk redos", String(body?.model ?? model), body?.usage, o.user ?? null);
     const j = JSON.parse((body?.content ?? []).find((b: any) => b?.type === "text")?.text ?? "{}"), asked: Array<{ from: number; to: number; why?: string }> = Array.isArray(j.cuts) ? j.cuts : [];
     const made = redoCuts(words, beats, from, asked, already);
-    (o.log ?? console.log)(`[ugc] talk redos ${JSON.stringify({ asked: asked.length, made: made.length, cuts: made.map(([a, b]) => `${a}-${b}`), refused: asked.filter((x) => !made.some(([a, b]) => a === x.from && b === x.to)).map((x) => `${x.from}-${x.to}`) })}`);
+    (o.log ?? console.log)(`[ugc] talk redos ${JSON.stringify({ asked: asked.length, made: made.length, cuts: made.map(([a, b]) => `${a}-${b}`), refused: asked.filter((x) => !made.some(([a, b]) => a <= x.from && b === x.to)).map((x) => `${x.from}-${x.to}`) })}`);
     return made;
   } catch (e: any) { (o.log ?? console.log)(`[ugc] talk redos failed: ${String(e?.message ?? e).slice(0, 120)}`); return null; }
 }
