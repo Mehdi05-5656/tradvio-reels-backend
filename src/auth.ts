@@ -35,6 +35,9 @@ declare module "express-serve-static-core" {
   interface Request {
     auth?: AuthCtx;
     profile?: ProfileCtx;
+    /** The signed-in person's profile could not be read (the database did not answer). Not the same as having none:
+     *  the access boundary answers "try again" (503), never "no profile" (403). */
+    profileUnavailable?: boolean;
     /** Accounts visible through client organizations (read-only). Admins see everything and skip this. */
     orgSlots?: Set<string>;
   }
@@ -66,6 +69,7 @@ async function verifySupabaseJwt(token: string): Promise<{ sub: string; email?: 
 export async function resolveAuth(req: Request, _res: Response, next: NextFunction) {
   req.auth = null;
   req.profile = null;
+  req.profileUnavailable = false;
 
   const secret = process.env.APP_WRITE_SECRET || "";
   const providedSecret = req.header("x-app-secret") || "";
@@ -98,18 +102,19 @@ export async function resolveAuth(req: Request, _res: Response, next: NextFuncti
     const claims = await verifySupabaseJwt(token);
     if (claims) {
       req.auth = { user_id: claims.sub, email: claims.email, ...(claims.client_id ? { client_id: claims.client_id } : {}) };
-      // Hydrate profile.
+      // Hydrate profile. A read that fails (the database client has already tried it again by itself) is marked as
+      // "could not be read": on Dec 9 2026 the database restarted, every read failed, and everyone was told their
+      // profile was missing (403 profile_required).
       try {
         const { data, error } = await supabase()
           .from("profiles")
           .select("user_id, external_user_id, role, email, display_name")
           .eq("user_id", claims.sub)
           .maybeSingle();
-        if (!error && data) {
-          req.profile = data as ProfileCtx;
-        }
+        if (error) req.profileUnavailable = true;
+        else if (data) req.profile = data as ProfileCtx;
       } catch {
-        // fall through with req.profile = null
+        req.profileUnavailable = true;
       }
       if (req.profile && req.profile.role !== "admin") req.orgSlots = await loadOrgSlots(supabase(), claims.sub);
       return next();

@@ -42,6 +42,9 @@ export function accountAccess(sbFn: () => SupabaseClient) {
       const challenge = path === MCP_PATH ? mcpChallenge(req) : null; if (challenge) res.setHeader("WWW-Authenticate", challenge);
       return res.status(401).json({ error: "unauthorized" });
     }
+    // Signed in, but the profile could not be read (the database did not answer): "try again in a moment". Without
+    // this the lines below read an outage as a missing profile and answer 403 profile_required (Dec 9 2026).
+    if (req.profileUnavailable) { res.setHeader("Retry-After", "5"); return res.status(503).json({ error: "service_unavailable" }); }
     // Clone8 Studio: every route acts on the signed-in person's own plan, credits, uploads and jobs.
     // The handlers scope each query to that person; the database functions do the same.
     if (path.startsWith("/api/studio/") && "user_id" in req.auth && req.profile) return next();
