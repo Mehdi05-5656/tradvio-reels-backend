@@ -79,11 +79,14 @@ export function closeness(a: string, b: string): number {
   return Math.round(Math.max(shared / pa.size, run / wa.length) * 1000) / 1000;
 }
 export type HookCheck = { ok: boolean; why: string; closest?: { line: string; closeness: number }; note?: string };
-/** `used`: the lines of this person's earlier videos with the template, newest first. */
-export function hookCheck(line: string, references: string[], used: string[] = [], refLimit = 0.6): HookCheck {
+/** `used`: the lines of this person's earlier videos with the template, newest first. `allowed`: the lines of the
+ *  skill's hook examples, which creators may use as they are (owner, Dec 8 2026: "test many different things out,
+ *  both from these examples exactly and using [them] to expand their thinking"): a reference that is one of them is
+ *  not refused. Repeating one of their own last three still is. */
+export function hookCheck(line: string, references: string[], used: string[] = [], refLimit = 0.6, allowed: string[] = []): HookCheck {
   if (hookWords(line).length < 3) return { ok: false, why: "A hook line needs at least three words" };
   let best = { line: "", closeness: 0 };
-  for (const r of references) { const c = closeness(line, r); if (c > best.closeness) best = { line: r, closeness: c }; }
+  for (const r of references.filter((x) => !allowed.some((a) => closeness(a, x) >= 0.8 && closeness(x, a) >= 0.8))) { const c = closeness(line, r); if (c > best.closeness) best = { line: r, closeness: c }; }
   if (best.closeness >= refLimit) return { ok: false, closest: best, why: `Too close to a reference hook ("${best.line}"). Say it your own way: a different angle, not a different word.` };
   for (const u of used.slice(0, 3)) if (closeness(line, u) >= 0.8 && closeness(u, line) >= 0.8) return { ok: false, closest: best, why: `This was one of your last three hooks ("${u}")` };
   const older = used.slice(3).find((u) => closeness(line, u) >= 0.8);
@@ -245,7 +248,7 @@ export async function quoteUgc(sb: SupabaseClient, deps: UgcDeps, u: string, raw
   let lines = (Array.isArray(o.hook_text) ? o.hook_text : String(o.hook_text ?? "").split(/\||\n/)).map((l: unknown) => cleanLine(l, HOOK_TEXT.max_chars)).filter(Boolean).slice(0, UGC_LIMITS.lines);
   if (lines.join(" ").length > HOOK_TEXT.max_chars) throw new UgcError("ugc_line_too_long", `Keep the line over your hook under ${HOOK_TEXT.max_chars} characters`);
   if (lines.length) {
-    const c = hookCheck(lines.join(" "), tpl.reference_hooks, await usedHooks(sb, u, tpl.id, hook.id));
+    const c = hookCheck(lines.join(" "), tpl.reference_hooks, await usedHooks(sb, u, tpl.id, hook.id), undefined, await allowedLines(sb, tpl.id));
     if (!c.ok) throw new UgcError("ugc_hook_not_own", c.why, 409);
     const laid = hookLayout(tpl, lines, serverMeasure(env));
     if (!laid.ok) throw new UgcError("ugc_line_too_long", "This line is too long to read on a phone, even on two lines. Say it in fewer words.");
@@ -278,6 +281,26 @@ export async function quoteUgc(sb: SupabaseClient, deps: UgcDeps, u: string, raw
       fit: { screen_from: fit.screen_from, screen_speed: fit.screen_speed, frames: fit.frames, how: fit.how, note: fit.note },
       hook_text: lines, ending: ending || null, seconds, name: (lines.join(" ") || String(hook.name ?? "")).slice(0, 120) },
     summary: `${tpl.title} · ${Math.round(seconds)} s` };
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Hook examples (owner, Dec 8 2026): a skill's own short videos that show ways to open, kept on the skill
+// (studio_skills.ugc_hook_examples) and shown by every hook section of its templates ("View hook examples").
+// ---------------------------------------------------------------------------------------------------
+export type HookExample = { id: string; title: string; line: string; why: string; key: string; poster_key: string | null; seconds: number };
+/** A skill's hook examples; none when it has none (or before the column exists). */
+export async function hookExamplesOf(sb: SupabaseClient, skillId: string | null | undefined): Promise<HookExample[]> {
+  if (!skillId) return [];
+  try {
+    const r = await sb.from("studio_skills").select("ugc_hook_examples").eq("id", skillId).maybeSingle();
+    const list = !r.error && Array.isArray((r.data as any)?.ugc_hook_examples) ? ((r.data as any).ugc_hook_examples as any[]) : [];
+    return list.filter((x) => x && x.id && x.key).slice(0, 24).map((x) => ({ id: String(x.id), title: String(x.title ?? ""), line: String(x.line ?? ""), why: String(x.why ?? ""), key: String(x.key), poster_key: x.poster_key ? String(x.poster_key) : null, seconds: Number(x.seconds) || 0 }));
+  } catch { return []; }
+}
+/** The lines a creator may use as they are with this template: its skill's hook examples'. */
+async function allowedLines(sb: SupabaseClient, templateId: string): Promise<string[]> {
+  const m = /^skill:([0-9a-f-]{36})$/i.exec(String(templateId ?? "")); if (!m) return [];
+  try { const t = await sb.from("studio_skill_templates").select("skill_id").eq("id", m[1]).maybeSingle(); return (await hookExamplesOf(sb, (t.data as any)?.skill_id)).map((x) => x.line).filter(Boolean); } catch { return []; }
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -325,7 +348,7 @@ async function quoteTalk(sb: SupabaseClient, deps: UgcDeps, u: string, o: any, t
   // the line above the opening: optional; when given, the creator's own, and readable
   const open = cleanLine(Array.isArray(o.open_line) ? o.open_line.join(" ") : String(o.open_line ?? (Array.isArray(o.hook_text) ? o.hook_text.join(" ") : o.hook_text ?? "")).replace(/[|\n]/g, " "), HOOK_TEXT.max_chars);
   if (open) {
-    const hc = hookCheck(open, tt.reference_hooks, await usedHooks(sb, u, tt.id, take.id));
+    const hc = hookCheck(open, tt.reference_hooks, await usedHooks(sb, u, tt.id, take.id), undefined, await allowedLines(sb, tt.id));
     if (!hc.ok) throw new UgcError("ugc_hook_not_own", hc.why);
     if (!talkLine(open, serverMeasure(env)).ok) throw new UgcError("ugc_line_too_long", "This line is too long to read on a phone, even on two lines. Say it in fewer words.");
   }
@@ -622,7 +645,7 @@ export function registerUgc(app: Express, h: Pick<LibraryHelpers, "sbFn" | "env"
         const line = cleanLine(String(req.body?.text ?? "").replace(/[|\n]/g, " "), HOOK_TEXT.max_chars);
         if (!line) return res.json({ ok: true, why: "" });
         const laid = talkLine(line, serverMeasure(h.env)), fit = { lines: laid.lines, ok: laid.ok };
-        const c = hookCheck(line, talk.reference_hooks, await usedHooks(sb, u, talk.id, UUID.test(String(req.body?.hook_asset_id ?? "")) ? String(req.body.hook_asset_id) : null));
+        const c = hookCheck(line, talk.reference_hooks, await usedHooks(sb, u, talk.id, UUID.test(String(req.body?.hook_asset_id ?? "")) ? String(req.body.hook_asset_id) : null), undefined, await allowedLines(sb, talk.id));
         return res.json({ ok: c.ok && fit.ok, why: !c.ok ? c.why : fit.ok ? "" : "This line is too long to read on a phone, even on two lines. Say it in fewer words.", note: c.note ?? null, fit });
       }
       const tpl = await templateFor(req, sb, u, req.body?.template);
@@ -632,7 +655,7 @@ export function registerUgc(app: Express, h: Pick<LibraryHelpers, "sbFn" | "env"
       // how it will be drawn: the lines and whether it reads on a phone (the page shows these exact breaks)
       const laid = hookLayout(tpl, raw, serverMeasure(h.env));
       const fit = { lines: laid.lines, ok: laid.ok && line.length <= HOOK_TEXT.max_chars };
-      const c = hookCheck(line, tpl.reference_hooks, await usedHooks(sb, u, tpl.id, UUID.test(String(req.body?.hook_asset_id ?? "")) ? String(req.body.hook_asset_id) : null));
+      const c = hookCheck(line, tpl.reference_hooks, await usedHooks(sb, u, tpl.id, UUID.test(String(req.body?.hook_asset_id ?? "")) ? String(req.body.hook_asset_id) : null), undefined, await allowedLines(sb, tpl.id));
       res.json({ ok: c.ok && fit.ok, why: !c.ok ? c.why : fit.ok ? "" : "This line is too long to read on a phone, even on two lines. Say it in fewer words.", note: c.note ?? null, fit });
     } catch (e) { h.fail(res, e); }
   });

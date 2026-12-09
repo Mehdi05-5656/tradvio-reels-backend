@@ -30,7 +30,7 @@ import { assFilter, docWords, wordsFor } from "./studio-caption-video.js";
 import { ffmpeg } from "./studio-clips.js";
 import { recordEvent } from "./studio-events.js";
 import { logClaudeCost } from "./studio-pricing.js";
-import { probeTake, quoteUgc, skillRole, takeStrip, ugcCredits, ugcEnabled, ugcOpen, UgcError, type UgcDeps } from "./studio-ugc.js";
+import { hookExamplesOf, probeTake, quoteUgc, skillRole, takeStrip, ugcCredits, ugcEnabled, ugcOpen, UgcError, type UgcDeps } from "./studio-ugc.js";
 import { HOOK_IDEAL_S, skillDir, skillTemplateId, talkFromRow, templateFromRow, UGC_BUCKET, UGC_TEMPLATES, type SkillDirectionRow, type SkillStep, type SkillTemplateRow } from "./studio-ugc-templates.js";
 import { HOOK_TEXT, UGC_FONTS } from "./ugc-compose.js";
 import { TALK } from "./ugc-talk.js";
@@ -238,8 +238,11 @@ export async function skillUgcView(sb: SupabaseClient, skill: SkillRow, u: strin
   const shown = role === "owner" ? rows : rows.filter((r) => r.state === "live");
   const pay = await sb.from("studio_skills").select("ugc_payer,ugc_cap").eq("id", skill.id).maybeSingle();
   if (!pay.error && pay.data) { skill = { ...skill, ugc_payer: pay.data.ugc_payer, ugc_cap: pay.data.ugc_cap }; }
-  const url = await signMany(sb, shown.flatMap(templateKeys));
-  const out: any = { role: role === "owner" ? "owner" : "creator", owner_name: skill.author_name || "the owner", payer: skill.ugc_payer ?? "owner", price: ugcCredits(env), cap: skill.ugc_cap ?? null, templates: shown.map((r) => templateView(r, url)) };
+  const hooks = await hookExamplesOf(sb, skill.id);
+  const url = await signMany(sb, [...shown.flatMap(templateKeys), ...hooks.flatMap((x) => [x.key, x.poster_key ?? ""])]);
+  const out: any = { role: role === "owner" ? "owner" : "creator", owner_name: skill.author_name || "the owner", payer: skill.ugc_payer ?? "owner", price: ugcCredits(env), cap: skill.ugc_cap ?? null, templates: shown.map((r) => templateView(r, url)),
+    // short videos that show ways to open, for every hook section ("View hook examples")
+    hook_examples: hooks.filter((x) => url.get(x.key)).map((x) => ({ id: x.id, title: x.title, line: x.line, why: x.why, url: url.get(x.key)!, poster: x.poster_key ? url.get(x.poster_key) ?? null : null, seconds: x.seconds })) };
   if (role === "owner") {
     const m = await sb.from("studio_skill_members").select("user_id", { count: "exact", head: true }).eq("skill_id", skill.id).eq("status", "active");
     const v = await sb.from("studio_jobs").select("id", { count: "exact", head: true }).eq("tool", "ugc_video").eq("status", "done").contains("options", { skill_id: skill.id });

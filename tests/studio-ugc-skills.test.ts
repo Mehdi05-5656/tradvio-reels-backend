@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import express from "express";
 import { writeFileSync } from "node:fs";
 import { cleanDirections, cleanSteps, guideAss, guideSound, registerUgcSkills, skillUgcView, wav } from "../src/studio-ugc-skills.js";
-import { quoteUgc, runUgcJob, UgcError } from "../src/studio-ugc.js";
+import { hookCheck, quoteUgc, runUgcJob, UgcError } from "../src/studio-ugc.js";
 import { readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { resetCutGate } from "../src/studio-capacity.js";
@@ -376,4 +376,32 @@ test("a talking job: the take and its ten clips in one render, the closing line,
   const done = s.rpc.find((r) => r.name === "studio_complete")!;
   assert.equal(done.args.p_credits_charged, 20); assert.equal(done.args.p_outputs[0].layout, "talk"); assert.equal(done.args.p_outputs[0].duration, 42.63); assert.equal(done.args.p_outputs[0].moments, 12);
   await assert.rejects(() => quoteUgc(s.sb, deps, CREATOR, { template: `skill:${T2}`, take: { asset_id: TALKTAKE } }), (e: any) => e instanceof UgcError && e.code === "ugc_off", "only through its skill's route");
+});
+
+// ------------------------------------------------------------------ hook examples
+const HOOKS = [{ id: "deadline", title: "A deadline", line: "deleting in 12 hours!!", why: "It will be gone.", key: `ugc/skill-hooks/${SKILL}/hook1.mp4`, poster_key: `ugc/skill-hooks/${SKILL}/hook1.jpg`, seconds: 11.44 },
+  { id: "prop", title: "Something in your hands", line: "Laziest way to make 1k in a day", why: "A prop.", key: `ugc/skill-hooks/${SKILL}/hook3.mp4`, poster_key: null, seconds: 20.06 }];
+
+test("hook examples: on the skill, shown to its owner and creators with links; a skill without any has none", async () => {
+  const s = db(talkSeed()); s.t.studio_skills[0].ugc_hook_examples = HOOKS;
+  const v: any = await skillUgcView(s.sb, s.t.studio_skills[0], CREATOR, { admin: false, env: ON });
+  assert.equal(v.hook_examples.length, 2); assert.equal(v.hook_examples[0].title, "A deadline"); assert.match(v.hook_examples[0].url, /signed\.example.*skill-hooks.*hook1\.mp4/); assert.match(v.hook_examples[0].poster, /hook1\.jpg/); assert.equal(v.hook_examples[1].poster, null);
+  assert.equal(v.hook_examples[0].key, undefined, "no storage keys leave the server");
+  const none = db(talkSeed());
+  assert.deepEqual((await skillUgcView(none.sb, none.t.studio_skills[0], CREATOR, { admin: false, env: ON }) as any).hook_examples, []);
+});
+
+test("a hook example's line may be used as it is; another reference still may not; one of their last three still may not", async () => {
+  const refs = ["deleting in 12 hours", "How to make $5k-10k / month clipping streams"];
+  assert.equal(hookCheck("deleting in 12 hours!!", refs).ok, false, "without examples the reference is refused");
+  assert.equal(hookCheck("deleting in 12 hours!!", refs, [], undefined, ["deleting in 12 hours!!"]).ok, true);
+  assert.equal(hookCheck("How to make $5k-10k a month clipping streams", refs, [], undefined, ["deleting in 12 hours!!"]).ok, false);
+  assert.equal(hookCheck("deleting in 12 hours!!", refs, ["deleting in 12 hours"], undefined, ["deleting in 12 hours!!"]).ok, false, "their own last hook");
+  // through the route: the talking template's own example line is one of the skill's hook examples
+  const s = db(talkSeed()); s.t.studio_skills[0].ugc_hook_examples = HOOKS;
+  const c = await serve(s, CREATOR, { heard, moments: async (_w: any, _b: any, h: any) => h }, false);
+  try {
+    const r = await c.post("/api/studio/skills/clone8-clipping/make", { template_id: T2, take: { asset_id: TALKTAKE }, open_line: "deleting in 12 hours!!", dry: true });
+    assert.equal(r.status, 200, JSON.stringify(r.json)); assert.equal(r.json.quote.options.open_line, "deleting in 12 hours!!");
+  } finally { c.close(); }
 });
