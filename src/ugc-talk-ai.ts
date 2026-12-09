@@ -6,9 +6,9 @@ import { logClaudeCost } from "./studio-pricing.js";
 import { beatQuestion, mergeBeatAnswers, type BeatHit, type TalkBeat, type Word } from "./ugc-talk.js";
 
 export const TALK_MODEL = "claude-haiku-5-5";
-export async function askBeats(words: Word[], beats: TalkBeat[], hits: BeatHit[], o: { env?: Record<string, string | undefined>; log?: (l: string) => void; fetch?: typeof fetch; user?: string | null } = {}): Promise<BeatHit[]> {
-  const env = o.env ?? process.env, key = env.ANTHROPIC_API_KEY, q = beatQuestion(words, beats, hits);
-  if (!key || !q.missing.length || words.length < 5) return hits;
+export async function askBeats(words: Word[], beats: TalkBeat[], hits: BeatHit[], o: { env?: Record<string, string | undefined>; log?: (l: string) => void; fetch?: typeof fetch; user?: string | null; /** the first word of the body (the hook before it is not searched) */ from?: number } = {}): Promise<BeatHit[]> {
+  const env = o.env ?? process.env, key = env.ANTHROPIC_API_KEY, from = o.from ?? 0, q = beatQuestion(words, beats, hits, from);
+  if (!key || !q.missing.length || words.length - from < 5) return hits;
   try {
     const model = env.STUDIO_UGC_TALK_MODEL || TALK_MODEL;
     const r = await (o.fetch ?? fetch)("https://api.anthropic.com/v1/messages", {
@@ -19,6 +19,6 @@ export async function askBeats(words: Word[], beats: TalkBeat[], hits: BeatHit[]
     if (!r.ok) { (o.log ?? console.log)(`[ugc] talk moments ${r.status}`); return hits; }
     const body: any = await r.json(); logClaudeCost(o.log, "ugc talk moments", String(body?.model ?? model), body?.usage, o.user ?? null);
     const j = JSON.parse((body?.content ?? []).find((b: any) => b?.type === "text")?.text ?? "{}");
-    return mergeBeatAnswers(words, beats, hits, Array.isArray(j.moments) ? j.moments : []);
+    return mergeBeatAnswers(words, beats, hits, Array.isArray(j.moments) ? j.moments : [], from);
   } catch (e: any) { (o.log ?? console.log)(`[ugc] talk moments failed: ${String(e?.message ?? e).slice(0, 120)}`); return hits; }
 }

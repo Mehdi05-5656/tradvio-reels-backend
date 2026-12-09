@@ -16,7 +16,7 @@
 //
 // Off until STUDIO_UGC_ENABLED=true; until STUDIO_UGC_OPEN=true only Clone8's admins can use it.
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -110,7 +110,7 @@ export type UgcDeps = ClipsDeps & {
   /** what is said in a take, word by word */
   heard?: (u: string, assetId: string) => Promise<Array<{ text: string; start: number; end: number }>>;
   /** the moments of a talking template the word search missed, found by meaning (ugc-talk-ai.ts); swappable in tests */
-  moments?: (words: Word[], beats: TalkBeat[], hits: BeatHit[]) => Promise<BeatHit[]>;
+  moments?: (words: Word[], beats: TalkBeat[], hits: BeatHit[], from: number) => Promise<BeatHit[]>;
   /** the checks on the finished file; null skips them (tests with a fake render) */
   verify?: ((file: string) => Promise<{ frames: number; leak: { ok: boolean; countin: number; end: number } }>) | null;
 };
@@ -304,59 +304,96 @@ async function allowedLines(sb: SupabaseClient, templateId: string): Promise<str
 }
 
 // ---------------------------------------------------------------------------------------------------
-// The talking layout (ugc-talk.ts): one take; the video follows what the creator says
+// The talking layout (ugc-talk.ts): the video follows what the creator says.
+// Two parts (owner, Dec 8 2026): the HOOK, the creator talking with nothing else on screen, and the BODY, the
+// creator talking through the steps while each step's clip shows above them. The hook may be its own take or simply
+// the start of the body's; the body may be one take or several clips filmed one after another (a phone that cannot
+// pause makes one file per step). Everything is joined in order, silences and false starts cut.
 // ---------------------------------------------------------------------------------------------------
-export type TalkRead = { seconds: number; words: Word[]; hits: BeatHit[]; face_y: number | null; cached: boolean };
-/** A take heard for a talking template: its words (tidied, names written the template's way), where each moment
- *  starts in them (by its usual words, then by meaning for what is left), and where the face is in an upright take.
- *  Read once per take and template, then kept. */
-export async function readTalk(sb: SupabaseClient, deps: UgcDeps, u: string, assetId: string, tt: TalkTemplate): Promise<TalkRead> {
-  const a = await ownVideo(sb, u, assetId, "a take");
-  const seconds = Number(a.probe?.duration) || 0, key = `${u}/ugc/${assetId}.${tt.id}.talk.txt`;
-  const kept = await sb.storage.from(UGC_BUCKET).download(key).catch(() => null);
-  if (kept && !kept.error && kept.data) { try { const d = JSON.parse(await kept.data.text()); if (d?.v === 1 && Array.isArray(d.words) && Array.isArray(d.hits) && d.beats === tt.beats.map((b) => b.id).join(",")) return { seconds, words: d.words, hits: d.hits, face_y: d.face_y ?? null, cached: true }; } catch { /* read again */ } }
-  if (!(seconds > 0)) throw new UgcError("asset_not_inspected", "The video is still being checked", 409);
-  if (seconds > TALK.limits.take_max_s) throw new UgcError("ugc_take_too_long", `A take for this template can be up to ${TALK.limits.take_max_s / 60} minutes long`);
-  const heard = deps.heard ? await deps.heard(u, assetId) : docWords(await wordsFor(sb, deps, u, assetId));
-  const words = tidyWords(heard.map((w) => ({ w: w.text, t0: round2(w.start), t1: round2(w.end) })), tt.vocab);
-  let hits = findBeats(words, tt.beats);
-  if (hits.some((h) => h.word == null) && words.length) hits = await (deps.moments ?? ((w, b, h) => askBeats(w, b, h, { env: deps.env, log: deps.log, user: u })))(words, tt.beats, hits);
-  // an upright take is cut to the wide box around the face
-  let face_y: number | null = null;
-  const w = Number(a.probe?.width) || 0, h = Number(a.probe?.height) || 0;
-  if (h > w && w > 0) { try { const url = await signed(sb, a.object_key); face_y = (await (deps.span ? deps.span(url, seconds) : usableSpan(url, seconds, { env: deps.env, log: deps.log, user: u }))).face_y ?? null; } catch { /* centred */ } }
-  await sb.storage.from(UGC_BUCKET).upload(key, Buffer.from(JSON.stringify({ v: 1, beats: tt.beats.map((b) => b.id).join(","), words, hits, face_y, at: new Date().toISOString() })), { contentType: "text/plain", upsert: true }).catch(() => undefined);
-  return { seconds, words, hits, face_y, cached: false };
+export type TalkTakeRead = { asset_id: string; name: string; seconds: number; w: number; h: number; face_y: number | null; role: "hook" | "body"; object_key: string };
+export type TalkRead = { takes: TalkTakeRead[]; words: Word[]; hits: BeatHit[]; /** the first word of the body */ from: number; cached: boolean };
+export const TALK_BODY_CLIPS_MAX = 12;
+/** The takes a request names: the hook's (optional) and the body's, in the order filmed. */
+export function talkTakeIds(o: any): { hook: string | null; body: string[] } {
+  const id = (x: any) => String((x && typeof x === "object" ? x.asset_id : x) ?? "");
+  const body = (Array.isArray(o?.body) ? o.body : o?.body ? [o.body] : o?.take ? [o.take] : Array.isArray(o?.asset_ids) ? o.asset_ids : []).map(id).filter((x: string) => UUID.test(x));
+  const hook = id(o?.hook);
+  return { hook: UUID.test(hook) && !body.includes(hook) ? hook : null, body: [...new Set<string>(body)].slice(0, TALK_BODY_CLIPS_MAX) };
 }
-/** What a take makes, or why it cannot be used (said before anything is charged). */
+/** The takes heard for a talking template: their words in order (tidied, names written the template's way), where
+ *  each step starts in the body's words (by its usual words, then by meaning for what is left), and where the face
+ *  is in an upright take. Read once per set of takes and template, then kept. */
+export async function readTalk(sb: SupabaseClient, deps: UgcDeps, u: string, ids: { hook: string | null; body: string[] }, tt: TalkTemplate): Promise<TalkRead> {
+  if (!ids.body.length) throw new UgcError("video_not_found", "Drop your body take", 404);
+  const order = [...(ids.hook ? [{ id: ids.hook, role: "hook" as const }] : []), ...ids.body.map((id) => ({ id, role: "body" as const }))];
+  const assets = [] as Array<Awaited<ReturnType<typeof ownVideo>>>;
+  for (const x of order) assets.push(await ownVideo(sb, u, x.id, x.role === "hook" ? "your hook take" : "your body take"));
+  const sig = createHash("sha1").update(`${order.map((x) => `${x.role}:${x.id}`).join("|")}|${tt.id}|${tt.beats.map((b) => b.id).join(",")}`).digest("hex").slice(0, 24), key = `${u}/ugc/talk/${sig}.txt`;
+  const meta = (faces: Array<number | null>): TalkTakeRead[] => assets.map((a, k) => ({ asset_id: a.id, name: String(a.name ?? ""), seconds: Number(a.probe?.duration) || 0, w: Number(a.probe?.width) || 0, h: Number(a.probe?.height) || 0, face_y: faces[k] ?? null, role: order[k].role, object_key: a.object_key }));
+  const kept = await sb.storage.from(UGC_BUCKET).download(key).catch(() => null);
+  if (kept && !kept.error && kept.data) { try { const d = JSON.parse(await kept.data.text()); if (d?.v === 2 && Array.isArray(d.words) && Array.isArray(d.hits)) return { takes: meta(d.faces ?? []), words: d.words, hits: d.hits, from: Number(d.from) || 0, cached: true }; } catch { /* read again */ } }
+  const words: Word[] = [], faces: Array<number | null> = [];
+  for (let k = 0; k < assets.length; k++) {
+    const a = assets[k], seconds = Number(a.probe?.duration) || 0;
+    if (!(seconds > 0)) throw new UgcError("asset_not_inspected", "The video is still being checked", 409);
+    if (seconds > TALK.limits.take_max_s) throw new UgcError("ugc_take_too_long", `A take for this template can be up to ${TALK.limits.take_max_s / 60} minutes long`);
+    const heard = deps.heard ? await deps.heard(u, a.id) : docWords(await wordsFor(sb, deps, u, a.id));
+    for (const w of heard) words.push({ w: w.text, t0: round2(w.start), t1: round2(w.end), k });
+    // an upright take is cut to the wide box around the face
+    let face: number | null = null;
+    const w = Number(a.probe?.width) || 0, h = Number(a.probe?.height) || 0;
+    if (h > w && w > 0) { try { const url = await signed(sb, a.object_key); face = (await (deps.span ? deps.span(url, seconds) : usableSpan(url, seconds, { env: deps.env, log: deps.log, user: u }))).face_y ?? null; } catch { /* centred */ } }
+    faces.push(face);
+  }
+  const tidy = tidyWords(words, tt.vocab), hookK = ids.hook ? 1 : 0, at = tidy.findIndex((w) => (w.k ?? 0) >= hookK), from = at < 0 ? tidy.length : at;
+  let hits = findBeats(tidy, tt.beats, from);
+  if (hits.some((h) => h.word == null) && tidy.length - from > 4) hits = await (deps.moments ?? ((w, b, h, f) => askBeats(w, b, h, { env: deps.env, log: deps.log, user: u, from: f })))(tidy, tt.beats, hits, from);
+  await sb.storage.from(UGC_BUCKET).upload(key, Buffer.from(JSON.stringify({ v: 2, words: tidy, hits, from, faces, at: new Date().toISOString() })), { contentType: "text/plain", upsert: true }).catch(() => undefined);
+  return { takes: meta(faces), words: tidy, hits, from, cached: false };
+}
+/** What the takes make, or why they cannot be used (said before anything is charged). */
 export function talkCheck(r: TalkRead, tt: TalkTemplate): { ok: true; plan: TalkPlan } | { ok: false; code: string; why: string } {
-  const L = TALK.limits;
-  if (r.words.length < L.words_min) return { ok: false, code: "ugc_no_speech", why: r.words.length ? "There is hardly any talking in this take. This template is you talking to the camera the whole way." : "No talking was heard in this take. Check the sound, then film it again." };
-  const plan = talkPlan(r.words, tt.beats, r.hits, { takeSeconds: r.seconds, vocab: tt.vocab });
-  if (plan.seconds < L.speech_min_s) return { ok: false, code: "ugc_no_speech", why: `Only ${plan.seconds.toFixed(0)} seconds of talking were heard. Talk it through from your opening to the end.` };
+  const L = TALK.limits, bodyWords = r.words.length - r.from;
+  if (bodyWords < L.words_min) return { ok: false, code: "ugc_no_speech", why: bodyWords > 0 ? "There is hardly any talking in your body take. Talk through the steps, out loud, to the camera." : "No talking was heard in your body take. Check the sound, then film it again." };
+  const plan = talkPlan(r.words, tt.beats, r.hits, { takes: r.takes.map((t) => t.seconds), vocab: tt.vocab });
+  if (plan.seconds < L.speech_min_s) return { ok: false, code: "ugc_no_speech", why: `Only ${plan.seconds.toFixed(0)} seconds of talking were heard. Talk it through from your hook to the end.` };
   if (plan.seconds > L.video_max_s) return { ok: false, code: "ugc_take_too_long", why: `This comes out at ${Math.round(plan.seconds)} seconds. Keep it under ${L.video_max_s}: say it tighter.` };
   const clips = tt.beats.filter((b) => b.clip).length;
   if (clips && plan.clips.length < Math.ceil(clips / 2)) return { ok: false, code: "ugc_moments_missing", why: `Only ${plan.clips.length} of the ${clips} steps were heard in what you said. Say each step out loud (${plan.missing.slice(0, 4).join(", ")}${plan.missing.length > 4 ? ", ..." : ""}), in order.` };
   return { ok: true, plan };
 }
-const talkNote = (plan: TalkPlan) => `${Math.round(plan.seconds)} s. ${plan.clips.length} screen clips come in as you mention them${plan.missing.length ? ` (not heard: ${plan.missing.join(", ")})` : ""}${plan.cut_s > 0.6 ? `; ${plan.cut_s.toFixed(1)} s of silence cut` : ""}.`;
+/** In a sentence: what the takes make. */
+export function talkNote(plan: TalkPlan, r?: TalkRead): string {
+  const hook = plan.hook_s >= 1.5 ? `a ${Math.round(plan.hook_s)} s hook, then ` : "", own = r?.takes.some((t) => t.role === "hook"), n = r ? r.takes.filter((t) => t.role === "body").length : 1;
+  const cut = [plan.cut_s > 0.6 ? `${plan.cut_s.toFixed(1)} s of pauses` : "", plan.retakes ? `${plan.retakes} false start${plan.retakes === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ");
+  return `${Math.round(plan.seconds)} s: ${hook}${plan.found} of ${plan.of} points heard${n > 1 ? `, ${n} clips joined` : ""}${plan.hook_s < 1.5 && !own ? ". No hook before the first step" : ""}.${cut ? ` ${cut[0].toUpperCase()}${cut.slice(1)} cut out.` : ""}`;
+}
+/** What the page shows for a set of takes: the plan it previews, the points ticked off, where the hook is. */
+function talkFitView(r: TalkRead, plan: TalkPlan) {
+  return { ok: true as const, note: talkNote(plan, r), seconds: plan.seconds, found: plan.found, of: plan.of, missing: plan.missing, points: plan.points, cut_s: plan.cut_s, retakes: plan.retakes, hook_s: plan.hook_s,
+    hook_in: r.takes.some((t) => t.role === "hook") ? "own" : plan.hook_s >= 1.5 ? "body" : "none", segs: plan.segs, open_until: plan.open_until, close_from: plan.close_from,
+    clips: plan.clips.map((k) => ({ id: k.id, at: k.at, until: k.until, speed: k.speed })), captions: plan.captions,
+    takes: r.takes.map((t) => ({ asset_id: t.asset_id, role: t.role, seconds: t.seconds, frame: faceFrame(t.face_y, { w: t.w, h: t.h }, TALK.creator_box) })) };
+}
 async function quoteTalk(sb: SupabaseClient, deps: UgcDeps, u: string, o: any, tt: TalkTemplate, row: SkillTemplateRow): Promise<UgcQuote> {
-  const env = deps.env ?? process.env;
-  const take = await ownVideo(sb, u, o.take?.asset_id ?? o.body?.asset_id, "your take");
-  const r = await readTalk(sb, deps, u, take.id, tt), c = talkCheck(r, tt);
+  const env = deps.env ?? process.env, ids = talkTakeIds(o);
+  const r = await readTalk(sb, deps, u, ids, tt), c = talkCheck(r, tt);
   if (c.ok === false) throw new UgcError(c.code, c.why);
-  // the line above the opening: optional; when given, the creator's own, and readable
+  // the line above the hook: optional; when given, the creator's own (or one of the skill's hook examples), and readable
   const open = cleanLine(Array.isArray(o.open_line) ? o.open_line.join(" ") : String(o.open_line ?? (Array.isArray(o.hook_text) ? o.hook_text.join(" ") : o.hook_text ?? "")).replace(/[|\n]/g, " "), HOOK_TEXT.max_chars);
+  const first = r.takes[0];
   if (open) {
-    const hc = hookCheck(open, tt.reference_hooks, await usedHooks(sb, u, tt.id, take.id), undefined, await allowedLines(sb, tt.id));
+    const hc = hookCheck(open, tt.reference_hooks, await usedHooks(sb, u, tt.id, first.asset_id), undefined, await allowedLines(sb, tt.id));
     if (!hc.ok) throw new UgcError("ugc_hook_not_own", hc.why);
     if (!talkLine(open, serverMeasure(env)).ok) throw new UgcError("ugc_line_too_long", "This line is too long to read on a phone, even on two lines. Say it in fewer words.");
   }
-  const src = { w: Number(take.probe?.width) || 0, h: Number(take.probe?.height) || 0 };
-  const frame = o.take?.frame && !isCentre(o.take.frame) ? cleanFrame(o.take.frame) : faceFrame(r.face_y, src, TALK.creator_box) ?? cleanFrame(o.take?.frame);
+  // the framing: the person's own when they moved it, else their face where Clone8 saw it
+  const frames: Record<string, any> = o.frames && typeof o.frames === "object" ? o.frames : {};
+  const takes = r.takes.map((t) => ({ asset_id: t.asset_id, role: t.role, frame: frames[t.asset_id] && !isCentre(frames[t.asset_id]) ? cleanFrame(frames[t.asset_id]) : faceFrame(t.face_y, { w: t.w, h: t.h }, TALK.creator_box) ?? cleanFrame(null) }));
+  const body0 = r.takes.find((t) => t.role === "body")!;
   return { tool: "ugc_video", credits: ugcCredits(env),
-    options: { template: tt.id, layout: "talk", skill_id: row.skill_id, skill_template: row.id, take: { asset_id: take.id, frame }, open_line: open, close: o.close !== false,
-      hook_text: open ? [open] : [], seconds: c.plan.seconds, frames: c.plan.frames, found: c.plan.found, of: c.plan.of, note: talkNote(c.plan), name: (open || String(take.name ?? "")).slice(0, 120) },
+    options: { template: tt.id, layout: "talk", skill_id: row.skill_id, skill_template: row.id, take: { asset_id: body0.asset_id }, talk: { hook: ids.hook, body: ids.body, takes }, open_line: open, close: o.close !== false,
+      hook_text: open ? [open] : [], seconds: c.plan.seconds, frames: c.plan.frames, found: c.plan.found, of: c.plan.of, hook_s: c.plan.hook_s, note: talkNote(c.plan, r), name: (open || String(first.name ?? "")).slice(0, 120) },
     summary: `${tt.title} · ${Math.round(c.plan.seconds)} s` };
 }
 /** The moments with their clips' links signed for ffmpeg. */
@@ -368,25 +405,27 @@ async function talkBeatsSigned(sb: SupabaseClient, tt: TalkTemplate): Promise<Ta
 }
 async function runTalkJob(sb: SupabaseClient, deps: UgcDeps, job: Job, renew: (p: Record<string, any>) => Promise<void>, d: string): Promise<{ outputs: any[]; seconds: number; tpl: string }> {
   const env = deps.env ?? process.env, o = job.options ?? {}, u = job.user_id;
-  const found = await resolveTalk(sb, o.template);
-  if (!found || !o.take?.asset_id) throw new UgcError("ugc_no_template", "Nothing to make");
+  const found = await resolveTalk(sb, o.template), ids = talkTakeIds(o.talk ?? o);
+  if (!found || !ids.body.length) throw new UgcError("ugc_no_template", "Nothing to make");
   const tt = found.tt, order = { order: Date.parse(String((job as any).created_at ?? "")) || undefined };
-  await renew({ stage: "reading", message: "Listening to your take", stage_at: new Date().toISOString() });
-  const a = await ownVideo(sb, u, o.take.asset_id, "your take"), url = await signed(sb, a.object_key);
-  const r = await readTalk(sb, deps, u, a.id, tt), p = await (deps.probe ?? probeTake)(url);
+  await renew({ stage: "reading", message: "Listening to your takes", stage_at: new Date().toISOString() });
+  const r = await readTalk(sb, deps, u, ids, tt);
   const beats = await talkBeatsSigned(sb, tt);
   if (tt.beats.some((b) => b.clip) && !beats.some((b) => b.clip)) throw new UgcError("ugc_media_missing", "This template's screen clips are not in place yet", 503, true);
-  const plan = talkPlan(r.words, beats, r.hits, { takeSeconds: r.seconds, vocab: tt.vocab });
-  if (!(plan.frames > 0)) throw new UgcError("ugc_no_speech", "No talking was heard in this take.");
+  const plan = talkPlan(r.words, beats, r.hits, { takes: r.takes.map((t) => t.seconds), vocab: tt.vocab });
+  if (!(plan.frames > 0)) throw new UgcError("ugc_no_speech", "No talking was heard in your takes.");
+  const framed: Record<string, any> = Object.fromEntries((Array.isArray(o.talk?.takes) ? o.talk.takes : []).map((t: any) => [String(t.asset_id), t.frame]));
+  const takes = [];
+  for (const t of r.takes) { const url = await signed(sb, t.object_key), p = await (deps.probe ?? probeTake)(url); takes.push({ file: url, size: { w: p.w, h: p.h }, fps: p.fps, hasAudio: p.hasAudio, frame: framed[t.asset_id] ?? o.take?.frame }); }
   const ass = join(d, "text.ass");
   await writeFile(ass, talkAss(plan, { open: String(o.open_line ?? ""), close: o.close === false ? "" : tt.close_line }, serverMeasure(env)));
   await renew({ stage: "making", message: "Putting your video together", stage_at: new Date().toISOString() });
   const out = join(d, "out.mp4");
-  const args = talkArgs({ take: { file: url, size: { w: p.w, h: p.h }, fps: p.fps, hasAudio: p.hasAudio, frame: o.take.frame }, plan, assFilter: assFilter(ass, env), target: out });
+  const args = talkArgs({ takes, plan, assFilter: assFilter(ass, env), target: out });
   await cutGate(env).run(() => (deps.render ? deps.render(args) : ffmpeg(args, { timeoutMs: 15 * 60_000 }).then(() => undefined)), () => renew({ message: "In the queue" }).then(() => undefined), { ...order, quick: true });
   const verify = deps.verify === null ? null : deps.verify ?? (deps.render ? null : defaultVerify);
   if (verify) { const v = await verify(out); if (v.frames !== plan.frames) throw new UgcError("ugc_bad_output", `the video came out with ${v.frames} frames, not ${plan.frames}`, 500, true); }
-  return { outputs: [{ index: 1, kind: "video", duration: plan.seconds, tool: "ugc_video", template: tt.id, layout: "talk", moments: plan.found }], seconds: plan.seconds, tpl: tt.id };
+  return { outputs: [{ index: 1, kind: "video", duration: plan.seconds, tool: "ugc_video", template: tt.id, layout: "talk", moments: plan.found, takes: r.takes.length }], seconds: plan.seconds, tpl: tt.id };
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -577,23 +616,16 @@ export function registerUgc(app: Express, h: Pick<LibraryHelpers, "sbFn" | "env"
       const sb = h.sbFn();
       const talk = await talkFor(req, sb, u, req.body?.template);
       if (talk) {
-        // a talking template: each take heard, the moments found in it, and what it would make (or why it cannot)
-        const tids = [...new Set<string>((Array.isArray(req.body?.asset_ids) ? req.body.asset_ids : []).map((x: unknown) => String(x)))].filter((x) => UUID.test(x)).slice(0, 2);
-        if (!tids.length) throw new UgcError("video_not_found", "Give the asset id of the take to read");
-        const d: UgcDeps = { ...deps, env: h.env, log: h.log }, takes: any[] = [];
-        for (const id of tids) {
-          const a = await ownVideo(sb, u, id, "a take"), src = { w: Number(a.probe?.width) || 0, h: Number(a.probe?.height) || 0 };
-          const row: any = { asset_id: a.id, name: a.name, seconds: round2(Number(a.probe?.duration) || 0), width: src.w || null, height: src.h || null };
-          try {
-            const r = await readTalk(sb, d, u, id, talk), c = talkCheck(r, talk);
-            if (c.ok === false) row.talk = { ok: false, why: c.why };
-            else row.talk = { ok: true, note: talkNote(c.plan), seconds: c.plan.seconds, found: c.plan.found, of: c.plan.of, missing: c.plan.missing, cut_s: c.plan.cut_s, segs: c.plan.segs, open_until: c.plan.open_until, close_from: c.plan.close_from,
-              clips: c.plan.clips.map((k) => ({ id: k.id, at: k.at, until: k.until, speed: k.speed })), captions: c.plan.captions, frame: faceFrame(r.face_y, src, TALK.creator_box) };
-          } catch (e: any) { if (e instanceof UgcError && e.status < 500) row.talk = { ok: false, why: e.message }; else { row.talk = { ok: false, why: "This take could not be heard just now. Try again in a moment." }; h.log(`[ugc] talk ${id}: ${String(e?.message ?? e).slice(0, 160)}`); } }
-          takes.push(row);
-        }
-        recordEvent({ user_id: u, kind: "feature", name: "ugc_takes_read", props: { template: talk.id, takes: takes.length, layout: "talk" } });
-        return res.json({ takes, layout: "talk" });
+        // a talking template: the hook's take (if it has its own) and the body's clips, heard together: what they make
+        // and each point ticked off, or why they cannot be used
+        const ids = talkTakeIds(req.body ?? {});
+        if (!ids.body.length) throw new UgcError("video_not_found", "Give the asset ids of the body take");
+        const d: UgcDeps = { ...deps, env: h.env, log: h.log };
+        let talkFit: any;
+        try { const r = await readTalk(sb, d, u, ids, talk), c = talkCheck(r, talk); talkFit = c.ok === false ? { ok: false, why: c.why } : talkFitView(r, c.plan); }
+        catch (e: any) { if (e instanceof UgcError && e.status < 500) talkFit = { ok: false, why: e.message }; else { talkFit = { ok: false, why: "These takes could not be heard just now. Try again in a moment." }; h.log(`[ugc] talk ${ids.body[0]}: ${String(e?.message ?? e).slice(0, 160)}`); } }
+        recordEvent({ user_id: u, kind: "feature", name: "ugc_takes_read", props: { template: talk.id, takes: ids.body.length + (ids.hook ? 1 : 0), layout: "talk" } });
+        return res.json({ takes: [{ asset_id: ids.body[0], talk: talkFit }], talk: talkFit, layout: "talk" });
       }
       const tpl = await templateFor(req, sb, u, req.body?.template);
       const ids = [...new Set<string>((Array.isArray(req.body?.asset_ids) ? req.body.asset_ids : []).map((x: unknown) => String(x)))].filter((x) => UUID.test(x)).slice(0, TAKES_AT_ONCE);

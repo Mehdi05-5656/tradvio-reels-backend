@@ -341,15 +341,15 @@ test("a talking take, made: heard once, every moment found, priced, the owner pa
   try {
     const dry = await c.post("/api/studio/skills/clone8-clipping/make", { template_id: T2, take: { asset_id: TALKTAKE }, open_line: "nobody shows you this part", dry: true });
     assert.equal(dry.status, 200, JSON.stringify(dry.json)); assert.equal(dry.json.started, false); assert.equal(dry.json.credits, 20); assert.equal(dry.json.payer, "owner");
-    assert.equal(dry.json.quote.options.layout, "talk"); assert.equal(dry.json.quote.options.found, 12); assert.equal(dry.json.quote.options.frames, 1279); assert.match(dry.json.quote.options.note, /10 screen clips come in as you mention them/);
+    assert.equal(dry.json.quote.options.layout, "talk"); assert.equal(dry.json.quote.options.found, 12); assert.equal(dry.json.quote.options.frames, 1279); assert.match(dry.json.quote.options.note, /43 s: a 11 s hook, then 12 of 12 points heard\./); assert.ok(Math.abs(dry.json.quote.options.hook_s - 11.4) < 0.2);
     assert.equal(s.rpc.filter((x) => x.name === "studio_create_skill_job").length, 0);
     const copy = await c.post("/api/studio/skills/clone8-clipping/make", { template_id: T2, take: { asset_id: TALKTAKE }, open_line: "deleting in 12 hours" });
     assert.equal(copy.json.error, "ugc_hook_not_own", JSON.stringify(copy.json));
     const real = await c.post("/api/studio/skills/clone8-clipping/make", { template_id: T2, take: { asset_id: TALKTAKE }, open_line: "nobody shows you this part" });
     assert.equal(real.status, 200, JSON.stringify(real.json));
     const call = s.rpc.find((x) => x.name === "studio_create_skill_job")!;
-    assert.equal(call.args.p_asset, TALKTAKE); assert.equal(call.args.p_options.layout, "talk"); assert.equal(call.args.p_options.take.asset_id, TALKTAKE); assert.deepEqual(call.args.p_options.hook_text, ["nobody shows you this part"]);
-    assert.ok(s.uploads.some((u) => u.key === `${CREATOR}/ugc/${TALKTAKE}.skill:${T2}.talk.txt`), "the reading is kept");
+    assert.equal(call.args.p_asset, TALKTAKE); assert.equal(call.args.p_options.layout, "talk"); assert.equal(call.args.p_options.take.asset_id, TALKTAKE); assert.deepEqual(call.args.p_options.talk.body, [TALKTAKE]); assert.equal(call.args.p_options.talk.hook, null); assert.deepEqual(call.args.p_options.hook_text, ["nobody shows you this part"]);
+    assert.ok(s.uploads.some((u) => u.key.startsWith(`${CREATOR}/ugc/talk/`)), "the reading is kept");
   } finally { c.close(); }
   const quiet = db(talkSeed());
   const q = await serve(quiet, CREATOR, { heard: async () => [] }, false);
@@ -404,4 +404,36 @@ test("a hook example's line may be used as it is; another reference still may no
     const r = await c.post("/api/studio/skills/clone8-clipping/make", { template_id: T2, take: { asset_id: TALKTAKE }, open_line: "deleting in 12 hours!!", dry: true });
     assert.equal(r.status, 200, JSON.stringify(r.json)); assert.equal(r.json.quote.options.open_line, "deleting in 12 hours!!");
   } finally { c.close(); }
+});
+
+test("the hook as its own take and the body as two clips: read together, each point ticked, joined hook first", async () => {
+  const HK = "88888888-8888-4888-8888-888888888888", B1 = "99999999-aaaa-4999-8999-999999999991", B2 = "99999999-aaaa-4999-8999-999999999992";
+  const base = talkSeed(), mk = (id: string, name: string, seconds: number) => ({ id, user_id: CREATOR, kind: "video", name, object_key: `${CREATOR}/${name}`, status: "ready", probe: { duration: seconds, width: 1920, height: 1080 } });
+  const s = db({ ...base, studio_assets: [...base.studio_assets, mk(HK, "hook.mov", 12), mk(B1, "IMG_0002.mov", 16), mk(B2, "IMG_0003.mov", 18)] });
+  // the example's words split where its sentences end: the opening (to 11.4 s), steps 1-7 (to 26 s), the rest
+  const all = FX.words as Array<{ w: string; t0: number; t1: number }>, cut = (a: number, b: number) => all.filter((w) => w.t0 >= a && w.t0 < b).map((w) => ({ text: w.w, start: Math.round((w.t0 - a + 0.5) * 100) / 100, end: Math.round((w.t1 - a + 0.5) * 100) / 100 }));
+  const said: Record<string, any[]> = { [HK]: cut(0, 11.4), [B1]: cut(11.4, 26.1), [B2]: cut(26.1, 43) };
+  const deps = { heard: async (_u: string, id: string) => said[id] ?? [], moments: async (_w: any, _b: any, h: any) => h };
+  const c = await serve(s, CREATOR, deps, false);
+  try {
+    const dry = await c.post("/api/studio/skills/clone8-clipping/make", { template_id: T2, hook: { asset_id: HK }, body: [{ asset_id: B1 }, { asset_id: B2 }], dry: true });
+    assert.equal(dry.status, 200, JSON.stringify(dry.json));
+    const o = dry.json.quote.options;
+    assert.equal(o.found, 12); assert.equal(o.talk.hook, HK); assert.deepEqual(o.talk.body, [B1, B2]); assert.deepEqual(o.talk.takes.map((t: any) => t.role), ["hook", "body", "body"]); assert.equal(o.take.asset_id, B1);
+    assert.match(o.note, /hook, then 12 of 12 points heard, 2 clips joined\./); assert.ok(o.hook_s > 10 && o.hook_s < 12, String(o.hook_s));
+    // without the body nothing can be made; a hook that is also the body counts once
+    assert.equal((await c.post("/api/studio/skills/clone8-clipping/make", { template_id: T2, hook: { asset_id: HK }, dry: true })).json.error, "video_not_found");
+  } finally { c.close(); }
+  resetCutGate();
+  const d2: any = { env: ON, log: () => undefined, ...deps, probe: async () => ({ w: 1920, h: 1080, fps: 30, seconds: 20, hasAudio: true }) };
+  const q = await quoteUgc(s.sb, d2, CREATOR, { template: `skill:${T2}`, hook: HK, body: [B1, B2] }, { skill: SKILL });
+  let args: string[] = [];
+  const job: any = { id: "job-m", user_id: CREATOR, lease_token: "tok", asset_id: B1, options: q.options, credits_reserved: q.credits, progress: {}, attempts: 1 };
+  const out = await runUgcJob(s.sb, { ...d2, render: async (a: string[]) => { args = a; await writeFile(a[a.length - 1], "video"); }, poster: async (_v: string, t: string) => writeFile(t, "jpg") }, job);
+  assert.equal(out, "done", JSON.stringify(s.rpc.filter((r) => r.name === "studio_fail")));
+  const ins = args.filter((_, i) => args[i - 1] === "-i");
+  assert.deepEqual(ins.slice(0, 3).map((x) => x.split("/").pop()), ["hook.mov", "IMG_0002.mov", "IMG_0003.mov"], "the hook, then the body's clips in order");
+  assert.equal(ins.filter((x) => /\/clips\//.test(x)).length, 10);
+  assert.match(args[args.indexOf("-filter_complex") + 1], /\[tv0\]\[tv1\]\[tv2\]concat=n=3/);
+  assert.equal(s.rpc.find((r) => r.name === "studio_complete")!.args.p_outputs[0].takes, 3);
 });

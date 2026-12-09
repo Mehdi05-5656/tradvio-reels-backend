@@ -42,7 +42,7 @@ test("said another way: what the word search misses is asked by meaning, and an 
 test("the take is cut to the talking: a lead and a tail trimmed, a long silence shortened; times move with the cuts", () => {
   const w = [...W("one two three", 2), ...W("four five six", 6)];
   const segs = keepSegs(w, 20);
-  assert.equal(segs.length, 2); assert.equal(segs[0].from, 1.85); assert.equal(segs[0].to, 2.97, "0.15 s kept after 'three'"); assert.equal(segs[1].from, 5.85); assert.equal(segs[1].to, 7.17);
+  assert.equal(segs.length, 2); assert.equal(segs[0].from, 1.85); assert.equal(segs[0].to, 2.97, "0.15 s kept after 'three'"); assert.equal(segs[1].from, 5.85); assert.equal(segs[1].to, 7.17); assert.deepEqual(segs.map((x) => x.k), [0, 0]);
   assert.ok(Math.abs(onVideo(segs, 2) - 0.15) < 1e-9); assert.ok(Math.abs(onVideo(segs, 6) - (1.12 + 0.15)) < 1e-9); assert.equal(onVideo(segs, 4.5), 1.12, "a moment inside a cut lands on the cut");
   assert.equal(keepSegs(W("a b c d", 1), 30).length, 1); assert.deepEqual(keepSegs([], 10), []);
 });
@@ -84,7 +84,7 @@ test("the render: the take cut by its kept stretches, one overlay per clip in it
   const beats: TalkBeat[] = [{ id: "a", name: "A", say: "", keys: ["three"], clip: { src: "a.mp4", w: 676, h: 300, seconds: 2 } }, { id: "b", name: "B", say: "", keys: ["eleven"], clip: { src: "https://x.example/b.mp4", w: 676, h: 200, seconds: 1 } }, { id: "z", name: "Z", say: "", keys: ["sixteen"], end: true }];
   const plan = talkPlan(w, beats, findBeats(w, beats), { takeSeconds: 14 });
   assert.equal(plan.segs.length, 2); assert.equal(plan.clips.length, 2);
-  const r = { take: { file: "take.mov", size: { w: 1080, h: 1920 }, fps: 30, hasAudio: true, frame: { cx: 0.5, cy: 0.3, zoom: 1 } }, plan, assFilter: "ass=t.ass", target: "o.mp4" };
+  const r = { takes: [{ file: "take.mov", size: { w: 1080, h: 1920 }, fps: 30, hasAudio: true, frame: { cx: 0.5, cy: 0.3, zoom: 1 } }], plan, assFilter: "ass=t.ass", target: "o.mp4" };
   const g = talkGraph(r);
   assert.match(g, /select='between\(t,[\d.]+,[\d.]+\)\+between\(t,[\d.]+,[\d.]+\)'/); assert.match(g, /aselect='between/);
   assert.match(g, /crop=1080:660:0:\d+,scale=1080:660/, "an upright take is cut to the wide box"); assert.equal((g.match(/overlay=202:/g) ?? []).length, 2);
@@ -92,6 +92,59 @@ test("the render: the take cut by its kept stretches, one overlay per clip in it
   const args = talkArgs(r);
   assert.equal(args[args.indexOf("-frames:v") + 1], String(plan.frames)); assert.equal(args.filter((x) => x === "-i").length, 4, "the take, two clips, silence");
   assert.ok(args.indexOf("-reconnect") > 0, "a clip read over the network reconnects"); assert.equal(args[args.indexOf("take.mov") - 5], "-ss");
-  const silent = talkGraph({ ...r, take: { ...r.take, hasAudio: false } });
+  const silent = talkGraph({ ...r, takes: [{ ...r.takes[0], hasAudio: false }] });
   assert.match(silent, /\[3:a\]atrim/);
+});
+
+// ------------------------------------------------------------------ the hook and the body apart; clips; false starts
+const onTake = (k: number, ws: Word[]) => ws.map((w) => ({ ...w, k }));
+const B3: TalkBeat[] = [{ id: "site", name: "Go to the site", say: "", keys: ["clone8.io", "the site"], clip: { src: "s.mp4", w: 676, h: 300, seconds: 2 } }, { id: "clip", name: "Open clipping", say: "", keys: ["clipping"], clip: { src: "c.mp4", w: 676, h: 300, seconds: 2 } }, { id: "end", name: "Comment", say: "", keys: ["comment"], end: true }];
+
+test("the hook is its own take: its words are never taken for a step, and the first clip waits for the body", () => {
+  const hook = onTake(0, W("nobody tells you the site pays this well so comment later", 0.4)), body = onTake(1, W("first open clone8.io then hit clipping and comment clip", 1));
+  const words = [...hook, ...body], from = hook.length;
+  const loose = findBeats(words, B3);
+  assert.ok(loose[0].word! < from, "searched from the start, the hook's 'the site' would be taken for the first step");
+  const hits = findBeats(words, B3, from);
+  assert.ok(hits.every((h) => h.word! >= from), JSON.stringify(hits));
+  const plan = talkPlan(words, B3, hits, { takes: [4, 5] });
+  assert.equal(plan.segs.length, 2); assert.deepEqual(plan.segs.map((x) => x.k), [0, 1]);
+  const hookLen = plan.segs[0].to - plan.segs[0].from;
+  assert.ok(plan.clips[0].at >= hookLen - 0.06, "no clip over the hook"); assert.equal(plan.open_until, plan.clips[0].at); assert.ok(Math.abs(plan.hook_s - hookLen) < 0.4, String(plan.hook_s));
+  assert.deepEqual(plan.points.map((p) => p.ok), [true, true, true]); assert.match(plan.points[0].said, /first open Clone8\.io|first open clone8\.io/i);
+  // an answer by meaning may not land in the hook either
+  const miss = findBeats(words, [{ ...B3[0], keys: ["zzz"] }, B3[1], B3[2]], from);
+  assert.equal(mergeBeatAnswers(words, B3, miss, [{ id: "site", word: 2 }], from)[0].word, null);
+  assert.equal(mergeBeatAnswers(words, B3, miss, [{ id: "site", word: from + 1 }], from)[0].word, from + 1);
+  assert.match(beatQuestion(words, B3, miss, from).user, new RegExp(`before word ${from}`));
+});
+
+test("the body filmed as several clips (a phone that cannot pause): joined in order, each cut to its talking", () => {
+  const a = onTake(0, W("first open clone8.io", 2)), b = onTake(1, W("then hit clipping", 1.5)), c = onTake(2, W("and comment clip for it", 0.8));
+  const words = [...a, ...b, ...c], hits = findBeats(words, B3), plan = talkPlan(words, B3, hits, { takes: [6, 5, 4] });
+  assert.deepEqual(plan.segs.map((x) => x.k), [0, 1, 2]); assert.equal(plan.found, 3);
+  const l0 = plan.segs[0].to - plan.segs[0].from, l1 = plan.segs[1].to - plan.segs[1].from;
+  assert.ok(Math.abs(plan.clips[1].at - (l0 + 0.15 - 0.05)) < 0.02, `the second clip starts with the second file's first word: ${plan.clips[1].at}`);
+  assert.ok(Math.abs(plan.close_from! - (l0 + l1 + 0.15 - 0.05)) < 0.02, String(plan.close_from));
+  assert.ok(plan.cut_s > 9, "the waiting at the start and end of each file is gone");
+  const r = { takes: [0, 1, 2].map((k) => ({ file: `t${k}.mov`, size: { w: 1920, h: 1080 }, fps: 30, hasAudio: k !== 1 })), plan, assFilter: null, target: "o.mp4" };
+  const g = talkGraph(r), args = talkArgs(r);
+  assert.match(g, /\[tv0\]\[tv1\]\[tv2\]concat=n=3:v=1:a=0/); assert.match(g, /\[ta0\]\[ta1\]\[ta2\]concat=n=3:v=0:a=1/);
+  assert.match(g, /\[5:a\]atrim=end=[\d.]+,asetpts=PTS-STARTPTS\[ta1\]/, "a file without sound is silence for its length (input 5 is the silence: 3 takes, 2 clips)");
+  assert.equal(args.filter((x) => x === "-i").length, 6); assert.deepEqual(["t0.mov", "t1.mov", "t2.mov"].map((f) => args.indexOf(f) > 0), [true, true, true]);
+  assert.match(g, /\[3:v\]setpts=\(PTS-STARTPTS\)/, "the clips come after the takes");
+});
+
+test("a step started, stopped and said again: the false start is cut, the clip starts on the good one, its words are not captioned", () => {
+  const words = [...W("first open the site um", 1), ...W("first open the site and then", 4.5), ...W("hit clipping", 6.4, 0.3), ...W("and comment clip", 7.2)];
+  const hits = findBeats(words, B3);
+  assert.deepEqual(hits[0].retakes, [[0, 5]], "the first try: words 0 to 4"); assert.equal(hits[0].word, 5);
+  const plan = talkPlan(words, B3, hits, { takes: [10] });
+  assert.equal(plan.retakes, 1); assert.ok(plan.segs[0].from >= 4.3, `starts at the second try: ${plan.segs[0].from}`);
+  assert.ok(!plan.captions.some((c) => /um/.test(c.text))); assert.equal(plan.captions.filter((c) => /first/.test(c.text)).length, 1);
+  assert.ok(plan.clips[0].at < 0.2, "the clip comes in with the good try");
+  // said twice in one breath is not a retake; and a later step is never swallowed
+  assert.equal(findBeats(W("open the site yes the site and hit clipping then comment"), B3)[0].retakes, undefined);
+  const far = [...W("open the site", 1), ...W("hit clipping now", 3), ...W("back on the site you comment", 6)];
+  assert.equal(findBeats(far, B3)[0].retakes, undefined, "the site said again after the next step is not a retake of it");
 });

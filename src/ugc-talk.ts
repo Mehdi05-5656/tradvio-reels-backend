@@ -34,10 +34,11 @@ export const TALK = {
 export const TALK_FONTS: { line: FontInfo; caption: FontInfo } = { line: UGC_FONTS.label, caption: FONTS.dm_serif };
 
 /** One moment of the template. `keys`: what is usually said when it comes up (lower case, any of them); `say`: the
- *  point to make, shown while practising; `clip`: the screen clip (a file or URL) and its size and length. A moment
+ *  point to make, shown in the walkthrough; `clip`: the screen clip (a file or URL) and its size and length. A moment
  *  without a clip only marks where the clip before it ends (the payoff) or where the closing line comes on (`end`). */
 export type TalkBeat = { id: string; name: string; say: string; keys: string[]; clip?: { src: string; w: number; h: number; seconds: number } | null; end?: boolean; at?: number };
-export type Word = { w: string; t0: number; t1: number };
+/** A word as heard. `k`: which take it is in (0 when there is one). Times count from that take's start. */
+export type Word = { w: string; t0: number; t1: number; k?: number };
 export type TalkVocab = Array<{ heard: string[]; write: string }>;
 
 // ---------------------------------------------------------------------------------------------------
@@ -45,6 +46,9 @@ export type TalkVocab = Array<{ heard: string[]; write: string }>;
 // ---------------------------------------------------------------------------------------------------
 const norm = (s: string) => s.toLowerCase().replace(/[’`]/g, "'").replace(/[^a-z0-9'$.]+/g, " ").trim();
 const plain = (s: string) => norm(s).replace(/[.']/g, "");
+const tk = (w: Word) => w.k ?? 0;
+/** The silence between two words next to each other; endless across two takes. */
+const gapOf = (a: Word, b: Word) => (tk(a) !== tk(b) ? Infinity : b.t0 - a.t1);
 /** Words as heard, tidied: pieces a transcriber splits off ("1" ",000", "clone8" ".io") joined back, brand names
  *  written the template's way. */
 export function tidyWords(words: Word[], vocab: TalkVocab = []): Word[] {
@@ -52,8 +56,8 @@ export function tidyWords(words: Word[], vocab: TalkVocab = []): Word[] {
   for (const x of words) {
     const w = String(x.w ?? "").trim(); if (!w) continue;
     const prev = out[out.length - 1];
-    if (prev && /^[.,][0-9a-z]/i.test(w) && x.t0 - prev.t1 < 0.35) { prev.w += w; prev.t1 = x.t1; continue; }
-    out.push({ w, t0: x.t0, t1: Math.max(x.t1, x.t0 + 0.01) });
+    if (prev && tk(prev) === tk(x) && /^[.,][0-9a-z]/i.test(w) && x.t0 - prev.t1 < 0.35) { prev.w += w; prev.t1 = x.t1; continue; }
+    out.push({ w, t0: x.t0, t1: Math.max(x.t1, x.t0 + 0.01), k: tk(x) });
   }
   for (const v of vocab) {
     const heard = v.heard.map(plain).filter(Boolean);
@@ -71,65 +75,85 @@ export function tidyWords(words: Word[], vocab: TalkVocab = []): Word[] {
 // ---------------------------------------------------------------------------------------------------
 const CLAUSE_END = /[.,!?;:]$/;
 const JOINERS = new Set(["and", "then", "or", "so", "next", "now", "first", "after", "once", "from", "finally", "also"]);
-export type BeatHit = { id: string; word: number | null; at: number | null; by: "words" | "ai" | null };
-/** The first word of the clause the key is in: back to the word after a comma or full stop, a pause, or a joining
- *  word ("and", "then", "from there"), never before `floor`. */
+/** `retakes`: stretches of words (first, one past last) that were a false start of this moment, said again after a
+ *  stop; they are cut out (owner, Dec 8 2026: they "make cuts in between describing each thing"). */
+export type BeatHit = { id: string; word: number | null; at: number | null; by: "words" | "ai" | null; retakes?: Array<[number, number]> };
+/** The first word of the clause the key is in: back to the word after a comma or full stop, a pause, the start of a
+ *  take, or a joining word ("and", "then", "from there"), never before `floor`. */
 function clauseStart(words: Word[], i: number, floor: number): number {
   let k = i;
   while (k > floor) {
     const prev = words[k - 1];
-    if (CLAUSE_END.test(prev.w) || words[k].t0 - prev.t1 > 0.3) break;
+    if (CLAUSE_END.test(prev.w) || gapOf(prev, words[k]) > 0.3) break;
     if (JOINERS.has(plain(words[k].w)) && i - k >= 1) break;
     if (i - k >= 7) break;
     k--;
   }
   // a short lead-in before it that opens the sentence ("First,", "From there,", "Once that's done,") belongs to it
-  if (k > floor && /,$/.test(words[k - 1].w) && words[k].t0 - words[k - 1].t1 <= 0.3) {
+  if (k > floor && /,$/.test(words[k - 1].w) && gapOf(words[k - 1], words[k]) <= 0.3) {
     let j = k - 1;
-    while (j > floor && k - j < 4 && !/[.!?,]$/.test(words[j - 1].w) && words[j].t0 - words[j - 1].t1 <= 0.3) j--;
-    if (j === 0 || /[.!?]$/.test(words[j - 1].w) || words[j].t0 - words[j - 1].t1 > 0.3) k = j;
+    while (j > floor && k - j < 4 && !/[.!?,]$/.test(words[j - 1].w) && gapOf(words[j - 1], words[j]) <= 0.3) j--;
+    if (j === 0 || /[.!?]$/.test(words[j - 1].w) || gapOf(words[j - 1], words[j]) > 0.3) k = j;
   }
   // "and ... Clone8 is gonna": a joining word left hanging before a breath is the end of the thought before
-  if (k < i && JOINERS.has(plain(words[k].w)) && (words[k + 1].t0 - words[k].t1 >= 0.2 || words[k + 1].t0 - words[k].t0 >= 0.45)) k++;
+  if (k < i && JOINERS.has(plain(words[k].w)) && tk(words[k]) === tk(words[k + 1]) && (words[k + 1].t0 - words[k].t1 >= 0.2 || words[k + 1].t0 - words[k].t0 >= 0.45)) k++;
   return k;
 }
-/** Each moment found by its usual words, in order (a moment is looked for only after the one before it). */
-export function findBeats(words: Word[], beats: TalkBeat[]): BeatHit[] {
+const RETAKE_GAP = 0.6;
+/** Each moment found by its usual words, in order (a moment is looked for only after the one before it), from word
+ *  `from` on (the body: the hook's words are not searched). A moment started, stopped and said again before the next
+ *  one is taken from where it was last started; the false starts are marked to be cut. */
+export function findBeats(words: Word[], beats: TalkBeat[], from = 0): BeatHit[] {
   const toks = words.map((w) => plain(w.w));
-  const hits: BeatHit[] = []; let from = 0;
-  for (const b of beats) {
+  const match = (b: TalkBeat, at: number): { i: number; n: number } | null => {
     let best: { i: number; n: number } | null = null;
     for (const key of b.keys) {
       const kt = plain(key).split(" ").filter(Boolean); if (!kt.length) continue;
-      for (let i = from; i + kt.length <= toks.length; i++) {
+      for (let i = at; i + kt.length <= toks.length; i++) {
         if (kt.every((t, j) => toks[i + j] === t || (t.length > 4 && toks[i + j].startsWith(t)))) { if (!best || i < best.i) best = { i, n: kt.length }; break; }
       }
     }
-    if (!best) { hits.push({ id: b.id, word: null, at: null, by: null }); continue; }
-    const start = clauseStart(words, best.i, from);
-    hits.push({ id: b.id, word: start, at: words[start].t0, by: "words" });
-    from = best.i + best.n;
-  }
+    return best;
+  };
+  const stopBetween = (a: number, b: number) => { for (let i = a + 1; i <= b; i++) if (gapOf(words[i - 1], words[i]) > RETAKE_GAP) return true; return false; };
+  const hits: BeatHit[] = []; let at = Math.max(0, from);
+  beats.forEach((b, bi) => {
+    let best = match(b, at);
+    if (!best) { hits.push({ id: b.id, word: null, at: null, by: null }); return; }
+    let start = clauseStart(words, best.i, at);
+    // said again after a stop, before the next moment comes up: the earlier try was a false start
+    const retakes: Array<[number, number]> = [];
+    for (let guard = 0; guard < 6; guard++) {
+      const again = match(b, best.i + best.n); if (!again) break;
+      const next = beats.slice(bi + 1, bi + 3).map((n) => match(n, best!.i + best!.n)?.i ?? Infinity).reduce((m, x) => Math.min(m, x), Infinity);
+      if (again.i >= next || !stopBetween(best.i, again.i)) break;
+      const s2 = clauseStart(words, again.i, best.i + best.n);
+      if (s2 <= start) break;
+      retakes.push([start, s2]); start = s2; best = again;
+    }
+    hits.push({ id: b.id, word: start, at: words[start].t0, by: "words", ...(retakes.length ? { retakes } : {}) });
+    at = best.i + best.n;
+  });
   return hits;
 }
 /** What to ask a model when some moments were not found by their words: the numbered words and the missing moments.
  *  The answer is, for each, the number of the first word where they start on it, or null. */
-export function beatQuestion(words: Word[], beats: TalkBeat[], hits: BeatHit[]): { system: string; user: string; schema: any; missing: string[] } {
+export function beatQuestion(words: Word[], beats: TalkBeat[], hits: BeatHit[], from = 0): { system: string; user: string; schema: any; missing: string[] } {
   const missing = hits.filter((h) => h.word == null).map((h) => h.id);
   const list = beats.map((b) => { const h = hits.find((x) => x.id === b.id)!; return `- ${b.id}: ${b.name}. ${b.say}${h.word != null ? ` (found at word ${h.word})` : " (NOT FOUND)"}`; }).join("\n");
   return {
     missing,
     system: "A creator recorded themselves talking through a short how-to. You get their words, numbered, and the moments the video shows in order. For each moment marked NOT FOUND, give the number of the first word of the sentence or clause where they start talking about it, or null if they never do. Moments come in the order listed; an answer must lie between the found moments around it. They use their own words, so match the meaning, not the wording.",
-    user: `MOMENTS, in order:\n${list}\n\nWORDS:\n${words.map((w, i) => `${i}:${w.w}`).join(" ")}`,
+    user: `MOMENTS, in order:\n${list}\n\nWORDS${from > 0 ? ` (their opening, before word ${from}, is not part of the steps)` : ""}:\n${words.map((w, i) => `${i}:${w.w}`).slice(from).join(" ")}`,
     schema: { type: "object", additionalProperties: false, required: ["moments"], properties: { moments: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "word"], properties: { id: { type: "string" }, word: { type: ["integer", "null"] } } } } } },
   };
 }
-/** A model's answers put in, kept only when they are in order with what is around them. */
-export function mergeBeatAnswers(words: Word[], beats: TalkBeat[], hits: BeatHit[], answers: Array<{ id: string; word: number | null }>): BeatHit[] {
+/** A model's answers put in, kept only when they are in order with what is around them (and inside the body). */
+export function mergeBeatAnswers(words: Word[], beats: TalkBeat[], hits: BeatHit[], answers: Array<{ id: string; word: number | null }>, from = 0): BeatHit[] {
   const out = hits.map((h) => ({ ...h }));
   for (const a of answers ?? []) {
     const k = out.findIndex((h) => h.id === a.id); if (k < 0 || out[k].word != null) continue;
-    const i = Number(a.word); if (a.word == null || !Number.isInteger(i) || i < 0 || i >= words.length) continue;
+    const i = Number(a.word); if (a.word == null || !Number.isInteger(i) || i < from || i >= words.length) continue;
     const before = out.slice(0, k).reverse().find((h) => h.word != null)?.word ?? -1, after = out.slice(k + 1).find((h) => h.word != null)?.word ?? words.length;
     if (i <= before || i >= after) continue;
     out[k] = { id: a.id, word: i, at: words[i].t0, by: "ai" };
@@ -138,51 +162,75 @@ export function mergeBeatAnswers(words: Word[], beats: TalkBeat[], hits: BeatHit
 }
 
 // ---------------------------------------------------------------------------------------------------
-// The plan: what is kept of the take, when each clip shows, the captions
+// The plan: what is kept of the takes, when each clip shows, the captions
 // ---------------------------------------------------------------------------------------------------
-export type Seg = { from: number; to: number };
+/** A kept stretch of take `k`. */
+export type Seg = { k: number; from: number; to: number };
 export type TalkClip = { id: string; src: string; w: number; h: number; at: number; until: number; speed: number; box: Box };
 export type TalkCaption = { text: string; at: number; until: number };
+/** One point of the template as the creator covered it (or did not): what the page ticks off. */
+export type TalkPoint = { id: string; name: string; ok: boolean; said: string; at: number | null };
 export type TalkPlan = {
   segs: Seg[]; seconds: number; frames: number;
   clips: TalkClip[]; captions: TalkCaption[];
-  /** the opening line shows until here; the closing line from here (null: not shown) */
+  /** the opening line shows until here (the hook: the talking before the first step); the closing line from here (null: not shown) */
   open_until: number; close_from: number | null;
-  found: number; of: number; missing: string[]; cut_s: number;
+  /** the hook's length: the talking before the first step (0: they went straight into the steps) */
+  hook_s: number;
+  found: number; of: number; missing: string[]; points: TalkPoint[];
+  /** seconds left out: silences, false starts */ cut_s: number; retakes: number;
 };
-/** The stretches of the take that are kept: from just before the first word to just after the last, every silence
- *  longer than TALK.cut.gap shortened to TALK.cut.keep. */
-export function keepSegs(words: Word[], takeSeconds: number): Seg[] {
-  if (!words.length) return [];
-  const c = TALK.cut, segs: Seg[] = [];
-  let from = Math.max(0, words[0].t0 - c.lead);
-  for (let i = 1; i < words.length; i++) {
-    const gap = words[i].t0 - words[i - 1].t1;
-    if (gap > c.gap) { segs.push({ from, to: words[i - 1].t1 + c.keep / 2 }); from = words[i].t0 - c.keep / 2; }
-  }
-  segs.push({ from, to: Math.min(takeSeconds > 0 ? takeSeconds : Infinity, words[words.length - 1].t1 + c.tail) });
-  return segs.map((s) => ({ from: r3(s.from), to: r3(s.to) })).filter((s) => s.to - s.from > 0.05);
-}
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
-/** A moment of the take on the finished video's clock. */
-export function onVideo(segs: Seg[], t: number): number {
+/** The stretches that are kept, take by take in order: from just before a take's first word to just after its last,
+ *  every silence longer than TALK.cut.gap shortened to TALK.cut.keep, every dropped word (a false start) cut out. */
+export function keepSegs(words: Word[], takes: number | number[], dropped: Set<number> = new Set()): Seg[] {
+  const len = Array.isArray(takes) ? takes : [takes], c = TALK.cut, segs: Seg[] = [];
+  const kept = words.map((w, i) => ({ w, i })).filter((x) => !dropped.has(x.i));
+  let from = 0, open = false;
+  kept.forEach((x, n) => {
+    const prev = kept[n - 1], k = tk(x.w);
+    if (!prev || tk(prev.w) !== k) {
+      if (prev && open) segs.push({ k: tk(prev.w), from, to: Math.min(len[tk(prev.w)] > 0 ? len[tk(prev.w)] : Infinity, prev.w.t1 + c.tail) });
+      from = Math.max(0, x.w.t0 - c.lead); open = true; return;
+    }
+    const skipped = x.i - prev.i > 1; // words between them were dropped
+    if (skipped || x.w.t0 - prev.w.t1 > c.gap) {
+      const firstDropped = skipped ? words[prev.i + 1] : null, lastDropped = skipped ? words[x.i - 1] : null;
+      const to = firstDropped && tk(firstDropped) === k ? Math.min(prev.w.t1 + c.keep / 2, Math.max(prev.w.t1 + 0.02, firstDropped.t0 - 0.02)) : prev.w.t1 + c.keep / 2;
+      segs.push({ k, from, to });
+      from = lastDropped && tk(lastDropped) === k ? Math.max(x.w.t0 - c.keep / 2, Math.min(x.w.t0 - 0.02, lastDropped.t1 + 0.02)) : x.w.t0 - c.keep / 2;
+    }
+  });
+  const last = kept[kept.length - 1];
+  if (last && open) segs.push({ k: tk(last.w), from, to: Math.min(len[tk(last.w)] > 0 ? len[tk(last.w)] : Infinity, last.w.t1 + c.tail) });
+  return segs.map((s) => ({ k: s.k, from: r3(s.from), to: r3(s.to) })).filter((s) => s.to - s.from > 0.05);
+}
+/** A moment of take `k` on the finished video's clock. (One take: onVideo(segs, t).) */
+export function onVideo(segs: Seg[], a: number, b?: number): number {
+  const k = b == null ? 0 : a, t = b == null ? a : b;
   let at = 0;
-  for (const s of segs) { if (t <= s.from) return at; if (t < s.to) return at + (t - s.from); at += s.to - s.from; }
+  for (const s of segs) {
+    if (s.k < k) { at += s.to - s.from; continue; }
+    if (s.k > k || t <= s.from) return at;
+    if (t < s.to) return at + (t - s.from);
+    at += s.to - s.from;
+  }
   return at;
 }
 const CAP_KEEP = new Set(["i", "i'm", "i'll", "i've", "i'd"]);
-/** The running captions: two or three words at a time (about 14 letters), broken at a pause or the end of a
+/** The running captions: two or three words at a time (about 14 letters), broken at a pause, a cut or the end of a
  *  sentence; lower case as these videos write them, names kept. */
-export function captionGroups(words: Word[], segs: Seg[], vocab: TalkVocab = []): TalkCaption[] {
+export function captionGroups(words: Word[], segs: Seg[], vocab: TalkVocab = [], dropped: Set<number> = new Set()): TalkCaption[] {
   const names = new Set(vocab.map((v) => v.write.toLowerCase()));
   const show = (w: string) => { const core = w.replace(/^[^\w$]+|[^\w%]+$/g, ""); const low = core.toLowerCase(); const base = low.replace(/(\.io|'s)$/, "");
     return names.has(base) ? vocab.find((v) => v.write.toLowerCase() === base)!.write + low.slice(base.length) : CAP_KEEP.has(low) ? core[0].toUpperCase() + core.slice(1).toLowerCase() : /^[A-Z][a-z]+[A-Z]/.test(core) ? core : low; };
-  const out: TalkCaption[] = []; let cur: Word[] = [];
-  const flush = () => { if (!cur.length) return; out.push({ text: cur.map((w) => show(w.w)).filter(Boolean).join(" "), at: onVideo(segs, cur[0].t0), until: onVideo(segs, cur[cur.length - 1].t1) }); cur = []; };
+  const out: TalkCaption[] = []; let cur: Word[] = [], lastI = -1;
+  const flush = () => { if (!cur.length) return; out.push({ text: cur.map((w) => show(w.w)).filter(Boolean).join(" "), at: onVideo(segs, tk(cur[0]), cur[0].t0), until: onVideo(segs, tk(cur[cur.length - 1]), cur[cur.length - 1].t1) }); cur = []; };
   for (let i = 0; i < words.length; i++) {
+    if (dropped.has(i)) continue;
     const w = words[i], len = cur.reduce((n, x) => n + show(x.w).length + 1, 0) + show(w.w).length;
-    if (cur.length && (cur.length >= 3 || len > 14 || w.t0 - cur[cur.length - 1].t1 > 0.35)) flush();
-    cur.push(w);
+    if (cur.length && (cur.length >= 3 || len > 14 || gapOf(cur[cur.length - 1], w) > 0.35 || i - lastI > 1)) flush();
+    cur.push(w); lastI = i;
     if (/[.!?]$/.test(w.w)) flush();
   }
   flush();
@@ -190,11 +238,13 @@ export function captionGroups(words: Word[], segs: Seg[], vocab: TalkVocab = [])
   for (let i = 0; i < out.length; i++) { const next = out[i + 1]?.at ?? Infinity; out[i].until = r3(Math.min(next, out[i].until + 0.9)); out[i].at = r3(out[i].at); }
   return out.filter((c) => c.text && c.until > c.at);
 }
-/** The whole plan for one take. */
-export function talkPlan(wordsIn: Word[], beats: TalkBeat[], hits: BeatHit[], o: { takeSeconds: number; vocab?: TalkVocab }): TalkPlan {
-  const words = wordsIn, fps = TALK.fps;
-  const segs = keepSegs(words, o.takeSeconds), seconds = segs.reduce((n, s) => n + (s.to - s.from), 0), frames = Math.round(seconds * fps);
-  const at = (h: BeatHit | undefined) => (h && h.at != null ? onVideo(segs, Math.max(0, h.at - 0.05)) : null);
+/** The whole plan. `takes`: each take's length in order (the hook's take first when it is its own); one number for one take. */
+export function talkPlan(words: Word[], beats: TalkBeat[], hits: BeatHit[], o: { takeSeconds?: number; takes?: number[]; vocab?: TalkVocab }): TalkPlan {
+  const fps = TALK.fps, takes = o.takes ?? [o.takeSeconds ?? 0];
+  const dropped = new Set<number>(); let retakes = 0;
+  for (const h of hits) for (const [a, b] of h.retakes ?? []) { retakes++; for (let i = a; i < b; i++) dropped.add(i); }
+  const segs = keepSegs(words, takes, dropped), seconds = segs.reduce((n, s) => n + (s.to - s.from), 0), frames = Math.round(seconds * fps);
+  const at = (h: BeatHit | undefined) => (h && h.word != null && words[h.word] ? onVideo(segs, tk(words[h.word]), Math.max(0, words[h.word].t0 - 0.05)) : null);
   const starts = beats.map((b) => at(hits.find((h) => h.id === b.id)));
   const clips: TalkClip[] = [];
   beats.forEach((b, i) => {
@@ -208,10 +258,13 @@ export function talkPlan(wordsIn: Word[], beats: TalkBeat[], hits: BeatHit[], o:
     clips.push({ id: b.id, src: b.clip.src, w: b.clip.w, h: b.clip.h, at: r3(t0), until: r3(until), speed: Math.round(speed * 1000) / 1000, box: { x: Math.round((TALK.size.w - w) / 2), y: cb.y - h, w, h } });
   });
   const endBeat = beats.findIndex((b) => b.end), closeFrom = endBeat >= 0 ? starts[endBeat] : null;
-  const firstShown = clips.length ? clips[0].at : Math.min(seconds, 12);
-  const found = starts.filter((x) => x != null).length;
-  return { segs, seconds: r3(seconds), frames, clips, captions: captionGroups(words, segs, o.vocab), open_until: r3(firstShown), close_from: closeFrom == null ? null : r3(closeFrom),
-    found, of: beats.length, missing: beats.filter((_, i) => starts[i] == null).map((b) => b.name), cut_s: r3(Math.max(0, o.takeSeconds - seconds)) };
+  const firstStep = starts.find((x) => x != null) ?? null, firstShown = clips.length ? clips[0].at : firstStep ?? Math.min(seconds, 12);
+  const points: TalkPoint[] = beats.map((b, i) => { const h = hits.find((x) => x.id === b.id);
+    return { id: b.id, name: b.name, ok: starts[i] != null, at: starts[i] == null ? null : r3(starts[i]!), said: h && h.word != null ? words.slice(h.word, h.word + 7).map((w) => w.w).join(" ") : "" }; });
+  const total = takes.reduce((n, x) => n + (x > 0 ? x : 0), 0);
+  return { segs, seconds: r3(seconds), frames, clips, captions: captionGroups(words, segs, o.vocab, dropped), open_until: r3(firstShown), close_from: closeFrom == null ? null : r3(closeFrom),
+    hook_s: firstStep == null ? 0 : r3(firstStep), found: points.filter((p) => p.ok).length, of: beats.length, missing: points.filter((p) => !p.ok).map((p) => p.name), points,
+    cut_s: r3(Math.max(0, total - seconds)), retakes };
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -257,35 +310,41 @@ export function talkAss(plan: TalkPlan, t: { open: string; close: string }, meas
 // ---------------------------------------------------------------------------------------------------
 // The one ffmpeg command
 // ---------------------------------------------------------------------------------------------------
-export type TalkRender = { take: { file: string; size: { w: number; h: number }; fps: number; hasAudio: boolean; frame?: Framing }; plan: TalkPlan; assFilter: string | null; target: string };
+export type TalkTake = { file: string; size: { w: number; h: number }; fps: number; hasAudio: boolean; frame?: Framing };
+export type TalkRender = { takes: TalkTake[]; plan: TalkPlan; assFilter: string | null; target: string };
 const net = (file: string) => (/^https?:/.test(file) ? ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5", "-rw_timeout", "30000000"] : []);
 const f3 = (n: number) => n.toFixed(4);
-/** Where the take is opened: half a source frame before the first kept moment (see ugc-compose.ts composeGraph). */
-export const talkSeek = (r: TalkRender) => Math.max(0, (r.plan.segs[0]?.from ?? 0) - 0.5 / (r.take.fps > 0 ? r.take.fps : TALK.fps));
-/** Inputs: 0 the take (opened at talkSeek), 1..n the clips in plan order, last: silence. */
+/** The takes that have something kept, in order, each with its kept stretches. */
+const usedTakes = (r: TalkRender) => r.takes.map((t, k) => ({ t, k, segs: r.plan.segs.filter((s) => s.k === k) })).filter((x) => x.segs.length);
+/** Where a take is opened: half a source frame before its first kept moment (see ugc-compose.ts composeGraph). */
+export const talkSeek = (t: TalkTake, segs: Seg[]) => Math.max(0, (segs[0]?.from ?? 0) - 0.5 / (t.fps > 0 ? t.fps : TALK.fps));
+/** Inputs: the takes that are used, in order (each opened at its talkSeek), then the clips in plan order, last: silence.
+ *  Each take is cut to its kept stretches, framed, and the takes are joined end to end (the hook, then the body). */
 export function talkGraph(r: TalkRender): string {
-  const { plan, take } = r, fps = TALK.fps, { w: W, h: H } = TALK.size, cb = TALK.creator_box, n = plan.frames, d = n / fps, seek = talkSeek(r);
-  const keep = plan.segs.map((s) => `between(t,${f3(s.from - seek)},${f3(s.to - seek)})`).join("+");
-  const c = cropFor(take.size, cb, take.frame), g: string[] = [];
-  g.push(`[0:v]setpts=PTS-STARTPTS,fps=${fps},select='${keep}',setpts=N/${fps}/TB,crop=${c.w}:${c.h}:${c.x}:${c.y},scale=${cb.w}:${cb.h}:flags=lanczos,setsar=1,tpad=stop_mode=clone:stop_duration=1,trim=end_frame=${n},setpts=PTS-STARTPTS[cr]`);
+  const { plan } = r, fps = TALK.fps, { w: W, h: H } = TALK.size, cb = TALK.creator_box, n = plan.frames, d = n / fps;
+  const used = usedTakes(r), T = used.length, si = T + plan.clips.length, g: string[] = [];
+  used.forEach((u, i) => {
+    const seek = talkSeek(u.t, u.segs), keep = u.segs.map((s) => `between(t,${f3(s.from - seek)},${f3(s.to - seek)})`).join("+"), c = cropFor(u.t.size, cb, u.t.frame);
+    const len = u.segs.reduce((a, s) => a + (s.to - s.from), 0);
+    g.push(`[${i}:v]setpts=PTS-STARTPTS,fps=${fps},select='${keep}',setpts=N/${fps}/TB,crop=${c.w}:${c.h}:${c.x}:${c.y},scale=${cb.w}:${cb.h}:flags=lanczos,setsar=1[tv${i}]`);
+    g.push(u.t.hasAudio ? `[${i}:a]asetpts=PTS-STARTPTS,aresample=48000,aselect='${keep}',asetpts=N/SR/TB,afade=t=in:d=0.01,apad=whole_dur=${f3(len)},atrim=end=${f3(len)}[ta${i}]` : `[${si}:a]atrim=end=${f3(len)},asetpts=PTS-STARTPTS[ta${i}]`);
+  });
+  g.push(`${used.map((_, i) => `[tv${i}]`).join("")}concat=n=${T}:v=1:a=0,tpad=stop_mode=clone:stop_duration=1,trim=end_frame=${n},setpts=PTS-STARTPTS[cr]`);
   g.push(`color=black:s=${W}x${H}:r=${fps}:d=${f3(d)}[bg];[bg][cr]overlay=${cb.x}:${cb.y}[v0]`);
   plan.clips.forEach((k, i) => {
     const dur = k.until - k.at;
-    g.push(`[${i + 1}:v]setpts=(PTS-STARTPTS)/${k.speed.toFixed(3)},fps=${fps},scale=${k.box.w}:${k.box.h}:flags=lanczos,setsar=1,tpad=stop_mode=clone:stop_duration=${f3(dur + 1)},trim=duration=${f3(dur)},setpts=PTS-STARTPTS+${f3(k.at)}/TB[k${i}]`);
+    g.push(`[${T + i}:v]setpts=(PTS-STARTPTS)/${k.speed.toFixed(3)},fps=${fps},scale=${k.box.w}:${k.box.h}:flags=lanczos,setsar=1,tpad=stop_mode=clone:stop_duration=${f3(dur + 1)},trim=duration=${f3(dur)},setpts=PTS-STARTPTS+${f3(k.at)}/TB[k${i}]`);
     g.push(`[v${i}][k${i}]overlay=${k.box.x}:${k.box.y}:eof_action=pass:enable='between(t,${f3(k.at)},${f3(k.until)})'[v${i + 1}]`);
   });
   g.push(`[v${plan.clips.length}]${r.assFilter ? `${r.assFilter},` : ""}trim=end_frame=${n},setpts=PTS-STARTPTS,format=yuv420p[v]`);
-  const si = plan.clips.length + 1;
-  g.push(take.hasAudio
-    ? `[0:a]asetpts=PTS-STARTPTS,aresample=48000,aselect='${keep}',asetpts=N/SR/TB,afade=t=in:d=0.01,atrim=end=${f3(d)},apad=whole_dur=${f3(d)},loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000[a]`
-    : `[${si}:a]atrim=end=${f3(d)},asetpts=PTS-STARTPTS[a]`);
+  g.push(`${used.map((_, i) => `[ta${i}]`).join("")}concat=n=${T}:v=0:a=1,atrim=end=${f3(d)},apad=whole_dur=${f3(d)},loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000[a]`);
   return g.join(";");
 }
 export function talkArgs(r: TalkRender): string[] {
-  const { plan, take } = r, seek = talkSeek(r), last = plan.segs[plan.segs.length - 1]?.to ?? 0, d = plan.frames / TALK.fps;
+  const { plan } = r, d = plan.frames / TALK.fps, used = usedTakes(r);
   return [
     "-v", "error", "-nostdin", "-y",
-    ...net(take.file), "-ss", f3(seek), "-t", f3(last - seek + 1), "-i", take.file,
+    ...used.flatMap((u) => { const seek = talkSeek(u.t, u.segs); return [...net(u.t.file), "-ss", f3(seek), "-t", f3(u.segs[u.segs.length - 1].to - seek + 1), "-i", u.t.file]; }),
     ...plan.clips.flatMap((k) => [...net(k.src), "-i", k.src]),
     "-f", "lavfi", "-t", f3(d + 1), "-i", "anullsrc=r=48000:cl=stereo",
     "-filter_complex", talkGraph(r), "-map", "[v]", "-map", "[a]",
