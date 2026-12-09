@@ -373,9 +373,9 @@ test("rooms: a room take is never finished without the people's outline, and a h
 // ---- the catalog and the scene (Dec 7 2026) ----------------------------------------------------------------
 test("the catalog: 34 hooks, each of one scene, each written so the server's own word filter lets it through", () => {
   assert.equal(HOOK_CATALOG.length, 34); assert.equal(new Set(HOOK_KINDS).size, 34);
-  assert.deepEqual(HOOK_KINDS.filter((k) => sceneOf(k) === "sky"), ["explosion", "meteor", "rocket", "jetpack", "giant", "chain", "shower", "ufo", "flyer", "fireworks", "duck", "balloons", "booster", "ring", "geyser", "bats", "robot", "beam", "dragon", "whale"], "twenty outdoors (owner, Dec 8 2026: ten, then ten more)");
-  // the six added Dec 8 are made only when picked until the owner has judged their films: Surprise me keeps to the first four
-  assert.deepEqual(SURPRISE_KINDS.filter((k) => sceneOf(k) === "sky"), ["explosion", "meteor", "rocket", "jetpack"]);
+  assert.deepEqual(HOOK_KINDS.filter((k) => sceneOf(k) === "sky"), ["explosion", "meteor", "rocket", "jetpack", "duck", "booster", "ring", "geyser", "giant", "chain", "fireworks", "bats", "dragon", "shower", "whale", "robot", "flyer", "ufo", "beam", "balloons"], "twenty outdoors (owner, Dec 8 2026): his four first, then the sixteen new ones, strongest first by our read");
+  // owner, Dec 8 2026, on the sixteen new outdoor hooks: "Yes, open them": Surprise me and the free look choose from all twenty
+  assert.deepEqual(SURPRISE_KINDS.filter((k) => sceneOf(k) === "sky"), HOOK_KINDS.filter((k) => sceneOf(k) === "sky"));
   assert.equal(HOOK_KINDS.filter((k) => sceneOf(k) === "room").length, 14);
   for (const h of HOOK_CATALOG) assert.ok(quickScreen(h.how).ok, `${h.kind}: its own wording would be thrown away by the quick screen`);
   assert.deepEqual(cleanKinds(["purple", "nope", "meteor", "purple", 7]), ["purple", "meteor"]);
@@ -405,7 +405,7 @@ test("Surprise me never makes the five hooks the owner turned down; a person can
   // owner, Dec 7 2026: plain shadow "looks normal", giant hand "sucks", demon and dinosaur "not believable", balls "no good";
   // "let's add [them] anyways to the library/selection the users can choose from"
   const turnedDown = ["bighand", "creature", "balls", "trex", "shadow"];
-  assert.equal(SURPRISE_KINDS.length, 13); for (const k of turnedDown) assert.ok(!SURPRISE_KINDS.includes(k as any) && HOOK_KINDS.includes(k as any), k);
+  assert.equal(SURPRISE_KINDS.length, 29);   // 34 less the five he turned down for (const k of turnedDown) assert.ok(!SURPRISE_KINDS.includes(k as any) && HOOK_KINDS.includes(k as any), k);
   const surprise = ideasBrief(SURPRISE_KINDS); for (const k of turnedDown) assert.ok(!surprise.system.includes(`kind "${k}"`) && !surprise.schema.properties.ideas.items.properties.kind.enum.includes(k), k);
   assert.deepEqual(ideasBrief(["shadow", "trex"]).kinds, ["shadow", "trex"], "picked, they are asked about");
 });
@@ -426,10 +426,15 @@ test("the writer's brief after the real-model run of Dec 7 2026: a moving camera
   // while rooms are off the brief does not carry the room-only rule (a look is paid by its length)
   const skyOnly = ideasBrief(HOOK_KINDS, ["sky"]), sky = skyOnly.system; assert.ok(!sky.includes("Never from behind a plant") && b.includes("Never from behind a plant"));
   assert.ok(!sky.includes('- scene "room"') && !sky.includes("may never move, fall, break")); assert.deepEqual(skyOnly.schema.properties.scene.enum, ["sky", "none"]);
-  // the look a person gets for free asks about the hooks Surprise me may choose (not the picked-only ones): that brief is the one paid for on every look
-  const paid = ideasBrief(SURPRISE_KINDS, ["sky"]).system;
-  assert.ok(paid.length < 5300, `the sky-only brief is ${paid.length} characters: every look is paid by its length (live was 3,513; the price counts 5 looks a hook)`);
-  assert.ok(!paid.includes('kind "giant"') && sky.includes('kind "giant"'), "the six outdoor hooks of Dec 8 are asked about only when picked");
+  // The look a person gets for free asks about every hook Surprise me may choose, and every look is paid by its
+  // length. Until Dec 8 2026 that was 4 outdoor hooks (5,109 characters with rooms off). The owner then opened the
+  // sixteen new outdoor hooks ("Yes, open them"): 9,817 characters, and with rooms on (as on live) 13,100.
+  // MEASURED the same night, rooms on, four of his clips: $0.0210 a look before, $0.0241 after. The price (95 credits)
+  // is still built on $0.0146 a look (clip-studio-engines.ts): by its own model that is under the 50 % floor with
+  // either figure, and the owner has been told; this bound only stops the brief growing further unnoticed.
+  const paid = ideasBrief(SURPRISE_KINDS, ["sky"]).system, live = ideasBrief(SURPRISE_KINDS).system;
+  assert.ok(paid.length < 10000, `the sky-only brief is ${paid.length} characters`); assert.ok(live.length < 13300, `the brief with rooms on is ${live.length} characters`);
+  assert.ok(paid.includes('kind "giant"') && paid.includes('kind "whale"'), "the sixteen outdoor hooks of Dec 8 are open to Surprise me");
   assert.match(sky, /A hand-held camera that drifts a little is fine/);
 });
 test("the writer's answer: an idea is kept only if its hook belongs to the scene found, so a surprise can never be of the wrong scene", () => {
@@ -453,7 +458,7 @@ test("rooms are offered only when the server can finish them AND the switch is o
   assert.deepEqual(clipHookScenes({ STUDIO_CLIP_HOOK_ROOMS: "true" }), ["sky"], "the switch alone is not enough: the server must have proven it can finish a room hook");
   assert.deepEqual(clipHookScenes({ STUDIO_CLIP_HOOK_ROOMS: "true" }, true), ["sky", "room"]);
   assert.deepEqual(clipHookScenes({}, true), ["sky"]);
-  assert.deepEqual(clipHookKinds({}), ["explosion", "meteor", "rocket", "jetpack", "giant", "chain", "shower", "ufo", "flyer", "fireworks", "duck", "balloons", "booster", "ring", "geyser", "bats", "robot", "beam", "dragon", "whale"]);
+  assert.deepEqual(clipHookKinds({}), ["explosion", "meteor", "rocket", "jetpack", "duck", "booster", "ring", "geyser", "giant", "chain", "fireworks", "bats", "dragon", "shower", "whale", "robot", "flyer", "ufo", "beam", "balloons"]);
   assert.equal(clipHookKinds({ STUDIO_CLIP_HOOK_ROOMS: "true" }, true).length, 34);
 });
 
