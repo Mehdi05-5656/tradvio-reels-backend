@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { beatQuestion, captionGroups, findBeats, keepSegs, mergeBeatAnswers, onVideo, restarts, strayWords, TALK, talkArgs, talkAss, talkGraph, talkLine, talkPlan, tidyWords, type TalkBeat, type Word } from "../src/ugc-talk.js";
+import { beatQuestion, captionGroups, findBeats, keepSegs, lookFilter, lookGain, mergeBeatAnswers, onVideo, restarts, strayWords, TALK, TALK_LOOKS, talkLookOf, talkArgs, talkAss, talkGraph, talkLine, talkPlan, tidyWords, type TalkBeat, type Word } from "../src/ugc-talk.js";
 import { levels, quietSpans } from "../src/ugc-quiet.js";
 
 // the owner's example (Dec 8 2026): its words as heard by the local transcriber, and the template's moments
@@ -192,4 +192,22 @@ test("stray sounds and restarts in one take: an um alone is cut, 'okay' alone is
   const plan = talkPlan(twice, [{ id: "live", name: "Live", say: "", keys: ["live"], clip: { src: "l.mp4", w: 676, h: 300, seconds: 2 } }], findBeats(twice, [{ id: "live", name: "Live", say: "", keys: ["live"] }]), { takes: [12] });
   assert.equal(plan.retakes, 1); assert.ok(plan.segs[0].from > 4.5); assert.equal(plan.captions.filter((c) => /now pick/.test(c.text)).length, 1);
   assert.match(plan.points[0].said, /pick somebody who is streaming live/);
+});
+
+// ------------------------------------------------------------------ the look on the creator's picture
+test("the night look: every take is darkened to the same level from its own brightness; on the creator's picture only", () => {
+  // a lit room comes down a lot, a dim one a little, one already dark not at all (never brightened, never crushed)
+  assert.equal(lookGain("night", 130), 0.377); assert.equal(lookGain("night", 80), 0.612); assert.equal(lookGain("night", 38), 1); assert.equal(lookGain("night", 250), TALK_LOOKS.night.k_min);
+  assert.equal(lookGain("night", null), lookGain("night", 110), "brightness unknown: treated as a lit room");
+  const f = lookFilter("night", 80);
+  assert.match(f, /^gblur=sigma=1,eq=saturation=0\.5,colorchannelmixer=rr=0\.8:gg=0\.95:bb=1\.45,lutyuv=y='clip\(16\+9\+\(val-16\)\*0\.612/); assert.match(f, /vignette=a=PI\/3\.9,noise=alls=8:allf=t,format=yuv420p$/);
+  assert.equal(lookFilter(null, 80), ""); assert.equal(talkLookOf("night"), "night"); assert.equal(talkLookOf("none"), null); assert.equal(talkLookOf("sepia"), null);
+  const w = [...W("one two three four five six seven eight", 2)], beats: TalkBeat[] = [{ id: "a", name: "A", say: "", keys: ["three"], clip: { src: "a.mp4", w: 676, h: 300, seconds: 2 } }];
+  const plan = talkPlan(w, beats, findBeats(w, beats), { takes: [8] });
+  const base = { takes: [{ file: "t.mov", size: { w: 1920, h: 1080 }, fps: 30, hasAudio: true, luma: 130 }], plan, assFilter: "ass=t.ass", target: "o.mp4" };
+  const on = talkGraph({ ...base, look: "night" }), off = talkGraph(base);
+  assert.match(on, /scale=1080:660:flags=lanczos,setsar=1,gblur=sigma=1,.*\*0\.377.*\[tv0\]/, "after the take is cut to its box, with that take's own gain");
+  assert.ok(!/gblur|vignette|noise=/.test(off), "no look, nothing added");
+  assert.equal((on.match(/gblur/g) ?? []).length, 1, "the clips and the text are never touched");
+  assert.ok(on.indexOf("vignette") < on.indexOf("overlay=202:"), "the clip goes over the finished creator picture");
 });

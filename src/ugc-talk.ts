@@ -33,6 +33,28 @@ export const TALK = {
   /** a take may be long (they stop to read the next step); the finished video may not */
   limits: { take_max_s: 600, speech_min_s: 8, words_min: 15, video_max_s: 120 },
 } as const;
+/** The looks a talking template may put on the creator's own picture (the hook and the body; never the screen clips
+ *  or the text). "night" is the example's (owner, Dec 9 2026: "the grainy / dark tint"), measured on its creator box:
+ *  mean brightness 38 of 255, blue-violet (R 30, G 38, B 58), blacks lifted to about 13, corners 2.7 times darker than
+ *  the middle, soft, a little grain. Tuned on three other takes (a lit desk, a bright room against a window, a
+ *  kitchen) to land within a few points of those numbers. The darkening follows each take's own brightness, so a
+ *  bright room and a dim one come out alike and a take that is already dark is not crushed. */
+export const TALK_LOOKS = {
+  night: { blur: 1.0, sat: 0.5, r: 0.8, g: 0.95, b: 1.45, tint_luma: 0.96, target: 56, lift: 9, k_min: 0.22, curve: [0.25, 0.58, 0.86], vignette: "PI/3.9", grain: 8 },
+} as const;
+export type TalkLook = keyof typeof TALK_LOOKS;
+export const talkLookOf = (v: unknown): TalkLook | null => (typeof v === "string" && v in TALK_LOOKS ? (v as TalkLook) : null);
+/** How much a take is darkened for a look: from its own mean brightness (0-255; unknown counts as a lit room). */
+export function lookGain(look: TalkLook, luma: number | null | undefined): number {
+  const L = TALK_LOOKS[look], y = Number(luma) > 1 ? Number(luma) : 110;
+  return Math.round(Math.max(L.k_min, Math.min(1, (L.target - L.lift) / (y * L.tint_luma))) * 1000) / 1000;
+}
+/** The ffmpeg filters that put a look on a take's picture (after it is cut to the creator's box). */
+export function lookFilter(look: TalkLook | null | undefined, luma: number | null | undefined): string {
+  if (!look) return "";
+  const L = TALK_LOOKS[look], k = lookGain(look, luma);
+  return `gblur=sigma=${L.blur},eq=saturation=${L.sat},colorchannelmixer=rr=${L.r}:gg=${L.g}:bb=${L.b},lutyuv=y='clip(16+${L.lift}+(val-16)*${k.toFixed(3)}\\,16\\,235)',curves=all='0/0 0.25/${L.curve[0]} 0.6/${L.curve[1]} 1/${L.curve[2]}',vignette=a=${L.vignette},noise=alls=${L.grain}:allf=t,format=yuv420p`;
+}
 export const TALK_FONTS: { line: FontInfo; caption: FontInfo } = { line: UGC_FONTS.label, caption: FONTS.dm_serif };
 
 /** One moment of the template. `keys`: what is usually said when it comes up (lower case, any of them); `say`: the
@@ -372,8 +394,8 @@ export function talkAss(plan: TalkPlan, t: { open: string; close: string }, meas
 // ---------------------------------------------------------------------------------------------------
 // The one ffmpeg command
 // ---------------------------------------------------------------------------------------------------
-export type TalkTake = { file: string; size: { w: number; h: number }; fps: number; hasAudio: boolean; frame?: Framing };
-export type TalkRender = { takes: TalkTake[]; plan: TalkPlan; assFilter: string | null; target: string };
+export type TalkTake = { file: string; size: { w: number; h: number }; fps: number; hasAudio: boolean; frame?: Framing; /** its mean brightness, 0-255 (for the look) */ luma?: number | null };
+export type TalkRender = { takes: TalkTake[]; plan: TalkPlan; assFilter: string | null; target: string; /** the look on the creator's picture; none when absent */ look?: TalkLook | null };
 const net = (file: string) => (/^https?:/.test(file) ? ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5", "-rw_timeout", "30000000"] : []);
 const f3 = (n: number) => n.toFixed(4);
 /** The takes that have something kept, in order, each with its kept stretches. */
@@ -388,7 +410,7 @@ export function talkGraph(r: TalkRender): string {
   used.forEach((u, i) => {
     const seek = talkSeek(u.t, u.segs), keep = u.segs.map((s) => `between(t,${f3(s.from - seek)},${f3(s.to - seek)})`).join("+"), c = cropFor(u.t.size, cb, u.t.frame);
     const len = u.segs.reduce((a, s) => a + (s.to - s.from), 0);
-    g.push(`[${i}:v]setpts=PTS-STARTPTS,fps=${fps},select='${keep}',setpts=N/${fps}/TB,crop=${c.w}:${c.h}:${c.x}:${c.y},scale=${cb.w}:${cb.h}:flags=lanczos,setsar=1[tv${i}]`);
+    g.push(`[${i}:v]setpts=PTS-STARTPTS,fps=${fps},select='${keep}',setpts=N/${fps}/TB,crop=${c.w}:${c.h}:${c.x}:${c.y},scale=${cb.w}:${cb.h}:flags=lanczos,setsar=1${r.look ? `,${lookFilter(r.look, u.t.luma)}` : ""}[tv${i}]`);
     g.push(u.t.hasAudio ? `[${i}:a]asetpts=PTS-STARTPTS,aresample=48000,aselect='${keep}',asetpts=N/SR/TB,afade=t=in:d=0.01,apad=whole_dur=${f3(len)},atrim=end=${f3(len)}[ta${i}]` : `[${si}:a]atrim=end=${f3(len)},asetpts=PTS-STARTPTS[ta${i}]`);
   });
   g.push(`${used.map((_, i) => `[tv${i}]`).join("")}concat=n=${T}:v=1:a=0,tpad=stop_mode=clone:stop_duration=1,trim=end_frame=${n},setpts=PTS-STARTPTS[cr]`);

@@ -35,7 +35,7 @@ import { composeArgs, HOOK_TEXT, hookLayout, textAss, type Framing } from "./ugc
 import { guideLeak, lineUp, lineUpPart, SYNC_RATE, type LineUp, type PartLineUp } from "./ugc-sync.js";
 import { usableSpan, type Span } from "./ugc-span.js";
 import { bodySeconds, faceFrame, fitBody, fitTemplate, HOOK_IDEAL_S, resolveTalk, resolveTemplate, UGC_BUCKET, type BodyFit, type BodyLine, UGC_TEMPLATES, type SkillTemplateRow, type TalkTemplate, type UgcTemplateFull } from "./studio-ugc-templates.js";
-import { findBeats, TALK, talkArgs, talkAss, talkLine, talkPlan, tidyWords, type BeatHit, type TalkBeat, type TalkPlan, type Word } from "./ugc-talk.js";
+import { findBeats, lookGain, TALK, talkArgs, talkAss, talkLine, talkLookOf, talkPlan, tidyWords, type BeatHit, type TalkBeat, type TalkLook, type TalkPlan, type Word } from "./ugc-talk.js";
 import { askBeats } from "./ugc-talk-ai.js";
 import { takeQuiet, type Quiet } from "./ugc-quiet.js";
 
@@ -114,6 +114,8 @@ export type UgcDeps = ClipsDeps & {
   moments?: (words: Word[], beats: TalkBeat[], hits: BeatHit[], from: number) => Promise<BeatHit[]>;
   /** a take's quiet stretches, from its sound (ugc-quiet.ts); swappable in tests */
   quiet?: (url: string, seconds: number) => Promise<Quiet[] | null>;
+  /** a take's mean brightness, 0-255; swappable in tests */
+  luma?: (url: string) => Promise<number | null>;
   /** the checks on the finished file; null skips them (tests with a fake render) */
   verify?: ((file: string) => Promise<{ frames: number; leak: { ok: boolean; countin: number; end: number } }>) | null;
 };
@@ -313,7 +315,16 @@ async function allowedLines(sb: SupabaseClient, templateId: string): Promise<str
 // the start of the body's; the body may be one take or several clips filmed one after another (a phone that cannot
 // pause makes one file per step). Everything is joined in order, silences and false starts cut.
 // ---------------------------------------------------------------------------------------------------
-export type TalkTakeRead = { asset_id: string; name: string; seconds: number; w: number; h: number; face_y: number | null; role: "hook" | "body"; object_key: string };
+export type TalkTakeRead = { asset_id: string; name: string; seconds: number; w: number; h: number; face_y: number | null; /** mean brightness, 0-255 (for the look); null when not measured */ luma: number | null; role: "hook" | "body"; object_key: string };
+/** A take's mean brightness (0-255) from up to 30 of its key frames: quick, whatever its length. */
+export async function takeLuma(url: string): Promise<number | null> {
+  try {
+    const raw = await run("ffmpeg", ["-v", "error", "-nostdin", "-skip_frame", "nokey", ...netIn(url), "-i", url, "-an", "-vf", "scale=64:36,format=gray", "-fps_mode", "passthrough", "-frames:v", "30", "-f", "rawvideo", "-"], 90_000, 1 << 20);
+    if (!raw.byteLength) return null;
+    let sum = 0; for (let i = 0; i < raw.byteLength; i++) sum += raw[i];
+    return round2(sum / raw.byteLength);
+  } catch { return null; }
+}
 export type TalkRead = { takes: TalkTakeRead[]; words: Word[]; hits: BeatHit[]; /** the first word of the body */ from: number; /** each take's quiet stretches, from its sound (null: not heard) */ quiet: Array<Quiet[] | null>; cached: boolean };
 export const TALK_BODY_CLIPS_MAX = 12;
 /** The takes a request names: the hook's (optional) and the body's, in the order filmed. */
@@ -332,10 +343,10 @@ export async function readTalk(sb: SupabaseClient, deps: UgcDeps, u: string, ids
   const assets = [] as Array<Awaited<ReturnType<typeof ownVideo>>>;
   for (const x of order) assets.push(await ownVideo(sb, u, x.id, x.role === "hook" ? "your hook take" : "your body take"));
   const sig = createHash("sha1").update(`${order.map((x) => `${x.role}:${x.id}`).join("|")}|${tt.id}|${tt.beats.map((b) => b.id).join(",")}`).digest("hex").slice(0, 24), key = `${u}/ugc/talk/${sig}.txt`;
-  const meta = (faces: Array<number | null>): TalkTakeRead[] => assets.map((a, k) => ({ asset_id: a.id, name: String(a.name ?? ""), seconds: Number(a.probe?.duration) || 0, w: Number(a.probe?.width) || 0, h: Number(a.probe?.height) || 0, face_y: faces[k] ?? null, role: order[k].role, object_key: a.object_key }));
+  const meta = (faces: Array<number | null>, lumas: Array<number | null> = []): TalkTakeRead[] => assets.map((a, k) => ({ asset_id: a.id, name: String(a.name ?? ""), seconds: Number(a.probe?.duration) || 0, w: Number(a.probe?.width) || 0, h: Number(a.probe?.height) || 0, face_y: faces[k] ?? null, luma: lumas[k] ?? null, role: order[k].role, object_key: a.object_key }));
   const kept = await sb.storage.from(UGC_BUCKET).download(key).catch(() => null);
-  if (kept && !kept.error && kept.data) { try { const d = JSON.parse(await kept.data.text()); if (d?.v === 3 && Array.isArray(d.words) && Array.isArray(d.hits)) return { takes: meta(d.faces ?? []), words: d.words, hits: d.hits, from: Number(d.from) || 0, quiet: Array.isArray(d.quiet) ? d.quiet : [], cached: true }; } catch { /* read again */ } }
-  const words: Word[] = [], faces: Array<number | null> = [], quiet: Array<Quiet[] | null> = [];
+  if (kept && !kept.error && kept.data) { try { const d = JSON.parse(await kept.data.text()); if (d?.v === 4 && Array.isArray(d.words) && Array.isArray(d.hits)) return { takes: meta(d.faces ?? [], d.lumas ?? []), words: d.words, hits: d.hits, from: Number(d.from) || 0, quiet: Array.isArray(d.quiet) ? d.quiet : [], cached: true }; } catch { /* read again */ } }
+  const words: Word[] = [], faces: Array<number | null> = [], quiet: Array<Quiet[] | null> = [], lumas: Array<number | null> = [];
   for (let k = 0; k < assets.length; k++) {
     const a = assets[k], seconds = Number(a.probe?.duration) || 0;
     if (!(seconds > 0)) throw new UgcError("asset_not_inspected", "The video is still being checked", 409);
@@ -345,6 +356,8 @@ export async function readTalk(sb: SupabaseClient, deps: UgcDeps, u: string, ids
     // where the take is really quiet: the dead space is cut there (they stop to read the next step, then go on)
     let url = "";
     try { url = await signed(sb, a.object_key); quiet.push(heard.length ? await (deps.quiet ? deps.quiet(url, seconds) : takeQuiet(url, seconds)) : null); } catch { quiet.push(null); }
+    // how bright the take is: the look darkens each take to the same level
+    lumas.push(url ? await (deps.luma ? deps.luma(url) : takeLuma(url)).catch(() => null) : null);
     // an upright take is cut to the wide box around the face
     let face: number | null = null;
     const w = Number(a.probe?.width) || 0, h = Number(a.probe?.height) || 0;
@@ -354,8 +367,8 @@ export async function readTalk(sb: SupabaseClient, deps: UgcDeps, u: string, ids
   const tidy = tidyWords(words, tt.vocab), hookK = ids.hook ? 1 : 0, at = tidy.findIndex((w) => (w.k ?? 0) >= hookK), from = at < 0 ? tidy.length : at;
   let hits = findBeats(tidy, tt.beats, from);
   if (hits.some((h) => h.word == null) && tidy.length - from > 4) hits = await (deps.moments ?? ((w, b, h, f) => askBeats(w, b, h, { env: deps.env, log: deps.log, user: u, from: f })))(tidy, tt.beats, hits, from);
-  await sb.storage.from(UGC_BUCKET).upload(key, Buffer.from(JSON.stringify({ v: 3, words: tidy, hits, from, faces, quiet, at: new Date().toISOString() })), { contentType: "text/plain", upsert: true }).catch(() => undefined);
-  return { takes: meta(faces), words: tidy, hits, from, quiet, cached: false };
+  await sb.storage.from(UGC_BUCKET).upload(key, Buffer.from(JSON.stringify({ v: 4, words: tidy, hits, from, faces, quiet, lumas, at: new Date().toISOString() })), { contentType: "text/plain", upsert: true }).catch(() => undefined);
+  return { takes: meta(faces, lumas), words: tidy, hits, from, quiet, cached: false };
 }
 /** What the takes make, or why they cannot be used (said before anything is charged). */
 export function talkCheck(r: TalkRead, tt: TalkTemplate): { ok: true; plan: TalkPlan } | { ok: false; code: string; why: string } {
@@ -378,11 +391,12 @@ export function talkNote(plan: TalkPlan, r?: TalkRead): string {
   return `${Math.round(plan.seconds)} s: ${hook}${plan.found} of ${plan.of} points heard${n > 1 ? `, ${n} clips joined` : ""}${plan.hook_s < 1.5 && !own ? ". No hook before the first step" : ""}.${cut}`;
 }
 /** What the page shows for a set of takes: the plan it previews, the points ticked off, where the hook is. */
-function talkFitView(r: TalkRead, plan: TalkPlan) {
+function talkFitView(r: TalkRead, plan: TalkPlan, look: TalkLook | null = null) {
   return { ok: true as const, note: talkNote(plan, r), seconds: plan.seconds, found: plan.found, of: plan.of, missing: plan.missing, points: plan.points, cut_s: plan.cut_s, retakes: plan.retakes, ums: plan.ums, cuts: plan.cuts, filmed_s: round2(r.takes.reduce((a, t) => a + t.seconds, 0)), hook_s: plan.hook_s,
     hook_in: r.takes.some((t) => t.role === "hook") ? "own" : plan.hook_s >= 1.5 ? "body" : "none", segs: plan.segs, open_until: plan.open_until, close_from: plan.close_from,
     clips: plan.clips.map((k) => ({ id: k.id, at: k.at, until: k.until, speed: k.speed })), captions: plan.captions,
-    takes: r.takes.map((t) => ({ asset_id: t.asset_id, role: t.role, seconds: t.seconds, frame: faceFrame(t.face_y, { w: t.w, h: t.h }, TALK.creator_box) })) };
+    // the look: how much each take is darkened (its own brightness decides), for the page's preview
+    takes: r.takes.map((t) => ({ asset_id: t.asset_id, role: t.role, seconds: t.seconds, frame: faceFrame(t.face_y, { w: t.w, h: t.h }, TALK.creator_box), ...(look ? { look_gain: lookGain(look, t.luma) } : {}) })) };
 }
 async function quoteTalk(sb: SupabaseClient, deps: UgcDeps, u: string, o: any, tt: TalkTemplate, row: SkillTemplateRow): Promise<UgcQuote> {
   const env = deps.env ?? process.env, ids = talkTakeIds(o);
@@ -401,7 +415,7 @@ async function quoteTalk(sb: SupabaseClient, deps: UgcDeps, u: string, o: any, t
   const takes = r.takes.map((t) => ({ asset_id: t.asset_id, role: t.role, frame: frames[t.asset_id] && !isCentre(frames[t.asset_id]) ? cleanFrame(frames[t.asset_id]) : faceFrame(t.face_y, { w: t.w, h: t.h }, TALK.creator_box) ?? cleanFrame(null) }));
   const body0 = r.takes.find((t) => t.role === "body")!;
   return { tool: "ugc_video", credits: ugcCredits(env),
-    options: { template: tt.id, layout: "talk", skill_id: row.skill_id, skill_template: row.id, take: { asset_id: body0.asset_id }, talk: { hook: ids.hook, body: ids.body, takes }, open_line: open, close: o.close !== false,
+    options: { template: tt.id, layout: "talk", skill_id: row.skill_id, skill_template: row.id, take: { asset_id: body0.asset_id }, talk: { hook: ids.hook, body: ids.body, takes, look: o.look === "none" ? "none" : talkLookOf(o.look) ?? tt.look ?? "none" }, open_line: open, close: o.close !== false,
       hook_text: open ? [open] : [], seconds: c.plan.seconds, frames: c.plan.frames, found: c.plan.found, of: c.plan.of, hook_s: c.plan.hook_s, note: talkNote(c.plan, r), name: (open || String(first.name ?? "")).slice(0, 120) },
     summary: `${tt.title} · ${Math.round(c.plan.seconds)} s` };
 }
@@ -425,16 +439,18 @@ async function runTalkJob(sb: SupabaseClient, deps: UgcDeps, job: Job, renew: (p
   if (!(plan.frames > 0)) throw new UgcError("ugc_no_speech", "No talking was heard in your takes.");
   const framed: Record<string, any> = Object.fromEntries((Array.isArray(o.talk?.takes) ? o.talk.takes : []).map((t: any) => [String(t.asset_id), t.frame]));
   const takes = [];
-  for (const t of r.takes) { const url = await signed(sb, t.object_key), p = await (deps.probe ?? probeTake)(url); takes.push({ file: url, size: { w: p.w, h: p.h }, fps: p.fps, hasAudio: p.hasAudio, frame: framed[t.asset_id] ?? o.take?.frame }); }
+  for (const t of r.takes) { const url = await signed(sb, t.object_key), p = await (deps.probe ?? probeTake)(url); takes.push({ file: url, size: { w: p.w, h: p.h }, fps: p.fps, hasAudio: p.hasAudio, frame: framed[t.asset_id] ?? o.take?.frame, luma: t.luma }); }
+  // the look on the creator's picture: what was quoted (a job quoted before looks existed has none)
+  const look = talkLookOf(o.talk?.look);
   const ass = join(d, "text.ass");
   await writeFile(ass, talkAss(plan, { open: String(o.open_line ?? ""), close: o.close === false ? "" : tt.close_line }, serverMeasure(env)));
   await renew({ stage: "making", message: "Putting your video together", stage_at: new Date().toISOString() });
   const out = join(d, "out.mp4");
-  const args = talkArgs({ takes, plan, assFilter: assFilter(ass, env), target: out });
+  const args = talkArgs({ takes, plan, assFilter: assFilter(ass, env), target: out, look });
   await cutGate(env).run(() => (deps.render ? deps.render(args) : ffmpeg(args, { timeoutMs: 15 * 60_000 }).then(() => undefined)), () => renew({ message: "In the queue" }).then(() => undefined), { ...order, quick: true });
   const verify = deps.verify === null ? null : deps.verify ?? (deps.render ? null : defaultVerify);
   if (verify) { const v = await verify(out); if (v.frames !== plan.frames) throw new UgcError("ugc_bad_output", `the video came out with ${v.frames} frames, not ${plan.frames}`, 500, true); }
-  return { outputs: [{ index: 1, kind: "video", duration: plan.seconds, tool: "ugc_video", template: tt.id, layout: "talk", moments: plan.found, takes: r.takes.length }], seconds: plan.seconds, tpl: tt.id };
+  return { outputs: [{ index: 1, kind: "video", duration: plan.seconds, tool: "ugc_video", template: tt.id, layout: "talk", moments: plan.found, takes: r.takes.length, look: look ?? "none" }], seconds: plan.seconds, tpl: tt.id };
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -631,7 +647,7 @@ export function registerUgc(app: Express, h: Pick<LibraryHelpers, "sbFn" | "env"
         if (!ids.body.length) throw new UgcError("video_not_found", "Give the asset ids of the body take");
         const d: UgcDeps = { ...deps, env: h.env, log: h.log };
         let talkFit: any;
-        try { const r = await readTalk(sb, d, u, ids, talk), c = talkCheck(r, talk); talkFit = c.ok === false ? { ok: false, why: c.why } : talkFitView(r, c.plan); }
+        try { const r = await readTalk(sb, d, u, ids, talk), c = talkCheck(r, talk); talkFit = c.ok === false ? { ok: false, why: c.why } : talkFitView(r, c.plan, talk.look); }
         catch (e: any) { if (e instanceof UgcError && e.status < 500) talkFit = { ok: false, why: e.message }; else { talkFit = { ok: false, why: "These takes could not be heard just now. Try again in a moment." }; h.log(`[ugc] talk ${ids.body[0]}: ${String(e?.message ?? e).slice(0, 160)}`); } }
         recordEvent({ user_id: u, kind: "feature", name: "ugc_takes_read", props: { template: talk.id, takes: ids.body.length + (ids.hook ? 1 : 0), layout: "talk" } });
         return res.json({ takes: [{ asset_id: ids.body[0], talk: talkFit }], talk: talkFit, layout: "talk" });

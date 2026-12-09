@@ -9,7 +9,7 @@
 // Guidance is advice, never a rule (owner, Dec 7 2026: "not too strict on instructions ... very broad. Not trying to
 // put them in a box"): nothing is refused for not following it.
 import type { UgcTemplate } from "./ugc-compose.js";
-import type { TalkBeat, TalkVocab } from "./ugc-talk.js";
+import { talkLookOf, type TalkBeat, type TalkLook, type TalkVocab } from "./ugc-talk.js";
 
 export type Cue = { t: number; cue: string; say: string };
 export type Guidance = {
@@ -152,8 +152,8 @@ export function templateFromRow(r: SkillTemplateRow): UgcTemplateFull | null {
 // spellings in `config`. Its clips live under ugc/skills/<id>/clips/.
 // ---------------------------------------------------------------------------------------------------
 export type TalkBeatRow = { id: string; name: string; say: string; keys: string[]; clip_key?: string | null; clip_w?: number; clip_h?: number; clip_s?: number; at?: number; end?: boolean };
-export type TalkConfig = { /** the example's opening line: shown as the example, never to be copied */ open_line: string; close_line: string; vocab: TalkVocab; /** what the opening is for, shown while practising */ opening_say?: string; opening_seconds?: number };
-export type TalkTemplate = { id: string; title: string; line: string; beats: TalkBeat[]; open_line: string; close_line: string; vocab: TalkVocab; opening_say: string; opening_seconds: number;
+export type TalkConfig = { /** the example's opening line: shown as the example, never to be copied */ open_line: string; close_line: string; vocab: TalkVocab; /** what the opening is for, shown while practising */ opening_say?: string; opening_seconds?: number; /** the look on the creator's picture: "night" (the default for this layout) or "none" */ look?: string };
+export type TalkTemplate = { id: string; title: string; line: string; beats: TalkBeat[]; open_line: string; close_line: string; vocab: TalkVocab; opening_say: string; opening_seconds: number; /** the look on the creator's picture (null: as filmed) */ look: TalkLook | null;
   reference_hooks: string[]; media: { example: string; example_poster: string } };
 /** A row as a talking template: its moments with their clips' storage keys as `src` (the caller signs them). */
 export function talkFromRow(r: SkillTemplateRow): TalkTemplate | null {
@@ -164,7 +164,7 @@ export function talkFromRow(r: SkillTemplateRow): TalkTemplate | null {
   if (!beats.length) return null;
   const open = String(c.open_line ?? "");
   return { id: skillTemplateId(r.id), title: r.name, line: r.line, beats, open_line: open, close_line: String(c.close_line ?? ""), vocab: Array.isArray(c.vocab) ? c.vocab : [],
-    opening_say: String(c.opening_say ?? ""), opening_seconds: Number(c.opening_seconds) || 0,
+    opening_say: String(c.opening_say ?? ""), opening_seconds: Number(c.opening_seconds) || 0, look: c.look === "none" ? null : talkLookOf(c.look) ?? "night",
     reference_hooks: [...new Set([open, ...(r.reference_hooks ?? [])].filter(Boolean))], media: { example: r.example_key ?? "", example_poster: r.example_poster_key ?? "" } };
 }
 

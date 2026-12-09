@@ -33,7 +33,7 @@ import { logClaudeCost } from "./studio-pricing.js";
 import { hookExamplesOf, probeTake, quoteUgc, skillRole, takeStrip, ugcCredits, ugcEnabled, ugcOpen, UgcError, type UgcDeps } from "./studio-ugc.js";
 import { HOOK_IDEAL_S, skillDir, skillTemplateId, talkFromRow, templateFromRow, UGC_BUCKET, UGC_TEMPLATES, type SkillDirectionRow, type SkillStep, type SkillTemplateRow } from "./studio-ugc-templates.js";
 import { HOOK_TEXT, UGC_FONTS } from "./ugc-compose.js";
-import { TALK } from "./ugc-talk.js";
+import { TALK, TALK_LOOKS } from "./ugc-talk.js";
 import { chirp, countin } from "./ugc-sync.js";
 
 type Env = Record<string, string | undefined>;
@@ -205,6 +205,8 @@ export function templateView(r: SkillTemplateRow, url: Map<string, string>) {
       talk: { open_line: talk.open_line, close_line: talk.close_line, opening_say: talk.opening_say, opening_seconds: talk.opening_seconds, line_max: HOOK_TEXT.max_chars,
         limits: { take_max_s: TALK.limits.take_max_s, video_max_s: TALK.limits.video_max_s },
         layout: { size: TALK.size, creator_box: TALK.creator_box, clip_w: TALK.clip.w, line: TALK.line, caption: TALK.caption },
+        // the look on the creator's picture, with its numbers so the page's preview can show it
+        look: talk.look, look_spec: talk.look ? TALK_LOOKS[talk.look] : null,
         beats: talk.beats.map((b) => ({ id: b.id, name: b.name, say: b.say, at: b.at ?? 0, end: b.end === true, clip: b.clip && url.get(b.clip.src) ? { src: url.get(b.clip.src)!, w: b.clip.w, h: b.clip.h, seconds: b.clip.seconds } : null })) },
     };
   }
