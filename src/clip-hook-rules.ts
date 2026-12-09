@@ -35,6 +35,29 @@ export const HOOK_CATALOG = [
   { kind: "meteor", scene: "sky", name: "Meteor strike", how: "a bright meteor that streaks down across the sky and bursts with a flash far away." },
   { kind: "rocket", scene: "sky", name: "Rocket launch", how: "a rocket lifting off from behind the far buildings, hills or tree line on a column of flame and white smoke, climbing out of the top of the picture. Needs something far away to rise from behind." },
   { kind: "jetpack", scene: "sky", name: "Jetpack", how: "a person wearing a jetpack rises from behind the far buildings on a thin trail of white smoke and climbs out of the top of the picture. Small and far, the size a person would be at that distance." },
+  // Sixteen more outdoor hooks (owner, Dec 8 2026: "we should have around 10 ... the concept should remain relatively
+  // the same, just more variants", then "lets add 10 more"; docs/clipping-studio/HOOKS_AFTER.md). Same family as the
+  // four above: big, far, ends by itself, never needs the sky or the light of the whole scene to change. His verdict
+  // on their films: "yes those are good", "Keep all ten". OPEN TO "SURPRISE ME" AND THE FREE LOOK since his "Yes,
+  // open them" of the same night (they were made only when picked until then).
+  // Their ORDER is not his: he has not ranked them. It is my read of each film, strongest first, because the writer
+  // takes the hooks higher up when several fit a picture equally well. Each was made on one clip only.
+  { kind: "duck", scene: "sky", name: "Giant duck", how: "a huge bright yellow inflatable rubber duck, as big as a building, slowly rises from behind the far buildings, hills or tree line until its head and body show, wobbles a little, and sinks back down out of sight. Needs something far away to rise from behind." },
+  { kind: "booster", scene: "sky", name: "Booster landing", how: "a tall white rocket booster comes down out of the top of the picture, tail first on a column of orange flame, slows, and sets down behind the far buildings, hills or tree line; a puff of dust and smoke rises where it landed and thins out. Needs something far away to land behind." },
+  { kind: "ring", scene: "sky", name: "Smoke ring", how: "from behind the far buildings, hills or tree line one huge, perfect ring of dark grey smoke rises slowly into the sky, widens, thins and is gone. Needs something far away to rise from behind." },
+  { kind: "geyser", scene: "sky", name: "Geyser", how: "from behind the far buildings, hills or tree line a tall, thick white fountain of water, as wide as a house, rises straight up into the sky, like a burst water main seen from far away, stands for a moment, and falls back as a drifting cloud of mist that clears. Call the water a \"fountain\" and say that it \"rises\": use no other verb for the way it goes up and no other name for the column of water. Needs something far away to rise from behind." },
+  { kind: "giant", scene: "sky", name: "Giant creature", how: "far beyond the far buildings, hills or tree line, a huge long-necked animal as tall as a tower slowly lifts its head and neck above them, looks round, and sinks back down out of sight. Hazy with distance, no bigger than the buildings it stands behind. Needs something far away to rise from behind." },
+  { kind: "chain", scene: "sky", name: "Chain explosion", how: "far away along the skyline (with no buildings: along the horizon), three fireballs go off one after another from one side to the other, each turning into its own column of black smoke that rises and drifts." },
+  { kind: "fireworks", scene: "sky", name: "Fireworks", how: "a volley of large fireworks bursts above the far buildings or the horizon, three or four at once in gold and red, crackles and fades away by itself. Only when the sky is already dusk or dark." },
+  { kind: "bats", scene: "sky", name: "Bat swarm", how: "a dark twisting cloud of thousands of bats pours up from behind the far trees or buildings, swirls across a part of the sky like smoke, and scatters away out of the picture. Far away: each bat is a speck." },
+  { kind: "dragon", scene: "sky", name: "Dragon", how: "far beyond the far buildings, hills or tree line, a dark dragon rises on beating wings until its body shows above them, breathes one short burst of fire to the side, and drops back down out of sight. Hazy with distance, no bigger than the buildings it rises behind. Needs something far away to rise from behind." },
+  { kind: "shower", scene: "sky", name: "Meteor shower", how: "five bright meteors streak down across the sky at the same slant, not together but one at a time, about half a second apart, so that they keep coming for two full seconds; each one bursts with a small flash far away as the next one appears." },
+  { kind: "whale", scene: "sky", name: "Flying whale", how: "far away above the far buildings, hills or tree line, a great grey whale swims slowly through the air as if it were water, its tail moving up and down, and sinks out of sight behind them. Hazy with distance. Needs something far away to sink behind." },
+  { kind: "robot", scene: "sky", name: "Giant robot", how: "far beyond the far buildings, hills or tree line, the head and shoulders of a huge grey metal robot, as tall as a tower, walk slowly past from one side to the other and pass out of sight behind them. Hazy with distance. Needs something far away to walk behind." },
+  { kind: "flyer", scene: "sky", name: "Flying man", how: "a person in dark clothes with a long cape streaming behind them rises fast from behind the far buildings, one arm stretched out ahead, and flies out of the top of the picture. Small and far, the size a person would be at that distance. Needs something far away to rise from behind." },
+  { kind: "ufo", scene: "sky", name: "UFO", how: "a dull grey metal disc rises slowly from behind the far buildings, hills or tree line, hangs still for a moment, then streaks straight up and out of the top of the picture. Small and far, with no beam of light. Needs something far away to rise from behind." },
+  { kind: "beam", scene: "sky", name: "Sky beam", how: "a narrow shaft of bright white light comes straight down out of the sky onto one far building or the far tree line, holds for a second, and switches off. It lights nothing else: the sky and the rest of the scene stay exactly as they are." },
+  { kind: "balloons", scene: "sky", name: "Balloon launch", how: "a dozen or more hot-air balloons in many colours rise together from behind the far buildings, hills or tree line until all of them show, hang there for a moment, then sink back down behind it, every one of them out of sight within two and a half seconds. Small and far. Needs something far away to rise from behind." },
   { kind: "purple", scene: "room", name: "Purple man", how: "a very tall, very thin man with bright purple skin, in a neat grey suit, strolls across the back of the room with long slow steps and is gone. Needs some depth of room behind the people." },
   { kind: "face", scene: "room", name: "Face at the glass", how: "behind dark glass, a window or a dark doorway at the back, a tall thin figure with a pale blank face steps up, presses one hand flat against the glass (or rests it on the door frame) and stares in, then steps back into the dark. Needs dark glass, a window or a dark doorway behind the people." },
   { kind: "sparks", scene: "room", name: "Sparks", how: "a light that is really in the picture at the back (name it: the ceiling light, the lamp, the string of small lights) flickers and throws off a short shower of bright sparks that fall and go out, then burns steadily again. Needs a visible light behind the people." },
@@ -59,11 +82,33 @@ export const isWide = (kind: unknown): boolean => !!(hookEntry(kind) as HookEntr
 /** The hooks "Surprise me" chooses among: every hook but the ones made only when picked. */
 export const SURPRISE_KINDS = (HOOK_CATALOG as readonly HookEntry[]).filter((h) => !h.picked_only).map((h) => h.kind) as readonly HookKind[];
 const BY_KIND = new Map<string, HookEntry>(HOOK_CATALOG.map((h) => [h.kind, h]));
+/** The four outdoor hooks the owner approved in the test rounds of Dec 7 2026. One of them always leads the three
+ *  hooks a clip is shown. */
+export const SKY_LEAD: readonly HookKind[] = ["explosion", "meteor", "rocket", "jetpack"];
+/** How many of the OTHER outdoor hooks one clip's look is asked about. */
+export const SKY_ROTATE = 6;
 export const hookEntry = (kind: unknown): HookEntry | undefined => BY_KIND.get(String(kind));
 export const sceneOf = (kind: unknown): HookScene | null => hookEntry(kind)?.scene ?? null;
 /** Only kinds the catalog knows (and, when given, only of these scenes), each once, in the order asked. */
 export const cleanKinds = (raw: unknown, scenes: readonly HookScene[] = HOOK_SCENES): HookKind[] =>
   [...new Set(Array.isArray(raw) ? raw.map(String) : [])].filter((k) => { const e = BY_KIND.get(k); return !!e && scenes.includes(e.scene); }) as HookKind[];
+
+/** The hooks the free look and "Surprise me" ask about for ONE clip (owner, Dec 8 2026: "Yes, vary them").
+ *  Opening the sixteen new outdoor hooks changed 2 of 12 first cards: the writer is told to take the hooks higher up,
+ *  and his four lead the list. So a clip is asked about his four (one of them leads its three hooks) and SKY_ROTATE
+ *  of the other outdoor hooks, a different handful from clip to clip, spread over the whole list (not a run of
+ *  neighbours, so every handful holds strong and weaker ones). `seed` = the clip's id: the same clip always gets the
+ *  same handful, so the look kept for it still counts and a hook it was shown does not change under the person.
+ *  Indoor hooks are all asked about, as before. A shorter list is also a cheaper look than asking about all twenty. */
+export function surpriseFor(seed: string, scenes: readonly HookScene[] = HOOK_SCENES): HookKind[] {
+  const all = cleanKinds([...SURPRISE_KINDS], scenes), rest = all.filter((k) => sceneOf(k) === "sky" && !SKY_LEAD.includes(k));
+  if (rest.length <= SKY_ROTATE) return all;
+  let h = 2166136261; for (const c of String(seed).toLowerCase()) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619) >>> 0; }   // (FNV-1a: the same on every server)
+  // every step-th hook from a start the clip decides; the step shares no factor with the count, so six different ones
+  const n = rest.length, step = [5, 3, 7, 11, 13].find((x) => n % x !== 0) ?? 1, start = h % n, mine = new Set<HookKind>();
+  for (let i = 0; mine.size < SKY_ROTATE && i < n; i++) mine.add(rest[(start + i * step) % n]);
+  return all.filter((k) => sceneOf(k) !== "sky" || SKY_LEAD.includes(k) || mine.has(k));
+}
 
 /** The words sent to the engine for one event. A sky event is far away and small; a room event is behind everyone. */
 export const hookPrompt = (event: string, scene: HookScene = "sky") => scene === "room"
@@ -128,9 +173,14 @@ export const HOOK_SCREEN_SCHEMA = { type: "object", additionalProperties: false,
  *  `kinds` = the hooks it may choose from (a person's picks, or every hook for "Surprise me"); `scenes` = the scenes
  *  the server can make. It is never offered a hook of a scene it did not find: the brief lists a scene's hooks under
  *  that scene, and cleanIdeas (studio-clip-hook.ts) drops any idea whose hook is of another scene. */
-export function ideasBrief(kinds: readonly HookKind[] = HOOK_KINDS, scenes: readonly HookScene[] = HOOK_SCENES): { system: string; schema: Record<string, any>; kinds: HookKind[] } {
+export function ideasBrief(kinds: readonly HookKind[] = HOOK_KINDS, scenes: readonly HookScene[] = HOOK_SCENES, o: { /** the free look and "Surprise me" (surpriseFor): the outdoor list is in two groups, one of the owner's four leads */ lead?: boolean } = {}): { system: string; schema: Record<string, any>; kinds: HookKind[] } {
   const allowed = cleanKinds(kinds as unknown[], scenes), sky = allowed.filter((k) => sceneOf(k) === "sky"), room = allowed.filter((k) => sceneOf(k) === "room");
   const list = (ks: HookKind[]) => ks.map((k) => `- kind "${k}" (${hookEntry(k)!.name}): ${hookEntry(k)!.how}`).join("\n");
+  const first = sky.filter((k) => SKY_LEAD.includes(k)), more = sky.filter((k) => !SKY_LEAD.includes(k)), grouped = !!o.lead && first.length > 0 && more.length > 0;
+  const skyList = grouped ? `FIRST GROUP. Your first hook is the one of these that fits this picture best:
+${list(first)}
+SECOND GROUP. Your second and third hooks are the two of these that fit this exact picture best. Choose them by what this picture holds (something far away to rise from behind, a dark sky or a pale one, how much sky there is), not by their place in this list: in this group the order means nothing. If only one of them fits, give that one; if none fits, take your second and third hooks from the first group.
+${list(more)}` : list(sky);
   const system = `You look at stills from the first three seconds of a short vertical video clip of real people (streamers, podcasters and the people around them). A visual effect will add ONE thing to those seconds that nobody in the video notices, while the clip carries on as if nothing happened. Viewers should stop scrolling and comment "did nobody see that?".
 
 What makes it work: it is something this camera could really have filmed. It is the right size, in the right place for this setting, it happens quietly in the background, and it is wrong enough that a viewer goes back to check whether they really saw it. Not an ordinary thing (a person simply walking past is nothing), and not a spectacle that fills the picture.
@@ -149,7 +199,7 @@ Then give the zone: the part of the picture where that sky or distance is${room.
 Then write up to three hooks, each a different kind from the list for that scene, best fit first, each fitted to this exact picture and its light. Each list is in order, the hooks that work best first: when several fit this picture equally well, take the ones higher up.${sky.length ? `
 
 Kinds for scene "sky" (each is big enough to see at a glance on a phone, far away in distance, and sits in ONE part of the far background; it never needs the sky, the weather or the light of the whole scene to change):
-${list(sky)}` : ""}${room.length ? `
+${skyList}` : ""}${room.length ? `
 
 Kinds for scene "room" (each happens BEHIND the people, never on them, never between them and the camera, and is the size it would really be at that spot):
 ${list(room)}` : ""}

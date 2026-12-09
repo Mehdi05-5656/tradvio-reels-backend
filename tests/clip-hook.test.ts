@@ -5,11 +5,12 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PLANS } from "../src/studio.js";
+import { PACK_ENDPOINT, PACK_MAX, clipsCan, quoteClipHookPack } from "../src/studio-clip-hook-run.js";
 import { creditValueFloor } from "../src/studio-pricing.js";
-import { hookPrompt, quickScreen, REFUSALS, HOOK_REALISM, HOOK_KEEP, HOOK_CATALOG, HOOK_KINDS, SURPRISE_KINDS, HOOK_WIDE, isWide, cleanKinds, ideasBrief, sceneOf } from "../src/clip-hook-rules.js";
+import { hookPrompt, quickScreen, REFUSALS, HOOK_REALISM, HOOK_KEEP, HOOK_CATALOG, HOOK_KINDS, SURPRISE_KINDS, HOOK_WIDE, isWide, cleanKinds, ideasBrief, sceneOf, SKY_LEAD, SKY_ROTATE, surpriseFor, HOOK_SCENES } from "../src/clip-hook-rules.js";
 import { costUsd, credits, requestBody, routeFor, takeUsd, endpointOf } from "../src/clip-studio-engines.js";
-import { blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH, boxMorph, peopleCore, blockShifts, similarityOf, lineOver, similarityOverTake, finishHook, finishGraph, roomProbe } from "../src/clip-hook-finish.js";
-import { ClipHookError, cleanIdeas, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, roomsReady, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS } from "../src/studio-clip-hook.js";
+import { blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH, eventSpan, boxMorph, peopleCore, blockShifts, similarityOf, lineOver, similarityOverTake, finishHook, finishGraph, roomProbe } from "../src/clip-hook-finish.js";
+import { ClipHookError, cleanIdeas, clipCant, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, roomsReady, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS, clipTitle, askModel, LOOK_PATIENCE, LOOK_FAILED, HOOK_ENGINE_TWICE, HOOK_OPENING, windowSeconds, openingArgs } from "../src/studio-clip-hook.js";
 
 const ENV = { STUDIO_CLIP_HOOKS_ENABLED: "true", HIGGSFIELD_API_KEY: "k", ANTHROPIC_API_KEY: "k" };
 
@@ -34,12 +35,12 @@ test("the quick screen refuses the classes that are never allowed, with the reas
 });
 
 // ---- price -------------------------------------------------------------------------------------------
-test("a hook is priced so the hooks that are made carry the ones that are not: 95 credits for 3 s", () => {
+test("a hook is priced so the hooks that are made carry the ones that are not: 100 credits for 3 s", () => {
   const r = routeFor("hook");
   assert.deepEqual([r.engine, r.seconds, r.res], ["kling_40", 3, "720p"]);
   assert.equal(takeUsd("hook"), 0.4632);
-  assert.equal(costUsd("hook"), 0.7468); // 0.4632 / (1 - 0.30 refused) + 5 looks x 0.0146 (the scene brief, measured Dec 7 2026) + 0.0121 around it
-  assert.equal(credits("hook", PLANS), 95); // the floor needs 93 (92.8), sold in steps of 5; owner, Dec 7 2026: "Price it at 95"
+  assert.equal(costUsd("hook"), 0.7943); // 0.4632 / (1 - 0.30 refused) + 5 looks x 0.0241 (measured Dec 8 2026: rooms on, twenty outdoor hooks) + 0.0121 around it
+  assert.equal(credits("hook", PLANS), 100); // the floor needs 99, sold in steps of 5; owner, Dec 8 2026, shown the measured look: "Yes, 100 credits" (it was 95 from Dec 7, on a look of $0.0146)
   assert.ok(costUsd("hook") <= 0.5 * credits("hook", PLANS) * creditValueFloor(PLANS) + 1e-9, "at least 50 % margin at the cheapest credit");
   assert.equal(endpointOf("hook"), "kling-video/v4.0/video-edit");
   assert.deepEqual(requestBody("hook", "https://x/v.mp4", "p"), { prompt: "p", video_url: "https://x/v.mp4", duration: 3, resolution: "720p", aspect_ratio: "adaptive" });
@@ -119,10 +120,10 @@ const UID = "11111111-1111-4111-8111-111111111111", AID = "22222222-2222-4222-82
 function fakeSb(o: { asset?: any; project?: any; ideas?: any } = {}) {
   const asset = o.asset === null ? null : { id: AID, user_id: UID, kind: "video", status: "ready", object_key: `${UID}/${AID}.mp4`, name: "Clip.mp4", collection_id: "c1", probe: { duration: 30, title: "Speed on the roof", cuts: [12.5] }, ...(o.asset ?? {}) };
   const project = o.project === null ? null : { id: PID, user_id: UID, asset_id: AID, source_key: `${UID}/edit/${PID}/source.mp4`, source_expires_at: new Date(Date.now() + 864e5).toISOString(), doc: { source: { bucket: "studio-outputs" } }, ai_doc: null, composition: { ...COMP, media: { m1: { ...COMP.media.m1, key: `${UID}/edit/${PID}/source.mp4` } } }, composition_rev: 4, ...(o.project ?? {}) };
-  const log: any = { uploads: [] as string[], inserts: [] as any[], rpc: [] as any[] };
+  const log: any = { uploads: [] as string[], inserts: [] as any[], updates: [] as any[], rpc: [] as any[] };
   const table = (name: string) => { const q: any = { select: () => q, eq: () => q, gte: () => q, in: () => q, order: () => q, limit: () => q,
     maybeSingle: async () => ({ data: name === "studio_assets" ? asset : name === "studio_projects" ? project : null, error: null }),
-    insert: async (row: any) => { log.inserts.push({ name, row }); return { error: null }; }, then: (f: any) => f({ data: [], error: null, count: 0 }) }; return q; };
+    insert: async (row: any) => { log.inserts.push({ name, row }); return { error: null }; }, update: (row: any) => { log.updates.push({ name, row }); return q; }, then: (f: any) => f({ data: [], error: null, count: 0 }) }; return q; };
   const sb: any = { from: table, rpc: async (fn: string, args: any) => { log.rpc.push({ fn, args }); return { data: true, error: null }; },
     storage: { from: (bucket: string) => ({
       download: async (key: string) => key.endsWith("ideas.txt") ? (o.ideas ? { data: { text: async () => JSON.stringify(o.ideas) }, error: null } : { data: null, error: { message: "not found" } }) : { data: { arrayBuffer: async () => new ArrayBuffer(8) }, error: null },
@@ -154,23 +155,26 @@ test("a typed idea is screened before a price: refused ideas cost nothing, and t
   await assert.rejects(screenEvent({ env: ENV, ask: async () => ({ allowed: false, class: "near_person", event: "", sound: "" }) }, "a pigeon lands on top of his head and sits there", UID), (e: any) => e.code === "hook_refused" && e.message === REFUSALS.near_person);
   await assert.rejects(screenEvent({ env: ENV, ask }, "boom", UID), (e: any) => e.code === "hook_event_required");
 });
-test("the quote: an instrument job at 95 credits; our own idea is sent as written; closed to non-admins", async () => {
+test("the quote: an instrument job at 100 credits; our own idea is sent as written; closed to non-admins", async () => {
   const idea = { title: "Rooftop explosion", event: "Far away on a distant rooftop a fireball erupts and turns into a column of black smoke.", sound: "a distant boom" };
   const { sb } = fakeSb({ ideas: { candidate: true, why: "sky", zone: { x0: 0, y0: 0, x1: 1, y1: 0.3 }, ideas: [idea] } });
   const q = await quoteClipHook(sb, UID, { asset_id: AID, event: idea.event }, PLANS, { admin: true, env: ENV, deps: { ask: async () => { throw new Error("our own idea must not be screened again"); } } });
-  assert.equal(q.tool, "instrument"); assert.equal(q.credits, 95); assert.equal(q.options.endpoint, "clone8/clip-hook");
+  assert.equal(q.tool, "instrument"); assert.equal(q.credits, 100); assert.equal(q.options.endpoint, "clone8/clip-hook");
   assert.equal(q.options.clip_hook.event, idea.event); assert.equal(q.options.clip_hook.from_ideas, true); assert.ok(q.options.clip_hook.zone); assert.equal(q.options.clip_hook.project_id, PID);
   await assert.rejects(quoteClipHook(sb, UID, { asset_id: AID, event: idea.event }, PLANS, { admin: false, env: ENV }), (e: any) => e.code === "hook_unknown" && e.status === 404);
   await assert.rejects(quoteClipHook(sb, UID, { asset_id: AID, event: idea.event }, PLANS, { admin: true, env: {} }), (e: any) => e.code === "hook_unknown");
 });
 
-function runFakes(o: { finish: Array<"ok" | "redrawn" | "no_event">; status?: string }) {
+function runFakes(o: { finish: Array<"ok" | "redrawn" | "no_event">; status?: string; /** how long the opening that is sent came out, in seconds (3 unless said) */ opening?: number; /** what the engine answers for the 1st, 2nd... take it is sent (the rest come out) */ takes?: any[] }) {
   const calls: any = { hf: [] as string[], finish: 0, renew: [] as any[], fail: [] as any[], ran: 0 };
   let n = 0;
   const hooks = { renew: async (p: any) => { calls.renew.push(p); }, fail: async (code: string, retry: boolean) => { calls.fail.push({ code, retry }); return "failed"; },
-    hf: async (path: string, init: any) => { calls.hf.push(`${init?.method} ${path} ${init?.idempotency ?? ""}`.trim()); return init?.method === "POST" ? { status: 200, body: { request_id: `r${++n}` } } : { status: 200, body: { status: o.status ?? "completed", video: { url: "https://engine/take.mp4" } } }; } };
+    hf: async (path: string, init: any) => { calls.hf.push(`${init?.method} ${path} ${init?.idempotency ?? ""}`.trim()); if (init?.method === "POST") return { status: 200, body: { request_id: `r${++n}` } };
+      const k = Number(/\/requests\/r(\d+)\//.exec(path)?.[1]) - 1, own = o.takes?.[k];
+      return { status: 200, body: own ?? { status: o.status ?? "completed", video: { url: "https://engine/take.mp4" } } }; } };
   const deps: any = { env: ENV, sleep: async () => undefined, log: () => undefined, fetch: async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(16) }),
-    run: async (args: string[]) => { calls.ran++; await writeFile(args.at(-1)!, "x"); }, probe: async () => ({ w: 720, h: 1280, fps: 30, seconds: 30, start: 0 }), audio: async () => true, cuts: async () => [],
+    run: async (args: string[]) => { calls.ran++; (calls.args ??= []).push(args); await writeFile(args.at(-1)!, "x"); },
+    probe: async (file: string) => (file.endsWith("base.mp4") ? { w: 720, h: 1280, fps: 30, seconds: o.opening ?? 3, vSeconds: o.opening ?? 3, start: 0 } : { w: 720, h: 1280, fps: 30, seconds: 30, start: 0 }), audio: async () => true, cuts: async () => [],
     finish: async (_b: string, _t: string, out: string) => { const r = o.finish[calls.finish++] ?? "ok"; if (r === "ok") { await writeFile(out, "x"); return { ok: true, stats: { patch_peak_pct: 8.5 } }; } return { ok: false, reason: r, stats: {} }; },
     sound: async () => Buffer.from("mp3"), gate: async (work: any) => work() };
   return { calls, hooks, deps };
@@ -209,6 +213,106 @@ test("an engine refusal fails the job without a retry; a restart picks the same 
   assert.equal(await runClipHookJob(sb, f.deps, JOB({ progress: { request: "r-earlier", attempt: 1, submitted_at: Date.now() } }), f.hooks), "done");
   assert.equal(f.calls.hf.filter((c: string) => c.startsWith("POST")).length, 0, "the take already sent is not sent again");
   assert.ok(f.calls.hf.some((c: string) => c.includes("/requests/r-earlier/status")));
+});
+test("a take the engine fails without a reason is sent once more (it is not billed); twice, or with a reason, and the hook ends", async () => {
+  // Dec 8 2026, the first real job from the page: {"status":"failed","error":"Generation failed"} on the first take ended the hook
+  const NOREASON = { status: "failed", error: "Generation failed", request_id: "x" };
+  let { sb, log } = fakeSb(), f = runFakes({ finish: ["ok"], takes: [NOREASON] });
+  assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "done");
+  assert.deepEqual(f.calls.hf.filter((c: string) => c.startsWith("POST")).map((c: string) => c.split(" ").at(-1)), ["job1-hook-1", "job1-hook-2"], "a second take, under its own key");
+  assert.deepEqual(f.calls.renew.find((r: any) => r.rejected)?.rejected, ["engine_failed"]); assert.equal(f.calls.finish, 1, "the lost take is never finished");
+  assert.equal(log.rpc.find((r: any) => r.fn === "studio_complete").args.p_credits_charged, 90); assert.equal(f.calls.fail.length, 0);
+  // the engine's queue timing out is the same case
+  ({ sb, log } = fakeSb()); f = runFakes({ finish: ["ok"], takes: [{ status: "failed", error: "The request took too long, try again" }] });
+  assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "done");
+  // twice: the hook ends, nothing saved, never a third take
+  ({ sb, log } = fakeSb()); f = runFakes({ finish: ["ok"], takes: [NOREASON, NOREASON] });
+  assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "failed");
+  assert.deepEqual(f.calls.fail, [{ code: "hook_engine_twice", retry: false }]); assert.equal(log.inserts.length, 0);
+  assert.equal(f.calls.hf.filter((c: string) => c.startsWith("POST")).length, HOOK_LIMITS.tries, "never a third take");
+  // ... and nothing is written on the clip: two failures with no reason are not proof that the engine cannot work on it
+  // (Dec 8 2026: a clip that failed 5 takes of 5 was about to be locked for a day; the cause was our own file, a frame short)
+  assert.equal(log.updates.length, 0);
+  // a take the check refused has used a try too: a reasonless failure on the second take ends the hook as a plain
+  // failure (one engine failure is not two)
+  ({ sb, log } = fakeSb()); f = runFakes({ finish: ["redrawn"], takes: [undefined, NOREASON] });
+  assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "failed"); assert.equal(f.calls.hf.filter((c: string) => c.startsWith("POST")).length, 2);
+  assert.deepEqual(f.calls.fail, [{ code: "recast_failed", retry: false }]); assert.equal(log.updates.length, 0);
+  // the engine's queue timing out, twice or once before a reasonless failure, is the engine being busy: a plain failure
+  const BUSY = { status: "failed", error: "The request took too long, try again" };
+  for (const takes of [[BUSY, BUSY], [BUSY, NOREASON], [NOREASON, BUSY]]) {
+    ({ sb, log } = fakeSb()); f = runFakes({ finish: ["ok"], takes });
+    assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "failed");
+    assert.deepEqual(f.calls.fail, [{ code: "recast_failed", retry: false }], JSON.stringify(takes)); assert.equal(log.updates.length, 0, JSON.stringify(takes));
+  }
+  // a failure with a reason (about the clip, or about our account), or a cancelled take, is not sent again
+  for (const body of [{ status: "failed", error: "The input video could not be read" }, { status: "failed", error: "Insufficient credits, please top up" }, { status: "canceled" }]) {
+    ({ sb, log } = fakeSb()); f = runFakes({ finish: ["ok"], takes: [body] });
+    assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "failed");
+    assert.equal(f.calls.hf.filter((c: string) => c.startsWith("POST")).length, 1, JSON.stringify(body));
+  }
+});
+test("the opening sent to the engine is 3 seconds to the frame: the window is cut longer, a short one is filled, and a short opening is never sent", async () => {
+  // Dec 8 2026: 89 frames (2.967 s) instead of 90 on every clip rendered with one picture laid over another (36.5 % of
+  // clips); the engine refuses anything under 3 s at once with a bare "Generation failed"
+  assert.equal(windowSeconds(3, 30), 3 + HOOK_OPENING.spare_s); assert.equal(windowSeconds(3, 3.2), 3.2, "never past the clip's own end"); assert.equal(windowSeconds(3, 0), 3 + HOOK_OPENING.spare_s);
+  const a = openingArgs("win.mp4", "base.mp4", 3, { w: 720, h: 1280 }), vf = a[a.indexOf("-vf") + 1];
+  assert.equal(a[a.indexOf("-t") + 1], "3"); assert.ok(a.indexOf("-t") > a.indexOf("-i"), "the length is cut on the way out, after the fill");
+  assert.match(vf, /^fps=30,tpad=stop_mode=clone:stop_duration=1,scale=720:1280/, "30 frames a second first, then the last frame held if the window is short");
+  // in a job: the window render covers the opening and the spare, the opening is cut from it
+  let { sb } = fakeSb(), f = runFakes({ finish: ["ok"] });
+  assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "done");
+  const win = f.calls.args.find((x: string[]) => String(x.at(-1)).endsWith("window.mp4"))!, base = f.calls.args.find((x: string[]) => String(x.at(-1)).endsWith("base.mp4"))!;
+  assert.equal(win[win.lastIndexOf("-t") + 1], String(3 + HOOK_OPENING.spare_s), "the window is the opening and a little more"); assert.equal(base[base.indexOf("-t") + 1], "3");
+  // an opening that still comes out short is not sent: the engine would refuse it, and the person would wait for nothing
+  ({ sb } = fakeSb()); f = runFakes({ finish: ["ok"], opening: 2.966667 });
+  assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "failed");
+  assert.equal(f.calls.hf.filter((c: string) => c.startsWith("POST")).length, 0, "nothing is sent to the engine");
+  // a frame's rounding is not "short"
+  ({ sb } = fakeSb()); f = runFakes({ finish: ["ok"], opening: 2.9999 });
+  assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "done");
+});
+test("two engine failures with no reason: the outcome says what happened and that it can be tried again, and no clip is ever refused for it", () => {
+  assert.ok(/twice/.test(HOOK_ENGINE_TWICE) && /try it again/.test(HOOK_ENGINE_TWICE) && !/charged/i.test(HOOK_ENGINE_TWICE), "the page adds 'Not charged.' itself");
+  // whatever an earlier build may have left on a clip, it does not stop a hook
+  const asset = { id: AID, kind: "video", status: "ready", object_key: "k", probe: { duration: 30, clip_hook_refused: { at: "2026-12-08T23:16:37Z", until: "2099-01-01T00:00:00Z", times: 1 } } };
+  assert.equal(clipCant(asset, { source_key: "s", source_expires_at: null }), null);
+});
+test("a clip's name in a hook's outcome: its own title, else its file name without the ending", () => {
+  assert.equal(clipTitle({ name: "speed-roof.mp4", probe: { title: "Speed on the roof" } }), "Speed on the roof");
+  assert.equal(clipTitle({ name: "speed-roof.mp4", probe: {} }), "speed-roof"); assert.equal(clipTitle({ name: "x.mp4", title: "From the column" }), "From the column");
+  assert.equal(clipTitle(null), "Clip");
+});
+test("how long the event shows is measured for every take: the frames it is found in and the first of them", () => {
+  const none = new Uint8Array(12), some = new Uint8Array(12); some[5] = 1;
+  assert.deepEqual(eventSpan([none, none, some, some, none, some, none]), { frames: 3, first: 2 });
+  assert.deepEqual(eventSpan([none, none]), { frames: 0, first: -1 });
+});
+test("the look has a person's patience: an attempt that gives no answer is given up and asked once more, both are logged, and after two the person is told plainly", async () => {
+  const answer = (o: any) => new Response(JSON.stringify({ model: "claude-sonnet-5-5", usage: { input_tokens: 10, output_tokens: 5 }, content: [{ type: "text", text: JSON.stringify(o) }] }), { status: 200 });
+  const run = async (replies: Array<Response | "no answer">) => { const log: string[] = [], seen: any[] = []; let n = 0;
+    const fetchFake: any = async (_url: string, init: any) => { seen.push(init); const r = replies[n++]; if (r === "no answer" || !r) throw new Error("timed out"); return r; };
+    const got = await askModel({ env: ENV, fetch: fetchFake, log: (l) => log.push(l), sleep: async () => undefined }, { model: "claude-sonnet-5-5", max_tokens: 10, messages: [] }, "clip_hook_ideas", UID).then((v) => ({ v }), (e) => ({ e }));
+    return { got: got as any, log, calls: n, seen }; };
+  // the first attempt never answers, the second does: the person gets the answer, and the log says an attempt was lost
+  const a = await run(["no answer", answer({ scene: "room" })]);
+  assert.deepEqual(a.got.v, { scene: "room" }); assert.equal(a.calls, 2);
+  assert.ok(a.seen.every((i) => i.signal instanceof AbortSignal), "every attempt carries its own time limit");
+  assert.ok(a.log.some((l) => l.startsWith("[clip-hook] ask lost") && l.includes('"attempt":1') && l.includes("no answer")));
+  assert.ok(a.log.some((l) => l.startsWith("[clip-hook] ask {") && l.includes('"attempt":2')));
+  // a quick answer on the first attempt says nothing in the log beyond its cost
+  const q = await run([answer({ ok: 1 })]); assert.deepEqual(q.got.v, { ok: 1 }); assert.equal(q.log.filter((l) => l.startsWith("[clip-hook] ask")).length, 0);
+  // the model is busy, then silent: two attempts and no more, and the words are the page's own
+  const b = await run([new Response("overloaded", { status: 529 }), "no answer", answer({ never: 1 })]);
+  assert.ok(b.got.e instanceof ClipHookError); assert.equal(b.got.e.code, "hook_look_failed"); assert.equal(b.got.e.status, 503); assert.equal(b.got.e.message, LOOK_FAILED);
+  assert.equal(b.calls, LOOK_PATIENCE.tries); assert.equal(b.log.filter((l) => l.startsWith("[clip-hook] ask lost")).length, 2);
+  // a request the model turns down as wrong is not asked again
+  const c = await run([new Response("bad request", { status: 400 }), answer({ never: 1 })]);
+  assert.equal(c.got.e.code, "hook_look_failed"); assert.equal(c.calls, 1);
+  // an answer that is not the form asked for is asked once more
+  const d = await run([new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "text", text: "not json" }] }), { status: 200 }), answer({ ok: 2 })]);
+  assert.deepEqual(d.got.v, { ok: 2 });
+  assert.ok(LOOK_PATIENCE.attempt_ms * LOOK_PATIENCE.tries + LOOK_PATIENCE.pause_ms < 90_000, "the longest a person can wait stays under a minute and a half");
 });
 test("a cut found in the rendered opening refuses the hook before the engine is called", async () => {
   const { sb } = fakeSb(), f = runFakes({ finish: ["ok"] }); f.deps.cuts = async () => [1.4];
@@ -267,9 +371,11 @@ test("rooms: a room take is never finished without the people's outline, and a h
 });
 
 // ---- the catalog and the scene (Dec 7 2026) ----------------------------------------------------------------
-test("the catalog: 18 hooks, each of one scene, each written so the server's own word filter lets it through", () => {
-  assert.equal(HOOK_CATALOG.length, 18); assert.equal(new Set(HOOK_KINDS).size, 18);
-  assert.deepEqual(HOOK_KINDS.filter((k) => sceneOf(k) === "sky"), ["explosion", "meteor", "rocket", "jetpack"]);
+test("the catalog: 34 hooks, each of one scene, each written so the server's own word filter lets it through", () => {
+  assert.equal(HOOK_CATALOG.length, 34); assert.equal(new Set(HOOK_KINDS).size, 34);
+  assert.deepEqual(HOOK_KINDS.filter((k) => sceneOf(k) === "sky"), ["explosion", "meteor", "rocket", "jetpack", "duck", "booster", "ring", "geyser", "giant", "chain", "fireworks", "bats", "dragon", "shower", "whale", "robot", "flyer", "ufo", "beam", "balloons"], "twenty outdoors (owner, Dec 8 2026): his four first, then the sixteen new ones, strongest first by our read");
+  // owner, Dec 8 2026, on the sixteen new outdoor hooks: "Yes, open them": Surprise me and the free look choose from all twenty
+  assert.deepEqual(SURPRISE_KINDS.filter((k) => sceneOf(k) === "sky"), HOOK_KINDS.filter((k) => sceneOf(k) === "sky"));
   assert.equal(HOOK_KINDS.filter((k) => sceneOf(k) === "room").length, 14);
   for (const h of HOOK_CATALOG) assert.ok(quickScreen(h.how).ok, `${h.kind}: its own wording would be thrown away by the quick screen`);
   assert.deepEqual(cleanKinds(["purple", "nope", "meteor", "purple", 7]), ["purple", "meteor"]);
@@ -286,12 +392,12 @@ test("the writer's brief: the scene is decided first, each scene lists only its 
   const all = ideasBrief();
   assert.match(all.system, /FIRST decide the scene/); assert.match(all.system, /An outdoor hook is never put on an indoor clip/);
   assert.ok(all.system.indexOf('Kinds for scene "sky"') < all.system.indexOf('kind "jetpack"') && all.system.indexOf('kind "jetpack"') < all.system.indexOf('Kinds for scene "room"') && all.system.indexOf('Kinds for scene "room"') < all.system.indexOf('kind "purple"'));
-  assert.deepEqual(all.schema.properties.scene.enum, ["sky", "room", "none"]); assert.equal(all.schema.properties.ideas.items.properties.kind.enum.length, 18);
+  assert.deepEqual(all.schema.properties.scene.enum, ["sky", "room", "none"]); assert.equal(all.schema.properties.ideas.items.properties.kind.enum.length, 34);
   const picks = ideasBrief(["purple", "explosion"]);
   assert.deepEqual(picks.kinds, ["purple", "explosion"]); assert.deepEqual(picks.schema.properties.ideas.items.properties.kind.enum, ["purple", "explosion"]);
   assert.ok(!picks.system.includes('kind "meteor"') && !picks.system.includes('kind "hands"'));
   const skyOnly = ideasBrief(HOOK_KINDS, ["sky"]);
-  assert.equal(skyOnly.kinds.length, 4); assert.ok(!skyOnly.system.includes('Kinds for scene "room"')); assert.match(skyOnly.system, /a clip that is indoors is scene "none"/);
+  assert.equal(skyOnly.kinds.length, 20); assert.ok(!skyOnly.system.includes('Kinds for scene "room"')); assert.match(skyOnly.system, /a clip that is indoors is scene "none"/);
   // it never asks for the things the test rounds showed the engine gets wrong
   assert.match(all.system, /It is ONE thing/); assert.match(all.system, /may never move, fall, break, open, switch on or change/); assert.match(all.system, /Never write "glowing"/);
 });
@@ -299,7 +405,7 @@ test("Surprise me never makes the five hooks the owner turned down; a person can
   // owner, Dec 7 2026: plain shadow "looks normal", giant hand "sucks", demon and dinosaur "not believable", balls "no good";
   // "let's add [them] anyways to the library/selection the users can choose from"
   const turnedDown = ["bighand", "creature", "balls", "trex", "shadow"];
-  assert.equal(SURPRISE_KINDS.length, 13); for (const k of turnedDown) assert.ok(!SURPRISE_KINDS.includes(k as any) && HOOK_KINDS.includes(k as any), k);
+  assert.equal(SURPRISE_KINDS.length, 29);   // 34 less the five he turned down for (const k of turnedDown) assert.ok(!SURPRISE_KINDS.includes(k as any) && HOOK_KINDS.includes(k as any), k);
   const surprise = ideasBrief(SURPRISE_KINDS); for (const k of turnedDown) assert.ok(!surprise.system.includes(`kind "${k}"`) && !surprise.schema.properties.ideas.items.properties.kind.enum.includes(k), k);
   assert.deepEqual(ideasBrief(["shadow", "trex"]).kinds, ["shadow", "trex"], "picked, they are asked about");
 });
@@ -320,8 +426,48 @@ test("the writer's brief after the real-model run of Dec 7 2026: a moving camera
   // while rooms are off the brief does not carry the room-only rule (a look is paid by its length)
   const skyOnly = ideasBrief(HOOK_KINDS, ["sky"]), sky = skyOnly.system; assert.ok(!sky.includes("Never from behind a plant") && b.includes("Never from behind a plant"));
   assert.ok(!sky.includes('- scene "room"') && !sky.includes("may never move, fall, break")); assert.deepEqual(skyOnly.schema.properties.scene.enum, ["sky", "none"]);
-  assert.ok(sky.length < 5300, `the sky-only brief is ${sky.length} characters: every look is paid by its length (live was 3,513; the price counts 5 looks a hook)`);
+  // The look a person gets for free asks about every hook Surprise me may choose, and every look is paid by its
+  // length. Until Dec 8 2026 that was 4 outdoor hooks (5,109 characters with rooms off). The owner then opened the
+  // sixteen new outdoor hooks ("Yes, open them"): 9,817 characters, and with rooms on (as on live) 13,100.
+  // MEASURED the same night, rooms on, four of his clips: $0.0210 a look before, $0.0241 after. The price was 95
+  // credits on a look of $0.0146 and went to 100 on the measured look (owner: "Yes, 100 credits"). This bound stops
+  // the brief growing further unnoticed: a longer brief is a dearer look, and the price has about a cent to spare.
+  // Since "Yes, vary them" a clip's look asks about his four and six of the other outdoor hooks (surpriseFor), not all
+  // twenty: measured that night at $0.0235 a look on average (6 of his clips, rooms on); the price counts $0.0241.
+  const mine = surpriseFor("00000001-bbbb-4bbb-8bbb-bbbbbbbbbbbb"), paid = ideasBrief(mine.filter((k) => sceneOf(k) === "sky"), ["sky"], { lead: true }).system, live = ideasBrief(mine, HOOK_SCENES, { lead: true }).system;
+  assert.ok(paid.length < 8000, `the sky-only brief is ${paid.length} characters`); assert.ok(live.length < 11300, `the brief with rooms on is ${live.length} characters`);
+  assert.ok(live.length < ideasBrief(SURPRISE_KINDS).system.length, "shorter than asking about all twenty");
   assert.match(sky, /A hand-held camera that drifts a little is fine/);
+});
+test("each clip's look asks about the owner's four and its own handful of the other outdoor hooks, the same handful every time", () => {
+  // owner, Dec 8 2026: "Yes, vary them" (opening the sixteen had changed 2 of 12 first cards: his four lead the list)
+  const id = (n: number) => `${String(n).padStart(8, "0")}-bbbb-4bbb-8bbb-bbbbbbbbbbbb`;
+  const a = surpriseFor(id(1)), sky = a.filter((k) => sceneOf(k) === "sky"), rest = sky.filter((k) => !SKY_LEAD.includes(k));
+  assert.deepEqual(sky.slice(0, 4), [...SKY_LEAD], "his four, first and whole"); assert.equal(rest.length, SKY_ROTATE);
+  assert.deepEqual(a.filter((k) => sceneOf(k) === "room"), SURPRISE_KINDS.filter((k) => sceneOf(k) === "room"), "indoors, every hook Surprise me may choose, as before");
+  assert.deepEqual(surpriseFor(id(1)), a, "the same clip, the same list: its kept look still counts"); assert.deepEqual(surpriseFor(id(1).toUpperCase()), a);
+  assert.deepEqual(a, [...a].sort((x, y) => HOOK_KINDS.indexOf(x) - HOOK_KINDS.indexOf(y)), "in the catalog's order");
+  // across clips every one of the other outdoor hooks gets its turn, and clips differ
+  const seen = new Map<string, number>(), lists = new Set<string>();
+  for (let n = 0; n < 200; n++) { const r = surpriseFor(id(n)).filter((k) => sceneOf(k) === "sky" && !SKY_LEAD.includes(k)); lists.add(r.join(",")); for (const k of r) seen.set(k, (seen.get(k) ?? 0) + 1); }
+  const others = SURPRISE_KINDS.filter((k) => sceneOf(k) === "sky" && !SKY_LEAD.includes(k));
+  assert.equal(seen.size, others.length, "every hook is asked about for some clip"); assert.ok(lists.size >= 8, `only ${lists.size} different handfuls`);
+  for (const k of others) assert.ok(seen.get(k)! > 200 * SKY_ROTATE / others.length / 2, `${k} is asked about for ${seen.get(k)} of 200 clips`);
+  // a handful is spread over the list, not six neighbours: it reaches into both halves
+  for (let n = 0; n < 20; n++) { const r = surpriseFor(id(n)).filter((k) => others.includes(k)).map((k) => others.indexOf(k)); assert.ok(Math.min(...r) < others.length / 2 && Math.max(...r) >= others.length / 2, `clip ${n}: ${r}`); }
+  // rooms off: sky only, the same rule
+  const skyOnly = surpriseFor(id(1), ["sky"]); assert.ok(skyOnly.every((k) => sceneOf(k) === "sky")); assert.equal(skyOnly.length, 4 + SKY_ROTATE);
+});
+test("the look's brief for a clip: one of his four leads, the other two come from the rest by what the picture holds", () => {
+  const kinds = surpriseFor("00000001-bbbb-4bbb-8bbb-bbbbbbbbbbbb"), b = ideasBrief(kinds, HOOK_SCENES, { lead: true });
+  assert.deepEqual(b.kinds, kinds); assert.deepEqual(b.schema.properties.ideas.items.properties.kind.enum, kinds);
+  assert.match(b.system, /FIRST GROUP\. Your first hook is the one of these that fits this picture best:\n- kind "explosion"/);
+  assert.match(b.system, /SECOND GROUP\. Your second and third hooks are the two of these that fit this exact picture best/); assert.match(b.system, /in this group the order means nothing/);
+  assert.match(b.system, /if none fits, take your second and third hooks from the first group/);
+  assert.ok(b.system.indexOf('kind "jetpack"') < b.system.indexOf("SECOND GROUP") && b.system.indexOf("SECOND GROUP") < b.system.indexOf('Kinds for scene "room"'));
+  // a person's picks are asked about plainly, and so is a list without both groups
+  assert.doesNotMatch(ideasBrief(["duck", "ring"]).system, /FIRST GROUP/); assert.doesNotMatch(ideasBrief(["explosion", "duck"]).system, /FIRST GROUP/);
+  assert.doesNotMatch(ideasBrief(["explosion", "meteor"], HOOK_SCENES, { lead: true }).system, /FIRST GROUP/);
 });
 test("the writer's answer: an idea is kept only if its hook belongs to the scene found, so a surprise can never be of the wrong scene", () => {
   const zone = { x0: 0, y0: 0, x1: 1, y1: 0.6 }, idea = (kind: string) => ({ kind, title: "A hook", event: "It comes in from the edge of the picture, holds, and goes out again.", sound: "a soft shuffle" });
@@ -344,8 +490,8 @@ test("rooms are offered only when the server can finish them AND the switch is o
   assert.deepEqual(clipHookScenes({ STUDIO_CLIP_HOOK_ROOMS: "true" }), ["sky"], "the switch alone is not enough: the server must have proven it can finish a room hook");
   assert.deepEqual(clipHookScenes({ STUDIO_CLIP_HOOK_ROOMS: "true" }, true), ["sky", "room"]);
   assert.deepEqual(clipHookScenes({}, true), ["sky"]);
-  assert.deepEqual(clipHookKinds({}), ["explosion", "meteor", "rocket", "jetpack"]);
-  assert.equal(clipHookKinds({ STUDIO_CLIP_HOOK_ROOMS: "true" }, true).length, 18);
+  assert.deepEqual(clipHookKinds({}), ["explosion", "meteor", "rocket", "jetpack", "duck", "booster", "ring", "geyser", "giant", "chain", "fireworks", "bats", "dragon", "shower", "whale", "robot", "flyer", "ufo", "beam", "balloons"]);
+  assert.equal(clipHookKinds({ STUDIO_CLIP_HOOK_ROOMS: "true" }, true).length, 34);
 });
 
 // ---- rooms: the server proves it can finish one before it offers one (Dec 7 2026) ----------------------------
@@ -403,4 +549,84 @@ test("a room hook on a ready server: finished the room way, with the people's ou
   // with no outline handed in, the job brings the server's own (clip-hook-people.ts)
   const g = runFakes({ finish: ["ok"] }); g.deps.roomsReady = true; const seen2: any[] = [], fin2 = g.deps.finish; g.deps.finish = async (b: string, t: string, out: string, o: any, d: any) => { seen2.push(d); return fin2(b, t, out); };
   assert.equal(await runClipHookJob(fakeSb().sb, g.deps, ROOM_JOB(), g.hooks), "done"); assert.equal(typeof seen2[0].people, "function");
+});
+
+// ---- the Viral Hook page: hooks on chosen clips, a hook per clip (Dec 7 2026; docs/clipping-studio/HOOKS_AFTER.md) ----
+const B = (n: number) => `${String(n).repeat(8)}-bbbb-4bbb-8bbb-bbbbbbbbbbbb`;
+/** A database with several clips: each row is what fakeSb makes, changed by `rows[id]` (null = no such clip). */
+function manySb(rows: Record<string, { asset?: any; project?: any } | null>) {
+  const one = (id: string) => { const r = rows[id]; if (r == null) return { a: null, p: null };
+    const base = fakeSb({ asset: { id, ...(r.asset ?? {}) }, project: r.project === null ? null : { asset_id: id, id: `p-${id.slice(0, 8)}`, ...(r.project ?? {}) } }).sb;
+    return { a: base.from("studio_assets"), p: base.from("studio_projects") }; };
+  const table = (name: string) => { const f: any = {}; const q: any = { select: () => q, eq: (k: string, v: any) => { f[k] = v; return q; }, in: (k: string, v: any[]) => { f[k] = v; return q; }, order: () => q, limit: () => q,
+    maybeSingle: async () => { const r = one(String(f.id ?? f.asset_id)); const t = name === "studio_assets" ? r.a : r.p; return t ? t.maybeSingle() : { data: null, error: null }; },
+    then: async (done: any) => { const ids: string[] = f.id ?? f.asset_id ?? []; const out: any[] = []; for (const id of ids) { const r = one(id), t = name === "studio_assets" ? r.a : r.p; const d = t ? (await t.maybeSingle()).data : null; if (d) out.push(d); } return done({ data: out, error: null }); } }; return q; };
+  return { from: table, storage: fakeSb().sb.storage, rpc: async () => ({ data: true, error: null }) } as any;
+}
+test("what stops a clip is read from what is stored, in a fixed order, and a clip that can take a hook stops at nothing", () => {
+  const a = { status: "ready", kind: "video", object_key: "k", probe: { duration: 30, cuts: [12.5] } }, p = { source_key: "s", source_expires_at: new Date(Date.now() + 864e5).toISOString() };
+  assert.equal(clipCant(a, p), null);
+  assert.equal(clipCant(null, p)!.code, "hook_clip_not_found"); assert.equal(clipCant({ ...a, kind: "image" }, p)!.status, 404);
+  assert.equal(clipCant({ ...a, probe: { ...a.probe, clip_hook: { job_id: "j" } } }, p)!.code, "hook_already");
+  assert.equal(clipCant(a, null)!.code, "hook_no_recording"); assert.equal(clipCant(a, { ...p, source_expires_at: new Date(Date.now() - 1000).toISOString() })!.code, "hook_no_recording");
+  assert.match(clipCant(a, { source_key: null })!.message, /30 days/);
+  assert.equal(clipCant({ ...a, probe: { duration: 4 } }, p)!.code, "hook_too_short");
+  assert.match(clipCant({ ...a, probe: { duration: 30, cuts: [1.4] } }, p)!.message, /changes shot at 1\.4 s/);
+  assert.equal(clipCant({ ...a, probe: { duration: 30, cuts: [0.1, 3.3] } }, p), null, "a cut after the hook's 3 seconds is fine");
+});
+test("the page's list: for a run's clips, which can take a hook and why the others cannot, without looking at any", async () => {
+  const sb = manySb({ [B(1)]: {}, [B(2)]: { asset: { probe: { duration: 30, clip_hook: { job_id: "j" } } } }, [B(3)]: { project: null }, [B(4)]: { asset: { probe: { duration: 3 } } }, [B(5)]: null });
+  const r = await clipsCan(sb, UID, [B(1), B(2), B(3), B(4), B(5), B(1), "not-an-id"]);
+  assert.deepEqual(Object.keys(r), [B(1), B(2), B(3), B(4), B(5)], "each clip once, only real ids");
+  assert.deepEqual(r[B(1)], { ok: true });
+  assert.deepEqual([B(2), B(3), B(4), B(5)].map((id) => (r[id] as any).code), ["hook_already", "hook_no_recording", "hook_too_short", "hook_clip_not_found"]);
+  assert.match((r[B(3)] as any).why, /30 days/);
+  assert.deepEqual(await clipsCan(sb, UID, null), {});
+});
+test("hooks on chosen clips: one price for all of them, the hook chosen for each kept with its clip, the others left to us", async () => {
+  const sb = manySb({ [B(1)]: {}, [B(2)]: {}, [B(3)]: {} });
+  const q: any = await quoteClipHookPack(sb, UID, { items: [{ asset_id: B(1), kind: "meteor" }, { asset_id: B(2) }, { asset_id: B(3), kind: "surprise" }, { asset_id: B(1), kind: "rocket" }] }, PLANS, { admin: true, env: ENV });
+  assert.equal(q.tool, "instrument"); assert.equal(q.credits, 3 * 100, "three clips, the same clip named twice is one hook");
+  assert.equal(q.options.endpoint, PACK_ENDPOINT);
+  assert.deepEqual(q.options.clip_hook_pack, { run: "", from: "page", collection_id: null, clips: [B(1), B(2), B(3)], count: 3, mode: "surprise", picks: { [B(1)]: "meteor" }, per_hook: 100 });
+  assert.equal(q.options.usd, Math.round(costUsd("hook") * 3 * 10000) / 10000); assert.match(q.summary, /3 hooks · 100 credits each · only hooks that are made are charged/);
+  assert.equal(q.options.look_title, "Viral hooks · 3 clips");
+  const none: any = await quoteClipHookPack(sb, UID, { items: [{ asset_id: B(2) }] }, PLANS, { admin: true, env: ENV });
+  assert.equal(none.options.clip_hook_pack.picks, undefined); assert.equal(none.credits, 100); assert.match(none.summary, /^1 hook /);
+});
+test("hooks on chosen clips, one in the person's own words: screened before the price, kept with its clip, refused on a clip seen to be indoors", async () => {
+  const sb = manySb({ [B(1)]: {}, [B(2)]: {}, [B(3)]: {} });
+  const screenedWith: string[] = [];
+  const ask = async (body: any) => { screenedWith.push(body.messages[0].content[0].text); return { allowed: true, class: "ok", event: "Far beyond the last buildings a duck-shaped balloon rises and drifts off.", sound: "a faint whoosh" }; };
+  const kept = async (_sb: any, _d: any, _u: string, id: string) => (id === B(3) ? { candidate: true, why: "", scene: "room", zone: null, ideas: [] } : null);
+  const o = { admin: true, env: ENV, deps: { ask, kept } as any };
+  const typed = "a duck shaped balloon rises far away behind the buildings";
+  const q: any = await quoteClipHookPack(sb, UID, { items: [{ asset_id: B(1), event: typed, kind: "meteor" }, { asset_id: B(2), kind: "meteor" }] }, PLANS, o);
+  assert.equal(q.credits, 2 * 100, "their own hook costs what any hook costs");
+  assert.deepEqual(q.options.clip_hook_pack.events, { [B(1)]: { event: "Far beyond the last buildings a duck-shaped balloon rises and drifts off.", sound: "a faint whoosh" } }, "the words as they came out of the screen");
+  assert.deepEqual(q.options.clip_hook_pack.picks, { [B(2)]: "meteor" }, "their words win over a pick for the same clip");
+  assert.equal(screenedWith.length, 1); assert.match(screenedWith[0], /duck shaped balloon/);
+  const bad = async (raw: any, code: string, oo: any = o) => assert.rejects(quoteClipHookPack(sb, UID, raw, PLANS, oo), (e: any) => e instanceof ClipHookError && e.code === code);
+  await bad({ items: [{ asset_id: B(3), event: typed }] }, "hook_no_sky");                      // the page's look said indoors
+  await bad({ items: [{ asset_id: B(1), event: "too short" }] }, "hook_event_required");
+  await bad({ items: [{ asset_id: B(1), event: "a pigeon lands on his shoulder and pecks at his ear twice" }] }, "hook_refused", { admin: true, env: ENV, deps: { ask: async () => ({ allowed: false, class: "near_person", event: "", sound: "" }), kept } as any });
+  // no words is no words: the kind is used as before
+  const plain: any = await quoteClipHookPack(sb, UID, { items: [{ asset_id: B(1), event: "   ", kind: "meteor" }] }, PLANS, o);
+  assert.equal(plain.options.clip_hook_pack.events, undefined); assert.deepEqual(plain.options.clip_hook_pack.picks, { [B(1)]: "meteor" });
+});
+test("hooks on chosen clips are refused with the reason, before any price: nothing chosen, too many, a clip that cannot, a hook that cannot be made here, closed", async () => {
+  const sb = manySb({ ...Object.fromEntries(Array.from({ length: 9 }, (_, k) => [B(k + 1), {}])), [`${"a".repeat(8)}-bbbb-4bbb-8bbb-bbbbbbbbbbbb`]: {}, [`${"c".repeat(8)}-bbbb-4bbb-8bbb-bbbbbbbbbbbb`]: {}, [`${"d".repeat(8)}-bbbb-4bbb-8bbb-bbbbbbbbbbbb`]: { asset: { probe: { duration: 30, cuts: [1.2] } } } });
+  const ids = [...Array.from({ length: 9 }, (_, k) => B(k + 1)), `${"a".repeat(8)}-bbbb-4bbb-8bbb-bbbbbbbbbbbb`, `${"c".repeat(8)}-bbbb-4bbb-8bbb-bbbbbbbbbbbb`];
+  const bad = async (raw: any, code: string, o: any = { admin: true, env: ENV }) => assert.rejects(quoteClipHookPack(sb, UID, raw, PLANS, o), (e: any) => e instanceof ClipHookError && e.code === code);
+  await bad({}, "hook_bad_request"); await bad({ items: [] }, "hook_bad_request");
+  assert.equal(PACK_MAX, 10); await bad({ items: ids.map((asset_id) => ({ asset_id })) }, "hook_bad_request");
+  assert.equal(((await quoteClipHookPack(sb, UID, { items: ids.slice(0, 10).map((asset_id) => ({ asset_id })) }, PLANS, { admin: true, env: ENV })) as any).credits, 1000);
+  await bad({ items: [{ asset_id: B(1) }, { asset_id: `${"d".repeat(8)}-bbbb-4bbb-8bbb-bbbbbbbbbbbb` }] }, "hook_cut");
+  await bad({ items: [{ asset_id: `${"e".repeat(8)}-bbbb-4bbb-8bbb-bbbbbbbbbbbb` }] }, "hook_clip_not_found");
+  await bad({ items: [{ asset_id: B(1), kind: "nope" }] }, "hook_bad_request");
+  await bad({ items: [{ asset_id: B(1), kind: "purple" }] }, "hook_bad_request");   // a room hook where rooms are not switched on
+  const rooms: any = await quoteClipHookPack(sb, UID, { items: [{ asset_id: B(1), kind: "purple" }] }, PLANS, { admin: true, env: { ...ENV, STUDIO_CLIP_HOOK_ROOMS: "true" }, deps: { roomsReady: true } });
+  assert.deepEqual(rooms.options.clip_hook_pack.picks, { [B(1)]: "purple" });
+  await bad({ items: [{ asset_id: B(1) }] }, "hook_unknown", { admin: false, env: ENV });
+  await bad({ items: [{ asset_id: B(1) }] }, "hook_unknown", { admin: true, env: {} });
 });

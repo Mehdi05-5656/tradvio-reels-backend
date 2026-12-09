@@ -23,19 +23,20 @@ import { join } from "node:path";
 import type { Express } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { applyAll, mainTrack, takeMedia, type CompositionDoc, type EditLayer, type VideoItem } from "./composition.js";
-import { claudeJson, ffmpeg, probeLocal } from "./studio-clips.js";
+import { claudeBody } from "./claude-body.js";
+import { ffmpeg, probeLocal } from "./studio-clips.js";
 import { cutGate } from "./studio-capacity.js";
 import { recordCost } from "./studio-costs.js";
 import { isStudioAdmin } from "./studio-admin-auth.js";
 import { checkUpload } from "./studio-limits.js";
-import { creditValueFloor, type PlanLike } from "./studio-pricing.js";
-import { RecastError, billedUsdOf } from "./studio-recast.js";
+import { creditValueFloor, logClaudeCost, type PlanLike } from "./studio-pricing.js";
+import { RecastError, billedUsdOf, failureCode, isGenericFailure, isTransientFailure } from "./studio-recast.js";
 import { compositionArgs, type MediaFacts } from "./studios-render.js";
 import { clipWordsInRecording, hasAudio, speechFrom, textAss, wordsOnTimeline, type TWord } from "./studios-export.js";
 import { fileOf, sceneCuts, windowDoc } from "./studios-gen-run.js";
 import { finishHook, roomProbe, type FinishResult, type People, type Zone } from "./clip-hook-finish.js";
 import { peopleOutline } from "./clip-hook-people.js";
-import { HOOK_KINDS, HOOK_SCENES, HOOK_WIDE, SURPRISE_KINDS, isWide, HOOK_SCREEN_SCHEMA, HOOK_SCREEN_SYSTEM, REFUSALS, cleanKinds, hookPrompt, ideasBrief, quickScreen, sceneOf, type HookKind, type HookScene } from "./clip-hook-rules.js";
+import { HOOK_KINDS, HOOK_SCENES, HOOK_WIDE, isWide, surpriseFor, HOOK_SCREEN_SCHEMA, HOOK_SCREEN_SYSTEM, REFUSALS, cleanKinds, hookPrompt, ideasBrief, quickScreen, sceneOf, type HookKind, type HookScene } from "./clip-hook-rules.js";
 import { costUsd, credits as hookCredits, endpointOf, minutesOf, requestBody, routeFor, takeUsd } from "./clip-studio-engines.js";
 
 type Env = Record<string, string | undefined>;
@@ -50,8 +51,8 @@ export const clipHookScenes = (env: Env = process.env, ready: boolean = false): 
 /** The hooks that can be chosen right now, in the catalog's order. */
 export const clipHookKinds = (env: Env = process.env, ready: boolean = false): HookKind[] => cleanKinds([...HOOK_KINDS], clipHookScenes(env, ready));
 export const HOOK_ENDPOINT = "clone8/clip-hook";
-/** The name customers see. Not settled (PLAN §8, decision 3): changed here only. */
-export const HOOK_NAME = "AI hook";
+/** The name customers see. The owner's, Dec 7 2026: the feature is "Viral Hook" (the home card says "Add a Viral Hook"). Changed here only. */
+export const HOOK_NAME = "Viral hook";
 export class ClipHookError extends Error { constructor(public code: string, message: string, public status = 400) { super(message); } }
 export const HOOK_LIMITS = { min_clip_seconds: 5, event_min: 12, event_max: 500, ideas_per_day: 20, tries: 2, keep_days: 30 };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -80,13 +81,62 @@ export async function roomsReady(deps: HookDeps = {}, env: Env = deps.env ?? pro
   return roomsProof.ok;
 }
 const runFf = (d: HookDeps) => d.run ?? ((args: string[], timeoutMs = 5 * 60_000) => ffmpeg(args, { timeoutMs }));
-const ask = (d: HookDeps) => d.ask ?? ((body: Record<string, any>, feature: string, user: string) => claudeJson({ env: d.env ?? process.env, log: d.log, fetch: d.fetch } as any, body, feature, user));
+/** How long the look and the screen wait for the model. Both are asked while a person watches a spinner on the page,
+ *  so they have a person's patience, not a job's. Until Dec 8 2026 they used the clip chooser's call
+ *  (studio-clips.ts claudeJson: ten minutes an attempt, three attempts, nothing logged in between); that day a "More
+ *  hooks" fit answered after 112 s where a look takes 13 s, and no log could say why (HOOKS_AFTER.md, second real
+ *  job). Now: an attempt is given up after `attempt_ms`, it is asked `tries` times in all, every attempt that fails
+ *  and every slow answer is in the log, and after the last one the person is told in plain words. */
+export const LOOK_PATIENCE = { attempt_ms: 40_000, tries: 2, pause_ms: 1_500, slow_ms: 25_000 };
+export const LOOK_FAILED = "This clip could not be checked just now. Try again in a moment.";
+/** One structured answer from the model, with the patience above. */
+export async function askModel(d: HookDeps, body: Record<string, any>, feature: string, user: string): Promise<any> {
+  const env = d.env ?? process.env, key = env.ANTHROPIC_API_KEY, log = d.log ?? (() => undefined), pause = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  if (!key) throw new ClipHookError("hook_unknown", "That is not available yet", 404);
+  for (let n = 1; ; n++) {
+    const t0 = Date.now(); let status = 0, out: any = null;
+    try {
+      const r = await (d.fetch ?? fetch)("https://api.anthropic.com/v1/messages", { method: "POST", redirect: "error", signal: AbortSignal.timeout(LOOK_PATIENCE.attempt_ms),
+        headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" }, body: claudeBody(body) });
+      status = r.status; if (r.ok) out = await r.json();
+    } catch { status = 0; }   // no answer in time, or the connection dropped
+    const ms = Date.now() - t0;
+    if (out) {
+      logClaudeCost(d.log, feature, String(out?.model ?? body.model), out?.usage, user);
+      if (n > 1 || ms > LOOK_PATIENCE.slow_ms) log(`[clip-hook] ask ${JSON.stringify({ feature, attempt: n, ms, slow: ms > LOOK_PATIENCE.slow_ms })}`);
+      if (out?.stop_reason === "refusal") throw new ClipHookError("hook_look_refused", "This clip could not be read for a hook.", 422);
+      try { return JSON.parse((out?.content ?? []).filter((b: any) => b?.type === "text").map((b: any) => b.text).join("")); } catch { status = -1; }   // an answer that is not the form asked for: asked once more
+    }
+    log(`[clip-hook] ask lost ${JSON.stringify({ feature, attempt: n, of: LOOK_PATIENCE.tries, status: status === 0 ? "no answer" : status === -1 ? "unreadable" : status, ms })}`);
+    if (n >= LOOK_PATIENCE.tries || !(status <= 0 || status === 429 || status >= 500)) throw new ClipHookError("hook_look_failed", LOOK_FAILED, 503);
+    await pause(LOOK_PATIENCE.pause_ms);
+  }
+}
+const ask = (d: HookDeps) => d.ask ?? ((body: Record<string, any>, feature: string, user: string) => askModel(d, body, feature, user));
 
 // ---------------------------------------------------------------------------------------------------
 // The clip
 // ---------------------------------------------------------------------------------------------------
 type Clip = { asset: { id: string; name: string | null; probe: any; collection_id: string | null; object_key: string }; project: { id: string; user_id: string; asset_id: string; source_key: string | null; doc: any; ai_doc: any; composition: any; composition_rev: number | null }; comp: CompositionDoc; seconds: number; title: string };
 /** The clip and its editable project, or the plain reason a hook cannot be made on it. Nothing is charged for a no. */
+/** Why a hook cannot be added to this clip, from what is stored about it (no look at the picture), or null when it can.
+ *  The Viral Hook page asks this for a whole run at once, so a clip that cannot take a hook says why before it is
+ *  ticked (studio-clip-hook-run.ts clipsCan); loadClip throws the same reason. */
+export function clipCant(a: any, p: any, now: number = Date.now()): { code: string; message: string; status?: number } | null {
+  if (!a || a.status !== "ready" || a.kind !== "video" || !a.object_key) return { code: "hook_clip_not_found", message: "That clip is not in your library", status: 404 };
+  if (a.probe?.clip_hook) return { code: "hook_already", message: "This clip already has a hook. Add one to the original clip instead." };
+  if (!p?.source_key || (p.source_expires_at && Date.parse(p.source_expires_at) < now))
+    return { code: "hook_no_recording", message: "This clip's original recording is no longer kept (clips keep it for 30 days), so a hook cannot be added to it." };
+  const seconds = Number(a.probe?.duration) || 0, need = routeFor("hook").seconds;
+  if (seconds < HOOK_LIMITS.min_clip_seconds) return { code: "hook_too_short", message: `A hook needs a clip of at least ${HOOK_LIMITS.min_clip_seconds} seconds` };
+  const firstCut = (Array.isArray(a.probe?.cuts) ? a.probe.cuts : []).map(Number).filter((t: number) => t > 0.2).sort((x: number, y: number) => x - y)[0];
+  if (firstCut != null && firstCut < need + 0.2) return { code: "hook_cut", message: `This clip changes shot at ${firstCut.toFixed(1)} s. A hook needs the first ${need} seconds in one shot.` };
+  return null;
+}
+/** Said in the hook's outcome when both takes failed at the engine and it gave no reason either time. It says what
+ *  happened and no more: on Dec 8 2026 such a pair was read as "the engine will not work on this clip" and the clip
+ *  was going to be locked for a day, when the cause was our own file, one frame short (HOOK_OPENING below). */
+export const HOOK_ENGINE_TWICE = "The engine failed on this clip twice and gave no reason. You can try it again";
 export async function loadClip(sb: SupabaseClient, u: string, assetId: unknown): Promise<Clip> {
   if (!UUID.test(String(assetId ?? ""))) throw new ClipHookError("hook_clip_not_found", "That clip is not in your library", 404);
   const a = await sb.from("studio_assets").select("id,user_id,kind,status,object_key,name,probe,collection_id").eq("id", assetId).eq("user_id", u).maybeSingle();
@@ -95,15 +145,13 @@ export async function loadClip(sb: SupabaseClient, u: string, assetId: unknown):
   if (a.data.probe?.clip_hook) throw new ClipHookError("hook_already", "This clip already has a hook. Add one to the original clip instead.");
   const p = await sb.from("studio_projects").select("id,user_id,asset_id,source_key,source_expires_at,doc,ai_doc,composition,composition_rev").eq("asset_id", assetId).eq("user_id", u).maybeSingle();
   if (p.error) throw p.error;
-  if (!p.data?.source_key || (p.data.source_expires_at && Date.parse(p.data.source_expires_at) < Date.now()))
-    throw new ClipHookError("hook_no_recording", "This clip's original recording is no longer kept (clips keep it for 30 days), so a hook cannot be added to it.");
+  const no = clipCant(a.data, p.data); if (no) throw new ClipHookError(no.code, no.message, no.status);
   const { compositionOf } = await import("./studio-studios.js");
-  const comp = compositionOf(p.data as any), seconds = Number(a.data.probe?.duration) || 0, need = routeFor("hook").seconds;
-  if (seconds < HOOK_LIMITS.min_clip_seconds) throw new ClipHookError("hook_too_short", `A hook needs a clip of at least ${HOOK_LIMITS.min_clip_seconds} seconds`);
-  const firstCut = (Array.isArray(a.data.probe?.cuts) ? a.data.probe.cuts : []).map(Number).filter((t: number) => t > 0.2).sort((x: number, y: number) => x - y)[0];
-  if (firstCut != null && firstCut < need + 0.2) throw new ClipHookError("hook_cut", `This clip changes shot at ${firstCut.toFixed(1)} s. A hook needs the first ${need} seconds in one shot.`);
-  return { asset: a.data as any, project: p.data as any, comp, seconds, title: text(a.data.probe?.title ?? a.data.name ?? "Clip", 90).replace(/\.[a-z0-9]{2,4}$/i, "") };
+  const comp = compositionOf(p.data as any), seconds = Number(a.data.probe?.duration) || 0;
+  return { asset: a.data as any, project: p.data as any, comp, seconds, title: clipTitle(a.data) };
 }
+/** The name a clip goes by in a hook's outcome: its own title, else its file name without the ending. */
+export const clipTitle = (a: { name?: string | null; title?: string | null; probe?: any } | null | undefined): string => text(a?.probe?.title ?? a?.title ?? a?.name ?? "Clip", 90).replace(/\.[a-z0-9]{2,4}$/i, "") || "Clip";
 
 // ---------------------------------------------------------------------------------------------------
 // Ideas (free): is the clip a candidate, where is its sky, what could happen there
@@ -132,19 +180,31 @@ export function cleanIdeas(raw: any, scenes: readonly HookScene[] = HOOK_SCENES)
 /** Where a clip's ideas are kept. An answer depends on what the writer was allowed to choose from, so each set of
  *  hooks keeps its own (v4 = the scene brief of Dec 7 2026; the plain name is the three-sky-hooks answer before it). */
 const ideasKey = (u: string, assetId: string, kinds?: readonly HookKind[]) => `${u}/clip-hook/${assetId}/ideas${kinds ? `-v4-${createHash("sha1").update([...kinds].sort().join(",")).digest("hex").slice(0, 10)}` : ""}.txt`;
+/** The look already kept for this clip (the one the Viral Hook page showed the person), or null: nothing is asked of
+ *  the model and nothing is paid. A job that makes the hook picked on the page uses it, so the event made is the one
+ *  that was shown, word for word, and the look is not paid for twice. */
+export async function keptIdeas(sb: SupabaseClient, deps: HookDeps, u: string, assetId: string): Promise<Ideas | null> {
+  const env = deps.env ?? process.env, scenes = clipHookScenes(env, await roomsReady(deps, env));
+  const have = await sb.storage.from("studio-outputs").download(ideasKey(u, assetId, surpriseFor(assetId, scenes)));
+  if (!have.data) return null;
+  try { return cleanIdeas(JSON.parse(await have.data.text()), scenes); } catch { return null; }
+}
 const asked = new Map<string, { day: string; n: number }>(); // per person per day; in memory, so it restarts with the server
 /** Three far events for this clip, or why it is not a candidate. Kept, so a second look costs nothing. */
 export async function clipIdeas(sb: SupabaseClient, deps: HookDeps, u: string, assetId: string, o: { fresh?: boolean; /** a run choosing its clips: not counted against the person's ideas for the day */ run?: boolean; /** the hooks the writer may choose from (a person's picks); none = every hook that can be made */ kinds?: readonly HookKind[] } = {}): Promise<Ideas> {
   const env0 = deps.env ?? process.env, scenes = clipHookScenes(env0, await roomsReady(deps, env0));
-  const picked = cleanKinds(o.kinds ? [...o.kinds] : [...SURPRISE_KINDS], scenes), brief = ideasBrief(picked.length ? picked : cleanKinds([...SURPRISE_KINDS], scenes), scenes);
-  const clip = await loadClip(sb, u, assetId), key = ideasKey(u, clip.asset.id, brief.kinds);
+  const clip = await loadClip(sb, u, assetId);
+  // a person's picks are asked about as they are; with none, this clip's own list (the owner's four and a handful of
+  // the other outdoor hooks that differs from clip to clip: surpriseFor)
+  const picked = o.kinds ? cleanKinds([...o.kinds], scenes) : [], brief = picked.length ? ideasBrief(picked, scenes) : ideasBrief(surpriseFor(clip.asset.id, scenes), scenes, { lead: true });
+  const key = ideasKey(u, clip.asset.id, brief.kinds);
   if (!o.fresh) { const have = await sb.storage.from("studio-outputs").download(key); if (have.data) { try { return cleanIdeas(JSON.parse(await have.data.text()), scenes); } catch { /* remake */ } } }
   const day = new Date().toISOString().slice(0, 10), c = asked.get(u);
   if (!o.run) {
     if (c && c.day === day && c.n >= HOOK_LIMITS.ideas_per_day) throw new ClipHookError("hook_ideas_limit", "That is enough ideas for today. Write your own, or come back tomorrow.", 429);
     asked.set(u, { day, n: c && c.day === day ? c.n + 1 : 1 });
   }
-  const dir = await mkdtemp(join(tmpdir(), "studio-clip-hook-ideas-"));
+  const dir = await mkdtemp(join(tmpdir(), "studio-clip-hook-ideas-")); let looked = false;
   try {
     const dl = await sb.storage.from("studio-uploads").download(clip.asset.object_key);
     if (dl.error || !dl.data) throw new ClipHookError("hook_clip_not_found", "That clip could not be read", 404);
@@ -159,9 +219,14 @@ export async function clipIdeas(sb: SupabaseClient, deps: HookDeps, u: string, a
     const env = deps.env ?? process.env;
     const out = cleanIdeas(await ask(deps)({ model: env.STUDIO_CLIP_HOOKS_MODEL || "claude-sonnet-5-5", max_tokens: 1500, system: brief.system, output_config: { format: { type: "json_schema", schema: brief.schema } }, messages: [{ role: "user", content }] }, "clip_hook_ideas", u), scenes);
     // the bucket takes text/plain, not JSON (studio-stunts.ts learned this on live)
+    looked = true;
     await sb.storage.from("studio-outputs").upload(key, Buffer.from(JSON.stringify(out)), { contentType: "text/plain", upsert: true }).catch(() => undefined);
     return out;
-  } finally { await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
+  } finally {
+    // a look that gave no answer is not one of the person's looks for the day
+    if (!looked && !o.run) { const n = asked.get(u); if (n && n.day === day && n.n > 0) asked.set(u, { day, n: n.n - 1 }); }
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -197,7 +262,7 @@ export async function quoteClipHook(sb: SupabaseClient, u: string, raw: any, pla
   const clip = await loadClip(sb, u, raw?.asset_id);
   // one of our own ideas for this clip is already inside the rules and is sent as written; anything else is screened
   let kept: Ideas | null = null;
-  const scenes = clipHookScenes(env, await roomsReady(deps, env)), all = cleanKinds([...SURPRISE_KINDS], scenes);   // the set clipIdeas asks about when nobody picked
+  const scenes = clipHookScenes(env, await roomsReady(deps, env)), all = surpriseFor(clip.asset.id, scenes);   // the set clipIdeas asks about for this clip when nobody picked
   for (const key of [ideasKey(u, clip.asset.id, all), ideasKey(u, clip.asset.id)]) { if (kept) break; try { const have = await sb.storage.from("studio-outputs").download(key); if (have.data) kept = cleanIdeas(JSON.parse(await have.data.text()), scenes); } catch { kept = null; } }
   const typed = text(raw?.event, HOOK_LIMITS.event_max), ours = kept?.ideas.find((i) => i.event === typed) ?? null;
   const ev = ours ? { event: ours.event, sound: ours.sound } : await screenEvent(deps, typed, u);
@@ -238,6 +303,21 @@ export function withHook(comp: CompositionDoc, o: { seconds: number; key: string
 export type MakeCtx = { user: string; job_id: string; created_at?: string; base: string; idem: string; input: HookInput; st: Record<string, any>;
   renew: (p: Record<string, any>) => Promise<void>; hf: Hooks["hf"] };
 export type MadeHook = { asset_id: string; output: Record<string, any> };
+/** The opening that is sent to the engine: exactly the route's seconds, to the frame.
+ *  Dec 8 2026 (docs/clipping-studio/HOOKS_AFTER.md, "The real cause"): one clip failed 5 takes of 5 with a bare
+ *  "Generation failed" inside ten seconds. Its opening was 89 frames (2.967 s), not 90. The engine's floor is 3.0 s
+ *  (its own documents; and proven both ways: a clip that worked, cut to 89 frames, was refused in 9 s; the failing
+ *  clip, filled to 90, came out). Why it was short: the server's ffmpeg (5.1) drops the last frame of any render that
+ *  lays one picture over another, and a clip with a "whole picture over a blurred background" stretch ANYWHERE in it
+ *  is rendered that way from its first frame. That is 906 of the 2,479 clips that could take a hook that day (36.5 %).
+ *  `spare_s`: how much longer than the opening the window is cut, so the frame that is lost is never one of ours. */
+export const HOOK_OPENING = { spare_s: 0.5, slack_s: 0.004 };
+/** How long the window is cut: the opening and a little more, never past the clip's own end. */
+export const windowSeconds = (S: number, clipSeconds: number): number => (clipSeconds > S ? Math.min(S + HOOK_OPENING.spare_s, clipSeconds) : S + HOOK_OPENING.spare_s);
+/** ffmpeg: the first S seconds of the window at 30 frames a second and the engine's size, picture only. A window that
+ *  is still short is filled by holding its last frame (tpad), so the file is never under S. */
+export const openingArgs = (win: string, out: string, S: number, size: { w: number; h: number }): string[] =>
+  ["-v", "error", "-nostdin", "-y", "-i", win, "-t", String(S), "-an", "-vf", `fps=30,tpad=stop_mode=clone:stop_duration=1,scale=${size.w}:${size.h}:flags=lanczos,setsar=1,format=yuv420p`, "-c:v", "libx264", "-preset", "medium", "-crf", "14", "-g", "15", "-movflags", "+faststart", out];
 /** One hook on one clip, start to finish: the opening rendered, the take made and checked (once more if refused), the
  *  sound, the whole clip rendered again, a new library file beside the clip. Throws a ClipHookError with the plain
  *  reason when it cannot be made; charges nothing itself. */
@@ -259,13 +339,20 @@ export async function makeHook(sb: SupabaseClient, deps: HookDeps, c: MakeCtx): 
       return facts;
     };
 
-    // 1. the clip's first seconds as the viewer sees them, without captions, at the size the engine works at
+    // 1. the clip's first seconds as the viewer sees them, without captions, at the size the engine works at.
+    // The opening must be S seconds to the frame: the engine refuses anything shorter at once, with a bare "Generation
+    // failed" (HOOK_OPENING above says how it came out a frame short for a third of all clips). So the window is cut a
+    // little longer than the opening, the opening is its first S seconds, a short window is filled by holding its last
+    // frame, and what comes out is measured before it is sent.
     await renew({ stage: "preparing", message: "Reading the clip" });
-    const L: EditLayer = { id: "hook", tool: "restyle" as any, lane: 1e9, from: 0, to: S, gen: { take: null, versions: [] } };
+    const L: EditLayer = { id: "hook", tool: "restyle" as any, lane: 1e9, from: 0, to: windowSeconds(S, clip.seconds), gen: { take: null, versions: [] } };
     const w = windowDoc(comp, L), facts = await factsFor(w), win = join(dir, "window.mp4"), baseFile = join(dir, "base.mp4");
     await run(compositionArgs({ ...w, media: comp.media }, facts, win, { level: -16 }).args, 3 * 60_000);
     const size = sendSize(comp.canvas.w, comp.canvas.h);
-    await run(["-v", "error", "-nostdin", "-y", "-i", win, "-t", String(S), "-an", "-vf", `fps=30,scale=${size.w}:${size.h}:flags=lanczos,setsar=1,format=yuv420p`, "-c:v", "libx264", "-preset", "medium", "-crf", "14", "-g", "15", "-movflags", "+faststart", baseFile], 2 * 60_000);
+    await run(openingArgs(win, baseFile, S, size), 2 * 60_000);
+    const sent = await (deps.probe ?? probeLocal)(baseFile), sentSeconds = Number(sent.vSeconds) || Number(sent.seconds) || 0;
+    log(`[clip-hook] opening ${JSON.stringify({ job: c.job_id, clip: o.asset_id, seconds: r3(sentSeconds), window: r3(L.to) })}`);
+    if (sentSeconds < S - HOOK_OPENING.slack_s) throw new Error(`clip-hook: the opening came out at ${sentSeconds.toFixed(3)} s, under the ${S} s the engine needs; it was not sent`);
     const cuts = await (deps.cuts ?? sceneCuts)(baseFile, S).catch(() => [] as number[]);
     if (cuts.length) throw new ClipHookError("hook_cut", `This clip changes shot at ${cuts[0].toFixed(1)} s. A hook needs the first ${S} seconds in one shot.`);
 
@@ -281,7 +368,7 @@ export async function makeHook(sb: SupabaseClient, deps: HookDeps, c: MakeCtx): 
         if (![200, 201, 202].includes(r.status) || !r.body?.request_id) throw new RecastError("recast_rejected", `engine ${r.status}: ${JSON.stringify(r.body).slice(0, 200)}`);
         await renew({ request: String(r.body.request_id), attempt, submitted_at: Date.now() });
       }
-      const started = Number(st.submitted_at) || Date.now(); let url: string | null = null;
+      const started = Number(st.submitted_at) || Date.now(); let url: string | null = null, lost: string | null = null;
       for (;;) {
         if (Date.now() - started > MAX_WAIT_MS) throw new RecastError("recast_timeout");
         let q: { status: number; body: any };
@@ -298,8 +385,28 @@ export async function makeHook(sb: SupabaseClient, deps: HookDeps, c: MakeCtx): 
           break;
         }
         if (status === "nsfw") throw new ClipHookError("hook_engine_refused", "The engine refused this clip or this idea. Nothing was charged.", 422);
-        if (["failed", "canceled", "cancelled", "error"].includes(status)) throw new RecastError("recast_failed", JSON.stringify(q.body).slice(0, 200));
+        if (["failed", "canceled", "cancelled", "error"].includes(status)) {
+          // The engine failed the take and gave no reason about the clip ("Generation failed" and nothing else, or its
+          // queue timed out). It does not bill a failed request, and the same take has gone through minutes later
+          // (studio-recast.ts isGenericFailure), so this uses one of the hook's tries instead of ending it. A failure
+          // about our account (balance, key) is not sent again. Dec 8 2026: the first real job from the page lost a
+          // hook to one such failure on its first take (docs/clipping-studio/HOOKS_AFTER.md).
+          const ours = (status === "failed" || status === "error") && failureCode(q.body) === "recast_failed", noReason = ours && isGenericFailure(q.body);
+          if (ours && attempt < HOOK_LIMITS.tries && (noReason || isTransientFailure(q.body))) { lost = noReason ? "engine_failed" : "engine_busy"; break; }
+          // The second take failed with no reason too, as the first did. The outcome says so plainly, and it is logged
+          // with both requests so that a run of these can be looked into (the file we sent first: its frame count).
+          if (noReason && (st.rejected ?? []).includes("engine_failed")) {
+            log(`[clip-hook] engine failed twice ${JSON.stringify({ job: c.job_id, clip: o.asset_id, request: st.request })}`);
+            throw new ClipHookError("hook_engine_twice", HOOK_ENGINE_TWICE, 422);
+          }
+          throw new RecastError("recast_failed", JSON.stringify(q.body).slice(0, 200));
+        }
         await sleep(POLL_MS);
+      }
+      if (lost) {
+        log(`[clip-hook] take lost ${JSON.stringify({ job: c.job_id, clip: o.asset_id, attempt, request: st.request, why: lost })}`);
+        await renew({ request: null, attempt: attempt + 1, rejected: [...(st.rejected ?? []), lost] });
+        continue;
       }
       const take = join(dir, `take-${attempt}.mp4`), dl = await (deps.fetch ?? fetch)(url, { signal: AbortSignal.timeout(300_000) });
       if (!dl.ok) throw new RecastError("recast_bad_output", `download ${dl.status}`, true);
@@ -408,6 +515,7 @@ export function registerClipHook(app: Express, sbFn: () => SupabaseClient, deps:
       res.json({ name: HOOK_NAME, credits: hookCredits("hook", PLANS), seconds: r.seconds, minutes: [m0 + 1, m1 + 2], limits: { event_min: HOOK_LIMITS.event_min, event_max: HOOK_LIMITS.event_max }, scenes: clipHookScenes(env, ready), kinds: clipHookKinds(env, ready) }); } catch (e) { fail(res, e); }
   });
   app.post("/api/studio/clip-hook/ideas", async (req: any, res: any) => {
-    try { const u = await gate(req, res); if (!u) return; res.json(await clipIdeas(sbFn(), deps, u, String(req.body?.asset_id ?? ""), { fresh: req.body?.fresh === true })); } catch (e) { fail(res, e); }
+    try { const u = await gate(req, res); if (!u) return; const kinds = cleanKinds(Array.isArray(req.body?.kinds) ? req.body.kinds.slice(0, 3) : []);
+      res.json(await clipIdeas(sbFn(), deps, u, String(req.body?.asset_id ?? ""), { fresh: req.body?.fresh === true, ...(kinds.length ? { kinds } : {}) })); } catch (e) { fail(res, e); }
   });
 }

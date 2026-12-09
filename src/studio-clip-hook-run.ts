@@ -22,8 +22,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { cleanKinds, isWide, sceneOf, type HookKind, type HookScene } from "./clip-hook-rules.js";
 import { costUsd, credits as hookCredits, routeFor } from "./clip-studio-engines.js";
 import { RecastError } from "./studio-recast.js";
-import type { PlanLike } from "./studio-pricing.js";
-import { ClipHookError, HOOK_LIMITS, HOOK_NAME, clipHookScenes, clipHooksEnabled, clipHooksOpen, clipIdeas, hookRoutes, loadClip, makeHook, roomsReady, screenEvent, type HookDeps, type HookInput, type Ideas } from "./studio-clip-hook.js";
+import { creditValueFloor, type PlanLike } from "./studio-pricing.js";
+import { ClipHookError, HOOK_LIMITS, HOOK_NAME, clipCant, clipTitle, clipHookScenes, clipHooksEnabled, clipHooksOpen, clipIdeas, hookRoutes, keptIdeas, loadClip, makeHook, roomsReady, screenEvent, type HookDeps, type HookInput, type Ideas } from "./studio-clip-hook.js";
 
 type Env = Record<string, string | undefined>;
 export const PACK_ENDPOINT = "clone8/clip-hook-pack";
@@ -68,7 +68,67 @@ export async function attachRunHooks(q: { credits: number; options: any }, raw: 
 // ---------------------------------------------------------------------------------------------------
 // The hand-over at the end of a Clips run
 // ---------------------------------------------------------------------------------------------------
-export type Pack = { run: string; collection_id: string | null; clips: string[]; count: number; mode: RunHooks["mode"]; kind?: HookKind; kinds?: HookKind[]; event?: string; sound?: string; per_hook: number };
+export type Pack = { /** the Clips run that asked for it; "" when the person started it on the Viral Hook page */ run: string; from?: "page"; collection_id: string | null; clips: string[]; count: number; mode: RunHooks["mode"]; kind?: HookKind; kinds?: HookKind[];
+  /** the page: the hook chosen for a clip (clips not named here get the one that fits best: Surprise me) */ picks?: Record<string, HookKind>;
+  /** the page: a clip's hook in the person's own words ("Write your own"), as it came out of the screen. Owner, Dec 8
+   *  2026: "what happened to the option to make their own hook" (it had been left behind on the Find clips form). */ events?: Record<string, { event: string; sound: string }>;
+  event?: string; sound?: string; per_hook: number };
+/** A typed idea is a far event (the screen only passes those), so it needs open sky. Said before the price where we
+ *  already know the clip is indoors, and on the clip's outcome where we find out while making it. */
+export const OWN_NEEDS_SKY = "Your own idea needs open sky, and this clip is indoors. Pick one of the hooks for this clip instead.";
+
+// ---------------------------------------------------------------------------------------------------
+// The Viral Hook page (owner, Dec 7 2026: hooks leave the Find clips form; a page of its own where the person picks
+// clips from any run and a hook per clip; docs/clipping-studio/HOOKS_AFTER.md)
+// ---------------------------------------------------------------------------------------------------
+export const PACK_MAX = 10;
+/** Which of these clips can take a hook, and for the others why not: read from what is stored (no look, no cost). */
+export async function clipsCan(sb: SupabaseClient, u: string, ids: unknown): Promise<Record<string, { ok: true } | { ok: false; code: string; why: string }>> {
+  const list = [...new Set((Array.isArray(ids) ? ids : []).map(String).filter((x) => UUID.test(x)))].slice(0, 80), out: Record<string, any> = {};
+  if (!list.length) return out;
+  const [a, p] = await Promise.all([
+    sb.from("studio_assets").select("id,kind,status,object_key,probe").eq("user_id", u).in("id", list),
+    sb.from("studio_projects").select("asset_id,source_key,source_expires_at").eq("user_id", u).in("asset_id", list)]);
+  if (a.error) throw a.error; if (p.error) throw p.error;
+  const assets = new Map((a.data ?? []).map((r: any) => [r.id, r])), projects = new Map((p.data ?? []).map((r: any) => [r.asset_id, r]));
+  for (const id of list) { const no = clipCant(assets.get(id), projects.get(id)); out[id] = no ? { ok: false, code: no.code, why: no.message } : { ok: true }; }
+  return out;
+}
+/** The price of hooks on the clips a person chose, with the hook chosen for each, and the job's options. One hold of
+ *  clips x price; only hooks that are made are charged (runClipHookPack). Throws the plain reason, charging nothing,
+ *  when a clip cannot take a hook or a hook cannot be made here. */
+export async function quoteClipHookPack(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env; deps?: HookDeps }) {
+  const env = o.env ?? process.env, deps: HookDeps = { env, ...(o.deps ?? {}) };
+  if (!clipHooksEnabled(env) || (!clipHooksOpen(env) && !o.admin)) throw new ClipHookError("hook_unknown", "That is not available yet", 404);
+  const list: any[] = Array.isArray(raw?.items) ? raw.items : [];
+  if (!list.length) throw new ClipHookError("hook_bad_request", "Choose at least one clip");
+  if (list.length > 4 * PACK_MAX) throw new ClipHookError("hook_bad_request", `Up to ${PACK_MAX} clips at a time`);
+  const scenes = clipHookScenes(env, await roomsReady(deps, env)), clips: string[] = [], picks: Record<string, HookKind> = {}, events: Record<string, { event: string; sound: string }> = {};
+  const kept = (deps as any).kept ?? keptIdeas;
+  for (const it of list) {
+    const clip = await loadClip(sb, u, it?.asset_id);   // (its own clip, ready, its recording kept, long enough, one shot at the start: or the plain reason)
+    if (clips.includes(clip.asset.id)) continue;       // (the same clip twice is one hook)
+    if (clips.length >= PACK_MAX) throw new ClipHookError("hook_bad_request", `Up to ${PACK_MAX} clips at a time`);
+    // their own words for this clip: through the screen here too (the page checks as they type; the price never
+    // trusts that), and refused before any price on a clip we have already seen is indoors
+    if (typeof it?.event === "string" && it.event.trim()) {
+      const ev = await screenEvent(deps, it.event, u);
+      const seen: Ideas | null = await kept(sb, deps, u, clip.asset.id).catch(() => null);
+      if (seen?.scene === "room") throw new ClipHookError("hook_no_sky", OWN_NEEDS_SKY);
+      events[clip.asset.id] = ev;
+    } else if (it?.kind != null && it.kind !== "surprise") {
+      const k = cleanKinds([it.kind], scenes)[0];
+      if (!k) throw new ClipHookError("hook_bad_request", "One of those hooks cannot be made yet. Pick another, or let us choose.");
+      picks[clip.asset.id] = k;
+    }
+    clips.push(clip.asset.id);
+  }
+  const count = clips.length, per = hookCredits("hook", plans), r = routeFor("hook"), usd = Math.round(costUsd("hook") * count * 10000) / 10000;
+  const pack: Pack = { run: "", from: "page", collection_id: null, clips, count, mode: "surprise", ...(Object.keys(picks).length ? { picks } : {}), ...(Object.keys(events).length ? { events } : {}), per_hook: per };
+  return { tool: "instrument" as const, credits: count * per,
+    options: { endpoint: PACK_ENDPOINT, clip_hook_pack: pack, look_title: `${HOOK_NAME}s · ${count} ${count === 1 ? "clip" : "clips"}`, usd, cost_usd: usd, priced_by: "table" as const, units: count * r.seconds, output: "video" as const, params: {}, inputs: {} },
+    summary: `${count} ${count === 1 ? "hook" : "hooks"} · ${per} credits each · only hooks that are made are charged`, floor: creditValueFloor(plans) };
+}
 /** Called once the run is completed and charged. Creates the pack job (its own hold), or says on the run why no
  *  hooks will be added. Never throws: the run is finished whatever happens here. */
 export async function startRunHooks(sb: SupabaseClient, deps: { env?: Env; log?: (l: string) => void }, run: { job: { id: string; user_id: string; options: any }; made: Array<{ rank: number; asset_id: string; seconds: number }>; collection_id?: string | null }): Promise<{ started: boolean; job_id?: string; reason?: string }> {
@@ -102,7 +162,7 @@ type Job = { id: string; user_id: string; tool: string; lease_token: string; opt
 type Hooks = { renew: (p: Record<string, any>) => Promise<void>; fail: (code: string, retry: boolean, detail?: unknown) => Promise<string>; hf: (path: string, init?: RequestInit & { idempotency?: string }) => Promise<{ status: number; body: any }> };
 export type PackItem = { asset_id: string; state: "made" | "skipped" | "failed"; why?: string; kind?: HookKind | "own"; /** what the clip was found to be */ scene?: HookScene; title?: string; out?: string; output?: Record<string, any>; /** the template asked for did not fit, this one was used */ swapped?: boolean };
 /** A hook that was tried and did not come out is "failed"; every other plain reason is a clip that did not fit. */
-const TRIED = new Set(["hook_take_rejected", "hook_engine_refused"]);
+const TRIED = new Set(["hook_take_rejected", "hook_engine_refused", "hook_engine_twice"]);
 
 /** Which event this clip gets, or null when nothing fits it.
  *  The writer has already looked at the clip and said what it is (`ideas.scene`); only hooks of THAT scene are in
@@ -134,9 +194,15 @@ export function packWords(items: PackItem[], count: number): string {
 }
 
 /** The pack's three outside steps can be replaced (tests): the look, the clip, the making of one hook. */
-export type PackDeps = HookDeps & { ideas?: typeof clipIdeas; load?: typeof loadClip; make?: typeof makeHook };
+export type PackDeps = HookDeps & { ideas?: typeof clipIdeas; kept?: typeof keptIdeas; load?: typeof loadClip; make?: typeof makeHook; /** a clip's name, for a clip that was never loaded */ name?: typeof nameOfClip };
+/** A clip's name read on its own, for the outcome of a clip that was left out or failed before it was loaded (the page
+ *  lists every clip by name; Dec 8 2026: a failed one read "A clip"). Never a reason to fail: no name is no name. */
+export async function nameOfClip(sb: SupabaseClient, u: string, assetId: string): Promise<string | undefined> {
+  try { const a = await sb.from("studio_assets").select("name,title:probe->>title").eq("id", assetId).eq("user_id", u).maybeSingle(); return a.data ? clipTitle(a.data as any) : undefined; }
+  catch { return undefined; }
+}
 export async function runClipHookPack(sb: SupabaseClient, deps: PackDeps, job: Job, h: Hooks): Promise<string> {
-  const lookAt = deps.ideas ?? clipIdeas, load = deps.load ?? loadClip, make = deps.make ?? makeHook;
+  const lookAt = deps.ideas ?? clipIdeas, keptLook = deps.kept ?? keptIdeas, load = deps.load ?? loadClip, make = deps.make ?? makeHook, nameOf = deps.name ?? nameOfClip;
   const log = deps.log ?? (() => undefined), u = job.user_id, p: Pack = job.options?.clip_hook_pack, per = Number(p?.per_hook) || 0;
   const st: Record<string, any> = { ...(job.progress ?? {}) };
   const items: PackItem[] = Array.isArray(st.items) ? [...st.items] : [];
@@ -144,6 +210,9 @@ export async function runClipHookPack(sb: SupabaseClient, deps: PackDeps, job: J
   const save = async (q: Record<string, any>) => { Object.assign(st, q); await h.renew(q); };
   const beat = setInterval(() => { h.renew({}).catch(() => undefined); }, 4 * 60_000);
   const madeOf = () => items.filter((i) => i.state === "made");
+  // "hook n of the count asked for": from the page every clip asked for is one hook, so n is the clip's place (a failed
+  // first clip used to leave the second one reading "hook 1 of 2"); a run has spare clips, so there n counts the hooks made
+  const nth = (made: number) => (p?.from === "page" ? Math.min(items.length + 1, Number(p.count) || 1) : made + 1);
   const settle = async () => {
     const made = madeOf(), charged = Math.min(job.credits_reserved, made.length * per), words = packWords(items, p.count);
     await save({ stage: "done", message: words, done: made.length, total: p.count, items, cur: null, charged });
@@ -151,7 +220,7 @@ export async function runClipHookPack(sb: SupabaseClient, deps: PackDeps, job: J
     return done.error ? "completion_unconfirmed" : "done";
   };
   try {
-    if (!p?.run || !Array.isArray(p.clips) || !p.count || !per) throw new ClipHookError("hook_bad_request", "The hooks' request is incomplete");
+    if ((!p?.run && p?.from !== "page") || !Array.isArray(p.clips) || !p.count || !per) throw new ClipHookError("hook_bad_request", "The hooks' request is incomplete");
     for (const assetId of p.clips) {
       const made = madeOf().length;
       if (made >= p.count) break;
@@ -161,29 +230,39 @@ export async function runClipHookPack(sb: SupabaseClient, deps: PackDeps, job: J
       let item: PackItem = { asset_id: assetId, state: "skipped" }; let seen: HookScene | undefined;
       try {
         if (!resuming) {
-          await save({ stage: "choosing", message: `Looking at the clip · hook ${made + 1} of ${p.count}`, done: made, total: p.count });
-          looks++;
+          await save({ stage: "choosing", message: `Looking at the clip · hook ${nth(made)} of ${p.count}`, done: made, total: p.count });
           // the writer looks at the clip, says whether it is outdoors or indoors, and only offers hooks of that scene
-          const picks = p.mode === "kind" ? (p.kinds?.length ? p.kinds : p.kind ? [p.kind] : undefined) : undefined;
-          const ideas = await lookAt(sb, deps, u, assetId, { run: true, ...(picks ? { kinds: picks } : {}) });
+          // (the page: the hook chosen for THIS clip; a run: the hooks picked for all of them)
+          const typed = p.events?.[assetId], own = typed ? undefined : p.picks?.[assetId];
+          const picks = own ? [own] : p.mode === "kind" ? (p.kinds?.length ? p.kinds : p.kind ? [p.kind] : undefined) : undefined;
+          // a hook picked on the page from the look it showed: that look is used as it is (the event made is the one
+          // shown, and the look is not paid for twice); only a pick the look did not hold is looked at again
+          // (their own words: the look is only asked where the sky is, so any look the page kept will do)
+          const shown = own || typed ? await keptLook(sb, deps, u, assetId).catch(() => null) : null;
+          const reuse = typed ? !!shown : !!shown?.candidate && shown.ideas.some((i) => i.kind === own);
+          if (!reuse) looks++;
+          const ideas = reuse ? shown! : await lookAt(sb, deps, u, assetId, { run: true, ...(picks ? { kinds: picks } : {}) });
           seen = ideas.scene ?? undefined;
-          if (!ideas.candidate) throw new ClipHookError("hook_no_sky", picks ? "none of the hooks you picked fits this clip" : "nothing in the first 3 seconds a hook fits (no open sky, no steady room)");
+          if (typed && ideas.scene === "room") throw new ClipHookError("hook_no_sky", OWN_NEEDS_SKY);
+          if (typed && (!ideas.candidate || ideas.scene !== "sky")) throw new ClipHookError("hook_no_sky", "your own idea needs open sky in the first 3 seconds, and this clip has none");
+          if (!ideas.candidate) throw new ClipHookError("hook_no_sky", own ? "the hook you picked does not fit this clip" : picks ? "none of the hooks you picked fits this clip" : "nothing in the first 3 seconds a hook fits (no open sky, no steady room)");
           if (p.mode === "own" && ideas.scene !== "sky") throw new ClipHookError("hook_no_sky", "your own idea needs open sky, and this clip is indoors");
-          const pick = chooseEvent(p, ideas, items.map((i) => i.kind));
-          if (!pick) throw new ClipHookError("hook_no_sky", picks ? "none of the hooks you picked fits this clip" : "no hook fits this clip");
+          const pick = typed ? { event: typed.event, sound: typed.sound || "a distant rumble, far away", kind: "own" as const, swapped: false } : chooseEvent(own ? { mode: "kind", kinds: [own] } : p, ideas, items.map((i) => i.kind));
+          if (!pick) throw new ClipHookError("hook_no_sky", own ? "the hook you picked does not fit this clip" : picks ? "none of the hooks you picked fits this clip" : "no hook fits this clip");
           const clip = await load(sb, u, assetId);
-          const input: HookInput = { asset_id: clip.asset.id, project_id: clip.project.id, event: pick.event, sound: pick.sound, zone: ideas.zone, title: clip.title, from_ideas: p.mode !== "own", scene: ideas.scene ?? "sky", ...(pick.kind !== "own" && isWide(pick.kind) ? { wide: true } : {}) };
+          const input: HookInput = { asset_id: clip.asset.id, project_id: clip.project.id, event: pick.event, sound: pick.sound, zone: ideas.zone, title: clip.title, from_ideas: !typed && p.mode !== "own", scene: ideas.scene ?? "sky", ...(pick.kind !== "own" && isWide(pick.kind) ? { wide: true } : {}) };
           cur = { asset_id: assetId, input, kind: pick.kind, swapped: pick.swapped, scene: ideas.scene ?? "sky" };
           await save({ looks, cur });
         }
-        const c = cur!, n = made + 1;
+        const c = cur!, n = nth(made);
         const out = await make(sb, deps, { user: u, job_id: job.id, created_at: job.created_at, base: `${u}/${job.id}/${job.lease_token}/${assetId}`, idem: `${job.id}-${assetId.slice(0, 8)}`, input: c.input, st: c,
           renew: async (q) => { const { stage, message, ...rest } = q; Object.assign(c, rest); await save({ ...(stage ? { stage } : {}), ...(message ? { message: `${message} · hook ${n} of ${p.count}` } : {}), cur: c }); }, hf: h.hf });
         item = { asset_id: assetId, state: "made", kind: c.kind, ...(c.scene ? { scene: c.scene } : {}), title: c.input.title, out: out.asset_id, output: out.output, ...(c.swapped ? { swapped: true } : {}) };
       } catch (e: any) {
         if (e instanceof RecastError && (e.code === "lease_lost" || e.retry)) throw e; // (an outage: the whole job is tried again, and picks up here)
         const plain = e instanceof ClipHookError;
-        item = { asset_id: assetId, state: plain && !TRIED.has(e.code) ? "skipped" : "failed", why: plain ? e.message : "something went wrong on our side", ...(cur?.kind ? { kind: cur.kind } : {}), ...(cur?.scene ?? seen ? { scene: cur?.scene ?? seen } : {}) };
+        const title = cur?.asset_id === assetId && cur?.input?.title ? String(cur.input.title) : await nameOf(sb, u, assetId);
+        item = { asset_id: assetId, state: plain && !TRIED.has(e.code) ? "skipped" : "failed", why: plain ? e.message : "something went wrong on our side", ...(cur?.kind ? { kind: cur.kind } : {}), ...(cur?.scene ?? seen ? { scene: cur?.scene ?? seen } : {}), ...(title ? { title } : {}) };
         log(`[clip-hook] pack ${job.id} clip ${assetId}: ${item.state} ${JSON.stringify({ code: e?.code ?? "error", detail: String(e?.message ?? e).slice(0, 200) })}`);
       }
       items.push(item); cur = null;
@@ -227,6 +306,10 @@ export function registerClipHookRun(app: Express, sbFn: () => SupabaseClient, de
       try { await screenEvent(deps, String(req.body?.event ?? ""), u); res.json({ allowed: true }); }
       catch (e: any) { if (e instanceof ClipHookError && (e.code === "hook_refused" || e.code === "hook_event_required")) res.json({ allowed: false, reason: e.message }); else throw e; }
     } catch (e) { fail(res, e); }
+  });
+  // the Viral Hook page: which of a run's clips can take a hook (free, nothing is looked at)
+  app.post("/api/studio/clip-hook/can", async (req: any, res: any) => {
+    try { const u = await gate(req, res); if (!u) return; res.json({ clips: await clipsCan(sbFn(), u, req.body?.asset_ids) }); } catch (e) { fail(res, e); }
   });
   app.get("/api/studio/clip-hook/run", async (req: any, res: any) => {
     try { const u = await gate(req, res); if (!u) return; res.json(await runHooksStatus(sbFn(), u, String(req.query?.job ?? ""))); } catch (e) { fail(res, e); }

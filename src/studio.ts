@@ -34,6 +34,7 @@ import { quoteDramaJoin, quoteDramaScene } from "./studio-drama-studio.js";
 import { ClipHookError, quoteClipHook } from "./studio-clip-hook.js";
 import { DramaError } from "./studio-drama.js";
 import { characterQuoteRequest, shopPrice, shopQuoteRequest, shopStudioEnabled, shopStudioOpen, ShopStudioError } from "./studio-tiktok-shop.js";
+import { storiesOffered, storyExtraCredits } from "./studio-product-ads.js";
 import { LookError } from "./studio-product-looks.js";
 import { randomUUID } from "node:crypto";
 import { receiptFromEvent, sendReceipt } from "./studio-receipts.js";
@@ -1365,12 +1366,15 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       if (body?.options?.drama_scene != null) return (await quoteDramaScene(sb, u, body.options.drama_scene, PLANS, { admin: !!o.owner, env })) as any;
       if (body?.options?.drama_join != null) return (await quoteDramaJoin(sb, u, body.options.drama_join, { admin: !!o.owner, env })) as any;
       if (body?.options?.clip_hook != null) return (await quoteClipHook(sb, u, body.options.clip_hook, PLANS, { admin: !!o.owner, env })) as any; // clip hooks (studio-clip-hook.ts)
+      if (body?.options?.clip_hook_pack != null) return (await (await import("./studio-clip-hook-run.js")).quoteClipHookPack(sb, u, body.options.clip_hook_pack, PLANS, { admin: !!o.owner, env })) as any; // hooks on chosen clips, the Viral Hook page (studio-clip-hook-run.ts)
       // a product look (studio-product-looks.ts) or a hook (studio-hooks.ts): the same path, the recipe joins at run time
       // a TikTok Shop video (studio-tiktok-shop.ts): the plan's variant becomes our prompt on the server
       if (body?.options?.shop != null) {
         if (!shopStudioEnabled(env) || (!shopStudioOpen(env) && !o.owner)) throw new StudioError("tool_unknown", "That tool is not offered", 404);
+        if (body.options.shop?.format === "story" && !storiesOffered(env, !!o.owner)) throw new StudioError("tool_unknown", "That tool is not offered", 404); // studio-product-ads.ts
         const l = await shopQuoteRequest(sb, u, body.options, { env, log });
         const q: InstrumentQuote = await quoteInstrument({ env, log }, PLANS, l.req, resolveAssets(sb, u), { preview: true });
+        if (l.run.format === "story") q.credits += storyExtraCredits(PLANS, l.run.seconds); // the story's music bed
         const { params: _full, ...rest } = q.options;
         q.options = { ...rest, ...l.keep } as any;
         // a video made without the reference after a refusal costs the person what one without it costs (never more)

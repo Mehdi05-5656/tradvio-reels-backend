@@ -31,6 +31,7 @@ import { presetChoices, withRecipe, type Preset } from "./studio-presets.js";
 import { withLookRecipe } from "./studio-product-looks.js";
 import { finishLookVideo } from "./studio-products.js";
 import { checkShopSpeech, finishShopVideo } from "./studio-tiktok-shop.js";
+import { finishStoryForJob } from "./studio-product-ads.js";
 import { checkShopFaces } from "./studio-shop-reference.js";
 import { addHookVoice, hookStillRecipe, restoreHookVoice, withHookRecipe } from "./studio-hooks.js";
 import { runAdJob } from "./studio-ads.js";
@@ -313,6 +314,7 @@ export type InstrumentDeps = { fetch?: typeof fetch; env?: Record<string, string
   finishLook?: (sb: any, deps: any, job: any, file: string, seconds: number) => Promise<{ ok: boolean | null; problem?: string | null; sound?: boolean }>;
   hookVoice?: (sb: any, deps: any, job: any, body: Record<string, any>) => Promise<void>;
   finishShop?: (deps: any, job: any, file: string, seconds: number) => Promise<boolean>;
+  finishStory?: (sb: any, deps: any, job: any, file: string, seconds: number) => Promise<{ seconds: number } | null>;
   shopSpeech?: (deps: any, job: any, file: string, seconds: number) => Promise<{ ok: boolean; heard: string; fixed?: string | null } | null>;
   shopFaces?: (deps: any, videoUrl: string, userId: string) => Promise<{ ok: boolean; inset: boolean; problem: string } | null>;
   restoreVoice?: (sb: any, deps: any, job: any, file: string) => Promise<unknown>;
@@ -628,7 +630,10 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
           // the words heard against the plan: stray speech in a silent video is replaced, drifted words are not charged
           const words = await (deps.shopSpeech ?? checkShopSpeech)(deps, job, file, seconds);
           lookChecks.push(words && !words.ok ? { ok: false, problem: "The words came out different from the plan", sound: check.sound } : { ...check, ...(words?.fixed ? { words: words.fixed } : {}) } as any);
-          await (deps.finishShop ?? finishShopVideo)(deps, job, file, seconds); bytes = await readFile(file);
+          // a "Caught on camera" story finishes with its own overlay, music and real-shot labels (studio-product-ads.ts)
+          if (o.shop.variant?.story) { const f = await (deps.finishStory ?? finishStoryForJob)(sb, deps, job, file, seconds); if (f) seconds = f.seconds; }
+          else await (deps.finishShop ?? finishShopVideo)(deps, job, file, seconds);
+          bytes = await readFile(file);
         }
         // an Editing Studios take that came back a little short or long (Seedance gives 4.71 s for 5.0 s): stretched to
         // exactly its range, so the edit never ends early and shows the picture under it

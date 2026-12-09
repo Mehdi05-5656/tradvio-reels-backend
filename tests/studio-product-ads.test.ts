@@ -1,0 +1,145 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { cleanShots, cleanStory, compileStoryPrompt, noEmoji, keepEmoji, layoutCaption, storyOverlay, emojiCode, STORY_EMOJI, planStories, realSpans, shotsToDrop, storiesOffered, storyExtraCredits, storyMusicUsd, storyOverlayAss, STORY_FORMAT, STORY_SYSTEM, labelShots, type RealShot } from "../src/studio-product-ads.js";
+import { cleanRun, formatById, SHOP_FORMATS } from "../src/studio-tiktok-shop.js";
+import { MAX_PROMPT } from "../src/studio-instruments.js";
+import { creditValueFloor } from "../src/studio-pricing.js";
+import { PLANS } from "../src/studio.js";
+
+const facts = { name: "AMIR motion night light", category: "home", colour: "white", label_text: null, line: "A small square stick-on LED light that switches on when it senses motion in the dark.", use: "stuck on a hallway or stair wall; turns on only in the dark when someone walks by, off after about 20 s" } as any;
+const raw = {
+  title: "Night hallway fall", person: "an elderly woman in her late 70s, short grey hair, light blue nightgown, beige slippers", setting: "an upstairs hallway in a family home",
+  place: "hallway", animal: "", cta: "light", shows: "The lights switch on by themselves when she walks past at night.", music: "soft emotional piano", caption: "No more dark hallways #home", sound: "night room tone, slippers",
+  shots: [
+    { from: 0, to: 3, shot: "Infrared: she leaves her bedroom and at 1.2 s drops to one knee, grabbing the wall.", device: "nightcam", role: "problem", caption: "3 AM. Dark hallway. 😰" },
+    { from: 3, to: 5, shot: "Infrared, low: her hand on the carpet as she gets up.", device: "nightcam", role: "problem", caption: "3 AM. Dark hallway. 😰" },
+    { from: 5, to: 8.5, shot: "Daytime: hands press the light onto the wall; it switches on as a hand passes.", device: "pov", role: "fix", caption: "The fix: stick-on motion lights 💡" },
+    { from: 8.5, to: 12, shot: "Night: as she steps out, the lights switch on one after another; she walks steadily.", device: "homecam", role: "payoff", caption: "Every step lit, all night ✨" },
+    { from: 12, to: 15, shot: "Low: her slippers pass the glowing lights to the bathroom door.", device: "phone", role: "payoff", caption: "Every step lit, all night ✨" },
+  ],
+};
+
+test("the story format: its own entry, admins only while enabled, never in the ranked list", () => {
+  assert.equal(formatById("story"), STORY_FORMAT);
+  assert.equal(STORY_FORMAT.needs_source, false); assert.equal(STORY_FORMAT.default_seconds, 15);
+  assert.ok(!SHOP_FORMATS.some((f) => f.id === "story"), "kept out of SHOP_FORMATS so the ranker and the open list never see it");
+  assert.equal(storiesOffered({}, true), false);
+  assert.equal(storiesOffered({ STUDIO_PRODUCT_ADS_ENABLED: "true" }, false), false);
+  assert.equal(storiesOffered({ STUDIO_PRODUCT_ADS_ENABLED: "true" }, true), true);
+  assert.equal(storiesOffered({ STUDIO_PRODUCT_ADS_OPEN: "true" }, false), true);
+});
+
+test("a planned story is cleaned: no emoji, keyword in capitals, shots cover the length, the run keeps it", () => {
+  const v = cleanStory(raw, 15);
+  assert.equal(v.story.cta, "LIGHT"); assert.equal(v.story.place, "HALLWAY"); assert.equal(v.story.animal, null);
+  assert.equal(v.story.shots[0].caption, "3 AM. Dark hallway. 😰", "emoji from the drawable set are kept");
+  assert.equal(v.story.shots.at(-1)!.to, 15); assert.equal(v.line, null);
+  assert.deepEqual(v.beats.map((b) => b.from), [0, 3, 5, 8.5, 12]);
+  // a bad keyword is dropped; unknown devices fall back to a phone
+  assert.equal(cleanStory({ ...raw, cta: "comment below!!" }, 15).story.cta, null);
+  assert.equal(cleanShots([{ from: 0, to: 15, shot: "x", device: "drone", role: "?", caption: "a" }], 15)[0].device, "phone");
+  const run = cleanRun({ product: "6a6f6a6f-6a6f-4a6f-8a6f-6a6f6a6f6a6f", format: "story", quality: "standard", seconds: 15, variant: v });
+  assert.equal((run.variant as any).story.cta, "LIGHT");
+  assert.equal(noEmoji("Found her 🥹 right away 🐈‍⬛"), "Found her right away");
+});
+
+test("the story prompt: devices described, the product absent before its reveal, within the limit, no text asked for", () => {
+  const v = cleanStory(raw, 15);
+  const p = compileStoryPrompt(v, facts, 15, { cast: false, refs: 2 });
+  assert.ok(p.length <= MAX_PROMPT, `${p.length}`);
+  assert.match(p, /infrared night vision/); assert.match(p, /not seen or not in use before its reveal/);
+  assert.match(p, /0\.0-3\.0s \(nightcam\)/); assert.match(p, /No text of any kind in the picture/);
+  // long plans are shortened, never cut past the limit
+  const long = cleanStory({ ...raw, person: "x ".repeat(400), shots: raw.shots.map((s) => ({ ...s, shot: `${s.shot} `.repeat(6) })) }, 15);
+  assert.ok(compileStoryPrompt(long, facts, 15, { cast: true, refs: 3 }).length <= MAX_PROMPT);
+});
+
+test("real shots come from measured cuts; tiny slivers merge; a short wrong-product shot is dropped", () => {
+  assert.deepEqual(realSpans([3.0, 4.958, 5.083, 8.917], 15).map((s) => [s.from, s.to]), [[0, 3], [3, 5.083], [5.083, 8.917], [8.917, 15]]);
+  assert.deepEqual(realSpans([], 12), [{ from: 0, to: 12 }]);
+  const shots: RealShot[] = [{ from: 0, to: 4.96, plan: 1, product: "absent" }, { from: 4.96, to: 5.42, plan: 3, product: "wrong" }, { from: 5.42, to: 15, plan: 3, product: "right" }];
+  assert.deepEqual(shotsToDrop(shots).map((s) => s.from), [4.96]);
+  assert.deepEqual(shotsToDrop([{ from: 0, to: 0.4, plan: 1, product: "wrong" }]), [], "the opening is never dropped");
+});
+
+test("the overlay: captions on the real shots (merged when the same), the keyword at the end, HUDs with a ticking clock", () => {
+  const v = cleanStory(raw, 15);
+  const shots: RealShot[] = [{ from: 0, to: 2.6, plan: 1, product: "absent" }, { from: 2.6, to: 4.9, plan: 2, product: "absent" }, { from: 4.9, to: 8.2, plan: 3, product: "right" }, { from: 8.2, to: 11.4, plan: 4, product: "right" }, { from: 11.4, to: 15, plan: 5, product: "right" }];
+  const ass = storyOverlayAss(v.story, shots, 15, { label: false, now: new Date(2026, 11, 8, 19, 0, 0) });
+  const caps = ass.split("\n").filter((l) => l.includes(",Cap,"));
+  assert.match(caps[0], /^Dialogue: 2,0:00:00\.00,0:00:04\.90,Cap,,0,0,0,,\{\\an7\\pos\(\d+,300\)\}3 AM\. Dark hallway\. \{\\alpha&HFF&\\p1\}m 0 0 l \d+ 0/, "two night shots with the same words are one caption, cut on the real cut; the emoji's room is kept");
+  assert.ok(caps.some((l) => l.startsWith("Dialogue: 2,0:00:08.20,0:00:13.20,Cap") && l.includes("Every step lit, all night")), "the last two shots share a caption until the keyword");
+  assert.match(caps.at(-1)!, /^Dialogue: 2,0:00:13\.20,0:00:15\.00,Cap,.*Comment "LIGHT" for the link/);
+  const ov = storyOverlay(v.story, shots, 15, { label: false, now: new Date(2026, 11, 8, 19, 0, 0) });
+  assert.deepEqual(ov.emoji.map((e) => [e.file, e.from, e.to]), [["1f630", 0, 4.9], ["1f4a1", 4.9, 8.2], ["2728", 8.2, 13.2], ["1f517", 13.2, 15]]);
+  const clock = ass.split("\n").filter((l) => l.includes(",Clock,"));
+  assert.equal(clock.length, 6, "one clock line per started second of each night-camera shot (0-2.6 s, 2.6-4.9 s)");
+  assert.match(clock[0], /12\/08\/2026  02:13:52 AM$/); assert.match(clock[1], /02:13:53 AM$/);
+  assert.ok(ass.includes("REC") && ass.includes("HALLWAY"));
+  const cam = ass.split("\n").find((l) => l.includes(",CamClock,") && l.startsWith("Dialogue: 1,0:00:08.20"));
+  assert.ok(cam, "the home-cam shot gets its own clock"); assert.match(cam!, / 0[2-4]:\d\d:\d\d$/, "at night, because the story has a night camera");
+  assert.ok(!ass.includes("AI-generated")); assert.ok(storyOverlayAss(v.story, shots, 15, { label: true, now: new Date() }).includes("AI-generated"));
+});
+
+test("a story's extras (music, a sound bed, Claude) are priced in: the first live story's real cost clears the 50 % floor", async () => {
+  assert.equal(storyMusicUsd(15), 0.0375);
+  const floor = creditValueFloor(PLANS);
+  const { shopPrice, qualityById } = await import("../src/studio-tiktok-shop.js");
+  const seedance = shopPrice(PLANS, qualityById("standard"), 15, false, {}).credits;
+  const total = seedance + storyExtraCredits(PLANS, 15);
+  assert.equal(total, 348, "owner's yes, Dec 8 2026");
+  // job 08b7dc3d booked $2.7857 (Seedance 2.6025, bed 0.0995, music 0.0377, Claude 0.0459)
+  const margin = 1 - 2.7857 / (total * floor);
+  assert.ok(margin >= 0.5, `margin ${margin}`);
+});
+
+test("the planner asks for stories with the formula's rules and returns cleaned variants", async () => {
+  let body: any = null;
+  const out = await planStories({ env: {}, claude: async (b: any) => { body = b; return { variants: [raw, { ...raw, title: "Second" }] }; } },
+    { facts, seconds: 15, count: 2, notes: null, keyword: "glow", photo: null }, "u1");
+  assert.equal(out.variants.length, 2); assert.equal(out.variants[0].story.cta, "GLOW", "the seller's keyword wins");
+  assert.match(STORY_SYSTEM, /absent, off or unused before its reveal/); assert.match(STORY_SYSTEM, /No children or babies on screen/);
+  assert.match(body.messages[0].content.at(-1).text, /chapters voice/);
+});
+
+test("shot labels fall back to time overlap when there is no key", async () => {
+  const v = cleanStory(raw, 15);
+  const got = await labelShots({ env: {} }, { id: "j" }, "/nope.mp4", [{ from: 0, to: 2.8 }, { from: 2.8, to: 6 }, { from: 6, to: 15 }], v.story, null);
+  assert.deepEqual(got.map((s) => s.plan), [1, 2, 4]);
+});
+
+test("captions: only drawable emoji, at most two; lines wrapped and centred; every emoji has its picture", async () => {
+  assert.equal(keepEmoji("Found her 🦄 right away 🥹 😭 😍"), "Found her right away 🥹 😭");
+  assert.equal(keepEmoji("Safe ❤️"), "Safe ❤️");
+  const one = layoutCaption("The fix: stick-on motion lights 💡");
+  assert.equal(one.lines.length, 1); assert.ok(Math.abs(one.lines[0].x + one.lines[0].width / 2 - 540) <= 1, "centred");
+  const two = layoutCaption("My dad fell and was left alone in the bathroom for 5 hours 😭");
+  assert.equal(two.lines.length, 2); assert.ok(two.lines.every((l) => l.width <= 900)); assert.equal(two.lines[1].y - two.lines[0].y, 66);
+  const em = two.lines[1].parts.find((p) => "emoji" in p) as any;
+  assert.equal(em.emoji, "1f62d"); assert.ok(em.x > two.lines[1].x && em.x < two.lines[1].x + two.lines[1].width);
+  // libass calibration (Dec 8 2026, ffmpeg 5): "Every step lit, all night" inks 502 px wide at size 66
+  const cal = layoutCaption("Every step lit, all night");
+  assert.ok(Math.abs(cal.lines[0].width - 505) <= 6, `${cal.lines[0].width}`);
+  const { existsSync } = await import("node:fs");
+  for (const e of STORY_EMOJI) assert.ok(existsSync(`assets/emoji/${emojiCode(e)}.png`), e);
+});
+
+test("live job 08b7dc3d: the hook caption opens even when the first shot is labelled as shot 2; a comment caption is left to the keyword line", () => {
+  const v = cleanStory({ ...raw, shots: [...raw.shots.slice(0, 4), { from: 12, to: 15, shot: "She plays.", device: "homecam", role: "payoff", caption: "Comment LIGHT 🐾" }] }, 15);
+  const shots: RealShot[] = [{ from: 0, to: 4.04, plan: 2, product: "right" }, { from: 4.04, to: 8.75, plan: 3, product: "right" }, { from: 8.75, to: 13.08, plan: 4, product: "right" }, { from: 13.08, to: 15, plan: 5, product: "right" }];
+  const caps = storyOverlayAss(v.story, shots, 15, { label: false, now: new Date() }).split("\n").filter((l) => l.includes(",Cap,"));
+  assert.ok(caps[0].startsWith("Dialogue: 2,0:00:00.00,0:00:04.04,Cap") && caps[0].includes("3 AM. Dark hallway."));
+  assert.equal(caps.filter((l) => /Comment/.test(l)).length, 1, "one comment line only");
+  assert.match(caps.at(-1)!, /^Dialogue: 2,0:00:13\.08,0:00:15\.00,Cap,.*Comment "LIGHT" for the link/, "the keyword line takes the comment shot's place");
+});
+
+test("live job 5105b84e: captions and their emoji change on the same frame (times rounded down to hundredths)", () => {
+  const v = cleanStory(raw, 15);
+  const shots: RealShot[] = [{ from: 0, to: 4.9, plan: 1, product: "absent" }, { from: 4.9, to: 11.2083, plan: 3, product: "right" }, { from: 11.2083, to: 15, plan: 4, product: "right" }];
+  const ov = storyOverlay(v.story, shots, 15, { label: false, now: new Date() });
+  const cap = ov.ass.split("\n").find((l) => l.includes(",Cap,") && l.includes("Every step lit"))!;
+  assert.ok(cap.startsWith("Dialogue: 2,0:00:11.20,"), cap.slice(0, 40));
+  assert.equal(ov.emoji.find((e) => e.file === "2728")!.from, 11.2);
+  const p = compileStoryPrompt(v, facts, 15, { cast: false, refs: 2 });
+  assert.match(p, /No text of any kind in the picture/); assert.ok(p.length <= MAX_PROMPT);
+});

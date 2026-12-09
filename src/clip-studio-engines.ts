@@ -30,9 +30,17 @@ export type Route = { engine: Engine; seconds: number; res: Res;
  *  Dec 7 2026, later: the scene brief (sky, room or neither; clip-hook-rules.ts ideasBrief) is longer than the
  *  three-template one and a look with it was billed $0.0146 on average (19 looks, rooms off; HOOKS_IN_RUN.md section
  *  23). 5 looks = $0.073, the hook $0.7468, and 90 credits would leave 48.4 %. Owner, same day: "Price it at 95"
- *  (the floor needs 93; sold in steps of 5). Set again from the cost ledger after the first 50 real hooks. */
+ *  (the floor needs 93; sold in steps of 5). Set again from the cost ledger after the first 50 real hooks.
+ *  Dec 8 2026, night: MEASURED AGAIN, and the look is dearer than the $0.0146 below. With rooms on, as on live, a
+ *  look was billed $0.0210 on average (4 of the owner's clips), and $0.0241 once the sixteen new outdoor hooks were
+ *  opened to "Surprise me" (owner: "Yes, open them"; the brief went from 8,392 to 13,100 characters). With 5 looks
+ *  that is a hook of $0.779, then $0.794, against the $0.763 that 95 credits cover at the floor: under 50 % by this
+ *  model either way (about 49 %, then 48 %); 100 credits cover it. Owner, the same night, shown those numbers: "Yes,
+ *  100 credits". So `look_usd` is the measured $0.0241 and the price works out at 100 (the floor needs 99; sold in
+ *  steps of 5). The model's other inputs lean the other way (30 % of takes refused is assumed; 1 of 7 was measured
+ *  on right-length openings): set everything again from the cost ledger after the first 50 real hooks. */
 export const ROUTES: Record<ClipTool, Route> = {
-  hook: { engine: "kling_40", seconds: 3, res: "720p", refused_share: 0.3, looks: 5, look_usd: 0.0146, around_usd: 0.0121, round_to: 5 },
+  hook: { engine: "kling_40", seconds: 3, res: "720p", refused_share: 0.3, looks: 5, look_usd: 0.0241, around_usd: 0.0121, round_to: 5 },
 };
 export const routeFor = (tool: ClipTool): Route => ROUTES[tool];
 
