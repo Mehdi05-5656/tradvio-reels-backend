@@ -371,9 +371,11 @@ test("rooms: a room take is never finished without the people's outline, and a h
 });
 
 // ---- the catalog and the scene (Dec 7 2026) ----------------------------------------------------------------
-test("the catalog: 18 hooks, each of one scene, each written so the server's own word filter lets it through", () => {
-  assert.equal(HOOK_CATALOG.length, 18); assert.equal(new Set(HOOK_KINDS).size, 18);
-  assert.deepEqual(HOOK_KINDS.filter((k) => sceneOf(k) === "sky"), ["explosion", "meteor", "rocket", "jetpack"]);
+test("the catalog: 24 hooks, each of one scene, each written so the server's own word filter lets it through", () => {
+  assert.equal(HOOK_CATALOG.length, 24); assert.equal(new Set(HOOK_KINDS).size, 24);
+  assert.deepEqual(HOOK_KINDS.filter((k) => sceneOf(k) === "sky"), ["explosion", "meteor", "rocket", "jetpack", "giant", "chain", "shower", "ufo", "flyer", "fireworks"], "ten outdoors (owner, Dec 8 2026)");
+  // the six added Dec 8 are made only when picked until the owner has judged their films: Surprise me keeps to the first four
+  assert.deepEqual(SURPRISE_KINDS.filter((k) => sceneOf(k) === "sky"), ["explosion", "meteor", "rocket", "jetpack"]);
   assert.equal(HOOK_KINDS.filter((k) => sceneOf(k) === "room").length, 14);
   for (const h of HOOK_CATALOG) assert.ok(quickScreen(h.how).ok, `${h.kind}: its own wording would be thrown away by the quick screen`);
   assert.deepEqual(cleanKinds(["purple", "nope", "meteor", "purple", 7]), ["purple", "meteor"]);
@@ -390,12 +392,12 @@ test("the writer's brief: the scene is decided first, each scene lists only its 
   const all = ideasBrief();
   assert.match(all.system, /FIRST decide the scene/); assert.match(all.system, /An outdoor hook is never put on an indoor clip/);
   assert.ok(all.system.indexOf('Kinds for scene "sky"') < all.system.indexOf('kind "jetpack"') && all.system.indexOf('kind "jetpack"') < all.system.indexOf('Kinds for scene "room"') && all.system.indexOf('Kinds for scene "room"') < all.system.indexOf('kind "purple"'));
-  assert.deepEqual(all.schema.properties.scene.enum, ["sky", "room", "none"]); assert.equal(all.schema.properties.ideas.items.properties.kind.enum.length, 18);
+  assert.deepEqual(all.schema.properties.scene.enum, ["sky", "room", "none"]); assert.equal(all.schema.properties.ideas.items.properties.kind.enum.length, 24);
   const picks = ideasBrief(["purple", "explosion"]);
   assert.deepEqual(picks.kinds, ["purple", "explosion"]); assert.deepEqual(picks.schema.properties.ideas.items.properties.kind.enum, ["purple", "explosion"]);
   assert.ok(!picks.system.includes('kind "meteor"') && !picks.system.includes('kind "hands"'));
   const skyOnly = ideasBrief(HOOK_KINDS, ["sky"]);
-  assert.equal(skyOnly.kinds.length, 4); assert.ok(!skyOnly.system.includes('Kinds for scene "room"')); assert.match(skyOnly.system, /a clip that is indoors is scene "none"/);
+  assert.equal(skyOnly.kinds.length, 10); assert.ok(!skyOnly.system.includes('Kinds for scene "room"')); assert.match(skyOnly.system, /a clip that is indoors is scene "none"/);
   // it never asks for the things the test rounds showed the engine gets wrong
   assert.match(all.system, /It is ONE thing/); assert.match(all.system, /may never move, fall, break, open, switch on or change/); assert.match(all.system, /Never write "glowing"/);
 });
@@ -424,7 +426,10 @@ test("the writer's brief after the real-model run of Dec 7 2026: a moving camera
   // while rooms are off the brief does not carry the room-only rule (a look is paid by its length)
   const skyOnly = ideasBrief(HOOK_KINDS, ["sky"]), sky = skyOnly.system; assert.ok(!sky.includes("Never from behind a plant") && b.includes("Never from behind a plant"));
   assert.ok(!sky.includes('- scene "room"') && !sky.includes("may never move, fall, break")); assert.deepEqual(skyOnly.schema.properties.scene.enum, ["sky", "none"]);
-  assert.ok(sky.length < 5300, `the sky-only brief is ${sky.length} characters: every look is paid by its length (live was 3,513; the price counts 5 looks a hook)`);
+  // the look a person gets for free asks about the hooks Surprise me may choose (not the picked-only ones): that brief is the one paid for on every look
+  const paid = ideasBrief(SURPRISE_KINDS, ["sky"]).system;
+  assert.ok(paid.length < 5300, `the sky-only brief is ${paid.length} characters: every look is paid by its length (live was 3,513; the price counts 5 looks a hook)`);
+  assert.ok(!paid.includes('kind "giant"') && sky.includes('kind "giant"'), "the six outdoor hooks of Dec 8 are asked about only when picked");
   assert.match(sky, /A hand-held camera that drifts a little is fine/);
 });
 test("the writer's answer: an idea is kept only if its hook belongs to the scene found, so a surprise can never be of the wrong scene", () => {
@@ -448,8 +453,8 @@ test("rooms are offered only when the server can finish them AND the switch is o
   assert.deepEqual(clipHookScenes({ STUDIO_CLIP_HOOK_ROOMS: "true" }), ["sky"], "the switch alone is not enough: the server must have proven it can finish a room hook");
   assert.deepEqual(clipHookScenes({ STUDIO_CLIP_HOOK_ROOMS: "true" }, true), ["sky", "room"]);
   assert.deepEqual(clipHookScenes({}, true), ["sky"]);
-  assert.deepEqual(clipHookKinds({}), ["explosion", "meteor", "rocket", "jetpack"]);
-  assert.equal(clipHookKinds({ STUDIO_CLIP_HOOK_ROOMS: "true" }, true).length, 18);
+  assert.deepEqual(clipHookKinds({}), ["explosion", "meteor", "rocket", "jetpack", "giant", "chain", "shower", "ufo", "flyer", "fireworks"]);
+  assert.equal(clipHookKinds({ STUDIO_CLIP_HOOK_ROOMS: "true" }, true).length, 24);
 });
 
 // ---- rooms: the server proves it can finish one before it offers one (Dec 7 2026) ----------------------------
@@ -581,7 +586,7 @@ test("hooks on chosen clips are refused with the reason, before any price: nothi
   assert.equal(((await quoteClipHookPack(sb, UID, { items: ids.slice(0, 10).map((asset_id) => ({ asset_id })) }, PLANS, { admin: true, env: ENV })) as any).credits, 950);
   await bad({ items: [{ asset_id: B(1) }, { asset_id: `${"d".repeat(8)}-bbbb-4bbb-8bbb-bbbbbbbbbbbb` }] }, "hook_cut");
   await bad({ items: [{ asset_id: `${"e".repeat(8)}-bbbb-4bbb-8bbb-bbbbbbbbbbbb` }] }, "hook_clip_not_found");
-  await bad({ items: [{ asset_id: B(1), kind: "ufo" }] }, "hook_bad_request");
+  await bad({ items: [{ asset_id: B(1), kind: "nope" }] }, "hook_bad_request");
   await bad({ items: [{ asset_id: B(1), kind: "purple" }] }, "hook_bad_request");   // a room hook where rooms are not switched on
   const rooms: any = await quoteClipHookPack(sb, UID, { items: [{ asset_id: B(1), kind: "purple" }] }, PLANS, { admin: true, env: { ...ENV, STUDIO_CLIP_HOOK_ROOMS: "true" }, deps: { roomsReady: true } });
   assert.deepEqual(rooms.options.clip_hook_pack.picks, { [B(1)]: "purple" });

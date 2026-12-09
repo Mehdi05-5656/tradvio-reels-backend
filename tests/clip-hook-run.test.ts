@@ -20,7 +20,7 @@ test("the choice is made safe: the counts offered, a known template, an idea lon
   assert.equal(cleanRunHooks({ count: 3, mode: "kind", kinds: ["purple", "face"] }, 10, ["sky"]), null, "and nothing is left when every pick was a room hook");
   assert.deepEqual(cleanRunHooks({ count: 3 }, 2), { count: 2, mode: "surprise" }, "a run of two clips takes two hooks at most");
   assert.equal(cleanRunHooks({ count: 4, mode: "surprise" }, 10), null, "only the counts on the slide");
-  assert.equal(cleanRunHooks({ count: 3, mode: "kind", kind: "ufo" }, 10), null, "only hooks of the catalog");
+  assert.equal(cleanRunHooks({ count: 3, mode: "kind", kind: "nope" }, 10), null, "only hooks of the catalog");
   assert.equal(cleanRunHooks({ count: 1, mode: "own", event: "too short" }, 10), null);
   assert.equal(cleanRunHooks(null, 10), null); assert.equal(cleanRunHooks("3", 10), null);
   assert.equal(cleanRunHooks({ count: 1, mode: "own", event: "  A giant wave rises   behind the skyline, far away " }, 10)!.event, "A giant wave rises behind the skyline, far away");
