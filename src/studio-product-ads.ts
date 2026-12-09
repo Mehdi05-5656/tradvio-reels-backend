@@ -432,7 +432,16 @@ export function storyOverlay(story: StoryPlan, shots: RealShot[], seconds: numbe
 /** Music for a story at the 50 % floor (ElevenLabs Music list $0.15 a minute). Added to the story's price. */
 export const MUSIC_USD_PER_MINUTE = 0.15;
 export const storyMusicUsd = (seconds: number) => Math.round((seconds / 60) * MUSIC_USD_PER_MINUTE * 10000) / 10000;
-export const storyExtraCredits = (plans: PlanLike[], seconds: number) => creditsForCost(storyMusicUsd(seconds), creditValueFloor(plans));
+/** What a story costs beyond its Seedance take, priced in so the 50 % floor holds (owner's yes Dec 8 2026, "Yes, deploy
+ *  both", after the first live story, job 08b7dc3d, booked $2.79 against 329 credits = 47.4 %):
+ *  - the music bed (ElevenLabs Music list $0.15 a minute);
+ *  - a sound bed when Seedance speaks in a silent story (ElevenLabs sound effects, 40 credits a second at the Pro rate;
+ *    it ran on that first story: "Thank you." was heard), counted on every story;
+ *  - Claude: the plan, the product check and the shot labels (booked $0.0459 on that story; $0.05 counted). */
+export const STORY_CLAUDE_USD = 0.05;
+export const storyBedUsd = (seconds: number) => Math.round(seconds * 40 * 0.000165 * 10000) / 10000;
+export const storyExtraUsd = (seconds: number) => Math.round((storyMusicUsd(seconds) + storyBedUsd(seconds) + STORY_CLAUDE_USD) * 10000) / 10000;
+export const storyExtraCredits = (plans: PlanLike[], seconds: number) => creditsForCost(storyExtraUsd(seconds), creditValueFloor(plans));
 
 /** The clip's picture size (ffprobe). */
 export async function videoSize(file: string, probe?: (file: string) => Promise<string>): Promise<{ w: number; h: number }> {

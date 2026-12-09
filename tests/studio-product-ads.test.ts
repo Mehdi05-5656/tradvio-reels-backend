@@ -81,10 +81,16 @@ test("the overlay: captions on the real shots (merged when the same), the keywor
   assert.ok(!ass.includes("AI-generated")); assert.ok(storyOverlayAss(v.story, shots, 15, { label: true, now: new Date() }).includes("AI-generated"));
 });
 
-test("music is priced at the 50 % floor and added to the story", () => {
+test("a story's extras (music, a sound bed, Claude) are priced in: the first live story's real cost clears the 50 % floor", async () => {
   assert.equal(storyMusicUsd(15), 0.0375);
-  const floor = creditValueFloor(PLANS), credits = storyExtraCredits(PLANS, 15);
-  assert.ok(credits * floor * 0.5 >= 0.0375);
+  const floor = creditValueFloor(PLANS);
+  const { shopPrice, qualityById } = await import("../src/studio-tiktok-shop.js");
+  const seedance = shopPrice(PLANS, qualityById("standard"), 15, false, {}).credits;
+  const total = seedance + storyExtraCredits(PLANS, 15);
+  assert.equal(total, 348, "owner's yes, Dec 8 2026");
+  // job 08b7dc3d booked $2.7857 (Seedance 2.6025, bed 0.0995, music 0.0377, Claude 0.0459)
+  const margin = 1 - 2.7857 / (total * floor);
+  assert.ok(margin >= 0.5, `margin ${margin}`);
 });
 
 test("the planner asks for stories with the formula's rules and returns cleaned variants", async () => {
