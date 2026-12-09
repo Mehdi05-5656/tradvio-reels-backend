@@ -75,10 +75,10 @@ export type Device = "nightcam" | "homecam" | "doorbell" | "dashcam" | "phone" |
 export const DEVICES: Device[] = ["nightcam", "homecam", "doorbell", "dashcam", "phone", "pov"];
 /** How each device looks, for the model (the overlay itself is ours, drawn after). */
 const DEVICE_LOOK: Record<Device, string> = {
-  nightcam: "black-and-white infrared night vision from a fixed camera high in a corner, wide-angle, sensor noise",
-  homecam: "fixed home security camera high under the eave or in a room corner, wide-angle, daylight; the camera itself is never visible",
-  doorbell: "doorbell camera at the front door, fisheye, looking out; the camera itself is never visible",
-  dashcam: "dashboard camera looking through the windscreen",
+  nightcam: "black-and-white infrared night vision from a fixed camera high in a corner, wide-angle, sensor noise; a plain picture with no camera interface or words",
+  homecam: "fixed home security camera high under the eave or in a room corner, wide-angle, daylight; the camera itself is never visible; a plain picture with no camera interface or words",
+  doorbell: "doorbell camera at the front door, fisheye, looking out; the camera itself is never visible; a plain picture with no camera interface or words",
+  dashcam: "dashboard camera looking through the windscreen; a plain picture with no camera interface or words",
   phone: "handheld phone video at eye level, slightly shaky",
   pov: "first-person phone video, the person's own hands or legs in the frame",
 };
@@ -227,7 +227,7 @@ export function compileStoryPrompt(v: StoryVariant, facts: ProductFacts, seconds
     facts.use ? `It only does this: ${cut(facts.use, 140)}.` : null,
     s.shots.map((x) => `${x.from.toFixed(1)}-${x.to.toFixed(1)}s (${x.device}): ${cut(x.shot, shotCap)}`).join("\n"),
     `Sound: ${cut(v.sound, 100)}. Nobody speaks, no music.`,
-    "No on-screen text, timestamps, overlays or watermark. Real contact and gravity.",
+    "No text of any kind in the picture: no camera interface, timestamps, logos, watermarks or letters (live job 5105b84e showed made-up camera words). Real contact and gravity.",
   ].filter(Boolean).join("\n\n");
   for (const [shotCap, personCap] of [[240, 220], [180, 160], [130, 120], [95, 90], [70, 70], [50, 50]]) { const t = build(shotCap, personCap); if (t.length <= max) return t; }
   return cut(build(40, 40), max);
@@ -292,7 +292,11 @@ export async function labelShots(deps: Deps & { claude?: (body: any) => Promise<
 /** Short shots (< 0.6 s) that show the wrong product: cut out (T2 had a 0.46 s shot of a plug-in light). */
 export function shotsToDrop(shots: RealShot[]): RealShot[] { return shots.filter((s) => s.product === "wrong" && s.to - s.from < 0.6 && s.from > 0); }
 
-const t = (s: number) => { const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s - h * 3600 - m * 60; return `${h}:${String(m).padStart(2, "0")}:${r.toFixed(2).padStart(5, "0")}`; };
+/** Times in hundredths, always rounded DOWN, for the ASS file and the emoji alike: live job 5105b84e (Dec 8 2026) showed
+ *  one frame (11.208 s at 24 fps) with the old words and the new emoji, because the caption said 11.21 and the emoji
+ *  the exact 11.2083; rounded down, both change on the cut's own frame. */
+export const cs = (s: number) => Math.floor(s * 100 + 1e-6) / 100;
+const t = (s: number) => { const v = cs(s), h = Math.floor(v / 3600), m = Math.floor((v % 3600) / 60), r = v - h * 3600 - m * 60; return `${h}:${String(m).padStart(2, "0")}:${r.toFixed(2).padStart(5, "0")}`; };
 const esc = (s: string) => s.replace(/[{}\\]/g, "").replace(/\n/g, " ");
 const pad = (n: number) => String(n).padStart(2, "0");
 /** The clock on a device overlay: one event per second so it ticks; `start` is the wall time at `from`. */
@@ -358,7 +362,7 @@ function captionEvents(text: string, from: number, to: number, env: Env, emoji: 
   const { lines, emojiSize: E, ascent } = layoutCaption(text, env);
   return lines.map((ln) => {
     const body = ln.parts.map((p) => ("text" in p ? esc(p.text) : `{\\alpha&HFF&\\p1}m 0 0 l ${E} 0 l ${E} 1 l 0 1{\\p0\\alpha&H00&}`)).join("");
-    for (const p of ln.parts) if ("emoji" in p) emoji.push({ file: p.emoji, x: p.x, y: Math.round(ln.y + ascent - E * 0.86), size: E, from, to });
+    for (const p of ln.parts) if ("emoji" in p) emoji.push({ file: p.emoji, x: p.x, y: Math.round(ln.y + ascent - E * 0.86), size: E, from: cs(from), to: cs(to) });
     return `Dialogue: 2,${t(from)},${t(to)},Cap,,0,0,0,,{\\an7\\pos(${ln.x},${ln.y})}${body}`;
   });
 }

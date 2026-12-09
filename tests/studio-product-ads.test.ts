@@ -48,7 +48,7 @@ test("the story prompt: devices described, the product absent before its reveal,
   const p = compileStoryPrompt(v, facts, 15, { cast: false, refs: 2 });
   assert.ok(p.length <= MAX_PROMPT, `${p.length}`);
   assert.match(p, /infrared night vision/); assert.match(p, /not seen or not in use before its reveal/);
-  assert.match(p, /0\.0-3\.0s \(nightcam\)/); assert.match(p, /No on-screen text/);
+  assert.match(p, /0\.0-3\.0s \(nightcam\)/); assert.match(p, /No text of any kind in the picture/);
   // long plans are shortened, never cut past the limit
   const long = cleanStory({ ...raw, person: "x ".repeat(400), shots: raw.shots.map((s) => ({ ...s, shot: `${s.shot} `.repeat(6) })) }, 15);
   assert.ok(compileStoryPrompt(long, facts, 15, { cast: true, refs: 3 }).length <= MAX_PROMPT);
@@ -131,4 +131,15 @@ test("live job 08b7dc3d: the hook caption opens even when the first shot is labe
   assert.ok(caps[0].startsWith("Dialogue: 2,0:00:00.00,0:00:04.04,Cap") && caps[0].includes("3 AM. Dark hallway."));
   assert.equal(caps.filter((l) => /Comment/.test(l)).length, 1, "one comment line only");
   assert.match(caps.at(-1)!, /^Dialogue: 2,0:00:13\.08,0:00:15\.00,Cap,.*Comment "LIGHT" for the link/, "the keyword line takes the comment shot's place");
+});
+
+test("live job 5105b84e: captions and their emoji change on the same frame (times rounded down to hundredths)", () => {
+  const v = cleanStory(raw, 15);
+  const shots: RealShot[] = [{ from: 0, to: 4.9, plan: 1, product: "absent" }, { from: 4.9, to: 11.2083, plan: 3, product: "right" }, { from: 11.2083, to: 15, plan: 4, product: "right" }];
+  const ov = storyOverlay(v.story, shots, 15, { label: false, now: new Date() });
+  const cap = ov.ass.split("\n").find((l) => l.includes(",Cap,") && l.includes("Every step lit"))!;
+  assert.ok(cap.startsWith("Dialogue: 2,0:00:11.20,"), cap.slice(0, 40));
+  assert.equal(ov.emoji.find((e) => e.file === "2728")!.from, 11.2);
+  const p = compileStoryPrompt(v, facts, 15, { cast: false, refs: 2 });
+  assert.match(p, /No text of any kind in the picture/); assert.ok(p.length <= MAX_PROMPT);
 });
