@@ -371,9 +371,9 @@ test("rooms: a room take is never finished without the people's outline, and a h
 });
 
 // ---- the catalog and the scene (Dec 7 2026) ----------------------------------------------------------------
-test("the catalog: 24 hooks, each of one scene, each written so the server's own word filter lets it through", () => {
-  assert.equal(HOOK_CATALOG.length, 24); assert.equal(new Set(HOOK_KINDS).size, 24);
-  assert.deepEqual(HOOK_KINDS.filter((k) => sceneOf(k) === "sky"), ["explosion", "meteor", "rocket", "jetpack", "giant", "chain", "shower", "ufo", "flyer", "fireworks"], "ten outdoors (owner, Dec 8 2026)");
+test("the catalog: 34 hooks, each of one scene, each written so the server's own word filter lets it through", () => {
+  assert.equal(HOOK_CATALOG.length, 34); assert.equal(new Set(HOOK_KINDS).size, 34);
+  assert.deepEqual(HOOK_KINDS.filter((k) => sceneOf(k) === "sky"), ["explosion", "meteor", "rocket", "jetpack", "giant", "chain", "shower", "ufo", "flyer", "fireworks", "duck", "balloons", "booster", "ring", "geyser", "bats", "robot", "beam", "dragon", "whale"], "twenty outdoors (owner, Dec 8 2026: ten, then ten more)");
   // the six added Dec 8 are made only when picked until the owner has judged their films: Surprise me keeps to the first four
   assert.deepEqual(SURPRISE_KINDS.filter((k) => sceneOf(k) === "sky"), ["explosion", "meteor", "rocket", "jetpack"]);
   assert.equal(HOOK_KINDS.filter((k) => sceneOf(k) === "room").length, 14);
@@ -392,12 +392,12 @@ test("the writer's brief: the scene is decided first, each scene lists only its 
   const all = ideasBrief();
   assert.match(all.system, /FIRST decide the scene/); assert.match(all.system, /An outdoor hook is never put on an indoor clip/);
   assert.ok(all.system.indexOf('Kinds for scene "sky"') < all.system.indexOf('kind "jetpack"') && all.system.indexOf('kind "jetpack"') < all.system.indexOf('Kinds for scene "room"') && all.system.indexOf('Kinds for scene "room"') < all.system.indexOf('kind "purple"'));
-  assert.deepEqual(all.schema.properties.scene.enum, ["sky", "room", "none"]); assert.equal(all.schema.properties.ideas.items.properties.kind.enum.length, 24);
+  assert.deepEqual(all.schema.properties.scene.enum, ["sky", "room", "none"]); assert.equal(all.schema.properties.ideas.items.properties.kind.enum.length, 34);
   const picks = ideasBrief(["purple", "explosion"]);
   assert.deepEqual(picks.kinds, ["purple", "explosion"]); assert.deepEqual(picks.schema.properties.ideas.items.properties.kind.enum, ["purple", "explosion"]);
   assert.ok(!picks.system.includes('kind "meteor"') && !picks.system.includes('kind "hands"'));
   const skyOnly = ideasBrief(HOOK_KINDS, ["sky"]);
-  assert.equal(skyOnly.kinds.length, 10); assert.ok(!skyOnly.system.includes('Kinds for scene "room"')); assert.match(skyOnly.system, /a clip that is indoors is scene "none"/);
+  assert.equal(skyOnly.kinds.length, 20); assert.ok(!skyOnly.system.includes('Kinds for scene "room"')); assert.match(skyOnly.system, /a clip that is indoors is scene "none"/);
   // it never asks for the things the test rounds showed the engine gets wrong
   assert.match(all.system, /It is ONE thing/); assert.match(all.system, /may never move, fall, break, open, switch on or change/); assert.match(all.system, /Never write "glowing"/);
 });
@@ -453,8 +453,8 @@ test("rooms are offered only when the server can finish them AND the switch is o
   assert.deepEqual(clipHookScenes({ STUDIO_CLIP_HOOK_ROOMS: "true" }), ["sky"], "the switch alone is not enough: the server must have proven it can finish a room hook");
   assert.deepEqual(clipHookScenes({ STUDIO_CLIP_HOOK_ROOMS: "true" }, true), ["sky", "room"]);
   assert.deepEqual(clipHookScenes({}, true), ["sky"]);
-  assert.deepEqual(clipHookKinds({}), ["explosion", "meteor", "rocket", "jetpack", "giant", "chain", "shower", "ufo", "flyer", "fireworks"]);
-  assert.equal(clipHookKinds({ STUDIO_CLIP_HOOK_ROOMS: "true" }, true).length, 24);
+  assert.deepEqual(clipHookKinds({}), ["explosion", "meteor", "rocket", "jetpack", "giant", "chain", "shower", "ufo", "flyer", "fireworks", "duck", "balloons", "booster", "ring", "geyser", "bats", "robot", "beam", "dragon", "whale"]);
+  assert.equal(clipHookKinds({ STUDIO_CLIP_HOOK_ROOMS: "true" }, true).length, 34);
 });
 
 // ---- rooms: the server proves it can finish one before it offers one (Dec 7 2026) ----------------------------
