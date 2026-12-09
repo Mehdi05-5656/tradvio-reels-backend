@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cleanShots, cleanStory, compileStoryPrompt, noEmoji, planStories, realSpans, shotsToDrop, storiesOffered, storyExtraCredits, storyMusicUsd, storyOverlayAss, STORY_FORMAT, STORY_SYSTEM, labelShots, type RealShot } from "../src/studio-product-ads.js";
+import { cleanShots, cleanStory, compileStoryPrompt, noEmoji, keepEmoji, layoutCaption, storyOverlay, emojiCode, STORY_EMOJI, planStories, realSpans, shotsToDrop, storiesOffered, storyExtraCredits, storyMusicUsd, storyOverlayAss, STORY_FORMAT, STORY_SYSTEM, labelShots, type RealShot } from "../src/studio-product-ads.js";
 import { cleanRun, formatById, SHOP_FORMATS } from "../src/studio-tiktok-shop.js";
 import { MAX_PROMPT } from "../src/studio-instruments.js";
 import { creditValueFloor } from "../src/studio-pricing.js";
@@ -12,7 +12,7 @@ const raw = {
   place: "hallway", animal: "", cta: "light", shows: "The lights switch on by themselves when she walks past at night.", music: "soft emotional piano", caption: "No more dark hallways #home", sound: "night room tone, slippers",
   shots: [
     { from: 0, to: 3, shot: "Infrared: she leaves her bedroom and at 1.2 s drops to one knee, grabbing the wall.", device: "nightcam", role: "problem", caption: "3 AM. Dark hallway. 😰" },
-    { from: 3, to: 5, shot: "Infrared, low: her hand on the carpet as she gets up.", device: "nightcam", role: "problem", caption: "3 AM. Dark hallway." },
+    { from: 3, to: 5, shot: "Infrared, low: her hand on the carpet as she gets up.", device: "nightcam", role: "problem", caption: "3 AM. Dark hallway. 😰" },
     { from: 5, to: 8.5, shot: "Daytime: hands press the light onto the wall; it switches on as a hand passes.", device: "pov", role: "fix", caption: "The fix: stick-on motion lights 💡" },
     { from: 8.5, to: 12, shot: "Night: as she steps out, the lights switch on one after another; she walks steadily.", device: "homecam", role: "payoff", caption: "Every step lit, all night ✨" },
     { from: 12, to: 15, shot: "Low: her slippers pass the glowing lights to the bathroom door.", device: "phone", role: "payoff", caption: "Every step lit, all night ✨" },
@@ -32,7 +32,7 @@ test("the story format: its own entry, admins only while enabled, never in the r
 test("a planned story is cleaned: no emoji, keyword in capitals, shots cover the length, the run keeps it", () => {
   const v = cleanStory(raw, 15);
   assert.equal(v.story.cta, "LIGHT"); assert.equal(v.story.place, "HALLWAY"); assert.equal(v.story.animal, null);
-  assert.equal(v.story.shots[0].caption, "3 AM. Dark hallway."); assert.ok(v.story.shots.every((s) => !/\p{Extended_Pictographic}/u.test(s.caption)));
+  assert.equal(v.story.shots[0].caption, "3 AM. Dark hallway. 😰", "emoji from the drawable set are kept");
   assert.equal(v.story.shots.at(-1)!.to, 15); assert.equal(v.line, null);
   assert.deepEqual(v.beats.map((b) => b.from), [0, 3, 5, 8.5, 12]);
   // a bad keyword is dropped; unknown devices fall back to a phone
@@ -67,9 +67,11 @@ test("the overlay: captions on the real shots (merged when the same), the keywor
   const shots: RealShot[] = [{ from: 0, to: 2.6, plan: 1, product: "absent" }, { from: 2.6, to: 4.9, plan: 2, product: "absent" }, { from: 4.9, to: 8.2, plan: 3, product: "right" }, { from: 8.2, to: 11.4, plan: 4, product: "right" }, { from: 11.4, to: 15, plan: 5, product: "right" }];
   const ass = storyOverlayAss(v.story, shots, 15, { label: false, now: new Date(2026, 11, 8, 19, 0, 0) });
   const caps = ass.split("\n").filter((l) => l.includes(",Cap,"));
-  assert.equal(caps[0], "Dialogue: 2,0:00:00.00,0:00:04.90,Cap,,0,0,0,,3 AM. Dark hallway.", "two night shots with the same words are one caption, cut on the real cut");
-  assert.ok(caps.some((l) => l.includes("0:00:08.20,0:00:13.20,Cap") && l.endsWith("Every step lit, all night")), "the last two shots share a caption until the keyword");
-  assert.equal(caps.at(-1), 'Dialogue: 2,0:00:13.20,0:00:15.00,Cap,,0,0,0,,Comment "LIGHT" for the link');
+  assert.match(caps[0], /^Dialogue: 2,0:00:00\.00,0:00:04\.90,Cap,,0,0,0,,\{\\an7\\pos\(\d+,300\)\}3 AM\. Dark hallway\. \{\\alpha&HFF&\\p1\}m 0 0 l \d+ 0/, "two night shots with the same words are one caption, cut on the real cut; the emoji's room is kept");
+  assert.ok(caps.some((l) => l.startsWith("Dialogue: 2,0:00:08.20,0:00:13.20,Cap") && l.includes("Every step lit, all night")), "the last two shots share a caption until the keyword");
+  assert.match(caps.at(-1)!, /^Dialogue: 2,0:00:13\.20,0:00:15\.00,Cap,.*Comment "LIGHT" for the link/);
+  const ov = storyOverlay(v.story, shots, 15, { label: false, now: new Date(2026, 11, 8, 19, 0, 0) });
+  assert.deepEqual(ov.emoji.map((e) => [e.file, e.from, e.to]), [["1f630", 0, 4.9], ["1f4a1", 4.9, 8.2], ["2728", 8.2, 13.2], ["1f517", 13.2, 15]]);
   const clock = ass.split("\n").filter((l) => l.includes(",Clock,"));
   assert.equal(clock.length, 6, "one clock line per started second of each night-camera shot (0-2.6 s, 2.6-4.9 s)");
   assert.match(clock[0], /12\/08\/2026  02:13:52 AM$/); assert.match(clock[1], /02:13:53 AM$/);
@@ -98,4 +100,20 @@ test("shot labels fall back to time overlap when there is no key", async () => {
   const v = cleanStory(raw, 15);
   const got = await labelShots({ env: {} }, { id: "j" }, "/nope.mp4", [{ from: 0, to: 2.8 }, { from: 2.8, to: 6 }, { from: 6, to: 15 }], v.story, null);
   assert.deepEqual(got.map((s) => s.plan), [1, 2, 4]);
+});
+
+test("captions: only drawable emoji, at most two; lines wrapped and centred; every emoji has its picture", async () => {
+  assert.equal(keepEmoji("Found her 🦄 right away 🥹 😭 😍"), "Found her right away 🥹 😭");
+  assert.equal(keepEmoji("Safe ❤️"), "Safe ❤️");
+  const one = layoutCaption("The fix: stick-on motion lights 💡");
+  assert.equal(one.lines.length, 1); assert.ok(Math.abs(one.lines[0].x + one.lines[0].width / 2 - 540) <= 1, "centred");
+  const two = layoutCaption("My dad fell and was left alone in the bathroom for 5 hours 😭");
+  assert.equal(two.lines.length, 2); assert.ok(two.lines.every((l) => l.width <= 900)); assert.equal(two.lines[1].y - two.lines[0].y, 66);
+  const em = two.lines[1].parts.find((p) => "emoji" in p) as any;
+  assert.equal(em.emoji, "1f62d"); assert.ok(em.x > two.lines[1].x && em.x < two.lines[1].x + two.lines[1].width);
+  // libass calibration (Dec 8 2026, ffmpeg 5): "Every step lit, all night" inks 502 px wide at size 66
+  const cal = layoutCaption("Every step lit, all night");
+  assert.ok(Math.abs(cal.lines[0].width - 505) <= 6, `${cal.lines[0].width}`);
+  const { existsSync } = await import("node:fs");
+  for (const e of STORY_EMOJI) assert.ok(existsSync(`assets/emoji/${emojiCode(e)}.png`), e);
 });

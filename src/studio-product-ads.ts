@@ -14,8 +14,9 @@
 //   4. Finish (ours, never generated): device overlays with a clock that ticks one second per second, the caption of
 //      each real shot exactly on its cuts, the keyword line at the end, a music bed under the clip's own sound,
 //      -14 LUFS. A real shot under 0.6 s that shows the wrong product is cut out.
-// Emoji: libass draws no colour emoji, so captions are written without them (a decision for the owner: an open-licence
-// emoji set would bring them back).
+// Emoji: libass draws no colour emoji, so each caption line is laid out here (Montserrat measured with opentype, the
+// way libass sizes it), the emoji's room is kept with an invisible drawing, and the emoji is overlaid as a Twemoji PNG
+// (assets/emoji, CC-BY 4.0; owner's yes Dec 8 2026). Only the emoji in STORY_EMOJI are kept.
 //
 // Switches: STUDIO_PRODUCT_ADS_ENABLED (admins see the format) and STUDIO_PRODUCT_ADS_OPEN (everyone). Both off.
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -24,7 +25,9 @@ import { join } from "node:path";
 import { claudeJson } from "./studio-clips.js";
 import { recordCost } from "./studio-costs.js";
 import { command } from "./video-render.js";
-import { assFilter } from "./studio-caption-video.js";
+import { assFilter, fontsDir } from "./studio-caption-video.js";
+import opentype from "opentype.js";
+import { resolve as resolvePath } from "node:path";
 import { MAX_PROMPT } from "./studio-instruments.js";
 import { CATEGORY_LABEL, type ProductFacts } from "./studio-product-looks.js";
 import { creditsForCost, creditValueFloor, type PlanLike } from "./studio-pricing.js";
@@ -42,6 +45,20 @@ export const storiesOffered = (env: Env, admin: boolean) => env.STUDIO_PRODUCT_A
 const MODEL = (env: Env) => env.STUDIO_PRODUCT_ADS_MODEL || env.STUDIO_TIKTOK_SHOP_MODEL || "claude-sonnet-5-5";
 const clean = (v: unknown, max: number) => String(v ?? "").replace(/[\u0000-\u001f\u007f​-‏‪-‮⁦-⁩]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
 /** Emoji and pictographs out: libass cannot draw them in colour (see the header). */
+/** The emoji a caption may use (one Twemoji PNG each in assets/emoji, named by code points without FE0F). */
+export const STORY_EMOJI = "😭 😰 😥 😢 🥹 🥰 😍 🤩 😂 😅 😱 😳 🙄 😤 😴 😌 🤯 👀 ❤️ 💔 💗 💖 ✨ 💡 🛡️ 🔗 🔥 ✅ ❌ ⚠️ 🎁 🎄 🐈 🐕 🐶 🐱 🐾 👵 👴 🏠 🌙 ⏰ 🚨 📦 💪 🙏 👏 🙌 💯 ⭐ 🌟 💤 🧼 🧽 🍳 🚗 🎉 🫶 👇 📱".split(" ");
+export const emojiCode = (e: string) => [...e].filter((c) => c !== "\uFE0F").map((c) => c.codePointAt(0)!.toString(16)).join("-");
+const EMOJI_CODES = new Set(STORY_EMOJI.map(emojiCode));
+const SEG = new Intl.Segmenter("en", { granularity: "grapheme" });
+/** Emoji outside STORY_EMOJI out (they could not be drawn); at most 2 kept; spacing tidied. */
+export function keepEmoji(t: string): string {
+  let n = 0;
+  const out = [...SEG.segment(t)].map(({ segment: g }) => {
+    if (!/\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}]/u.test(g)) return g;
+    return EMOJI_CODES.has(emojiCode(g)) && n++ < 2 ? g : "";
+  }).join("");
+  return out.replace(/\s+/g, " ").trim();
+}
 export const noEmoji = (t: string) => t.replace(/[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{1F3FB}-\u{1F3FF}️‍⃣]/gu, "").replace(/\s+/g, " ").trim();
 
 // ---------------------------------------------------------------------------------------------------
@@ -80,7 +97,7 @@ const SHOT_SCHEMA = {
     shot: { type: "string", description: "what the camera sees and what happens, concrete and physical, at most 30 words" },
     device: { type: "string", enum: DEVICES },
     role: { type: "string", enum: ["problem", "fix", "payoff"] },
-    caption: { type: "string", description: "the on-screen caption while this shot plays, 1-8 words, no emoji, no hashtags" },
+    caption: { type: "string", description: `the on-screen caption while this shot plays, 1-8 words, no hashtags; it may end with 1-2 emoji from this list only: ${STORY_EMOJI.join(" ")}` },
   },
 };
 const STORY_SCHEMA = {
@@ -105,7 +122,7 @@ const PLAN_SCHEMA = { type: "object", additionalProperties: false, required: ["v
 export const STORY_SYSTEM = `You write short "caught on camera" product story ads: 10-15 seconds, vertical, silent (music only), one AI video generation that looks like real footage from ordinary devices. Each story is a different concept for the same product. You write the plan, not the prompt.
 The shape: a visible, physical problem happens on screen by 1.5 seconds (a fall, an escape, a spill, a mess, something breaking or failing); optionally the usual fix failing; the product's reveal 25-55 % of the way in; the product doing its ONE real job at human scale (hands, a wrist, a pet); a payoff (relief, calm, safe, fun, a hug); the last 1.5-2 s can carry a comment keyword. 4-7 shots, 1.2-4 s each, faster in the middle.
 Devices: nightcam (infrared night vision, for night, sleep, babies' rooms, elder care), homecam (pets, elder falls, home, garden), doorbell (front door, deliveries, pets outside), dashcam (car), phone (handheld), pov (first person, hands or legs in frame: set-up, unboxing, kitchen, couch). Problem shots on a fixed camera read as evidence; fix shots are usually phone or pov in warm daylight colour. Night problems: cut the cold infrared look against warm colour for the fix.
-Captions: one per shot, 1-8 words, the platform's plain caption voice, no emoji, no hashtags. Chapters voice by default ("The problem", "Problem 1", "VS", "The solution", "One solution for both", or a short stakes line like "3 AM. Dark hallway."). First-person story voice ("My dad fell...", "So I got him this") ONLY when asked for it.
+Captions: one per shot, 1-8 words, the platform's plain caption voice, no hashtags; most end with 1-2 fitting emoji (😰 for a scare, 💡 for the fix, 🥹 for relief), only from the list given. Chapters voice by default ("The problem", "Problem 1", "VS", "The solution", "One solution for both", or a short stakes line like "3 AM. Dark hallway."). First-person story voice ("My dad fell...", "So I got him this") ONLY when asked for it.
 Rules that always hold:
 - The product is exactly as in the photos (shape, colour, label, count). It is absent, off or unused before its reveal (never already glowing or in place in a problem shot).
 - Show only what the product really does (from its facts). No exaggerated results: no brand-new-in-seconds, no impossible effects, no claims of health effects, no prices.
@@ -122,7 +139,7 @@ export function cleanShots(raw: any, seconds: number): StoryShot[] {
     from: Math.max(0, Number(s?.from) || 0), to: Number(s?.to) || 0, shot: clean(s?.shot, 240),
     device: (DEVICES as string[]).includes(s?.device) ? s.device as Device : "phone",
     role: (ROLES as string[]).includes(s?.role) ? s.role as Role : "fix",
-    caption: noEmoji(clean(s?.caption, 60)).replace(/[#@]/g, ""),
+    caption: keepEmoji(clean(s?.caption, 60)).replace(/[#@]/g, ""),
   })).filter((s) => s.shot).sort((a, b) => a.from - b.from).slice(0, 8);
   if (!list.length) return [{ from: 0, to: seconds, shot: "The product in use, shown clearly.", device: "phone", role: "fix", caption: "" }];
   const out: StoryShot[] = [];
@@ -293,19 +310,77 @@ function clockEvents(from: number, to: number, start: Date, kind: "monitor" | "c
 const BRACKETS = "m 0 0 l 70 0 l 70 6 l 6 6 l 6 70 l 0 70";
 /** The whole overlay for a finished story, on a 1080x1920 canvas: captions per real shot, device HUDs, the keyword
  *  line, the optional AI note. `shots` are the real shots after any cut-out, on the final timeline. */
-export function storyOverlayAss(story: StoryPlan, shots: RealShot[], seconds: number, o: { label: boolean; now: Date }): string {
+// ---- caption layout: our own lines, so the emoji can be placed exactly ----------------------------------------------
+export const CAP = { size: 66, top: 300, maxWidth: 900, centre: 540, lineGap: 1.0 };
+let capFont: any = null;
+const font = (env: Env) => (capFont ??= opentype.loadSync(join(fontsDir(env), "Montserrat-ExtraBold.ttf")));
+/** libass sizes a font so its win ascent + descent fill the font size (calibrated Dec 8 2026 on ffmpeg 5: 1 px off). */
+const em = (f: any, size: number) => (size * f.unitsPerEm) / (f.tables.os2.usWinAscent + f.tables.os2.usWinDescent);
+export type CapLine = { x: number; y: number; width: number; parts: Array<{ text: string } | { emoji: string; x: number }> };
+/** A caption laid out on the 1080x1920 canvas: lines centred and wrapped at CAP.maxWidth, each emoji given a square
+ *  the size of the text's em (its x is the square's left edge). */
+export function layoutCaption(text: string, env: Env = process.env, top = CAP.top): { lines: CapLine[]; emojiSize: number; ascent: number } {
+  const f = font(env), e = em(f, CAP.size), unit = e / f.unitsPerEm, E = Math.round(e * 1.08);
+  const w = (s: string) => f.getAdvanceWidth(s, f.unitsPerEm) * unit;
+  type Tok = { text: string } | { emoji: string };
+  const words: Tok[][] = [];   // a word = its pieces (text and emoji), split on spaces
+  for (const word of text.split(" ").filter(Boolean)) {
+    const pieces: Tok[] = [];
+    for (const { segment: g } of SEG.segment(word)) {
+      if (EMOJI_CODES.has(emojiCode(g))) pieces.push({ emoji: emojiCode(g) });
+      else { const last = pieces[pieces.length - 1]; if (last && "text" in last) last.text += g; else pieces.push({ text: g }); }
+    }
+    words.push(pieces);
+  }
+  const width = (ws: Tok[][]) => ws.reduce((sum, ps, i) => sum + (i ? w(" ") : 0) + ps.reduce((a, p) => a + ("text" in p ? w(p.text) : E), 0), 0);
+  const rows: Tok[][][] = [];
+  for (const word of words) {
+    const row = rows[rows.length - 1];
+    if (row && width([...row, word]) <= CAP.maxWidth) row.push(word); else rows.push([word]);
+  }
+  const lineH = Math.round(CAP.size * CAP.lineGap);
+  const lines = rows.map((row, i) => {
+    const lw = width(row), x0 = Math.round(CAP.centre - lw / 2);
+    let x = x0; const parts: CapLine["parts"] = [];
+    row.forEach((ps, k) => {
+      if (k) { const sp = w(" "); const last = parts[parts.length - 1]; if (last && "text" in last) last.text += " "; else parts.push({ text: " " }); x += sp; }
+      for (const p of ps) {
+        if ("text" in p) { const last = parts[parts.length - 1]; if (last && "text" in last) last.text += p.text; else parts.push({ text: p.text }); x += w(p.text); }
+        else { parts.push({ emoji: p.emoji, x: Math.round(x) }); x += E; }
+      }
+    });
+    return { x: x0, y: top + i * lineH, width: Math.round(lw), parts };
+  });
+  return { lines, emojiSize: E, ascent: (f.tables.os2.usWinAscent * e) / f.unitsPerEm };
+}
+/** One caption's events: a line per event at its own position; an emoji's room is an invisible drawing of its size. */
+function captionEvents(text: string, from: number, to: number, env: Env, emoji: EmojiPlacement[]): string[] {
+  const { lines, emojiSize: E, ascent } = layoutCaption(text, env);
+  return lines.map((ln) => {
+    const body = ln.parts.map((p) => ("text" in p ? esc(p.text) : `{\\alpha&HFF&\\p1}m 0 0 l ${E} 0 l ${E} 1 l 0 1{\\p0\\alpha&H00&}`)).join("");
+    for (const p of ln.parts) if ("emoji" in p) emoji.push({ file: p.emoji, x: p.x, y: Math.round(ln.y + ascent - E * 0.86), size: E, from, to });
+    return `Dialogue: 2,${t(from)},${t(to)},Cap,,0,0,0,,{\\an7\\pos(${ln.x},${ln.y})}${body}`;
+  });
+}
+/** An emoji to overlay, on the 1080x1920 canvas. */
+export type EmojiPlacement = { file: string; x: number; y: number; size: number; from: number; to: number };
+
+export function storyOverlayAss(story: StoryPlan, shots: RealShot[], seconds: number, o: { label: boolean; now: Date; env?: Env }): string { return storyOverlay(story, shots, seconds, o).ass; }
+/** The whole overlay: the ASS file and the emoji to lay over it. */
+export function storyOverlay(story: StoryPlan, shots: RealShot[], seconds: number, o: { label: boolean; now: Date; env?: Env }): { ass: string; emoji: EmojiPlacement[] } {
+  const env = o.env ?? process.env, emoji: EmojiPlacement[] = [];
   const ev: string[] = [];
   // captions: the caption of each real shot's planned shot; neighbours with the same words become one event
   const caps: Array<{ from: number; to: number; text: string }> = [];
   for (const s of shots) {
-    const text = noEmoji(esc(story.shots[s.plan - 1]?.caption ?? ""));
+    const text = keepEmoji(story.shots[s.plan - 1]?.caption ?? "").replace(/[{}\\]/g, "");
     if (!text) continue;
     const last = caps[caps.length - 1];
     if (last && last.text === text && Math.abs(last.to - s.from) < 0.05) last.to = s.to; else caps.push({ from: s.from, to: s.to, text });
   }
   const ctaFrom = story.cta ? Math.max(0, seconds - 1.8) : seconds;
-  for (const c of caps) { const to = Math.min(c.to, ctaFrom); if (to - c.from > 0.15) ev.push(`Dialogue: 2,${t(c.from)},${t(to)},Cap,,0,0,0,,${c.text}`); }
-  if (story.cta) ev.push(`Dialogue: 2,${t(ctaFrom)},${t(seconds)},Cap,,0,0,0,,Comment "${story.cta}" for the link`);
+  for (const c of caps) { const to = Math.min(c.to, ctaFrom); if (to - c.from > 0.15) ev.push(...captionEvents(c.text, c.from, to, env, emoji)); }
+  if (story.cta) ev.push(...captionEvents(`Comment "${story.cta}" for the link 🔗`, ctaFrom, seconds, env, emoji));
   // device overlays on the real shots that were "filmed" on a fixed camera; each camera shot gets its own wall time
   let night = new Date(o.now); night.setHours(2, 13, 52, 0);
   let day = new Date(o.now); day.setHours(14, 14, 18, 0);
@@ -333,7 +408,7 @@ export function storyOverlayAss(story: StoryPlan, shots: RealShot[], seconds: nu
     }
   }
   if (o.label) ev.push(`Dialogue: 3,${t(0)},${t(seconds)},Note,,0,0,0,,AI-generated`);
-  return ["[Script Info]", "ScriptType: v4.00+", "PlayResX: 1080", "PlayResY: 1920", "WrapStyle: 0", "ScaledBorderAndShadow: yes", "",
+  const ass = ["[Script Info]", "ScriptType: v4.00+", "PlayResX: 1080", "PlayResY: 1920", "WrapStyle: 2", "ScaledBorderAndShadow: yes", "",
     "[V4+ Styles]", "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
     // the platform's plain caption: white, black edge, centred, upper third under the top bar, never in the bottom 35 %
     "Style: Cap,Montserrat ExtraBold,66,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,6,0,8,90,90,300,1",
@@ -344,6 +419,7 @@ export function storyOverlayAss(story: StoryPlan, shots: RealShot[], seconds: nu
     "Style: CamClock,Space Mono,36,&H00FFFFFF,&H00FFFFFF,&H80000000,&H00000000,-1,0,0,0,100,100,0,0,1,3,0,7,40,0,40,1",
     "Style: Note,Poppins SemiBold,44,&H00FFFFFF,&H00FFFFFF,&H70000000,&H70000000,0,0,0,0,100,100,1,0,3,10,0,2,60,60,96,1", "",
     "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text", ...ev, ""].join("\n");
+  return { ass, emoji };
 }
 
 /** Music for a story at the 50 % floor (ElevenLabs Music list $0.15 a minute). Added to the story's price. */
@@ -351,9 +427,16 @@ export const MUSIC_USD_PER_MINUTE = 0.15;
 export const storyMusicUsd = (seconds: number) => Math.round((seconds / 60) * MUSIC_USD_PER_MINUTE * 10000) / 10000;
 export const storyExtraCredits = (plans: PlanLike[], seconds: number) => creditsForCost(storyMusicUsd(seconds), creditValueFloor(plans));
 
+/** The clip's picture size (ffprobe). */
+export async function videoSize(file: string, probe?: (file: string) => Promise<string>): Promise<{ w: number; h: number }> {
+  const txt = probe ? await probe(file) : (await command("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", file], undefined, 30_000)).toString();
+  const [w, h] = txt.trim().split(/[,x\s]+/).map(Number);
+  if (!(w > 0 && h > 0)) throw new Error("no video size");
+  return { w, h };
+}
 export type StoryFinish = { shots: RealShot[]; dropped: number; music: boolean; overlay: boolean; seconds: number };
 /** Finishes a story clip in place. Never throws: a clip without its finish is still the person's clip. */
-export async function finishStoryVideo(deps: Deps & { run?: Run; claude?: (body: any) => Promise<any>; music?: (prompt: string, seconds: number) => Promise<Buffer>; photo?: { bytes: Buffer; mediaType: string } | null; now?: Date }, job: any, file: string, seconds: number): Promise<StoryFinish | null> {
+export async function finishStoryVideo(deps: Deps & { run?: Run; probe?: (file: string) => Promise<string>; claude?: (body: any) => Promise<any>; music?: (prompt: string, seconds: number) => Promise<Buffer>; photo?: { bytes: Buffer; mediaType: string } | null; now?: Date }, job: any, file: string, seconds: number): Promise<StoryFinish | null> {
   const env = deps.env ?? process.env, log = deps.log ?? (() => undefined), s = job?.options?.shop ?? {};
   const story: StoryPlan | undefined = s.variant?.story;
   if (!story || !(seconds > 0)) return null;
@@ -386,14 +469,26 @@ export async function finishStoryVideo(deps: Deps & { run?: Run; claude?: (body:
         recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "elevenlabs", product: "music", source: "product_ads_music", units: { seconds: Math.ceil(length) }, usd: storyMusicUsd(length), basis: "estimated", note: "ElevenLabs Music list $0.15/min" });
       } catch (e: any) { log(`[product-ads] music left out ${JSON.stringify({ job: job.id, error: String(e?.message ?? e).slice(0, 160) })}`); music = null; }
     }
-    // 4. one pass: the overlay, the music under the clip's own sound, -14 LUFS
+    // 4. one pass: the overlay, its emoji (Twemoji PNGs, scaled from the 1080x1920 canvas to the clip), the music under
+    //    the clip's own sound, -14 LUFS
     const a = join(dir, "o.ass"), out = join(dir, "out.mp4");
-    await writeFile(a, storyOverlayAss(story, shots, length, { label: s.label === true, now: deps.now ?? new Date() }));
+    const ov = storyOverlay(story, shots, length, { label: s.label === true, now: deps.now ?? new Date(), env });
+    await writeFile(a, ov.ass);
+    const size = await videoSize(file, deps.probe).catch(() => null);
+    const emojiDir = env.STUDIO_EMOJI_DIR || resolvePath(process.cwd(), "assets/emoji");
+    const placed = size ? ov.emoji : [];
+    const sx = size ? size.w / 1080 : 1, sy = size ? size.h / 1920 : 1;
+    const inputs = ["-i", file, ...(music ? ["-i", music] : []), ...placed.flatMap((e) => ["-i", join(emojiDir, `${e.file}.png`)])];
+    const first = music ? 2 : 1;
+    const video = [`[0:v]${assFilter(a, env)}[c0]`, ...placed.map((e, i) => {
+      const w = Math.max(2, Math.round(e.size * sx)), h = Math.max(2, Math.round(e.size * sy));
+      return `[${first + i}:v]scale=${w}:${h}[e${i}];[c${i}][e${i}]overlay=${Math.round(e.x * sx)}:${Math.round(e.y * sy)}:enable='between(t,${e.from.toFixed(3)},${(e.to - 0.001).toFixed(3)})'[c${i + 1}]`;
+    })].join(";");
     const audio = music
       ? `[0:a]volume=0.35[na];[1:a]atrim=0:${length.toFixed(3)},afade=t=out:st=${Math.max(0, length - 0.8).toFixed(3)}:d=0.8,volume=0.9[mu];[na][mu]amix=inputs=2:normalize=0[mx];[mx]loudnorm=I=-14:TP=-1:LRA=11[a]`
       : "[0:a]loudnorm=I=-14:TP=-1:LRA=11[a]";
-    await run(["-v", "error", "-nostdin", "-y", "-i", file, ...(music ? ["-i", music] : []), "-filter_complex", `[0:v]${assFilter(a, env)}[v];${audio}`,
-      "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-c:a", "aac", "-b:a", "160k", "-ar", "44100", "-t", length.toFixed(3), "-movflags", "+faststart", out]);
+    await run(["-v", "error", "-nostdin", "-y", ...inputs, "-filter_complex", `${video};${audio}`,
+      "-map", `[c${placed.length}]`, "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-ar", "44100", "-t", length.toFixed(3), "-movflags", "+faststart", out]);
     await writeFile(file, await readFile(out));
     log(`[product-ads] finished ${JSON.stringify({ job: job.id, cuts: cuts.length, shots: shots.map((x) => `${x.from.toFixed(2)}:${x.plan}:${x.product[0]}`), dropped: drop.length, music: !!music })}`);
     return { shots, dropped: drop.length, music: !!music, overlay: true, seconds: length };
