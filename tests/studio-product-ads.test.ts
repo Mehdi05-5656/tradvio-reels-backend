@@ -86,8 +86,13 @@ test("a story's extras (music, a sound bed, Claude) are priced in: the first liv
   const floor = creditValueFloor(PLANS);
   const { shopPrice, qualityById } = await import("../src/studio-tiktok-shop.js");
   const seedance = shopPrice(PLANS, qualityById("standard"), 15, false, {}).credits;
-  const total = seedance + storyExtraCredits(PLANS, 15);
-  assert.equal(total, 348, "owner's yes, Dec 8 2026");
+  const total = seedance + storyExtraCredits(PLANS, 15, true);
+  assert.equal(total, 348, "with the scene's own sound (owner's yes, Dec 8 2026)");
+  // music only: no sound bed can be needed; job 5105b84e's cost without its bed ($2.6910) still clears the floor
+  const musicOnly = seedance + storyExtraCredits(PLANS, 15, false);
+  assert.equal(musicOnly, 335);
+  assert.ok(1 - 2.691 / (musicOnly * floor) >= 0.5, "music-only margin");
+  assert.equal(cleanStory(raw, 15).story.sound, "music", "music only by default"); assert.equal(cleanStory({ ...raw, sound: "real" }, 15).story.sound, "real");
   // job 08b7dc3d booked $2.7857 (Seedance 2.6025, bed 0.0995, music 0.0377, Claude 0.0459)
   const margin = 1 - 2.7857 / (total * floor);
   assert.ok(margin >= 0.5, `margin ${margin}`);

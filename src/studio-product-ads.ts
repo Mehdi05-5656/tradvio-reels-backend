@@ -84,7 +84,10 @@ const DEVICE_LOOK: Record<Device, string> = {
 };
 export type Role = "problem" | "fix" | "payoff";
 export type StoryShot = { from: number; to: number; shot: string; device: Device; role: Role; caption: string };
-export type StoryPlan = { voice: "chapters" | "first_person"; place: string; shots: StoryShot[]; cta: string | null; shows: string; music: string; animal: string | null };
+/** `sound`: "music" = our music bed only, Seedance makes no sound (the default, like the owner's references; no stray
+ *  words to replace, so cheaper); "real" = our music over the scene's own sounds (footsteps, a thud), as made by Seedance. */
+export type StorySound = "music" | "real";
+export type StoryPlan = { voice: "chapters" | "first_person"; place: string; shots: StoryShot[]; cta: string | null; shows: string; music: string; animal: string | null; sound: StorySound };
 export type StoryVariant = ShopVariant & { story: StoryPlan };
 
 // ---------------------------------------------------------------------------------------------------
@@ -166,6 +169,7 @@ export function cleanStory(raw: any, seconds: number, voice: StoryPlan["voice"] 
     shots, cta: KEYWORD.test(cta) ? cta : null,
     shows: clean(src?.shows, 220), music: clean(src?.music, 120) || "warm modern instrumental bed, light beat",
     animal: clean(src?.animal, 120) || null,
+    sound: src?.sound === "real" ? "real" : "music",
   };
   const beats: Beat[] = shots.map((s) => ({ from: s.from, to: s.to, shot: s.shot }));
   const person = clean(raw?.person, 300).replace(UNIFORM, "").replace(/\s+/g, " ").trim() || "a person in everyday clothes";
@@ -444,9 +448,15 @@ export const storyMusicUsd = (seconds: number) => Math.round((seconds / 60) * MU
  *  - Claude: the plan, the product check and the shot labels (booked $0.0459 on that story; $0.05 counted). */
 export const STORY_CLAUDE_USD = 0.05;
 export const storyBedUsd = (seconds: number) => Math.round(seconds * 40 * 0.000165 * 10000) / 10000;
-export const storyExtraUsd = (seconds: number) => Math.round((storyMusicUsd(seconds) + storyBedUsd(seconds) + STORY_CLAUDE_USD) * 10000) / 10000;
-export const storyExtraCredits = (plans: PlanLike[], seconds: number) => creditsForCost(storyExtraUsd(seconds), creditValueFloor(plans));
+/** The sound bed is only possible with the scene's own sound ("real"); music-only stories have no sound to replace. */
+export const storyExtraUsd = (seconds: number, real = true) => Math.round((storyMusicUsd(seconds) + (real ? storyBedUsd(seconds) : 0) + STORY_CLAUDE_USD) * 10000) / 10000;
+export const storyExtraCredits = (plans: PlanLike[], seconds: number, real = true) => creditsForCost(storyExtraUsd(seconds, real), creditValueFloor(plans));
 
+/** Whether the clip has a sound track (a music-only story is rendered without one). */
+export async function hasAudio(file: string, probe?: (file: string) => Promise<string>): Promise<boolean> {
+  const txt = probe ? await probe(file) : (await command("ffprobe", ["-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", file], undefined, 30_000)).toString();
+  return txt.trim().length > 0;
+}
 /** The clip's picture size (ffprobe). */
 export async function videoSize(file: string, probe?: (file: string) => Promise<string>): Promise<{ w: number; h: number }> {
   const txt = probe ? await probe(file) : (await command("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", file], undefined, 30_000)).toString();
@@ -456,7 +466,7 @@ export async function videoSize(file: string, probe?: (file: string) => Promise<
 }
 export type StoryFinish = { shots: RealShot[]; dropped: number; music: boolean; overlay: boolean; seconds: number };
 /** Finishes a story clip in place. Never throws: a clip without its finish is still the person's clip. */
-export async function finishStoryVideo(deps: Deps & { run?: Run; probe?: (file: string) => Promise<string>; claude?: (body: any) => Promise<any>; music?: (prompt: string, seconds: number) => Promise<Buffer>; photo?: { bytes: Buffer; mediaType: string } | null; now?: Date }, job: any, file: string, seconds: number): Promise<StoryFinish | null> {
+export async function finishStoryVideo(deps: Deps & { run?: Run; probe?: (file: string) => Promise<string>; probeAudio?: (file: string) => Promise<string>; claude?: (body: any) => Promise<any>; music?: (prompt: string, seconds: number) => Promise<Buffer>; photo?: { bytes: Buffer; mediaType: string } | null; now?: Date }, job: any, file: string, seconds: number): Promise<StoryFinish | null> {
   const env = deps.env ?? process.env, log = deps.log ?? (() => undefined), s = job?.options?.shop ?? {};
   const story: StoryPlan | undefined = s.variant?.story;
   if (!story || !(seconds > 0)) return null;
@@ -471,10 +481,11 @@ export async function finishStoryVideo(deps: Deps & { run?: Run; probe?: (file: 
     let length = seconds;
     if (drop.length) {
       const keep = shots.filter((x) => !drop.includes(x));
-      const parts = keep.map((x, i) => `[0:v]trim=${x.from.toFixed(3)}:${x.to.toFixed(3)},setpts=PTS-STARTPTS[v${i}];[0:a]atrim=${x.from.toFixed(3)}:${x.to.toFixed(3)},asetpts=PTS-STARTPTS[a${i}]`).join(";");
-      const cat = keep.map((_, i) => `[v${i}][a${i}]`).join("") + `concat=n=${keep.length}:v=1:a=1[v][a]`;
+      const withAudio = await hasAudio(file, deps.probeAudio).catch(() => true);
+      const parts = keep.map((x, i) => `[0:v]trim=${x.from.toFixed(3)}:${x.to.toFixed(3)},setpts=PTS-STARTPTS[v${i}]` + (withAudio ? `;[0:a]atrim=${x.from.toFixed(3)}:${x.to.toFixed(3)},asetpts=PTS-STARTPTS[a${i}]` : "")).join(";");
+      const cat = keep.map((_, i) => (withAudio ? `[v${i}][a${i}]` : `[v${i}]`)).join("") + `concat=n=${keep.length}:v=1:a=${withAudio ? 1 : 0}[v]${withAudio ? "[a]" : ""}`;
       const cutFile = join(dir, "cut.mp4");
-      await run(["-v", "error", "-nostdin", "-y", "-i", file, "-filter_complex", `${parts};${cat}`, "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-c:a", "aac", cutFile]);
+      await run(["-v", "error", "-nostdin", "-y", "-i", file, "-filter_complex", `${parts};${cat}`, "-map", "[v]", ...(withAudio ? ["-map", "[a]", "-c:a", "aac"] : []), "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", cutFile]);
       await writeFile(file, await readFile(cutFile));
       let at = 0; shots = keep.map((x) => { const d = x.to - x.from, y = { ...x, from: at, to: at + d }; at += d; return y; });
       length = at;
@@ -504,9 +515,13 @@ export async function finishStoryVideo(deps: Deps & { run?: Run; probe?: (file: 
       const w = Math.max(2, Math.round(e.size * sx)), h = Math.max(2, Math.round(e.size * sy));
       return `[${first + i}:v]scale=${w}:${h}[e${i}];[c${i}][e${i}]overlay=${Math.round(e.x * sx)}:${Math.round(e.y * sy)}:enable='between(t,${e.from.toFixed(3)},${(e.to - 0.001).toFixed(3)})'[c${i + 1}]`;
     })].join(";");
-    const audio = music
-      ? `[0:a]volume=0.35[na];[1:a]atrim=0:${length.toFixed(3)},afade=t=out:st=${Math.max(0, length - 0.8).toFixed(3)}:d=0.8,volume=0.9[mu];[na][mu]amix=inputs=2:normalize=0[mx];[mx]loudnorm=I=-14:TP=-1:LRA=11[a]`
-      : "[0:a]loudnorm=I=-14:TP=-1:LRA=11[a]";
+    // a music-only story has no sound track of its own: the music alone (or silence if the music failed)
+    const own = await hasAudio(file, deps.probeAudio).catch(() => true);
+    const fade = `afade=t=out:st=${Math.max(0, length - 0.8).toFixed(3)}:d=0.8`;
+    const audio = music && own ? `[0:a]volume=0.35[na];[1:a]atrim=0:${length.toFixed(3)},${fade},volume=0.9[mu];[na][mu]amix=inputs=2:normalize=0[mx];[mx]loudnorm=I=-14:TP=-1:LRA=11[a]`
+      : music ? `[1:a]atrim=0:${length.toFixed(3)},${fade},loudnorm=I=-14:TP=-1:LRA=11[a]`
+      : own ? "[0:a]loudnorm=I=-14:TP=-1:LRA=11[a]"
+      : `anullsrc=r=44100:cl=stereo,atrim=0:${length.toFixed(3)}[a]`;
     await run(["-v", "error", "-nostdin", "-y", ...inputs, "-filter_complex", `${video};${audio}`,
       "-map", `[c${placed.length}]`, "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-ar", "44100", "-t", length.toFixed(3), "-movflags", "+faststart", out]);
     await writeFile(file, await readFile(out));
