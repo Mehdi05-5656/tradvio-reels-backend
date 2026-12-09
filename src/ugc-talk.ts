@@ -126,9 +126,22 @@ function clauseStart(words: Word[], i: number, floor: number): number {
   return k;
 }
 const RETAKE_GAP = 0.6;
+// Telling a redo from someone simply saying more (owner, Dec 9 2026: a wrong cut "removes good content, which is worse
+// than leaving a mistake in"). Found in the audit that day: "open the clipping section. [pause] In the clipping
+// section you'll see ..." lost its first sentence, because the step's key word came twice around a pause.
+/** Words a sentence does not end on: a try that stops on one was left hanging. */
+const HANGING = new Set(["the", "a", "an", "to", "and", "of", "in", "on", "at", "for", "with", "your", "my", "this", "that", "is", "are", "or", "so", "then", "but", "it", "you", "um", "uh"]);
+/** Said by someone who is about to say it again. */
+const REDO_WORDS = new Set(["wait", "sorry", "redo", "oops", "whoops", "scratch", "again"]);
+/** Words that only point at a thing ("in the clipping section, ..."): a sentence that opens with them and the key
+ *  is talking ABOUT the step, not doing it again. */
+const POINTING = new Set(["the", "a", "an", "in", "on", "at", "of", "for", "with", "then", "and", "so", "now", "that", "this", "your", "my", "from", "once", "after", "inside", "there", "here"]);
+const FILL = new Set([...HANGING, ...POINTING, "i", "we", "they", "will", "can", "just", "go", "do"]);
+const content = (ws: Word[]) => new Set(ws.map((w) => plain(w.w)).filter((t) => t && !FILL.has(t)));
 /** Each moment found by its usual words, in order (a moment is looked for only after the one before it), from word
  *  `from` on (the body: the hook's words are not searched). A moment started, stopped and said again before the next
- *  one is taken from where it was last started; the false starts are marked to be cut. */
+ *  one is taken from where it was last started and the false start is marked to be cut, but only on a sign that it
+ *  was one (see below): saying more about a step after a pause is not a redo. */
 export function findBeats(words: Word[], beats: TalkBeat[], from = 0): BeatHit[] {
   const toks = words.map((w) => plain(w.w));
   const match = (b: TalkBeat, at: number): { i: number; n: number } | null => {
@@ -142,7 +155,7 @@ export function findBeats(words: Word[], beats: TalkBeat[], from = 0): BeatHit[]
     return best;
   };
   const stopBetween = (a: number, b: number) => { for (let i = a + 1; i <= b; i++) if (gapOf(words[i - 1], words[i]) > RETAKE_GAP) return true; return false; };
-  const hits: BeatHit[] = []; let at = Math.max(0, from);
+  const hits: BeatHit[] = [], matched: number[] = []; let at = Math.max(0, from);
   beats.forEach((b, bi) => {
     let best = match(b, at);
     if (!best) { hits.push({ id: b.id, word: null, at: null, by: null }); return; }
@@ -155,10 +168,25 @@ export function findBeats(words: Word[], beats: TalkBeat[], from = 0): BeatHit[]
       if (again.i >= next || !stopBetween(best.i, again.i)) break;
       const s2 = clauseStart(words, again.i, best.i + best.n);
       if (s2 <= start) break;
+      // Is the earlier try really a false start? Cut it only on a sign of one:
+      const first = words.slice(start, s2), tail = plain(first[first.length - 1]?.w ?? "");
+      //   it was left hanging (no end to the sentence, or it stops on a word no sentence ends on);
+      const hanging = !/[.!?]$/.test(first[first.length - 1]?.w ?? "") || HANGING.has(tail);
+      //   they said so ("wait", "sorry", "let me redo that");
+      const said = words.slice(Math.max(start, s2 - 8), Math.min(words.length, s2 + 4)).some((w) => REDO_WORDS.has(plain(w.w)));
+      //   the second try says nearly the same thing;
+      const a1 = content(first), a2 = content(words.slice(s2, s2 + first.length + 3)), both = [...a1].filter((t) => a2.has(t)).length, alike = a1.size > 0 && both / (a1.size + a2.size - both) >= 0.5;
+      //   or the step opens its sentence both times and the second is not just pointing back at it ("in the clipping
+      //   section you'll see ..."): they did the step again, in other words.
+      let sent = best.i; while (sent > 0 && !/[.!?]$/.test(words[sent - 1].w) && gapOf(words[sent - 1], words[sent]) <= RETAKE_GAP) sent--;
+      const opens = !matched.some((m) => m >= sent && m < best.i);
+      let sent2 = again.i; while (sent2 > 0 && !/[.!?]$/.test(words[sent2 - 1].w) && gapOf(words[sent2 - 1], words[sent2]) <= RETAKE_GAP) sent2--;
+      const pointing = words.slice(sent2, again.i).every((w) => POINTING.has(plain(w.w)));
+      if (!(hanging || said || alike || (opens && !pointing))) break;
       retakes.push([start, s2]); start = s2; best = again;
     }
     hits.push({ id: b.id, word: start, at: words[start].t0, by: "words", ...(retakes.length ? { retakes } : {}) });
-    at = best.i + best.n;
+    matched.push(best.i); at = best.i + best.n;
   });
   return hits;
 }
@@ -207,6 +235,9 @@ export type TalkPlan = {
   /** seconds left out (silences, false starts, stray ums); how many false starts and ums; how many cuts inside the takes */ cut_s: number; retakes: number; ums: number; cuts: number;
 };
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
+const r4 = (n: number) => Math.round(n * 10000) / 10000;
+/** How many frames a kept stretch is (it is always a whole number of them, see keepSegs). */
+export const segFrames = (s: Seg) => Math.round((s.to - s.from) * TALK.fps);
 /** Sounds people make while they think, cut when they stand alone: "um" with a pause on either side; "okay", "so",
  *  "right" only with a pause on both. */
 const UMS = new Set(["um", "uh", "uhm", "umm", "uhh", "erm", "er", "hmm", "hm", "mm", "mhm", "ah"]);
@@ -286,7 +317,16 @@ export function keepSegs(words: Word[], takes: number | number[], dropped: Set<n
   });
   const last = kept[kept.length - 1];
   if (last && open) close(last.w);
-  return segs.map((s) => ({ k: s.k, from: r3(s.from), to: r3(s.to) })).filter((s) => s.to - s.from > 0.05);
+  // Each stretch is made a whole number of frames, counted from its take's first kept moment. The picture can only be
+  // cut on frames while the sound is cut exactly: left as they fall, every cut adds a little picture and the lips
+  // run later and later behind the voice (measured Dec 9 2026: 83 to 100 ms after 11 cuts).
+  const fps = TALK.fps, out: Seg[] = []; let base = 0, lastK = -1, lastEnd = 0;
+  for (const g of segs.filter((x) => x.to - x.from > 0.05)) {
+    if (g.k !== lastK) { base = g.from; lastK = g.k; lastEnd = 0; }
+    const n0 = Math.max(lastEnd, Math.round((g.from - base) * fps)), n1 = Math.max(n0 + 1, Math.round((g.to - base) * fps));
+    out.push({ k: g.k, from: r4(base + n0 / fps), to: r4(base + n1 / fps) }); lastEnd = n1;
+  }
+  return out;
 }
 /** A moment of take `k` on the finished video's clock. (One take: onVideo(segs, t).) */
 export function onVideo(segs: Seg[], a: number, b?: number): number {
@@ -329,7 +369,7 @@ export function talkPlan(words: Word[], beats: TalkBeat[], hits: BeatHit[], o: {
   const ums = strayWords(words, dropped); for (const i of ums) dropped.add(i);
   for (const [a, b] of restarts(words, dropped)) { retakes++; for (let i = a; i < b; i++) dropped.add(i); }
   const liveFrom = (i: number) => { let k = i; while (k < words.length && dropped.has(k)) k++; return k < words.length ? k : i; };
-  const segs = keepSegs(words, takes, dropped, o.quiet ?? []), seconds = segs.reduce((n, s) => n + (s.to - s.from), 0), frames = Math.round(seconds * fps);
+  const segs = keepSegs(words, takes, dropped, o.quiet ?? []), frames = segs.reduce((n, s) => n + segFrames(s), 0), seconds = frames / fps;
   const at = (h: BeatHit | undefined) => { if (!h || h.word == null || !words[h.word]) return null; const w = words[liveFrom(h.word)]; return onVideo(segs, tk(w), Math.max(0, w.t0 - 0.05)); };
   const starts = beats.map((b) => at(hits.find((h) => h.id === b.id)));
   const clips: TalkClip[] = [];
@@ -403,17 +443,28 @@ const f3 = (n: number) => n.toFixed(4);
 /** The takes that have something kept, in order, each with its kept stretches. */
 const usedTakes = (r: TalkRender) => r.takes.map((t, k) => ({ t, k, segs: r.plan.segs.filter((s) => s.k === k) })).filter((x) => x.segs.length);
 /** Where a take is opened: half a source frame before its first kept moment (see ugc-compose.ts composeGraph). */
-export const talkSeek = (t: TalkTake, segs: Seg[]) => Math.max(0, (segs[0]?.from ?? 0) - 0.5 / (t.fps > 0 ? t.fps : TALK.fps));
+export const talkSeek = (_t: TalkTake, segs: Seg[]) => Math.max(0, (segs[0]?.from ?? 0) - 0.5 / TALK.fps);
+/** Each kept stretch of a take as frames of the picture after it is opened at talkSeek and set to TALK.fps: the first
+ *  frame's number and how many. The sound is cut at the very same moments, so both are the same length. */
+export function takeCuts(t: TalkTake, segs: Seg[]): Array<{ first: number; count: number }> {
+  const base = segs[0]?.from ?? 0, off = (base - talkSeek(t, segs)) * TALK.fps;
+  return segs.map((s) => ({ first: Math.ceil(Math.round((s.from - base) * TALK.fps) + off - 1e-6), count: segFrames(s) }));
+}
 /** Inputs: the takes that are used, in order (each opened at its talkSeek), then the clips in plan order, last: silence.
+ *  The sound is cut in pieces of 1 ms (asetnsamples): the filter that picks the kept stretches takes or leaves whole
+ *  blocks, and a decoder's blocks are about 21 ms, which moved each cut by up to that much (measured Dec 9 2026 with
+ *  flashes and beeps: up to 65 ms between picture and sound across 11 cuts; after, see the test below).
  *  Each take is cut to its kept stretches, framed, and the takes are joined end to end (the hook, then the body). */
 export function talkGraph(r: TalkRender): string {
   const { plan } = r, fps = TALK.fps, { w: W, h: H } = TALK.size, cb = TALK.creator_box, n = plan.frames, d = n / fps;
   const used = usedTakes(r), T = used.length, si = T + plan.clips.length, g: string[] = [];
   used.forEach((u, i) => {
-    const seek = talkSeek(u.t, u.segs), keep = u.segs.map((s) => `between(t,${f3(s.from - seek)},${f3(s.to - seek)})`).join("+"), c = cropFor(u.t.size, cb, u.t.frame);
-    const len = u.segs.reduce((a, s) => a + (s.to - s.from), 0);
+    const cuts = takeCuts(u.t, u.segs), c = cropFor(u.t.size, cb, u.t.frame);
+    const keep = cuts.map((x) => `between(n,${x.first},${x.first + x.count - 1})`).join("+");
+    const hear = cuts.map((x) => `gte(t,${f3(x.first / fps)})*lt(t,${f3((x.first + x.count) / fps)})`).join("+");
+    const len = cuts.reduce((a, x) => a + x.count, 0) / fps;
     g.push(`[${i}:v]setpts=PTS-STARTPTS,fps=${fps},select='${keep}',setpts=N/${fps}/TB,crop=${c.w}:${c.h}:${c.x}:${c.y},scale=${cb.w}:${cb.h}:flags=lanczos,setsar=1${r.look ? `,${lookFilter(r.look, u.t.luma)}` : ""}[tv${i}]`);
-    g.push(u.t.hasAudio ? `[${i}:a]asetpts=PTS-STARTPTS,aresample=48000,aselect='${keep}',asetpts=N/SR/TB,afade=t=in:d=0.01,apad=whole_dur=${f3(len)},atrim=end=${f3(len)}[ta${i}]` : `[${si}:a]atrim=end=${f3(len)},asetpts=PTS-STARTPTS[ta${i}]`);
+    g.push(u.t.hasAudio ? `[${i}:a]asetpts=PTS-STARTPTS,aresample=48000,asetnsamples=n=48:p=0,aselect='${hear}',asetpts=N/SR/TB,afade=t=in:d=0.01,apad=whole_dur=${f3(len)},atrim=end=${f3(len)}[ta${i}]` : `[${si}:a]atrim=end=${f3(len)},asetpts=PTS-STARTPTS[ta${i}]`);
   });
   g.push(`${used.map((_, i) => `[tv${i}]`).join("")}concat=n=${T}:v=1:a=0,tpad=stop_mode=clone:stop_duration=1,trim=end_frame=${n},setpts=PTS-STARTPTS[cr]`);
   g.push(`color=black:s=${W}x${H}:r=${fps}:d=${f3(d)}[bg];[bg][cr]overlay=${cb.x}:${cb.y}[v0]`);

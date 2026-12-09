@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { beatQuestion, captionGroups, findBeats, keepSegs, lookFilter, lookGain, mergeBeatAnswers, onVideo, restarts, strayWords, TALK, TALK_LOOKS, talkLookOf, talkArgs, talkAss, talkGraph, talkLine, talkPlan, tidyWords, type TalkBeat, type Word } from "../src/ugc-talk.js";
+import { beatQuestion, captionGroups, findBeats, keepSegs, lookFilter, lookGain, segFrames, takeCuts, mergeBeatAnswers, onVideo, restarts, strayWords, TALK, TALK_LOOKS, talkLookOf, talkArgs, talkAss, talkGraph, talkLine, talkPlan, tidyWords, type TalkBeat, type Word } from "../src/ugc-talk.js";
 import { levels, quietSpans } from "../src/ugc-quiet.js";
 
 // the owner's example (Dec 8 2026): its words as heard by the local transcriber, and the template's moments
@@ -43,8 +43,11 @@ test("said another way: what the word search misses is asked by meaning, and an 
 test("the take is cut to the talking: a lead and a tail trimmed, a long silence shortened; times move with the cuts", () => {
   const w = [...W("one two three", 2), ...W("four five six", 6)];
   const segs = keepSegs(w, 20);
-  assert.equal(segs.length, 2); assert.equal(segs[0].from, 1.85); assert.equal(segs[0].to, 2.97, "0.15 s kept after 'three'"); assert.equal(segs[1].from, 5.85); assert.equal(segs[1].to, 7.17); assert.deepEqual(segs.map((x) => x.k), [0, 0]);
-  assert.ok(Math.abs(onVideo(segs, 2) - 0.15) < 1e-9); assert.ok(Math.abs(onVideo(segs, 6) - (1.12 + 0.15)) < 1e-9); assert.equal(onVideo(segs, 4.5), 1.12, "a moment inside a cut lands on the cut");
+  assert.equal(segs.length, 2); assert.equal(segs[0].from, 1.85); assert.ok(Math.abs(segs[0].to - 2.97) < 1 / 30, "about 0.15 s kept after 'three'"); assert.ok(Math.abs(segs[1].from - 5.85) < 1 / 30); assert.ok(Math.abs(segs[1].to - 7.17) < 1 / 30); assert.deepEqual(segs.map((x) => x.k), [0, 0]);
+  // every stretch is a whole number of frames, counted from the take's first kept moment: the picture (cut on frames) and the sound (cut exactly) stay the same length
+  for (const x of segs) { assert.ok(Math.abs((x.to - x.from) * 30 - segFrames(x)) < 0.01, JSON.stringify(x)); assert.ok(Math.abs(((x.from - segs[0].from) * 30) % 1) < 0.01 || Math.abs(((x.from - segs[0].from) * 30) % 1 - 1) < 0.01); }
+  const l0 = segs[0].to - segs[0].from;
+  assert.ok(Math.abs(onVideo(segs, 2) - 0.15) < 1e-9); assert.ok(Math.abs(onVideo(segs, 6) - (l0 + 6 - segs[1].from)) < 1e-9); assert.equal(onVideo(segs, 4.5), l0, "a moment inside a cut lands on the cut");
   assert.equal(keepSegs(W("a b c d", 1), 30).length, 1); assert.deepEqual(keepSegs([], 10), []);
 });
 
@@ -87,7 +90,12 @@ test("the render: the take cut by its kept stretches, one overlay per clip in it
   assert.equal(plan.segs.length, 2); assert.equal(plan.clips.length, 2);
   const r = { takes: [{ file: "take.mov", size: { w: 1080, h: 1920 }, fps: 30, hasAudio: true, frame: { cx: 0.5, cy: 0.3, zoom: 1 } }], plan, assFilter: "ass=t.ass", target: "o.mp4" };
   const g = talkGraph(r);
-  assert.match(g, /select='between\(t,[\d.]+,[\d.]+\)\+between\(t,[\d.]+,[\d.]+\)'/); assert.match(g, /aselect='between/);
+  // the picture is cut by frame numbers and the sound at the very same moments, in 1 ms pieces: both the same length
+  const cuts = takeCuts(r.takes[0], plan.segs);
+  assert.ok(g.includes(`select='between(n,${cuts[0].first},${cuts[0].first + cuts[0].count - 1})+between(n,${cuts[1].first},${cuts[1].first + cuts[1].count - 1})'`), g.slice(0, 120));
+  assert.ok(g.includes(`asetnsamples=n=48:p=0,aselect='gte(t,${(cuts[0].first / 30).toFixed(4)})*lt(t,${((cuts[0].first + cuts[0].count) / 30).toFixed(4)})+gte(t,${(cuts[1].first / 30).toFixed(4)})`));
+  assert.equal(cuts[0].count + cuts[1].count, plan.frames, "the frames kept are the frames planned, exactly");
+  assert.equal(cuts[0].first, 1, "opened half a frame early, the first kept frame is frame 1");
   assert.match(g, /crop=1080:660:0:\d+,scale=1080:660/, "an upright take is cut to the wide box"); assert.equal((g.match(/overlay=202:/g) ?? []).length, 2);
   assert.match(g, new RegExp(`enable='between\\(t,${plan.clips[0].at.toFixed(4)},${plan.clips[0].until.toFixed(4)}\\)'`)); assert.match(g, /ass=t\.ass,trim=end_frame=/);
   const args = talkArgs(r);
@@ -172,8 +180,8 @@ test("cuts land in the real silence: a word's end stretched over a pause is stil
   assert.equal(keepSegs(words, 10).length, 1, "by the word times there is no stop at all");
   const quiet = [[{ from: 0, to: 1.95 }, { from: 3.0, to: 6.0 }, { from: 6.7, to: 10 }]];
   const segs = keepSegs(words, 10, new Set(), quiet);
-  assert.equal(segs.length, 2); assert.equal(segs[0].from, 1.8, "0.15 s before the sound starts"); assert.equal(segs[0].to, 3.15, "0.15 s into the silence, not at 5.9");
-  assert.equal(segs[1].from, 5.85); assert.equal(segs[1].to, 7.05, "0.35 s after the sound ends");
+  assert.equal(segs.length, 2); assert.equal(segs[0].from, 1.8, "0.15 s before the sound starts"); assert.ok(Math.abs(segs[0].to - 3.15) < 1 / 30, "0.15 s into the silence, not at 5.9 (to the nearest frame)");
+  assert.ok(Math.abs(segs[1].from - 5.85) < 1 / 30); assert.ok(Math.abs(segs[1].to - 7.05) < 1 / 30, "0.35 s after the sound ends (each to the nearest frame)");
   // a quiet stretch that would swallow a word is not trusted for it
   const odd = keepSegs(words, 10, new Set(), [[{ from: 2.0, to: 6.2 }]]);
   assert.equal(odd.length, 1); assert.equal(odd[0].from, 1.85);
@@ -211,4 +219,38 @@ test("the night look: every take is darkened to the same level from its own brig
   assert.ok(!/gblur|vignette|noise=/.test(off), "no look, nothing added");
   assert.equal((on.match(/gblur/g) ?? []).length, 1, "the clips and the text are never touched");
   assert.ok(on.indexOf("vignette") < on.indexOf("overlay=202:"), "the clip goes over the finished creator picture");
+});
+
+test("many cuts do not move the lips: each stretch is whole frames, so picture and sound never drift apart", () => {
+  // twelve bursts of talking with long stops between (found Dec 9 2026: 83 to 100 ms of drift after 11 cuts)
+  const names = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo", "lima"];
+  const w: Word[] = []; for (let i = 0; i < 12; i++) for (let j = 0; j < 6; j++) { const t = 2 + i * 4.63 + j * 0.3; w.push({ w: `${names[i]}${j}`, t0: Math.round(t * 100) / 100, t1: Math.round((t + 0.25) * 100) / 100 }); }
+  const plan = talkPlan(w, [], [], { takes: [56] });
+  assert.equal(plan.segs.length, 12); assert.equal(plan.cuts, 11);
+  const take = { file: "t.mov", size: { w: 1920, h: 1080 }, fps: 29.97, hasAudio: true }, cuts = takeCuts(take, plan.segs);
+  assert.equal(cuts.reduce((a, c) => a + c.count, 0), plan.frames); assert.equal(plan.seconds, Math.round((plan.frames / 30) * 1000) / 1000);
+  let frames = 0;
+  plan.segs.forEach((sg, i) => {
+    // where this stretch starts in the finished video, by the picture (frames so far) and by the sound (seconds so far)
+    assert.ok(Math.abs(frames / 30 - onVideo(plan.segs, sg.from)) < 0.0006, `stretch ${i + 1}: picture ${frames / 30} vs sound ${onVideo(plan.segs, sg.from)}`);
+    assert.ok(cuts[i].first > (i ? cuts[i - 1].first + cuts[i - 1].count - 1 : -1), "stretches never overlap");
+    frames += cuts[i].count;
+  });
+});
+
+test("a redo is cut only on a sign of one: saying more about a step after a pause loses nothing", () => {
+  const say = (text: string): Word[] => { const out: Word[] = []; let t = 0.5; for (const tok of text.split(/\s+/)) { const m = /^\/([\d.]+)\/$/.exec(tok); if (m) { t += Number(m[1]); continue; } out.push({ w: tok, t0: Math.round(t * 100) / 100, t1: Math.round((t + 0.24) * 100) / 100 }); t += 0.3; } return out; };
+  const cutOf = (text: string) => { const w = say(text), p = talkPlan(w, BEATS, findBeats(w, BEATS), { takes: [w[w.length - 1].t1 + 1] }); return { n: p.retakes, kept: w.filter((x) => p.segs.some((sg) => x.t0 >= sg.from - 0.03 && x.t1 <= sg.to + 0.03)).map((x) => x.w).join(" ") }; };
+  const rest = "/1.5/ Now pick a streamer who is live right now. /1.5/ Then comment clip.";
+  // not mistakes (the audit's wrong cut, and its cousins): everything stays
+  for (const t of ["Go to clone8.io and open the clipping section. /1/ In the clipping section you will see two cards.", "Go to clone8.io. /1/ On clone8.io open the clipping section.", "Go to clone8.io. /1/ Go to the clipping section."]) {
+    const r = cutOf(`${t} ${rest}`); assert.equal(r.n, 0, t); assert.ok(r.kept.startsWith(t.replace(/ \/1\/ /, " ")), r.kept);
+  }
+  const more = cutOf(`Go to clone8.io and open the clipping section. /1.5/ Now pick a streamer who is live. /1.5/ Choose how many clips you want. /1/ How many clips depends on how long the stream is. /1.5/ Then comment clip.`);
+  assert.equal(more.n, 0); assert.match(more.kept, /Choose how many clips you want\. How many clips depends/);
+  // mistakes: the earlier try goes
+  const hung = cutOf(`Go to clone8.io and open the /2/ Go to clone8.io and open the clipping section. ${rest}`); assert.equal(hung.n, 1); assert.ok(hung.kept.startsWith("Go to clone8.io and open the clipping section."), "left hanging");
+  const said = cutOf(`Go to clone8.io and open the wait sorry let me redo that. /2/ Go to clone8.io and open the clipping section. ${rest}`); assert.equal(said.n, 1); assert.ok(!/sorry/.test(said.kept), "they said so");
+  const other = cutOf(`Head to clone8.io and click the clip thing. /2/ So first you go to clone8.io and open the clipping section. ${rest}`); assert.equal(other.n, 1); assert.ok(!/clip thing/.test(other.kept), "the step done again in other words, opening its sentence both times");
+  const three = cutOf(`Go to clone8.io and /2/ Go to clone8.io and open /2/ Go to clone8.io and open the clipping section. ${rest}`); assert.equal(three.n, 2); assert.ok(three.kept.startsWith("Go to clone8.io and open the clipping section."));
 });

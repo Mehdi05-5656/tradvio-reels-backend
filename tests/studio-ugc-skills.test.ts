@@ -378,7 +378,7 @@ test("a talking job: the take and its ten clips in one render, the closing line,
   assert.match(args[args.indexOf("-filter_complex") + 1], /colorchannelmixer=rr=0\.8.*\*0\.377/, "the night look, darkened for this take's brightness (130)");
   assert.match(ass, /nobody shows you this part/); assert.match(ass, /comment "clip"/);
   const done = s.rpc.find((r) => r.name === "studio_complete")!;
-  assert.equal(done.args.p_credits_charged, 20); assert.equal(done.args.p_outputs[0].layout, "talk"); assert.equal(done.args.p_outputs[0].duration, 42.63); assert.equal(done.args.p_outputs[0].moments, 12);
+  assert.equal(done.args.p_credits_charged, 20); assert.equal(done.args.p_outputs[0].layout, "talk"); assert.equal(done.args.p_outputs[0].duration, 42.633, "1,279 whole frames"); assert.equal(done.args.p_outputs[0].moments, 12);
   await assert.rejects(() => quoteUgc(s.sb, deps, CREATOR, { template: `skill:${T2}`, take: { asset_id: TALKTAKE } }), (e: any) => e instanceof UgcError && e.code === "ugc_off", "only through its skill's route");
 });
 
