@@ -4,7 +4,10 @@ import type { AddressInfo } from "node:net";
 import express from "express";
 import { writeFileSync } from "node:fs";
 import { cleanDirections, cleanSteps, guideAss, guideSound, registerUgcSkills, skillUgcView, wav } from "../src/studio-ugc-skills.js";
-import { quoteUgc, UgcError } from "../src/studio-ugc.js";
+import { quoteUgc, runUgcJob, UgcError } from "../src/studio-ugc.js";
+import { readFileSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
+import { resetCutGate } from "../src/studio-capacity.js";
 import { resolveTemplate, stepFrames, templateFromRow, UGC_TEMPLATES, type SkillTemplateRow } from "../src/studio-ugc-templates.js";
 import { lineUp, SYNC_RATE } from "../src/ugc-sync.js";
 
@@ -311,4 +314,66 @@ test("make for the chat: price only first (who pays, nothing started), then by t
     const list = await go("GET", "/api/studio/ugc/skills");
     assert.equal(list.json.skills.length, 1); assert.equal(list.json.skills[0].slug, "clone8-clipping"); assert.equal(list.json.skills[0].role, "creator"); assert.equal(list.json.skills[0].templates[0].parts.hook.ideal, 7);
   } finally { srv.close(); }
+});
+
+// ------------------------------------------------------------------ the talking layout ("Clipping style 2")
+const T2 = "33333333-3333-4333-8333-333333333333", TALKTAKE = "77777777-7777-4777-8777-777777777777";
+const FX = JSON.parse(readFileSync("tests/fixtures/ugc-talk-example.json", "utf8"));
+const talkRow = () => ({ ...row({ id: T2, name: "Clipping style 2", layout: "talk" as any, screen_key: null, guide_key: null, body_frames: null, example_seconds: 42.63, directions: [], reference_hooks: [] }),
+  steps: FX.beats.map((b: any) => ({ id: b.id, name: b.name, say: b.say, keys: b.keys, at: b.at, end: b.end === true, ...(b.clip ? { clip_key: `ugc/skills/${T2}/clips/${b.id}.mp4`, clip_w: b.clip.w, clip_h: b.clip.h, clip_s: b.clip.seconds } : {}) })),
+  config: { open_line: "deleting in 12 hours!!", close_line: 'comment "clip"', vocab: FX.vocab, opening_say: "Your opening.", opening_seconds: 11.5 } });
+const talkSeed = (o: any = {}) => { const base = seed({ studio_skill_members: [{ skill_id: SKILL, user_id: CREATOR, role: "creator", status: "active" }] });
+  return { ...base, studio_skill_templates: [row(), talkRow()], studio_assets: [...base.studio_assets, { id: TALKTAKE, user_id: CREATOR, kind: "video", name: "me talking.mov", object_key: `${CREATOR}/talk.mov`, status: "ready", probe: { duration: 42.63, width: 1920, height: 1080 }, ...o }] }; };
+const heard = async () => FX.words.map((w: any) => ({ text: w.w, start: w.t0, end: w.t1 }));
+
+test("a talking template on the skill's page: its moments with their clips, one take, no hook or body parts", async () => {
+  const s = db(talkSeed());
+  const v: any = await skillUgcView(s.sb, s.t.studio_skills[0], CREATOR, { admin: false, env: ON });
+  const t = v.templates.find((x: any) => x.id === T2);
+  assert.equal(t.layout, "talk"); assert.equal(t.ready, true); assert.equal(t.parts.hook, null); assert.equal(t.talk.beats.length, 12);
+  assert.match(t.talk.beats[0].clip.src, /signed\.example.*clips\/site\.mp4/); assert.equal(t.talk.beats.at(-1).end, true); assert.equal(t.talk.beats.at(-1).clip, null);
+  assert.equal(t.talk.open_line, "deleting in 12 hours!!"); assert.equal(v.templates.find((x: any) => x.id === T1).layout, "stopwatch");
+});
+
+test("a talking take, made: heard once, every moment found, priced, the owner pays; the example's line and a silent take are refused first", async () => {
+  const s = db(talkSeed());
+  const c = await serve(s, CREATOR, { heard, moments: async (_w: any, _b: any, h: any) => h }, false);
+  try {
+    const dry = await c.post("/api/studio/skills/clone8-clipping/make", { template_id: T2, take: { asset_id: TALKTAKE }, open_line: "nobody shows you this part", dry: true });
+    assert.equal(dry.status, 200, JSON.stringify(dry.json)); assert.equal(dry.json.started, false); assert.equal(dry.json.credits, 20); assert.equal(dry.json.payer, "owner");
+    assert.equal(dry.json.quote.options.layout, "talk"); assert.equal(dry.json.quote.options.found, 12); assert.equal(dry.json.quote.options.frames, 1279); assert.match(dry.json.quote.options.note, /10 screen clips come in as you mention them/);
+    assert.equal(s.rpc.filter((x) => x.name === "studio_create_skill_job").length, 0);
+    const copy = await c.post("/api/studio/skills/clone8-clipping/make", { template_id: T2, take: { asset_id: TALKTAKE }, open_line: "deleting in 12 hours" });
+    assert.equal(copy.json.error, "ugc_hook_not_own", JSON.stringify(copy.json));
+    const real = await c.post("/api/studio/skills/clone8-clipping/make", { template_id: T2, take: { asset_id: TALKTAKE }, open_line: "nobody shows you this part" });
+    assert.equal(real.status, 200, JSON.stringify(real.json));
+    const call = s.rpc.find((x) => x.name === "studio_create_skill_job")!;
+    assert.equal(call.args.p_asset, TALKTAKE); assert.equal(call.args.p_options.layout, "talk"); assert.equal(call.args.p_options.take.asset_id, TALKTAKE); assert.deepEqual(call.args.p_options.hook_text, ["nobody shows you this part"]);
+    assert.ok(s.uploads.some((u) => u.key === `${CREATOR}/ugc/${TALKTAKE}.skill:${T2}.talk.txt`), "the reading is kept");
+  } finally { c.close(); }
+  const quiet = db(talkSeed());
+  const q = await serve(quiet, CREATOR, { heard: async () => [] }, false);
+  try { const r = await q.post("/api/studio/skills/clone8-clipping/make", { template_id: T2, take: { asset_id: TALKTAKE } }); assert.equal(r.json.error, "ugc_no_speech"); assert.match(r.json.message, /No talking was heard/); } finally { q.close(); }
+  // said without half the steps: refused with which ones, before any credit
+  const half = db(talkSeed());
+  const hc = await serve(half, CREATOR, { heard: async () => (await heard()).slice(0, 62), moments: async (_w: any, _b: any, h: any) => h }, false);
+  try { const r = await hc.post("/api/studio/skills/clone8-clipping/make", { template_id: T2, take: { asset_id: TALKTAKE } }); assert.equal(r.json.error, "ugc_moments_missing", JSON.stringify(r.json)); assert.match(r.json.message, /Only 1 of the 10 steps were heard/); } finally { hc.close(); }
+});
+
+test("a talking job: the take and its ten clips in one render, the closing line, every frame counted, the flat price charged", async () => {
+  resetCutGate();
+  const s = db(talkSeed());
+  const deps: any = { env: ON, log: () => undefined, heard, moments: async (_w: any, _b: any, h: any) => h, probe: async () => ({ w: 1920, h: 1080, fps: 30, seconds: 42.63, hasAudio: true }) };
+  const q = await quoteUgc(s.sb, deps, CREATOR, { template: `skill:${T2}`, take: { asset_id: TALKTAKE }, open_line: "nobody shows you this part" }, { skill: SKILL });
+  let args: string[] = [], ass = "";
+  const job: any = { id: "job-t", user_id: CREATOR, lease_token: "tok", asset_id: TALKTAKE, options: q.options, credits_reserved: q.credits, progress: {}, attempts: 1 };
+  const out = await runUgcJob(s.sb, { ...deps, render: async (a: string[]) => { args = a; ass = readFileSync(/ass=([^:]+text\.ass)/.exec(a[a.indexOf("-filter_complex") + 1])![1].replace(/\\/g, ""), "utf8"); await writeFile(a[a.length - 1], "video"); }, poster: async (_v: string, t: string) => writeFile(t, "jpg") }, job);
+  assert.equal(out, "done", JSON.stringify(s.rpc.filter((r) => r.name === "studio_fail")));
+  assert.ok(args.includes(`https://signed.example/studio-uploads/${CREATOR}/talk.mov`));
+  assert.equal(args.filter((a) => /signed\.example\/studio-outputs\/ugc\/skills\/.*\/clips\//.test(a)).length, 10);
+  assert.equal(args[args.indexOf("-frames:v") + 1], "1279");
+  assert.match(ass, /nobody shows you this part/); assert.match(ass, /comment "clip"/);
+  const done = s.rpc.find((r) => r.name === "studio_complete")!;
+  assert.equal(done.args.p_credits_charged, 20); assert.equal(done.args.p_outputs[0].layout, "talk"); assert.equal(done.args.p_outputs[0].duration, 42.63); assert.equal(done.args.p_outputs[0].moments, 12);
+  await assert.rejects(() => quoteUgc(s.sb, deps, CREATOR, { template: `skill:${T2}`, take: { asset_id: TALKTAKE } }), (e: any) => e instanceof UgcError && e.code === "ugc_off", "only through its skill's route");
 });

@@ -71,6 +71,14 @@ export function skillRecipe(s: { slug: string; title?: string }, ugc: any): stri
   const pays = ugc.role === "owner" ? `You make these on your own credits: ${ugc.price} a video.` : ugc.payer === "owner" ? `${owner} pays for these videos: they cost the person nothing${ugc.cap ? ` (up to ${ugc.cap} credits of videos a month)` : ""}.` : `${ugc.price} credits a video, from the person's own credits.`;
   const page = (t: any) => `${APP_URL}/#studio/skill?id=${encodeURIComponent(s.slug)}&t=${t.id}`;
   const one = (t: any, i: number) => {
+    if (t.layout === "talk" && t.talk) {
+      // the talking layout: one take, made on its page (the clips come in where the person mentions each step)
+      const steps = (t.talk.beats ?? []).map((b: any, k: number) => `     ${k + 1}. ${b.say || b.name}`).join("\n");
+      return [`${i + 1}. "${t.name}"${t.line ? `: ${t.line}` : ""}`,
+        `   Its page (watch the example, practise, drop the take, make it): ${page(t)}`,
+        `   What to film: ONE take of them talking to the camera, in their own words, about ${Math.round(Number(t.seconds) || 40)} seconds. They start with their own opening (never the example's), then say each of these steps out loud, in this order. Clone8 hears their words and brings each screen clip in when they mention its step, so nothing has to be timed:`,
+        steps, `   Help them write their own opening and practise the order. This one is made on its page, not with the chat's make tool.`].filter(Boolean).join("\n");
+    }
     const ideal = t.parts?.hook?.ideal ?? 7, body = Math.round(Number(t.parts?.body?.seconds) || 0);
     const dirs = (t.directions ?? []).map((d: any) => `     - ${d.line}${d.more ? ` (${d.more})` : ""}${d.must ? " [the owner marked this a must]" : ""}`).join("\n");
     return [`${i + 1}. "${t.name}"${t.line ? `: ${t.line}` : ""}`,

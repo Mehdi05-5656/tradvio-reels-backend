@@ -9,6 +9,7 @@
 // Guidance is advice, never a rule (owner, Dec 7 2026: "not too strict on instructions ... very broad. Not trying to
 // put them in a box"): nothing is refused for not following it.
 import type { UgcTemplate } from "./ugc-compose.js";
+import type { TalkBeat, TalkVocab } from "./ugc-talk.js";
 
 export type Cue = { t: number; cue: string; say: string };
 export type Guidance = {
@@ -103,7 +104,8 @@ export const bodySeconds = (t: UgcTemplate) => t.body.frames / t.fps;
 export type SkillStep = { name: string; at: number };
 export type SkillDirectionRow = { id: string; line: string; more: string | null; at: number | null; pic_key: string | null; must: boolean };
 export type SkillTemplateRow = {
-  id: string; skill_id: string; name: string; line: string; layout: "stopwatch" | "selfie" | "over_screen"; state: "live" | "draft" | "removed"; position: number;
+  id: string; skill_id: string; name: string; line: string; layout: "stopwatch" | "selfie" | "over_screen" | "talk"; state: "live" | "draft" | "removed"; position: number;
+  /** the talking layout's own settings (TalkConfig); null for the others */ config?: TalkConfig | null;
   example_key: string | null; example_poster_key: string | null; example_seconds: number | null; hook_seconds: number | null;
   screen_key: string | null; guide_key: string | null; body_frames: number | null;
   steps: SkillStep[]; directions: SkillDirectionRow[]; reference_hooks: string[]; created_at?: string; updated_at?: string;
@@ -144,7 +146,40 @@ export function templateFromRow(r: SkillTemplateRow): UgcTemplateFull | null {
   };
 }
 
+// ---------------------------------------------------------------------------------------------------
+// The talking layout (owner, Dec 8 2026, "Clipping style 2"): one take of the creator talking; the template is a list
+// of moments (ugc-talk.ts TalkBeat), each with a short screen clip, kept in the row's `steps`, and its lines and
+// spellings in `config`. Its clips live under ugc/skills/<id>/clips/.
+// ---------------------------------------------------------------------------------------------------
+export type TalkBeatRow = { id: string; name: string; say: string; keys: string[]; clip_key?: string | null; clip_w?: number; clip_h?: number; clip_s?: number; at?: number; end?: boolean };
+export type TalkConfig = { /** the example's opening line: shown as the example, never to be copied */ open_line: string; close_line: string; vocab: TalkVocab; /** what the opening is for, shown while practising */ opening_say?: string; opening_seconds?: number };
+export type TalkTemplate = { id: string; title: string; line: string; beats: TalkBeat[]; open_line: string; close_line: string; vocab: TalkVocab; opening_say: string; opening_seconds: number;
+  reference_hooks: string[]; media: { example: string; example_poster: string } };
+/** A row as a talking template: its moments with their clips' storage keys as `src` (the caller signs them). */
+export function talkFromRow(r: SkillTemplateRow): TalkTemplate | null {
+  if (r.layout !== "talk") return null;
+  const rows = (Array.isArray(r.steps) ? r.steps : []) as unknown as TalkBeatRow[], c = (r.config ?? {}) as Partial<TalkConfig>;
+  const beats: TalkBeat[] = rows.filter((b) => b && b.id && Array.isArray(b.keys)).map((b) => ({ id: String(b.id), name: String(b.name ?? ""), say: String(b.say ?? ""), keys: b.keys.map(String), end: b.end === true, at: Number(b.at) || 0,
+    clip: b.clip_key && Number(b.clip_w) > 0 && Number(b.clip_h) > 0 && Number(b.clip_s) > 0 ? { src: b.clip_key, w: Number(b.clip_w), h: Number(b.clip_h), seconds: Number(b.clip_s) } : null }));
+  if (!beats.length) return null;
+  const open = String(c.open_line ?? "");
+  return { id: skillTemplateId(r.id), title: r.name, line: r.line, beats, open_line: open, close_line: String(c.close_line ?? ""), vocab: Array.isArray(c.vocab) ? c.vocab : [],
+    opening_say: String(c.opening_say ?? ""), opening_seconds: Number(c.opening_seconds) || 0,
+    reference_hooks: [...new Set([open, ...(r.reference_hooks ?? [])].filter(Boolean))], media: { example: r.example_key ?? "", example_poster: r.example_poster_key ?? "" } };
+}
+
 type Db = { from: (t: string) => any };
+/** A skill's talking template by "skill:<uuid>" (with its row), or null when that id is not one. */
+export async function resolveTalk(sb: Db, id: unknown): Promise<{ tt: TalkTemplate; row: SkillTemplateRow } | null> {
+  const s = String(id ?? "");
+  if (!s.startsWith(SKILL_TEMPLATE_PREFIX)) return null;
+  const uuid = s.slice(SKILL_TEMPLATE_PREFIX.length);
+  if (!UUID_RE.test(uuid)) return null;
+  const r = await sb.from("studio_skill_templates").select("*").eq("id", uuid).neq("state", "removed").maybeSingle();
+  if (r.error) throw r.error;
+  const tt = r.data ? talkFromRow(r.data as SkillTemplateRow) : null;
+  return tt ? { tt, row: r.data as SkillTemplateRow } : null;
+}
 /** Clone8's template by its name, or a skill's template by "skill:<uuid>" (with its row, for who may use it). */
 export async function resolveTemplate(sb: Db, id: unknown): Promise<{ tpl: UgcTemplateFull; row: SkillTemplateRow | null } | null> {
   const s = String(id ?? "");

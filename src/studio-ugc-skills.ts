@@ -31,8 +31,9 @@ import { ffmpeg } from "./studio-clips.js";
 import { recordEvent } from "./studio-events.js";
 import { logClaudeCost } from "./studio-pricing.js";
 import { probeTake, quoteUgc, skillRole, takeStrip, ugcCredits, ugcEnabled, ugcOpen, UgcError, type UgcDeps } from "./studio-ugc.js";
-import { HOOK_IDEAL_S, skillDir, skillTemplateId, templateFromRow, UGC_BUCKET, UGC_TEMPLATES, type SkillDirectionRow, type SkillStep, type SkillTemplateRow } from "./studio-ugc-templates.js";
-import { UGC_FONTS } from "./ugc-compose.js";
+import { HOOK_IDEAL_S, skillDir, skillTemplateId, talkFromRow, templateFromRow, UGC_BUCKET, UGC_TEMPLATES, type SkillDirectionRow, type SkillStep, type SkillTemplateRow } from "./studio-ugc-templates.js";
+import { HOOK_TEXT, UGC_FONTS } from "./ugc-compose.js";
+import { TALK } from "./ugc-talk.js";
 import { chirp, countin } from "./ugc-sync.js";
 
 type Env = Record<string, string | undefined>;
@@ -194,6 +195,19 @@ async function signMany(sb: SupabaseClient, keys: string[], seconds = 6 * 3600):
   return new Map<string, string>(((s as any).data ?? []).filter((x: any) => x?.signedUrl).map((x: any) => [x.path, x.signedUrl]));
 }
 export function templateView(r: SkillTemplateRow, url: Map<string, string>) {
+  const talk = talkFromRow(r);
+  if (talk) {
+    // the talking layout: one take; the moments with their clips, and the numbers the page's phone draws with
+    return {
+      id: r.id, name: r.name, line: r.line, layout: "talk", state: r.state === "live" ? "live" : "draft",
+      example: url.get(r.example_key ?? "") ?? "", example_poster: url.get(r.example_poster_key ?? "") ?? null, seconds: Number(r.example_seconds) || 0,
+      parts: { hook: null, body: { seconds: 0 } }, directions: [], engine: skillTemplateId(r.id), screen: null, guide: null, steps: [], captions: null, step_frames: null, ready: true, render: null,
+      talk: { open_line: talk.open_line, close_line: talk.close_line, opening_say: talk.opening_say, opening_seconds: talk.opening_seconds, line_max: HOOK_TEXT.max_chars,
+        limits: { take_max_s: TALK.limits.take_max_s, video_max_s: TALK.limits.video_max_s },
+        layout: { size: TALK.size, creator_box: TALK.creator_box, clip_w: TALK.clip.w, line: TALK.line, caption: TALK.caption },
+        beats: talk.beats.map((b) => ({ id: b.id, name: b.name, say: b.say, at: b.at ?? 0, end: b.end === true, clip: b.clip && url.get(b.clip.src) ? { src: url.get(b.clip.src)!, w: b.clip.w, h: b.clip.h, seconds: b.clip.seconds } : null })) },
+    };
+  }
   const full = templateFromRow(r), bodyS = r.body_frames ? round2(r.body_frames / 30) : 0;
   return {
     id: r.id, name: r.name, line: r.line, layout: r.layout, state: r.state === "live" ? "live" : "draft",
@@ -206,7 +220,8 @@ export function templateView(r: SkillTemplateRow, url: Map<string, string>) {
     render: full ? { size: full.size, fps: full.fps, hook: full.hook, body: full.body, cues: full.cues, guide: full.guide, body_seconds: bodyS } : null,
   };
 }
-const templateKeys = (r: SkillTemplateRow) => [r.example_key, r.example_poster_key, r.screen_key, r.guide_key, ...(r.directions ?? []).map((d) => d.pic_key)].filter(Boolean) as string[];
+const templateKeys = (r: SkillTemplateRow) => [r.example_key, r.example_poster_key, r.screen_key, r.guide_key, ...(r.directions ?? []).map((d) => d.pic_key),
+  ...(r.layout === "talk" && Array.isArray(r.steps) ? (r.steps as any[]).map((b) => b?.clip_key) : [])].filter(Boolean) as string[];
 
 /** The templates part of a skill's page, for its owner or a creator it was shared with; null when it has none and
  *  the viewer cannot add any. */
@@ -528,7 +543,7 @@ export function registerUgcSkills(app: Express, h: { sbFn: () => SupabaseClient;
     const payer: "owner" | "creator" = role === "owner" || pay.data?.ugc_payer === "creator" ? "creator" : "owner";
     if (req.body?.dry === true) return res.json({ quote: q, credits: q.credits, payer, owner_name: skill.author_name || "the skill's owner", cap: payer === "owner" ? pay.data?.ugc_cap ?? null : null, template: t.data.name, started: false });
     const options = { ...q.options, via: (req as any).auth?.client_id || req.header("x-clone8-via") === "mcp" ? "connector" : "skill" };
-    const r = await sb.rpc("studio_create_skill_job", { p_user: u, p_skill: skill.id, p_asset: q.options.body.asset_id, p_options: options, p_credits: q.credits });
+    const r = await sb.rpc("studio_create_skill_job", { p_user: u, p_skill: skill.id, p_asset: q.options.body?.asset_id ?? q.options.take?.asset_id, p_options: options, p_credits: q.credits });
     if (r.error) {
       const m = String(r.error.message ?? r.error);
       const known: Record<string, [number, string]> = {
