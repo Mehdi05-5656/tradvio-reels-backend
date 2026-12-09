@@ -80,3 +80,48 @@ test("the report warmer only works while the report is in use (Nov 28 2026: its 
   assert.equal(reportInUse(now - 60_000, now), true);
   assert.equal(reportInUse(now - REPORT_WARM_IDLE_MS - 1, now), false, "idle for two hours: stops");
 });
+
+test("heavy work waits in one line: one job at a time, the lightest waiting job next, and a failed job does not hold the line", async () => {
+  const { oneAtATime } = await import("../src/reporting.js");
+  const line = oneAtATime(), started: number[] = []; let active = 0, most = 0;
+  const job = (w: number, fail = false) => line(w, async () => { started.push(w); most = Math.max(most, ++active); await new Promise((r) => setTimeout(r, 5)); active--; if (fail) throw new Error("no"); return w; });
+  const all = [job(30), job(90), job(1, true), job(7), job(7)].map((p) => p.then((v) => v, () => "failed"));
+  assert.deepEqual(await Promise.all(all), [30, 90, "failed", 7, 7]);
+  assert.deepEqual(started, [30, 1, 7, 7, 90], "the one that came first runs; then by length");
+  assert.equal(most, 1);
+});
+
+test("a warm range that was heavy or failed rests for an hour (Dec 9 2026: the 30-day build, redone every 8 minutes, kept the database at its limit)", async () => {
+  const { warmDue, REPORT_HEAVY_REST_MS, REPORT_HEAVY_MS } = await import("../src/reporting.js");
+  const now = Date.parse("2026-12-09T21:20:00Z");
+  assert.equal(warmDue(undefined, now), true, "never heavy: warmed as before");
+  assert.equal(warmDue(now + REPORT_HEAVY_REST_MS, now), false);
+  assert.equal(warmDue(now + REPORT_HEAVY_REST_MS, now + REPORT_HEAVY_REST_MS), true);
+  assert.equal(REPORT_HEAVY_MS, 8000, "the database's statement limit");
+});
+
+test("report requests for several ranges at once read the database one after another", async (t) => {
+  // Dec 9 2026: the operator's first screen asked for seven ranges together, and their chains of 8-second calls ran side by side
+  const slots = Array.from({ length: 3 }, (_, i) => ({ phone_slot: `library_${i}`, handle: `account_${i}`, provider: "instagram", owner_user_id: "operator", paused: false, daily_target: 8 }));
+  let active = 0, most = 0; const order: string[] = [];
+  const sb: any = { from(table: string) {
+    const q: any = { select() { return q; }, order() { return q; }, gte() { return q; }, lte() { return q; }, in() { return q; },
+      range() { return Promise.resolve({ data: [], error: null }); },
+      then(resolve: any) { return Promise.resolve({ data: table === "publer_slot_config" ? slots : [], error: null }).then(resolve); } };
+    return q;
+  }, async rpc(name: string, args: any) {
+    if (name !== "dashboard_report_snapshots") return { data: [], error: null };
+    order.push(String(args.p_start).slice(0, 10)); most = Math.max(most, ++active);
+    await new Promise((r) => setTimeout(r, 25)); active--;
+    return { data: [], error: null };
+  } };
+  const app = express();
+  app.use((req: any, _res, next) => { req.auth = { user_id: "operator" }; req.profile = { role: "admin" }; next(); });
+  registerReportingRoutes(app, () => sb);
+  const server = createServer(app); await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const get = (from: string, to: string) => fetch(`http://127.0.0.1:${(server.address() as any).port}/api/v2/report?from=${from}&to=${to}`).then((r) => r.status);
+  assert.deepEqual(await Promise.all([get("2026-09-11", "2026-12-09"), get("2026-11-10", "2026-12-09"), get("2026-12-03", "2026-12-09"), get("2026-12-09", "2026-12-09")]), [200, 200, 200, 200]);
+  assert.equal(order.length, 4);
+  assert.equal(most, 1, "never two report reads at the same moment");
+});

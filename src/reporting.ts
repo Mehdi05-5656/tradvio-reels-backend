@@ -248,6 +248,11 @@ export function registerReportingRoutes(app:Express,sbFn:()=>any,options:{warm?:
   // ?fresh=1 bypasses the cache (the Refresh button). The cache lives per app instance.
   const cache=new Map<string,{at:number;ttl:number;body:any}>(),inflight=new Map<string,Promise<any>>();
   let askedAt=0; // when someone last opened a report: the warmer only works while the screens are in use
+  // One report is read from the database at a time, the shortest range first (Dec 9 2026): the operator's first screen
+  // asks for seven ranges at once, the 30- and 90-day ones each a chain of 8-second calls, and with the warmer on top the
+  // 2 GB database stopped answering and restarted. In line they take the same total time without the pile-up.
+  const line=oneAtATime(),rest=new Map<string,number>();
+  const days=(range:{start:string;end:string})=>Math.max(1,Math.round((Date.parse(range.end)-Date.parse(range.start))/86400_000));
   app.get("/api/v2/report",async(req,res)=>{
     askedAt=Date.now();
     try{
@@ -262,7 +267,7 @@ export function registerReportingRoutes(app:Express,sbFn:()=>any,options:{warm?:
       if(!fresh&&hit&&Date.now()-hit.at<hit.ttl){res.set("Cache-Control","private, no-store").set("X-Report-Cache","hit");return res.json({...hit.body,cached_at:new Date(hit.at).toISOString()});}
       let pending=fresh?undefined:inflight.get(key);
       if(!pending){
-        pending=computeReport(sb,slots,ids,range).then(result=>{
+        pending=line(days(range),()=>computeReport(sb,slots,ids,range)).then(result=>{
           cache.set(key,{at:Date.now(),ttl:range.to<ptNow().ymd?3600_000:120_000,body:result});
           if(cache.size>60)cache.delete(cache.keys().next().value as string);
           return result;
@@ -291,16 +296,42 @@ export function registerReportingRoutes(app:Express,sbFn:()=>any,options:{warm?:
         for(const [from,to] of ranges){
           const key=`${[...ids].sort().join(",")}|${from}|${to}`,hit=cache.get(key);
           if(hit&&Date.now()-hit.at<hit.ttl-30_000)continue;
+          // a range that was heavy or failed is left alone for an hour: rebuilding the 30-day one every 8 minutes is
+          // what kept the database at its limit for the two hours after one visit
+          if(!warmDue(rest.get(key),Date.now()))continue;
           try{
             const range=resolveRange({from,to});
-            const result=await computeReport(sb,slots,ids,range);
-            cache.set(key,{at:Date.now(),ttl:to<today?3600_000:6*60_000,body:result});
-          }catch(e:any){console.warn(`[report] warm failed for ${from}..${to}:`,e?.message??e);}
+            let ms=0;
+            const result=await line(days(range),async()=>{const t0=Date.now();try{return await computeReport(sb,slots,ids,range);}finally{ms=Date.now()-t0;}});
+            const heavy=ms>REPORT_HEAVY_MS;
+            cache.set(key,{at:Date.now(),ttl:to<today||heavy?REPORT_HEAVY_REST_MS:6*60_000,body:result});
+            if(heavy){rest.set(key,Date.now()+REPORT_HEAVY_REST_MS);console.warn(`[report] heavy range ${from}..${to}: ${ms} ms; kept for an hour, not warmed again until then`);}
+          }catch(e:any){rest.set(key,Date.now()+REPORT_HEAVY_REST_MS);console.warn(`[report] warm failed for ${from}..${to} (left alone for an hour):`,e?.message??e);}
         }
       }catch(e:any){console.warn("[report] warm failed:",e?.message??e);}
     };
     setInterval(warmOnce,4*60_000).unref();
   }
+}
+/** A build this long ran into the database's 8-second statement limit at least once, or its read had to be split. */
+export const REPORT_HEAVY_MS=8_000;
+/** How long the warmer leaves a heavy or failed range alone, and how long a heavy warm answer is kept. */
+export const REPORT_HEAVY_REST_MS=3600_000;
+/** Whether the warmer may build a range now: not while it rests after a heavy or failed build. */
+export function warmDue(restUntil:number|undefined,now:number):boolean{return !restUntil||now>=restUntil;}
+/** A line for heavy work: one job runs at a time, and of those waiting the lightest goes next (ties: first come). */
+export function oneAtATime(){
+  const waiting:Array<{weight:number;seq:number;run:()=>void}>=[];
+  let busy=false,seq=0;
+  const next=()=>{
+    if(busy||!waiting.length)return;
+    let k=0;for(let i=1;i<waiting.length;i++)if(waiting[i].weight<waiting[k].weight||(waiting[i].weight===waiting[k].weight&&waiting[i].seq<waiting[k].seq))k=i;
+    busy=true;waiting.splice(k,1)[0].run();
+  };
+  return <T>(weight:number,job:()=>Promise<T>):Promise<T>=>new Promise<T>((resolve,reject)=>{
+    waiting.push({weight,seq:seq++,run:()=>{Promise.resolve().then(job).then(resolve,reject).finally(()=>{busy=false;next();});}});
+    next();
+  });
 }
 /** How long after the last report request the warmer keeps the operator's ranges warm. */
 export const REPORT_WARM_IDLE_MS=2*3600_000;
