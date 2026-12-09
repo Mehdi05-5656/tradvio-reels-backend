@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { PLANS } from "../src/studio.js";
 import { PACK_ENDPOINT, PACK_MAX, clipsCan, quoteClipHookPack } from "../src/studio-clip-hook-run.js";
 import { creditValueFloor } from "../src/studio-pricing.js";
-import { hookPrompt, quickScreen, REFUSALS, HOOK_REALISM, HOOK_KEEP, HOOK_CATALOG, HOOK_KINDS, SURPRISE_KINDS, HOOK_WIDE, isWide, cleanKinds, ideasBrief, sceneOf } from "../src/clip-hook-rules.js";
+import { hookPrompt, quickScreen, REFUSALS, HOOK_REALISM, HOOK_KEEP, HOOK_CATALOG, HOOK_KINDS, SURPRISE_KINDS, HOOK_WIDE, isWide, cleanKinds, ideasBrief, sceneOf, SKY_LEAD, SKY_ROTATE, surpriseFor, HOOK_SCENES } from "../src/clip-hook-rules.js";
 import { costUsd, credits, requestBody, routeFor, takeUsd, endpointOf } from "../src/clip-studio-engines.js";
 import { blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH, eventSpan, boxMorph, peopleCore, blockShifts, similarityOf, lineOver, similarityOverTake, finishHook, finishGraph, roomProbe } from "../src/clip-hook-finish.js";
 import { ClipHookError, cleanIdeas, clipCant, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, roomsReady, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS, clipTitle, askModel, LOOK_PATIENCE, LOOK_FAILED, HOOK_ENGINE_TWICE, HOOK_OPENING, windowSeconds, openingArgs } from "../src/studio-clip-hook.js";
@@ -432,10 +432,42 @@ test("the writer's brief after the real-model run of Dec 7 2026: a moving camera
   // MEASURED the same night, rooms on, four of his clips: $0.0210 a look before, $0.0241 after. The price was 95
   // credits on a look of $0.0146 and went to 100 on the measured look (owner: "Yes, 100 credits"). This bound stops
   // the brief growing further unnoticed: a longer brief is a dearer look, and the price has about a cent to spare.
-  const paid = ideasBrief(SURPRISE_KINDS, ["sky"]).system, live = ideasBrief(SURPRISE_KINDS).system;
-  assert.ok(paid.length < 10000, `the sky-only brief is ${paid.length} characters`); assert.ok(live.length < 13300, `the brief with rooms on is ${live.length} characters`);
-  assert.ok(paid.includes('kind "giant"') && paid.includes('kind "whale"'), "the sixteen outdoor hooks of Dec 8 are open to Surprise me");
+  // Since "Yes, vary them" a clip's look asks about his four and six of the other outdoor hooks (surpriseFor), not all
+  // twenty: measured that night at $0.0235 a look on average (6 of his clips, rooms on); the price counts $0.0241.
+  const mine = surpriseFor("00000001-bbbb-4bbb-8bbb-bbbbbbbbbbbb"), paid = ideasBrief(mine.filter((k) => sceneOf(k) === "sky"), ["sky"], { lead: true }).system, live = ideasBrief(mine, HOOK_SCENES, { lead: true }).system;
+  assert.ok(paid.length < 8000, `the sky-only brief is ${paid.length} characters`); assert.ok(live.length < 11300, `the brief with rooms on is ${live.length} characters`);
+  assert.ok(live.length < ideasBrief(SURPRISE_KINDS).system.length, "shorter than asking about all twenty");
   assert.match(sky, /A hand-held camera that drifts a little is fine/);
+});
+test("each clip's look asks about the owner's four and its own handful of the other outdoor hooks, the same handful every time", () => {
+  // owner, Dec 8 2026: "Yes, vary them" (opening the sixteen had changed 2 of 12 first cards: his four lead the list)
+  const id = (n: number) => `${String(n).padStart(8, "0")}-bbbb-4bbb-8bbb-bbbbbbbbbbbb`;
+  const a = surpriseFor(id(1)), sky = a.filter((k) => sceneOf(k) === "sky"), rest = sky.filter((k) => !SKY_LEAD.includes(k));
+  assert.deepEqual(sky.slice(0, 4), [...SKY_LEAD], "his four, first and whole"); assert.equal(rest.length, SKY_ROTATE);
+  assert.deepEqual(a.filter((k) => sceneOf(k) === "room"), SURPRISE_KINDS.filter((k) => sceneOf(k) === "room"), "indoors, every hook Surprise me may choose, as before");
+  assert.deepEqual(surpriseFor(id(1)), a, "the same clip, the same list: its kept look still counts"); assert.deepEqual(surpriseFor(id(1).toUpperCase()), a);
+  assert.deepEqual(a, [...a].sort((x, y) => HOOK_KINDS.indexOf(x) - HOOK_KINDS.indexOf(y)), "in the catalog's order");
+  // across clips every one of the other outdoor hooks gets its turn, and clips differ
+  const seen = new Map<string, number>(), lists = new Set<string>();
+  for (let n = 0; n < 200; n++) { const r = surpriseFor(id(n)).filter((k) => sceneOf(k) === "sky" && !SKY_LEAD.includes(k)); lists.add(r.join(",")); for (const k of r) seen.set(k, (seen.get(k) ?? 0) + 1); }
+  const others = SURPRISE_KINDS.filter((k) => sceneOf(k) === "sky" && !SKY_LEAD.includes(k));
+  assert.equal(seen.size, others.length, "every hook is asked about for some clip"); assert.ok(lists.size >= 8, `only ${lists.size} different handfuls`);
+  for (const k of others) assert.ok(seen.get(k)! > 200 * SKY_ROTATE / others.length / 2, `${k} is asked about for ${seen.get(k)} of 200 clips`);
+  // a handful is spread over the list, not six neighbours: it reaches into both halves
+  for (let n = 0; n < 20; n++) { const r = surpriseFor(id(n)).filter((k) => others.includes(k)).map((k) => others.indexOf(k)); assert.ok(Math.min(...r) < others.length / 2 && Math.max(...r) >= others.length / 2, `clip ${n}: ${r}`); }
+  // rooms off: sky only, the same rule
+  const skyOnly = surpriseFor(id(1), ["sky"]); assert.ok(skyOnly.every((k) => sceneOf(k) === "sky")); assert.equal(skyOnly.length, 4 + SKY_ROTATE);
+});
+test("the look's brief for a clip: one of his four leads, the other two come from the rest by what the picture holds", () => {
+  const kinds = surpriseFor("00000001-bbbb-4bbb-8bbb-bbbbbbbbbbbb"), b = ideasBrief(kinds, HOOK_SCENES, { lead: true });
+  assert.deepEqual(b.kinds, kinds); assert.deepEqual(b.schema.properties.ideas.items.properties.kind.enum, kinds);
+  assert.match(b.system, /FIRST GROUP\. Your first hook is the one of these that fits this picture best:\n- kind "explosion"/);
+  assert.match(b.system, /SECOND GROUP\. Your second and third hooks are the two of these that fit this exact picture best/); assert.match(b.system, /in this group the order means nothing/);
+  assert.match(b.system, /if none fits, take your second and third hooks from the first group/);
+  assert.ok(b.system.indexOf('kind "jetpack"') < b.system.indexOf("SECOND GROUP") && b.system.indexOf("SECOND GROUP") < b.system.indexOf('Kinds for scene "room"'));
+  // a person's picks are asked about plainly, and so is a list without both groups
+  assert.doesNotMatch(ideasBrief(["duck", "ring"]).system, /FIRST GROUP/); assert.doesNotMatch(ideasBrief(["explosion", "duck"]).system, /FIRST GROUP/);
+  assert.doesNotMatch(ideasBrief(["explosion", "meteor"], HOOK_SCENES, { lead: true }).system, /FIRST GROUP/);
 });
 test("the writer's answer: an idea is kept only if its hook belongs to the scene found, so a surprise can never be of the wrong scene", () => {
   const zone = { x0: 0, y0: 0, x1: 1, y1: 0.6 }, idea = (kind: string) => ({ kind, title: "A hook", event: "It comes in from the edge of the picture, holds, and goes out again.", sound: "a soft shuffle" });
