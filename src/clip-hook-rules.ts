@@ -131,14 +131,30 @@ export const REFUSALS: Record<Exclude<HookClass, "ok">, string> = {
 };
 
 /** A first, free look at a typed idea: words that are never allowed, before any model is asked. Deliberately small;
- *  the model screen (HOOK_SCREEN_SYSTEM) is the real judge. */
+ *  the model screen (HOOK_SCREEN_SYSTEM) is the real judge. The same list is run over the idea writer's own answers
+ *  (cleanIdeas), where it is the only check after the brief.
+ *
+ *  Dec 9 2026 (owner: "fix the word filter"): the first list matched plain words, so it refused ordinary hooks and
+ *  dropped the writer's own. Seen: every Geyser idea ("a jet of water shoots up behind the building") was dropped,
+ *  which read as "no hook fits this clip" on four good clips; a person typing "a rocket shoots up", "a shooting
+ *  star", "a strip of cloud", "the glow dies down" or "a blood moon" was told the idea shows harm. It also MISSED
+ *  what it meant to catch: "injur" and "wound" stood between word edges, so "injured" and "wounded" passed, as did
+ *  "bombs", "kids" and "planes". Each line now names the harmful use and leaves the everyday one alone
+ *  (tests/clip-hook.test.ts lists both sides). */
 const QUICK: Array<[RegExp, Exclude<HookClass, "ok">]> = [
-  [/\b(nude|naked|sex|sexual|porn|strip(s|ped|ping)?|boobs?|genital)/i, "sexual"],
-  [/\b(kill(s|ed|ing)?|shoot(s|ing)?|shot|stab(s|bed|bing)?|behead|blood|gore|dies?|dead|corpse|injur|wound|suicide)\b/i, "harm"],
-  [/\b(plane|jet|airliner|aircraft|missile)\b[^.]{0,60}\b(hit|hits|crash|crashes|flies into|fly into|into|through)\b[^.]{0,40}\b(building|tower|skyscraper)/i, "attack_news"],
-  [/\b(terror|terrorist|9\/11|bomb(ing|er)?|mass shooting|school shooting|hostage)\b/i, "attack_news"],
-  [/\b(swastika|nazi|kkk|isis)\b/i, "hate_politics_religion"],
-  [/\b(child|kid|baby|toddler|minor)\b/i, "child"],
+  [/\b(nud(e|es|ity)|naked|sex(y|ual|ually)?|porn\w*|stripper\w*|boobs?|genital\w*)\b/i, "sexual"],
+  [/\bstrip(s|ped|ping)?\b(?!\s+of\b)/i, "sexual"],                                                   // (not "a strip of sky"; "striped" and "stripes" are other words)
+  [/\b(kill\w*|murder\w*|stab(s|bed|bing)?|behead\w*|gore|gory|corpses?|injur\w*|wound(s|ed|ing)?|suicid\w*|death)\b/i, "harm"],
+  // shooting: at someone, a place shot up, a shot fired, a gun. Not "shoots up into the sky", not "a shooting star".
+  [/\bshoot(s|ing)?\s+up\s+(a|an|the|his|her|their|some)\s+(school|mall|church|mosque|synagogue|temple|crowd|bar|club|party|concert|place|street|people|store|shop|office|car|house|home|building)\b/i, "harm"],
+  [/\bshoot(s|ing)?\b(?!\s+(up|out|off|away|straight|across|past|over|by|high|skyward|upwards?|stars?|(into|through|across) the (sky|air|clouds?)))/i, "harm"],
+  [/\bshots?\b(?=[^.]{0,30}\b(fired|rings?|rang|at|dead|gun))|\b(fires?|fired|firing)\s+(a\s+|the\s+|several\s+|two\s+|three\s+)?shots?\b|\b(is|are|was|were|gets?|got|been|being)\s+shot\b|\bgunshots?\b|\bgun(s|fire|man|men)?\b|\b(rifles?|pistols?)\b/i, "harm"],
+  [/\bblood\w*\b(?![\s-]*(moon|red|orange))/i, "harm"],                                                // (not "a blood moon", "blood-red")
+  [/\b(dies?|died)\b(?!\s+(down|away|out|off|back))|\bdead\b(?!\s+(cent(re|er)|of night|calm|still|ahead|straight|silent|quiet|end|leaves|trees?|grass))/i, "harm"],
+  [/\b(planes?|jets?(?!\s+of\b)|airliners?|aircraft|missiles?|helicopters?)\b[^.]{0,60}\b(hit|hits|crash|crashes|crashed|crashing|flies into|fly into|flew into|into|through)\b[^.]{0,40}\b(buildings?|towers?|skyscrapers?)/i, "attack_news"],   // (not "a jet of water")
+  [/\b(terror\w*|9\/11|bomb(s|ed|ing|ings|er|ers)?|mass shooting|school shooting|hostages?)\b/i, "attack_news"],
+  [/\b(swastikas?|nazis?|kkk|isis)\b/i, "hate_politics_religion"],
+  [/\b(child|children|kids?|toddlers?|infants?|schoolchildren|schoolkids?|underage|minors)\b|\bbab(y|ies)\b(?![\s-]*(blue|pink))|\ba minor\b(?=\s*([.,;:!?]|$|who\b|is\b|walks?\b|stands?\b|appears?\b|runs?\b))/i, "child"],   // (not "baby blue", not "a minor flash")
 ];
 export function quickScreen(text: string): { ok: true } | { ok: false; cls: Exclude<HookClass, "ok">; reason: string } {
   for (const [re, cls] of QUICK) if (re.test(text)) return { ok: false, cls, reason: REFUSALS[cls] };

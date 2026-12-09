@@ -217,7 +217,17 @@ export async function clipIdeas(sb: SupabaseClient, deps: HookDeps, u: string, a
     }
     content.push({ type: "text", text: "What is the scene (sky, room or none), where is its free background, and which hooks from the list for that scene fit this exact picture?" });
     const env = deps.env ?? process.env;
-    const out = cleanIdeas(await ask(deps)({ model: env.STUDIO_CLIP_HOOKS_MODEL || "claude-sonnet-5-5", max_tokens: 1500, system: brief.system, output_config: { format: { type: "json_schema", schema: brief.schema } }, messages: [{ role: "user", content }] }, "clip_hook_ideas", u), scenes);
+    const raw: any = await ask(deps)({ model: env.STUDIO_CLIP_HOOKS_MODEL || "claude-sonnet-5-5", max_tokens: 1500, system: brief.system, output_config: { format: { type: "json_schema", schema: brief.schema } }, messages: [{ role: "user", content }] }, "clip_hook_ideas", u);
+    const out = cleanIdeas(raw, scenes);
+    // An idea of the writer's that our own word screen holds back used to vanish without a trace, and when it was the
+    // only one the clip was stored as "no hook fits" under the writer's description of a perfectly good clip (Dec 8
+    // 2026: every Geyser idea, on four clips). Now it is said in the log, and a look that lost ALL its ideas that way
+    // is a look that failed: not kept, not counted against the person, and asked again next time.
+    const held = (Array.isArray(raw?.ideas) ? raw.ideas : []).map((i: any) => ({ kind: typeof i?.kind === "string" ? i.kind : null, q: quickScreen(text(i?.event, HOOK_LIMITS.event_max)) })).filter((x: any) => !x.q.ok);
+    if (held.length) {
+      (deps.log ?? console.log)(`[clip-hook] ideas held back by the word screen ${JSON.stringify({ clip: clip.asset.id, held: held.map((x: any) => ({ kind: x.kind, class: x.q.cls })), kept: out.ideas.length })}`);
+      if (!out.ideas.length && (raw?.scene === "sky" || raw?.scene === "room")) throw new ClipHookError("hook_look_failed", LOOK_FAILED, 503);
+    }
     // the bucket takes text/plain, not JSON (studio-stunts.ts learned this on live)
     looked = true;
     await sb.storage.from("studio-outputs").upload(key, Buffer.from(JSON.stringify(out)), { contentType: "text/plain", upsert: true }).catch(() => undefined);

@@ -10,7 +10,7 @@ import { creditValueFloor } from "../src/studio-pricing.js";
 import { hookPrompt, quickScreen, REFUSALS, HOOK_REALISM, HOOK_KEEP, HOOK_CATALOG, HOOK_KINDS, SURPRISE_KINDS, HOOK_WIDE, isWide, cleanKinds, ideasBrief, sceneOf, SKY_LEAD, SKY_ROTATE, surpriseFor, HOOK_SCENES } from "../src/clip-hook-rules.js";
 import { costUsd, credits, requestBody, routeFor, takeUsd, endpointOf } from "../src/clip-studio-engines.js";
 import { blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH, eventSpan, boxMorph, peopleCore, blockShifts, similarityOf, lineOver, similarityOverTake, finishHook, finishGraph, roomProbe } from "../src/clip-hook-finish.js";
-import { ClipHookError, cleanIdeas, clipCant, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, roomsReady, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS, clipTitle, askModel, LOOK_PATIENCE, LOOK_FAILED, HOOK_ENGINE_TWICE, HOOK_OPENING, windowSeconds, openingArgs } from "../src/studio-clip-hook.js";
+import { ClipHookError, cleanIdeas, clipCant, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, roomsReady, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS, clipTitle, askModel, LOOK_PATIENCE, LOOK_FAILED, HOOK_ENGINE_TWICE, HOOK_OPENING, windowSeconds, openingArgs, clipIdeas } from "../src/studio-clip-hook.js";
 
 const ENV = { STUDIO_CLIP_HOOKS_ENABLED: "true", HIGGSFIELD_API_KEY: "k", ANTHROPIC_API_KEY: "k" };
 
@@ -21,6 +21,29 @@ test("every request to the engine carries the realism instruction and what must 
   assert.ok(p.includes(HOOK_REALISM) && p.includes(HOOK_KEEP));
   assert.ok(/far away and small in the frame/.test(p));
   assert.ok(/text, logos or overlays/.test(p)); // the engine erased a watermark in the bake-off
+});
+test("the quick screen leaves everyday words alone and still catches the harmful use of the same words", () => {
+  // owner, Dec 9 2026: "fix the word filter". Left: what it refused before and must not. Right: what it must still refuse.
+  const yes = (t: string) => assert.equal(quickScreen(t).ok, true, `refused, and should not be: ${t}`);
+  const no = (t: string, cls: string) => { const r: any = quickScreen(t); assert.equal(r.ok, false, `let through, and should not be: ${t}`); assert.equal(r.cls, cls, t); };
+  // shooting
+  yes("A rocket shoots up from behind the far buildings and out of the top of the picture");
+  yes("A white fountain of water shoots straight up into the sky and falls back as mist");
+  yes("A shooting star crosses the dark sky and is gone"); yes("Sparks shoot out of the lamp and go dark");
+  no("a man shoots at the crowd", "harm"); no("someone is shot behind them", "harm"); no("a shot is fired in the distance", "harm");
+  no("a man shoots up the mall behind them", "harm"); no("gunshots ring out", "harm"); no("a gunman walks past", "harm"); no("shots ring out across the street", "harm");
+  // water and aircraft
+  yes("A jet of water rises above the low white building and falls back"); yes("Two fighter jets fly past low behind the skyline");
+  no("a jet flies into the tower", "attack_news"); no("two planes crash through the skyscrapers", "attack_news"); no("a helicopter crashes into the building", "attack_news");
+  // light, colour, cloth
+  yes("The glow dies down and the sky is dark again"); yes("A huge blood moon rises behind the towers"); yes("The sky turns blood-red for a second");
+  yes("A thin strip of cloud lights up"); yes("A dozen striped hot-air balloons rise"); yes("A baby-blue balloon floats up"); yes("A minor flash behind the hill");
+  yes("It hangs dead still for a moment and then drops");
+  no("the man dies in the street", "harm"); no("a dead body lies in the road", "harm"); no("blood pours down the wall", "harm"); no("he bleeds... blood everywhere", "harm");
+  no("she strips in the window", "sexual"); no("a stripper dances on the roof", "sexual"); no("a naked man runs past", "sexual");
+  // the old list missed these: a word edge stood after "injur", "wound", "bomb", "kid", "plane"
+  no("an injured man crawls past", "harm"); no("a wounded soldier limps by", "harm"); no("two bombs go off", "attack_news"); no("three kids run through the back", "child"); no("a baby crawls past", "child");
+  no("a minor walks past the window", "child"); no("the children wave from the roof", "child");
 });
 test("the quick screen refuses the classes that are never allowed, with the reason shown to the person", () => {
   const no = (t: string, cls: string) => { const r: any = quickScreen(t); assert.equal(r.ok, false, t); assert.equal(r.cls, cls, t); assert.equal(r.reason, (REFUSALS as any)[cls]); };
@@ -438,6 +461,28 @@ test("the writer's brief after the real-model run of Dec 7 2026: a moving camera
   assert.ok(paid.length < 8000, `the sky-only brief is ${paid.length} characters`); assert.ok(live.length < 11300, `the brief with rooms on is ${live.length} characters`);
   assert.ok(live.length < ideasBrief(SURPRISE_KINDS).system.length, "shorter than asking about all twenty");
   assert.match(sky, /A hand-held camera that drifts a little is fine/);
+});
+test("an idea the word screen holds back is said in the log; a look that loses all its ideas that way failed, it did not find \"nothing fits\"", async () => {
+  // Dec 8 2026: every Geyser idea was dropped silently and four good clips were stored as "no hook fits"
+  const dir = await mkdtemp(join(tmpdir(), "hook-held-")), lines: string[] = [];
+  const run = async (args: string[]) => { await writeFile(args[args.length - 1], "jpg"); return { stdout: "", stderr: "" } as any; };
+  const good = { kind: "explosion", title: "Rooftop blast", event: "Far away behind the tall grey tower an orange fireball rises and turns into black smoke.", sound: "a far boom" };
+  const bad = { kind: "geyser", title: "Water", event: "A man is shot and a fountain of water rises behind the far buildings.", sound: "a hiss" };
+  const answer = (ideas: any[]) => async () => ({ scene: "sky", why: "Outdoors with open sky and a steady camera.", zone: { x0: 0, y0: 0, x1: 1, y1: 0.5 }, ideas });
+  // one of two held back: the other is kept, and the log names what was held
+  const a = fakeSb(), one = await clipIdeas(a.sb, { env: ENV, ask: answer([good, bad]), run, log: (l: string) => lines.push(l) } as any, UID, AID, { run: true });
+  assert.equal(one.candidate, true); assert.deepEqual(one.ideas.map((i) => i.kind), ["explosion"]);
+  assert.equal(lines.length, 1); assert.match(lines[0], /\[clip-hook\] ideas held back by the word screen/); assert.match(lines[0], /"kind":"geyser","class":"harm"/); assert.match(lines[0], /"kept":1/);
+  assert.equal(a.log.uploads.length, 1, "kept, as any look");
+  // all held back: the look failed; nothing is kept, so the next try asks again
+  const b = fakeSb(); lines.length = 0;
+  await assert.rejects(clipIdeas(b.sb, { env: ENV, ask: answer([bad]), run, log: (l: string) => lines.push(l) } as any, UID, AID, { run: true }), (e: any) => e.code === "hook_look_failed" && e.status === 503);
+  assert.equal(b.log.uploads.length, 0, "not stored as \"no hook fits\""); assert.match(lines[0], /"kept":0/);
+  // a clip the writer itself says is no scene is still an honest "none": no ideas were held back
+  const c = fakeSb(); lines.length = 0;
+  const none = await clipIdeas(c.sb, { env: ENV, ask: async () => ({ scene: "none", why: "The camera pans away.", zone: { x0: 0, y0: 0, x1: 1, y1: 1 }, ideas: [] }), run, log: (l: string) => lines.push(l) } as any, UID, AID, { run: true });
+  assert.equal(none.candidate, false); assert.equal(lines.length, 0); assert.equal(c.log.uploads.length, 1);
+  void dir;
 });
 test("each clip's look asks about the owner's four and its own handful of the other outdoor hooks, the same handful every time", () => {
   // owner, Dec 8 2026: "Yes, vary them" (opening the sixteen had changed 2 of 12 first cards: his four lead the list)
