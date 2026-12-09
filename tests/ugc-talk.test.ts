@@ -92,6 +92,7 @@ test("the render: the take cut by its kept stretches, one overlay per clip in it
   assert.match(g, new RegExp(`enable='between\\(t,${plan.clips[0].at.toFixed(4)},${plan.clips[0].until.toFixed(4)}\\)'`)); assert.match(g, /ass=t\.ass,trim=end_frame=/);
   const args = talkArgs(r);
   assert.equal(args[args.indexOf("-frames:v") + 1], String(plan.frames)); assert.equal(args.filter((x) => x === "-i").length, 4, "the take, two clips, silence");
+  assert.equal(args[args.indexOf("-maxrate") + 1], "5M", "a grainy picture cannot make a huge file");
   assert.ok(args.indexOf("-reconnect") > 0, "a clip read over the network reconnects"); assert.equal(args[args.indexOf("take.mov") - 5], "-ss");
   const silent = talkGraph({ ...r, takes: [{ ...r.takes[0], hasAudio: false }] });
   assert.match(silent, /\[3:a\]atrim/);
@@ -196,11 +197,11 @@ test("stray sounds and restarts in one take: an um alone is cut, 'okay' alone is
 
 // ------------------------------------------------------------------ the look on the creator's picture
 test("the night look: every take is darkened to the same level from its own brightness; on the creator's picture only", () => {
-  // a lit room comes down a lot, a dim one a little, one already dark not at all (never brightened, never crushed)
-  assert.equal(lookGain("night", 130), 0.377); assert.equal(lookGain("night", 80), 0.612); assert.equal(lookGain("night", 38), 1); assert.equal(lookGain("night", 250), TALK_LOOKS.night.k_min);
+  // a lit room comes down a lot, a dim one a little, one already dark is lifted a little (never crushed)
+  assert.equal(lookGain("night", 130), 0.377); assert.equal(lookGain("night", 80), 0.612); assert.equal(lookGain("night", 38), 1.25); assert.equal(lookGain("night", 250), TALK_LOOKS.night.k_min);
   assert.equal(lookGain("night", null), lookGain("night", 110), "brightness unknown: treated as a lit room");
   const f = lookFilter("night", 80);
-  assert.match(f, /^gblur=sigma=1,eq=saturation=0\.5,colorchannelmixer=rr=0\.8:gg=0\.95:bb=1\.45,lutyuv=y='clip\(16\+9\+\(val-16\)\*0\.612/); assert.match(f, /vignette=a=PI\/3\.9,noise=alls=8:allf=t,format=yuv420p$/);
+  assert.match(f, /^gblur=sigma=1,eq=saturation=0\.5,colorchannelmixer=rr=0\.8:gg=0\.95:bb=1\.45,lutyuv=y='clip\(16\+9\+\(val-16\)\*0\.612/); assert.ok(f.endsWith("vignette=a=PI/3.9,scale=iw*0.5:ih*0.5:flags=bilinear,noise=alls=6:allf=t,scale=iw/0.5:ih/0.5:flags=bilinear,format=yuv420p"), "the grain is made at half size: coarse, and kind to the file");
   assert.equal(lookFilter(null, 80), ""); assert.equal(talkLookOf("night"), "night"); assert.equal(talkLookOf("none"), null); assert.equal(talkLookOf("sepia"), null);
   const w = [...W("one two three four five six seven eight", 2)], beats: TalkBeat[] = [{ id: "a", name: "A", say: "", keys: ["three"], clip: { src: "a.mp4", w: 676, h: 300, seconds: 2 } }];
   const plan = talkPlan(w, beats, findBeats(w, beats), { takes: [8] });

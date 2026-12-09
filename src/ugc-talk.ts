@@ -36,24 +36,26 @@ export const TALK = {
 /** The looks a talking template may put on the creator's own picture (the hook and the body; never the screen clips
  *  or the text). "night" is the example's (owner, Dec 9 2026: "the grainy / dark tint"), measured on its creator box:
  *  mean brightness 38 of 255, blue-violet (R 30, G 38, B 58), blacks lifted to about 13, corners 2.7 times darker than
- *  the middle, soft, a little grain. Tuned on three other takes (a lit desk, a bright room against a window, a
+ *  the middle, soft, a little grain. The grain is made at half size and scaled up: coarse like a webcam's in a dim
+ *  room, and it does not blow up the file the way fine grain does (89 MB for 30 s in the first try). Tuned on three other takes (a lit desk, a bright room against a window, a
  *  kitchen) to land within a few points of those numbers. The darkening follows each take's own brightness, so a
- *  bright room and a dim one come out alike and a take that is already dark is not crushed. */
+ *  bright room and a dim one come out alike; a take that is already dark is lifted a little (the corners and the
+ *  curve take some light away) instead of being crushed. */
 export const TALK_LOOKS = {
-  night: { blur: 1.0, sat: 0.5, r: 0.8, g: 0.95, b: 1.45, tint_luma: 0.96, target: 56, lift: 9, k_min: 0.22, curve: [0.25, 0.58, 0.86], vignette: "PI/3.9", grain: 8 },
+  night: { blur: 1.0, sat: 0.5, r: 0.8, g: 0.95, b: 1.45, tint_luma: 0.96, target: 56, lift: 9, k_min: 0.22, k_max: 1.25, curve: [0.25, 0.58, 0.86], vignette: "PI/3.9", grain: 6, grain_scale: 0.5 },
 } as const;
 export type TalkLook = keyof typeof TALK_LOOKS;
 export const talkLookOf = (v: unknown): TalkLook | null => (typeof v === "string" && v in TALK_LOOKS ? (v as TalkLook) : null);
 /** How much a take is darkened for a look: from its own mean brightness (0-255; unknown counts as a lit room). */
 export function lookGain(look: TalkLook, luma: number | null | undefined): number {
   const L = TALK_LOOKS[look], y = Number(luma) > 1 ? Number(luma) : 110;
-  return Math.round(Math.max(L.k_min, Math.min(1, (L.target - L.lift) / (y * L.tint_luma))) * 1000) / 1000;
+  return Math.round(Math.max(L.k_min, Math.min(L.k_max, (L.target - L.lift) / (y * L.tint_luma))) * 1000) / 1000;
 }
 /** The ffmpeg filters that put a look on a take's picture (after it is cut to the creator's box). */
 export function lookFilter(look: TalkLook | null | undefined, luma: number | null | undefined): string {
   if (!look) return "";
   const L = TALK_LOOKS[look], k = lookGain(look, luma);
-  return `gblur=sigma=${L.blur},eq=saturation=${L.sat},colorchannelmixer=rr=${L.r}:gg=${L.g}:bb=${L.b},lutyuv=y='clip(16+${L.lift}+(val-16)*${k.toFixed(3)}\\,16\\,235)',curves=all='0/0 0.25/${L.curve[0]} 0.6/${L.curve[1]} 1/${L.curve[2]}',vignette=a=${L.vignette},noise=alls=${L.grain}:allf=t,format=yuv420p`;
+  return `gblur=sigma=${L.blur},eq=saturation=${L.sat},colorchannelmixer=rr=${L.r}:gg=${L.g}:bb=${L.b},lutyuv=y='clip(16+${L.lift}+(val-16)*${k.toFixed(3)}\\,16\\,235)',curves=all='0/0 0.25/${L.curve[0]} 0.6/${L.curve[1]} 1/${L.curve[2]}',vignette=a=${L.vignette},scale=iw*${L.grain_scale}:ih*${L.grain_scale}:flags=bilinear,noise=alls=${L.grain}:allf=t,scale=iw/${L.grain_scale}:ih/${L.grain_scale}:flags=bilinear,format=yuv420p`;
 }
 export const TALK_FONTS: { line: FontInfo; caption: FontInfo } = { line: UGC_FONTS.label, caption: FONTS.dm_serif };
 
@@ -433,7 +435,8 @@ export function talkArgs(r: TalkRender): string[] {
     "-f", "lavfi", "-t", f3(d + 1), "-i", "anullsrc=r=48000:cl=stereo",
     "-filter_complex", talkGraph(r), "-map", "[v]", "-map", "[a]",
     "-frames:v", String(plan.frames), "-fps_mode", "cfr",
-    "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p", "-threads", "2",
+    // (the cap keeps a grainy picture from making a huge file; a clean one never reaches it)
+    "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-maxrate", "5M", "-bufsize", "10M", "-pix_fmt", "yuv420p", "-threads", "2",
     "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-shortest", "-movflags", "+faststart", r.target,
   ];
 }
