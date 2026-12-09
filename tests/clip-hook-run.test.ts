@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { PLANS } from "../src/studio.js";
 import { RecastError } from "../src/studio-recast.js";
 import { ClipHookError, HOOK_ENGINE_TWICE } from "../src/studio-clip-hook.js";
-import { attachRunHooks, chooseEvent, cleanRunHooks, maxLooks, nameOfClip, packWords, runClipHookPack, runHooksStatus, startRunHooks, PACK_ENDPOINT } from "../src/studio-clip-hook-run.js";
+import { attachRunHooks, chooseEvent, cleanRunHooks, maxLooks, nameOfClip, packWords, runClipHookPack, runHooksStatus, startRunHooks, PACK_ENDPOINT, OWN_NEEDS_SKY } from "../src/studio-clip-hook-run.js";
 
 const ENV = { STUDIO_CLIP_HOOKS_ENABLED: "true", HIGGSFIELD_API_KEY: "k", ANTHROPIC_API_KEY: "k" };
 const UID = "11111111-1111-4111-8111-111111111111", RUN = "99999999-9999-4999-8999-999999999999";
@@ -273,6 +273,25 @@ test("a job from the page: every chosen clip is tried, each with the hook picked
   assert.match(items[2].why, /the hook you picked does not fit this clip/);
   assert.equal(complete(log).p_credits_charged, 270, "three made, three charged; the fourth's hold goes back");
   assert.equal(calls.fail.length, 0);
+});
+test("a job from the page with a clip's own words: made as typed on an outdoor clip, left out and not charged on an indoor one", async () => {
+  // owner, Dec 8 2026: "what happened to the option to make their own hook" (it was left on the Find clips form)
+  const { sb, log } = fakeSb(), { calls, hooks, deps } = packFakes({ sky: {} });
+  const asked: string[] = [], made: any[] = [], make = deps.make;
+  const seen: Record<string, any> = { [A(2)]: IDEAS(["purple"], "room"), [A(3)]: { candidate: false, why: "the camera pans", scene: null, zone: null, ideas: [] }, [A(4)]: IDEAS(["explosion"]) };
+  deps.ideas = async (_sb: any, _d: any, _u: string, id: string, opt: any) => { assert.equal(opt.run, true); assert.equal(opt.kinds, undefined, "their own words: the writer is not asked about any pick"); asked.push(id); return seen[id]; };
+  deps.make = async (a: any, b: any, c: any) => { made.push([c.input.asset_id, c.input.event, c.input.sound, c.input.from_ideas, c.input.scene]); return make(a, b, c); };
+  // the page looked at clip 1 (outdoors): that look gives the sky zone, and is not paid for again
+  deps.kept = async (_sb: any, _d: any, _u: string, id: string) => (id === A(1) ? IDEAS(["meteor"]) : null);
+  const own = (n: number) => ({ event: `A hot-air balloon shaped like a duck rises far away, take ${n}.`, sound: "a far whoosh" });
+  const pack = { run: "", from: "page", collection_id: null, clips: [A(1), A(2), A(3), A(4)], count: 4, mode: "surprise", events: { [A(1)]: own(1), [A(2)]: own(2), [A(3)]: { event: own(3).event, sound: "" } }, picks: { [A(1)]: "meteor" } };
+  assert.equal(await runClipHookPack(sb, deps, PACKJOB(pack), hooks), "done");
+  assert.deepEqual(asked, [A(2), A(3), A(4)], "clip 1 is not looked at again");
+  assert.deepEqual(made, [[A(1), own(1).event, "a far whoosh", false, "sky"], [A(4), made[1]?.[1], made[1]?.[2], true, "sky"]], "their words as typed, not one of ours; own words win over a pick for the same clip");
+  const items = calls.renew.filter((r: any) => r.items).at(-1).items;
+  assert.deepEqual(items.map((i: any) => [i.asset_id, i.state, i.kind ?? null]), [[A(1), "made", "own"], [A(2), "skipped", null], [A(3), "skipped", null], [A(4), "made", "explosion"]]);
+  assert.equal(items[1].why, OWN_NEEDS_SKY); assert.match(items[2].why, /needs open sky in the first 3 seconds/);
+  assert.equal(complete(log).p_credits_charged, 180, "two made, two charged");
 });
 test("every outcome carries its clip's name: a hook that failed after the clip was read, and a clip left out before it was", async () => {
   // Dec 8 2026, the first real job from the page: the failed clip read "A clip" on the result list

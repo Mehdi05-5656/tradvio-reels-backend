@@ -69,7 +69,13 @@ export async function attachRunHooks(q: { credits: number; options: any }, raw: 
 // The hand-over at the end of a Clips run
 // ---------------------------------------------------------------------------------------------------
 export type Pack = { /** the Clips run that asked for it; "" when the person started it on the Viral Hook page */ run: string; from?: "page"; collection_id: string | null; clips: string[]; count: number; mode: RunHooks["mode"]; kind?: HookKind; kinds?: HookKind[];
-  /** the page: the hook chosen for a clip (clips not named here get the one that fits best: Surprise me) */ picks?: Record<string, HookKind>; event?: string; sound?: string; per_hook: number };
+  /** the page: the hook chosen for a clip (clips not named here get the one that fits best: Surprise me) */ picks?: Record<string, HookKind>;
+  /** the page: a clip's hook in the person's own words ("Write your own"), as it came out of the screen. Owner, Dec 8
+   *  2026: "what happened to the option to make their own hook" (it had been left behind on the Find clips form). */ events?: Record<string, { event: string; sound: string }>;
+  event?: string; sound?: string; per_hook: number };
+/** A typed idea is a far event (the screen only passes those), so it needs open sky. Said before the price where we
+ *  already know the clip is indoors, and on the clip's outcome where we find out while making it. */
+export const OWN_NEEDS_SKY = "Your own idea needs open sky, and this clip is indoors. Pick one of the hooks for this clip instead.";
 
 // ---------------------------------------------------------------------------------------------------
 // The Viral Hook page (owner, Dec 7 2026: hooks leave the Find clips form; a page of its own where the person picks
@@ -97,12 +103,20 @@ export async function quoteClipHookPack(sb: SupabaseClient, u: string, raw: any,
   const list: any[] = Array.isArray(raw?.items) ? raw.items : [];
   if (!list.length) throw new ClipHookError("hook_bad_request", "Choose at least one clip");
   if (list.length > 4 * PACK_MAX) throw new ClipHookError("hook_bad_request", `Up to ${PACK_MAX} clips at a time`);
-  const scenes = clipHookScenes(env, await roomsReady(deps, env)), clips: string[] = [], picks: Record<string, HookKind> = {};
+  const scenes = clipHookScenes(env, await roomsReady(deps, env)), clips: string[] = [], picks: Record<string, HookKind> = {}, events: Record<string, { event: string; sound: string }> = {};
+  const kept = (deps as any).kept ?? keptIdeas;
   for (const it of list) {
     const clip = await loadClip(sb, u, it?.asset_id);   // (its own clip, ready, its recording kept, long enough, one shot at the start: or the plain reason)
     if (clips.includes(clip.asset.id)) continue;       // (the same clip twice is one hook)
     if (clips.length >= PACK_MAX) throw new ClipHookError("hook_bad_request", `Up to ${PACK_MAX} clips at a time`);
-    if (it?.kind != null && it.kind !== "surprise") {
+    // their own words for this clip: through the screen here too (the page checks as they type; the price never
+    // trusts that), and refused before any price on a clip we have already seen is indoors
+    if (typeof it?.event === "string" && it.event.trim()) {
+      const ev = await screenEvent(deps, it.event, u);
+      const seen: Ideas | null = await kept(sb, deps, u, clip.asset.id).catch(() => null);
+      if (seen?.scene === "room") throw new ClipHookError("hook_no_sky", OWN_NEEDS_SKY);
+      events[clip.asset.id] = ev;
+    } else if (it?.kind != null && it.kind !== "surprise") {
       const k = cleanKinds([it.kind], scenes)[0];
       if (!k) throw new ClipHookError("hook_bad_request", "One of those hooks cannot be made yet. Pick another, or let us choose.");
       picks[clip.asset.id] = k;
@@ -110,7 +124,7 @@ export async function quoteClipHookPack(sb: SupabaseClient, u: string, raw: any,
     clips.push(clip.asset.id);
   }
   const count = clips.length, per = hookCredits("hook", plans), r = routeFor("hook"), usd = Math.round(costUsd("hook") * count * 10000) / 10000;
-  const pack: Pack = { run: "", from: "page", collection_id: null, clips, count, mode: "surprise", ...(Object.keys(picks).length ? { picks } : {}), per_hook: per };
+  const pack: Pack = { run: "", from: "page", collection_id: null, clips, count, mode: "surprise", ...(Object.keys(picks).length ? { picks } : {}), ...(Object.keys(events).length ? { events } : {}), per_hook: per };
   return { tool: "instrument" as const, credits: count * per,
     options: { endpoint: PACK_ENDPOINT, clip_hook_pack: pack, look_title: `${HOOK_NAME}s · ${count} ${count === 1 ? "clip" : "clips"}`, usd, cost_usd: usd, priced_by: "table" as const, units: count * r.seconds, output: "video" as const, params: {}, inputs: {} },
     summary: `${count} ${count === 1 ? "hook" : "hooks"} · ${per} credits each · only hooks that are made are charged`, floor: creditValueFloor(plans) };
@@ -219,21 +233,24 @@ export async function runClipHookPack(sb: SupabaseClient, deps: PackDeps, job: J
           await save({ stage: "choosing", message: `Looking at the clip · hook ${nth(made)} of ${p.count}`, done: made, total: p.count });
           // the writer looks at the clip, says whether it is outdoors or indoors, and only offers hooks of that scene
           // (the page: the hook chosen for THIS clip; a run: the hooks picked for all of them)
-          const own = p.picks?.[assetId];
+          const typed = p.events?.[assetId], own = typed ? undefined : p.picks?.[assetId];
           const picks = own ? [own] : p.mode === "kind" ? (p.kinds?.length ? p.kinds : p.kind ? [p.kind] : undefined) : undefined;
           // a hook picked on the page from the look it showed: that look is used as it is (the event made is the one
           // shown, and the look is not paid for twice); only a pick the look did not hold is looked at again
-          const shown = own ? await keptLook(sb, deps, u, assetId).catch(() => null) : null;
-          const reuse = !!shown?.candidate && shown.ideas.some((i) => i.kind === own);
+          // (their own words: the look is only asked where the sky is, so any look the page kept will do)
+          const shown = own || typed ? await keptLook(sb, deps, u, assetId).catch(() => null) : null;
+          const reuse = typed ? !!shown : !!shown?.candidate && shown.ideas.some((i) => i.kind === own);
           if (!reuse) looks++;
           const ideas = reuse ? shown! : await lookAt(sb, deps, u, assetId, { run: true, ...(picks ? { kinds: picks } : {}) });
           seen = ideas.scene ?? undefined;
+          if (typed && ideas.scene === "room") throw new ClipHookError("hook_no_sky", OWN_NEEDS_SKY);
+          if (typed && (!ideas.candidate || ideas.scene !== "sky")) throw new ClipHookError("hook_no_sky", "your own idea needs open sky in the first 3 seconds, and this clip has none");
           if (!ideas.candidate) throw new ClipHookError("hook_no_sky", own ? "the hook you picked does not fit this clip" : picks ? "none of the hooks you picked fits this clip" : "nothing in the first 3 seconds a hook fits (no open sky, no steady room)");
           if (p.mode === "own" && ideas.scene !== "sky") throw new ClipHookError("hook_no_sky", "your own idea needs open sky, and this clip is indoors");
-          const pick = chooseEvent(own ? { mode: "kind", kinds: [own] } : p, ideas, items.map((i) => i.kind));
+          const pick = typed ? { event: typed.event, sound: typed.sound || "a distant rumble, far away", kind: "own" as const, swapped: false } : chooseEvent(own ? { mode: "kind", kinds: [own] } : p, ideas, items.map((i) => i.kind));
           if (!pick) throw new ClipHookError("hook_no_sky", own ? "the hook you picked does not fit this clip" : picks ? "none of the hooks you picked fits this clip" : "no hook fits this clip");
           const clip = await load(sb, u, assetId);
-          const input: HookInput = { asset_id: clip.asset.id, project_id: clip.project.id, event: pick.event, sound: pick.sound, zone: ideas.zone, title: clip.title, from_ideas: p.mode !== "own", scene: ideas.scene ?? "sky", ...(pick.kind !== "own" && isWide(pick.kind) ? { wide: true } : {}) };
+          const input: HookInput = { asset_id: clip.asset.id, project_id: clip.project.id, event: pick.event, sound: pick.sound, zone: ideas.zone, title: clip.title, from_ideas: !typed && p.mode !== "own", scene: ideas.scene ?? "sky", ...(pick.kind !== "own" && isWide(pick.kind) ? { wide: true } : {}) };
           cur = { asset_id: assetId, input, kind: pick.kind, swapped: pick.swapped, scene: ideas.scene ?? "sky" };
           await save({ looks, cur });
         }

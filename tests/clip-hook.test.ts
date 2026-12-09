@@ -552,6 +552,26 @@ test("hooks on chosen clips: one price for all of them, the hook chosen for each
   const none: any = await quoteClipHookPack(sb, UID, { items: [{ asset_id: B(2) }] }, PLANS, { admin: true, env: ENV });
   assert.equal(none.options.clip_hook_pack.picks, undefined); assert.equal(none.credits, 95); assert.match(none.summary, /^1 hook /);
 });
+test("hooks on chosen clips, one in the person's own words: screened before the price, kept with its clip, refused on a clip seen to be indoors", async () => {
+  const sb = manySb({ [B(1)]: {}, [B(2)]: {}, [B(3)]: {} });
+  const screenedWith: string[] = [];
+  const ask = async (body: any) => { screenedWith.push(body.messages[0].content[0].text); return { allowed: true, class: "ok", event: "Far beyond the last buildings a duck-shaped balloon rises and drifts off.", sound: "a faint whoosh" }; };
+  const kept = async (_sb: any, _d: any, _u: string, id: string) => (id === B(3) ? { candidate: true, why: "", scene: "room", zone: null, ideas: [] } : null);
+  const o = { admin: true, env: ENV, deps: { ask, kept } as any };
+  const typed = "a duck shaped balloon rises far away behind the buildings";
+  const q: any = await quoteClipHookPack(sb, UID, { items: [{ asset_id: B(1), event: typed, kind: "meteor" }, { asset_id: B(2), kind: "meteor" }] }, PLANS, o);
+  assert.equal(q.credits, 2 * 95, "their own hook costs what any hook costs");
+  assert.deepEqual(q.options.clip_hook_pack.events, { [B(1)]: { event: "Far beyond the last buildings a duck-shaped balloon rises and drifts off.", sound: "a faint whoosh" } }, "the words as they came out of the screen");
+  assert.deepEqual(q.options.clip_hook_pack.picks, { [B(2)]: "meteor" }, "their words win over a pick for the same clip");
+  assert.equal(screenedWith.length, 1); assert.match(screenedWith[0], /duck shaped balloon/);
+  const bad = async (raw: any, code: string, oo: any = o) => assert.rejects(quoteClipHookPack(sb, UID, raw, PLANS, oo), (e: any) => e instanceof ClipHookError && e.code === code);
+  await bad({ items: [{ asset_id: B(3), event: typed }] }, "hook_no_sky");                      // the page's look said indoors
+  await bad({ items: [{ asset_id: B(1), event: "too short" }] }, "hook_event_required");
+  await bad({ items: [{ asset_id: B(1), event: "a pigeon lands on his shoulder and pecks at his ear twice" }] }, "hook_refused", { admin: true, env: ENV, deps: { ask: async () => ({ allowed: false, class: "near_person", event: "", sound: "" }), kept } as any });
+  // no words is no words: the kind is used as before
+  const plain: any = await quoteClipHookPack(sb, UID, { items: [{ asset_id: B(1), event: "   ", kind: "meteor" }] }, PLANS, o);
+  assert.equal(plain.options.clip_hook_pack.events, undefined); assert.deepEqual(plain.options.clip_hook_pack.picks, { [B(1)]: "meteor" });
+});
 test("hooks on chosen clips are refused with the reason, before any price: nothing chosen, too many, a clip that cannot, a hook that cannot be made here, closed", async () => {
   const sb = manySb({ ...Object.fromEntries(Array.from({ length: 9 }, (_, k) => [B(k + 1), {}])), [`${"a".repeat(8)}-bbbb-4bbb-8bbb-bbbbbbbbbbbb`]: {}, [`${"c".repeat(8)}-bbbb-4bbb-8bbb-bbbbbbbbbbbb`]: {}, [`${"d".repeat(8)}-bbbb-4bbb-8bbb-bbbbbbbbbbbb`]: { asset: { probe: { duration: 30, cuts: [1.2] } } } });
   const ids = [...Array.from({ length: 9 }, (_, k) => B(k + 1)), `${"a".repeat(8)}-bbbb-4bbb-8bbb-bbbbbbbbbbbb`, `${"c".repeat(8)}-bbbb-4bbb-8bbb-bbbbbbbbbbbb`];
