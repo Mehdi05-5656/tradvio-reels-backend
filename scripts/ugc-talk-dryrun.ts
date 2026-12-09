@@ -1,6 +1,7 @@
 // UGC Skills, the talking layout: a local dry run (no network, no credits). Renders one video from a take, its words
 // (ugc-lab/ugc-skills/phase1/tools/words.py output) and a template folder (template.json + clips/).
-// Usage: node .test-build/ugc-talk-dryrun.js <template dir> <take> <words.json> <out.mp4> ["opening line"]
+// Build it outside .test-build (node --test runs every file there): npx esbuild scripts/ugc-talk-dryrun.ts --bundle --packages=external --platform=node --format=esm --outfile=/tmp/ugc-talk-dryrun.mjs
+// Usage: FFMPEG=<an ffmpeg with libass> node /tmp/ugc-talk-dryrun.mjs <template dir> <take> <words.json> <out.mp4> ["opening line"]
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
