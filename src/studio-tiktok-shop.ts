@@ -42,6 +42,7 @@ import { command } from "./video-render.js";
 import { castAsset, castLike, placeholderLine, prepareReference, prepareReferenceWithin, type RefDeps } from "./studio-shop-reference.js";
 import { assFilter } from "./studio-caption-video.js";
 import { OVERHEAD, type PlanLike } from "./studio-pricing.js";
+import { cleanStory, compileStoryPrompt, planStories, STORY_FORMAT, storiesOffered, storyExtraCredits, type StoryVariant } from "./studio-product-ads.js";
 
 type Env = Record<string, string | undefined>;
 type Deps = { env?: Env; log?: (line: string) => void; fetch?: typeof fetch };
@@ -57,7 +58,7 @@ export const shopStudioOpen = (env: Env = process.env) => env.STUDIO_TIKTOK_SHOP
 // Formats, qualities, lengths
 // ---------------------------------------------------------------------------------------------------
 export type ShopFormatId = "remake" | "pov" | "presenter" | "problem" | "unbox" | "fitcheck"
-  | "grwm" | "beforeafter" | "asmr" | "dayinlife" | "gift" | "taste" | "howto" | "pettry" | "test" | "styled" | "restock" | "custom";
+  | "grwm" | "beforeafter" | "asmr" | "dayinlife" | "gift" | "taste" | "howto" | "pettry" | "test" | "styled" | "restock" | "custom" | "story";
 /** `hands`: only hands are seen (no face, few or no words), like Hold & show and Unbox. */
 export type ShopFormat = { id: ShopFormatId; title: string; promise: string; detail: string; needs_source: boolean; uses_cast: boolean; apparel_only?: boolean; hands?: boolean; default_seconds: ShopSeconds; recipe: string };
 /** The words on the page sell the outcome first (owner: "better keywords, more psychologically dominant text"). */
@@ -105,7 +106,7 @@ export const SHOP_FORMATS: ShopFormat[] = [
  *  as a card: it is the plan page's chat box. The seller's words are the brief; the usual rules still apply. */
 export const CUSTOM_FORMAT: ShopFormat = { id: "custom", title: "Your own idea", promise: "Your words, made into the video.", detail: "Described in your own words.", needs_source: false, uses_cast: false, default_seconds: 12,
   recipe: "The seller's own idea: follow the plan's person, place and beats exactly as written, one continuous phone video with quick hard cuts between beats." };
-export const formatById = (id: unknown) => SHOP_FORMATS.find((f) => f.id === id) ?? (id === "custom" ? CUSTOM_FORMAT : null);
+export const formatById = (id: unknown) => SHOP_FORMATS.find((f) => f.id === id) ?? (id === "custom" ? CUSTOM_FORMAT : id === "story" ? STORY_FORMAT : null); // "story": studio-product-ads.ts
 export type ShopSeconds = 10 | 12 | 15;
 export const SHOP_SECONDS: ShopSeconds[] = [10, 12, 15];
 export type ShopQualityId = "draft" | "standard" | "best";
@@ -593,7 +594,7 @@ export function cleanRun(raw: any): ShopRun {
   if (format.needs_source && !source) throw new ShopStudioError("shop_source_required", "Pick the winning video to remake");
   const cast = UUID_RE.test(String(o.cast ?? "")) ? String(o.cast) : null;
   if (format.uses_cast && !cast) throw new ShopStudioError("shop_cast_required", "Pick who presents it");
-  return { product: String(o.product), format: format.id, quality: qualityById(o.quality).id, seconds, variant: cleanVariant(o.variant, seconds, format), source, closer: !!o.closer && !!source, cast: format.hands ? null : cast, text: o.text === true, label: o.label === true };
+  return { product: String(o.product), format: format.id, quality: qualityById(o.quality).id, seconds, variant: format.id === "story" ? cleanStory(o.variant, seconds) : cleanVariant(o.variant, seconds, format), source, closer: !!o.closer && !!source, cast: format.hands ? null : cast, text: o.text === true, label: o.label === true };
 }
 /** The request for the instrument quote, and what the job keeps (the runner rebuilds the body from `shop.params`). */
 export async function shopQuoteRequest(sb: SupabaseClient, u: string, options: any, deps: RefDeps = {}) {
@@ -626,7 +627,7 @@ export async function shopQuoteRequest(sb: SupabaseClient, u: string, options: a
   if (run.closer && run.source) inputs.video_urls = [run.source];
   const shape = { remake: format.id === "remake", cast: !!run.cast, refs: refs.length };
   const line = covered ? placeholderLine(!!run.cast) : null;
-  const body = compilePrompt(run.variant, facts, format, run.seconds, { ...shape, withVideo: !!inputs.video_urls }, line ? MAX_PROMPT - line.length - 2 : MAX_PROMPT);
+  const body = format.id === "story" ? compileStoryPrompt(run.variant as StoryVariant, facts, run.seconds, { cast: !!run.cast, refs: refs.length }) : compilePrompt(run.variant, facts, format, run.seconds, { ...shape, withVideo: !!inputs.video_urls }, line ? MAX_PROMPT - line.length - 2 : MAX_PROMPT);
   const prompt = line ? `${line}\n\n${body}` : body;
   const params = { prompt, duration: run.seconds, resolution: quality.resolution, aspect_ratio: "9:16", generate_audio: true };
   // the same video without the reference, ready for the rare refusal (the runner sends it once, studio-instruments.ts)
@@ -809,7 +810,8 @@ export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, pla
     try {
       const admin = await isStudioAdmin(req, sbFn(), env);
       const prices = SHOP_QUALITIES.map((q) => ({ id: q.id, title: q.title, line: q.line, resolution: q.resolution, credits: Object.fromEntries(SHOP_SECONDS.map((s) => [s, shopPrice(plans, q, s, false, env).credits])), closer: Object.fromEntries(SHOP_SECONDS.map((s) => [s, shopPrice(plans, q, s, true, env).credits])) }));
-      res.json({ formats: SHOP_FORMATS.map(({ recipe: _r, ...f }) => f), qualities: prices, seconds: SHOP_SECONDS, default_quality: "standard", limits: SHOP_LIMITS,
+      const stories = storiesOffered(env, admin) ? [STORY_FORMAT].map(({ recipe: _r, ...f }) => ({ ...f, extra_credits: Object.fromEntries(SHOP_SECONDS.map((s) => [s, storyExtraCredits(plans, s)])) })) : []; // studio-product-ads.ts
+      res.json({ formats: [...SHOP_FORMATS.map(({ recipe: _r, ...f }) => f), ...stories], qualities: prices, seconds: SHOP_SECONDS, default_quality: "standard", limits: SHOP_LIMITS,
         cast: castFor({ admin }).filter((c) => !!c.image).map(publicCast) });
     } catch (e) { fail(res, e); }
   });
@@ -1082,6 +1084,12 @@ export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, pla
       const facts = normalFacts(img.row.probe.product);
       const seconds = (SHOP_SECONDS as number[]).includes(Number(b.seconds)) ? (Number(b.seconds) as ShopSeconds) : format.default_seconds;
       if (format.needs_source && !UUID_RE.test(String(b.source ?? ""))) throw new ShopStudioError("shop_source_required", "Pick the winning video to remake");
+      if (format.id === "story") { // studio-product-ads.ts
+        if (!storiesOffered(env, await isStudioAdmin(req, sb, env))) throw new ShopStudioError("shop_format_unknown", "Pick a format");
+        const people = await resolvePeople(sb, u, [...new Set<string>((Array.isArray(b.people) ? b.people : []).map((x: unknown) => String(x)))].slice(0, SHOP_LIMITS.variants));
+        res.json({ format: format.id, seconds, ...(await planStories(d, { facts, seconds, count: Number(b.count) || 3, notes: clean(b.notes, 400) || null, research: researchBrief(img.row.probe?.shop_kit?.research), firstPerson: b.voice === "first_person", keyword: clean(b.keyword, 12) || null, people, photo: { bytes: img.bytes, mediaType: img.mediaType } }, u)) });
+        return;
+      }
       const source = format.needs_source ? await readSource(sb, d, u, String(b.source)) : null;
       // who is in it: Cast members and/or the person's own characters, taking turns across the videos (any format with a
       // person; hands-only formats have nobody to cast). The old single cast_id still works.

@@ -1,0 +1,409 @@
+// Clone8 Studio: "Caught on camera" product story ads (docs/product-ads/PLAN.md, FORMULA.md, TESTS.md; Dec 8 2026).
+//
+// What it is: one more format in TikTok Shop Studio. A 10-15 s silent micro-story told like the owner's reference ads:
+// something goes wrong on a home camera, baby monitor or phone (the hook, by 1.5 s), the product appears and does its
+// one job at human scale, a payoff, then `Comment "WORD"` or a loop. One caption per shot, music, no talking.
+//
+// How it is made (each step proven in the Dec 8 2026 tests, TESTS.md):
+//   1. Plan: Claude writes the story as shots (time, what happens, the device that "films" it, the shot's role and its
+//      caption), the comment keyword, the music mood and one honesty line ("This ad shows your product: ...") that
+//      the person reads before paying (inform, don't block).
+//   2. Render: ONE Seedance reference-to-video take (the TikTok Shop runner, product-only photos as references).
+//   3. Measure: the model does not cut where the plan says (up to 0.7 s off, shots merged or added), so the real cuts are
+//      found in the file and Claude labels each real shot against the plan (which shot it is, is the product right).
+//   4. Finish (ours, never generated): device overlays with a clock that ticks one second per second, the caption of
+//      each real shot exactly on its cuts, the keyword line at the end, a music bed under the clip's own sound,
+//      -14 LUFS. A real shot under 0.6 s that shows the wrong product is cut out.
+// Emoji: libass draws no colour emoji, so captions are written without them (a decision for the owner: an open-licence
+// emoji set would bring them back).
+//
+// Switches: STUDIO_PRODUCT_ADS_ENABLED (admins see the format) and STUDIO_PRODUCT_ADS_OPEN (everyone). Both off.
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { claudeJson } from "./studio-clips.js";
+import { recordCost } from "./studio-costs.js";
+import { command } from "./video-render.js";
+import { assFilter } from "./studio-caption-video.js";
+import { MAX_PROMPT } from "./studio-instruments.js";
+import { CATEGORY_LABEL, type ProductFacts } from "./studio-product-looks.js";
+import { creditsForCost, creditValueFloor, type PlanLike } from "./studio-pricing.js";
+import type { ShopFormat, ShopVariant, Beat } from "./studio-tiktok-shop.js";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { loadImage } from "./studio-products.js";
+
+type Env = Record<string, string | undefined>;
+type Deps = { env?: Env; log?: (line: string) => void; fetch?: typeof fetch };
+
+export const productAdsEnabled = (env: Env = process.env) => env.STUDIO_PRODUCT_ADS_ENABLED === "true" || env.STUDIO_PRODUCT_ADS_OPEN === "true";
+/** Who sees the story format: everyone once open, admins while only enabled. */
+export const storiesOffered = (env: Env, admin: boolean) => env.STUDIO_PRODUCT_ADS_OPEN === "true" || (admin && env.STUDIO_PRODUCT_ADS_ENABLED === "true");
+
+const MODEL = (env: Env) => env.STUDIO_PRODUCT_ADS_MODEL || env.STUDIO_TIKTOK_SHOP_MODEL || "claude-sonnet-5-5";
+const clean = (v: unknown, max: number) => String(v ?? "").replace(/[\u0000-\u001f\u007f​-‏‪-‮⁦-⁩]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
+/** Emoji and pictographs out: libass cannot draw them in colour (see the header). */
+export const noEmoji = (t: string) => t.replace(/[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{1F3FB}-\u{1F3FF}️‍⃣]/gu, "").replace(/\s+/g, " ").trim();
+
+// ---------------------------------------------------------------------------------------------------
+// The format (one entry in TikTok Shop Studio's list)
+// ---------------------------------------------------------------------------------------------------
+export const STORY_FORMAT: ShopFormat = {
+  id: "story", title: "Caught on camera", promise: "The story they can't scroll past.",
+  detail: "Something goes wrong on a home camera, a baby monitor or a phone, and your product fixes it. A caption on every cut, music, nobody talking.",
+  needs_source: false, uses_cast: false, default_seconds: 15,
+  recipe: "A silent micro-story filmed on ordinary devices: a visible problem by 1.5 s, the product's reveal, the product doing its one job at human scale, a payoff.",
+};
+
+export type Device = "nightcam" | "homecam" | "doorbell" | "dashcam" | "phone" | "pov";
+export const DEVICES: Device[] = ["nightcam", "homecam", "doorbell", "dashcam", "phone", "pov"];
+/** How each device looks, for the model (the overlay itself is ours, drawn after). */
+const DEVICE_LOOK: Record<Device, string> = {
+  nightcam: "black-and-white infrared night vision from a fixed camera high in a corner, wide-angle, sensor noise",
+  homecam: "fixed home security camera high under the eave or in a room corner, wide-angle, daylight; the camera itself is never visible",
+  doorbell: "doorbell camera at the front door, fisheye, looking out; the camera itself is never visible",
+  dashcam: "dashboard camera looking through the windscreen",
+  phone: "handheld phone video at eye level, slightly shaky",
+  pov: "first-person phone video, the person's own hands or legs in the frame",
+};
+export type Role = "problem" | "fix" | "payoff";
+export type StoryShot = { from: number; to: number; shot: string; device: Device; role: Role; caption: string };
+export type StoryPlan = { voice: "chapters" | "first_person"; place: string; shots: StoryShot[]; cta: string | null; shows: string; music: string; animal: string | null };
+export type StoryVariant = ShopVariant & { story: StoryPlan };
+
+// ---------------------------------------------------------------------------------------------------
+// The plan (Claude): FORMULA.md made into rules
+// ---------------------------------------------------------------------------------------------------
+const SHOT_SCHEMA = {
+  type: "object", additionalProperties: false, required: ["from", "to", "shot", "device", "role", "caption"],
+  properties: {
+    from: { type: "number" }, to: { type: "number" },
+    shot: { type: "string", description: "what the camera sees and what happens, concrete and physical, at most 30 words" },
+    device: { type: "string", enum: DEVICES },
+    role: { type: "string", enum: ["problem", "fix", "payoff"] },
+    caption: { type: "string", description: "the on-screen caption while this shot plays, 1-8 words, no emoji, no hashtags" },
+  },
+};
+const STORY_SCHEMA = {
+  type: "object", additionalProperties: false,
+  required: ["title", "person", "setting", "place", "animal", "shots", "cta", "shows", "music", "caption", "sound"],
+  properties: {
+    title: { type: "string", description: "2-4 words naming this story, e.g. 'Night hallway fall'" },
+    person: { type: "string", description: "who is in it: age range, look, hair, clothes, at most 25 words; one person (or two) kept the same in every shot; 'hands only' if nobody's face is seen" },
+    setting: { type: "string", description: "the real home or place, at most 18 words" },
+    place: { type: "string", description: "the camera's place name shown on a security-camera overlay, 1-2 words in capitals, e.g. HALLWAY, BACKYARD, NURSERY, FRONT DOOR; empty if no fixed camera is used" },
+    animal: { type: "string", description: "the pet in the story, described the same way every time (species, colour, markings); empty if none" },
+    shots: { type: "array", description: "4-7 shots covering the whole length in order", items: SHOT_SCHEMA },
+    cta: { type: "string", description: "ONE comment keyword in capitals (e.g. SAFE, LIGHT, HELP) when the story ends on a comment call; empty for a loop" },
+    shows: { type: "string", description: "what this ad shows the product doing, in one plain sentence the seller will confirm, e.g. 'The lights switch on by themselves when she walks past at night.'" },
+    music: { type: "string", description: "the music bed's mood and style, at most 15 words, instrumental" },
+    caption: { type: "string", description: "the post caption: one short line, then 3-5 hashtags" },
+    sound: { type: "string", description: "the real sounds heard in the scenes (room tone, footsteps, the product's sounds); never music or speech" },
+  },
+};
+const PLAN_SCHEMA = { type: "object", additionalProperties: false, required: ["variants"], properties: { variants: { type: "array", description: "exactly the number of stories asked for", items: STORY_SCHEMA } } };
+
+export const STORY_SYSTEM = `You write short "caught on camera" product story ads: 10-15 seconds, vertical, silent (music only), one AI video generation that looks like real footage from ordinary devices. Each story is a different concept for the same product. You write the plan, not the prompt.
+The shape: a visible, physical problem happens on screen by 1.5 seconds (a fall, an escape, a spill, a mess, something breaking or failing); optionally the usual fix failing; the product's reveal 25-55 % of the way in; the product doing its ONE real job at human scale (hands, a wrist, a pet); a payoff (relief, calm, safe, fun, a hug); the last 1.5-2 s can carry a comment keyword. 4-7 shots, 1.2-4 s each, faster in the middle.
+Devices: nightcam (infrared night vision, for night, sleep, babies' rooms, elder care), homecam (pets, elder falls, home, garden), doorbell (front door, deliveries, pets outside), dashcam (car), phone (handheld), pov (first person, hands or legs in frame: set-up, unboxing, kitchen, couch). Problem shots on a fixed camera read as evidence; fix shots are usually phone or pov in warm daylight colour. Night problems: cut the cold infrared look against warm colour for the fix.
+Captions: one per shot, 1-8 words, the platform's plain caption voice, no emoji, no hashtags. Chapters voice by default ("The problem", "Problem 1", "VS", "The solution", "One solution for both", or a short stakes line like "3 AM. Dark hallway."). First-person story voice ("My dad fell...", "So I got him this") ONLY when asked for it.
+Rules that always hold:
+- The product is exactly as in the photos (shape, colour, label, count). It is absent, off or unused before its reveal (never already glowing or in place in a problem shot).
+- Show only what the product really does (from its facts). No exaggerated results: no brand-new-in-seconds, no impossible effects, no claims of health effects, no prices.
+- The problem event is big and physical enough to read on a phone (drops to one knee, jumps the fence and is gone), never vague ("stumbles").
+- The result shows the same surface, object or place that was worked on.
+- One cast kept the same in every shot; a pet described once and kept identical.
+- No children or babies on screen (show parents, hands, an empty crib or bed instead). No doctors, nurses or uniforms of authority. No real or famous people, no brands other than the seller's.
+- Phone screens are never read: show them out of focus or from the side. Fixed cameras never show their own housing.
+- Every word of the shots becomes the video model's instructions, which have a hard limit: be concrete and brief.`;
+
+const ROLES: Role[] = ["problem", "fix", "payoff"];
+export function cleanShots(raw: any, seconds: number): StoryShot[] {
+  const list = (Array.isArray(raw) ? raw : []).map((s: any) => ({
+    from: Math.max(0, Number(s?.from) || 0), to: Number(s?.to) || 0, shot: clean(s?.shot, 240),
+    device: (DEVICES as string[]).includes(s?.device) ? s.device as Device : "phone",
+    role: (ROLES as string[]).includes(s?.role) ? s.role as Role : "fix",
+    caption: noEmoji(clean(s?.caption, 60)).replace(/[#@]/g, ""),
+  })).filter((s) => s.shot).sort((a, b) => a.from - b.from).slice(0, 8);
+  if (!list.length) return [{ from: 0, to: seconds, shot: "The product in use, shown clearly.", device: "phone", role: "fix", caption: "" }];
+  const out: StoryShot[] = [];
+  for (let i = 0; i < list.length; i++) {
+    const from = i === 0 ? 0 : out[i - 1].to;
+    let to = i === list.length - 1 ? seconds : Math.min(seconds, Math.max(from + 0.8, list[i].to));
+    if (to >= seconds && i < list.length - 1) to = Math.min(seconds, from + 0.8);
+    out.push({ ...list[i], from: Math.round(from * 10) / 10, to: Math.round(to * 10) / 10 });
+    if (to >= seconds) break;
+  }
+  out[out.length - 1].to = seconds;
+  return out.filter((s) => s.to > s.from);
+}
+const KEYWORD = /^[A-Z][A-Z0-9]{1,11}$/;
+const UNIFORM = /\b(doctor|dr\.|physician|nurse|surgeon|dentist|pharmacist|dermatologist|lab ?coat|scrubs|stethoscope|medical professional|white coat)\b/gi;
+export function cleanStory(raw: any, seconds: number, voice: StoryPlan["voice"] = "chapters"): StoryVariant {
+  const shots = cleanShots(raw?.shots ?? raw?.story?.shots, seconds);
+  const src = raw?.story ?? raw;
+  // one word only ("SAFE", "LIGHT"): quotes and punctuation around it go, a phrase is not a keyword
+  const cta = clean(src?.cta, 40).toUpperCase().replace(/^[^A-Z0-9]+|[^A-Z0-9]+$/g, "");
+  const story: StoryPlan = {
+    voice: src?.voice === "first_person" ? "first_person" : voice,
+    place: clean(src?.place, 16).toUpperCase().replace(/[^A-Z0-9 ]/g, "").trim(),
+    shots, cta: KEYWORD.test(cta) ? cta : null,
+    shows: clean(src?.shows, 220), music: clean(src?.music, 120) || "warm modern instrumental bed, light beat",
+    animal: clean(src?.animal, 120) || null,
+  };
+  const beats: Beat[] = shots.map((s) => ({ from: s.from, to: s.to, shot: s.shot }));
+  const person = clean(raw?.person, 300).replace(UNIFORM, "").replace(/\s+/g, " ").trim() || "a person in everyday clothes";
+  return {
+    title: clean(raw?.title, 40) || STORY_FORMAT.title, hook: shots[0]?.caption ?? "", line: null,
+    person, setting: clean(raw?.setting, 240) || "a real, lived-in home",
+    beats, caption: clean(raw?.caption, 300), sound: clean(raw?.sound, 160) || "natural room sound",
+    story,
+  };
+}
+
+export type StoryPlanInput = { facts: ProductFacts; seconds: number; count: number; notes: string | null; research?: string | null;
+  firstPerson?: boolean; keyword?: string | null; people?: Array<{ key: string; name: string; line: string }>;
+  photo: { bytes: Buffer; mediaType: string } | null };
+export async function planStories(deps: Deps & { claude?: (body: any) => Promise<any> }, p: StoryPlanInput, userId: string): Promise<{ read: null; variants: StoryVariant[] }> {
+  const env = deps.env ?? process.env;
+  const n = Math.max(1, Math.min(6, Math.floor(p.count) || 3));
+  const f = p.facts, content: any[] = [];
+  if (p.photo) content.push({ type: "text", text: "The product photo:" }, { type: "image", source: { type: "base64", media_type: p.photo.mediaType, data: p.photo.bytes.toString("base64") } });
+  const kw = p.keyword ? clean(p.keyword, 12).toUpperCase().replace(/[^A-Z0-9]/g, "") : "";
+  content.push({ type: "text", text: [
+    `Product: ${f.name} (${CATEGORY_LABEL[f.category] ?? f.category}). ${f.line ?? ""}`.trim(),
+    f.colour ? `Main colour: ${f.colour}.` : null, f.label_text ? `Label words: ${f.label_text}.` : null,
+    f.use ? `What it really does, where and how it is used: ${f.use}` : null,
+    p.research ? `What we know about this product (its real use, its buyers):\n${p.research}` : null,
+    p.people?.length ? `The person in the stories: ${p.people.map((x) => `${x.name} (${x.line})`).join("; ")}. Describe their clothes, not their face.` : null,
+    p.firstPerson ? "Write the captions as a first-person story (the buyer telling it)." : "Write the captions in the chapters voice.",
+    kw ? `End every story on the comment keyword ${kw}.` : "Choose per story: a comment keyword ending or a loop.",
+    `Length: exactly ${p.seconds} seconds. Write ${n} different stories (different problem, device, place and first shot).`,
+    p.notes ? `The seller's notes (follow them unless they break a rule): ${p.notes}` : null,
+  ].filter(Boolean).join("\n") });
+  const out = await (deps.claude ?? ((body: any) => claudeJson({ env, log: deps.log, fetch: deps.fetch } as any, body, "product_ads_plan", userId)))({
+    model: MODEL(env), max_tokens: 5000, system: STORY_SYSTEM,
+    output_config: { format: { type: "json_schema", schema: PLAN_SCHEMA } }, messages: [{ role: "user", content }],
+  });
+  const people = p.people ?? [];
+  const variants = (Array.isArray(out?.variants) ? out.variants : []).slice(0, n)
+    .map((v: any) => cleanStory(v, p.seconds, p.firstPerson ? "first_person" : "chapters"))
+    .map((v: StoryVariant) => (kw ? { ...v, story: { ...v.story, cta: kw } } : v))
+    .map((v: StoryVariant, i: number) => (people.length ? { ...v, who: people[i % people.length].key } : v));
+  if (!variants.length) throw Object.assign(new Error("The plan came back empty. Try again."), { code: "shop_plan_failed", status: 502 });
+  return { read: null, variants };
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The prompt (ours, from the plan; within MAX_PROMPT)
+// ---------------------------------------------------------------------------------------------------
+const cut = (t: string, n: number) => { if (t.length <= n) return t; const s = t.slice(0, n); const i = s.lastIndexOf(" "); return (i > n * 0.6 ? s.slice(0, i) : s).replace(/[,;:\s]+$/, ""); };
+export function compileStoryPrompt(v: StoryVariant, facts: ProductFacts, seconds: number, o: { cast: boolean; refs: number }, max = MAX_PROMPT): string {
+  const s = v.story;
+  const product = [facts.name, facts.colour ? `(${facts.colour})` : null, facts.label_text ? `with the label "${cut(facts.label_text, 100)}"` : null].filter(Boolean).join(" ");
+  const devices = [...new Set(s.shots.map((x) => x.device))].map((d) => `${d}: ${DEVICE_LOOK[d]}`).join("; ");
+  const build = (shotCap: number, personCap: number) => [
+    `${seconds}-second 9:16 photorealistic video, ${s.shots.length} shots, hard cuts at the times below. Real footage from ordinary devices, never cinematic, no slow motion. Devices: ${devices}.`,
+    o.cast ? `The person is the one in the first reference image (same face and hair in every shot). They wear: ${cut(v.person, personCap)}.` : v.person === "hands only" ? "Only hands and forearms are seen." : `People: ${cut(v.person, personCap)}. Same faces and clothes in every shot.`,
+    s.animal ? `The animal: ${cut(s.animal, 100)}, identical in every shot.` : null,
+    `Setting: ${cut(v.setting, 120)}.`,
+    `Keep the EXACT product from the ${o.cast ? "other " : ""}reference images: ${product}. Same shape, colour, label and count in every shot; never invent text or logos. It is not seen or not in use before its reveal.`,
+    facts.use ? `It only does this: ${cut(facts.use, 140)}.` : null,
+    s.shots.map((x) => `${x.from.toFixed(1)}-${x.to.toFixed(1)}s (${x.device}): ${cut(x.shot, shotCap)}`).join("\n"),
+    `Sound: ${cut(v.sound, 100)}. Nobody speaks, no music.`,
+    "No on-screen text, timestamps, overlays or watermark. Real contact and gravity.",
+  ].filter(Boolean).join("\n\n");
+  for (const [shotCap, personCap] of [[240, 220], [180, 160], [130, 120], [95, 90], [70, 70], [50, 50]]) { const t = build(shotCap, personCap); if (t.length <= max) return t; }
+  return cut(build(40, 40), max);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// After the render: real cuts, real shots labelled, the overlay, music
+// ---------------------------------------------------------------------------------------------------
+type Run = (args: string[]) => Promise<Buffer>;
+const ffmpeg: Run = (args) => command("ffmpeg", args, undefined, 300_000);
+/** The real cuts in a clip (scene changes), in seconds. */
+export async function findCuts(file: string, run: Run = ffmpeg, threshold = 0.25): Promise<number[]> {
+  const out = (await run(["-hide_banner", "-nostdin", "-i", file, "-vf", `select='gt(scene,${threshold})',showinfo`, "-an", "-f", "null", "-"])).toString();
+  return [...out.matchAll(/pts_time:([0-9.]+)/g)].map((m) => Number(m[1])).filter((t) => t > 0.2);
+}
+export type RealShot = { from: number; to: number; plan: number; product: "right" | "wrong" | "absent" };
+/** Real shots from cuts: [0, c1], [c1, c2], ... [cn, end]; a shot shorter than 0.25 s is merged into the one before. */
+export function realSpans(cuts: number[], seconds: number): Array<{ from: number; to: number }> {
+  const marks = [0, ...cuts.filter((c) => c > 0 && c < seconds - 0.2).sort((a, b) => a - b), seconds];
+  const out: Array<{ from: number; to: number }> = [];
+  for (let i = 0; i < marks.length - 1; i++) {
+    const a = marks[i], b = marks[i + 1];
+    if (out.length && b - a < 0.25) out[out.length - 1].to = b; else out.push({ from: a, to: b });
+  }
+  return out;
+}
+const LABEL_SCHEMA = {
+  type: "object", additionalProperties: false, required: ["shots"],
+  properties: { shots: { type: "array", items: { type: "object", additionalProperties: false, required: ["plan", "product"], properties: {
+    plan: { type: "integer", description: "the number of the planned shot this real shot shows (1-based); 0 if none" },
+    product: { type: "string", enum: ["right", "wrong", "absent"], description: "right = the product is in view and matches the photo; wrong = a product is in view but its shape, colour, label or count differs; absent = not in view" },
+  } } } },
+};
+/** Claude reads the middle frame of every real shot against the plan and the product photo. Falls back to time overlap. */
+export async function labelShots(deps: Deps & { claude?: (body: any) => Promise<any>; run?: Run }, job: any, file: string, spans: Array<{ from: number; to: number }>, story: StoryPlan, photo: { bytes: Buffer; mediaType: string } | null): Promise<RealShot[]> {
+  const env = deps.env ?? process.env, log = deps.log ?? (() => undefined);
+  const byTime = (s: { from: number; to: number }) => { let best = 0, over = -1; story.shots.forEach((p, i) => { const o = Math.min(s.to, p.to) - Math.max(s.from, p.from); if (o > over) { over = o; best = i + 1; } }); return best; };
+  const fallback = () => spans.map((s) => ({ ...s, plan: byTime(s), product: "right" as const }));
+  if (!env.ANTHROPIC_API_KEY && !deps.claude) return fallback();
+  const dir = await mkdtemp(join(tmpdir(), "studio-story-label-"));
+  try {
+    const run = deps.run ?? ffmpeg, content: any[] = [];
+    if (photo) content.push({ type: "text", text: "The product photo:" }, { type: "image", source: { type: "base64", media_type: photo.mediaType, data: photo.bytes.toString("base64") } });
+    content.push({ type: "text", text: `The planned shots:\n${story.shots.map((p, i) => `${i + 1}. (${p.device}, ${p.role}) ${p.shot}`).join("\n")}\n\nBelow, one frame from the middle of each real shot of the finished video, in order. For each, say which planned shot it shows and whether the product is right, wrong or absent.` });
+    for (let i = 0; i < spans.length; i++) {
+      const f = join(dir, `${i}.jpg`);
+      await run(["-v", "error", "-nostdin", "-y", "-ss", ((spans[i].from + spans[i].to) / 2).toFixed(3), "-i", file, "-frames:v", "1", "-vf", "scale=360:-2", f]);
+      content.push({ type: "text", text: `Real shot ${i + 1} (${spans[i].from.toFixed(2)}-${spans[i].to.toFixed(2)} s):` }, { type: "image", source: { type: "base64", media_type: "image/jpeg", data: (await readFile(f)).toString("base64") } });
+    }
+    const v = await (deps.claude ?? ((body: any) => claudeJson({ env, log, fetch: deps.fetch } as any, body, "product_ads_labels", job.user_id)))({
+      model: MODEL(env), max_tokens: 800, system: "You label the shots of an AI-made product ad. Be strict about the product's shape, colour, label and count; ignore lighting and camera.",
+      output_config: { format: { type: "json_schema", schema: LABEL_SCHEMA } }, messages: [{ role: "user", content }],
+    });
+    const got = Array.isArray(v?.shots) ? v.shots : [];
+    return spans.map((s, i) => {
+      const g = got[i] ?? {}, plan = Number(g.plan);
+      return { ...s, plan: plan >= 1 && plan <= story.shots.length ? plan : byTime(s), product: ["right", "wrong", "absent"].includes(g.product) ? g.product : "right" };
+    });
+  } catch (e: any) { log(`[product-ads] labels by time ${JSON.stringify({ job: job?.id, error: String(e?.message ?? e).slice(0, 160) })}`); return fallback(); }
+  finally { await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
+}
+/** Short shots (< 0.6 s) that show the wrong product: cut out (T2 had a 0.46 s shot of a plug-in light). */
+export function shotsToDrop(shots: RealShot[]): RealShot[] { return shots.filter((s) => s.product === "wrong" && s.to - s.from < 0.6 && s.from > 0); }
+
+const t = (s: number) => { const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s - h * 3600 - m * 60; return `${h}:${String(m).padStart(2, "0")}:${r.toFixed(2).padStart(5, "0")}`; };
+const esc = (s: string) => s.replace(/[{}\\]/g, "").replace(/\n/g, " ");
+const pad = (n: number) => String(n).padStart(2, "0");
+/** The clock on a device overlay: one event per second so it ticks; `start` is the wall time at `from`. */
+function clockEvents(from: number, to: number, start: Date, kind: "monitor" | "cam", style: string): string[] {
+  const ev: string[] = [];
+  for (let k = 0; from + k < to - 0.01 && k < 600; k++) {
+    const a = from + k, b = Math.min(to, from + k + 1);
+    const d = new Date(start.getTime() + k * 1000), H = d.getHours(), h12 = H % 12 || 12;
+    const text = kind === "monitor" ? `${pad(d.getMonth() + 1)}/${pad(d.getDate())}/${d.getFullYear()}  ${pad(h12)}:${pad(d.getMinutes())}:${pad(d.getSeconds())} ${H < 12 ? "AM" : "PM"}`
+      : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}  ${pad(H)}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    ev.push(`Dialogue: 1,${t(a)},${t(b)},${style},,0,0,0,,${text}`);
+  }
+  return ev;
+}
+const BRACKETS = "m 0 0 l 70 0 l 70 6 l 6 6 l 6 70 l 0 70";
+/** The whole overlay for a finished story, on a 1080x1920 canvas: captions per real shot, device HUDs, the keyword
+ *  line, the optional AI note. `shots` are the real shots after any cut-out, on the final timeline. */
+export function storyOverlayAss(story: StoryPlan, shots: RealShot[], seconds: number, o: { label: boolean; now: Date }): string {
+  const ev: string[] = [];
+  // captions: the caption of each real shot's planned shot; neighbours with the same words become one event
+  const caps: Array<{ from: number; to: number; text: string }> = [];
+  for (const s of shots) {
+    const text = noEmoji(esc(story.shots[s.plan - 1]?.caption ?? ""));
+    if (!text) continue;
+    const last = caps[caps.length - 1];
+    if (last && last.text === text && Math.abs(last.to - s.from) < 0.05) last.to = s.to; else caps.push({ from: s.from, to: s.to, text });
+  }
+  const ctaFrom = story.cta ? Math.max(0, seconds - 1.8) : seconds;
+  for (const c of caps) { const to = Math.min(c.to, ctaFrom); if (to - c.from > 0.15) ev.push(`Dialogue: 2,${t(c.from)},${t(to)},Cap,,0,0,0,,${c.text}`); }
+  if (story.cta) ev.push(`Dialogue: 2,${t(ctaFrom)},${t(seconds)},Cap,,0,0,0,,Comment "${story.cta}" for the link`);
+  // device overlays on the real shots that were "filmed" on a fixed camera; each camera shot gets its own wall time
+  let night = new Date(o.now); night.setHours(2, 13, 52, 0);
+  let day = new Date(o.now); day.setHours(14, 14, 18, 0);
+  const place = esc(story.place || "CAM 01");
+  // a story with a night camera happens at night: every camera clock follows that night (T2 showed 14:14 on a night shot)
+  const atNight = story.shots.some((x) => x.device === "nightcam");
+  for (const s of shots) {
+    const dev = story.shots[s.plan - 1]?.device;
+    if (dev === "nightcam") {
+      ev.push(`Dialogue: 1,${t(s.from)},${t(s.to)},Hud,,0,0,0,,{\\an7\\pos(40,40)\\p1}${BRACKETS}{\\p0}`,
+        `Dialogue: 1,${t(s.from)},${t(s.to)},Hud,,0,0,0,,{\\an7\\pos(1040,40)\\frz-90\\p1}${BRACKETS}{\\p0}`,
+        `Dialogue: 1,${t(s.from)},${t(s.to)},Hud,,0,0,0,,{\\an7\\pos(40,1880)\\frz90\\p1}${BRACKETS}{\\p0}`,
+        `Dialogue: 1,${t(s.from)},${t(s.to)},Hud,,0,0,0,,{\\an7\\pos(1040,1880)\\frz180\\p1}${BRACKETS}{\\p0}`,
+        `Dialogue: 1,${t(s.from)},${t(s.to)},Rec,,0,0,0,,{\\an7\\pos(78,74)}{\\c&H2828EB&}●{\\c&HFFFFFF&} REC`,
+        `Dialogue: 1,${t(s.from)},${t(s.to)},Small,,0,0,0,,{\\an7\\pos(80,124)}CAM 01  ${place}`,
+        `Dialogue: 1,${t(s.from)},${t(s.to)},Small,,0,0,0,,{\\an9\\pos(1000,78)}IR   71°F  48%`,
+        `Dialogue: 1,${t(s.from)},${t(s.to)},Small,,0,0,0,,{\\an3\\pos(1000,1838)}1.0x`,
+        ...clockEvents(s.from, s.to, night, "monitor", "Clock"));
+      night = new Date(night.getTime() + (s.to - s.from) * 1000 + 47 * 60_000);   // later the same night
+    } else if (dev === "homecam" || dev === "doorbell") {
+      ev.push(`Dialogue: 1,${t(s.from)},${t(s.to)},Small,,0,0,0,,{\\an7\\pos(40,96)}{\\c&H2828EB&}●{\\c&HFFFFFF&} ${dev === "doorbell" ? "FRONT DOOR" : place}`,
+        ...clockEvents(s.from, s.to, atNight ? night : day, "cam", "CamClock"));
+      if (atNight) night = new Date(night.getTime() + (s.to - s.from) * 1000 + 21 * 60_000);
+      else day = new Date(day.getTime() + (s.to - s.from) * 1000 + 26 * 60_000);
+    }
+  }
+  if (o.label) ev.push(`Dialogue: 3,${t(0)},${t(seconds)},Note,,0,0,0,,AI-generated`);
+  return ["[Script Info]", "ScriptType: v4.00+", "PlayResX: 1080", "PlayResY: 1920", "WrapStyle: 0", "ScaledBorderAndShadow: yes", "",
+    "[V4+ Styles]", "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+    // the platform's plain caption: white, black edge, centred, upper third under the top bar, never in the bottom 35 %
+    "Style: Cap,Montserrat ExtraBold,66,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,6,0,8,90,90,300,1",
+    "Style: Hud,Space Mono,40,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1",
+    "Style: Rec,Space Mono,40,&H00FFFFFF,&H00FFFFFF,&H80000000,&H00000000,-1,0,0,0,100,100,0,0,1,2,0,7,0,0,0,1",
+    "Style: Small,Space Mono,32,&H00FFFFFF,&H00FFFFFF,&H80000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,7,0,0,0,1",
+    "Style: Clock,Space Mono,38,&H00FFFFFF,&H00FFFFFF,&H80000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,1,80,0,76,1",
+    "Style: CamClock,Space Mono,36,&H00FFFFFF,&H00FFFFFF,&H80000000,&H00000000,-1,0,0,0,100,100,0,0,1,3,0,7,40,0,40,1",
+    "Style: Note,Poppins SemiBold,44,&H00FFFFFF,&H00FFFFFF,&H70000000,&H70000000,0,0,0,0,100,100,1,0,3,10,0,2,60,60,96,1", "",
+    "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text", ...ev, ""].join("\n");
+}
+
+/** Music for a story at the 50 % floor (ElevenLabs Music list $0.15 a minute). Added to the story's price. */
+export const MUSIC_USD_PER_MINUTE = 0.15;
+export const storyMusicUsd = (seconds: number) => Math.round((seconds / 60) * MUSIC_USD_PER_MINUTE * 10000) / 10000;
+export const storyExtraCredits = (plans: PlanLike[], seconds: number) => creditsForCost(storyMusicUsd(seconds), creditValueFloor(plans));
+
+export type StoryFinish = { shots: RealShot[]; dropped: number; music: boolean; overlay: boolean; seconds: number };
+/** Finishes a story clip in place. Never throws: a clip without its finish is still the person's clip. */
+export async function finishStoryVideo(deps: Deps & { run?: Run; claude?: (body: any) => Promise<any>; music?: (prompt: string, seconds: number) => Promise<Buffer>; photo?: { bytes: Buffer; mediaType: string } | null; now?: Date }, job: any, file: string, seconds: number): Promise<StoryFinish | null> {
+  const env = deps.env ?? process.env, log = deps.log ?? (() => undefined), s = job?.options?.shop ?? {};
+  const story: StoryPlan | undefined = s.variant?.story;
+  if (!story || !(seconds > 0)) return null;
+  const run = deps.run ?? ffmpeg;
+  const dir = await mkdtemp(join(tmpdir(), "studio-story-"));
+  try {
+    // 1. real shots, labelled
+    const cuts = await findCuts(file, run).catch(() => [] as number[]);
+    let shots = await labelShots({ ...deps, run }, job, file, realSpans(cuts, seconds), story, deps.photo ?? null);
+    // 2. a short wrong-product shot is cut out; later shots move up
+    const drop = shotsToDrop(shots);
+    let length = seconds;
+    if (drop.length) {
+      const keep = shots.filter((x) => !drop.includes(x));
+      const parts = keep.map((x, i) => `[0:v]trim=${x.from.toFixed(3)}:${x.to.toFixed(3)},setpts=PTS-STARTPTS[v${i}];[0:a]atrim=${x.from.toFixed(3)}:${x.to.toFixed(3)},asetpts=PTS-STARTPTS[a${i}]`).join(";");
+      const cat = keep.map((_, i) => `[v${i}][a${i}]`).join("") + `concat=n=${keep.length}:v=1:a=1[v][a]`;
+      const cutFile = join(dir, "cut.mp4");
+      await run(["-v", "error", "-nostdin", "-y", "-i", file, "-filter_complex", `${parts};${cat}`, "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-c:a", "aac", cutFile]);
+      await writeFile(file, await readFile(cutFile));
+      let at = 0; shots = keep.map((x) => { const d = x.to - x.from, y = { ...x, from: at, to: at + d }; at += d; return y; });
+      length = at;
+    }
+    // 3. music (ours to choose, priced into the story)
+    let music: string | null = null;
+    if (env.ELEVENLABS_API_KEY || deps.music) {
+      try {
+        const prompt = `${story.music}, instrumental, no vocals, made for a short product ad`;
+        const mp3 = await (deps.music ?? (async (p: string, secs: number) => { const { composeMusic } = await import("./studio-eleven.js"); return composeMusic({ env, log, fetch: deps.fetch } as any, { prompt: p, length_seconds: Math.ceil(secs) }); }))(prompt, length);
+        music = join(dir, "music.mp3"); await writeFile(music, mp3);
+        recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "elevenlabs", product: "music", source: "product_ads_music", units: { seconds: Math.ceil(length) }, usd: storyMusicUsd(length), basis: "estimated", note: "ElevenLabs Music list $0.15/min" });
+      } catch (e: any) { log(`[product-ads] music left out ${JSON.stringify({ job: job.id, error: String(e?.message ?? e).slice(0, 160) })}`); music = null; }
+    }
+    // 4. one pass: the overlay, the music under the clip's own sound, -14 LUFS
+    const a = join(dir, "o.ass"), out = join(dir, "out.mp4");
+    await writeFile(a, storyOverlayAss(story, shots, length, { label: s.label === true, now: deps.now ?? new Date() }));
+    const audio = music
+      ? `[0:a]volume=0.35[na];[1:a]atrim=0:${length.toFixed(3)},afade=t=out:st=${Math.max(0, length - 0.8).toFixed(3)}:d=0.8,volume=0.9[mu];[na][mu]amix=inputs=2:normalize=0[mx];[mx]loudnorm=I=-14:TP=-1:LRA=11[a]`
+      : "[0:a]loudnorm=I=-14:TP=-1:LRA=11[a]";
+    await run(["-v", "error", "-nostdin", "-y", "-i", file, ...(music ? ["-i", music] : []), "-filter_complex", `[0:v]${assFilter(a, env)}[v];${audio}`,
+      "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-c:a", "aac", "-b:a", "160k", "-ar", "44100", "-t", length.toFixed(3), "-movflags", "+faststart", out]);
+    await writeFile(file, await readFile(out));
+    log(`[product-ads] finished ${JSON.stringify({ job: job.id, cuts: cuts.length, shots: shots.map((x) => `${x.from.toFixed(2)}:${x.plan}:${x.product[0]}`), dropped: drop.length, music: !!music })}`);
+    return { shots, dropped: drop.length, music: !!music, overlay: true, seconds: length };
+  } catch (e: any) { log(`[product-ads] finish skipped ${JSON.stringify({ job: job?.id, error: String(e?.message ?? e).slice(0, 160) })}`); return null; }
+  finally { await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
+}
+
+/** The runner's entry (studio-instruments.ts): the product photo for the shot labels, then the finish. */
+export async function finishStoryForJob(sb: SupabaseClient, deps: Deps, job: any, file: string, seconds: number): Promise<StoryFinish | null> {
+  let photo: { bytes: Buffer; mediaType: string } | null = null;
+  try { const img = await loadImage(sb, job.user_id, String(job.options?.product ?? job.options?.shop?.product)); photo = { bytes: img.bytes, mediaType: img.mediaType }; } catch { photo = null; }
+  return finishStoryVideo({ ...deps, photo }, job, file, seconds);
+}
