@@ -37,17 +37,18 @@ export const HOOK_CATALOG = [
   { kind: "jetpack", scene: "sky", name: "Jetpack", how: "a person wearing a jetpack rises from behind the far buildings on a thin trail of white smoke and climbs out of the top of the picture. Small and far, the size a person would be at that distance." },
   // Six more outdoor hooks (owner, Dec 8 2026: "we should have around 10 ... the concept should remain relatively the
   // same, just more variants"; he took the first six of the draft in docs/clipping-studio/HOOKS_AFTER.md). Same family
-  // as the four above: big, far, ends by itself, never needs the sky or the light of the whole scene to change. Made
-  // only when a person picks them (`picked_only`) until he has judged their films: "Surprise me" keeps to what he
-  // has approved.
+  // as the four above: big, far, ends by itself, never needs the sky or the light of the whole scene to change. He
+  // judged their films the same night: "yes those are good". They stay `picked_only` (made when a person picks them,
+  // not chosen by "Surprise me") until he says to open them: that changes what every free look asks, what it costs
+  // and which kept looks still count, and each was made on one clip only.
   { kind: "giant", scene: "sky", name: "Giant creature", how: "far beyond the far buildings, hills or tree line, a huge long-necked animal as tall as a tower slowly lifts its head and neck above them, looks round, and sinks back down out of sight. Hazy with distance, no bigger than the buildings it stands behind. Needs something far away to rise from behind.", picked_only: true },
   { kind: "chain", scene: "sky", name: "Chain explosion", how: "far away along the skyline (with no buildings: along the horizon), three fireballs go off one after another from one side to the other, each turning into its own column of black smoke that rises and drifts.", picked_only: true },
   { kind: "shower", scene: "sky", name: "Meteor shower", how: "five bright meteors streak down across the sky at the same slant, not together but one at a time, about half a second apart, so that they keep coming for two full seconds; each one bursts with a small flash far away as the next one appears.", picked_only: true },
   { kind: "ufo", scene: "sky", name: "UFO", how: "a dull grey metal disc rises slowly from behind the far buildings, hills or tree line, hangs still for a moment, then streaks straight up and out of the top of the picture. Small and far, with no beam of light. Needs something far away to rise from behind.", picked_only: true },
   { kind: "flyer", scene: "sky", name: "Flying man", how: "a person in dark clothes with a long cape streaming behind them rises fast from behind the far buildings, one arm stretched out ahead, and flies out of the top of the picture. Small and far, the size a person would be at that distance. Needs something far away to rise from behind.", picked_only: true },
   { kind: "fireworks", scene: "sky", name: "Fireworks", how: "a volley of large fireworks bursts above the far buildings or the horizon, three or four at once in gold and red, crackles and fades away by itself. Only when the sky is already dusk or dark.", picked_only: true },
-  // Ten more (owner, Dec 8 2026, after "yes those are good": "lets add 10 more"). Same family, same rule: made only
-  // when picked until he has judged their films.
+  // Ten more (owner, Dec 8 2026, after "yes those are good": "lets add 10 more"). Same family. His verdict on their
+  // films: "Keep all ten". Same rule as the six above: `picked_only` until he says to open them to "Surprise me".
   { kind: "duck", scene: "sky", name: "Giant duck", how: "a huge bright yellow inflatable rubber duck, as big as a building, slowly rises from behind the far buildings, hills or tree line until its head and body show, wobbles a little, and sinks back down out of sight. Needs something far away to rise from behind.", picked_only: true },
   { kind: "balloons", scene: "sky", name: "Balloon launch", how: "a dozen or more hot-air balloons in many colours rise together from behind the far buildings, hills or tree line until all of them show, hang there for a moment, then sink back down behind it, every one of them out of sight within two and a half seconds. Small and far. Needs something far away to rise from behind.", picked_only: true },
   { kind: "booster", scene: "sky", name: "Booster landing", how: "a tall white rocket booster comes down out of the top of the picture, tail first on a column of orange flame, slows, and sets down behind the far buildings, hills or tree line; a puff of dust and smoke rises where it landed and thins out. Needs something far away to land behind.", picked_only: true },
