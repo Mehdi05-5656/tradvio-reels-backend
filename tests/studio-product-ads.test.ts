@@ -117,3 +117,12 @@ test("captions: only drawable emoji, at most two; lines wrapped and centred; eve
   const { existsSync } = await import("node:fs");
   for (const e of STORY_EMOJI) assert.ok(existsSync(`assets/emoji/${emojiCode(e)}.png`), e);
 });
+
+test("live job 08b7dc3d: the hook caption opens even when the first shot is labelled as shot 2; a comment caption is left to the keyword line", () => {
+  const v = cleanStory({ ...raw, shots: [...raw.shots.slice(0, 4), { from: 12, to: 15, shot: "She plays.", device: "homecam", role: "payoff", caption: "Comment LIGHT 🐾" }] }, 15);
+  const shots: RealShot[] = [{ from: 0, to: 4.04, plan: 2, product: "right" }, { from: 4.04, to: 8.75, plan: 3, product: "right" }, { from: 8.75, to: 13.08, plan: 4, product: "right" }, { from: 13.08, to: 15, plan: 5, product: "right" }];
+  const caps = storyOverlayAss(v.story, shots, 15, { label: false, now: new Date() }).split("\n").filter((l) => l.includes(",Cap,"));
+  assert.ok(caps[0].startsWith("Dialogue: 2,0:00:00.00,0:00:04.04,Cap") && caps[0].includes("3 AM. Dark hallway."));
+  assert.equal(caps.filter((l) => /Comment/.test(l)).length, 1, "one comment line only");
+  assert.match(caps.at(-1)!, /^Dialogue: 2,0:00:13\.08,0:00:15\.00,Cap,.*Comment "LIGHT" for the link/, "the keyword line takes the comment shot's place");
+});

@@ -122,7 +122,7 @@ const PLAN_SCHEMA = { type: "object", additionalProperties: false, required: ["v
 export const STORY_SYSTEM = `You write short "caught on camera" product story ads: 10-15 seconds, vertical, silent (music only), one AI video generation that looks like real footage from ordinary devices. Each story is a different concept for the same product. You write the plan, not the prompt.
 The shape: a visible, physical problem happens on screen by 1.5 seconds (a fall, an escape, a spill, a mess, something breaking or failing); optionally the usual fix failing; the product's reveal 25-55 % of the way in; the product doing its ONE real job at human scale (hands, a wrist, a pet); a payoff (relief, calm, safe, fun, a hug); the last 1.5-2 s can carry a comment keyword. 4-7 shots, 1.2-4 s each, faster in the middle.
 Devices: nightcam (infrared night vision, for night, sleep, babies' rooms, elder care), homecam (pets, elder falls, home, garden), doorbell (front door, deliveries, pets outside), dashcam (car), phone (handheld), pov (first person, hands or legs in frame: set-up, unboxing, kitchen, couch). Problem shots on a fixed camera read as evidence; fix shots are usually phone or pov in warm daylight colour. Night problems: cut the cold infrared look against warm colour for the fix.
-Captions: one per shot, 1-8 words, the platform's plain caption voice, no hashtags; most end with 1-2 fitting emoji (😰 for a scare, 💡 for the fix, 🥹 for relief), only from the list given. Chapters voice by default ("The problem", "Problem 1", "VS", "The solution", "One solution for both", or a short stakes line like "3 AM. Dark hallway."). First-person story voice ("My dad fell...", "So I got him this") ONLY when asked for it.
+Captions: one per shot, 1-8 words, never the comment call (we add the keyword line ourselves), the platform's plain caption voice, no hashtags; most end with 1-2 fitting emoji (😰 for a scare, 💡 for the fix, 🥹 for relief), only from the list given. Chapters voice by default ("The problem", "Problem 1", "VS", "The solution", "One solution for both", or a short stakes line like "3 AM. Dark hallway."). First-person story voice ("My dad fell...", "So I got him this") ONLY when asked for it.
 Rules that always hold:
 - The product is exactly as in the photos (shape, colour, label, count). It is absent, off or unused before its reveal (never already glowing or in place in a problem shot).
 - Show only what the product really does (from its facts). No exaggerated results: no brand-new-in-seconds, no impossible effects, no claims of health effects, no prices.
@@ -370,15 +370,22 @@ export function storyOverlayAss(story: StoryPlan, shots: RealShot[], seconds: nu
 export function storyOverlay(story: StoryPlan, shots: RealShot[], seconds: number, o: { label: boolean; now: Date; env?: Env }): { ass: string; emoji: EmojiPlacement[] } {
   const env = o.env ?? process.env, emoji: EmojiPlacement[] = [];
   const ev: string[] = [];
-  // captions: the caption of each real shot's planned shot; neighbours with the same words become one event
+  // captions: the caption of each real shot's planned shot; neighbours with the same words become one event.
+  // The hook caption always opens the video (live job 08b7dc3d, Dec 8 2026: the first real shot was labelled as planned
+  // shot 2, so the video opened on the second line); a caption that repeats the comment call is left to the keyword
+  // line (the planner wrote "Comment PLAY" into the last shot too, so it flashed for 0.2 s before ours).
+  const callsComment = (x: string) => !!story.cta && (/\bcomment\b/i.test(x) || new RegExp(`\\b${story.cta}\\b`).test(x));
   const caps: Array<{ from: number; to: number; text: string }> = [];
-  for (const s of shots) {
-    const text = keepEmoji(story.shots[s.plan - 1]?.caption ?? "").replace(/[{}\\]/g, "");
-    if (!text) continue;
+  let ctaAt = seconds;
+  shots.forEach((s, i) => {
+    const plan = i === 0 ? 1 : s.plan;
+    const text = keepEmoji(story.shots[plan - 1]?.caption ?? "").replace(/[{}\\]/g, "");
+    if (!text) return;
+    if (callsComment(text)) { if (s.from >= seconds - 3.5) ctaAt = Math.min(ctaAt, s.from); return; }
     const last = caps[caps.length - 1];
     if (last && last.text === text && Math.abs(last.to - s.from) < 0.05) last.to = s.to; else caps.push({ from: s.from, to: s.to, text });
-  }
-  const ctaFrom = story.cta ? Math.max(0, seconds - 1.8) : seconds;
+  });
+  const ctaFrom = story.cta ? Math.max(0, Math.min(seconds - 1.8, ctaAt)) : seconds;
   for (const c of caps) { const to = Math.min(c.to, ctaFrom); if (to - c.from > 0.15) ev.push(...captionEvents(c.text, c.from, to, env, emoji)); }
   if (story.cta) ev.push(...captionEvents(`Comment "${story.cta}" for the link 🔗`, ctaFrom, seconds, env, emoji));
   // device overlays on the real shots that were "filmed" on a fixed camera; each camera shot gets its own wall time
