@@ -79,8 +79,12 @@ export function soundFilter(sound: TalkSound | null | undefined): { voice: strin
   return {
     voice: [`loudnorm=I=${S.level}:TP=-3:LRA=11`, "aresample=48000", `highpass=f=${S.rumble}`, `lowshelf=f=${S.shelf.f}:g=${S.shelf.g}`, ...S.presence.map((p) => `equalizer=f=${p.f}:t=q:w=${p.w}:g=${p.g}`), `volume=${S.drive}`].join(","),
     hiss: S.hiss,
-    // the soft clip first, then the phone line's cut-off (so what the clip adds is cut off too)
-    after: `asoftclip=type=tanh,aresample=${S.band_hz},aresample=48000`,
+    // the soft clip first, then the phone line's cut-off (so what the clip adds is cut off too). The cut-off is two
+    // resamplers in a row, and the layout is NAMED between them: ffmpeg 5.1 (the server's) cannot decide a channel
+    // layout for a link that has a resampler on both ends ("Cannot select channel layout for the link ..."), which
+    // failed every video on live for 9 minutes on Dec 9 2026. Newer ffmpeg decides it by itself, so a render on a
+    // Mac proves nothing here: check with /opt/homebrew/opt/ffmpeg@5.
+    after: `asoftclip=type=tanh,aresample=${S.band_hz},aformat=channel_layouts=stereo,aresample=48000`,
   };
 }
 export const TALK_FONTS: { line: FontInfo; caption: FontInfo } = { line: UGC_FONTS.label, caption: FONTS.dm_serif };

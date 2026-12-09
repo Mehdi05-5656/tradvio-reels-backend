@@ -379,7 +379,7 @@ test("a talking job: the take and its ten clips in one render, the closing line,
   assert.equal(args.filter((a) => /signed\.example\/studio-outputs\/ugc\/skills\/.*\/clips\//.test(a)).length, 10);
   assert.equal(args[args.indexOf("-frames:v") + 1], "1279");
   assert.match(args[args.indexOf("-filter_complex") + 1], /colorchannelmixer=rr=0\.8.*\*0\.377/, "the night look, darkened for this take's brightness (130)");
-  assert.match(args[args.indexOf("-filter_complex") + 1], /lowshelf=f=280:g=-13.*anoisesrc.*asoftclip=type=tanh,aresample=11800/, "the headset sound on the voice");
+  assert.match(args[args.indexOf("-filter_complex") + 1], /lowshelf=f=280:g=-13.*anoisesrc.*asoftclip=type=tanh,aresample=11800,aformat=channel_layouts=stereo,aresample=48000/, "the headset sound on the voice");
   assert.match(ass, /nobody shows you this part/); assert.match(ass, /comment "clip"/);
   const done = s.rpc.find((r) => r.name === "studio_complete")!;
   assert.equal(done.args.p_credits_charged, 20); assert.equal(done.args.p_outputs[0].layout, "talk"); assert.equal(done.args.p_outputs[0].duration, 42.633, "1,279 whole frames"); assert.equal(done.args.p_outputs[0].moments, 12);

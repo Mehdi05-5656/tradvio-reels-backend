@@ -229,12 +229,15 @@ test("the headset sound: plain filters on the joined voice, levelled first, hiss
   const on = talkGraph({ ...base, sound: "headset" }), off = talkGraph(base);
   const audio = on.slice(on.indexOf("concat=n=1:v=0:a=1"));
   assert.match(audio, /^concat=n=1:v=0:a=1,atrim=end=[\d.]+,apad=whole_dur=[\d.]+,loudnorm=I=-20:TP=-3:LRA=11,aresample=48000,highpass=f=70,lowshelf=f=280:g=-13,equalizer=f=3300:t=q:w=0\.8:g=9,equalizer=f=5200:t=q:w=1\.4:g=5,volume=2\.5\[vx\];/, "on the voice after the cuts are joined, levelled before it is pushed");
-  assert.match(audio, /anoisesrc=color=pink:sample_rate=48000:amplitude=0\.025:duration=[\d.]+\[hs\];\[vx\]\[hs\]amix=inputs=2:normalize=0:duration=first,asoftclip=type=tanh,aresample=11800,aresample=48000,loudnorm=I=-16:TP=-1\.5:LRA=11,aresample=48000\[a\]$/, "hiss as long as the video, then the clip, the cut-off, and the usual loudness");
+  assert.match(audio, /anoisesrc=color=pink:sample_rate=48000:amplitude=0\.025:duration=[\d.]+\[hs\];\[vx\]\[hs\]amix=inputs=2:normalize=0:duration=first,asoftclip=type=tanh,aresample=11800,aformat=channel_layouts=stereo,aresample=48000,loudnorm=I=-16:TP=-1\.5:LRA=11,aresample=48000\[a\]$/, "hiss as long as the video, then the clip, the cut-off, and the usual loudness");
   assert.ok(!/anoisesrc|asoftclip|lowshelf/.test(off), "no sound chosen, nothing added"); assert.match(off, /apad=whole_dur=[\d.]+,loudnorm=I=-16:TP=-1\.5:LRA=11,aresample=48000\[a\]$/);
   // the same pieces of the take are kept either way: the sound never moves a cut
   assert.equal(on.slice(0, on.indexOf("concat=n=1:v=0:a=1")), off.slice(0, off.indexOf("concat=n=1:v=0:a=1")));
   assert.equal(soundFilter(null), null); assert.equal(talkSoundOf("headset"), "headset"); assert.equal(talkSoundOf("none"), null); assert.equal(talkSoundOf("radio"), null);
   assert.ok(TALK_SOUNDS.headset.band_hz / 2 < 6000, "nothing above about 6 kHz, like the example");
+  // ffmpeg 5.1 (the server's) cannot choose a channel layout for a link with a resampler on both ends: every video
+  // failed on live for 9 minutes on Dec 9 2026. No graph may put two resamplers side by side.
+  for (const g of [on, off]) assert.ok(!/aresample=[^,;\[]*,aresample=/.test(g), "no two resamplers in a row");
 });
 
 test("many cuts do not move the lips: each stretch is whole frames, so picture and sound never drift apart", () => {
