@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cleanShots, cleanStory, compileStoryPrompt, noEmoji, keepEmoji, layoutCaption, storyOverlay, emojiCode, STORY_EMOJI, planStories, realSpans, shotsToDrop, storiesOffered, storyExtraCredits, storyMusicUsd, storyOverlayAss, STORY_FORMAT, STORY_SYSTEM, labelShots, storyCheck, type RealShot } from "../src/studio-product-ads.js";
+import { cutSentences, cleanShots, cleanStory, compileStoryPrompt, noEmoji, keepEmoji, layoutCaption, storyOverlay, emojiCode, STORY_EMOJI, planStories, realSpans, shotsToDrop, storiesOffered, storyExtraCredits, storyMusicUsd, storyOverlayAss, STORY_FORMAT, STORY_SYSTEM, labelShots, storyCheck, type RealShot } from "../src/studio-product-ads.js";
 import { cleanRun, formatById, SHOP_FORMATS } from "../src/studio-tiktok-shop.js";
 import { MAX_PROMPT } from "../src/studio-instruments.js";
 import { creditValueFloor } from "../src/studio-pricing.js";
@@ -48,7 +48,7 @@ test("the story prompt: devices described, the product absent before its reveal,
   const p = compileStoryPrompt(v, facts, 15, { cast: false, refs: 2 });
   assert.ok(p.length <= MAX_PROMPT, `${p.length}`);
   assert.match(p, /infrared night vision/); assert.match(p, /It first appears at 5\.0 s; before that it is not in the picture at all/);
-  assert.match(p, /0\.0-3\.0s \(nightcam, before the product: it is nowhere in the picture\)/); assert.match(p, /5\.0-8\.5s \(pov\):/); assert.match(p, /No text of any kind in the picture/);
+  assert.match(p, /0\.0-3\.0s \(nightcam, no product\)/); assert.match(p, /5\.0-8\.5s \(pov\):/); assert.match(p, /No text of any kind in the picture/);
   // long plans are shortened, never cut past the limit
   const long = cleanStory({ ...raw, person: "x ".repeat(400), shots: raw.shots.map((s) => ({ ...s, shot: `${s.shot} `.repeat(6) })) }, 15);
   assert.ok(compileStoryPrompt(long, facts, 15, { cast: true, refs: 3 }).length <= MAX_PROMPT);
@@ -156,4 +156,38 @@ test("a story's product check: from the shot labels; a story may end without the
   assert.deepEqual(storyCheck({ shots: [{ plan: 1, product: "right" }, { plan: 2, product: "absent" }, { plan: 4, product: "right" }] }, v), { ok: true, problem: null, early: 1 });
   assert.equal(storyCheck({ shots: [{ plan: 1, product: "absent" }, { plan: 3, product: "absent" }] }, v).problem, "The product is not seen after the problem");
   assert.match(STORY_SYSTEM, /frame every problem shot on a part of the place where the product will not stand/);
+});
+
+test("live job be2dcc56: the problem-shot tags and the sound line never cost the shots their events", () => {
+  const shot = (from: number, to: number, role: string, device: string, text: string) => ({ from, to, role, device, shot: text, caption: "x" });
+  const v = cleanStory({
+    title: "Plant knocked off sill", person: "Hands only: adult hands, grey sweatshirt cuffs, short plain nails.", setting: "Bright apartment living room with a smooth pale tile floor, a window with a sill, and a sofa.",
+    place: "LIVING ROOM", animal: "One brown tabby cat with black stripes, yellow-green eyes, white chin, medium build.", cta: "PLAY", shows: "A suction-cup base holds the wand upright on the floor while the cat bats the dangling butterfly toy on its own.",
+    music: "Playful light ukulele", caption: "x", sound: "Room tone, pot thud, soil scattering, curtain scratch, suction squeak, clip click, bell and ribbon rustle, wand boing, soft paw pats.",
+    shots: [
+      shot(0, 1.8, "problem", "homecam", "Fixed corner view of the windowsill and a potted green plant. The brown tabby jumps up and shoves the pot off. It crashes to the floor and soil scatters."),
+      shot(1.8, 4, "problem", "homecam", "Same view. The tabby sits in the spilled soil with muddy paws, tail flicking, then claws at the curtain edge. The tile floor by the window is empty."),
+      shot(4, 6.5, "fix", "pov", "Warm daylight, hands kneel on the pale tile floor and press a black suction-cup base down firmly. The thin black wire wand rises from it."),
+      shot(6.5, 9, "fix", "pov", "Close on hands clipping the multicolour butterfly with ribbon tail onto the wand end, then bending the wand so the toy dangles at cat height."),
+      shot(9, 12, "payoff", "phone", "Tabby lies on the tile floor and swats at the dangling butterfly. The wand bounces, ribbons swing, and the cat's paw lifts again."),
+      shot(12, 15, "payoff", "homecam", "Same corner view as the first shot. The plant is back on the sill. The tabby is on the floor batting the bouncing butterfly, wand stuck upright."),
+    ],
+  }, 15);
+  const wand = { name: "Furva Suction Cup Cat Wand Toy", colour: "black with multicolour", label_text: null, use: "stuck to a smooth floor or surface while an indoor cat bats the dangling toy" } as any;
+  const music = compileStoryPrompt({ ...v, story: { ...v.story, sound: "music" } }, wand, 15, { cast: false, refs: 1 });
+  assert.ok(music.length <= MAX_PROMPT, `${music.length}`);
+  assert.match(music, /shoves the pot off\./, "the problem event survives whole (it was cut to 'and a potted' on live)");
+  assert.match(music, /The plant is back on the sill\./); assert.doesNotMatch(music, /5105b84e/, "no notes of ours in the prompt");
+  assert.match(music, /The same hands and sleeves in every shot/); assert.doesNotMatch(music, /Same faces/);
+  assert.match(music, /0\.0-1\.8s \(homecam, no product\)/); assert.match(music, /first appears at 4\.0 s/);
+  assert.doesNotMatch(music, /^Sound:/m, "no sound line when Seedance makes no sound");
+  assert.doesNotMatch(music, /\.,|\.\./, "no doubled stops");
+  const real = compileStoryPrompt({ ...v, story: { ...v.story, sound: "real" } }, wand, 15, { cast: false, refs: 1 });
+  assert.match(real, /^Sound: /m); assert.ok(real.length <= MAX_PROMPT);
+});
+
+test("shot lines are shortened to whole sentences; a long first sentence is cut at a word", () => {
+  assert.equal(cutSentences("One two. Three four five. Six.", 20), "One two.");
+  assert.equal(cutSentences("One two. Three four five. Six.", 99), "One two. Three four five. Six.");
+  assert.equal(cutSentences("A very long first sentence with no stop at all", 20), "A very long first");
 });

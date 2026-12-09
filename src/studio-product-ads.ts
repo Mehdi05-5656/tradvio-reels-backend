@@ -74,11 +74,13 @@ export const STORY_FORMAT: ShopFormat = {
 export type Device = "nightcam" | "homecam" | "doorbell" | "dashcam" | "phone" | "pov";
 export const DEVICES: Device[] = ["nightcam", "homecam", "doorbell", "dashcam", "phone", "pov"];
 /** How each device looks, for the model (the overlay itself is ours, drawn after). */
+/** How each device looks. No "no camera interface" here: the prompt's closing line forbids any text for every device
+ *  (live job 5105b84e showed made-up camera words), and repeating it per device cost the shots room (job be2dcc56). */
 const DEVICE_LOOK: Record<Device, string> = {
-  nightcam: "black-and-white infrared night vision from a fixed camera high in a corner, wide-angle, sensor noise; a plain picture with no camera interface or words",
-  homecam: "fixed home security camera high under the eave or in a room corner, wide-angle, daylight; the camera itself is never visible; a plain picture with no camera interface or words",
-  doorbell: "doorbell camera at the front door, fisheye, looking out; the camera itself is never visible; a plain picture with no camera interface or words",
-  dashcam: "dashboard camera looking through the windscreen; a plain picture with no camera interface or words",
+  nightcam: "black-and-white infrared night vision from a fixed camera high in a corner, wide-angle, sensor noise",
+  homecam: "fixed security camera high in a room corner or under the eave, wide-angle, daylight; the camera itself never visible",
+  doorbell: "doorbell camera at the front door, fisheye, looking out; the camera itself never visible",
+  dashcam: "dashboard camera looking through the windscreen",
   phone: "handheld phone video at eye level, slightly shaky",
   pov: "first-person phone video, the person's own hands or legs in the frame",
 };
@@ -97,7 +99,7 @@ const SHOT_SCHEMA = {
   type: "object", additionalProperties: false, required: ["from", "to", "shot", "device", "role", "caption"],
   properties: {
     from: { type: "number" }, to: { type: "number" },
-    shot: { type: "string", description: "what the camera sees and what happens, concrete and physical, at most 30 words" },
+    shot: { type: "string", description: "what the camera sees and what happens, concrete and physical, at most 22 words, the event in the first sentence (six shots must fit the video model's 2,000 characters with the rest)" },
     device: { type: "string", enum: DEVICES },
     role: { type: "string", enum: ["problem", "fix", "payoff"] },
     caption: { type: "string", description: `the on-screen caption while this shot plays, 1-8 words, no hashtags; it may end with 1-2 emoji from this list only: ${STORY_EMOJI.join(" ")}` },
@@ -218,24 +220,51 @@ export async function planStories(deps: Deps & { claude?: (body: any) => Promise
 // The prompt (ours, from the plan; within MAX_PROMPT)
 // ---------------------------------------------------------------------------------------------------
 const cut = (t: string, n: number) => { if (t.length <= n) return t; const s = t.slice(0, n); const i = s.lastIndexOf(" "); return (i > n * 0.6 ? s.slice(0, i) : s).replace(/[,;:\s]+$/, ""); };
+/** A plan line without its own closing stop (the prompt adds punctuation). */
+const dot = (t: string) => t.replace(/[.\s]+$/, "");
+/** A shot line shortened to whole sentences (its event kept whole; live job be2dcc56 lost "shoves the pot off" to a
+ *  word cut); a first sentence longer than the room is cut at a word. */
+export function cutSentences(t: string, n: number): string {
+  if (t.length <= n) return t;
+  let out = "";
+  for (const m of t.match(/[^.!?]+[.!?]+(\s+|$)|[^.!?]+$/g) ?? [t]) { if ((out + m).trimEnd().length > n) break; out += m; }
+  return out.trim() || cut(t, n);
+}
 export function compileStoryPrompt(v: StoryVariant, facts: ProductFacts, seconds: number, o: { cast: boolean; refs: number }, max = MAX_PROMPT): string {
   const s = v.story;
   const product = [facts.name, facts.colour ? `(${facts.colour})` : null, facts.label_text ? `with the label "${cut(facts.label_text, 100)}"` : null].filter(Boolean).join(" ");
   const firstFix = s.shots.find((x) => x.role !== "problem");
   const reveal = firstFix && firstFix.from > 0 ? firstFix.from : null;
   const devices = [...new Set(s.shots.map((x) => x.device))].map((d) => `${d}: ${DEVICE_LOOK[d]}`).join("; ");
-  const build = (shotCap: number, personCap: number) => [
+  const build = (shotCap: number, personCap: number, caps: number[] = []) => [
     `${seconds}-second 9:16 photorealistic video, ${s.shots.length} shots, hard cuts at the times below. Real footage from ordinary devices, never cinematic, no slow motion. Devices: ${devices}.`,
-    o.cast ? `The person is the one in the first reference image (same face and hair in every shot). They wear: ${cut(v.person, personCap)}.` : v.person === "hands only" ? "Only hands and forearms are seen." : `People: ${cut(v.person, personCap)}. Same faces and clothes in every shot.`,
-    s.animal ? `The animal: ${cut(s.animal, 100)}, identical in every shot.` : null,
-    `Setting: ${cut(v.setting, 120)}.`,
+    o.cast ? `The person is the one in the first reference image (same face and hair in every shot). They wear: ${cut(v.person, personCap)}.` : v.person === "hands only" ? "Only hands and forearms are seen." : /^hands only/i.test(v.person) ? `${dot(cut(v.person, personCap))}. The same hands and sleeves in every shot.` : `People: ${dot(cut(v.person, personCap))}. Same faces and clothes in every shot.`,
+    s.animal ? `The animal: ${dot(cut(s.animal, 100))}, identical in every shot.` : null,
+    `Setting: ${dot(cut(v.setting, 120))}.`,
     `Keep the EXACT product from the ${o.cast ? "other " : ""}reference images: ${product}. Same shape, colour, label and count in every shot; never invent text or logos. ${reveal != null ? `It first appears at ${reveal.toFixed(1)} s; before that it is not in the picture at all.` : "It is not seen or not in use before its reveal."}`,
     facts.use ? `It only does this: ${cut(facts.use, 140)}.` : null,
-    s.shots.map((x) => `${x.from.toFixed(1)}-${x.to.toFixed(1)}s (${x.device}${x.role === "problem" ? ", before the product: it is nowhere in the picture" : ""}): ${cut(x.shot, shotCap)}`).join("\n"),
-    `Sound: ${cut(v.sound, 100)}. Nobody speaks, no music.`,
-    "No text of any kind in the picture: no camera interface, timestamps, logos, watermarks or letters (live job 5105b84e showed made-up camera words). Real contact and gravity.",
+    s.shots.map((x, i) => `${x.from.toFixed(1)}-${x.to.toFixed(1)}s (${x.device}${x.role === "problem" ? ", no product" : ""}): ${cutSentences(x.shot, caps[i] ?? shotCap)}`).join("\n"),
+    // a music-only story is made without sound (generate_audio false): its sound line would only cost room
+    s.sound === "music" ? null : `Sound: ${cut(v.sound, 100)}. Nobody speaks, no music.`,
+    "No text of any kind in the picture: no camera interface, timestamps, logos, watermarks or letters Real contact and gravity.",
   ].filter(Boolean).join("\n\n");
-  for (const [shotCap, personCap] of [[240, 220], [180, 160], [130, 120], [95, 90], [70, 70], [50, 50]]) { const t = build(shotCap, personCap); if (t.length <= max) return t; }
+  // the fixed text is kept short; the shots shrink in small steps, so they keep as much of their event as fits (live job
+  // be2dcc56: 240 -> 180 -> 130 -> ... jumped down to 50 and cut the first shot to "... and a potted")
+  for (let shotCap = 240; shotCap >= 40; shotCap -= 5) {
+    const person = Math.min(220, shotCap);
+    if (build(shotCap, person).length > max) continue;
+    // the room a whole-sentence cut left unused goes to the shots in turn, each up to its whole text: the ending (the
+    // product working), the hook shot, then the middle
+    const caps = s.shots.map(() => shotCap), last = caps.length - 1;
+    for (const i of [last, 0, ...caps.map((_, k) => k).filter((k) => k > 0 && k < last)]) {
+      for (const n of [s.shots[i].shot.length, ...Array.from({ length: 20 }, (_, k) => s.shots[i].shot.length - (k + 1) * 10)]) {
+        if (n <= caps[i]) break;
+        const next = caps.map((c, j) => (j === i ? n : c));
+        if (build(shotCap, person, next).length <= max) { caps[i] = n; break; }
+      }
+    }
+    return build(shotCap, person, caps);
+  }
   return cut(build(40, 40), max);
 }
 
