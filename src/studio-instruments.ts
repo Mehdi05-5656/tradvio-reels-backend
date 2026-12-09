@@ -31,7 +31,7 @@ import { presetChoices, withRecipe, type Preset } from "./studio-presets.js";
 import { withLookRecipe } from "./studio-product-looks.js";
 import { finishLookVideo } from "./studio-products.js";
 import { checkShopSpeech, finishShopVideo } from "./studio-tiktok-shop.js";
-import { finishStoryForJob } from "./studio-product-ads.js";
+import { finishStoryForJob, storyCheck } from "./studio-product-ads.js";
 import { checkShopFaces } from "./studio-shop-reference.js";
 import { addHookVoice, hookStillRecipe, restoreHookVoice, withHookRecipe } from "./studio-hooks.js";
 import { runAdJob } from "./studio-ads.js";
@@ -314,7 +314,7 @@ export type InstrumentDeps = { fetch?: typeof fetch; env?: Record<string, string
   finishLook?: (sb: any, deps: any, job: any, file: string, seconds: number) => Promise<{ ok: boolean | null; problem?: string | null; sound?: boolean }>;
   hookVoice?: (sb: any, deps: any, job: any, body: Record<string, any>) => Promise<void>;
   finishShop?: (deps: any, job: any, file: string, seconds: number) => Promise<boolean>;
-  finishStory?: (sb: any, deps: any, job: any, file: string, seconds: number) => Promise<{ seconds: number } | null>;
+  finishStory?: (sb: any, deps: any, job: any, file: string, seconds: number) => Promise<{ seconds: number; shots?: Array<{ plan: number; product: string }> } | null>;
   shopSpeech?: (deps: any, job: any, file: string, seconds: number) => Promise<{ ok: boolean; heard: string; fixed?: string | null } | null>;
   shopFaces?: (deps: any, videoUrl: string, userId: string) => Promise<{ ok: boolean; inset: boolean; problem: string } | null>;
   restoreVoice?: (sb: any, deps: any, job: any, file: string) => Promise<unknown>;
@@ -626,13 +626,24 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
         if (o.look) { const check = await (deps.finishLook ?? finishLookVideo)(sb, deps, job, file, seconds); bytes = await readFile(file); lookChecks.push(check); }
         // a TikTok Shop video (studio-tiktok-shop.ts): the same product check, then the hook line and the AI note on top
         if (o.shop) {
-          const check = await (deps.finishLook ?? finishLookVideo)(sb, deps, job, file, seconds);
-          // the words heard against the plan: stray speech in a silent video is replaced, drifted words are not charged
-          const words = await (deps.shopSpeech ?? checkShopSpeech)(deps, job, file, seconds);
-          lookChecks.push(words && !words.ok ? { ok: false, problem: "The words came out different from the plan", sound: check.sound } : { ...check, ...(words?.fixed ? { words: words.fixed } : {}) } as any);
-          // a "Caught on camera" story finishes with its own overlay, music and real-shot labels (studio-product-ads.ts)
-          if (o.shop.variant?.story) { const f = await (deps.finishStory ?? finishStoryForJob)(sb, deps, job, file, seconds); if (f) seconds = f.seconds; }
-          else await (deps.finishShop ?? finishShopVideo)(deps, job, file, seconds);
+          const story = o.shop.variant?.story;
+          if (story) {
+            // a "Caught on camera" story (studio-product-ads.ts): its product check is the real-shot labels (the end-frame
+            // check marked live job ff398c2b "changed" because the story ends on the cat, the toy out of shot); the words
+            // check only when Seedance made sound ("real"): a music-only clip has no sound track to hear (it logged
+            // "media_process_failed" on ff398c2b)
+            const words = story.sound === "real" ? await (deps.shopSpeech ?? checkShopSpeech)(deps, job, file, seconds) : null;
+            const f = await (deps.finishStory ?? finishStoryForJob)(sb, deps, job, file, seconds);
+            if (f) seconds = f.seconds;
+            const check = storyCheck(f, story);
+            lookChecks.push(words && !words.ok ? { ...check, ok: false, problem: "The words came out different from the plan" } : { ...check, ...(words?.fixed ? { words: words.fixed } : {}) } as any);
+          } else {
+            const check = await (deps.finishLook ?? finishLookVideo)(sb, deps, job, file, seconds);
+            // the words heard against the plan: stray speech in a silent video is replaced, drifted words are not charged
+            const words = await (deps.shopSpeech ?? checkShopSpeech)(deps, job, file, seconds);
+            lookChecks.push(words && !words.ok ? { ok: false, problem: "The words came out different from the plan", sound: check.sound } : { ...check, ...(words?.fixed ? { words: words.fixed } : {}) } as any);
+            await (deps.finishShop ?? finishShopVideo)(deps, job, file, seconds);
+          }
           bytes = await readFile(file);
         }
         // an Editing Studios take that came back a little short or long (Seedance gives 4.71 s for 5.0 s): stretched to

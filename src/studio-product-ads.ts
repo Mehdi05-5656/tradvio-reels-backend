@@ -127,7 +127,7 @@ The shape: a visible, physical problem happens on screen by 1.5 seconds (a fall,
 Devices: nightcam (infrared night vision, for night, sleep, babies' rooms, elder care), homecam (pets, elder falls, home, garden), doorbell (front door, deliveries, pets outside), dashcam (car), phone (handheld), pov (first person, hands or legs in frame: set-up, unboxing, kitchen, couch). Problem shots on a fixed camera read as evidence; fix shots are usually phone or pov in warm daylight colour. Night problems: cut the cold infrared look against warm colour for the fix.
 Captions: one per shot, 1-8 words, never the comment call (we add the keyword line ourselves), the platform's plain caption voice, no hashtags; most end with 1-2 fitting emoji (😰 for a scare, 💡 for the fix, 🥹 for relief), only from the list given. Chapters voice by default ("The problem", "Problem 1", "VS", "The solution", "One solution for both", or a short stakes line like "3 AM. Dark hallway."). First-person story voice ("My dad fell...", "So I got him this") ONLY when asked for it.
 Rules that always hold:
-- The product is exactly as in the photos (shape, colour, label, count). It is absent, off or unused before its reveal (never already glowing or in place in a problem shot).
+- The product is exactly as in the photos (shape, colour, label, count). It is absent, off or unused before its reveal (never already glowing or in place in a problem shot). The video model sees the product photo for the whole take and puts the product in early shots unless the frame leaves no room for it: frame every problem shot on a part of the place where the product will not stand (the other end of the room, the doorway, the window, the floor where the mess is), or show its future spot plainly empty, and never mention the product in a problem shot.
 - Show only what the product really does (from its facts). No exaggerated results: no brand-new-in-seconds, no impossible effects, no claims of health effects, no prices.
 - The problem event is big and physical enough to read on a phone (drops to one knee, jumps the fence and is gone), never vague ("stumbles").
 - The result shows the same surface, object or place that was worked on.
@@ -221,15 +221,17 @@ const cut = (t: string, n: number) => { if (t.length <= n) return t; const s = t
 export function compileStoryPrompt(v: StoryVariant, facts: ProductFacts, seconds: number, o: { cast: boolean; refs: number }, max = MAX_PROMPT): string {
   const s = v.story;
   const product = [facts.name, facts.colour ? `(${facts.colour})` : null, facts.label_text ? `with the label "${cut(facts.label_text, 100)}"` : null].filter(Boolean).join(" ");
+  const firstFix = s.shots.find((x) => x.role !== "problem");
+  const reveal = firstFix && firstFix.from > 0 ? firstFix.from : null;
   const devices = [...new Set(s.shots.map((x) => x.device))].map((d) => `${d}: ${DEVICE_LOOK[d]}`).join("; ");
   const build = (shotCap: number, personCap: number) => [
     `${seconds}-second 9:16 photorealistic video, ${s.shots.length} shots, hard cuts at the times below. Real footage from ordinary devices, never cinematic, no slow motion. Devices: ${devices}.`,
     o.cast ? `The person is the one in the first reference image (same face and hair in every shot). They wear: ${cut(v.person, personCap)}.` : v.person === "hands only" ? "Only hands and forearms are seen." : `People: ${cut(v.person, personCap)}. Same faces and clothes in every shot.`,
     s.animal ? `The animal: ${cut(s.animal, 100)}, identical in every shot.` : null,
     `Setting: ${cut(v.setting, 120)}.`,
-    `Keep the EXACT product from the ${o.cast ? "other " : ""}reference images: ${product}. Same shape, colour, label and count in every shot; never invent text or logos. It is not seen or not in use before its reveal.`,
+    `Keep the EXACT product from the ${o.cast ? "other " : ""}reference images: ${product}. Same shape, colour, label and count in every shot; never invent text or logos. ${reveal != null ? `It first appears at ${reveal.toFixed(1)} s; before that it is not in the picture at all.` : "It is not seen or not in use before its reveal."}`,
     facts.use ? `It only does this: ${cut(facts.use, 140)}.` : null,
-    s.shots.map((x) => `${x.from.toFixed(1)}-${x.to.toFixed(1)}s (${x.device}): ${cut(x.shot, shotCap)}`).join("\n"),
+    s.shots.map((x) => `${x.from.toFixed(1)}-${x.to.toFixed(1)}s (${x.device}${x.role === "problem" ? ", before the product: it is nowhere in the picture" : ""}): ${cut(x.shot, shotCap)}`).join("\n"),
     `Sound: ${cut(v.sound, 100)}. Nobody speaks, no music.`,
     "No text of any kind in the picture: no camera interface, timestamps, logos, watermarks or letters (live job 5105b84e showed made-up camera words). Real contact and gravity.",
   ].filter(Boolean).join("\n\n");
@@ -529,6 +531,22 @@ export async function finishStoryVideo(deps: Deps & { run?: Run; probe?: (file: 
     return { shots, dropped: drop.length, music: !!music, overlay: true, seconds: length };
   } catch (e: any) { log(`[product-ads] finish skipped ${JSON.stringify({ job: job?.id, error: String(e?.message ?? e).slice(0, 160) })}`); return null; }
   finally { await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
+}
+
+export type StoryCheck = { ok: boolean | null; problem?: string | null; early?: number };
+/** The product check of a story, from its real-shot labels (not the end frame: a story may end on the pet with the
+ *  product out of shot, live job ff398c2b, Dec 9 2026). Wrong = a kept shot shows a different product; not seen = no fix
+ *  or payoff shot shows it; `early` counts problem shots where it already shows (FORMULA.md: absent before the reveal;
+ *  2 of the first 3 live stories had it). A note for us: a story is never refunded on this check (creditsCharged). */
+export function storyCheck(f: { shots?: Array<{ plan: number; product: string }> } | null | undefined, story: StoryPlan): StoryCheck {
+  const shots = f?.shots;
+  if (!shots?.length) return { ok: null };
+  const role = (x: { plan: number }) => story.shots[x.plan - 1]?.role;
+  const wrong = shots.filter((x) => x.product === "wrong").length;
+  const seen = shots.some((x) => x.product === "right" && role(x) !== "problem");
+  const early = shots.filter((x) => x.product !== "absent" && role(x) === "problem").length;
+  const problem = wrong ? `The product looks different in ${wrong} shot${wrong > 1 ? "s" : ""}` : !seen ? "The product is not seen after the problem" : null;
+  return { ok: !problem, problem, ...(early ? { early } : {}) };
 }
 
 /** The runner's entry (studio-instruments.ts): the product photo for the shot labels, then the finish. */
