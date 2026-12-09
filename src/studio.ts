@@ -1383,6 +1383,13 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
         const l = await shopQuoteRequest(sb, u, body.options, { env, log });
         const q: InstrumentQuote = await quoteInstrument({ env, log }, PLANS, l.req, resolveAssets(sb, u), { preview: true });
         if (l.run.format === "story") q.credits += storyExtraCredits(PLANS, l.run.seconds, (l.run.variant as any).story?.sound === "real"); // the story's music, Claude, and a sound bed when it keeps its own sound
+        // a two-take story: the quote priced the whole length; each take is booked for its own seconds (studio-instruments.ts)
+        const problem = (l.keep.shop as any).problem;
+        if (problem) {
+          const f = problem.seconds / l.run.seconds, r4 = (n: number) => Math.round(n * 10000) / 10000;
+          for (const k of ["cost_usd", "usd"] as const) { const v = Number((q.options as any)[k]); if (Number.isFinite(v) && v > 0) { problem[k] = r4(v * f); (q.options as any)[k] = r4(v - problem[k]); } }
+          (q.options as any).units = l.run.seconds - problem.seconds;
+        }
         const { params: _full, ...rest } = q.options;
         q.options = { ...rest, ...l.keep } as any;
         // a video made without the reference after a refusal costs the person what one without it costs (never more)

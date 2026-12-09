@@ -31,7 +31,7 @@ import { presetChoices, withRecipe, type Preset } from "./studio-presets.js";
 import { withLookRecipe } from "./studio-product-looks.js";
 import { finishLookVideo } from "./studio-products.js";
 import { checkShopSpeech, finishShopVideo } from "./studio-tiktok-shop.js";
-import { finishStoryForJob, storyCheck } from "./studio-product-ads.js";
+import { finishStoryForJob, joinTakes, storyCheck } from "./studio-product-ads.js";
 import { checkShopFaces } from "./studio-shop-reference.js";
 import { addHookVoice, hookStillRecipe, restoreHookVoice, withHookRecipe } from "./studio-hooks.js";
 import { runAdJob } from "./studio-ads.js";
@@ -316,6 +316,7 @@ export type InstrumentDeps = { fetch?: typeof fetch; env?: Record<string, string
   finishLook?: (sb: any, deps: any, job: any, file: string, seconds: number) => Promise<{ ok: boolean | null; problem?: string | null; sound?: boolean }>;
   hookVoice?: (sb: any, deps: any, job: any, body: Record<string, any>) => Promise<void>;
   finishShop?: (deps: any, job: any, file: string, seconds: number) => Promise<boolean>;
+  joinTakes?: (problem: string, main: string) => Promise<void>;
   finishStory?: (sb: any, deps: any, job: any, file: string, seconds: number) => Promise<{ seconds: number; shots?: Array<{ plan: number; product: string }> } | null>;
   shopSpeech?: (deps: any, job: any, file: string, seconds: number) => Promise<{ ok: boolean; heard: string; fixed?: string | null } | null>;
   shopFaces?: (deps: any, videoUrl: string, userId: string) => Promise<{ ok: boolean; inset: boolean; problem: string } | null>;
@@ -478,6 +479,51 @@ export function outputUrls(raw: any): { videos: string[]; images: string[] } {
   return { videos, images };
 }
 
+/** A story's problem take sent (take 0), or sent again after a refusal (take 1). */
+async function sendProblemTake(sb: SupabaseClient, deps: InstrumentDeps, job: Job, take: number): Promise<void> {
+  const p = job.options.shop.problem, inputs = p.inputs ?? {};
+  const urls = await signInputs(sb, job, inputAssetIds(inputs));
+  const body = buildBody(p.params ?? {}, inputs, (id) => urls.get(id) ?? "");
+  const r = await hf(deps, `/${p.endpoint}`, { method: "POST", body: JSON.stringify(body), idempotency: take > 0 ? `${job.id}-problem-r${take}` : `${job.id}-problem` });
+  if (![200, 201, 202].includes(r.status) || !r.body?.request_id) throw new RecastError("recast_rejected", `problem take ${r.status}: ${JSON.stringify(r.body).slice(0, 200)}`);
+  await renew(sb, job, { problem: { request: String(r.body.request_id), take } });
+  (deps.log ?? (() => undefined))(`[product-ads] problem take submitted ${JSON.stringify({ job: job.id, endpoint: p.endpoint, take, request: String(r.body.request_id) })}`);
+}
+/** Waits for the problem take, books its cost once, downloads it; one more try after a refusal, then the job fails
+ *  (a story without its problem is not the story the person paid for). */
+async function waitProblemTake(sb: SupabaseClient, deps: InstrumentDeps, job: Job, dir: string): Promise<string> {
+  const sleep = deps.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms))), now = deps.now ?? Date.now, log = deps.log ?? (() => undefined);
+  const p = job.options.shop.problem, started = now();
+  for (;;) {
+    if (now() - started > MAX_WAIT_MS) throw new RecastError("recast_timeout");
+    const pr = job.progress?.problem ?? {};
+    let st: { status: number; body: any };
+    try { st = await hf(deps, `/requests/${encodeURIComponent(String(pr.request))}/status`, { method: "GET" }); }
+    catch (e: any) { if (e instanceof RecastError && e.retry) { await sleep(POLL_MS); continue; } throw e; }
+    const status = String(st.body?.status ?? "unknown").toLowerCase();
+    if (status === "failed" || status === "nsfw" || status === "canceled" || status === "cancelled") {
+      log(`[product-ads] problem take ${status} ${JSON.stringify({ job: job.id, take: pr.take ?? 0, detail: JSON.stringify(st.body).slice(0, 300) })}`);
+      if ((pr.take ?? 0) < 1 && status !== "canceled" && status !== "cancelled") { await sendProblemTake(sb, deps, job, (pr.take ?? 0) + 1); continue; }
+      throw new RecastError(status === "nsfw" ? "recast_nsfw" : "recast_failed", "the problem shots could not be made");
+    }
+    if (status !== "completed") { await renew(sb, job, { note: "Rendering the opening" }); await sleep(POLL_MS); continue; }
+    if (!pr.booked) {
+      const billed = billedUsdOf(st.body), est = Number(p.cost_usd), table = Number(p.usd);
+      const usd = billed ?? (Number.isFinite(est) && est > 0 ? est : Number.isFinite(table) ? table : 0);
+      if (usd > 0) recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "higgsfield", product: String(p.endpoint), source: "product_ads_problem_take", units: { requests: 1, units: Number(p.seconds) || 1 },
+        usd, basis: billed != null ? "metered" : Number.isFinite(est) && est > 0 ? "list" : "estimated", ref: `higgsfield:${pr.request}`, note: "a story's problem shots, made without the product photo" });
+      await renew(sb, job, { problem: { ...pr, booked: true } });
+    }
+    const url = outputUrls(st.body).videos[0];
+    if (!url) throw new RecastError("recast_bad_output", "the problem take came back without a video");
+    const dl = await (deps.fetch ?? fetch)(url, { signal: AbortSignal.timeout(300_000) });
+    if (!dl.ok) throw new RecastError("recast_bad_output", `problem take download ${dl.status}`, true);
+    const f = join(dir, "problem.mp4");
+    await writeFile(f, Buffer.from(await dl.arrayBuffer()));
+    return f;
+  }
+}
+
 export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps, job: Job): Promise<string> {
   const log = deps.log ?? (() => undefined), sleep = deps.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms))), now = deps.now ?? Date.now;
   const fail = async (code: string, retry: boolean, detail?: unknown) => {
@@ -537,6 +583,9 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
         log(`[instrument] submitted ${JSON.stringify({ job: job.id, endpoint: inst.id, request: requestId })}`);
       }
     }
+    // a two-take story (studio-product-ads.ts splitStory): its problem shots, made without the product photo, are sent
+    // beside the main take and joined in front of it once both are back
+    if (o.shop?.problem && !job.progress?.problem?.request) await sendProblemTake(sb, deps, job, 0);
     let started = Date.parse(job.progress?.submitted_at ?? "") || now();
     // TikTok Shop: the video once more without the reference, when the renderer refused the reference or the face did
     // not come out clear (studio-shop-reference.ts). Once per job; the person pays what a video without it costs.
@@ -632,6 +681,7 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
         if (o.shop) {
           const story = o.shop.variant?.story;
           if (story) {
+            if (o.shop.problem) { await (deps.joinTakes ?? joinTakes)(await waitProblemTake(sb, deps, job, dir!), file); seconds = await (deps.probeSeconds ?? probeSeconds)(file).catch(() => seconds); }
             // a "Caught on camera" story (studio-product-ads.ts): its product check is the real-shot labels (the end-frame
             // check marked live job ff398c2b "changed" because the story ends on the cat, the toy out of shot); the words
             // check only when Seedance made sound ("real"): a music-only clip has no sound track to hear (it logged

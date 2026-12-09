@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cutSentences, cleanShots, cleanStory, compileStoryPrompt, noEmoji, keepEmoji, layoutCaption, storyOverlay, emojiCode, STORY_EMOJI, planStories, realSpans, shotsToDrop, storiesOffered, storyExtraCredits, storyMusicUsd, storyOverlayAss, STORY_FORMAT, STORY_SYSTEM, labelShots, storyCheck, type RealShot } from "../src/studio-product-ads.js";
-import { cleanRun, formatById, SHOP_FORMATS } from "../src/studio-tiktok-shop.js";
+import { cutSentences, splitAt, snapStory, storyPart, splitStory, joinTakesArgs, textEndpoint, cleanShots, cleanStory, compileStoryPrompt, noEmoji, keepEmoji, layoutCaption, storyOverlay, emojiCode, STORY_EMOJI, planStories, realSpans, shotsToDrop, storiesOffered, storyExtraCredits, storyMusicUsd, storyOverlayAss, STORY_FORMAT, STORY_SYSTEM, labelShots, storyCheck, type RealShot } from "../src/studio-product-ads.js";
+import { cleanRun, formatById, SHOP_FORMATS, shopQuoteRequest } from "../src/studio-tiktok-shop.js";
 import { MAX_PROMPT } from "../src/studio-instruments.js";
 import { creditValueFloor } from "../src/studio-pricing.js";
 import { PLANS } from "../src/studio.js";
@@ -190,4 +190,48 @@ test("shot lines are shortened to whole sentences; a long first sentence is cut 
   assert.equal(cutSentences("One two. Three four five. Six.", 20), "One two.");
   assert.equal(cutSentences("One two. Three four five. Six.", 99), "One two. Three four five. Six.");
   assert.equal(cutSentences("A very long first sentence with no stop at all", 20), "A very long first");
+});
+
+test("two takes: the reveal on a whole second, the problem shots without the product, the rest with it", () => {
+  const v = cleanStory(raw, 15);
+  assert.equal(splitAt(v.story, 15), 5);
+  assert.equal(splitAt({ ...v.story, shots: v.story.shots.map((x) => ({ ...x, role: "fix" as const })) }, 15), null, "no problem shot: one take");
+  assert.equal(splitAt(v.story, 7), null, "too short for two 4 s takes");
+  assert.equal(splitAt({ ...v.story, shots: v.story.shots.map((x, i) => (i === 0 ? { ...x, to: 2.4 } : i === 1 ? { ...x, from: 2.4 } : x)) }, 15), 5, "a 2.4 s problem: still the 5 s reveal (shot 2 is a problem too)");
+  const snapped = snapStory(v, 15, 4);
+  assert.deepEqual(snapped.story.shots.map((x) => [x.from, x.to]), [[0, 2.4], [2.4, 4], [4, 7.85], [7.85, 11.7], [11.7, 15]]);
+  assert.deepEqual(storyPart(snapped, 4, 15).story.shots.map((x) => x.from), [0, 3.85, 7.7]);
+  const sp = splitStory(v, facts, 15, { cast: null, refs: 2, endpoint: "bytedance/seedance-2.0/reference-to-video", resolution: "720p", env: {} })!;
+  assert.equal(sp.at, 5);
+  assert.equal(sp.problem.endpoint, "bytedance/seedance-2.0/text-to-video"); assert.deepEqual(sp.problem.inputs, {});
+  assert.deepEqual({ d: sp.problem.params.duration, a: sp.problem.params.generate_audio, r: sp.problem.params.resolution }, { d: 5, a: false, r: "720p" });
+  assert.doesNotMatch(sp.problem.params.prompt, /AMIR|night light|reference image|no product/i, "the problem take never hears of the product");
+  assert.match(sp.problem.params.prompt, /^5-second 9:16/); assert.match(sp.problem.params.prompt, /0\.0-3\.0s \(nightcam\)/);
+  assert.match(sp.main.prompt, /^10-second 9:16/); assert.match(sp.main.prompt, /AMIR motion night light/); assert.match(sp.main.prompt, /0\.0-3\.5s \(pov\)/);
+  assert.doesNotMatch(sp.main.prompt, /first appears at|before its reveal/);
+  assert.equal(sp.main.seconds, 10);
+  const cast = splitStory(v, facts, 15, { cast: "c1", refs: 2, endpoint: "bytedance/seedance-2.5/reference-to-video", resolution: "720p", env: {} })!;
+  assert.equal(cast.problem.endpoint, "bytedance/seedance-2.5/reference-to-video", "with a cast picture: the reference model, the face only");
+  assert.deepEqual(cast.problem.inputs, { image_urls: ["c1"] });
+  assert.equal(splitStory(v, facts, 15, { cast: null, refs: 2, endpoint: "x/reference-to-video", resolution: "720p", env: { STUDIO_PRODUCT_ADS_SPLIT: "false" } }), null);
+  assert.equal(textEndpoint("bytedance/seedance-2.5/reference-to-video"), "bytedance/seedance-2.5/text-to-video");
+  const a = joinTakesArgs("p.mp4", "m.mp4", "o.mp4", { w: 720, h: 1280 }, false);
+  assert.ok(a.includes("[v0][v1]concat=n=2:v=1:a=0[v]") || a.join(" ").includes("[v0][v1]concat=n=2:v=1:a=0[v]"));
+  assert.ok(!a.includes("[a]"), "a music-only story has no sound of its own to join");
+  assert.ok(joinTakesArgs("p", "m", "o", { w: 720, h: 1280 }, true).join(" ").includes("[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]"));
+});
+
+test("the quote of a two-take story: the main take sent for its own seconds, the problem take kept beside it", async () => {
+  const id = "11111111-1111-4111-8111-111111111111";
+  const row = { id, kind: "image", status: "ready", probe: { product: facts, shop_kit: { refs: [] } } };
+  const sb: any = { from: () => ({ select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: async () => ({ data: row, error: null }) }) }) }) }) };
+  const v = cleanStory(raw, 15);
+  const q = await shopQuoteRequest(sb, "u", { shop: { format: "story", product: id, quality: "standard", seconds: 15, variant: v } }, { env: {} });
+  assert.equal(q.req.params.duration, 15, "priced on the whole length");
+  const shop: any = q.keep.shop;
+  assert.equal(shop.params.duration, 10); assert.equal(shop.split_at, 5);
+  assert.equal(shop.problem.params.duration, 5); assert.equal(shop.problem.endpoint, "bytedance/seedance-2.0/text-to-video");
+  assert.equal(shop.variant.story.shots[2].from, 5, "the plan's times stay the full story's, for the captions");
+  const one = await shopQuoteRequest(sb, "u", { shop: { format: "story", product: id, quality: "standard", seconds: 15, variant: v } }, { env: { STUDIO_PRODUCT_ADS_SPLIT: "false" } });
+  assert.equal((one.keep.shop as any).problem, undefined); assert.equal((one.keep.shop as any).params.duration, 15);
 });

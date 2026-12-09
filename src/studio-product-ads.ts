@@ -230,23 +230,25 @@ export function cutSentences(t: string, n: number): string {
   for (const m of t.match(/[^.!?]+[.!?]+(\s+|$)|[^.!?]+$/g) ?? [t]) { if ((out + m).trimEnd().length > n) break; out += m; }
   return out.trim() || cut(t, n);
 }
-export function compileStoryPrompt(v: StoryVariant, facts: ProductFacts, seconds: number, o: { cast: boolean; refs: number }, max = MAX_PROMPT): string {
+/** `part`: a two-take story (splitStory) makes its problem shots as their own take WITHOUT the product photo and
+ *  without a word about the product ("problem"), and the rest from the reveal on with it ("main"). */
+export function compileStoryPrompt(v: StoryVariant, facts: ProductFacts, seconds: number, o: { cast: boolean; refs: number; part?: "problem" | "main" }, max = MAX_PROMPT): string {
   const s = v.story;
   const product = [facts.name, facts.colour ? `(${facts.colour})` : null, facts.label_text ? `with the label "${cut(facts.label_text, 100)}"` : null].filter(Boolean).join(" ");
   const firstFix = s.shots.find((x) => x.role !== "problem");
-  const reveal = firstFix && firstFix.from > 0 ? firstFix.from : null;
+  const reveal = firstFix && firstFix.from > 0 ? firstFix.from : null, problemTake = o.part === "problem";
   const devices = [...new Set(s.shots.map((x) => x.device))].map((d) => `${d}: ${DEVICE_LOOK[d]}`).join("; ");
   const build = (shotCap: number, personCap: number, caps: number[] = []) => [
     `${seconds}-second 9:16 photorealistic video, ${s.shots.length} shots, hard cuts at the times below. Real footage from ordinary devices, never cinematic, no slow motion. Devices: ${devices}.`,
     o.cast ? `The person is the one in the first reference image (same face and hair in every shot). They wear: ${cut(v.person, personCap)}.` : v.person === "hands only" ? "Only hands and forearms are seen." : /^hands only/i.test(v.person) ? `${dot(cut(v.person, personCap))}. The same hands and sleeves in every shot.` : `People: ${dot(cut(v.person, personCap))}. Same faces and clothes in every shot.`,
     s.animal ? `The animal: ${dot(cut(s.animal, 100))}, identical in every shot.` : null,
     `Setting: ${dot(cut(v.setting, 120))}.`,
-    `Keep the EXACT product from the ${o.cast ? "other " : ""}reference images: ${product}. Same shape, colour, label and count in every shot; never invent text or logos. ${reveal != null ? `It first appears at ${reveal.toFixed(1)} s; before that it is not in the picture at all.` : "It is not seen or not in use before its reveal."}`,
-    facts.use ? `It only does this: ${cut(facts.use, 140)}.` : null,
-    s.shots.map((x, i) => `${x.from.toFixed(1)}-${x.to.toFixed(1)}s (${x.device}${x.role === "problem" ? ", no product" : ""}): ${cutSentences(x.shot, caps[i] ?? shotCap)}`).join("\n"),
+    problemTake ? null : `Keep the EXACT product from the ${o.cast ? "other " : ""}reference images: ${product}. Same shape, colour, label and count in every shot; never invent text or logos.${o.part === "main" ? "" : reveal != null ? ` It first appears at ${reveal.toFixed(1)} s; before that it is not in the picture at all.` : " It is not seen or not in use before its reveal."}`,
+    problemTake || !facts.use ? null : `It only does this: ${cut(facts.use, 140)}.`,
+    s.shots.map((x, i) => `${x.from.toFixed(1)}-${x.to.toFixed(1)}s (${x.device}${x.role === "problem" && !problemTake ? ", no product" : ""}): ${cutSentences(x.shot, caps[i] ?? shotCap)}`).join("\n"),
     // a music-only story is made without sound (generate_audio false): its sound line would only cost room
     s.sound === "music" ? null : `Sound: ${cut(v.sound, 100)}. Nobody speaks, no music.`,
-    "No text of any kind in the picture: no camera interface, timestamps, logos, watermarks or letters Real contact and gravity.",
+    "No text of any kind in the picture: no camera interface, timestamps, logos, watermarks or letters. Real contact and gravity.",
   ].filter(Boolean).join("\n\n");
   // the fixed text is kept short; the shots shrink in small steps, so they keep as much of their event as fits (live job
   // be2dcc56: 240 -> 180 -> 130 -> ... jumped down to 50 and cut the first shot to "... and a potted")
@@ -266,6 +268,77 @@ export function compileStoryPrompt(v: StoryVariant, facts: ProductFacts, seconds
     return build(shotCap, person, caps);
   }
   return cut(build(40, 40), max);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Two takes (Dec 9 2026): the problem shots without the product photo
+// ---------------------------------------------------------------------------------------------------
+// Within one take the product photo wins over any wording: 3 of the first 4 live stories showed the product in the
+// problem shots, and be2dcc56 opened on it already set up. The problem shots are now their own take, made from the
+// words alone (Seedance text-to-video, or reference-to-video with only the cast picture), so the product cannot be in
+// them; the rest is the main take with the product photo. Both are billed per second, so 4 s + 11 s costs what 15 s
+// does. STUDIO_PRODUCT_ADS_SPLIT=false keeps one take.
+export const splitOn = (env: Env = process.env) => env.STUDIO_PRODUCT_ADS_SPLIT !== "false";
+/** A take is 4-15 whole seconds (Seedance). */
+export const MIN_TAKE = 4;
+/** Where the problem take ends: the reveal (the first shot after the problem shots), on a whole second, leaving both
+ *  takes at least 4 s; null when the story has no problem shot or is too short to split. */
+export function splitAt(story: StoryPlan, seconds: number): number | null {
+  const first = story.shots.findIndex((x) => x.role !== "problem");
+  if (first <= 0 || seconds < MIN_TAKE * 2) return null;
+  return Math.min(seconds - MIN_TAKE, Math.max(MIN_TAKE, Math.round(story.shots[first].from)));
+}
+/** The plan with its reveal moved to `at`: problem shots scaled into [0, at], the rest into [at, seconds]. */
+export function snapStory(v: StoryVariant, seconds: number, at: number): StoryVariant {
+  const shots = v.story.shots, first = shots.findIndex((x) => x.role !== "problem"), r = shots[first].from;
+  const map = (t: number) => Math.round((t <= r ? (t / r) * at : at + ((t - r) / (seconds - r)) * (seconds - at)) * 100) / 100;
+  const moved = shots.map((x) => ({ ...x, from: map(x.from), to: map(x.to) }));
+  return { ...v, beats: moved.map((x) => ({ from: x.from, to: x.to, shot: x.shot })), story: { ...v.story, shots: moved } };
+}
+/** One take's part of the plan, its times starting at 0. */
+export function storyPart(v: StoryVariant, from: number, to: number): StoryVariant {
+  const shots = v.story.shots.filter((x) => x.from >= from - 1e-6 && x.to <= to + 1e-6).map((x) => ({ ...x, from: Math.round((x.from - from) * 100) / 100, to: Math.round((x.to - from) * 100) / 100 }));
+  return { ...v, beats: shots.map((x) => ({ from: x.from, to: x.to, shot: x.shot })), story: { ...v.story, shots } };
+}
+/** The text-only twin of a reference endpoint (the problem take when no cast picture goes with it). */
+export const textEndpoint = (endpoint: string) => endpoint.replace(/\/reference-to-video$/, "/text-to-video");
+export type ProblemTake = { endpoint: string; params: Record<string, any>; inputs: Record<string, string[]>; seconds: number; usd?: number; cost_usd?: number | null };
+export type StorySplit = { at: number; variant: StoryVariant; main: { prompt: string; seconds: number }; problem: ProblemTake };
+/** The two takes of a story, or null for one take. */
+export function splitStory(v: StoryVariant, facts: ProductFacts, seconds: number, o: { cast: string | null; refs: number; endpoint: string; resolution: string; env?: Env }): StorySplit | null {
+  if (!splitOn(o.env)) return null;
+  const at = splitAt(v.story, seconds);
+  if (at == null) return null;
+  const variant = snapStory(v, seconds, at);
+  const sound = v.story.sound === "real";
+  const problemPrompt = compileStoryPrompt(storyPart(variant, 0, at), facts, at, { cast: !!o.cast, refs: 0, part: "problem" });
+  return {
+    at, variant,
+    main: { prompt: compileStoryPrompt(storyPart(variant, at, seconds), facts, seconds - at, { cast: !!o.cast, refs: o.refs, part: "main" }), seconds: seconds - at },
+    problem: {
+      endpoint: o.cast ? o.endpoint : textEndpoint(o.endpoint), seconds: at, inputs: o.cast ? { image_urls: [o.cast] } : {},
+      params: { prompt: problemPrompt, duration: at, resolution: o.resolution, aspect_ratio: "9:16", generate_audio: sound },
+    },
+  };
+}
+/** ffmpeg arguments joining the problem take before the main take (hard cut, the main take's size, 24 fps); their
+ *  own sound only when both have it (a music-only story has none: our music goes on after). */
+export function joinTakesArgs(problem: string, main: string, out: string, size: { w: number; h: number }, audio: boolean): string[] {
+  const v = (i: number) => `[${i}:v:0]scale=${size.w}:${size.h}:force_original_aspect_ratio=increase,crop=${size.w}:${size.h},fps=24,setsar=1,format=yuv420p[v${i}]`;
+  const chain = audio ? `${v(0)};${v(1)};[0:a:0]aresample=48000[a0];[1:a:0]aresample=48000[a1];[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]` : `${v(0)};${v(1)};[v0][v1]concat=n=2:v=1:a=0[v]`;
+  return ["-v", "error", "-nostdin", "-y", "-i", problem, "-i", main, "-filter_complex", chain, "-map", "[v]", ...(audio ? ["-map", "[a]", "-c:a", "aac", "-b:a", "160k"] : []),
+    "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-movflags", "+faststart", out];
+}
+
+/** The problem take joined in front of the main take, in place (studio-instruments.ts). */
+export async function joinTakes(problem: string, main: string, deps: { run?: Run; probe?: (file: string) => Promise<string>; probeAudio?: (file: string) => Promise<string> } = {}): Promise<void> {
+  const run = deps.run ?? ffmpeg;
+  const size = (await videoSize(main, deps.probe).catch(() => null)) ?? { w: 720, h: 1280 };
+  const audio = (await hasAudio(problem, deps.probeAudio).catch(() => false)) && (await hasAudio(main, deps.probeAudio).catch(() => false));
+  const out = `${main}.joined.mp4`;
+  await run(joinTakesArgs(problem, main, out, size, audio));
+  await writeFile(main, await readFile(out));
+  await rm(out, { force: true }).catch(() => undefined);
 }
 
 // ---------------------------------------------------------------------------------------------------

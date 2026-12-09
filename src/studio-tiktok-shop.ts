@@ -42,7 +42,7 @@ import { command } from "./video-render.js";
 import { castAsset, castLike, placeholderLine, prepareReference, prepareReferenceWithin, type RefDeps } from "./studio-shop-reference.js";
 import { assFilter } from "./studio-caption-video.js";
 import { OVERHEAD, type PlanLike } from "./studio-pricing.js";
-import { cleanStory, compileStoryPrompt, planStories, STORY_FORMAT, storiesOffered, storyExtraCredits, type StoryVariant } from "./studio-product-ads.js";
+import { cleanStory, compileStoryPrompt, planStories, splitStory, STORY_FORMAT, storiesOffered, storyExtraCredits, type StoryVariant } from "./studio-product-ads.js";
 
 type Env = Record<string, string | undefined>;
 type Deps = { env?: Env; log?: (line: string) => void; fetch?: typeof fetch };
@@ -627,16 +627,22 @@ export async function shopQuoteRequest(sb: SupabaseClient, u: string, options: a
   if (run.closer && run.source) inputs.video_urls = [run.source];
   const shape = { remake: format.id === "remake", cast: !!run.cast, refs: refs.length };
   const line = covered ? placeholderLine(!!run.cast) : null;
-  const body = format.id === "story" ? compileStoryPrompt(run.variant as StoryVariant, facts, run.seconds, { cast: !!run.cast, refs: refs.length }) : compilePrompt(run.variant, facts, format, run.seconds, { ...shape, withVideo: !!inputs.video_urls }, line ? MAX_PROMPT - line.length - 2 : MAX_PROMPT);
+  // a story's problem shots as their own take without the product photo (studio-product-ads.ts splitStory); the plan's
+  // times move so the reveal falls on a whole second
+  const split = format.id === "story" ? splitStory(run.variant as StoryVariant, facts, run.seconds, { cast: run.cast ?? null, refs: refs.length, endpoint: quality.endpoint, resolution: quality.resolution, env: deps.env }) : null;
+  if (split) run.variant = split.variant;
+  const body = split ? split.main.prompt : format.id === "story" ? compileStoryPrompt(run.variant as StoryVariant, facts, run.seconds, { cast: !!run.cast, refs: refs.length }) : compilePrompt(run.variant, facts, format, run.seconds, { ...shape, withVideo: !!inputs.video_urls }, line ? MAX_PROMPT - line.length - 2 : MAX_PROMPT);
   const prompt = line ? `${line}\n\n${body}` : body;
   // a music-only story (studio-product-ads.ts) asks for no sound: nothing stray to replace, our music goes on after
   const params = { prompt, duration: run.seconds, resolution: quality.resolution, aspect_ratio: "9:16", generate_audio: format.id === "story" ? (run.variant as StoryVariant).story?.sound === "real" : true };
   // the same video without the reference, ready for the rare refusal (the runner sends it once, studio-instruments.ts)
+  // priced on the whole length (both takes are billed per second); the main take is sent for its own length
+  const sent = split ? { ...params, duration: split.main.seconds } : params;
   const fallback_params = inputs.video_urls ? { ...params, prompt: compilePrompt(run.variant, facts, format, run.seconds, { ...shape, withVideo: false }) } : undefined;
   return {
     run, format, quality, facts,
     req: { endpoint: quality.endpoint, params, inputs },
-    keep: { shop: { ...run, params, title: run.variant.title, ...(fallback_params ? { fallback_params } : {}), ...(covered ? { covered_key: covered } : {}), ...(autoCast ? { auto_cast: autoCast } : {}) }, product: run.product, look_title: `${format.title}: ${run.variant.title}`.slice(0, 60) },
+    keep: { shop: { ...run, params: sent, title: run.variant.title, ...(split ? { problem: split.problem, split_at: split.at } : {}), ...(fallback_params ? { fallback_params } : {}), ...(covered ? { covered_key: covered } : {}), ...(autoCast ? { auto_cast: autoCast } : {}) }, product: run.product, look_title: `${format.title}: ${run.variant.title}`.slice(0, 60) },
   };
 }
 

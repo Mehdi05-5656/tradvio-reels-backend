@@ -125,3 +125,44 @@ test("a story's product check is its shot labels, not the end frame; a music-onl
   assert.equal(b.check.ok, false); assert.match(b.check.problem, /different in 1 shot/); assert.equal(b.check.early, 1);
   assert.equal(b.charged, 397, "a story is never refunded on this check");
 });
+
+test("a two-take story: the problem take is sent without the product photo, refused once, sent again, joined in front", async () => {
+  const r = rig({ req_1: { status: "completed", video: { url: "https://cdn/main.mp4" } } });
+  const base = r.deps.fetch, sent: any[] = [];
+  let problemPolls = 0;
+  r.deps.fetch = async (url: string, init: any = {}) => {
+    if (url === `${HF_BASE}/bytedance/seedance-2.0/text-to-video`) { sent.push({ body: JSON.parse(init.body), key: init.headers["idempotency-key"] }); return { ok: true, status: 200, headers: new Headers({ "content-type": "application/json" }), text: async () => JSON.stringify({ request_id: `prob_${sent.length}` }) }; }
+    const m = url.match(/requests\/(prob_\d)\/status/);
+    if (m) { problemPolls++; const body = m[1] === "prob_1" ? { status: "failed", error: "refused" } : { status: "completed", video: { url: "https://cdn/problem.mp4" } }; return { ok: true, status: 200, headers: new Headers({ "content-type": "application/json" }), text: async () => JSON.stringify(body) }; }
+    return base(url, init);
+  };
+  const joined: string[][] = [];
+  r.deps.joinTakes = async (p: string, m: string) => { joined.push([p, m]); };
+  r.deps.finishStory = async () => ({ seconds: 15, shots: [{ plan: 1, product: "absent" }, { plan: 3, product: "right" }] });
+  r.job.options = { ...r.job.options, inputs: { image_urls: [PRODUCT] }, shop: {
+    params: { prompt: "main", duration: 10 }, variant: { story: { sound: "music", shots: [{ role: "problem" }, { role: "problem" }, { role: "fix" }] } },
+    problem: { endpoint: "bytedance/seedance-2.0/text-to-video", inputs: {}, seconds: 5, cost_usd: 0.8675, params: { prompt: "problem", duration: 5, resolution: "720p", aspect_ratio: "9:16", generate_audio: false } },
+  } } as any;
+  assert.equal(await runInstrumentJob(r.sb, r.deps, r.job as any), "done");
+  assert.equal(sent.length, 2, "refused once, sent once more");
+  assert.deepEqual(sent.map((x) => x.key), [`${JOB}-problem`, `${JOB}-problem-r1`]);
+  assert.equal(sent[0].body.image_urls, undefined, "no product photo in the problem take");
+  assert.equal(sent[0].body.duration, 5);
+  assert.equal(joined.length, 1); assert.match(joined[0][0], /problem\.mp4$/); assert.match(joined[0][1], /1\.mp4$/);
+  assert.equal(r.job.progress.problem.booked, true);
+  const main = r.calls.filter((c) => c.url === `${HF_BASE}/bytedance/seedance-2.0/reference-to-video`);
+  assert.equal(main.length, 1); assert.equal(main[0].body.prompt, "main"); assert.equal(main[0].body.duration, 10);
+
+  // refused twice: the job fails (refunded), never a story without its problem
+  const b = rig({ req_1: { status: "completed", video: { url: "https://cdn/main.mp4" } } });
+  const bf = b.deps.fetch;
+  b.deps.fetch = async (url: string, init: any = {}) => {
+    if (url.endsWith("/text-to-video")) return { ok: true, status: 200, headers: new Headers({ "content-type": "application/json" }), text: async () => JSON.stringify({ request_id: "prob_9" }) };
+    if (url.includes("requests/prob_9/status")) return { ok: true, status: 200, headers: new Headers({ "content-type": "application/json" }), text: async () => JSON.stringify({ status: "nsfw" }) };
+    return bf(url, init);
+  };
+  b.deps.joinTakes = async () => undefined; b.deps.finishStory = async () => null;
+  b.job.options = { ...r.job.options } as any;
+  assert.equal(await runInstrumentJob(b.sb, b.deps, b.job as any), "failed");
+  assert.equal(b.rpc.find((x) => x.name === "studio_fail").args.p_reason, "recast_nsfw");
+});
