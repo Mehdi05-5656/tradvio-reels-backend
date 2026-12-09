@@ -35,7 +35,7 @@ import { composeArgs, HOOK_TEXT, hookLayout, textAss, type Framing } from "./ugc
 import { guideLeak, lineUp, lineUpPart, SYNC_RATE, type LineUp, type PartLineUp } from "./ugc-sync.js";
 import { usableSpan, type Span } from "./ugc-span.js";
 import { bodySeconds, faceFrame, fitBody, fitTemplate, HOOK_IDEAL_S, resolveTalk, resolveTemplate, UGC_BUCKET, type BodyFit, type BodyLine, UGC_TEMPLATES, type SkillTemplateRow, type TalkTemplate, type UgcTemplateFull } from "./studio-ugc-templates.js";
-import { findBeats, lookGain, TALK, talkArgs, talkAss, talkLine, talkLookOf, talkPlan, tidyWords, type BeatHit, type TalkBeat, type TalkLook, type TalkPlan, type Word } from "./ugc-talk.js";
+import { findBeats, lookGain, TALK, talkArgs, talkAss, talkLine, talkLookOf, talkPlan, talkSoundOf, tidyWords, type BeatHit, type TalkBeat, type TalkLook, type TalkPlan, type Word } from "./ugc-talk.js";
 import { askBeats } from "./ugc-talk-ai.js";
 import { takeQuiet, type Quiet } from "./ugc-quiet.js";
 
@@ -415,7 +415,7 @@ async function quoteTalk(sb: SupabaseClient, deps: UgcDeps, u: string, o: any, t
   const takes = r.takes.map((t) => ({ asset_id: t.asset_id, role: t.role, frame: frames[t.asset_id] && !isCentre(frames[t.asset_id]) ? cleanFrame(frames[t.asset_id]) : faceFrame(t.face_y, { w: t.w, h: t.h }, TALK.creator_box) ?? cleanFrame(null) }));
   const body0 = r.takes.find((t) => t.role === "body")!;
   return { tool: "ugc_video", credits: ugcCredits(env),
-    options: { template: tt.id, layout: "talk", skill_id: row.skill_id, skill_template: row.id, take: { asset_id: body0.asset_id }, talk: { hook: ids.hook, body: ids.body, takes, look: o.look === "none" ? "none" : talkLookOf(o.look) ?? tt.look ?? "none" }, open_line: open, close: o.close !== false,
+    options: { template: tt.id, layout: "talk", skill_id: row.skill_id, skill_template: row.id, take: { asset_id: body0.asset_id }, talk: { hook: ids.hook, body: ids.body, takes, look: o.look === "none" ? "none" : talkLookOf(o.look) ?? tt.look ?? "none", sound: o.sound === "none" ? "none" : talkSoundOf(o.sound) ?? tt.sound ?? "none" }, open_line: open, close: o.close !== false,
       hook_text: open ? [open] : [], seconds: c.plan.seconds, frames: c.plan.frames, found: c.plan.found, of: c.plan.of, hook_s: c.plan.hook_s, note: talkNote(c.plan, r), name: (open || String(first.name ?? "")).slice(0, 120) },
     summary: `${tt.title} · ${Math.round(c.plan.seconds)} s` };
 }
@@ -441,16 +441,16 @@ async function runTalkJob(sb: SupabaseClient, deps: UgcDeps, job: Job, renew: (p
   const takes = [];
   for (const t of r.takes) { const url = await signed(sb, t.object_key), p = await (deps.probe ?? probeTake)(url); takes.push({ file: url, size: { w: p.w, h: p.h }, fps: p.fps, hasAudio: p.hasAudio, frame: framed[t.asset_id] ?? o.take?.frame, luma: t.luma }); }
   // the look on the creator's picture: what was quoted (a job quoted before looks existed has none)
-  const look = talkLookOf(o.talk?.look);
+  const look = talkLookOf(o.talk?.look), sound = talkSoundOf(o.talk?.sound);
   const ass = join(d, "text.ass");
   await writeFile(ass, talkAss(plan, { open: String(o.open_line ?? ""), close: o.close === false ? "" : tt.close_line }, serverMeasure(env)));
   await renew({ stage: "making", message: "Putting your video together", stage_at: new Date().toISOString() });
   const out = join(d, "out.mp4");
-  const args = talkArgs({ takes, plan, assFilter: assFilter(ass, env), target: out, look });
+  const args = talkArgs({ takes, plan, assFilter: assFilter(ass, env), target: out, look, sound });
   await cutGate(env).run(() => (deps.render ? deps.render(args) : ffmpeg(args, { timeoutMs: 15 * 60_000 }).then(() => undefined)), () => renew({ message: "In the queue" }).then(() => undefined), { ...order, quick: true });
   const verify = deps.verify === null ? null : deps.verify ?? (deps.render ? null : defaultVerify);
   if (verify) { const v = await verify(out); if (v.frames !== plan.frames) throw new UgcError("ugc_bad_output", `the video came out with ${v.frames} frames, not ${plan.frames}`, 500, true); }
-  return { outputs: [{ index: 1, kind: "video", duration: plan.seconds, tool: "ugc_video", template: tt.id, layout: "talk", moments: plan.found, takes: r.takes.length, look: look ?? "none" }], seconds: plan.seconds, tpl: tt.id };
+  return { outputs: [{ index: 1, kind: "video", duration: plan.seconds, tool: "ugc_video", template: tt.id, layout: "talk", moments: plan.found, takes: r.takes.length, look: look ?? "none", sound: sound ?? "none" }], seconds: plan.seconds, tpl: tt.id };
 }
 
 // ---------------------------------------------------------------------------------------------------
