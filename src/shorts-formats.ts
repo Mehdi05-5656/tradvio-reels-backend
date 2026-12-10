@@ -22,7 +22,8 @@ export type ShortsFormat = {
   /** what the person is told when posting */ label: "none" | "ai" | "ai_song";
   /** our own overlay, drawn after the render (never by the model) */ overlay: "cctv" | "doorbell" | null;
   /** the standard engine is asked to think before it films (its own setting, same list price). Doorbell camera: without it
-   *  the camera left its fixed view on 2 of 5 first takes; with it 6 of 6 daytime takes held (Dec 10 2026, BAKEOFF section 7) */ think?: boolean;
+   *  the camera left its fixed view on 2 of 5 first takes; with it 6 of 6 daytime and 2 of 3 night takes held (Dec 10 2026,
+   *  BAKEOFF section 7). The night line stays short: restating the camera in it put the camera in the wrong place twice. */ think?: boolean;
   /** the voices the clip should carry: none, a sung hook, or one quiet reaction from behind the camera */ speech: "none" | "sung" | "reaction";
   /** how the video prompt opens */ look: string;
   /** what the writer is told about this format */ recipe: string;
