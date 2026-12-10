@@ -128,11 +128,15 @@ export async function runShortsJob(sb: SupabaseClient, deps: Deps, job: any, h: 
         if (up.error) throw up.error;
         recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "fal", product: CHARACTER_ENDPOINT, source: "shorts_character", units: { images: 1 }, usd: CHARACTER_USD, basis: "list", ref: `fal:${q.request_id}`, note: "Shorts Studio saved character" });
       }
+      if (!reference) { const dl = await sb.storage.from("studio-outputs").download(characterKey); reference = dl.error || !dl.data ? null : Buffer.from(await dl.data.arrayBuffer()); }
+      // every episode keeps its own copy of the picture: the page shows it from this job's outputs, and the series
+      // still stands if an earlier episode is deleted
+      const own = `${base}/character.jpg`;
+      if (characterKey !== own && reference) { const up = await sb.storage.from("studio-outputs").upload(own, reference, { contentType: "image/jpeg", upsert: true }); if (!up.error) characterKey = own; }
       if (characterKey !== p.character_key) await h.renew({ character_key: characterKey });
       const s = await sb.storage.from("studio-outputs").createSignedUrl(characterKey, 7200);
       if (s.error || !s.data) throw new ShortsError("shorts_character_gone", "Your character's picture could not be read", 404);
       referenceUrl = s.data.signedUrl;
-      if (!reference) { const dl = await sb.storage.from("studio-outputs").download(characterKey); reference = dl.error || !dl.data ? null : Buffer.from(await dl.data.arrayBuffer()); }
     }
 
     // 3. the takes
@@ -224,7 +228,9 @@ export async function runShortsJob(sb: SupabaseClient, deps: Deps, job: any, h: 
     const pu = hasPoster ? await sb.storage.from("studio-outputs").upload(posterKey, await readFile(poster), { contentType: "image/jpeg", upsert: true }) : { error: true as any };
     const seconds = (await probe(out).catch(() => ({ seconds: input.seconds }))).seconds || input.seconds;
     const outputs = [{ index: 1, key, poster_key: pu.error ? undefined : posterKey, kind: "video", duration: Math.round(seconds * 1000) / 1000, tool: "instrument", endpoint: SHORTS_ENDPOINT,
-      title: plan.title, caption: plan.caption, format: f.id, label: f.label, label_note: LABEL_NOTE[f.label], takes: paid }];
+      title: plan.title, caption: plan.caption, format: f.id, label: f.label, label_note: LABEL_NOTE[f.label], takes: paid },
+      // the saved character's picture, so the page can show who the series is about
+      ...(input.character && characterKey ? [{ index: 2, key: characterKey, kind: "image", tool: "instrument", endpoint: SHORTS_ENDPOINT, title: "Character", character: input.character.describe }] : [])];
     const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: job.credits_reserved });
     if (done.error) return "completion_unconfirmed";
     log(`[shorts] done ${JSON.stringify({ job: job.id, format: f.id, seconds, takes: paid, refusals })}`);

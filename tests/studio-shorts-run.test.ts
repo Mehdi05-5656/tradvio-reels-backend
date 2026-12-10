@@ -128,8 +128,11 @@ test("run, saved character: drawn once, kept, and sent as the reference; the nex
     job(input({ ...STORY, idea: "The robot learns to ice skate", character: { ...ROBOT, asset_id: null } }), { id: "j2", options: { endpoint: SHORTS_ENDPOINT, shorts: input({ ...STORY, character: { ...ROBOT, asset_id: null } }), shorts_previous: "j1" } }), H2.h);
   assert.equal(r2, "done"); assert.equal(F2.posts.length, 0, "no second picture is drawn or paid for");
   assert.deepEqual(told, ["Snow day"], "the writer is told what the series already did");
-  assert.deepEqual(H2.calls.find((c) => c.line.startsWith("POST"))!.body.image_urls, ["https://signed/u1/j1/t1/character.jpg"]);
-  assert.deepEqual(H2.progress.series, ["Snow day"]); assert.equal(H2.progress.character_key, "u1/j1/t1/character.jpg");
+  assert.ok(world.store.has("u1/j2/t1/character.jpg"), "the episode keeps its own copy of the picture");
+  assert.deepEqual(H2.calls.find((c) => c.line.startsWith("POST"))!.body.image_urls, ["https://signed/u1/j2/t1/character.jpg"]);
+  assert.deepEqual(H2.progress.series, ["Snow day"]); assert.equal(H2.progress.character_key, "u1/j2/t1/character.jpg");
+  const outs2 = world.completes[0].p_outputs;
+  assert.deepEqual(outs2.map((o: any) => [o.index, o.kind]), [[1, "video"], [2, "image"]]); assert.equal(outs2[1].key, "u1/j2/t1/character.jpg"); assert.equal(outs2[1].character, ROBOT.describe);
 });
 
 test("run: a take the engine refuses is sent again reworded and is not counted as paid; refused every time, the run fails and refunds", async () => {
