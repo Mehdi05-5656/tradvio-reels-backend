@@ -52,6 +52,16 @@ export const NOT_RIGHT: Record<NonNullable<ShortsVerdict["why"]>, string> = {
   speech: "We made it twice and someone spoke where nobody should. You were not charged. Try wording the idea differently.",
 };
 
+/** Formats only Studio admins can use while the feature is open to everyone. Doorbell camera is held since Dec 9 2026:
+ *  its first take drifted on 2 of 4 (our check catches it and the retake passes, but that job then costs us double,
+ *  far under the 50 % floor). `STUDIO_SHORTS_HELD` is a comma list; set it to an empty value to release every format. */
+export const heldFormats = (env: Env = process.env): Set<string> => new Set(String(env.STUDIO_SHORTS_HELD ?? "doorbell_camera").split(",").map((x) => x.trim()).filter(Boolean));
+/** The page's config as one person sees it: a held format is left out for customers and marked for admins. */
+export function configFor<T extends { formats: Array<{ id: string }> }>(cfg: T, admin: boolean, env: Env = process.env): T {
+  const held = heldFormats(env);
+  return { ...cfg, formats: cfg.formats.filter((f) => admin || !held.has(f.id)).map((f) => (held.has(f.id) ? { ...f, held: true } : f)) };
+}
+
 /** The price shown on the key: the Short's cost at the margin floor. The idea is screened here, before the price. */
 export async function quoteShorts(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env; deps?: ShortsDeps }) {
   const env = o.env ?? process.env, deps: ShortsDeps = { env, ...(o.deps ?? {}) };
@@ -66,6 +76,7 @@ export async function quoteShorts(sb: SupabaseClient, u: string, raw: any, plans
     previous = pj.id; inherited = pj.options.shorts.character;
   }
   const input = checkInput(raw, inherited);
+  if (!o.admin && heldFormats(env).has(input.format)) throw new ShortsError("shorts_format_held", `${formatOf(input.format)!.name} is not open yet. Pick another format.`, 404);
   await screenIdea(deps, input, u);
   const f = formatOf(input.format)!, e = ENGINES[input.speed];
   const usd = shortsUsd(input.seconds, { speed: input.speed, newCharacter: !!input.character && !previous });
@@ -277,9 +288,10 @@ export function registerShorts(app: Express, sbFn: () => SupabaseClient, deps: S
     try {
       const u = req.auth && "user_id" in req.auth ? req.auth.user_id : null; if (!u) return res.status(401).json({ error: "unauthorized" });
       if (!shortsEnabled(env)) return res.status(503).json({ error: "tool_not_open", detail: "Shorts Studio is not switched on yet" });
-      if (!shortsOpen(env) && !(await (await import("./studio-admin-auth.js")).isStudioAdmin(req, sbFn(), env))) return res.status(503).json({ error: "tool_not_open", detail: "Shorts Studio opens soon" });
+      const admin = await (await import("./studio-admin-auth.js")).isStudioAdmin(req, sbFn(), env);
+      if (!shortsOpen(env) && !admin) return res.status(503).json({ error: "tool_not_open", detail: "Shorts Studio opens soon" });
       const { PLANS } = await import("./studio.js");
-      res.json({ ...shortsConfig(creditValueFloor(PLANS)), open: shortsOpen(env) });
+      res.json({ ...configFor(shortsConfig(creditValueFloor(PLANS)), admin, env), open: shortsOpen(env) });
     } catch (e: any) { deps.log?.(`[shorts] route ${String(e?.message ?? e).slice(0, 200)}`); res.status(500).json({ error: "internal_error" }); }
   });
 }

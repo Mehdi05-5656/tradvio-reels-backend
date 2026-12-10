@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
-import { MAX_REFUSALS, NOT_RIGHT, SHORTS_ENDPOINT, quoteShorts, runShortsJob, shortsEnabled, shortsOpen } from "../src/studio-shorts-run.js";
+import { MAX_REFUSALS, NOT_RIGHT, SHORTS_ENDPOINT, configFor, heldFormats, quoteShorts, runShortsJob, shortsEnabled, shortsOpen } from "../src/studio-shorts-run.js";
 import { forgetScreens, type ShortsPlan } from "../src/studio-shorts.js";
 
 // Starter $29 for 1,000 credits; Studio yearly sets the floor a credit earns
@@ -67,6 +67,21 @@ test("switches: off without the flag or a key; admins only until open", () => {
   assert.equal(shortsEnabled({}), false); assert.equal(shortsEnabled({ STUDIO_SHORTS_ENABLED: "true", HIGGSFIELD_API_KEY: "h" }), false);
   assert.equal(shortsEnabled(ENV), true); assert.equal(shortsOpen(ENV), false); assert.equal(shortsOpen({ ...ENV, STUDIO_SHORTS_OPEN: "true" }), true);
   assert.equal(shortsOpen({ STUDIO_SHORTS_OPEN: "true" }), false, "open means nothing while it is off");
+});
+
+test("a held format (Doorbell camera): customers cannot quote it or see it, admins can; the setting releases it", async () => {
+  forgetScreens();
+  const { sb } = fakeSb(), s = screenOk();
+  const OPEN = { ...ENV, STUDIO_SHORTS_OPEN: "true" }, DOOR = { format: "doorbell_camera", idea: "A goose brings a flower to the front door" };
+  assert.deepEqual([...heldFormats({})], ["doorbell_camera"]); assert.equal(heldFormats({ STUDIO_SHORTS_HELD: "" }).size, 0);
+  await assert.rejects(quoteShorts(sb, "u1", DOOR, PLANS, { admin: false, env: OPEN, deps: { fetch: s.fetch } }), (e: any) => e.code === "shorts_format_held" && e.status === 404 && /Doorbell camera is not open yet/.test(e.message));
+  assert.equal(s.asked, 0, "a held format is refused before the idea is screened");
+  assert.equal((await quoteShorts(sb, "u1", DOOR, PLANS, { admin: true, env: OPEN, deps: { fetch: s.fetch } })).credits, 54);
+  assert.equal((await quoteShorts(sb, "u2", DOOR, PLANS, { admin: false, env: { ...OPEN, STUDIO_SHORTS_HELD: "" }, deps: { fetch: s.fetch } })).credits, 54);
+  const cfg = { name: "x", formats: [{ id: "animated_story" }, { id: "doorbell_camera" }, { id: "animal_moment" }] };
+  assert.deepEqual(configFor(cfg, false, OPEN).formats.map((f) => f.id), ["animated_story", "animal_moment"]);
+  assert.deepEqual(configFor(cfg, true, OPEN).formats, [{ id: "animated_story" }, { id: "doorbell_camera", held: true }, { id: "animal_moment" }]);
+  assert.equal(configFor(cfg, false, { ...OPEN, STUDIO_SHORTS_HELD: "" }).formats.length, 3);
 });
 
 test("quote: closed to everyone while off, admins while not open; the idea is screened before any price; prices from the plan", async () => {
