@@ -1,0 +1,83 @@
+// Shorts Studio, the formats (docs/shorts-studio/PLAN.md §3; owner's "Yes, build it", Dec 9 2026).
+//
+// A format is a camera genre or an animation genre, not a scene: it carries the look, the camera, the sound and the
+// shape of the story, which is why one line from the person is enough. Our own names and our own recipes: nothing here
+// is taken from another tool or channel, and no format is named after another company's product.
+//
+// Phase 1 has six. Each format is one record: what the card says, the lengths that suit it (never a free slider), what
+// the writer is told, how the video prompt opens, what sound it carries, what it never shows, and the note the person
+// gets when posting (docs/shorts-studio/RESEARCH.md §3: animated needs no AI label, realistic footage and an AI song do).
+
+export type ShortsFormatId = "animated_story" | "sing_along" | "anime" | "security_camera" | "doorbell_camera" | "animal_moment";
+
+export type ShortsFormat = {
+  id: ShortsFormatId; name: string;
+  /** the card's one line */ line: string;
+  /** animated formats may show cartoon children and take saved characters; camera formats are realistic footage */
+  kind: "animated" | "camera";
+  /** the lengths offered, in seconds; the first is the default */ lengths: number[];
+  /** one continuous take, or a short story in hard-cut shots */ shots: "one" | "story";
+  /** saved characters (a reference picture) make sense here */ characters: boolean;
+  /** the fast engine may be offered at 8 s when no saved character is used (engine test Dec 9 2026: only where it was good) */ fast: boolean;
+  /** what the person is told when posting */ label: "none" | "ai" | "ai_song";
+  /** our own overlay, drawn after the render (never by the model) */ overlay: "cctv" | "doorbell" | null;
+  /** the voices the clip should carry: none, a sung hook, or one quiet reaction from behind the camera */ speech: "none" | "sung" | "reaction";
+  /** how the video prompt opens */ look: string;
+  /** what the writer is told about this format */ recipe: string;
+  /** what the sound should be when the writer gives none */ sound: string;
+  /** ideas typed into the empty box, and what "Give me an idea" starts from */ ideas: string[];
+};
+
+export const SHORTS_FORMATS: ShortsFormat[] = [
+  { id: "animated_story", name: "Animated story", line: "A tiny film: a hero, a helper and one big moment, in feature-film 3D.",
+    kind: "animated", lengths: [15, 10], shots: "story", characters: true, fast: false, label: "none", overlay: null, speech: "none",
+    look: "Feature-film quality 3D animation for young children: glossy, rounded shapes, big expressive eyes, soft warm light, saturated colours.",
+    recipe: "A complete tiny story a small child can follow with the sound off: one hero, one helper with a single odd trait, one big harmless threat or problem. The threat is on screen, large, in the very first frame with the hero small. Then the helper arrives, then the rescue or the fix, then a sweet payoff; the last shot answers the first (the same place, the problem turned into something lovely). Calm pace: every shot at least two seconds. Nobody is hurt and nothing is scary for long.",
+    sound: "playful orchestral music, soft sound effects that match the action, happy giggles",
+    ideas: ["A fox cub is building a snowman when a giant snowball rolls down the hill", "A little turtle is late for the beach party and a hermit crab offers a ride", "A baby dragon who can only blow bubbles saves the picnic from the rain"] },
+  { id: "sing_along", name: "Sing-along", line: "A bright nursery-style clip with a short original song, every move on the beat.",
+    kind: "animated", lengths: [8, 15], shots: "one", characters: true, fast: true, label: "ai_song", overlay: null, speech: "sung",
+    look: "Bright 3D nursery-rhyme animation for toddlers: rounded shapes, pastel colours, a smiling sun in the sky.",
+    recipe: "One continuous shot with a gentle drifting camera and no cuts. One cute character does one simple repeated action, and every repeat lands exactly on the beat of the music. A short ORIGINAL song is sung by a warm, friendly voice: two lines for 8 seconds, four lines for 15, simple words a toddler can copy, a rhyme at the end of each pair. Write the song yourself: never a known nursery rhyme, tune or lyric.",
+    sound: "a cheerful original children's song with a simple clear melody",
+    ideas: ["A duckling in blue rain boots jumps in puddles", "A sleepy bear counts stars before bed", "A little train says hello to every animal it passes"] },
+  { id: "anime", name: "Anime", line: "One decisive moment in hand-drawn anime: the stare, the dash, the strike.",
+    kind: "animated", lengths: [10, 15], shots: "story", characters: true, fast: false, label: "none", overlay: null, speech: "none",
+    look: "Hand-drawn 2D Japanese anime: cel shading, bold line work, dramatic lighting, timed key poses.",
+    recipe: "One decisive moment, not a whole plot: a wide shot that sets two sides against each other, a close-up of the eyes or the hand, one burst of action with speed lines and a single impact, then the still aftermath that shows who won. Adults or creatures only; no blood, no gore. The hero keeps one unmistakable look (hair, coat, colour) in every shot.",
+    sound: "weather or wind, one deep drum hit on the impact, a clean ring of metal",
+    ideas: ["A swordswoman with a white braid faces a shadow beast on a rainy rooftop", "A courier on a hoverboard outruns a storm to deliver one letter", "An old chef catches a falling tower of plates without looking up"] },
+  { id: "security_camera", name: "Security camera", line: "A fixed camera, an ordinary place, and something that should not be on tape.",
+    kind: "camera", lengths: [8, 10], shots: "one", characters: false, fast: false, label: "ai", overlay: "cctv", speech: "none",
+    look: "Real security camera footage from a fixed camera mounted high in a corner. Slight wide-angle distortion, soft grain, a little compression noise.",
+    recipe: "One continuous take and the camera never moves. An ordinary, quiet place (a backyard, a shop after closing, a garage, a kitchen at night); then one harmless, funny or impossible thing happens, clearly, in the middle of the frame, and plays out fully before the clip ends. Animals, objects or adults seen from a distance; never a child, never a crime, never an injury. Say whether it is night (black-and-white infrared night vision) or day (washed-out colour).",
+    sound: "quiet room tone or night air, and only the sounds the action makes",
+    ideas: ["A raccoon discovers the trampoline in the backyard at night", "The office chair rolls itself to the window to watch the rain", "Two cats hold a meeting on the kitchen counter at 3 AM"] },
+  { id: "doorbell_camera", name: "Doorbell camera", line: "Something arrives on the porch, and the doorbell camera catches all of it.",
+    kind: "camera", lengths: [8, 10], shots: "one", characters: false, fast: false, label: "ai", overlay: "doorbell", speech: "none",
+    look: "Real doorbell camera footage: a fisheye wide-angle view from chest height beside a front door, looking out over a porch and a front path. Slight compression noise.",
+    recipe: "One continuous take and the camera never moves. Something walks, rolls or flies up the front path to the door, does one unexpected thing right in front of the lens (large in the frame because of the wide angle), and leaves or stays. Animals, objects, weather or adults only; never a child, never a break-in, never anyone hurt. Say whether it is night or day.",
+    sound: "outdoor air, footsteps or paws on the path, only the sounds the visitor makes",
+    ideas: ["A moose walks up, sniffs the doorbell and rings it with its nose", "A delivery drone lowers a single cupcake onto the doormat", "A family of ducks stops at the door as if waiting to be let in"] },
+  { id: "animal_moment", name: "Animal moment", line: "A wild animal caught doing something you would not believe, filmed on a phone.",
+    kind: "camera", lengths: [8, 10], shots: "one", characters: false, fast: false, label: "ai", overlay: null, speech: "reaction",
+    look: "Real handheld phone footage of wildlife, filmed from a distance and zoomed in: slightly shaky, natural light, true colours, a little zoom softness.",
+    recipe: "One continuous handheld take. A real animal, in a real place it lives, does one surprising, charming thing that is physically possible for it, clearly and for long enough to enjoy. No people in the frame. Behind the camera one adult may whisper a single short amazed reaction (four words at most, for example \"no way\").",
+    sound: "wind and birds, the animal's own sounds, the faint rustle of the person holding the phone",
+    ideas: ["A sea otter cracks a clam on its belly and offers a piece to its friend", "A red panda slides down a snowy branch on purpose, twice", "An octopus carries two coconut halves across the sand like a suitcase"] },
+];
+
+export const formatOf = (id: unknown): ShortsFormat | null => SHORTS_FORMATS.find((f) => f.id === id) ?? null;
+
+/** What the person is told beside Download (inform, never block). */
+export const LABEL_NOTE: Record<ShortsFormat["label"], string> = {
+  none: "Clearly animated, so no AI label is needed when you post it.",
+  ai: "This looks like real footage. Turn on the AI label when you post it on YouTube, TikTok or Instagram.",
+  ai_song: "The song is AI-made. Turn on the AI label when you post it on YouTube or Instagram.",
+};
+
+/** How many shots a story format gets at a length: a new framing about every three seconds, never under two. */
+export function shotRange(f: ShortsFormat, seconds: number): [number, number] {
+  if (f.shots === "one") return [1, 1];
+  return seconds >= 15 ? [4, 5] : seconds >= 10 ? [3, 4] : [2, 3];
+}

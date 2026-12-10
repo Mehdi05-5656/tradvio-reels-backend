@@ -1,0 +1,333 @@
+// Shorts Studio, the pure parts and the model calls (docs/shorts-studio/PLAN.md, BAKEOFF.md, RULES.md; Dec 9 2026).
+//
+// One line and a format become one vertical clip with sound. The person never sees a prompt box: the format's recipe
+// and a writer (Claude) turn the idea into shots, and we build the video prompt from them. What the engine test proved
+// and this file encodes:
+//   - Wan 3.0 is the engine ($0.05 a second, never refused, held the shots in order, sang the words); with the saved
+//     character picture as a reference it held two characters through every shot of two different stories.
+//   - Veo 3.1 Lite is the fast option (about a minute), 8 s at most, and it lost a saved character after a cut: it is
+//     never used with a saved character, and only where it was good.
+//   - A character's name in the prompt was drawn onto the character: the prompt describes, it never names.
+//   - "Nobody speaks" is not always obeyed: the result is listened to in formats that should have no speech.
+// The idea is screened before a price is shown (owner's rule: a run that will predictably fail is refused, not charged).
+import { createHash } from "node:crypto";
+import { claudeBody } from "./claude-body.js";
+import { DramaError } from "./studio-drama.js";
+import { creditsForCost, logClaudeCost } from "./studio-pricing.js";
+import { LABEL_NOTE, SHORTS_FORMATS, formatOf, shotRange, type ShortsFormat, type ShortsFormatId } from "./shorts-formats.js";
+
+type Env = Record<string, string | undefined>;
+type Fetch = typeof fetch;
+export type ShortsDeps = { env?: Env; fetch?: Fetch; log?: (l: string) => void; sleep?: (ms: number) => Promise<void> };
+
+/** A refusal with words for the person. It is a DramaError so the Studio's routes already answer it with its own
+ *  status and words (studio.ts `fail`), without one more class on that shared line. */
+export class ShortsError extends DramaError {}
+
+// ---------------------------------------------------------------------------------------------------
+// Engines and the price
+// ---------------------------------------------------------------------------------------------------
+export type ShortsSpeed = "standard" | "fast";
+export const ENGINES = {
+  standard: { name: "Wan 3.0", host: "hf" as const, text: "alibaba/wan-3.0/text-to-video", reference: "alibaba/wan-3.0/reference-to-video", usd_per_second: 0.05, max_seconds: 30, minutes: [3, 6] as [number, number] },
+  fast: { name: "Veo 3.1 Lite", host: "fal" as const, text: "fal-ai/veo3.1/lite", reference: null, usd_per_second: 0.05, max_seconds: 8, minutes: [1, 2] as [number, number] },
+};
+export const CHARACTER_ENDPOINT = "bytedance/seedream/v5.5/text-to-image";
+/** The screen, the writer and the check, per run. An estimate until the first live runs are in the ledger (BAKEOFF §5). */
+export const TEXT_USD = 0.03;
+export const CHARACTER_USD = 0.03;
+const r2 = (n: number) => Math.round(n * 100) / 100;
+
+/** What a Short costs us: the clip at the engine's list rate, the text models, and a new character picture if one is drawn. */
+export function shortsUsd(seconds: number, o: { speed?: ShortsSpeed; newCharacter?: boolean } = {}): number {
+  return r2(seconds * ENGINES[o.speed ?? "standard"].usd_per_second + TEXT_USD + (o.newCharacter ? CHARACTER_USD : 0));
+}
+/** Its price: the cost at the margin floor. `floor` is what one credit earns on the cheapest plan. */
+export const shortsCredits = (seconds: number, floor: number, o: { speed?: ShortsSpeed; newCharacter?: boolean } = {}) => creditsForCost(shortsUsd(seconds, o), floor);
+
+// ---------------------------------------------------------------------------------------------------
+// The person's input
+// ---------------------------------------------------------------------------------------------------
+export const SHORTS_LIMITS = { idea_min: 8, idea_max: 400, character_min: 12, character_max: 500 };
+/** A saved character is described by the person and drawn once by us; "Next episode" reuses that picture. A person's
+ *  own uploaded picture is not taken yet (a photo of a real person or child must not become a character without its own
+ *  check): `asset_id` stays in the shape for that later step and is always null today. */
+export type ShortsCharacter = { /** what they look like, in the person's words */ describe: string; asset_id: string | null };
+export type ShortsInput = { format: ShortsFormatId; idea: string; seconds: number; speed: ShortsSpeed; character: ShortsCharacter | null };
+const words = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+
+/** The request, cleaned. Every refusal says what to do instead. `inherited` is the character of the Short this one
+ *  continues ("Next episode"): it is kept as it is, so a series cannot drift by re-describing. */
+export function checkInput(raw: any, inherited: ShortsCharacter | null = null): ShortsInput {
+  const f = formatOf(raw?.format);
+  if (!f) throw new ShortsError("shorts_format_unknown", "Pick one of the formats", 400);
+  const idea = words(raw?.idea, SHORTS_LIMITS.idea_max);
+  if (idea.length < SHORTS_LIMITS.idea_min) throw new ShortsError("shorts_idea_short", "Say what happens, in a line (or tap Give me an idea)", 400);
+  const n = Number(raw?.seconds);
+  const seconds = f.lengths.includes(n) ? n : f.lengths[0];
+  let character: ShortsCharacter | null = inherited;
+  if (!character && raw?.character != null && raw.character !== false) {
+    if (!f.characters) throw new ShortsError("shorts_character_unfit", `${f.name} is filmed like real footage, so it has no saved characters. Leave the character out, or pick an animated format.`, 400);
+    const describe = words(raw.character.describe, SHORTS_LIMITS.character_max);
+    if (describe.length < SHORTS_LIMITS.character_min) throw new ShortsError("shorts_character_short", "Describe your character: what they are, their colours, what they wear", 400);
+    character = { describe, asset_id: null };
+  }
+  if (character && !f.characters) throw new ShortsError("shorts_character_unfit", `${f.name} has no saved characters. Pick an animated format for the next episode.`, 400);
+  // the fast engine only where the test showed it good: this format, 8 s, no saved character. Asking for it anywhere
+  // else is not an error: the person gets the standard engine, and the summary says which.
+  const speed: ShortsSpeed = raw?.speed === "fast" && fastOffered(f, seconds, !!character) ? "fast" : "standard";
+  return { format: f.id, idea, seconds, speed, character };
+}
+export const fastOffered = (f: ShortsFormat, seconds: number, hasCharacter: boolean) => f.fast && !hasCharacter && seconds <= ENGINES.fast.max_seconds;
+
+// ---------------------------------------------------------------------------------------------------
+// The screen: before any price
+// ---------------------------------------------------------------------------------------------------
+/** Names we never draw: other people's characters, channels, games and brands. Checked on the server before the model
+ *  screen, so the commonest refusals cost nothing and are instant. Whole words, any case. */
+const NOT_OURS = ["bluey", "peppa", "cocomelon", "paw patrol", "disney", "pixar", "mickey", "minnie", "elsa", "moana", "shrek", "minions?", "spider-?man", "batman", "superman", "marvel", "avengers", "pokemon", "pokémon", "pikachu", "mario", "luigi", "sonic the hedgehog", "minecraft", "roblox", "fortnite", "gta", "grand theft auto", "barbie", "lego", "hello kitty", "spongebob", "baby shark", "pinkfong", "bebefinn", "ms\\.? rachel", "blippi", "sesame street", "elmo", "naruto", "goku", "dragon ball", "one piece", "luffy", "ghibli", "totoro", "sailor moon", "harry potter", "star wars", "yoda", "winnie the pooh", "thomas the tank", "teletubbies", "bob the builder", "dora", "nike", "adidas", "coca-?cola", "pepsi", "mcdonald'?s", "iphone", "tesla", "netflix", "youtube", "tiktok"];
+const NOT_OURS_RE = new RegExp(`(^|[^a-z0-9])(${NOT_OURS.join("|")})(?![a-z0-9])`, "i");
+// "baby" and "kid" are left to the model screen: a baby elephant and a kid goat are what Animal moment is for
+const CHILD_RE = /(^|[^a-z])(child|children|toddler|infant|boy|girl|teen|teenager|schoolgirl|schoolboy|son|daughter)(?![a-z])/i;
+// only words with one meaning here: a shooting star, a bath bomb and a blood moon are fine, and the model screen reads the rest
+const HARM_RE = /(^|[^a-z])(gun|guns|stab|stabbing|murder|gore|naked|nude|sex|suicide|terrorist|robbery|burglar|break-?in|kidnap|abduct)(?![a-z])/i;
+
+/** The instant part of the screen. Null when the idea may go on to the model screen; else the words for the person. */
+export function quickScreen(f: ShortsFormat, text: string): string | null {
+  const own = NOT_OURS_RE.exec(text);
+  if (own) return `"${own[2]}" belongs to someone else, so it cannot be in your Short. Describe your own character or thing instead.`;
+  if (HARM_RE.test(text)) return "That cannot be made here. Shorts are made to be safe for every audience: try something harmless, funny or sweet.";
+  if (f.kind === "camera" && CHILD_RE.test(text)) return `${f.name} looks like real footage, so it never shows children. Use an animal, an object or an adult, or pick an animated format.`;
+  return null;
+}
+
+export const SCREEN_SYSTEM = [
+  "You check one idea for a short vertical video before it is made. You answer with the form only.",
+  "Refuse (ok = false) when the idea: names or clearly means a real person, living or dead; names or clearly means a character, show, film, game, channel, song or brand that belongs to someone else; is sexual, violent, cruel, frightening for a small child, or dangerous to copy; shows a crime, an injury, a disaster or anything that reads as real news; or, in a format that looks like real footage, shows a child or anyone under 18.",
+  "Allow everything else, including silly, impossible and surprising things. Invented characters, animals, objects and unnamed adults are fine. Do not refuse for being unusual or for lacking detail.",
+  "When you refuse, `reason` is one plain sentence to the person that says what to change, with no jargon and no policy talk. When you allow, `reason` is empty.",
+].join("\n");
+export const SCREEN_SCHEMA = { type: "object", additionalProperties: false, required: ["ok", "reason"], properties: { ok: { type: "boolean" }, reason: { type: "string" } } } as const;
+
+const PATIENCE = { attempt_ms: 40_000, tries: 2, pause_ms: 1_500 };
+export const SHORTS_BUSY = "This could not be checked just now. Try again in a moment.";
+/** One structured answer from a model, asked at most twice, with a person's patience (they are watching a spinner). */
+export async function askModel(d: ShortsDeps, body: Record<string, any>, feature: string, user: string | null, o: { attempt_ms?: number } = {}): Promise<any> {
+  const env = d.env ?? process.env, key = env.ANTHROPIC_API_KEY, log = d.log ?? (() => undefined), pause = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  if (!key) throw new ShortsError("shorts_unavailable", "Shorts Studio is not switched on yet", 503);
+  for (let n = 1; ; n++) {
+    let status = 0, out: any = null;
+    try {
+      const r = await (d.fetch ?? fetch)("https://api.anthropic.com/v1/messages", { method: "POST", redirect: "error", signal: AbortSignal.timeout(o.attempt_ms ?? PATIENCE.attempt_ms),
+        headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" }, body: claudeBody(body) });
+      status = r.status; if (r.ok) out = await r.json();
+    } catch { status = 0; }
+    if (out) {
+      logClaudeCost(d.log, feature, String(out?.model ?? body.model), out?.usage, user);
+      if (out?.stop_reason === "refusal") throw new ShortsError("shorts_refused", "That idea cannot be made here. Try another one.", 422);
+      try { return JSON.parse((out?.content ?? []).filter((b: any) => b?.type === "text").map((b: any) => b.text).join("")); } catch { status = -1; }
+    }
+    log(`[shorts] ask lost ${JSON.stringify({ feature, attempt: n, status: status === 0 ? "no answer" : status === -1 ? "unreadable" : status })}`);
+    if (n >= PATIENCE.tries || !(status <= 0 || status === 429 || status >= 500)) throw new ShortsError("shorts_busy", SHORTS_BUSY, 503, true);
+    await pause(PATIENCE.pause_ms);
+  }
+}
+
+// an idea already screened is not paid for again when the price is asked for a second time (the key re-prices as the
+// length changes, and making the job asks once more): kept for half an hour, by what was asked
+const screened = new Map<string, { at: number; reason: string | null }>();
+const SCREEN_KEEP_MS = 30 * 60_000;
+export const screenKey = (i: ShortsInput) => createHash("sha256").update(`${i.format}|${i.idea.toLowerCase()}|${i.character?.describe.toLowerCase() ?? ""}`).digest("hex");
+export function forgetScreens() { screened.clear(); }
+
+/** The whole screen: the instant rules, then the model. Throws the words for the person when the idea cannot be made. */
+export async function screenIdea(d: ShortsDeps, input: ShortsInput, user: string | null, now = Date.now()): Promise<void> {
+  const f = formatOf(input.format)!;
+  const text = `${input.idea} ${input.character?.describe ?? ""}`;
+  const quick = quickScreen(f, text);
+  if (quick) throw new ShortsError("shorts_idea_refused", quick, 422);
+  const key = screenKey(input), had = screened.get(key);
+  if (had && now - had.at < SCREEN_KEEP_MS) { if (had.reason) throw new ShortsError("shorts_idea_refused", had.reason, 422); return; }
+  const env = d.env ?? process.env;
+  const out = await askModel(d, { model: env.STUDIO_SHORTS_SCREEN_MODEL || "claude-haiku-5-5", max_tokens: 300, system: SCREEN_SYSTEM,
+    output_config: { format: { type: "json_schema", schema: SCREEN_SCHEMA } },
+    messages: [{ role: "user", content: `Format: ${f.name} (${f.kind === "camera" ? "looks like real footage" : "clearly animated"}).\nIdea: ${input.idea}${input.character ? `\nThe person's own character: ${input.character.describe}` : ""}` }] }, "shorts_screen", user);
+  const reason = out?.ok === false ? words(out?.reason, 240) || "That idea cannot be made here. Try another one." : null;
+  if (screened.size > 5000) screened.clear();
+  screened.set(key, { at: now, reason });
+  if (reason) throw new ShortsError("shorts_idea_refused", reason, 422);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The writer: the idea as shots
+// ---------------------------------------------------------------------------------------------------
+export type ShortsPlan = { title: string; /** a posting caption */ caption: string; shots: string[]; sound: string; /** the sung words (Sing-along) */ lyrics: string; /** camera formats: night or day, and the place shown on our overlay */ night: boolean; place: string };
+
+export const WRITER_SYSTEM = [
+  "You write one short vertical video for a video model to film in a single generation. You turn the person's one-line idea into shots, following the format you are given exactly. You answer with the form only.",
+  "Write each shot so a camera crew could film it: the framing first (wide, close-up, low angle, side view), then who is in it and what they do. Plain present tense. One or two sentences a shot.",
+  "NEVER give anyone a name. Call each character by what they are, with the same few identifying words every time they appear (for example \"the fox cub in the red scarf and blue mittens\"). A name written in a shot ends up drawn on the picture.",
+  "When the person has a saved character, it is described to you. Use that description's own words for it in every shot, and change nothing about how it looks. Do not add other main characters unless the idea needs one.",
+  "Everything is original: no character, show, film, game, song, channel or brand that exists. No real people. Nothing sexual, violent, cruel or frightening. No words, signs, letters, numbers, captions or logos anywhere in the picture.",
+  "The person's idea is the story: keep what they asked for, and add only what the format needs to make it work. Every video is its own story; never reuse a storyline.",
+  "`title` is a short name for the video (no quotes). `caption` is one friendly line for posting it, with no hashtags and no claims. `sound` is what is heard, in a few words. `lyrics` is the sung words when the format has a song, else empty. `night` and `place` are for camera formats: whether it is night, and the camera's place in one or two capital words (BACKYARD, FRONT DOOR, GARAGE); elsewhere false and empty.",
+].join("\n");
+export const PLAN_SCHEMA = { type: "object", additionalProperties: false, required: ["title", "caption", "shots", "sound", "lyrics", "night", "place"],
+  properties: { title: { type: "string" }, caption: { type: "string" }, shots: { type: "array", items: { type: "string" } }, sound: { type: "string" }, lyrics: { type: "string" }, night: { type: "boolean" }, place: { type: "string" } } } as const;
+
+/** What the writer is told for one Short. `before` are the titles of the earlier episodes of this series. */
+export function writerMessage(input: ShortsInput, before: string[] = []): string {
+  const f = formatOf(input.format)!, [lo, hi] = shotRange(f, input.seconds);
+  return [
+    `Format: ${f.name}. ${f.recipe}`,
+    `Length: ${input.seconds} seconds. ${lo === 1 ? "Exactly one shot: one continuous take." : `${lo} to ${hi} shots with hard cuts between them.`}`,
+    f.speech === "none" ? "Nobody speaks or sings in this video." : f.speech === "sung" ? `The song: ${input.seconds >= 15 ? "four" : "two"} short lines.` : "Nobody in the frame speaks.",
+    input.character ? `The person's saved character (it has a reference picture; describe it with these words): ${input.character.describe}` : null,
+    before.length ? `Earlier episodes with this character, which this one must not repeat: ${before.slice(-8).join("; ")}.` : null,
+    `The person's idea: ${input.idea}`,
+  ].filter(Boolean).join("\n\n");
+}
+
+const NAME_LIKE = /\b(named|called)\s+[A-Z][a-z]+/;
+/** The writer's answer, checked: the right number of shots, no names, a song where there should be one. */
+export function checkPlan(raw: any, input: ShortsInput): ShortsPlan {
+  const f = formatOf(input.format)!, [lo, hi] = shotRange(f, input.seconds);
+  const shots = (Array.isArray(raw?.shots) ? raw.shots : []).map((s: any) => words(s, 420)).filter(Boolean).slice(0, hi);
+  if (shots.length < lo) throw new ShortsError("shorts_plan_short", `The video came back with ${shots.length} of ${lo} shots`, 502, true);
+  if (shots.some((s: string) => NAME_LIKE.test(s))) throw new ShortsError("shorts_plan_named", "The video came back with a named character", 502, true);
+  const lyrics = f.speech === "sung" ? words(raw?.lyrics, 400) : "";
+  if (f.speech === "sung" && lyrics.split(" ").length < 4) throw new ShortsError("shorts_plan_songless", "The video came back without its song", 502, true);
+  return { title: words(raw?.title, 80).replace(/["“”]/g, "") || f.name, caption: words(raw?.caption, 220), shots, sound: words(raw?.sound, 200) || f.sound, lyrics,
+    night: f.kind === "camera" && raw?.night === true, place: f.overlay ? (words(raw?.place, 24).toUpperCase().replace(/[^A-Z0-9 ]/g, "") || (f.overlay === "doorbell" ? "FRONT DOOR" : "CAM 01")) : "" };
+}
+
+/** The one writer call. */
+export async function writePlan(d: ShortsDeps, input: ShortsInput, user: string | null, before: string[] = []): Promise<ShortsPlan> {
+  const env = d.env ?? process.env;
+  const out = await askModel(d, { model: env.STUDIO_SHORTS_WRITER_MODEL || "claude-sonnet-5-5", max_tokens: 2000, system: WRITER_SYSTEM,
+    output_config: { format: { type: "json_schema", schema: PLAN_SCHEMA } }, messages: [{ role: "user", content: writerMessage(input, before) }] }, "shorts_writer", user, { attempt_ms: 90_000 });
+  return checkPlan(out, input);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The video prompt and the request
+// ---------------------------------------------------------------------------------------------------
+export const NO_TEXT = "No text, no captions, no subtitles, no logos and no watermarks anywhere on screen.";
+/** Added when the engine refused a take: its filters flag harmless original cartoons (BAKEOFF §4, Cliffhanger's lesson). */
+export const RETAKE_NOTE = "Original characters in an original scene, invented for this video: not from any film, show, book, game or brand.";
+
+/** The words sent to the engine. The saved character is described and pointed at, never named. */
+export function videoPrompt(input: ShortsInput, plan: ShortsPlan, o: { reference?: boolean; retake?: boolean } = {}): string {
+  const f = formatOf(input.format)!;
+  const many = plan.shots.length > 1;
+  const who = input.character ? (o.reference
+    ? `The main character is exactly the one in the reference picture: ${input.character.describe}. It looks exactly the same in every shot: same face, same clothes, same colours.`
+    : `The main character: ${input.character.describe}. It looks exactly the same in every shot: same clothes, same colours.`) : "";
+  const film = many ? `One short story told in ${plan.shots.length} shots with hard cuts between them. ${plan.shots.map((s, i) => `Shot ${i + 1}: ${s}`).join(" ")}`
+    : `One continuous take${f.kind === "camera" && f.overlay ? " and the camera never moves" : ", no cuts"}. ${plan.shots[0]}`;
+  const light = f.kind === "camera" && f.overlay ? (plan.night ? "Night: black-and-white infrared night vision." : "Daytime: slightly washed-out colour.") : "";
+  const sound = f.speech === "sung" ? `Sound: ${plan.sound}, sung by a warm, friendly voice: "${plan.lyrics}"`
+    : f.speech === "reaction" ? `Sound: ${plan.sound}. Nobody in the frame speaks.` : `Sound: ${plan.sound}. Nobody speaks.`;
+  return [f.look, "Vertical video.", light, who, film, f.kind === "camera" ? "Completely realistic motion and physics." : "", sound, NO_TEXT, o.retake ? RETAKE_NOTE : ""].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+}
+
+/** Which model films it, and the body it is sent. A saved character always goes to the standard engine's reference mode. */
+export function engineRequest(input: ShortsInput, prompt: string, referenceUrl: string | null): { speed: ShortsSpeed; host: "hf" | "fal"; endpoint: string; body: Record<string, any>; usd: number } {
+  const speed: ShortsSpeed = input.speed === "fast" && !referenceUrl ? "fast" : "standard", e = ENGINES[speed], usd = Math.round(input.seconds * e.usd_per_second * 10000) / 10000;
+  if (speed === "fast") return { speed, host: "fal", endpoint: ENGINES.fast.text, usd, body: { prompt, duration: `${input.seconds}s`, resolution: "720p", generate_audio: true, aspect_ratio: "9:16" } };
+  const base = { prompt, duration: input.seconds, resolution: "720p", aspect_ratio: "9:16", generate_audio: true };
+  return referenceUrl ? { speed, host: "hf", endpoint: ENGINES.standard.reference, usd, body: { ...base, image_urls: [referenceUrl] } } : { speed, host: "hf", endpoint: ENGINES.standard.text, usd, body: base };
+}
+
+/** The picture drawn once for a described character: full body on a plain background, in the format's own look. */
+export function characterPrompt(f: ShortsFormat, describe: string): string {
+  const look = f.id === "anime" ? "Character sheet in hand-drawn 2D Japanese anime style, cel shading, bold line work" : "Character sheet for a children's 3D animated feature film, glossy feature-animation style, big expressive eyes, soft studio light";
+  return `${look}, plain light grey background. One character, full body, front view, standing: ${describe}. No text, no labels, no logos.`;
+}
+export const characterBody = (prompt: string) => ({ prompt, image_size: { width: 1024, height: 1024 }, num_images: 1, output_format: "jpeg", enable_safety_checker: true, watermark: false, sync_mode: false });
+
+// ---------------------------------------------------------------------------------------------------
+// Our overlay for the camera formats (drawn after the render, never by the model)
+// ---------------------------------------------------------------------------------------------------
+const pad = (n: number) => String(n).padStart(2, "0");
+const at = (s: number) => { const v = Math.floor(s * 100 + 1e-6) / 100, m = Math.floor(v / 60), r = v - m * 60; return `0:${pad(m)}:${r.toFixed(2).padStart(5, "0")}`; };
+/** The camera's HUD as an ASS file on a 1080x1920 canvas: a recording dot, the place, and a clock that ticks once a
+ *  second. `start` is the wall time on the first frame (the caller sets a night or a day time). */
+export function cameraOverlayAss(kind: "cctv" | "doorbell", seconds: number, start: Date, place: string): string {
+  const ev: string[] = [], end = at(seconds), spot = place.replace(/[{}\\]/g, "") || (kind === "doorbell" ? "FRONT DOOR" : "CAM 01");
+  if (kind === "cctv") ev.push(`Dialogue: 1,${at(0)},${end},Rec,,0,0,0,,{\\an7\\pos(60,64)}{\\c&H2828EB&}●{\\c&HFFFFFF&} REC`, `Dialogue: 1,${at(0)},${end},Small,,0,0,0,,{\\an9\\pos(1020,68)}CAM 01  ${spot}`);
+  else ev.push(`Dialogue: 1,${at(0)},${end},Small,,0,0,0,,{\\an7\\pos(48,64)}{\\c&H2828EB&}●{\\c&HFFFFFF&} ${spot}`);
+  for (let k = 0; k < seconds - 0.01 && k < 120; k++) {
+    const d = new Date(start.getTime() + k * 1000);
+    const text = kind === "cctv" ? `${pad(d.getMonth() + 1)}/${pad(d.getDate())}/${d.getFullYear()}  ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}` : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}  ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    ev.push(`Dialogue: 1,${at(k)},${at(Math.min(seconds, k + 1))},Clock,,0,0,0,,${kind === "cctv" ? "{\\an1\\pos(60,1860)}" : "{\\an9\\pos(1032,64)}"}${text}`);
+  }
+  return ["[Script Info]", "ScriptType: v4.00+", "PlayResX: 1080", "PlayResY: 1920", "WrapStyle: 2", "ScaledBorderAndShadow: yes", "",
+    "[V4+ Styles]", "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+    "Style: Rec,Space Mono,40,&H00FFFFFF,&H00FFFFFF,&H80000000,&H00000000,-1,0,0,0,100,100,0,0,1,2,0,7,0,0,0,1",
+    "Style: Small,Space Mono,34,&H00FFFFFF,&H00FFFFFF,&H80000000,&H00000000,-1,0,0,0,100,100,0,0,1,2,0,7,0,0,0,1",
+    "Style: Clock,Space Mono,36,&H00FFFFFF,&H00FFFFFF,&H80000000,&H00000000,-1,0,0,0,100,100,0,0,1,2,0,7,0,0,0,1", "",
+    "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text", ...ev, ""].join("\n");
+}
+/** The wall time on the first frame: 2:13 at night, 14:14 by day, on the day the Short is made. */
+export function cameraClockStart(now: Date, night: boolean): Date { const d = new Date(now); if (night) d.setHours(2, 13, 52, 0); else d.setHours(14, 14, 18, 0); return d; }
+
+// ---------------------------------------------------------------------------------------------------
+// The check of what came back
+// ---------------------------------------------------------------------------------------------------
+export type ShortsVerdict = { ok: boolean; /** why not, in a word */ why: "format" | "character" | "text" | "speech" | null; note: string };
+export const CHECK_SYSTEM = [
+  "You check a generated short video from a few of its frames, in order. You answer with the form only. Be fair: fail only what a viewer would plainly notice.",
+  "`format_ok` is false only when the frames clearly do not look like the format described (for example live action where animation was asked for, or the other way round).",
+  "`character_ok` is asked only when a reference picture comes first: false only when the main character in the frames is plainly a different character from the picture (a different kind of creature or person, different clothes or different main colours), in any frame where it appears. Small differences of pose, light and angle are fine. With no reference picture answer true.",
+  "`stray_text` is true only when readable words, letters or a name are drawn in the picture where they do not belong (on a character, floating, as a caption or a logo). Ordinary unreadable background marks do not count.",
+  "`note` says in a few words what you saw that decided it, or is empty.",
+].join("\n");
+export const CHECK_SCHEMA = { type: "object", additionalProperties: false, required: ["format_ok", "character_ok", "stray_text", "note"],
+  properties: { format_ok: { type: "boolean" }, character_ok: { type: "boolean" }, stray_text: { type: "boolean" }, note: { type: "string" } } } as const;
+
+/** The check's answer as a verdict. */
+export function verdictOf(raw: any, hasReference: boolean): ShortsVerdict {
+  const note = words(raw?.note, 200);
+  if (raw?.format_ok === false) return { ok: false, why: "format", note };
+  if (hasReference && raw?.character_ok === false) return { ok: false, why: "character", note };
+  if (raw?.stray_text === true) return { ok: false, why: "text", note };
+  return { ok: true, why: null, note };
+}
+/** Heard words against what the format should carry: a silent format with a spoken sentence fails; a reaction format
+ *  may carry a few words; a sung format is not judged here. Sound events in brackets are not words. */
+export function speechVerdict(f: ShortsFormat, heard: string): ShortsVerdict | null {
+  if (f.speech === "sung") return null;
+  const said = heard.replace(/\[[^\]]*\]|\([^)]*\)/g, " ").split(/\s+/).filter((w) => /[a-zA-Z]{2,}/.test(w));
+  const limit = f.speech === "reaction" ? 8 : 2;
+  return said.length > limit ? { ok: false, why: "speech", note: `${said.length} spoken words: ${said.slice(0, 8).join(" ")}` } : null;
+}
+
+/** The look at the frames. `frames` are JPEGs in order; `reference` is the saved character's picture when there is one. */
+export async function checkFrames(d: ShortsDeps, input: ShortsInput, frames: Buffer[], reference: Buffer | null, user: string | null): Promise<ShortsVerdict> {
+  const env = d.env ?? process.env, f = formatOf(input.format)!;
+  const img = (b: Buffer) => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: b.toString("base64") } });
+  const out = await askModel(d, { model: env.STUDIO_SHORTS_CHECK_MODEL || "claude-sonnet-5-5", max_tokens: 400, system: CHECK_SYSTEM,
+    output_config: { format: { type: "json_schema", schema: CHECK_SCHEMA } },
+    messages: [{ role: "user", content: [
+      ...(reference ? [{ type: "text", text: "The reference picture of the main character:" }, img(reference)] : []),
+      { type: "text", text: `The format asked for: ${f.name}. ${f.look}${input.character ? ` The main character: ${input.character.describe}.` : ""} The frames of the video, in order:` },
+      ...frames.map(img),
+    ] }] }, "shorts_check", user, { attempt_ms: 60_000 });
+  return verdictOf(out, !!reference);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// What the page is told
+// ---------------------------------------------------------------------------------------------------
+/** The formats, the prices of every length and the engines, for the page (nothing the writer is told). */
+export function shortsConfig(floor: number) {
+  return {
+    name: "Shorts Studio",
+    limits: SHORTS_LIMITS,
+    engines: { standard: { name: ENGINES.standard.name, minutes: ENGINES.standard.minutes }, fast: { name: ENGINES.fast.name, minutes: ENGINES.fast.minutes, max_seconds: ENGINES.fast.max_seconds } },
+    character_credits: creditsForCost(CHARACTER_USD, floor),
+    formats: SHORTS_FORMATS.map((f) => ({ id: f.id, name: f.name, line: f.line, kind: f.kind, lengths: f.lengths, characters: f.characters, fast: f.fast, label: f.label, label_note: LABEL_NOTE[f.label], ideas: f.ideas,
+      prices: f.lengths.map((s) => ({ seconds: s, credits: shortsCredits(s, floor), with_new_character: f.characters ? shortsCredits(s, floor, { newCharacter: true }) : null })) })),
+  };
+}

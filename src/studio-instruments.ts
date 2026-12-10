@@ -36,6 +36,7 @@ import { checkShopFaces } from "./studio-shop-reference.js";
 import { addHookVoice, hookStillRecipe, restoreHookVoice, withHookRecipe } from "./studio-hooks.js";
 import { runAdJob } from "./studio-ads.js";
 import { runDramaJob } from "./studio-drama-run.js";
+import { runShortsJob } from "./studio-shorts-run.js";
 import { runDramaJoinJob, runDramaSceneJob } from "./studio-drama-studio.js";
 import { runClipHookJob } from "./studio-clip-hook.js";
 
@@ -495,6 +496,7 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
     if (o.drama_join) return await runDramaJoinJob(sb, deps, job, { renew: (p) => renew(sb, job, p), fail, hf: (path, init) => hf(deps, path, init) });
     if (o.clip_hook) return await runClipHookJob(sb, deps as any, job, { renew: (p) => renew(sb, job, p), fail, hf: (path, init) => hf(deps, path, init) }); // clip hooks (studio-clip-hook.ts)
     if (o.clip_hook_pack) return await (await import("./studio-clip-hook-run.js")).runClipHookPack(sb, deps as any, job, { renew: (p) => renew(sb, job, p), fail, hf: (path, init) => hf(deps, path, init) }); // a run's hooks (studio-clip-hook-run.ts)
+    if (o.shorts) return await runShortsJob(sb, deps as any, job, { renew: (p) => renew(sb, job, p), fail, hf: (path, init) => hf(deps, path, init) }); // a Short (studio-shorts-run.ts)
     const inst = allInstruments().find((m) => m.id === o.endpoint || apiPath(m) === o.endpoint) ?? null;
     if (!inst) throw new RecastError("instrument_unknown");
     if (inst.provider === "elevenlabs") return await runElevenJob(sb, deps, job, inst);
