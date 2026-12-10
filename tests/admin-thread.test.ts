@@ -6,7 +6,7 @@ import express from "express";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ADMIN_READ, adminAnswerer, computeAdmin, jobCost, loadAdminData, paymentsFrom, registerStudioAdmin, stripeFee, type AdminData } from "../src/studio-admin.js";
+import { ADMIN_READ, adminAnswerer, computeAdmin, gate, jobCost, loadAdminData, paymentsFrom, registerStudioAdmin, stripeFee, type AdminData } from "../src/studio-admin.js";
 import { adminThread } from "../src/admin-thread.js";
 import { clearAdminCacheForTests } from "../src/studio-admin-auth.js";
 
@@ -164,29 +164,88 @@ test("the routes pass the thread's answer on as it is: JSON for the numbers and 
   } finally { srv.close(); }
 });
 
-// a stand-in database: each table's rows, served in the pages the read asks for
-const fakeDb = (tables: Record<string, any[]>, users: any[]) => ({
-  auth: { admin: { listUsers: async ({ page, perPage }: any) => ({ data: { users: users.slice((page - 1) * perPage, page * perPage) } }) } },
-  from: (t: string) => { const q: any = { select: () => q, order: () => q, in: () => q, not: () => q, range: async (from: number, to: number) => ({ data: (tables[t] ?? []).slice(from, to + 1), error: null }) }; return q; },
-}) as any;
+// a stand-in database: each table's rows, filtered, put in order and served in the pages the read asks for, each ask
+// taking a moment; it counts the asks and how many were in flight at once. A table set to null is "not there yet".
+type Asks = { now: number; most: number; n: number };
+const fakeDb = (tables: Record<string, any[] | null>, users: any[], asks: Asks = { now: 0, most: 0, n: 0 }) => {
+  const ask = async <T>(f: () => T): Promise<T> => { asks.n++; asks.most = Math.max(asks.most, ++asks.now); await new Promise((r) => setTimeout(r, 2)); asks.now--; return f(); };
+  return {
+    auth: { admin: { listUsers: ({ page, perPage }: any) => ask(() => ({ data: { users: users.slice((page - 1) * perPage, page * perPage) } })) } },
+    from: (t: string) => {
+      const keep: Array<(r: any) => boolean> = [], by: string[] = []; let top: number | null = null;
+      const rows = () => {
+        if (tables[t] === null) return { data: null, error: { message: `relation "public.${t}" does not exist` } };
+        const out = (tables[t] ?? []).filter((r) => keep.every((k) => k(r)));
+        if (by.length) out.sort((a, b) => { for (const c of by) { if (a[c] < b[c]) return -1; if (a[c] > b[c]) return 1; } return 0; });
+        return { data: out, error: null };
+      };
+      const q: any = {
+        select: () => q, in: () => q, not: () => q,
+        order: (c: string) => { by.push(c); return q; }, limit: (n: number) => { top = n; return q; },
+        gte: (c: string, v: string) => { keep.push((r) => r[c] >= v); return q; }, lt: (c: string, v: string) => { keep.push((r) => r[c] < v); return q; },
+        range: (from: number, to: number) => ask(() => { const r = rows(); return r.error ? r : { data: r.data!.slice(from, to + 1), error: null }; }),
+        then: (ok: any, bad: any) => ask(() => { const r = rows(); return r.error ? r : { data: r.data!.slice(0, top ?? undefined), error: null }; }).then(ok, bad),
+      };
+      return q;
+    },
+  } as any;
+};
+// events as the table holds them: an id each, many written at the same instant (one insert carries a batch), and the
+// ids of a batch not in the order the rows sit in
+const withIds = (events: any[]) => events.map((e, i) => ({ ...e, id: i ^ 3, created_at: events[i - (i % 7)].created_at }));
+const inOrder = (events: any[]) => [...events].sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.id - b.id));
 
 test("events are read past the 200,000th (the newest were missing from the numbers from Dec 2 to Dec 10 2026)", async () => {
   assert.ok(ADMIN_READ.events >= 2_000_000 && ADMIN_READ.sign_ups >= 200_000);
-  const d = rows(30, 4500);
-  const got = await loadAdminData(fakeDb({ studio_events: d.events, studio_jobs: d.jobs }, d.users), { events: 6000 });
+  const d = rows(30, 4500), events = withIds(d.events);
+  const got = await loadAdminData(fakeDb({ studio_events: events, studio_jobs: d.jobs }, d.users), { events: 6000 });
   assert.equal(got.events.length, 4500); assert.equal(got.users.length, 30); assert.equal(got.cut, undefined);
-  assert.equal(got.events[4499].created_at, d.events[4499].created_at, "the newest event is there");
+  assert.equal(got.events[4499].created_at, inOrder(events)[4499].created_at, "the newest event is there");
   assert.ok(!computeAdmin(got, { days: 30, includeInternal: true, now: NOW }, {}).notes.some((n) => /Not everything/.test(n)));
 });
 
 test("a read that stops at its limit is never silent: the notes say what is missing, first, and so does the log", async () => {
-  const d = rows(2500, 4500);
-  const got = await loadAdminData(fakeDb({ studio_events: d.events, studio_jobs: d.jobs }, d.users), { events: 3000, sign_ups: 2000 });
+  const d = rows(2500, 4500), events = withIds(d.events);
+  const got = await loadAdminData(fakeDb({ studio_events: events, studio_jobs: d.jobs }, d.users), { events: 3000, sign_ups: 2000 });
   assert.equal(got.events.length, 3000); assert.equal(got.users.length, 2000);
+  assert.deepEqual(got.events.map((e) => e.id), inOrder(events).slice(0, 3000).map((e) => e.id), "the oldest 3,000 are kept; the newest are the ones missing");
   assert.deepEqual(got.cut, ["sign-ups", "events (pages opened, Claude and other paid calls, emails, checkouts)"]);
   const m = computeAdmin(got, { days: 30, includeInternal: true, now: NOW }, {});
   assert.equal(m.notes[0], "Not everything is counted: the read of sign-ups and of events (pages opened, Claude and other paid calls, emails, checkouts) stopped at its limit, so the newest are missing from these numbers.");
   const lines: string[] = [];
   await adminAnswerer(async () => got, {}, { log: (l) => lines.push(l) })({ fn: "metrics", days: 30, internal: false });
   assert.match(lines[0], /; NOT READ TO THE END: sign-ups, events \(pages opened/);
+});
+
+test("the tables are read side by side, the events a day at a time, never more than six asks of the database in flight; every row once, in order", async () => {
+  // 12,000 events over 40 days, a third of them on two busy days (pages of one day are asked several at a time);
+  // 5,300 sign-ups and customers (6 pages each); an event dated tomorrow (a clock ahead of ours)
+  const d = rows(5300, 12_000), busy = ["2026-11-25", "2026-11-26"];
+  const events = withIds(d.events.map((e, i) => (i % 3 === 0 ? { ...e, created_at: `${busy[i % 2]}T${e.created_at.slice(11)}` } : e)).sort((a, b) => a.created_at.localeCompare(b.created_at)));
+  events.push({ ...events[0], id: 999_999, created_at: new Date(Date.now() + 86_400_000 + 5000).toISOString() });
+  const asks: Asks = { now: 0, most: 0, n: 0 };
+  const got = await loadAdminData(fakeDb({ studio_events: events, studio_jobs: d.jobs, studio_customers: d.customers }, d.users, asks));
+  assert.deepEqual(got.events.map((e) => e.id), inOrder(events).map((e) => e.id), "every event once, oldest first, same-instant rows by id");
+  assert.equal(got.users.length, 5300); assert.deepEqual(got.users.map((u) => u.id), d.users.map((u) => u.id));
+  assert.deepEqual(got.customers.map((c) => c.user_id), [...d.customers].sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0)).map((c) => c.user_id), "customers oldest first, each once");
+  assert.equal(got.jobs.length, 400); assert.equal(got.cut, undefined);
+  assert.equal(asks.most, 6, `six in flight at the most (${asks.most})`);
+  assert.ok(asks.n < 110, `${asks.n} asks`);
+  // one after the other this is some 95 asks of 2 ms and more; side by side it is a fraction of that
+  const same = computeAdmin(got, { days: 30, includeInternal: true, now: NOW }, {});
+  assert.equal(same.users.length, 5300);
+});
+
+test("no events yet, or no events table yet: the read is empty, not an error", async () => {
+  const d = rows(10, 5);
+  assert.deepEqual((await loadAdminData(fakeDb({ studio_events: [], studio_jobs: d.jobs }, d.users))).events, []);
+  assert.deepEqual((await loadAdminData(fakeDb({ studio_events: null, studio_jobs: d.jobs }, d.users))).events, []);
+});
+
+test("the gate: no more than its number at once, everyone gets a turn, a failure frees the place", async () => {
+  const go = gate(3); let now = 0, most = 0;
+  const work = (i: number) => go(async () => { most = Math.max(most, ++now); await new Promise((r) => setTimeout(r, 3)); now--; if (i === 4) throw new Error("this one failed"); return i; });
+  const got = await Promise.allSettled(Array.from({ length: 12 }, (_, i) => work(i)));
+  assert.equal(most, 3);
+  assert.deepEqual(got.map((x) => (x.status === "fulfilled" ? x.value : "failed")), [0, 1, 2, 3, "failed", 5, 6, 7, 8, 9, 10, 11]);
 });

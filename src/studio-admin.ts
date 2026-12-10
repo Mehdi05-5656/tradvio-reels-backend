@@ -622,61 +622,120 @@ export type AdminMetrics = ReturnType<typeof computeAdmin>;
 // ---------------------------------------------------------------------------------------------------
 // Reading the tables
 // ---------------------------------------------------------------------------------------------------
-/** Every row, a page at a time, up to `max`. A table that is not there yet reads as empty. `cut` is told when the read
- *  stopped at `max` with full pages still coming: the rows after it (the newest) are then missing. */
-async function all(q: any, page = 1000, max = 50_000, cut?: () => void): Promise<any[]> {
-  const out: any[] = [];
-  for (let from = 0; from < max; from += page) {
-    const r = await q().range(from, from + page - 1);
-    if (r.error) { if (/does not exist|relation/.test(String(r.error.message))) return out; throw r.error; }
-    out.push(...(r.data ?? []));
-    if ((r.data ?? []).length < page) return out;
+type Gate = <T>(f: () => Promise<T>) => Promise<T>;
+/** At most `n` reads of the database in flight at once. One gate is shared by a whole read of the tables, so the read
+ *  can go side by side without ever holding more of the database's attention than `n` requests (the server's other
+ *  requests go through the same database). */
+export function gate(n: number): Gate {
+  let free = Math.max(1, n); const waiting: Array<() => void> = [];
+  return async (f) => {
+    if (free > 0) free--; else await new Promise<void>((r) => waiting.push(r));
+    try { return await f(); } finally { const next = waiting.shift(); if (next) next(); else free++; }
+  };
+}
+/** Every row, in pages, up to `max`. A table that is not there yet reads as empty. `cut` is told when the read
+ *  stopped at `max` with full pages still coming: the rows after it (the newest) are then missing.
+ *  The first page is asked alone (most tables fit in it); after a full page the next `wide` pages are asked together,
+ *  through `go`, and the read ends at the first page that is not full. The rows come back in the table's order. */
+async function all(q: any, page = 1000, max = 50_000, cut?: () => void, o: { go?: Gate; wide?: number } = {}): Promise<any[]> {
+  const go: Gate = o.go ?? ((f) => f()), out: any[] = [];
+  const one = async (from: number): Promise<any[] | null> => {
+    const r: any = await go(() => q().range(from, from + page - 1));
+    if (r.error) { if (/does not exist|relation/.test(String(r.error.message))) return null; throw r.error; }
+    return r.data ?? [];
+  };
+  for (let from = 0, wide = 1; from < max; ) {
+    const starts: number[] = [];
+    for (let k = 0; k < wide && from + k * page < max; k++) starts.push(from + k * page);
+    for (const rows of await Promise.all(starts.map(one))) {
+      if (!rows) return out;
+      out.push(...rows);
+      if (rows.length < page) return out;
+    }
+    from += starts.length * page; wide = Math.max(1, o.wide ?? 1);
   }
   cut?.();
+  return out;
+}
+const DAY_MS = 86_400_000;
+/** A table that only grows, oldest first, read one UTC day of `col` at a time with the days side by side (through
+ *  `go`). WHY (Dec 10 2026): read as one list, page 250 of the events made the database walk past 250,000 rows to
+ *  hand over 1,000 (149 ms and 144,732 buffers for that one page; 256 pages one after the other were 40 of the Admin
+ *  page's 45 s). Inside one day the walk is short (7 ms for a page of a 4,376-row day) and the days do not wait for
+ *  each other. Rows with the same time are put in `tie` order, so a page boundary never drops or repeats one.
+ *  The last day has no end, so rows written while the read runs are in it. */
+async function byDay(sel: (cols?: string) => any, col: string, tie: string, max: number, cut: (() => void) | undefined, go: Gate, now = Date.now()): Promise<any[]> {
+  const first: any = await go(() => sel(col).order(col).limit(1));
+  if (first.error) { if (/does not exist|relation/.test(String(first.error.message))) return []; throw first.error; }
+  const t0 = Date.parse(first.data?.[0]?.[col] ?? "");
+  if (!Number.isFinite(t0)) return [];
+  const day0 = Math.floor(t0 / DAY_MS), days = Math.max(1, Math.floor(now / DAY_MS) - day0 + 1);
+  let over = false;
+  const parts = await Promise.all(Array.from({ length: days }, (_, i) => {
+    const from = new Date((day0 + i) * DAY_MS).toISOString(), to = i < days - 1 ? new Date((day0 + i + 1) * DAY_MS).toISOString() : null;
+    return all(() => { let x = sel().gte(col, from); if (to) x = x.lt(col, to); return x.order(col).order(tie); }, 1000, max, () => { over = true; }, { go, wide: 2 });
+  }));
+  const out = parts.flat();
+  if (over || out.length > max) { cut?.(); return out.slice(0, max); }
   return out;
 }
 /** How many rows of the tables that grow with every visit and sign-up are read. Events were read to 200,000 until Dec
  *  10 2026; the table passed that on Dec 2 2026 (20:21 PT) and by Dec 10 the newest 52,929 events, $153.38 of Claude
  *  and other paid calls among them, were not in the Admin numbers. Sign-ups were read to 20,000 (13,520 on Dec 10). */
-export const ADMIN_READ = { events: 2_000_000, sign_ups: 200_000, customers: 200_000 };
+export const ADMIN_READ = { events: 2_000_000, sign_ups: 200_000, customers: 200_000, /** reads of the database in flight at once */ at_once: 6 };
 const CUSTOMER_COLS = "user_id,stripe_customer_id,plan_id,billing_interval,status,period_end,cancel_at_period_end,credits_per_period,onboarding,created_at,referred_by,social_extra,auto_topup_enabled";
+const EVENT_COLS = "user_id,kind,name,usd,props,created_at";
+/** What a read can leave unfinished, in the order the notes name it. */
+const CUT_ORDER = ["sign-ups", "customers", "jobs", "credit ledger rows", "payments", "events (pages opened, Claude and other paid calls, emails, checkouts)", "measured job costs"];
+/** Every table the Admin numbers are made from. Everything is asked for at once and goes through one gate (six reads
+ *  of the database in flight); long tables are read several pages at a time and the events a day at a time (byDay).
+ *  Dec 10 2026: the same rows, one page after the other, took 43 s on the server. */
 export async function loadAdminData(sb: SupabaseClient, limit: Partial<typeof ADMIN_READ> = {}): Promise<AdminData> {
-  const max = { ...ADMIN_READ, ...limit }, cut: string[] = [];
+  const max = { ...ADMIN_READ, ...limit }, cutSet = new Set<string>(), cut = (what: string) => () => { cutSet.add(what); };
+  const go = gate(max.at_once), wide = { go, wide: 4 };
   const admin = (sb as any).auth?.admin;
-  const users: AdminData["users"] = [];
-  if (admin?.listUsers) for (let page = 1; ; page++) {
-    if (page > Math.ceil(max.sign_ups / 1000)) { cut.push("sign-ups"); break; }
-    const r = await admin.listUsers({ page, perPage: 1000 });
-    const list = (r?.data?.users ?? []) as any[];
-    users.push(...list.map((u) => ({ id: u.id, email: u.email ?? null, created_at: u.created_at, email_confirmed_at: u.email_confirmed_at ?? null, last_sign_in_at: u.last_sign_in_at ?? null })));
-    if (list.length < 1000) break;
-  }
-  const [customers, jobs, ledger, stripe, conversations, automations, posts, profiles, insights, perfAccounts, assets, events, memory] = await Promise.all([
+  const signUps = async (): Promise<AdminData["users"]> => {
+    if (!admin?.listUsers) return [];
+    const pages = Math.ceil(max.sign_ups / 1000), out: any[] = [];
+    const one = (page: number) => go(async () => ((await admin.listUsers({ page, perPage: 1000 }))?.data?.users ?? []) as any[]);
+    read: for (let page = 1, n = 1; ; n = 4) {
+      const asked: number[] = [];
+      for (let k = 0; k < n && page + k <= pages; k++) asked.push(page + k);
+      if (!asked.length) { cut("sign-ups")(); break; }
+      for (const list of await Promise.all(asked.map(one))) { out.push(...list); if (list.length < 1000) break read; }
+      page += asked.length;
+    }
+    return out.map((u) => ({ id: u.id, email: u.email ?? null, created_at: u.created_at, email_confirmed_at: u.email_confirmed_at ?? null, last_sign_in_at: u.last_sign_in_at ?? null }));
+  };
+  const [users, customers, jobs, ledger, stripe, conversations, automations, posts, profiles, insights, perfAccounts, assets, events, memory, costs] = await Promise.all([
+    signUps(),
     // before the country migration the column is missing: read the row without it
-    all(() => sb.from("studio_customers").select(`${CUSTOMER_COLS},country`).order("created_at"), 1000, max.customers, () => cut.push("customers")).catch((e: any) => { if (!/country/.test(String(e?.message ?? ""))) throw e; return all(() => sb.from("studio_customers").select(CUSTOMER_COLS).order("created_at"), 1000, max.customers); }),
-    all(() => sb.from("studio_jobs").select("id,user_id,tool,status,options,credits_reserved,credits_charged,attempts,progress,outputs,error_code,created_at,started_at,finished_at").order("created_at"), 1000, 50_000, () => cut.push("jobs")),
-    all(() => sb.from("studio_credit_ledger").select("user_id,delta,reason,ref,note,created_at").order("id"), 1000, 50_000, () => cut.push("credit ledger rows")),
-    all(() => sb.from("studio_stripe_events").select("id,type,received_at,payload").in("type", ["checkout.session.completed", "invoice.paid"]).order("received_at"), 500, 20_000, () => cut.push("payments")),
-    all(() => sb.from("studio_conversations").select("id,user_id,status,messages,run,automation_id,created_at,updated_at").order("created_at"), 200, 10_000),
-    all(() => sb.from("studio_automations").select("id,user_id,runs,created_at,last_run_at").order("created_at")),
-    all(() => sb.from("studio_social_posts").select("id,user_id,status,platforms,conversation_id,job_id,created_at").order("created_at")),
-    all(() => sb.from("studio_social_profiles").select("user_id,accounts,created_at")),
-    all(() => sb.from("studio_perf_insights").select("user_id,created_at").order("created_at")),
-    all(() => sb.from("studio_perf_accounts").select("user_id,platform")),
-    all(() => sb.from("studio_assets").select("user_id,kind,bytes,created_at").order("created_at")),
-    all(() => sb.from("studio_events").select("user_id,kind,name,usd,props,created_at").order("created_at"), 1000, max.events, () => cut.push("events (pages opened, Claude and other paid calls, emails, checkouts)")),
-    all(() => sb.from("studio_assistant_memory").select("user_id,created_at")),
+    all(() => sb.from("studio_customers").select(`${CUSTOMER_COLS},country`).order("created_at"), 1000, max.customers, cut("customers"), wide).catch((e: any) => { if (!/country/.test(String(e?.message ?? ""))) throw e; return all(() => sb.from("studio_customers").select(CUSTOMER_COLS).order("created_at"), 1000, max.customers, undefined, wide); }),
+    all(() => sb.from("studio_jobs").select("id,user_id,tool,status,options,credits_reserved,credits_charged,attempts,progress,outputs,error_code,created_at,started_at,finished_at").order("created_at"), 1000, 50_000, cut("jobs"), wide),
+    all(() => sb.from("studio_credit_ledger").select("user_id,delta,reason,ref,note,created_at").order("id"), 1000, 50_000, cut("credit ledger rows"), wide),
+    all(() => sb.from("studio_stripe_events").select("id,type,received_at,payload").in("type", ["checkout.session.completed", "invoice.paid"]).order("received_at"), 500, 20_000, cut("payments"), { go }),
+    all(() => sb.from("studio_conversations").select("id,user_id,status,messages,run,automation_id,created_at,updated_at").order("created_at"), 200, 10_000, undefined, { go }),
+    all(() => sb.from("studio_automations").select("id,user_id,runs,created_at,last_run_at").order("created_at"), 1000, 50_000, undefined, { go }),
+    all(() => sb.from("studio_social_posts").select("id,user_id,status,platforms,conversation_id,job_id,created_at").order("created_at"), 1000, 50_000, undefined, wide),
+    all(() => sb.from("studio_social_profiles").select("user_id,accounts,created_at"), 1000, 50_000, undefined, { go }),
+    all(() => sb.from("studio_perf_insights").select("user_id,created_at").order("created_at"), 1000, 50_000, undefined, { go }),
+    all(() => sb.from("studio_perf_accounts").select("user_id,platform"), 1000, 50_000, undefined, { go }),
+    all(() => sb.from("studio_assets").select("user_id,kind,bytes,created_at").order("created_at"), 1000, 50_000, undefined, wide),
+    byDay((cols = EVENT_COLS) => sb.from("studio_events").select(cols), "created_at", "id", max.events, cut("events (pages opened, Claude and other paid calls, emails, checkouts)"), go),
+    all(() => sb.from("studio_assistant_memory").select("user_id,created_at"), 1000, 50_000, undefined, { go }),
+    // each job's measured cost (rows that name a tool; the backend's own Claude and vendor rows are counted through events)
+    all(() => sb.from("studio_costs").select("job_id,user_id,usd,writer,provider,basis,note").not("tool", "is", null).not("job_id", "is", null).order("id"), 1000, 500_000, cut("measured job costs"), wide).catch(() => [] as any[]),
   ]);
-  // each job's measured cost (rows that name a tool; the backend's own Claude and vendor rows are counted through events)
   const metered = new Map<string, number>(), eventCostsInJobs = new Map<string, number>();
-  for (const r of await all(() => sb.from("studio_costs").select("job_id,user_id,usd,writer,provider,basis,note").not("tool", "is", null).not("job_id", "is", null).order("id"), 1000, 500_000, () => cut.push("measured job costs")).catch(() => [] as any[])) {
+  for (const r of costs) {
     metered.set(String(r.job_id), (metered.get(String(r.job_id)) ?? 0) + num(r.usd));
     // rows copied from the backend's own events (studio-costs.ts costFromEvent): their dollars are in the events too
     const fromEvent = r.writer === "backend" && ((r.provider === "anthropic" && r.basis === "metered") || r.note === "priced at an assumed rate per call or per gigabyte");
     if (fromEvent && r.user_id) eventCostsInJobs.set(String(r.user_id), (eventCostsInJobs.get(String(r.user_id)) ?? 0) + num(r.usd));
   }
   for (const j of jobs) if (metered.has(String(j.id))) j._metered = metered.get(String(j.id));
-  return { users, customers, jobs, ledger, stripe, conversations, automations, posts, profiles, insights, perfAccounts, assets, events, memory, eventCostsInJobs, ...(cut.length ? { cut } : {}) };
+  const cuts = CUT_ORDER.filter((c) => cutSet.has(c));
+  return { users, customers, jobs, ledger, stripe, conversations, automations, posts, profiles, insights, perfAccounts, assets, events, memory, eventCostsInJobs, ...(cuts.length ? { cut: cuts } : {}) };
 }
 
 /** One ask of the Admin page: its numbers for a period, or a page of the activity log (csv: every matching row). */
