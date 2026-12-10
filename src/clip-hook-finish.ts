@@ -45,17 +45,36 @@ export type FinishStats = {
   /** how long the event itself can be seen (the frames the one thing that lasts is found in, before the patch's hold and
    *  fade are added), in frames and in seconds, and the first frame it is found in (-1 = never) */
   event_frames: number; event_seconds: number; event_first_frame: number;
+  /** sky: how far the take's place moves over the take (real px, across and down; 0 0 = one place for every frame), and
+   *  the frames left as filmed because the camera swings through them too fast for a take to be lined up */
+  shift_range_px?: [number, number]; fast_frames?: number;
+  /** sky: of all the take changed in the event's zone (calm frames), the part the patch does NOT let in, by weight; and
+   *  the most of the picture that left-out change covers on one frame */
+  left_out_pct?: number; left_out_peak_pct?: number;
+  /** sky: the share of the picture OUTSIDE the event's zone that the take changed, on the middle one of the frames looked at (null = no zone) */
+  outside_pct?: number | null;
   /** rooms: the take's size against the clip's at the first and last frame (1 = the same), and on how many frames it was measured; null = a shift only */
   scale?: [number, number] | null; scale_frames?: number;
   /** rooms: the lines themselves, [per frame, at frame 0], in small pixels: take(k x + u, k y + v) ~ clip(x, y) */ scale_line?: { k: [number, number]; u: [number, number]; v: [number, number] } | null;
   /** rooms: the share of the picture the people take */
   people_pct?: number;
 };
-export type FinishResult = { ok: true; stats: FinishStats } | { ok: false; reason: "redrawn" | "no_event" | "too_short"; stats: Partial<FinishStats> };
+export type FinishResult = { ok: true; stats: FinishStats } | { ok: false; reason: "redrawn" | "no_event" | "too_short" | "faint"; stats: Partial<FinishStats> };
 export const FINISH = { analysis_short_side: 180, seed_threshold: 22, min_area: 0.0004, track_keep: 0.4, hold: 4, grow: 0.045, blur: 0.03, time_sigma: 2.5, gain: 1.6, max_share_pct: 40, max_mean_pct: 25, min_share_pct: 0.15, tail_frames: 20, max_shift_px: 8,
   // rooms (small pixels, as in steady_room.py at a quarter of 720 x 1280)
   person_threshold: 0.3, person_band: 13, person_join: 25, core_erode: 11, core_blur: 1.5, core_gain: 1.15, core_frames: 5,
-  sim_block: 20, sim_step: 14, sim_reach: 6, sim_every: 5, sim_min_blocks: 24, sim_min_frames: 8, sim_max_zoom: 0.04, sim_agree_px: 0.6, sim_agree_min: 6, margin_px: 48 };
+  sim_block: 20, sim_step: 14, sim_reach: 6, sim_every: 5, sim_min_blocks: 24, sim_min_frames: 8, sim_max_zoom: 0.04, sim_agree_px: 0.6, sim_agree_min: 6, margin_px: 48,
+  // a moving camera (sky; Dec 9 2026, small pixels per frame at the analysis size). Measured on the 16 test openings and
+  // the first customer clip that failed (docs/clipping-studio/HOOKS_AFTER.md "A camera that moves"): takes lined up on
+  // every opening whose camera stayed under 6.3 a frame; the customer's swung at 8 to 17 and no take lined up there.
+  track_reach: 8, speed_reach: 10, fast_px: 8, fast_join: 15, fast_pad: 3, fast_refuse_share: 0.75,
+  // two more reasons to refuse a sky take, both measured on the 25 stored test takes and the customer's four (same day):
+  //  - outside the event's zone nothing may change. The share of the picture out there that did, on the middle frame:
+  //    0 to 5 % on the 22 good takes, 12 to 20 % on the three the engine had re-framed (one of which slipped under the
+  //    two limits above as soon as it was lined up better);
+  //  - most of what the take changed must reach the clip. Left out by weight: 2 to 56 % on the 21 takes kept, 72 % on
+  //    one turned down by eye as "tiny", 86 and 92 % on the customer's two rockets (a puff at the launch, no rocket).
+  max_outside_pct: 9, max_left_out_pct: 65 };
 /** The people in each frame of the clip's opening (small rgb24 frames, w x h): per frame a plane, 0 to 1, high where
  *  a person is. The one part of the room finishing that is a model; everything else here is plain code. */
 export type People = (frames: Uint8Array[], w: number, h: number) => Promise<Float32Array[]>;
@@ -114,6 +133,35 @@ export function findShift(clip: F32, take: F32, w: number, h: number, reach = 3)
   for (let dy = -reach; dy <= reach; dy++) for (let dx = -reach; dx <= reach; dx++) { const c = cost(dx, dy); grid.set(`${dx},${dy}`, c); if (c < bc) { bc = c; bx = dx; by = dy; } }
   const sub = (a: number | undefined, b: number, c: number | undefined) => { if (a == null || c == null) return 0; const den = a - 2 * b + c; return den > 1e-9 ? Math.max(-0.5, Math.min(0.5, 0.5 * (a - c) / den)) : 0; };
   return [bx + sub(grid.get(`${bx - 1},${by}`), bc, grid.get(`${bx + 1},${by}`)), by + sub(grid.get(`${bx},${by - 1}`), bc, grid.get(`${bx},${by + 1}`))];
+}
+/** The camera's speed through the clip's opening: how far the picture moves from each frame to the next (small pixels;
+ *  frame 0 is 0). A speed at the search's edge means "at least that". */
+export function cameraSpeeds(clip: F32[], w: number, h: number): number[] {
+  return clip.map((_, i) => (i ? Math.hypot(...findShift(clip[i - 1], clip[i], w, h, FINISH.speed_reach)) : 0));
+}
+/** The frames in which the camera moves too fast for a take to be lined up with the clip (1 = too fast). The engine
+ *  films a fast swing its own way, so nothing of the take is let in there: the clip stays as filmed and the event
+ *  shows once the camera has settled. A short calm stretch inside a move (the turn of a swing) belongs to the move,
+ *  and a few frames either side of it are left alone too. */
+export function fastFrames(speeds: number[]): Uint8Array {
+  const n = speeds.length, f = new Uint8Array(n); for (let i = 0; i < n; i++) f[i] = speeds[i] >= FINISH.fast_px ? 1 : 0;
+  let last = -1; for (let i = 0; i < n; i++) { if (!f[i]) continue; if (last >= 0 && i - last - 1 <= FINISH.fast_join) for (let j = last + 1; j < i; j++) f[j] = 1; last = i; }
+  const out = new Uint8Array(n); for (let i = 0; i < n; i++) if (f[i]) for (let j = Math.max(0, i - FINISH.fast_pad); j <= Math.min(n - 1, i + FINISH.fast_pad); j++) out[j] = 1;
+  return out;
+}
+/** Where the take sits against the clip, frame by frame (small pixels: clip(x, y) ~ take(x + dx, y + dy)). A hand-held
+ *  camera drifts and the engine's take drifts its own way, by more than the one shift for a whole take that this
+ *  replaced could hold (Dec 9 2026: a take 11 px off was "not lined up at all" and its whole tree line read as
+ *  changed). Frames the camera swings through (`fast`) take their place from the nearest calm frame; the track is
+ *  steadied (the middle of three, then the mean of five) so the patch does not shiver. */
+export function shiftTrack(clip: F32[], take: F32[], idx: number[], w: number, h: number, fast: Uint8Array | null = null): Array<[number, number]> {
+  const n = idx.length, raw: Array<[number, number] | null> = idx.map((j, i) => (fast?.[i] ? null : findShift(clip[i], take[j], w, h, FINISH.track_reach)));
+  const calm = raw.map((r, i) => (r ? i : -1)).filter((i) => i >= 0); if (!calm.length) return idx.map(() => [0, 0]);
+  const filled = raw.map((r, i) => r ?? raw[calm.reduce((a, b) => (Math.abs(b - i) < Math.abs(a - i) ? b : a))]!);
+  const at = (v: number[], i: number) => v[Math.max(0, Math.min(n - 1, i))];
+  const steady = (k: 0 | 1) => { const v = filled.map((s) => s[k]), m = v.map((_, i) => [at(v, i - 1), v[i], at(v, i + 1)].sort((x, y) => x - y)[1]); return m.map((_, i) => (at(m, i - 2) + at(m, i - 1) + m[i] + at(m, i + 1) + at(m, i + 2)) / 5); };
+  const X = steady(0), Y = steady(1);
+  return idx.map((_, i) => [X[i], Y[i]]);
 }
 /** One gain and offset per channel that brings the take's colours to the clip's, fitted where the two agree. */
 export function fitGain(take: F32, clip: F32): [number, number] {
@@ -177,6 +225,17 @@ export function strongestTrack(frames: Array<Array<{ px: Int32Array; mass: numbe
 export function eventSpan(kept: Uint8Array[]): { frames: number; first: number } {
   const seen = kept.map((m) => m.some((v) => v !== 0));
   return { frames: seen.filter(Boolean).length, first: seen.indexOf(true) };
+}
+/** What the patch leaves out. The patch is built from STRONG change only (a seed threshold), so a pale part of an event
+ *  (a rocket's smoke trail on a bright sky) can stay outside it: the finished clip then shows a puff at the launch
+ *  and no rocket. Measured here: over the frames looked at, the weight of the change in the zone that is clear but
+ *  not let in (above half the seed threshold, specks removed, patch under 0.2) against all the change there. */
+export function leftOut(diffs: Array<F32 | null>, patch: F32[], w: number, h: number, zone: Zone | null): { share: number; peak: number } {
+  const low = FINISH.seed_threshold / 2; let inside = 0, outside = 0, peak = 0;
+  diffs.forEach((d, i) => { if (!d) return; let m: Uint8Array = new Uint8Array(w * h); for (let q = 0; q < m.length; q++) m[q] = d[q] > low ? 1 : 0; m = morph(morph(m, w, h, box(3), true), w, h, box(3), false);
+    let out = 0; for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { if (zone && (x < zone.x0 * w || x >= zone.x1 * w || y < zone.y0 * h || y >= zone.y1 * h)) continue; const q = y * w + x; if (!m[q]) continue; if (patch[i][q] >= 0.2) inside += d[q]; else { outside += d[q]; out++; } }
+    peak = Math.max(peak, out / (w * h)); });
+  return { share: inside + outside > 0 ? outside / (inside + outside) : 0, peak };
 }
 /** The soft patch per frame (0-1): the kept pixels held a few frames either side, grown, blurred in space, smoothed in time. */
 export function softPatch(kept: Uint8Array[], w: number, h: number, tail: number = FINISH.tail_frames): F32[] {
@@ -300,11 +359,18 @@ async function frames(d: FinishDeps, file: string, w: number, h: number, fps: nu
   return out;
 }
 
+/** A value per frame as an ffmpeg expression in the frame number n: each run of one value is one term. */
+export function stepsOf(v: number[]): string {
+  const terms: string[] = []; let a = 0;
+  for (let i = 1; i <= v.length; i++) if (i === v.length || v[i] !== v[a]) { if (v[a] !== 0) terms.push(`between(n\\,${a}\\,${i === v.length ? 999999 : i - 1})*${v[a] < 0 ? `(${v[a]})` : v[a]}`); a = i; }
+  return terms.length ? `(${terms.join("+")})` : "0";
+}
 /** The ffmpeg graph that lets the take's event into the clip through the patch (inputs: 0 the clip's opening, 1 the
  *  take, 2 the patch as a small grey video). `line` = a room take's size and place as straight lines in the frame
  *  number (null = the sky way: one shift). One function, so that roomProbe tries the very graph a hook will use. */
-export function finishGraph(p: { w: number; h: number; n: number; off: number; gains: Array<[number, number]>; /** small pixels to real ones */ S: number; ix: number; iy: number; line: { k: [number, number]; u: [number, number]; v: [number, number] } | null }): string {
-  const P = p.line ? FINISH.margin_px : 16, gains = p.gains, lut = (c: number) => `clip(val*${gains[c][0].toFixed(4)}+${gains[c][1].toFixed(2)}\\,0\\,255)`;
+export function finishGraph(p: { w: number; h: number; n: number; off: number; gains: Array<[number, number]>; /** small pixels to real ones */ S: number; ix: number; iy: number; line: { k: [number, number]; u: [number, number]; v: [number, number] } | null; /** sky, a camera that drifts: the take's place in whole real pixels for every frame (null = one place, ix and iy) */ track?: Array<[number, number]> | null }): string {
+  const far = p.track ? Math.max(0, ...p.track.map((t) => Math.max(Math.abs(t[0]), Math.abs(t[1])))) : 0;
+  const P = p.line ? FINISH.margin_px : Math.max(16, far + 8), gains = p.gains, lut = (c: number) => `clip(val*${gains[c][0].toFixed(4)}+${gains[c][1].toFixed(2)}\\,0\\,255)`;
   const takeIn = `[1:v]setpts=PTS-STARTPTS-${p.off.toFixed(4)}/TB,fps=30:round=near:start_time=0,tpad=stop_mode=clone:stop_duration=2,trim=end_frame=${p.n},setpts=PTS-STARTPTS,scale=${p.w}:${p.h}:flags=lanczos,` +
     `pad=${p.w + 2 * P}:${p.h + 2 * P}:${P}:${P},fillborders=${P}:${P}:${P}:${P}:mode=smear`;
   // rooms: the take, with a smeared margin, is sized frame by frame (1 / k) and laid over a canvas of the clip's size
@@ -318,7 +384,11 @@ export function finishGraph(p: { w: number; h: number; n: number; off: number; g
     `[b][t][m]maskedmerge,format=yuv420p[v]`,
   ].join(";") : [
     `[0:v]fps=30,trim=end_frame=${p.n},setpts=PTS-STARTPTS,format=gbrp[b]`,
-    `${takeIn},crop=${p.w}:${p.h}:${P + p.ix}:${P + p.iy},format=gbrp,lutrgb=r='${lut(0)}':g='${lut(1)}':b='${lut(2)}'[t]`,
+    p.track
+      // a place per frame: the frame number picks its own (runs of one value are written once); whole pixels, so the
+      // take is turned into full-colour planes first (a crop of a half-colour picture moves two pixels at a time)
+      ? `${takeIn},format=gbrp,crop=${p.w}:${p.h}:'${P}+${stepsOf(p.track.map((t) => t[0]))}':'${P}+${stepsOf(p.track.map((t) => t[1]))}',lutrgb=r='${lut(0)}':g='${lut(1)}':b='${lut(2)}'[t]`
+      : `${takeIn},crop=${p.w}:${p.h}:${P + p.ix}:${P + p.iy},format=gbrp,lutrgb=r='${lut(0)}':g='${lut(1)}':b='${lut(2)}'[t]`,
     `[2:v]scale=${p.w}:${p.h}:flags=bilinear,format=gbrp[m]`,
     `[b][t][m]maskedmerge,format=yuv420p[v]`,
   ].join(";");
@@ -327,7 +397,7 @@ const ENCODE = ["-map", "[v]", "-an", "-fps_mode", "cfr", "-r", "30", "-c:v", "l
 
 /** The finished opening: `base` (the clip's first seconds as rendered, 30 frames a second, no captions) with the
  *  take's event let in. Writes `out` (picture only, same size and length as `base`) or says why the take is refused. */
-export async function finishHook(base: string, take: string, out: string, o: { seconds: number; zone?: Zone | null; tail?: number; /** "room" = the event is behind the people (needs deps.people); default "sky" */ scene?: "sky" | "room"; /** the most of the picture the patch may take, at its peak and on average (a shadow across a wall is big by nature) */ max_share_pct?: number; max_mean_pct?: number }, d: FinishDeps = {}): Promise<FinishResult> {
+export async function finishHook(base: string, take: string, out: string, o: { seconds: number; zone?: Zone | null; tail?: number; /** "room" = the event is behind the people (needs deps.people); default "sky" */ scene?: "sky" | "room"; /** the most of the picture the patch may take, at its peak and on average (a shadow across a wall is big by nature) */ max_share_pct?: number; max_mean_pct?: number; /** sky: the camera's speed per frame of the opening, if already measured (cameraOf) */ speeds?: number[] | null }, d: FinishDeps = {}): Promise<FinishResult> {
   const room = o.scene === "room";
   if (room && !d.people) throw new Error("clip-hook-finish: a room take cannot be finished without the people's outline (deps.people)");
   const b = await probe(d, base), t = await probe(d, take);
@@ -337,16 +407,27 @@ export async function finishHook(base: string, take: string, out: string, o: { s
   if (n < 30 || T.length < 12) return { ok: false, reason: "too_short", stats: { frames: n, take_fps: t.fps } };
   const Og = O.slice(0, n).map((f) => blur(gray(f, px), w, h, 1.5)), Tg = T.map((f) => blur(gray(f, px), w, h, 1.5));
   const off = bestOffset(Og, Tg, t.fps), idx = Array.from({ length: n }, (_, i) => Math.max(0, Math.min(T.length - 1, Math.round((i / 30 + off) * t.fps))));
-  const sh: Array<[number, number]> = []; for (let i = 0; i < n; i += 6) sh.push(findShift(Og[i], Tg[idx[i]], w, h));
   const med = (v: number[]) => v.slice().sort((x, y) => x - y)[v.length >> 1];
-  let dx = med(sh.map((s) => s[0])) * S, dy = med(sh.map((s) => s[1])) * S; if (Math.abs(dx) > FINISH.max_shift_px || Math.abs(dy) > FINISH.max_shift_px) dx = dy = 0;
+  // sky: where the take sits, frame by frame, and the frames the camera swings through (left as filmed). Until Dec 9
+  // 2026 this was ONE shift for the whole take, and none at all once it passed 8 px: on the first customer clip (a
+  // hand-held camera that swings down and back, then drifts) all four takes were refused as "redrawn" though the
+  // engine had kept the scene; the stored test takes show the same on a smaller scale (a take 11 px off that passed
+  // with its patch out of place).
+  const speeds = room ? null : (o.speeds && o.speeds.length >= n ? o.speeds.slice(0, n) : cameraSpeeds(Og, w, h)), fast = speeds ? fastFrames(speeds) : null;
+  const track = room ? null : shiftTrack(Og, Tg, idx, w, h, fast);
+  const real = track ? track.map((t) => [Math.round(t[0] * S), Math.round(t[1] * S)] as [number, number]) : null, same = !real || real.every((t) => t[0] === real[0][0] && t[1] === real[0][1]);
+  let dx = track ? med(track.map((t) => t[0])) * S : 0, dy = track ? med(track.map((t) => t[1])) * S : 0;
+  // rooms keep their one shift for the take that no size-and-place line could be fitted to, exactly as before
+  if (room) { const sh: Array<[number, number]> = []; for (let i = 0; i < n; i += 6) sh.push(findShift(Og[i], Tg[idx[i]], w, h)); dx = med(sh.map((s) => s[0])) * S; dy = med(sh.map((s) => s[1])) * S; if (Math.abs(dx) > FINISH.max_shift_px || Math.abs(dy) > FINISH.max_shift_px) dx = dy = 0; }
   const plane = (f: Uint8Array, c: number) => { const p = new Float32Array(px); for (let i = 0; i < px; i++) p[i] = f[3 * i + c]; return p; };
   // rooms: a shift and a scale, one straight line over the take (the sky way keeps its one shift: it was tested so)
   const sim = room ? similarityOverTake(Og, Tg, idx, w, h) : null;
   const moved = (p: F32, i: number) => {
     if (sim) { const k = sim.k[i], u = sim.u[i], v = sim.v[i], q = new Float32Array(px); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) q[y * w + x] = sample(p, w, h, k * x + u, k * y + v); return q; }
-    if (!dx && !dy) return p; const q = new Float32Array(px); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) q[y * w + x] = sample(p, w, h, x + dx / S, y + dy / S); return q; };
-  const gains: Array<[number, number]> = [0, 1, 2].map((c) => { const xs: number[] = [], ys: number[] = []; for (let i = 0; i < n; i += 6) { const a = moved(plane(T[idx[i]], c), i), bb = plane(O[i], c); for (let q = 0; q < px; q += 2) { xs.push(a[q]); ys.push(bb[q]); } } return fitGain(Float32Array.from(xs), Float32Array.from(ys)); });
+    const tx = real ? real[i][0] / S : dx / S, ty = real ? real[i][1] / S : dy / S; // sky: the very place the merge will use (whole real pixels)
+    if (!tx && !ty) return p; const q = new Float32Array(px); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) q[y * w + x] = sample(p, w, h, x + tx, y + ty); return q; };
+  const calmAt = (i: number) => !fast?.[i] || !fast.some((v) => !v); // colours are fitted on calm frames (on all, if there is none)
+  const gains: Array<[number, number]> = [0, 1, 2].map((c) => { const xs: number[] = [], ys: number[] = []; for (let i = 0; i < n; i += 6) { if (!calmAt(i)) continue; const a = moved(plane(T[idx[i]], c), i), bb = plane(O[i], c); for (let q = 0; q < px; q += 2) { xs.push(a[q]); ys.push(bb[q]); } } return fitGain(Float32Array.from(xs), Float32Array.from(ys)); });
   // rooms: who is in the picture, and the strip around them where nothing may start
   let people: Uint8Array[] | null = null, band: Uint8Array[] | null = null;
   if (room) {
@@ -354,14 +435,21 @@ export async function finishHook(base: string, take: string, out: string, o: { s
     people = raw.slice(0, n).map((m) => { const b = new Uint8Array(px); for (let q = 0; q < px; q++) b[q] = m[q] > FINISH.person_threshold ? 1 : 0; return b; });
     band = people.map((m) => boxMorph(m, w, h, FINISH.person_band, false));
   }
-  const comps: Array<Array<{ px: Int32Array; mass: number }>> = [];
+  const comps: Array<Array<{ px: Int32Array; mass: number }>> = [], diffs: Array<F32 | null> = [];
+  const zn = room ? null : o.zone ?? null, outside: number[] = [];
   for (let i = 0; i < n; i++) {
+    if (fast?.[i]) { comps.push([]); diffs.push(null); continue; } // the camera is mid-swing: nothing of the take is let in on this frame
     const a = lab([0, 1, 2].map((c) => { const p = moved(plane(T[idx[i]], c), i); for (let q = 0; q < px; q++) p[q] = Math.max(0, Math.min(255, p[q] * gains[c][0] + gains[c][1])); return p; }), px).map((p) => blur(p, w, h, 2.0));
     const bL = lab(O[i], px).map((p) => blur(p, w, h, 2.0)), dd = new Float32Array(px);
     for (let q = 0; q < px; q++) dd[q] = Math.sqrt((a[0][q] - bL[0][q]) ** 2 + 1.5 * (a[1][q] - bL[1][q]) ** 2 + 1.5 * (a[2][q] - bL[2][q]) ** 2);
-    comps.push(components(dd, w, h, room ? null : o.zone ?? null, band ? band[i] : null));
+    comps.push(components(dd, w, h, room ? null : o.zone ?? null, band ? band[i] : null)); diffs.push(room ? null : dd);
+    if (zn) { let over = 0, cnt = 0; for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { if (x >= zn.x0 * w && x < zn.x1 * w && y >= zn.y0 * h && y < zn.y1 * h) continue; cnt++; if (dd[y * w + x] > FINISH.seed_threshold) over++; } if (cnt > px * 0.1) outside.push((over / cnt) * 100); }
   }
-  const kept = strongestTrack(comps, w, h);
+  // The one thing that lasts is followed over the frames that were looked at: a frame the camera swings through is
+  // stepped over, not counted as "it was gone" (a jolt of the camera in the middle of an explosion cut it in two, and
+  // only the half after the jolt was kept: the smoke came from nowhere).
+  const seen = comps.map((_, i) => i).filter((i) => !fast?.[i]), tracked = strongestTrack(seen.map((i) => comps[i]), w, h);
+  const kept: Uint8Array[] = comps.map(() => new Uint8Array(px)); seen.forEach((i, k) => { kept[i] = tracked[k]; });
   const span = eventSpan(kept), eventFrames = span.frames, eventFirst = span.first;
   // rooms: once the event is known, the strip between it and a person belongs to it
   if (band) for (let i = 0; i < n; i++) { if (!kept[i].some((v) => v)) continue; const near = boxMorph(kept[i], w, h, FINISH.person_join, false), b = band[i]; for (let q = 0; q < px; q++) if (near[q] && b[q]) kept[i][q] = 1; }
@@ -371,23 +459,37 @@ export async function finishHook(base: string, take: string, out: string, o: { s
   const share = patch.map((m) => { let s = 0; for (let q = 0; q < px; q++) s += m[q]; return (s / px) * 100; });
   const peak = Math.max(...share), mean = share.reduce((x, y) => x + y, 0) / n, step = Math.max(0, ...share.slice(1).map((v, i) => Math.abs(v - share[i])));
   const r2 = (v: number) => Math.round(v * 100) / 100;
+  const left = room ? null : leftOut(diffs, patch, w, h, o.zone ?? null);
   const stats: FinishStats = { frames: n, take_fps: t.fps, time_offset_s: Math.round(off * 1000) / 1000, shift_px: [r2(dx), r2(dy)], gains: [r2(gains[0][0]), r2(gains[1][0]), r2(gains[2][0])], patch_mean_pct: r2(mean), patch_peak_pct: r2(peak), patch_biggest_step_pct: r2(step), event_frames: eventFrames, event_seconds: r2(eventFrames / 30), event_first_frame: eventFirst,
+    ...(real ? { shift_range_px: [Math.max(...real.map((t) => t[0])) - Math.min(...real.map((t) => t[0])), Math.max(...real.map((t) => t[1])) - Math.min(...real.map((t) => t[1]))] as [number, number], fast_frames: fast!.reduce((a, v) => a + v, 0), left_out_pct: r2(left!.share * 100), left_out_peak_pct: r2(left!.peak * 100), outside_pct: outside.length ? r2(med(outside)) : null } : {}),
     ...(room ? { scale: sim ? [Math.round(sim.k[0] * 10000) / 10000, Math.round(sim.k[n - 1] * 10000) / 10000] as [number, number] : null, scale_frames: sim?.frames ?? 0, scale_line: sim?.line ?? null, people_pct: r2(people!.reduce((a, m) => { let c = 0; for (let q = 0; q < px; q++) c += m[q]; return a + c / px; }, 0) / n * 100) } : {}) };
   // A redrawn scene changes much of the picture for the whole take; a tall event (a rocket's smoke column) changes a lot
   // only at its peak. On the 16 far takes of Dec 6 2026: redrawn takes peaked at 45-100 % with a mean of 34-89 %; usable
   // ones peaked at 8-36 % with a mean of 3-20 %. The first limit (34 % peak alone) refused a good rocket at 35 %.
   if (peak > (o.max_share_pct ?? FINISH.max_share_pct) || mean > (o.max_mean_pct ?? FINISH.max_mean_pct)) return { ok: false, reason: "redrawn", stats };
+  if (outside.length && med(outside) > FINISH.max_outside_pct) return { ok: false, reason: "redrawn", stats };
   if (peak < FINISH.min_share_pct) return { ok: false, reason: "no_event", stats };
+  if (left && left.share * 100 > FINISH.max_left_out_pct) return { ok: false, reason: "faint", stats };
   // the patch as a small grey video; ffmpeg lines the take up (same offset, shift, gains) and merges through it
   const mfile = `${d.tmp ?? out}.matte.raw`, mbuf = Buffer.alloc(px * n); patch.forEach((m, i) => { for (let q = 0; q < px; q++) mbuf[i * px + q] = Math.round(m[q] * 255); });
   await writeFile(mfile, mbuf);
   try {
-    const graph = finishGraph({ w: b.w, h: b.h, n, off, gains, S, ix: Math.round(dx), iy: Math.round(dy), line: sim?.line ?? null });
+    const graph = finishGraph({ w: b.w, h: b.h, n, off, gains, S, ix: real ? real[0][0] : Math.round(dx), iy: real ? real[0][1] : Math.round(dy), line: sim?.line ?? null, track: same ? null : real });
     await (d.run ?? run)(d.ffmpeg ?? "ffmpeg", ["-v", "error", "-nostdin", "-y", "-i", base, "-i", take, "-f", "rawvideo", "-pix_fmt", "gray", "-s", `${w}x${h}`, "-r", "30", "-i", mfile, "-filter_complex", graph, ...ENCODE, out]);
   } finally { await rm(mfile, { force: true }); }
   return { ok: true, stats };
 }
 
+
+/** The camera in a clip's opening, measured on the file before anything is spent: its speed per frame (small pixels),
+ *  how many frames it swings through too fast for a take to be lined up, and whether enough of the opening is calm
+ *  for an event to show at all. */
+export async function cameraOf(base: string, seconds: number, d: FinishDeps = {}): Promise<{ speeds: number[]; frames: number; fast_frames: number; fastest: number; too_fast: boolean }> {
+  const b = await probe(d, base), S = Math.max(1, Math.round(Math.min(b.w, b.h) / FINISH.analysis_short_side)), w = Math.round(b.w / S), h = Math.round(b.h / S), px = w * h;
+  const O = (await frames(d, base, w, h, 30, seconds)).slice(0, Math.round(seconds * 30)), speeds = cameraSpeeds(O.map((f) => blur(gray(f, px), w, h, 1.5)), w, h);
+  const fast = fastFrames(speeds).reduce((a, v) => a + v, 0);
+  return { speeds, frames: speeds.length, fast_frames: fast, fastest: Math.round(Math.max(0, ...speeds) * 10) / 10, too_fast: speeds.length > 0 && fast / speeds.length >= FINISH.fast_refuse_share };
+}
 
 /** Can THIS server finish a room hook? Asked of the server itself before a room hook is offered or paid for
  *  (studio-clip-hook.ts roomsReady), so that a server that cannot never sells one:

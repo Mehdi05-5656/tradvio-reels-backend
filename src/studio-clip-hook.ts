@@ -34,7 +34,7 @@ import { RecastError, billedUsdOf, failureCode, isGenericFailure, isTransientFai
 import { compositionArgs, type MediaFacts } from "./studios-render.js";
 import { clipWordsInRecording, hasAudio, speechFrom, textAss, wordsOnTimeline, type TWord } from "./studios-export.js";
 import { fileOf, sceneCuts, windowDoc } from "./studios-gen-run.js";
-import { finishHook, roomProbe, type FinishResult, type People, type Zone } from "./clip-hook-finish.js";
+import { finishHook, roomProbe, cameraOf, type FinishResult, type People, type Zone } from "./clip-hook-finish.js";
 import { peopleOutline } from "./clip-hook-people.js";
 import { HOOK_KINDS, HOOK_SCENES, HOOK_WIDE, isWide, surpriseFor, HOOK_SCREEN_SCHEMA, HOOK_SCREEN_SYSTEM, REFUSALS, cleanKinds, hookPrompt, ideasBrief, quickScreen, sceneOf, type HookKind, type HookScene } from "./clip-hook-rules.js";
 import { costUsd, credits as hookCredits, endpointOf, minutesOf, requestBody, routeFor, takeUsd } from "./clip-studio-engines.js";
@@ -63,7 +63,7 @@ export type HookDeps = {
   /** tests only: say whether this server can finish room hooks, instead of asking it (roomsReady below) */ roomsReady?: boolean;
   /** rooms: who is in each frame of the clip's opening (clip-hook-finish.ts People). Default: the server's own model (clip-hook-people.ts). */ people?: People;
   env?: Env; fetch?: typeof fetch; log?: (l: string) => void; sleep?: (ms: number) => Promise<void>;
-  run?: (args: string[], timeoutMs?: number) => Promise<unknown>; finish?: typeof finishHook; sound?: (p: { text: string; seconds: number }) => Promise<Buffer | null>;
+  run?: (args: string[], timeoutMs?: number) => Promise<unknown>; finish?: typeof finishHook; /** the camera's speed through the opening (clip-hook-finish.ts cameraOf) */ camera?: typeof cameraOf; sound?: (p: { text: string; seconds: number }) => Promise<Buffer | null>;
   ask?: (body: Record<string, any>, feature: string, user: string) => Promise<any>; cuts?: typeof sceneCuts; probe?: typeof probeLocal; audio?: typeof hasAudio; gate?: <T>(work: () => Promise<T>, onWait: () => void) => Promise<T>;
 };
 const peopleOf = (d: HookDeps) => d.people ?? peopleOutline({ env: d.env });
@@ -136,6 +136,9 @@ export function clipCant(a: any, p: any, now: number = Date.now()): { code: stri
 /** Said in the hook's outcome when both takes failed at the engine and it gave no reason either time. It says what
  *  happened and no more: on Dec 8 2026 such a pair was read as "the engine will not work on this clip" and the clip
  *  was going to be locked for a day, when the cause was our own file, one frame short (HOOK_OPENING below). */
+/** Said before anything is spent, when the camera swings through nearly all of the opening (clip-hook-finish.ts
+ *  fastFrames): nothing of a take can be lined up with a picture that never holds still. */
+export const HOOK_MOVING = "The camera moves too fast through the start of this clip for a hook to be fitted in. Pick a clip that opens on a steadier shot. Nothing was charged.";
 export const HOOK_ENGINE_TWICE = "The engine failed on this clip twice and gave no reason. You can try it again";
 export async function loadClip(sb: SupabaseClient, u: string, assetId: unknown): Promise<Clip> {
   if (!UUID.test(String(assetId ?? ""))) throw new ClipHookError("hook_clip_not_found", "That clip is not in your library", 404);
@@ -365,6 +368,13 @@ export async function makeHook(sb: SupabaseClient, deps: HookDeps, c: MakeCtx): 
     if (sentSeconds < S - HOOK_OPENING.slack_s) throw new Error(`clip-hook: the opening came out at ${sentSeconds.toFixed(3)} s, under the ${S} s the engine needs; it was not sent`);
     const cuts = await (deps.cuts ?? sceneCuts)(baseFile, S).catch(() => [] as number[]);
     if (cuts.length) throw new ClipHookError("hook_cut", `This clip changes shot at ${cuts[0].toFixed(1)} s. A hook needs the first ${S} seconds in one shot.`);
+    // The camera, measured on the opening before anything is spent (Dec 9 2026: the first customer clip that failed
+    // swung down and back in its first second; four takes, $1.85, were refused one after the other and nothing said
+    // why). Its speeds go to the finishing, which leaves the frames of a swing as filmed. A clip that swings through
+    // nearly all of its opening is told so now. Outdoor clips only: a room take is lined up its own way.
+    const cam = room ? null : await (deps.camera ?? cameraOf)(baseFile, S).catch(() => null);
+    if (cam) log(`[clip-hook] camera ${JSON.stringify({ job: c.job_id, clip: o.asset_id, frames: cam.frames, fast_frames: cam.fast_frames, fastest_px: cam.fastest })}`);
+    if (cam?.too_fast) throw new ClipHookError("hook_moving", HOOK_MOVING, 422);
 
     // 2-4. the take, checked and finished; made once more if the check refuses it
     const opening = join(dir, "opening.mp4"); let fin: FinishResult | null = null;
@@ -424,7 +434,7 @@ export async function makeHook(sb: SupabaseClient, deps: HookDeps, c: MakeCtx): 
       await renew({ stage: "finishing", message: "Fitting it into the clip" });
       fin = room
         ? await (deps.finish ?? finishHook)(baseFile, take, opening, { seconds: S, scene: "room", ...(o.wide ? HOOK_WIDE : {}) }, { people: peopleOf(deps) })
-        : await (deps.finish ?? finishHook)(baseFile, take, opening, { seconds: S, zone: o.zone ?? null });
+        : await (deps.finish ?? finishHook)(baseFile, take, opening, { seconds: S, zone: o.zone ?? null, speeds: cam?.speeds ?? null });
       log(`[clip-hook] finish ${JSON.stringify({ job: c.job_id, clip: o.asset_id, attempt, ...fin })}`);
       if (fin.ok) break;
       if (attempt < HOOK_LIMITS.tries) await renew({ request: null, attempt: attempt + 1, rejected: [...(st.rejected ?? []), (fin as any).reason] });

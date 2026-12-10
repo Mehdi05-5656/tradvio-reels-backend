@@ -9,7 +9,7 @@ import { PACK_ENDPOINT, PACK_MAX, clipsCan, quoteClipHookPack } from "../src/stu
 import { creditValueFloor } from "../src/studio-pricing.js";
 import { hookPrompt, quickScreen, REFUSALS, HOOK_REALISM, HOOK_KEEP, HOOK_CATALOG, HOOK_KINDS, SURPRISE_KINDS, HOOK_WIDE, isWide, cleanKinds, ideasBrief, sceneOf, SKY_LEAD, SKY_ROTATE, surpriseFor, HOOK_SCENES } from "../src/clip-hook-rules.js";
 import { costUsd, credits, requestBody, routeFor, takeUsd, endpointOf } from "../src/clip-studio-engines.js";
-import { blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH, eventSpan, boxMorph, peopleCore, blockShifts, similarityOf, lineOver, similarityOverTake, finishHook, finishGraph, roomProbe } from "../src/clip-hook-finish.js";
+import { cameraSpeeds, fastFrames, shiftTrack, stepsOf, leftOut, blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH, eventSpan, boxMorph, peopleCore, blockShifts, similarityOf, lineOver, similarityOverTake, finishHook, finishGraph, roomProbe } from "../src/clip-hook-finish.js";
 import { ClipHookError, cleanIdeas, clipCant, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, roomsReady, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS, clipTitle, askModel, LOOK_PATIENCE, LOOK_FAILED, HOOK_ENGINE_TWICE, HOOK_OPENING, windowSeconds, openingArgs, clipIdeas } from "../src/studio-clip-hook.js";
 
 const ENV = { STUDIO_CLIP_HOOKS_ENABLED: "true", HIGGSFIELD_API_KEY: "k", ANTHROPIC_API_KEY: "k" };
@@ -199,6 +199,7 @@ function runFakes(o: { finish: Array<"ok" | "redrawn" | "no_event">; status?: st
     run: async (args: string[]) => { calls.ran++; (calls.args ??= []).push(args); await writeFile(args.at(-1)!, "x"); },
     probe: async (file: string) => (file.endsWith("base.mp4") ? { w: 720, h: 1280, fps: 30, seconds: o.opening ?? 3, vSeconds: o.opening ?? 3, start: 0 } : { w: 720, h: 1280, fps: 30, seconds: 30, start: 0 }), audio: async () => true, cuts: async () => [],
     finish: async (_b: string, _t: string, out: string) => { const r = o.finish[calls.finish++] ?? "ok"; if (r === "ok") { await writeFile(out, "x"); return { ok: true, stats: { patch_peak_pct: 8.5 } }; } return { ok: false, reason: r, stats: {} }; },
+    camera: async () => ({ speeds: Array(90).fill(0.5), frames: 90, fast_frames: 0, fastest: 0.5, too_fast: false }),
     sound: async () => Buffer.from("mp3"), gate: async (work: any) => work() };
   return { calls, hooks, deps };
 }
@@ -336,6 +337,64 @@ test("the look has a person's patience: an attempt that gives no answer is given
   const d = await run([new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "text", text: "not json" }] }), { status: 200 }), answer({ ok: 2 })]);
   assert.deepEqual(d.got.v, { ok: 2 });
   assert.ok(LOOK_PATIENCE.attempt_ms * LOOK_PATIENCE.tries + LOOK_PATIENCE.pause_ms < 90_000, "the longest a person can wait stays under a minute and a half");
+});
+// ---- a camera that moves (Dec 9 2026: the first customer clip that failed; HOOKS_AFTER.md "A camera that moves") ----
+test("a clip whose camera swings through nearly all of its opening is told so before the engine is called; a calmer one goes on with its speeds", async () => {
+  const { sb } = fakeSb(), f = runFakes({ finish: ["ok"] }); f.deps.camera = async () => ({ speeds: Array(90).fill(12), frames: 90, fast_frames: 90, fastest: 12, too_fast: true });
+  assert.equal(await runClipHookJob(sb, f.deps, JOB(), f.hooks), "failed");
+  assert.deepEqual(f.calls.fail, [{ code: "hook_moving", retry: false }]); assert.equal(f.calls.hf.length, 0, "nothing was sent, so nothing was spent");
+  // a swing in the first second only: the hook is made, and the finishing is handed the speeds it was measured with
+  const g = runFakes({ finish: ["ok"] }), speeds = Array.from({ length: 90 }, (_, i) => (i > 5 && i < 30 ? 11 : 1)); let got: any = null;
+  g.deps.camera = async () => ({ speeds, frames: 90, fast_frames: 30, fastest: 11, too_fast: false }); const fin = g.deps.finish; g.deps.finish = async (b: string, t: string, out: string, o: any) => { got = o; return fin(b, t, out); };
+  assert.equal(await runClipHookJob(fakeSb().sb, g.deps, JOB(), g.hooks), "done"); assert.deepEqual(got.speeds, speeds);
+  // the measure itself failing is never a reason to lose the hook
+  const h = runFakes({ finish: ["ok"] }); h.deps.camera = async () => { throw new Error("no ffmpeg"); };
+  assert.equal(await runClipHookJob(fakeSb().sb, h.deps, JOB(), h.hooks), "done");
+});
+test("the frames a camera swings through: a swing down and back is one stretch, a jolt a few frames, a steady or drifting camera none", () => {
+  // the customer's clip, as measured: fast from frame 6 to 11 and 24 to 30 (the swing down and back), one jolt at 54
+  const sw = Array.from({ length: 90 }, (_, i) => ((i >= 6 && i <= 11) || (i >= 24 && i <= 30) ? 10 : i === 54 ? 17 : i >= 12 && i <= 23 ? 2.5 : 1)), f = fastFrames(sw);
+  const on = (a: number, b: number) => Array.from(f.slice(a, b + 1)).every((v) => v === 1), off = (a: number, b: number) => Array.from(f.slice(a, b + 1)).every((v) => v === 0);
+  assert.ok(on(3, 33), "the calm turn of the swing belongs to it, and three frames either side"); assert.ok(off(0, 2) && off(34, 50)); assert.ok(on(51, 57) && off(58, 89));
+  assert.equal(f.reduce((a, v) => a + v, 0), 38);
+  assert.equal(fastFrames(Array(90).fill(6)).reduce((a, v) => a + v, 0), 0, "the fastest test opening a take lined up on moved 6 a frame");
+  assert.equal(fastFrames(Array(90).fill(0)).reduce((a, v) => a + v, 0), 0);
+  // two fast stretches far apart stay two
+  const two = Array.from({ length: 90 }, (_, i) => (i === 10 || i === 60 ? 9 : 0)); assert.equal(fastFrames(two).reduce((a, v) => a + v, 0), 14);
+});
+test("the camera's speed and the take's place are measured frame by frame; frames of a swing take their place from the calm ones", () => {
+  const w = 60, h = 80, tex = (ox: number, oy: number) => blur(Float32Array.from({ length: w * h }, (_, q) => { const x = (q % w) + ox, y = Math.floor(q / w) + oy; return 128 + 60 * Math.sin(x * 0.45) * Math.cos(y * 0.37) + 40 * Math.sin((x + 2 * y) * 0.21); }), w, h, 1);
+  // the picture slides 2 px a frame to the right: speed 2 on every frame but the first
+  const clip = Array.from({ length: 12 }, (_, i) => tex(2 * i, 0)), v = cameraSpeeds(clip, w, h);
+  assert.equal(v[0], 0); for (let i = 1; i < v.length; i++) assert.ok(Math.abs(v[i] - 2) < 0.3, `frame ${i}: ${v[i]}`);
+  // a still clip; the take drifts from 0 to 3 px across it (clip(x, y) ~ take(x + dx, y)), with two frames of a swing in the middle
+  const still = Array.from({ length: 12 }, () => tex(0, 0)), drift = Array.from({ length: 12 }, (_, i) => (3 * i) / 11), take = drift.map((d) => tex(-d, 0)), idx = still.map((_, i) => i);
+  const t = shiftTrack(still, take, idx, w, h, null);
+  for (let i = 2; i < 10; i++) { assert.ok(Math.abs(t[i][0] - drift[i]) < 0.35, `frame ${i}: ${t[i][0]} for ${drift[i]}`); assert.ok(Math.abs(t[i][1]) < 0.2); }
+  const fast = new Uint8Array(12); fast[5] = fast[6] = 1; take[5] = tex(40, 13); take[6] = tex(-31, 7); // nothing like the clip
+  const u = shiftTrack(still, take, idx, w, h, fast); assert.ok(Math.abs(u[5][0] - drift[5]) < 0.6 && Math.abs(u[6][0] - drift[6]) < 0.6, "the swing's frames follow their calm neighbours");
+  assert.deepEqual(shiftTrack(still, take, idx, w, h, new Uint8Array(12).fill(1)), still.map(() => [0, 0]), "no calm frame at all: no shift");
+});
+test("a place per frame in the merge: runs of one value are written once, and the margin grows with the farthest place", () => {
+  assert.equal(stepsOf([0, 0, 0]), "0"); assert.equal(stepsOf([3, 3, 3]), "(between(n\\,0\\,999999)*3)");
+  assert.equal(stepsOf([0, 0, 2, 2, -1]), "(between(n\\,2\\,3)*2+between(n\\,4\\,999999)*(-1))");
+  const track: Array<[number, number]> = Array.from({ length: 90 }, (_, i) => [i < 40 ? 0 : 5, i < 60 ? -2 : -30]);
+  const g = finishGraph({ w: 720, h: 1280, n: 90, off: 0.0417, gains: [[1, 0], [1, 0], [1, 0]], S: 4, ix: 0, iy: -2, line: null, track });
+  assert.ok(g.includes("pad=796:1356:38:38,fillborders=38:38:38:38:mode=smear,format=gbrp,crop=720:1280:'38+(between(n\\,40\\,999999)*5)':'38+(between(n\\,0\\,59)*(-2)+between(n\\,60\\,999999)*(-30))',lutrgb="), g);
+  // no track: word for word the graph as it was (the test below)
+  assert.ok(finishGraph({ w: 720, h: 1280, n: 90, off: 0, gains: [[1, 0], [1, 0], [1, 0]], S: 4, ix: 3, iy: -2, line: null, track: null }).includes("fillborders=16:16:16:16:mode=smear,crop=720:1280:19:14,format=gbrp"));
+});
+test("what the patch leaves out: change inside the patch is let in, clear change outside it is counted, specks and the frames of a swing are not", () => {
+  const w = 40, h = 40, px = w * h, blank = () => new Float32Array(px), sq = (d: Float32Array, x0: number, y0: number, n: number, v: number) => { for (let y = y0; y < y0 + n; y++) for (let x = x0; x < x0 + n; x++) d[y * w + x] = v; return d; };
+  const patch = sq(blank(), 4, 4, 10, 1), zone = { x0: 0, y0: 0, x1: 1, y1: 0.5 };
+  const all = leftOut([sq(blank(), 5, 5, 8, 30)], [patch], w, h, zone); assert.equal(all.share, 0); assert.equal(all.peak, 0);
+  // a second area as strong and as big, outside the patch: half of the change is left out
+  const half = leftOut([sq(sq(blank(), 5, 5, 8, 30), 25, 5, 8, 30)], [patch], w, h, zone); assert.ok(Math.abs(half.share - 0.5) < 0.01); assert.ok(Math.abs(half.peak - 64 / px) < 1e-6);
+  // under half the seed threshold, a speck, below the zone, or a frame not looked at: none of them counts
+  assert.equal(leftOut([sq(sq(blank(), 5, 5, 8, 30), 25, 5, 8, FINISH.seed_threshold / 2 - 1)], [patch], w, h, zone).share, 0);
+  assert.equal(leftOut([sq(sq(blank(), 5, 5, 8, 30), 25, 5, 1, 30)], [patch], w, h, zone).share, 0);
+  assert.equal(leftOut([sq(sq(blank(), 5, 5, 8, 30), 25, 28, 8, 30)], [patch], w, h, zone).share, 0);
+  assert.equal(leftOut([null], [patch], w, h, zone).share, 0);
 });
 test("a cut found in the rendered opening refuses the hook before the engine is called", async () => {
   const { sb } = fakeSb(), f = runFakes({ finish: ["ok"] }); f.deps.cuts = async () => [1.4];
