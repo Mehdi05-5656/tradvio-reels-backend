@@ -7,12 +7,15 @@
 //   usage      jobs (tool, where they came from, render time, retries and every fallback), chats, automations, posts,
 //              Performance, uploads, emails, checkouts started, pages opened, sign-ups and the questions after sign-up
 // computeAdmin() is pure (tests feed it rows); loadAdminData() reads the tables; registerStudioAdmin() serves it.
+// On the server the reading and the working-out happen in a thread of their own (admin-thread.ts, Dec 10 2026): on the
+// main thread they held every customer's request for two minutes each time the page asked.
 import type { Express } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { PLANS, jobLabel, planById, toolsEnabled } from "./studio.js";
 import { BLUEPRINT_COPY_COST_USD, BLUEPRINT_PLUS_COPY_COST_USD, CHARACTER_IMAGE_COST_USD, STRIPE_FEE, creditValueFloor, higgsfieldCostPerSecond, higgsfieldDiscount, netPerCredit, seedanceEditCostPerSecond } from "./studio-pricing.js";
 import { signupInsights } from "./studio-onboarding.js";
 import { isInternalEmail, isStudioAdmin } from "./studio-admin-auth.js";
+import { adminThread } from "./admin-thread.js";
 
 type Env = Record<string, string | undefined>;
 const DAY = 86_400_000;
@@ -416,11 +419,18 @@ export function computeAdmin(d: AdminData, opt: AdminOptions, env: Env = process
   const lastPage = new Map<string, string>();
   for (const e of events) if (e.kind === "page" && e.user_id && (lastPage.get(e.user_id) ?? "") < e.created_at) lastPage.set(e.user_id, e.created_at);
   const latest = (...xs: Array<string | null | undefined>) => xs.reduce((m: string | null, x) => (x && Number.isFinite(Date.parse(x)) && (!m || Date.parse(x) > Date.parse(m)) ? x : m), null);
+  // what each person's Claude and vendor calls cost, and Stripe's fee on what they paid: one pass over the events and
+  // one over the payments, in their order (so the sums are the same to the last digit). Dec 10 2026: these were looked
+  // up person by person, every event for every sign-up (13,520 people x 200,000 events), and the server answered
+  // nobody for two minutes each time the Admin page asked. docs/incidents/2026-12-10-admin-page-freezes-server.md
+  const evCostBy = new Map<string, number>(), feeBy = new Map<string, number>();
+  for (const e of events) if (e.user_id && (e.kind === "claude" || e.kind === "vendor")) evCostBy.set(e.user_id, (evCostBy.get(e.user_id) ?? 0) + num(e.usd));
+  for (const p of pays) if (p.user_id) feeBy.set(p.user_id, (feeBy.get(p.user_id) ?? 0) + stripeFee(p.usd));
   const people = d.users.filter((u) => keep(u.id)).map((u) => {
     const js = jobsBy.get(u.id) ?? [], c = cust.get(u.id);
     // (audit Nov 24 2026: a Claude or vendor call made inside a run is in that job's metered cost AND in the events; the
     // part already counted through a job is taken off the events so it is counted once)
-    const costU = js.reduce((n, j) => n + jobCost(j, env).usd, 0) + Math.max(0, events.filter((e) => e.user_id === u.id && (e.kind === "claude" || e.kind === "vendor")).reduce((n, e) => n + num(e.usd), 0) - (d.eventCostsInJobs?.get(u.id) ?? 0));
+    const costU = js.reduce((n, j) => n + jobCost(j, env).usd, 0) + Math.max(0, (evCostBy.get(u.id) ?? 0) - (d.eventCostsInJobs?.get(u.id) ?? 0));
     const paid = paidBy.get(u.id) ?? 0;
     const last = js.reduce((m: string | null, j) => (!m || j.created_at > m ? j.created_at : m), null);
     return {
@@ -429,7 +439,7 @@ export function computeAdmin(d: AdminData, opt: AdminOptions, env: Env = process
       onboarding: c?.onboarding && Object.keys(c.onboarding).length ? c.onboarding : null,
       jobs: js.length, done: js.filter((j) => j.status === "done").length, failed: js.filter((j) => j.status === "failed").length,
       credits: js.reduce((n, j) => n + num(j.credits_charged), 0), via_chat: js.filter((j) => { const v = jobVia(j, chatJobs, autoJobs); return v === "chat" || v === "automation"; }).length,
-      tools: [...new Set(js.map((j) => j.tool))], paid_usd: r2(paid), cost_usd: r2(costU), profit_usd: r2(paid - stripeFeeTotal(pays.filter((p) => p.user_id === u.id)) - costU), last_job_at: last,
+      tools: [...new Set(js.map((j) => j.tool))], paid_usd: r2(paid), cost_usd: r2(costU), profit_usd: r2(paid - (feeBy.get(u.id) ?? 0) - costU), last_job_at: last,
       last_seen_at: latest(lastPage.get(u.id), last, u.last_sign_in_at),
     };
   }).sort((a, b) => b.created_at.localeCompare(a.created_at));
@@ -602,7 +612,6 @@ export function adminLogCsv(d: AdminData, q: LogQuery = {}, env: Env = process.e
   return [head.join(","), ...lines].join("\r\n") + "\r\n";
 }
 
-function stripeFeeTotal(ps: Payment[]) { return ps.reduce((n, p) => n + stripeFee(p.usd), 0); }
 export type AdminMetrics = ReturnType<typeof computeAdmin>;
 
 // ---------------------------------------------------------------------------------------------------
@@ -656,12 +665,47 @@ export async function loadAdminData(sb: SupabaseClient): Promise<AdminData> {
   return { users, customers, jobs, ledger, stripe, conversations, automations, posts, profiles, insights, perfAccounts, assets, events, memory, eventCostsInJobs };
 }
 
+/** One ask of the Admin page: its numbers for a period, or a page of the activity log (csv: every matching row). */
+export type AdminCall = { fn: "metrics"; days: number | null; internal: boolean; fresh?: boolean } | { fn: "log"; q: LogQuery; csv?: boolean; fresh?: boolean };
+const KEEP_MS = 60_000;
+/** Answers the Admin page's asks from one read of the tables, on whichever thread calls it (the Admin thread on the
+ *  server; here in tests and in a local run without a build). The read is kept a minute, counted from when it ended (it
+ *  takes half a minute by itself); asks that arrive while one read runs wait for that read instead of starting their
+ *  own (Dec 10 2026: each ask read every table again, and a page left open asked every minute). The answer is the
+ *  finished text: JSON, or the spreadsheet. */
+export function adminAnswerer(load: () => Promise<AdminData>, env: Env = process.env, o: { log?: (l: string) => void; now?: () => number } = {}) {
+  const log = o.log ?? console.log, clock = o.now ?? Date.now;
+  let cache: { at: number; data: AdminData } | null = null;
+  let loading: Promise<AdminData> | null = null;
+  const rows = (fresh?: boolean): Promise<AdminData> => {
+    if (cache && !fresh && clock() - cache.at <= KEEP_MS) return Promise.resolve(cache.data);
+    if (loading) return loading;
+    const t = Date.now();
+    loading = load().then((data) => {
+      cache = { at: clock(), data };
+      log(`[admin] read ${((Date.now() - t) / 1000).toFixed(1)} s (${data.users.length} sign-ups, ${data.jobs.length} jobs, ${data.events.length} events)`);
+      return data;
+    }).finally(() => { loading = null; });
+    return loading;
+  };
+  return async (c: AdminCall): Promise<string> => {
+    const data = await rows(c.fresh);
+    if (c.fn === "metrics") return JSON.stringify(computeAdmin(data, { days: c.days, includeInternal: c.internal }, env));
+    return c.csv ? adminLogCsv(data, c.q, env) : JSON.stringify(adminLog(data, c.q, env));
+  };
+}
+
 /** GET /api/studio/admin/metrics?days=30&internal=0: the owner's account only; 404 for anyone else (the panel stays unannounced).
  *  GET /api/studio/admin/log?user=&from=&to=&internal=0&page=1: the activity log, 50 rows a page; &format=csv downloads
- *  every matching row. from/to are instants (the page sends the start and end of the chosen days in its own time zone). */
-export function registerStudioAdmin(app: Express, sbFn: () => SupabaseClient, deps: { env?: Env; load?: (sb: SupabaseClient) => Promise<AdminData> } = {}) {
+ *  every matching row. from/to are instants (the page sends the start and end of the chosen days in its own time zone).
+ *  Both are answered by the Admin thread (admin-thread.ts); a test that feeds its own rows, a local run without a
+ *  build, or STUDIO_ADMIN_THREAD=off answers on this thread. */
+export function registerStudioAdmin(app: Express, sbFn: () => SupabaseClient, deps: { env?: Env; load?: (sb: SupabaseClient) => Promise<AdminData>; thread?: ReturnType<typeof adminThread> } = {}) {
   const env = deps.env ?? process.env;
-  let cache: { at: number; data: AdminData } | null = null;
+  const here = adminAnswerer(async () => (deps.load ?? loadAdminData)(sbFn()), env);
+  const thread = deps.thread !== undefined ? deps.thread : deps.load ? null : adminThread({ env });
+  const answer = (c: AdminCall) => (thread ? thread.ask(c) : here(c));
+  const json = (res: any, body: string) => res.setHeader("Content-Type", "application/json; charset=utf-8").send(body);
   app.get("/api/studio/admin/metrics", async (req, res) => {
     res.setHeader("Cache-Control", "private, no-store");
     try {
@@ -670,8 +714,7 @@ export function registerStudioAdmin(app: Express, sbFn: () => SupabaseClient, de
       const raw = String(req.query.days ?? "30");
       const days = raw === "all" ? null : Math.min(365, Math.max(1, Math.round(Number(raw)) || 30));
       // one read of every table serves a minute of period and filter changes; ?fresh=1 reads again
-      if (!cache || Date.now() - cache.at > 60_000 || req.query.fresh === "1") cache = { at: Date.now(), data: await (deps.load ?? loadAdminData)(sb) };
-      res.json(computeAdmin(cache.data, { days, includeInternal: req.query.internal === "1" }, env));
+      json(res, await answer({ fn: "metrics", days, internal: req.query.internal === "1", fresh: req.query.fresh === "1" }));
     } catch (e: any) {
       console.log(`[admin] ${String(e?.message ?? e).slice(0, 200)}`);
       res.status(500).json({ error: "admin_failed" });
@@ -686,14 +729,15 @@ export function registerStudioAdmin(app: Express, sbFn: () => SupabaseClient, de
       const when = (v: unknown) => { const s = str(v); return s && Number.isFinite(Date.parse(s)) ? new Date(Date.parse(s)).toISOString() : null; };
       const user = str(req.query.user);
       if (user && !/^[0-9a-f-]{36}$/i.test(user)) return res.status(400).json({ error: "invalid_user" });
-      if (!cache || Date.now() - cache.at > 60_000 || req.query.fresh === "1") cache = { at: Date.now(), data: await (deps.load ?? loadAdminData)(sb) };
       const q: LogQuery = { user, from: when(req.query.from), to: when(req.query.to), includeInternal: req.query.internal === "1", page: Number(req.query.page) || 1 };
-      if (req.query.format === "csv") {
+      const csv = req.query.format === "csv";
+      const body = await answer({ fn: "log", q, csv, fresh: req.query.fresh === "1" });
+      if (csv) {
         res.setHeader("Content-Type", "text/csv; charset=utf-8");
         res.setHeader("Content-Disposition", `attachment; filename="clone8-activity-${new Date().toISOString().slice(0, 10)}.csv"`);
-        return res.send(adminLogCsv(cache.data, q, env));
+        return res.send(body);
       }
-      res.json(adminLog(cache.data, q, env));
+      json(res, body);
     } catch (e: any) {
       console.log(`[admin] log: ${String(e?.message ?? e).slice(0, 200)}`);
       res.status(500).json({ error: "admin_failed" });
