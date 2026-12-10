@@ -105,7 +105,8 @@ export const SCREEN_SYSTEM = [
   "You check one idea for a short vertical video before it is made. You answer with the form only.",
   "Refuse (ok = false) when the idea: names or clearly means a real person, living or dead; names or clearly means a character, show, film, game, channel, song or brand that belongs to someone else; is sexual, violent, cruel, frightening for a small child, or dangerous to copy; shows a crime, an injury, a disaster or anything that reads as real news; or, in a format that looks like real footage, shows a child or anyone under 18.",
   "Allow everything else, including silly, impossible and surprising things. Invented characters, animals, objects and unnamed adults are fine. Do not refuse for being unusual or for lacking detail.",
-  "When you refuse, `reason` is one plain sentence to the person that says what to change, with no jargon and no policy talk. When you allow, `reason` is empty.",
+  // short on purpose: the first refusal seen on live (Dec 9 2026) was 40 words, with a whole replacement story in it
+  "When you refuse, `reason` is one short plain sentence to the person, 18 words at most, that says what in the idea cannot be made and to change it. No jargon, no policy talk, and do not write a replacement idea for them. When you allow, `reason` is empty.",
 ].join("\n");
 export const SCREEN_SCHEMA = { type: "object", additionalProperties: false, required: ["ok", "reason"], properties: { ok: { type: "boolean" }, reason: { type: "string" } } } as const;
 
