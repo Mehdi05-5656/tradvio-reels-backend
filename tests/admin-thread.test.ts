@@ -6,7 +6,7 @@ import express from "express";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { adminAnswerer, computeAdmin, jobCost, paymentsFrom, registerStudioAdmin, stripeFee, type AdminData } from "../src/studio-admin.js";
+import { ADMIN_READ, adminAnswerer, computeAdmin, jobCost, loadAdminData, paymentsFrom, registerStudioAdmin, stripeFee, type AdminData } from "../src/studio-admin.js";
 import { adminThread } from "../src/admin-thread.js";
 import { clearAdminCacheForTests } from "../src/studio-admin-auth.js";
 
@@ -162,4 +162,31 @@ test("the routes pass the thread's answer on as it is: JSON for the numbers and 
     const f = await fetch(`${at}/metrics`);
     assert.equal(f.status, 500); assert.deepEqual(await f.json(), { error: "admin_failed" });
   } finally { srv.close(); }
+});
+
+// a stand-in database: each table's rows, served in the pages the read asks for
+const fakeDb = (tables: Record<string, any[]>, users: any[]) => ({
+  auth: { admin: { listUsers: async ({ page, perPage }: any) => ({ data: { users: users.slice((page - 1) * perPage, page * perPage) } }) } },
+  from: (t: string) => { const q: any = { select: () => q, order: () => q, in: () => q, not: () => q, range: async (from: number, to: number) => ({ data: (tables[t] ?? []).slice(from, to + 1), error: null }) }; return q; },
+}) as any;
+
+test("events are read past the 200,000th (the newest were missing from the numbers from Dec 2 to Dec 10 2026)", async () => {
+  assert.ok(ADMIN_READ.events >= 2_000_000 && ADMIN_READ.sign_ups >= 200_000);
+  const d = rows(30, 4500);
+  const got = await loadAdminData(fakeDb({ studio_events: d.events, studio_jobs: d.jobs }, d.users), { events: 6000 });
+  assert.equal(got.events.length, 4500); assert.equal(got.users.length, 30); assert.equal(got.cut, undefined);
+  assert.equal(got.events[4499].created_at, d.events[4499].created_at, "the newest event is there");
+  assert.ok(!computeAdmin(got, { days: 30, includeInternal: true, now: NOW }, {}).notes.some((n) => /Not everything/.test(n)));
+});
+
+test("a read that stops at its limit is never silent: the notes say what is missing, first, and so does the log", async () => {
+  const d = rows(2500, 4500);
+  const got = await loadAdminData(fakeDb({ studio_events: d.events, studio_jobs: d.jobs }, d.users), { events: 3000, sign_ups: 2000 });
+  assert.equal(got.events.length, 3000); assert.equal(got.users.length, 2000);
+  assert.deepEqual(got.cut, ["sign-ups", "events (pages opened, Claude and other paid calls, emails, checkouts)"]);
+  const m = computeAdmin(got, { days: 30, includeInternal: true, now: NOW }, {});
+  assert.equal(m.notes[0], "Not everything is counted: the read of sign-ups and of events (pages opened, Claude and other paid calls, emails, checkouts) stopped at its limit, so the newest are missing from these numbers.");
+  const lines: string[] = [];
+  await adminAnswerer(async () => got, {}, { log: (l) => lines.push(l) })({ fn: "metrics", days: 30, internal: false });
+  assert.match(lines[0], /; NOT READ TO THE END: sign-ups, events \(pages opened/);
 });

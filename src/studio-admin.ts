@@ -29,6 +29,8 @@ export type AdminData = {
   posts: any[]; profiles: any[]; insights: any[]; perfAccounts: any[]; assets: any[]; events: any[]; memory: any[];
   /** per person: the Claude and vendor events whose ledger rows also landed on a job (counted once, through the job) */
   eventCostsInJobs?: Map<string, number>;
+  /** what could not be read to its end: the read stopped at its limit, so the newest rows are missing (said in the notes) */
+  cut?: string[];
 };
 export type AdminOptions = { days: number | null; includeInternal: boolean; now?: Date };
 
@@ -464,6 +466,9 @@ export function computeAdmin(d: AdminData, opt: AdminOptions, env: Env = process
   const credits = jobs.reduce((n, j) => n + num(j.credits_charged), 0), creditsPrev = jobsPrev.reduce((n, j) => n + num(j.credits_charged), 0);
   const ledgerIn = d.ledger.filter((l) => keep(l.user_id) && inRange(l.created_at, since, until));
   const notes: string[] = [];
+  // a read that stopped at its limit is said first (Dec 10 2026: events past the 200,000th, everything since Dec 2,
+  // had been left out of these numbers for a week without a word)
+  if (d.cut?.length) notes.push(`Not everything is counted: the read of ${d.cut.join(" and of ")} stopped at its limit, so the newest are missing from these numbers.`);
   if (sandbox) notes.push(`${sandbox} Stripe sandbox payment${sandbox === 1 ? "" : "s"} left out of revenue.`);
   if (!usage.tracked_since) notes.push("Claude costs, other paid services, emails, checkouts and page views are recorded from the moment the event table is live; until then they show as zero.");
   else if (since == null || Date.parse(usage.tracked_since) > since) notes.push(`Claude costs, emails, checkouts and page views are recorded since ${usage.tracked_since.slice(0, 10)}.`);
@@ -617,21 +622,30 @@ export type AdminMetrics = ReturnType<typeof computeAdmin>;
 // ---------------------------------------------------------------------------------------------------
 // Reading the tables
 // ---------------------------------------------------------------------------------------------------
-async function all(q: any, page = 1000, max = 50_000): Promise<any[]> {
+/** Every row, a page at a time, up to `max`. A table that is not there yet reads as empty. `cut` is told when the read
+ *  stopped at `max` with full pages still coming: the rows after it (the newest) are then missing. */
+async function all(q: any, page = 1000, max = 50_000, cut?: () => void): Promise<any[]> {
   const out: any[] = [];
   for (let from = 0; from < max; from += page) {
     const r = await q().range(from, from + page - 1);
     if (r.error) { if (/does not exist|relation/.test(String(r.error.message))) return out; throw r.error; }
     out.push(...(r.data ?? []));
-    if ((r.data ?? []).length < page) break;
+    if ((r.data ?? []).length < page) return out;
   }
+  cut?.();
   return out;
 }
+/** How many rows of the tables that grow with every visit and sign-up are read. Events were read to 200,000 until Dec
+ *  10 2026; the table passed that on Dec 2 2026 (20:21 PT) and by Dec 10 the newest 52,929 events, $153.38 of Claude
+ *  and other paid calls among them, were not in the Admin numbers. Sign-ups were read to 20,000 (13,520 on Dec 10). */
+export const ADMIN_READ = { events: 2_000_000, sign_ups: 200_000, customers: 200_000 };
 const CUSTOMER_COLS = "user_id,stripe_customer_id,plan_id,billing_interval,status,period_end,cancel_at_period_end,credits_per_period,onboarding,created_at,referred_by,social_extra,auto_topup_enabled";
-export async function loadAdminData(sb: SupabaseClient): Promise<AdminData> {
+export async function loadAdminData(sb: SupabaseClient, limit: Partial<typeof ADMIN_READ> = {}): Promise<AdminData> {
+  const max = { ...ADMIN_READ, ...limit }, cut: string[] = [];
   const admin = (sb as any).auth?.admin;
   const users: AdminData["users"] = [];
-  if (admin?.listUsers) for (let page = 1; page <= 20; page++) {
+  if (admin?.listUsers) for (let page = 1; ; page++) {
+    if (page > Math.ceil(max.sign_ups / 1000)) { cut.push("sign-ups"); break; }
     const r = await admin.listUsers({ page, perPage: 1000 });
     const list = (r?.data?.users ?? []) as any[];
     users.push(...list.map((u) => ({ id: u.id, email: u.email ?? null, created_at: u.created_at, email_confirmed_at: u.email_confirmed_at ?? null, last_sign_in_at: u.last_sign_in_at ?? null })));
@@ -639,10 +653,10 @@ export async function loadAdminData(sb: SupabaseClient): Promise<AdminData> {
   }
   const [customers, jobs, ledger, stripe, conversations, automations, posts, profiles, insights, perfAccounts, assets, events, memory] = await Promise.all([
     // before the country migration the column is missing: read the row without it
-    all(() => sb.from("studio_customers").select(`${CUSTOMER_COLS},country`).order("created_at")).catch((e: any) => { if (!/country/.test(String(e?.message ?? ""))) throw e; return all(() => sb.from("studio_customers").select(CUSTOMER_COLS).order("created_at")); }),
-    all(() => sb.from("studio_jobs").select("id,user_id,tool,status,options,credits_reserved,credits_charged,attempts,progress,outputs,error_code,created_at,started_at,finished_at").order("created_at")),
-    all(() => sb.from("studio_credit_ledger").select("user_id,delta,reason,ref,note,created_at").order("id")),
-    all(() => sb.from("studio_stripe_events").select("id,type,received_at,payload").in("type", ["checkout.session.completed", "invoice.paid"]).order("received_at"), 500, 20_000),
+    all(() => sb.from("studio_customers").select(`${CUSTOMER_COLS},country`).order("created_at"), 1000, max.customers, () => cut.push("customers")).catch((e: any) => { if (!/country/.test(String(e?.message ?? ""))) throw e; return all(() => sb.from("studio_customers").select(CUSTOMER_COLS).order("created_at"), 1000, max.customers); }),
+    all(() => sb.from("studio_jobs").select("id,user_id,tool,status,options,credits_reserved,credits_charged,attempts,progress,outputs,error_code,created_at,started_at,finished_at").order("created_at"), 1000, 50_000, () => cut.push("jobs")),
+    all(() => sb.from("studio_credit_ledger").select("user_id,delta,reason,ref,note,created_at").order("id"), 1000, 50_000, () => cut.push("credit ledger rows")),
+    all(() => sb.from("studio_stripe_events").select("id,type,received_at,payload").in("type", ["checkout.session.completed", "invoice.paid"]).order("received_at"), 500, 20_000, () => cut.push("payments")),
     all(() => sb.from("studio_conversations").select("id,user_id,status,messages,run,automation_id,created_at,updated_at").order("created_at"), 200, 10_000),
     all(() => sb.from("studio_automations").select("id,user_id,runs,created_at,last_run_at").order("created_at")),
     all(() => sb.from("studio_social_posts").select("id,user_id,status,platforms,conversation_id,job_id,created_at").order("created_at")),
@@ -650,19 +664,19 @@ export async function loadAdminData(sb: SupabaseClient): Promise<AdminData> {
     all(() => sb.from("studio_perf_insights").select("user_id,created_at").order("created_at")),
     all(() => sb.from("studio_perf_accounts").select("user_id,platform")),
     all(() => sb.from("studio_assets").select("user_id,kind,bytes,created_at").order("created_at")),
-    all(() => sb.from("studio_events").select("user_id,kind,name,usd,props,created_at").order("created_at"), 1000, 200_000),
+    all(() => sb.from("studio_events").select("user_id,kind,name,usd,props,created_at").order("created_at"), 1000, max.events, () => cut.push("events (pages opened, Claude and other paid calls, emails, checkouts)")),
     all(() => sb.from("studio_assistant_memory").select("user_id,created_at")),
   ]);
   // each job's measured cost (rows that name a tool; the backend's own Claude and vendor rows are counted through events)
   const metered = new Map<string, number>(), eventCostsInJobs = new Map<string, number>();
-  for (const r of await all(() => sb.from("studio_costs").select("job_id,user_id,usd,writer,provider,basis,note").not("tool", "is", null).not("job_id", "is", null).order("id"), 1000, 500_000).catch(() => [] as any[])) {
+  for (const r of await all(() => sb.from("studio_costs").select("job_id,user_id,usd,writer,provider,basis,note").not("tool", "is", null).not("job_id", "is", null).order("id"), 1000, 500_000, () => cut.push("measured job costs")).catch(() => [] as any[])) {
     metered.set(String(r.job_id), (metered.get(String(r.job_id)) ?? 0) + num(r.usd));
     // rows copied from the backend's own events (studio-costs.ts costFromEvent): their dollars are in the events too
     const fromEvent = r.writer === "backend" && ((r.provider === "anthropic" && r.basis === "metered") || r.note === "priced at an assumed rate per call or per gigabyte");
     if (fromEvent && r.user_id) eventCostsInJobs.set(String(r.user_id), (eventCostsInJobs.get(String(r.user_id)) ?? 0) + num(r.usd));
   }
   for (const j of jobs) if (metered.has(String(j.id))) j._metered = metered.get(String(j.id));
-  return { users, customers, jobs, ledger, stripe, conversations, automations, posts, profiles, insights, perfAccounts, assets, events, memory, eventCostsInJobs };
+  return { users, customers, jobs, ledger, stripe, conversations, automations, posts, profiles, insights, perfAccounts, assets, events, memory, eventCostsInJobs, ...(cut.length ? { cut } : {}) };
 }
 
 /** One ask of the Admin page: its numbers for a period, or a page of the activity log (csv: every matching row). */
@@ -683,7 +697,7 @@ export function adminAnswerer(load: () => Promise<AdminData>, env: Env = process
     const t = Date.now();
     loading = load().then((data) => {
       cache = { at: clock(), data };
-      log(`[admin] read ${((Date.now() - t) / 1000).toFixed(1)} s (${data.users.length} sign-ups, ${data.jobs.length} jobs, ${data.events.length} events)`);
+      log(`[admin] read ${((Date.now() - t) / 1000).toFixed(1)} s (${data.users.length} sign-ups, ${data.jobs.length} jobs, ${data.events.length} events)${data.cut?.length ? `; NOT READ TO THE END: ${data.cut.join(", ")}` : ""}`);
       return data;
     }).finally(() => { loading = null; });
     return loading;
