@@ -322,3 +322,23 @@ test("a custom range: whole local days, a single day or a span, never past now, 
   assert.equal(s.kpis.followers, 1500); assert.equal(s.kpis.followers_delta, 200);
   assert.equal(s.daily.length, 7); assert.equal(s.daily[0].day, "2026-11-12");
 });
+
+test("routes: page reads that arrive together share one load (Dec 10 2026: three reads each loaded every sign-up while the server was held)", async () => {
+  clearAdminCacheForTests();
+  const tables: Record<string, any[]> = { content_accounts: [], content_videos: [], content_snapshots: [], content_account_snapshots: [], studio_customers: [], studio_stripe_events: [] };
+  const sb = fakeSb(tables);
+  const app = express(); app.use(express.json());
+  app.use((req: any, _res, next) => { req.auth = { user_id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", email: "support@clone8.io" }; next(); });
+  let loads = 0; const lines: string[] = [];
+  const empty = { accounts: [], videos: [], snapshots: [], account_snapshots: [], signups: [], pulls: [] };
+  registerContentPerf(app, () => sb, { env: ENV, log: (l) => lines.push(l), now: () => NOW, load: async () => { loads++; await new Promise((r) => setTimeout(r, 150)); return empty as any; } });
+  const srv = app.listen(0); const base = `http://127.0.0.1:${(srv.address() as any).port}`;
+  try {
+    const got = await Promise.all(["days=1", "days=30", "days=7"].map((q) => fetch(`${base}/api/studio/admin/content?tz=-480&${q}`)));
+    assert.deepEqual(got.map((r) => r.status), [200, 200, 200]);
+    assert.equal(loads, 1, "one load for three reads at once");
+    assert.equal((await fetch(`${base}/api/studio/admin/content?tz=-480&days=1`)).status, 200);
+    assert.equal(loads, 1, "and the next read within a minute uses it");
+    assert.ok(lines.some((l) => /^\[content\] read \d+\.\d s \(load \d+\.\d s\)$/.test(l)), lines.join(" / "));
+  } finally { srv.close(); }
+});

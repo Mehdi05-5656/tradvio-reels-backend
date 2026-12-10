@@ -17,6 +17,7 @@ export function registerContentPerf(app: Express, sbFn: () => SupabaseClient, de
   const env = deps.env ?? process.env;
   const load = deps.load ?? loadContent, pull = deps.pull ?? pullContent;
   let cache: { at: number; data: Loaded } | null = null;
+  let loading: Promise<Loaded> | null = null;
   let lastManualPull = 0;
   let pulling: Promise<any> | null = null;
   const userId = (req: Request): string | null => (req.auth && "user_id" in req.auth ? (req.auth as any).user_id : null);
@@ -55,7 +56,14 @@ export function registerContentPerf(app: Express, sbFn: () => SupabaseClient, de
       const days = raw === "all" ? null : Math.min(365, Math.max(1, Math.round(Number(raw)) || 7));
       const tz = Math.max(-840, Math.min(840, Math.round(Number(req.query.tz ?? 0)) || 0));
       const now = deps.now?.() ?? Date.now();
-      if (!cache || now - cache.at > 60_000 || req.query.fresh === "1") cache = { at: now, data: await load(sb, { since: now - 400 * 86400_000, isInternal: (e) => isInternalEmail(e, env) }) };
+      // one load at a time: reads that arrive together wait for the same one (Dec 10 2026: two or three of the page's
+      // reads each loaded every sign-up at once, 0.4 GB more memory, while the server was already held)
+      const t0 = Date.now();
+      if (!cache || now - cache.at > 60_000 || req.query.fresh === "1") {
+        loading ??= load(sb, { since: now - 400 * 86400_000, isInternal: (e) => isInternalEmail(e, env) }).then((data) => { cache = { at: now, data }; return data; }).finally(() => { loading = null; });
+        await loading;
+      }
+      const loadedMs = Date.now() - t0;
       const tracking = cache.data.accounts.map((a) => a.tracking_since).filter(Boolean).sort()[0] ?? null;
       // "all time" reaches back to the oldest post of an account that counts its history
       const history = new Set(cache.data.accounts.filter((a) => a.count_history).map((a) => a.id));
@@ -75,6 +83,7 @@ export function registerContentPerf(app: Express, sbFn: () => SupabaseClient, de
       for (const v of summary.now) v.thumb_url = v.thumb_key ? signed.get(v.thumb_key) ?? null : null;
       for (const a of summary.accounts) a.avatar_url = a.avatar_key ? signed.get(a.avatar_key) ?? null : null;
       res.json({ ...summary, videos_total, features: FEATURES, pulling: !!pulling, generated_at: new Date(now).toISOString() });
+      (deps.log ?? console.log)(`[content] read ${((Date.now() - t0) / 1000).toFixed(1)} s (load ${(loadedMs / 1000).toFixed(1)} s)`);
     } catch (e) { fail(res, e, "metrics"); }
   });
 

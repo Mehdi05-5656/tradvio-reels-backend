@@ -97,12 +97,15 @@ import { stopGracefully, watchSuccessor } from "./studio-leases.js";
 import { flushPosthog } from "./posthog.js";
 import { registerStoryExam } from "./studio-story-exam.js";
 import compression from "compression";
+import { startStallWatch } from "./stall-watch.js";
 import WebSocket from "ws";
 if (typeof (globalThis as any).WebSocket === "undefined") (globalThis as any).WebSocket = WebSocket;
 
 async function main() {
   const app = express();
   app.disable("x-powered-by");
+  // a held main thread says so in the log, with what was open (Dec 10 2026: two-minute freezes that logged nothing)
+  startStallWatch(app);
   // Browser origins are allowlisted (src/cors.ts); curl/cron callers never send Origin and are unaffected.
   app.use(corsMiddleware());
   // Reports are large JSON (a 30-day range is ~1.8 MB raw); gzip cuts the transfer by about 10x.
