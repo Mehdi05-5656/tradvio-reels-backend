@@ -74,7 +74,15 @@ export const FINISH = { analysis_short_side: 180, seed_threshold: 22, min_area: 
   //    two limits above as soon as it was lined up better);
   //  - most of what the take changed must reach the clip. Left out by weight: 2 to 56 % on the 21 takes kept, 72 % on
   //    one turned down by eye as "tiny", 86 and 92 % on the customer's two rockets (a puff at the launch, no rocket).
-  max_outside_pct: 9, max_left_out_pct: 65 };
+  max_outside_pct: 9, max_left_out_pct: 65,
+  // Neither of the two refuses on its own (corrected the same evening, after the first job on live: a good Explosion
+  // take on a clip where two people fill and move through the picture under the zone read 14 % "outside" and was
+  // refused; the code before it would have made that hook). A re-framed take shows BOTH a lot changed outside the
+  // zone and a large patch on average (the re-framed geyser: 20 % and 19 %; that good take: 14 % and 12 %; good takes
+  // with a large patch, a smoke ring at 18 %, change under 1 % outside). A faint take shows BOTH most of its change
+  // left out and a small patch (the rockets 2 and 3 % at the peak, the "tiny" shower 0.8 %; the smallest patch among
+  // takes kept with much left out, 6 %).
+  outside_mean_pct: 15, faint_peak_pct: 5 };
 /** The people in each frame of the clip's opening (small rgb24 frames, w x h): per frame a plane, 0 to 1, high where
  *  a person is. The one part of the room finishing that is a model; everything else here is plain code. */
 export type People = (frames: Uint8Array[], w: number, h: number) => Promise<Float32Array[]>;
@@ -225,6 +233,14 @@ export function strongestTrack(frames: Array<Array<{ px: Int32Array; mass: numbe
 export function eventSpan(kept: Uint8Array[]): { frames: number; first: number } {
   const seen = kept.map((m) => m.some((v) => v !== 0));
   return { frames: seen.filter(Boolean).length, first: seen.indexOf(true) };
+}
+/** Why a take is refused, from its numbers (all in % of the picture; null = not measured), or null when it is used. */
+export function refusalOf(m: { peak: number; mean: number; outside: number | null; left_out: number | null; max_share_pct?: number; max_mean_pct?: number }): "redrawn" | "no_event" | "faint" | null {
+  if (m.peak > (m.max_share_pct ?? FINISH.max_share_pct) || m.mean > (m.max_mean_pct ?? FINISH.max_mean_pct)) return "redrawn";
+  if (m.outside != null && m.outside > FINISH.max_outside_pct && m.mean > FINISH.outside_mean_pct) return "redrawn";
+  if (m.peak < FINISH.min_share_pct) return "no_event";
+  if (m.left_out != null && m.left_out > FINISH.max_left_out_pct && m.peak < FINISH.faint_peak_pct) return "faint";
+  return null;
 }
 /** What the patch leaves out. The patch is built from STRONG change only (a seed threshold), so a pale part of an event
  *  (a rocket's smoke trail on a bright sky) can stay outside it: the finished clip then shows a puff at the launch
@@ -466,10 +482,8 @@ export async function finishHook(base: string, take: string, out: string, o: { s
   // A redrawn scene changes much of the picture for the whole take; a tall event (a rocket's smoke column) changes a lot
   // only at its peak. On the 16 far takes of Dec 6 2026: redrawn takes peaked at 45-100 % with a mean of 34-89 %; usable
   // ones peaked at 8-36 % with a mean of 3-20 %. The first limit (34 % peak alone) refused a good rocket at 35 %.
-  if (peak > (o.max_share_pct ?? FINISH.max_share_pct) || mean > (o.max_mean_pct ?? FINISH.max_mean_pct)) return { ok: false, reason: "redrawn", stats };
-  if (outside.length && med(outside) > FINISH.max_outside_pct) return { ok: false, reason: "redrawn", stats };
-  if (peak < FINISH.min_share_pct) return { ok: false, reason: "no_event", stats };
-  if (left && left.share * 100 > FINISH.max_left_out_pct) return { ok: false, reason: "faint", stats };
+  const no = refusalOf({ peak, mean, outside: outside.length ? med(outside) : null, left_out: left ? left.share * 100 : null, max_share_pct: o.max_share_pct, max_mean_pct: o.max_mean_pct });
+  if (no) return { ok: false, reason: no, stats };
   // the patch as a small grey video; ffmpeg lines the take up (same offset, shift, gains) and merges through it
   const mfile = `${d.tmp ?? out}.matte.raw`, mbuf = Buffer.alloc(px * n); patch.forEach((m, i) => { for (let q = 0; q < px; q++) mbuf[i * px + q] = Math.round(m[q] * 255); });
   await writeFile(mfile, mbuf);

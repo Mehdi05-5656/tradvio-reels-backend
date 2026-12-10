@@ -9,7 +9,7 @@ import { PACK_ENDPOINT, PACK_MAX, clipsCan, quoteClipHookPack } from "../src/stu
 import { creditValueFloor } from "../src/studio-pricing.js";
 import { hookPrompt, quickScreen, REFUSALS, HOOK_REALISM, HOOK_KEEP, HOOK_CATALOG, HOOK_KINDS, SURPRISE_KINDS, HOOK_WIDE, isWide, cleanKinds, ideasBrief, sceneOf, SKY_LEAD, SKY_ROTATE, surpriseFor, HOOK_SCENES } from "../src/clip-hook-rules.js";
 import { costUsd, credits, requestBody, routeFor, takeUsd, endpointOf } from "../src/clip-studio-engines.js";
-import { cameraSpeeds, fastFrames, shiftTrack, stepsOf, leftOut, blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH, eventSpan, boxMorph, peopleCore, blockShifts, similarityOf, lineOver, similarityOverTake, finishHook, finishGraph, roomProbe } from "../src/clip-hook-finish.js";
+import { cameraSpeeds, fastFrames, shiftTrack, stepsOf, leftOut, refusalOf, blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH, eventSpan, boxMorph, peopleCore, blockShifts, similarityOf, lineOver, similarityOverTake, finishHook, finishGraph, roomProbe } from "../src/clip-hook-finish.js";
 import { ClipHookError, cleanIdeas, clipCant, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, roomsReady, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS, clipTitle, askModel, LOOK_PATIENCE, LOOK_FAILED, HOOK_ENGINE_TWICE, HOOK_OPENING, windowSeconds, openingArgs, clipIdeas } from "../src/studio-clip-hook.js";
 
 const ENV = { STUDIO_CLIP_HOOKS_ENABLED: "true", HIGGSFIELD_API_KEY: "k", ANTHROPIC_API_KEY: "k" };
@@ -383,6 +383,22 @@ test("a place per frame in the merge: runs of one value are written once, and th
   assert.ok(g.includes("pad=796:1356:38:38,fillborders=38:38:38:38:mode=smear,format=gbrp,crop=720:1280:'38+(between(n\\,40\\,999999)*5)':'38+(between(n\\,0\\,59)*(-2)+between(n\\,60\\,999999)*(-30))',lutrgb="), g);
   // no track: word for word the graph as it was (the test below)
   assert.ok(finishGraph({ w: 720, h: 1280, n: 90, off: 0, gains: [[1, 0], [1, 0], [1, 0]], S: 4, ix: 3, iy: -2, line: null, track: null }).includes("fillborders=16:16:16:16:mode=smear,crop=720:1280:19:14,format=gbrp"));
+});
+test("a take is refused from its numbers: the measured takes keep the verdicts they were given by eye", () => {
+  const v = (peak: number, mean: number, outside: number | null, left_out: number | null) => refusalOf({ peak, mean, outside, left_out });
+  // re-framed by the engine: the two old limits, or a lot changed outside the zone AND a large patch on average
+  assert.equal(v(49.12, 38.87, 59.95, 9.32), "redrawn"); assert.equal(v(37.4, 28.56, 13.79, 14.41), "redrawn"); assert.equal(v(27.32, 19.26, 19.99, 21.56), "redrawn", "the re-framed geyser, under both old limits");
+  // Dec 9 2026, the first job on live after the fix: a good Explosion take, two people moving under the zone. On its own
+  // "14 % changed outside the zone" refused it; the code before would have made the hook.
+  assert.equal(v(19.44, 11.85, 14.36, 46.55), null); assert.equal(v(17.68, 10.36, 12.9, 46.01), null);
+  // a large patch with nothing changed outside (a smoke ring), and the kept take with the most left out (the giant)
+  assert.equal(v(29.7, 17.96, 0.57, 3.82), null); assert.equal(v(6.14, 2.97, 5.07, 56.24), null);
+  // faint: most of the change left out AND a small patch (the customer's rockets, the "tiny" shower)
+  assert.equal(v(3.15, 1.09, 0.29, 85.95), "faint"); assert.equal(v(2.04, 0.64, 0.08, 91.59), "faint"); assert.equal(v(0.78, 0.4, 0.25, 71.85), "faint");
+  assert.equal(v(14.38, 6.99, 0.06, 70), null, "much left out on a busy clip, but the event is plainly there");
+  // nothing appeared; nothing measured (a room, or a hook with no zone): the old limits alone
+  assert.equal(v(0.1, 0.05, 0, 0), "no_event"); assert.equal(v(12, 6, null, null), null); assert.equal(v(41, 6, null, null), "redrawn");
+  assert.equal(refusalOf({ peak: 45, mean: 20, outside: null, left_out: null, max_share_pct: 60, max_mean_pct: 40 }), null, "a wide room hook brings its own limits");
 });
 test("what the patch leaves out: change inside the patch is let in, clear change outside it is counted, specks and the frames of a swing are not", () => {
   const w = 40, h = 40, px = w * h, blank = () => new Float32Array(px), sq = (d: Float32Array, x0: number, y0: number, n: number, v: number) => { for (let y = y0; y < y0 + n; y++) for (let x = x0; x < x0 + n; x++) d[y * w + x] = v; return d; };
