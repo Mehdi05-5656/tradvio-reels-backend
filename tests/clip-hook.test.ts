@@ -9,8 +9,8 @@ import { PACK_ENDPOINT, PACK_MAX, clipsCan, quoteClipHookPack } from "../src/stu
 import { creditValueFloor } from "../src/studio-pricing.js";
 import { hookPrompt, quickScreen, REFUSALS, HOOK_REALISM, HOOK_KEEP, HOOK_CATALOG, HOOK_KINDS, SURPRISE_KINDS, HOOK_WIDE, isWide, cleanKinds, ideasBrief, sceneOf, SKY_LEAD, SKY_ROTATE, surpriseFor, HOOK_SCENES } from "../src/clip-hook-rules.js";
 import { costUsd, credits, requestBody, routeFor, takeUsd, endpointOf } from "../src/clip-studio-engines.js";
-import { cameraSpeeds, fastFrames, shiftTrack, stepsOf, leftOut, refusalOf, blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH, eventSpan, boxMorph, peopleCore, blockShifts, similarityOf, lineOver, similarityOverTake, finishHook, finishGraph, roomProbe } from "../src/clip-hook-finish.js";
-import { ClipHookError, cleanIdeas, clipCant, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, roomsReady, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS, clipTitle, askModel, LOOK_PATIENCE, LOOK_FAILED, HOOK_ENGINE_TWICE, HOOK_OPENING, windowSeconds, openingArgs, clipIdeas, clipFails, clipTriedWhy } from "../src/studio-clip-hook.js";
+import { cameraSteps, cameraWay, screenApart, cameraSpeeds, fastFrames, shiftTrack, stepsOf, leftOut, refusalOf, blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH, eventSpan, boxMorph, peopleCore, blockShifts, similarityOf, lineOver, similarityOverTake, finishHook, finishGraph, roomProbe } from "../src/clip-hook-finish.js";
+import { ClipHookError, cleanIdeas, clipCant, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, roomsReady, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS, clipTitle, askModel, LOOK_PATIENCE, LOOK_FAILED, HOOK_ENGINE_TWICE, HOOK_OPENING, windowSeconds, openingArgs, clipIdeas, clipFails, clipTriedWhy, cameraKind, HOOK_PAN, HOOK_MOVING_LOOK } from "../src/studio-clip-hook.js";
 
 const ENV = { STUDIO_CLIP_HOOKS_ENABLED: "true", HIGGSFIELD_API_KEY: "k", ANTHROPIC_API_KEY: "k" };
 
@@ -545,17 +545,17 @@ test("an idea the word screen holds back is said in the log; a look that loses a
   const bad = { kind: "geyser", title: "Water", event: "A man is shot and a fountain of water rises behind the far buildings.", sound: "a hiss" };
   const answer = (ideas: any[]) => async () => ({ scene: "sky", why: "Outdoors with open sky and a steady camera.", zone: { x0: 0, y0: 0, x1: 1, y1: 0.5 }, ideas });
   // one of two held back: the other is kept, and the log names what was held
-  const a = fakeSb(), one = await clipIdeas(a.sb, { env: ENV, ask: answer([good, bad]), run, log: (l: string) => lines.push(l) } as any, UID, AID, { run: true });
+  const a = fakeSb(), one = await clipIdeas(a.sb, { env: ENV, ask: answer([good, bad]), run, log: (l: string) => { if (!/look camera/.test(l)) lines.push(l); } } as any, UID, AID, { run: true });
   assert.equal(one.candidate, true); assert.deepEqual(one.ideas.map((i) => i.kind), ["explosion"]);
   assert.equal(lines.length, 1); assert.match(lines[0], /\[clip-hook\] ideas held back by the word screen/); assert.match(lines[0], /"kind":"geyser","class":"harm"/); assert.match(lines[0], /"kept":1/);
   assert.equal(a.log.uploads.length, 1, "kept, as any look");
   // all held back: the look failed; nothing is kept, so the next try asks again
   const b = fakeSb(); lines.length = 0;
-  await assert.rejects(clipIdeas(b.sb, { env: ENV, ask: answer([bad]), run, log: (l: string) => lines.push(l) } as any, UID, AID, { run: true }), (e: any) => e.code === "hook_look_failed" && e.status === 503);
+  await assert.rejects(clipIdeas(b.sb, { env: ENV, ask: answer([bad]), run, log: (l: string) => { if (!/look camera/.test(l)) lines.push(l); } } as any, UID, AID, { run: true }), (e: any) => e.code === "hook_look_failed" && e.status === 503);
   assert.equal(b.log.uploads.length, 0, "not stored as \"no hook fits\""); assert.match(lines[0], /"kept":0/);
   // a clip the writer itself says is no scene is still an honest "none": no ideas were held back
   const c = fakeSb(); lines.length = 0;
-  const none = await clipIdeas(c.sb, { env: ENV, ask: async () => ({ scene: "none", why: "The camera pans away.", zone: { x0: 0, y0: 0, x1: 1, y1: 1 }, ideas: [] }), run, log: (l: string) => lines.push(l) } as any, UID, AID, { run: true });
+  const none = await clipIdeas(c.sb, { env: ENV, ask: async () => ({ scene: "none", why: "The camera pans away.", zone: { x0: 0, y0: 0, x1: 1, y1: 1 }, ideas: [] }), run, log: (l: string) => { if (!/look camera/.test(l)) lines.push(l); } } as any, UID, AID, { run: true });
   assert.equal(none.candidate, false); assert.equal(lines.length, 0); assert.equal(c.log.uploads.length, 1);
   void dir;
 });
@@ -787,3 +787,97 @@ test("hooks on chosen clips are refused with the reason, before any price: nothi
   await bad({ items: [{ asset_id: B(1) }] }, "hook_unknown", { admin: false, env: ENV });
   await bad({ items: [{ asset_id: B(1) }] }, "hook_unknown", { admin: true, env: {} });
 });
+
+// ---- a camera that pans, and what sits on the screen (Dec 10 2026: HOOKS_AFTER.md "Panning clips tested") ----
+test("the camera's way: the steps added up, and the box that holds the whole way", () => {
+  const way = cameraWay([[0, 0], [2, 0], [2, 1], [-1, 0], [-5, -3]]);
+  assert.deepEqual(way.at, [[0, 0], [2, 0], [4, 1], [3, 1], [-2, -2]]); assert.deepEqual(way.travel, [6, 3]);
+  assert.deepEqual(cameraWay([]).travel, [0, 0]);
+  // the steps are the speeds' own measure: the same shifts, kept as they are
+  const w = 48, h = 32, tex = (ox: number) => { const f = new Float32Array(w * h); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) f[y * w + x] = 128 + 60 * Math.sin((x + ox) * 0.45) * Math.cos(y * 0.5) + 40 * Math.sin((x + ox) * 0.17 + y * 0.31); return f; };
+  const clip = [0, 2, 4, 6].map((o) => tex(o)), steps = cameraSteps(clip, w, h), speeds = cameraSpeeds(clip, w, h);
+  assert.deepEqual(steps[0], [0, 0]); for (let i = 1; i < 4; i++) { assert.ok(Math.abs(steps[i][0] + 2) < 0.3 && Math.abs(steps[i][1]) < 0.3, `step ${i}: ${steps[i]}`); assert.ok(Math.abs(speeds[i] - Math.hypot(...steps[i])) < 1e-9); }
+});
+test("what sits on the screen while the camera pans is found and squared off; the far background is not; a camera that does not really pan finds nothing", () => {
+  const w = 120, h = 80, px = w * h, n = 60;
+  // a background with detail everywhere, panning one pixel a frame; a box of "chat" that stays put on the screen
+  const bg = (x: number, y: number) => 128 + 50 * Math.sin(x * 0.61 + y * 0.23) + 45 * Math.cos(x * 0.29 - y * 0.47) + 25 * Math.sin(x * 1.3) * Math.cos(y * 1.1);
+  const box = { x0: 84, x1: 112, y0: 6, y1: 26 }, inBox = (x: number, y: number) => x >= box.x0 && x < box.x1 && y >= box.y0 && y < box.y1;
+  const frame = (i: number, withBox = true, pan = 1) => { const f = new Uint8Array(px * 3); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let v = Math.max(0, Math.min(255, Math.round(bg(x + i * pan, y)))); let r = v, g = v, b = v;
+    if (withBox && inBox(x, y)) { const k = (Math.imul((x >> 1) + 1, 73856093) ^ Math.imul((y >> 1) + 1, 19349663) ^ Math.imul((i >> 3) + 1, 83492791)) >>> 0; r = k & 255; g = (k >> 8) & 255; b = (k >> 16) & 255; }   // words and badges of many colours, changing every few frames, as a chat's do
+    f[3 * (y * w + x)] = r; f[3 * (y * w + x) + 1] = g; f[3 * (y * w + x) + 2] = b; } return f; };
+  const frames = Array.from({ length: n }, (_, i) => frame(i)), at = Array.from({ length: n }, (_, i) => [-i, 0] as [number, number]);   // frame i-1 at x is frame i at x - 1
+  const m = screenApart(frames, at, w, h); assert.ok(m, "a pan of half the width: looked at"); assert.equal(m!.length, n);
+  for (const i of [0, 20, 40, 59]) {
+    const k = m![i]; let inside = 0, outside = 0; for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { if (!k[y * w + x]) continue; if (x >= box.x0 - 12 && x < box.x1 + 12 && y >= box.y0 - 12 && y < box.y1 + 12) inside++; else outside++; }
+    for (const [x, y] of [[90, 10], [98, 16], [108, 22]]) assert.equal(k[y * w + x], 1, `frame ${i}: the box at ${x},${y}`);
+    assert.equal(outside, 0, `frame ${i}: nothing of the far background`); assert.ok(inside >= (box.x1 - box.x0) * (box.y1 - box.y0), `frame ${i}: the whole box (${inside})`);
+  }
+  // nothing on the screen: nothing found
+  assert.equal(screenApart(Array.from({ length: n }, (_, i) => frame(i, false)), at, w, h), null);
+  // the camera travels less than four tenths of the width: not looked at, the finishing stays as it was
+  assert.ok(FINISH.screen_min_travel * w > 20); assert.equal(screenApart(frames.slice(0, 20), at.slice(0, 20), w, h), null);
+  // the way says "panning" but the picture stands still (the measure was fooled): no pair is trusted, nothing found
+  assert.equal(screenApart(Array.from({ length: n }, () => frame(0)), at, w, h), null);
+});
+test("the measured camera for the look: a pan between an eighth and four fifths of the picture, a fast swing, or nothing to say", () => {
+  assert.equal(cameraKind(null), null); assert.equal(cameraKind({ too_fast: false }), null);
+  assert.equal(cameraKind({ too_fast: false, travel: [0.08, 0.05] }), null, "a drifting camera: judged by eye, as before");
+  assert.deepEqual(cameraKind({ too_fast: false, travel: [0.574, 0.049] }), { kind: "pans", share: 0.574, axis: "width" });   // the first customer's clip that took four hooks
+  assert.deepEqual(cameraKind({ too_fast: false, travel: [0.05, 0.3] }), { kind: "pans", share: 0.3, axis: "height" });
+  assert.equal(cameraKind({ too_fast: false, travel: [0.982, 0.043] }), null, "nothing of the first view is left: the writer's own rule turns it down");
+  assert.equal(cameraKind({ too_fast: true, travel: [1.634, 0.315] })?.kind, "fast");
+  assert.ok(HOOK_PAN.min < 0.2 && HOOK_PAN.max > 0.6 && HOOK_PAN.max < 0.98);
+});
+test("the writer's brief with a measured camera: an outdoor pan is no reason to refuse, indoors stays judged by eye, a fast swing is none outdoors", () => {
+  const plain = ideasBrief(SURPRISE_KINDS, HOOK_SCENES, { lead: true }).system, pans = ideasBrief(SURPRISE_KINDS, HOOK_SCENES, { lead: true, camera: { kind: "pans", share: 0.574, axis: "width" } }).system, fast = ideasBrief(SURPRISE_KINDS, HOOK_SCENES, { lead: true, camera: { kind: "fast", share: 1.6, axis: "width" } }).system;
+  // not measured, or steady: the rule of Dec 7 word for word
+  assert.match(plain, /Before anything else, check the camera\. A hand-held camera that drifts a little is fine/); assert.doesNotMatch(plain, /has been measured/); assert.doesNotMatch(plain, /The camera pans: place every hook/);
+  assert.equal(ideasBrief(SURPRISE_KINDS, HOOK_SCENES, { lead: true, camera: null }).system, plain);
+  // a pan
+  assert.match(pans, /It has been measured over these three seconds: it pans or turns steadily, by about 57 % of the picture's width/);
+  assert.match(pans, /Outdoors that is fine: an outdoor effect follows a pan\. Do not turn an outdoor clip down for the camera/); assert.match(pans, /one far thing \(a light pole, a tall tree, a tower, a far roofline\) that you can see in EVERY still/);
+  assert.match(pans, /If no far thing stays in view from the first still to the last, the scene is "none"/); assert.match(pans, /Indoors, check the camera yourself\. A hand-held camera that drifts a little is fine/);
+  assert.match(pans, /The camera pans: place every hook beside the far thing that stays in view in every still, and name that thing\. Keep it clear of where any person is in ANY of the stills/);
+  assert.match(pans, /where that sky or distance is in every still/);
+  assert.ok(pans.indexOf("the camera. It has been measured") < pans.indexOf('- scene "sky"'), "the camera comes before the scene");
+  // a fast swing
+  assert.match(fast, /it swings fast through most of them/); assert.match(fast, /Outdoors the scene is "none": say that the camera moves too fast/); assert.match(fast, /Indoors, check the camera yourself/); assert.doesNotMatch(fast, /The camera pans: place every hook/);
+  // every brief: nothing beside what sits on the screen
+  for (const b of [plain, pans, fast]) assert.match(b, /Keep it clear of anything that sits on the screen and not in the scene: a chat column, words, a counter, a logo, a small inset picture/);
+  // the same kinds whatever the camera, so a clip's look is kept under one name
+  assert.deepEqual(ideasBrief(SURPRISE_KINDS, HOOK_SCENES, { lead: true, camera: { kind: "pans", share: 0.3, axis: "width" } }).kinds, ideasBrief(SURPRISE_KINDS, HOOK_SCENES, { lead: true }).kinds);
+});
+test("the free look measures the camera: a pan is told to the writer as a fact, a fast swing is turned down outdoors, and a \"no\" kept from before is asked again once", async () => {
+  const run = async (args: string[]) => { await writeFile(args[args.length - 1], "jpg"); return { stdout: "", stderr: "" } as any; };
+  const good = { kind: "explosion", title: "Treeline blast", event: "Far away behind the tree line next to the tall light pole an orange fireball rises and turns into black smoke.", sound: "a far boom" };
+  const sky = { scene: "sky", why: "Open sky above a tree line; the light pole stays in view.", zone: { x0: 0, y0: 0, x1: 1, y1: 0.46 }, ideas: [good] };
+  const store = (kept: any = null) => { const f = fakeSb(), saved: string[] = [], from = f.sb.storage.from; f.sb.storage.from = (b: string) => { const x = from(b); return { ...x,
+    download: async (key: string) => (/ideas-v4-/.test(key) ? (kept ? { data: { text: async () => JSON.stringify(kept) }, error: null } : { data: null, error: { message: "not found" } }) : x.download(key)),
+    upload: async (key: string, body: any) => { saved.push(Buffer.from(body).toString()); return x.upload(key); } }; }; return { ...f, saved }; };
+  const cam = (o: any) => async () => ({ speeds: Array(90).fill(1.9), frames: 90, fast_frames: 0, fastest: 6.2, too_fast: false, ...o });
+  // a pan of 57 %: the writer is told so before the stills, with the pan's own rules; the answer is kept with what was measured
+  const a = store(), asks: any[] = [], lines: string[] = [];
+  const one = await clipIdeas(a.sb, { env: ENV, run, camera: cam({ travel: [0.574, 0.049] }), ask: async (body: any) => { asks.push(body); return sky; }, log: (l: string) => lines.push(l) } as any, UID, AID, { run: true });
+  assert.equal(one.candidate, true); assert.equal(asks.length, 1); assert.match(asks[0].system, /it pans or turns steadily, by about 57 % of the picture's width/);
+  assert.equal(asks[0].messages[0].content[0].text, "Measured: the camera pans by about 57 % of the picture's width over these three seconds."); assert.equal(asks[0].messages[0].content.filter((c: any) => c.type === "image").length, 3);
+  assert.match(lines[0], /\[clip-hook\] look camera/); assert.match(lines[0], /"said":"pans"/); assert.match(lines[0], /"travel":\[0\.574,0\.049\]/);
+  assert.equal(a.saved.length, 1); const kept1 = JSON.parse(a.saved[0]); assert.equal(kept1.candidate, true); assert.deepEqual(kept1.cam, { said: "pans", travel: [0.574, 0.049], fast_frames: 0 });
+  // a steady camera: the brief as it was, nothing said before the stills
+  const b = store(), asks2: any[] = [];
+  await clipIdeas(b.sb, { env: ENV, run, camera: cam({ travel: [0.03, 0.01] }), ask: async (body: any) => { asks2.push(body); return sky; }, log: () => undefined } as any, UID, AID, { run: true });
+  assert.match(asks2[0].system, /Before anything else, check the camera\. A hand-held camera/); assert.equal(asks2[0].messages[0].content[0].text, "Still at 0.2 s"); assert.equal(JSON.parse(b.saved[0]).cam.said, "steady");
+  // a camera that swings through the whole opening: outdoors it is a "no" with the camera's own reason, whatever the writer said
+  const c = store(), fast = await clipIdeas(c.sb, { env: ENV, run, camera: cam({ travel: [1.6, 0.3], fast_frames: 74, too_fast: true }), ask: async () => sky, log: () => undefined } as any, UID, AID, { run: true });
+  assert.deepEqual(fast, { candidate: false, why: HOOK_MOVING_LOOK, zone: null, ideas: [], scene: null }); assert.equal(JSON.parse(c.saved[0]).cam.said, "fast");
+  // the camera could not be measured: the look goes on as before
+  const d = store(), asks4: any[] = [], unm = await clipIdeas(d.sb, { env: ENV, run, camera: async () => { throw new Error("no ffmpeg"); }, ask: async (body: any) => { asks4.push(body); return sky; }, log: () => undefined } as any, UID, AID, { run: true });
+  assert.equal(unm.candidate, true); assert.match(asks4[0].system, /check the camera\. A hand-held camera/); assert.equal(JSON.parse(d.saved[0]).cam.said, "not measured");
+  // kept answers: a "no" from before the camera was measured is asked again; a "no" since is kept; a "yes" is kept either way
+  const none = { candidate: false, why: "The camera pans a long way to the right.", zone: null, ideas: [], scene: null };
+  let n = 0; const deps = { env: ENV, run, camera: cam({ travel: [0.574, 0.049] }), ask: async () => { n++; return sky; }, log: () => undefined } as any;
+  const again = await clipIdeas(store(none).sb, deps, UID, AID, { run: true }); assert.equal(n, 1); assert.equal(again.candidate, true);
+  const since = await clipIdeas(store({ ...none, cam: { said: "pans", travel: [0.9, 0], fast_frames: 0 } }).sb, deps, UID, AID, { run: true }); assert.equal(n, 1, "not asked"); assert.equal(since.candidate, false);
+  const yes = await clipIdeas(store({ ...sky, candidate: true }).sb, deps, UID, AID, { run: true }); assert.equal(n, 1, "not asked"); assert.equal(yes.candidate, true);
+});
+

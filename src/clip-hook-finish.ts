@@ -53,6 +53,10 @@ export type FinishStats = {
   left_out_pct?: number; left_out_peak_pct?: number;
   /** sky: the share of the picture OUTSIDE the event's zone that the take changed, on the middle one of the frames looked at (null = no zone) */
   outside_pct?: number | null;
+  /** sky: the most of the picture, on one frame, taken by what does not move with the far background (a stream's chat, a
+   *  logo, a person close by), which the patch is kept off; 0 = none found, or the camera did not travel far enough to
+   *  tell; and how far the camera travelled over the opening (real px, across and down) */
+  screen_pct?: number; travel_px?: [number, number];
   /** rooms: the take's size against the clip's at the first and last frame (1 = the same), and on how many frames it was measured; null = a shift only */
   scale?: [number, number] | null; scale_frames?: number;
   /** rooms: the lines themselves, [per frame, at frame 0], in small pixels: take(k x + u, k y + v) ~ clip(x, y) */ scale_line?: { k: [number, number]; u: [number, number]; v: [number, number] } | null;
@@ -68,6 +72,10 @@ export const FINISH = { analysis_short_side: 180, seed_threshold: 22, min_area: 
   // the first customer clip that failed (docs/clipping-studio/HOOKS_AFTER.md "A camera that moves"): takes lined up on
   // every opening whose camera stayed under 6.3 a frame; the customer's swung at 8 to 17 and no take lined up there.
   track_reach: 8, speed_reach: 10, fast_px: 8, fast_join: 15, fast_pad: 3, fast_refuse_share: 0.75,
+  // what does not move with the far background (a stream's chat, a logo, a person close to the camera): small pixels,
+  // sums over the three colours, shares (screen_min_travel: of the picture's width); see screenApart. Set on the first customer's two panning clips, his first clip
+  // and a rooftop clip (Dec 10 2026, clipping-studio-rnd/case-pan/mask).
+  screen_min_travel: 0.4, screen_pair_px: 4, screen_pair_frames: 12, screen_cell: 8, screen_detail: 16, screen_cell_detail: 4, screen_moved: 45, screen_cell_apart: 0.5, screen_pair_ok: 0.6, screen_min_pairs: 8, screen_votes: 0.5, screen_window: 6, screen_always: 0.15, screen_box_max: 0.12, screen_grow: 7, screen_max_pct: 35,
   // two more reasons to refuse a sky take, both measured on the 25 stored test takes and the customer's four (same day):
   //  - outside the event's zone nothing may change. The share of the picture out there that did, on the middle frame:
   //    0 to 5 % on the 22 good takes, 12 to 20 % on the three the engine had re-framed (one of which slipped under the
@@ -144,8 +152,89 @@ export function findShift(clip: F32, take: F32, w: number, h: number, reach = 3)
 }
 /** The camera's speed through the clip's opening: how far the picture moves from each frame to the next (small pixels;
  *  frame 0 is 0). A speed at the search's edge means "at least that". */
-export function cameraSpeeds(clip: F32[], w: number, h: number): number[] {
-  return clip.map((_, i) => (i ? Math.hypot(...findShift(clip[i - 1], clip[i], w, h, FINISH.speed_reach)) : 0));
+export function cameraSpeeds(clip: F32[], w: number, h: number): number[] { return cameraSteps(clip, w, h).map((s) => Math.hypot(s[0], s[1])); }
+/** The same, as the steps themselves: frame i-1 at (x, y) is frame i at (x + dx, y + dy). */
+export function cameraSteps(clip: F32[], w: number, h: number): Array<[number, number]> {
+  return clip.map((_, i) => (i ? findShift(clip[i - 1], clip[i], w, h, FINISH.speed_reach) : [0, 0]));
+}
+/** Where the picture of frame 0 has got to on each frame (the steps added up), and how far the camera travelled in
+ *  all: the width and height of the box that holds the whole way (small pixels). */
+export function cameraWay(steps: Array<[number, number]>): { at: Array<[number, number]>; travel: [number, number] } {
+  const at: Array<[number, number]> = []; let x = 0, y = 0; for (const s of steps) { x += s[0]; y += s[1]; at.push([x, y]); }
+  if (!at.length) return { at, travel: [0, 0] };
+  const xs = at.map((p) => p[0]), ys = at.map((p) => p[1]);
+  return { at, travel: [Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)] };
+}
+/** Per frame, what does not move with the far background while the camera travels (1 = stands apart): a stream's chat,
+ *  a logo, a counter, a small inset picture, a person close to the camera. All of it is in front of anything far away,
+ *  so a far event can never cover it; and the engine redraws or wipes what sits on the screen when the background
+ *  moves under it (Dec 10 2026: on a panning clip the smoke of an explosion rose beside the stream's chat, the take
+ *  had no chat there, and the patch carried that into the clip for a second). So the take is neither looked at nor
+ *  let in there.
+ *
+ *  Only for a camera that really pans: null when it travels less than `screen_min_travel` of the picture's width over
+ *  the opening. Under that, what stands apart cannot be told well, the engine seldom touches what sits on the screen,
+ *  and the finishing stays exactly as it was (on the 25 stored test takes, whose cameras drift by a tenth to a third
+ *  of the width, a first version that started at any travel cut into good events: a ring's patch went from 30 % of
+ *  the picture to 15 %). A frame is set against a nearby frame
+ *  the picture has moved at least `screen_pair_px` against. A pixel with detail is "explained" when it is found again
+ *  where the background went (one pixel either way allowed). The picture is cut into cells: a cell whose detail is
+ *  mostly not explained stands apart on that frame. A pair in which too little of the whole picture's detail is
+ *  explained is a pair the measured way is wrong for (a person walking past a still camera): not counted. A cell
+ *  counts on a frame when it stood apart on most of the counted frames around it, so nothing flickers.
+ *  `frames` are rgb24, w x h; `at` is cameraWay's. */
+export function screenApart(frames: Uint8Array[], at: Array<[number, number]>, w: number, h: number): Uint8Array[] | null {
+  const n = Math.min(frames.length, at.length), px = w * h; if (n < 2) return null;
+  const xs = at.slice(0, n).map((p) => p[0]), ys = at.slice(0, n).map((p) => p[1]);
+  if (Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) < FINISH.screen_min_travel * w) return null;
+  const C = FINISH.screen_cell, cw = Math.ceil(w / C), ch = Math.ceil(h / C), cells = cw * ch;
+  const d3 = (A: Uint8Array, q: number, B: Uint8Array, r: number) => Math.abs(A[3 * q] - B[3 * r]) + Math.abs(A[3 * q + 1] - B[3 * r + 1]) + Math.abs(A[3 * q + 2] - B[3 * r + 2]);
+  const lum = (A: Uint8Array, q: number) => 0.299 * A[3 * q] + 0.587 * A[3 * q + 1] + 0.114 * A[3 * q + 2];
+  const apart: Array<Uint8Array | null> = []; let pairs = 0;
+  for (let i = 0; i < n; i++) {
+    let j = -1; for (let k = 1; k <= FINISH.screen_pair_frames && j < 0; k++) for (const c of [i + k, i - k]) if (c >= 0 && c < n && Math.hypot(at[c][0] - at[i][0], at[c][1] - at[i][1]) >= FINISH.screen_pair_px) { j = c; break; }
+    if (j < 0) { apart.push(null); continue; }
+    const dx = Math.round(at[j][0] - at[i][0]), dy = Math.round(at[j][1] - at[i][1]), A = frames[i], B = frames[j];
+    const det = new Uint16Array(cells), un = new Uint16Array(cells); let allDet = 0, allOk = 0;
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+      const q = y * w + x; let lo = 255, hi = 0; for (let yy = y - 1; yy <= y + 1; yy++) for (let xx = x - 1; xx <= x + 1; xx++) { const v = lum(A, yy * w + xx); if (v < lo) lo = v; if (v > hi) hi = v; }
+      if (hi - lo < FINISH.screen_detail) continue;
+      const fx = x + dx, fy = y + dy; if (fx < 1 || fx >= w - 1 || fy < 1 || fy >= h - 1) continue;   // where it went is outside the picture: nothing to say
+      let best = Infinity; for (let oy = -1; oy <= 1; oy++) for (let ox = -1; ox <= 1; ox++) { const e = d3(A, q, B, (fy + oy) * w + fx + ox); if (e < best) best = e; }
+      const c = Math.floor(y / C) * cw + Math.floor(x / C); det[c]++; allDet++; if (best >= FINISH.screen_moved) un[c]++; else allOk++;
+    }
+    if (!allDet || allOk / allDet < FINISH.screen_pair_ok) { apart.push(null); continue; }
+    const a = new Uint8Array(cells); for (let c = 0; c < cells; c++) a[c] = det[c] >= FINISH.screen_cell_detail && un[c] / det[c] >= FINISH.screen_cell_apart ? 1 : 0;
+    apart.push(a); pairs++;
+  }
+  if (pairs < FINISH.screen_min_pairs) return null;
+  // what sits on the screen is there the whole time (a chat's words change and show only in parts on any one frame):
+  // a cell that stood apart on a fifth of the counted frames counts on every frame
+  const total = new Uint16Array(cells); for (const a of apart) if (a) for (let c = 0; c < cells; c++) total[c] += a[c];
+  const always = new Uint8Array(cells); for (let c = 0; c < cells; c++) always[c] = total[c] >= FINISH.screen_always * pairs ? 1 : 0;
+  // ...and it is a box (a chat's column, a logo, an inset picture): each group of such cells is squared off, unless
+  // the square would be a large part of the picture (a person's outline is not a box)
+  const boxed = new Uint8Array(cells);
+  { const seen = new Uint8Array(cells);
+    for (let c0 = 0; c0 < cells; c0++) { if (!always[c0] || seen[c0]) continue; const stack = [c0]; seen[c0] = 1; let x0 = cw, x1 = -1, y0 = ch, y1 = -1;
+      while (stack.length) { const c = stack.pop()!, x = c % cw, y = (c - x) / cw; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= cw || yy >= ch) continue; const q = yy * cw + xx; if (always[q] && !seen[q]) { seen[q] = 1; stack.push(q); } } }
+      if ((x1 - x0 + 1) * (y1 - y0 + 1) <= FINISH.screen_box_max * cells) for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) boxed[y * cw + x] = 1; } }
+  const grown = (cell: Uint8Array) => { const filled = boxMorph(boxMorph(cell, cw, ch, 3, false), cw, ch, 3, true);   // a hole of one cell inside a thing is part of it
+    const m = new Uint8Array(px); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) m[y * w + x] = filled[Math.floor(y / C) * cw + Math.floor(x / C)];
+    const g = boxMorph(m, w, h, FINISH.screen_grow, false); let on = 0; for (let q = 0; q < px; q++) on += g[q]; return { g, on }; };
+  const limit = (FINISH.screen_max_pct / 100) * px, out: Uint8Array[] = []; let most = 0;
+  for (let i = 0; i < n; i++) {
+    const cell = Uint8Array.from(always); for (let c = 0; c < cells; c++) if (boxed[c]) cell[c] = 1;
+    let counted = 0; const sum = new Uint16Array(cells);
+    for (let k = Math.max(0, i - FINISH.screen_window); k <= Math.min(n - 1, i + FINISH.screen_window); k++) { const a = apart[k]; if (!a) continue; counted++; for (let c = 0; c < cells; c++) sum[c] += a[c]; }
+    if (counted) for (let c = 0; c < cells; c++) if (sum[c] >= FINISH.screen_votes * counted) cell[c] = 1;
+    const r = grown(cell); if (r.on > most) most = r.on; out.push(r.g);
+  }
+  if (most && most <= limit) return out;
+  // too much of the picture stands apart for this to be trusted as a whole (a person filling the frame, a crowd): only
+  // the boxes are kept, the things that sit on the screen
+  const b = grown(boxed); return b.on && b.on <= limit ? Array.from({ length: n }, () => b.g) : null;
 }
 /** The frames in which the camera moves too fast for a take to be lined up with the clip (1 = too fast). The engine
  *  films a fast swing its own way, so nothing of the take is let in there: the clip stays as filmed and the event
@@ -429,7 +518,10 @@ export async function finishHook(base: string, take: string, out: string, o: { s
   // hand-held camera that swings down and back, then drifts) all four takes were refused as "redrawn" though the
   // engine had kept the scene; the stored test takes show the same on a smaller scale (a take 11 px off that passed
   // with its patch out of place).
-  const speeds = room ? null : (o.speeds && o.speeds.length >= n ? o.speeds.slice(0, n) : cameraSpeeds(Og, w, h)), fast = speeds ? fastFrames(speeds) : null;
+  const steps = room ? null : cameraSteps(Og, w, h), way = steps ? cameraWay(steps) : null;
+  const speeds = room ? null : (o.speeds && o.speeds.length >= n ? o.speeds.slice(0, n) : steps!.map((s) => Math.hypot(s[0], s[1]))), fast = speeds ? fastFrames(speeds) : null;
+  // sky: what does not move with the far background (a stream's chat, a logo, a person close by) is neither looked at nor patched (screenApart)
+  const screen = way ? screenApart(O.slice(0, n), way.at, w, h) : null;
   const track = room ? null : shiftTrack(Og, Tg, idx, w, h, fast);
   const real = track ? track.map((t) => [Math.round(t[0] * S), Math.round(t[1] * S)] as [number, number]) : null, same = !real || real.every((t) => t[0] === real[0][0] && t[1] === real[0][1]);
   let dx = track ? med(track.map((t) => t[0])) * S : 0, dy = track ? med(track.map((t) => t[1])) * S : 0;
@@ -458,6 +550,7 @@ export async function finishHook(base: string, take: string, out: string, o: { s
     const a = lab([0, 1, 2].map((c) => { const p = moved(plane(T[idx[i]], c), i); for (let q = 0; q < px; q++) p[q] = Math.max(0, Math.min(255, p[q] * gains[c][0] + gains[c][1])); return p; }), px).map((p) => blur(p, w, h, 2.0));
     const bL = lab(O[i], px).map((p) => blur(p, w, h, 2.0)), dd = new Float32Array(px);
     for (let q = 0; q < px; q++) dd[q] = Math.sqrt((a[0][q] - bL[0][q]) ** 2 + 1.5 * (a[1][q] - bL[1][q]) ** 2 + 1.5 * (a[2][q] - bL[2][q]) ** 2);
+    if (screen) { const sc = screen[i]; for (let q = 0; q < px; q++) if (sc[q]) dd[q] = 0; }
     comps.push(components(dd, w, h, room ? null : o.zone ?? null, band ? band[i] : null)); diffs.push(room ? null : dd);
     if (zn) { let over = 0, cnt = 0; for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { if (x >= zn.x0 * w && x < zn.x1 * w && y >= zn.y0 * h && y < zn.y1 * h) continue; cnt++; if (dd[y * w + x] > FINISH.seed_threshold) over++; } if (cnt > px * 0.1) outside.push((over / cnt) * 100); }
   }
@@ -470,6 +563,8 @@ export async function finishHook(base: string, take: string, out: string, o: { s
   // rooms: once the event is known, the strip between it and a person belongs to it
   if (band) for (let i = 0; i < n; i++) { if (!kept[i].some((v) => v)) continue; const near = boxMorph(kept[i], w, h, FINISH.person_join, false), b = band[i]; for (let q = 0; q < px; q++) if (near[q] && b[q]) kept[i][q] = 1; }
   const patch = softPatch(kept, w, h, o.tail ?? FINISH.tail_frames);
+  // sky: what sits on the screen stays the footage, so the event passes behind it
+  if (screen) for (let i = 0; i < n; i++) { const m = patch[i], soft = blur(Float32Array.from(screen[i]), w, h, 1.0); for (let q = 0; q < px; q++) m[q] *= 1 - Math.min(1, soft[q] * 1.6); }
   // rooms: the people stay the footage, so the event passes behind them
   if (people) { const core = peopleCore(people, w, h); for (let i = 0; i < n; i++) { const m = patch[i], c = core[i]; for (let q = 0; q < px; q++) m[q] *= 1 - c[q]; } }
   const share = patch.map((m) => { let s = 0; for (let q = 0; q < px; q++) s += m[q]; return (s / px) * 100; });
@@ -477,7 +572,7 @@ export async function finishHook(base: string, take: string, out: string, o: { s
   const r2 = (v: number) => Math.round(v * 100) / 100;
   const left = room ? null : leftOut(diffs, patch, w, h, o.zone ?? null);
   const stats: FinishStats = { frames: n, take_fps: t.fps, time_offset_s: Math.round(off * 1000) / 1000, shift_px: [r2(dx), r2(dy)], gains: [r2(gains[0][0]), r2(gains[1][0]), r2(gains[2][0])], patch_mean_pct: r2(mean), patch_peak_pct: r2(peak), patch_biggest_step_pct: r2(step), event_frames: eventFrames, event_seconds: r2(eventFrames / 30), event_first_frame: eventFirst,
-    ...(real ? { shift_range_px: [Math.max(...real.map((t) => t[0])) - Math.min(...real.map((t) => t[0])), Math.max(...real.map((t) => t[1])) - Math.min(...real.map((t) => t[1]))] as [number, number], fast_frames: fast!.reduce((a, v) => a + v, 0), left_out_pct: r2(left!.share * 100), left_out_peak_pct: r2(left!.peak * 100), outside_pct: outside.length ? r2(med(outside)) : null } : {}),
+    ...(real ? { shift_range_px: [Math.max(...real.map((t) => t[0])) - Math.min(...real.map((t) => t[0])), Math.max(...real.map((t) => t[1])) - Math.min(...real.map((t) => t[1]))] as [number, number], fast_frames: fast!.reduce((a, v) => a + v, 0), left_out_pct: r2(left!.share * 100), left_out_peak_pct: r2(left!.peak * 100), outside_pct: outside.length ? r2(med(outside)) : null, screen_pct: screen ? r2(Math.max(...screen.map((m) => m.reduce((a, v) => a + v, 0))) / px * 100) : 0, travel_px: [Math.round(way!.travel[0] * S), Math.round(way!.travel[1] * S)] as [number, number] } : {}),
     ...(room ? { scale: sim ? [Math.round(sim.k[0] * 10000) / 10000, Math.round(sim.k[n - 1] * 10000) / 10000] as [number, number] : null, scale_frames: sim?.frames ?? 0, scale_line: sim?.line ?? null, people_pct: r2(people!.reduce((a, m) => { let c = 0; for (let q = 0; q < px; q++) c += m[q]; return a + c / px; }, 0) / n * 100) } : {}) };
   // A redrawn scene changes much of the picture for the whole take; a tall event (a rocket's smoke column) changes a lot
   // only at its peak. On the 16 far takes of Dec 6 2026: redrawn takes peaked at 45-100 % with a mean of 34-89 %; usable
@@ -498,11 +593,11 @@ export async function finishHook(base: string, take: string, out: string, o: { s
 /** The camera in a clip's opening, measured on the file before anything is spent: its speed per frame (small pixels),
  *  how many frames it swings through too fast for a take to be lined up, and whether enough of the opening is calm
  *  for an event to show at all. */
-export async function cameraOf(base: string, seconds: number, d: FinishDeps = {}): Promise<{ speeds: number[]; frames: number; fast_frames: number; fastest: number; too_fast: boolean }> {
+export async function cameraOf(base: string, seconds: number, d: FinishDeps = {}): Promise<{ speeds: number[]; frames: number; fast_frames: number; fastest: number; too_fast: boolean; /** how far the camera travels over the opening, as a share of the picture's width and of its height (0.5 = half of it) */ travel?: [number, number] }> {
   const b = await probe(d, base), S = Math.max(1, Math.round(Math.min(b.w, b.h) / FINISH.analysis_short_side)), w = Math.round(b.w / S), h = Math.round(b.h / S), px = w * h;
-  const O = (await frames(d, base, w, h, 30, seconds)).slice(0, Math.round(seconds * 30)), speeds = cameraSpeeds(O.map((f) => blur(gray(f, px), w, h, 1.5)), w, h);
-  const fast = fastFrames(speeds).reduce((a, v) => a + v, 0);
-  return { speeds, frames: speeds.length, fast_frames: fast, fastest: Math.round(Math.max(0, ...speeds) * 10) / 10, too_fast: speeds.length > 0 && fast / speeds.length >= FINISH.fast_refuse_share };
+  const O = (await frames(d, base, w, h, 30, seconds)).slice(0, Math.round(seconds * 30)), steps = cameraSteps(O.map((f) => blur(gray(f, px), w, h, 1.5)), w, h), speeds = steps.map((s) => Math.hypot(s[0], s[1]));
+  const fast = fastFrames(speeds).reduce((a, v) => a + v, 0), t = cameraWay(steps).travel;
+  return { speeds, frames: speeds.length, fast_frames: fast, fastest: Math.round(Math.max(0, ...speeds) * 10) / 10, too_fast: speeds.length > 0 && fast / speeds.length >= FINISH.fast_refuse_share, travel: [Math.round((t[0] / w) * 1000) / 1000, Math.round((t[1] / h) * 1000) / 1000] };
 }
 
 /** Can THIS server finish a room hook? Asked of the server itself before a room hook is offered or paid for

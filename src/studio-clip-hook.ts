@@ -36,7 +36,7 @@ import { clipWordsInRecording, hasAudio, speechFrom, textAss, wordsOnTimeline, t
 import { fileOf, sceneCuts, windowDoc } from "./studios-gen-run.js";
 import { finishHook, roomProbe, cameraOf, type FinishResult, type People, type Zone } from "./clip-hook-finish.js";
 import { peopleOutline } from "./clip-hook-people.js";
-import { HOOK_KINDS, HOOK_SCENES, HOOK_WIDE, isWide, surpriseFor, HOOK_SCREEN_SCHEMA, HOOK_SCREEN_SYSTEM, REFUSALS, cleanKinds, hookPrompt, ideasBrief, quickScreen, sceneOf, type HookKind, type HookScene } from "./clip-hook-rules.js";
+import { HOOK_KINDS, HOOK_SCENES, HOOK_WIDE, isWide, surpriseFor, HOOK_SCREEN_SCHEMA, HOOK_SCREEN_SYSTEM, REFUSALS, cleanKinds, hookPrompt, ideasBrief, quickScreen, sceneOf, type HookCamera, type HookKind, type HookScene } from "./clip-hook-rules.js";
 import { costUsd, credits as hookCredits, endpointOf, minutesOf, requestBody, routeFor, takeUsd } from "./clip-studio-engines.js";
 
 type Env = Record<string, string | undefined>;
@@ -132,7 +132,7 @@ export async function askModel(d: HookDeps, body: Record<string, any>, feature: 
       if (out?.stop_reason === "refusal") throw new ClipHookError("hook_look_refused", "This clip could not be read for a hook.", 422);
       try { return JSON.parse((out?.content ?? []).filter((b: any) => b?.type === "text").map((b: any) => b.text).join("")); } catch { status = -1; }   // an answer that is not the form asked for: asked once more
     }
-    log(`[clip-hook] ask lost ${JSON.stringify({ feature, attempt: n, of: LOOK_PATIENCE.tries, status: status === 0 ? "no answer" : status === -1 ? "unreadable" : status, ms })}`);
+    log(`[clip-hook] ask lost ${JSON.stringify({ feature, attempt: n, of: LOOK_PATIENCE.tries, status: status === 0 ? "no answer" : status === -1 ? "unreadable" : status, ms, ...(status === -1 ? { stop: out?.stop_reason ?? null, out_tokens: out?.usage?.output_tokens ?? null } : {}) })}`);
     if (n >= LOOK_PATIENCE.tries || !(status <= 0 || status === 429 || status >= 500)) throw new ClipHookError("hook_look_failed", LOOK_FAILED, 503);
     await pause(LOOK_PATIENCE.pause_ms);
   }
@@ -164,6 +164,16 @@ export function clipCant(a: any, p: any, now: number = Date.now()): { code: stri
 /** Said before anything is spent, when the camera swings through nearly all of the opening (clip-hook-finish.ts
  *  fastFrames): nothing of a take can be lined up with a picture that never holds still. */
 export const HOOK_MOVING = "The camera moves too fast through the start of this clip for a hook to be fitted in. Pick a clip that opens on a steadier shot. Nothing was charged.";
+/** The same, as the free look says it on a clip's tile (nothing was asked for yet, so nothing about a charge). */
+export const HOOK_MOVING_LOOK = "The camera moves too fast through the start of this clip for a hook to be fitted in.";
+/** The most the writer may put out for one look, its thinking included (this model thinks before it answers, and what
+ *  it thinks counts). It was 1,500 until Dec 10 2026: with the measured-camera wording a look on a panning clip used
+ *  all 1,500 on thinking twice running and came back as half an answer ("unreadable", stop "max_tokens"), so the look
+ *  failed and was paid for twice. An answer is about 300; the rest is room to think inside the look's own patience
+ *  (LOOK_PATIENCE.attempt_ms). */
+export const HOOK_LOOK_TOKENS = 4000;
+/** The seconds of a clip the free look measures the camera over: the opening a hook is made on. */
+export const HOOK_LOOK_SECONDS = 3;
 export const HOOK_ENGINE_TWICE = "The engine failed on this clip twice and gave no reason. You can try it again";
 export async function loadClip(sb: SupabaseClient, u: string, assetId: unknown): Promise<Clip> {
   if (!UUID.test(String(assetId ?? ""))) throw new ClipHookError("hook_clip_not_found", "That clip is not in your library", 404);
@@ -217,6 +227,21 @@ export async function keptIdeas(sb: SupabaseClient, deps: HookDeps, u: string, a
   if (!have.data) return null;
   try { return cleanIdeas(JSON.parse(await have.data.text()), scenes); } catch { return null; }
 }
+/** A pan the free look lets through outdoors: the camera travels at least `min` and at most `max` of the picture's
+ *  width (or height) over the opening. Under `min` it is a steady or drifting camera and the writer judges by eye, as
+ *  before; over `max` nothing of the first view is left, and the writer's own rule turns it down. Tested Dec 10 2026:
+ *  a pan of 0.57 took a hook four times out of four; one of 0.98 has no far thing left to place a hook by. */
+export const HOOK_PAN = { min: 0.12, max: 0.8 };
+/** The word for it in the log and in the kept answer: "pans", "fast", "steady", "turns away" (past HOOK_PAN.max, left to
+ *  the writer's own rule) or "not measured". */
+const saidOf = (cam: { travel?: [number, number] } | null | undefined, camera: HookCamera | null): string => camera?.kind ?? (!cam ? "not measured" : Math.max(cam.travel?.[0] ?? 0, cam.travel?.[1] ?? 0) > HOOK_PAN.max ? "turns away" : "steady");
+/** What the measured camera means for the look: a pan, a swing too fast for an outdoor hook, or nothing to say. */
+export function cameraKind(cam: { too_fast?: boolean; travel?: [number, number] } | null | undefined): HookCamera | null {
+  if (!cam) return null;
+  const [tx, ty] = cam.travel ?? [0, 0], share = Math.max(tx || 0, ty || 0), axis = (tx || 0) >= (ty || 0) ? "width" as const : "height" as const;
+  if (cam.too_fast) return { kind: "fast", share, axis };
+  return share >= HOOK_PAN.min && share <= HOOK_PAN.max ? { kind: "pans", share, axis } : null;
+}
 const asked = new Map<string, { day: string; n: number }>(); // per person per day; in memory, so it restarts with the server
 /** Three far events for this clip, or why it is not a candidate. Kept, so a second look costs nothing. */
 export async function clipIdeas(sb: SupabaseClient, deps: HookDeps, u: string, assetId: string, o: { fresh?: boolean; /** a run choosing its clips: not counted against the person's ideas for the day */ run?: boolean; /** the hooks the writer may choose from (a person's picks); none = every hook that can be made */ kinds?: readonly HookKind[] } = {}): Promise<Ideas> {
@@ -224,9 +249,11 @@ export async function clipIdeas(sb: SupabaseClient, deps: HookDeps, u: string, a
   const clip = await loadClip(sb, u, assetId);
   // a person's picks are asked about as they are; with none, this clip's own list (the owner's four and a handful of
   // the other outdoor hooks that differs from clip to clip: surpriseFor)
-  const picked = o.kinds ? cleanKinds([...o.kinds], scenes) : [], brief = picked.length ? ideasBrief(picked, scenes) : ideasBrief(surpriseFor(clip.asset.id, scenes), scenes, { lead: true });
-  const key = ideasKey(u, clip.asset.id, brief.kinds);
-  if (!o.fresh) { const have = await sb.storage.from("studio-outputs").download(key); if (have.data) { try { return cleanIdeas(JSON.parse(await have.data.text()), scenes); } catch { /* remake */ } } }
+  const picked = o.kinds ? cleanKinds([...o.kinds], scenes) : [], briefFor = (camera: HookCamera | null) => (picked.length ? ideasBrief(picked, scenes, { camera }) : ideasBrief(surpriseFor(clip.asset.id, scenes), scenes, { lead: true, camera }));
+  const key = ideasKey(u, clip.asset.id, briefFor(null).kinds);
+  // A kept "no" from before the camera was measured (Dec 10 2026) may have been a "no" for a pan the finishing can now
+  // follow: it is asked again, once (the new answer says the camera was measured). A kept "yes" stays.
+  if (!o.fresh) { const have = await sb.storage.from("studio-outputs").download(key); if (have.data) { try { const j = JSON.parse(await have.data.text()), kept = cleanIdeas(j, scenes); if (kept.candidate || j?.cam) return kept; } catch { /* remake */ } } }
   const day = new Date().toISOString().slice(0, 10), c = asked.get(u);
   if (!o.run) {
     if (c && c.day === day && c.n >= HOOK_LIMITS.ideas_per_day) throw new ClipHookError("hook_ideas_limit", "That is enough ideas for today. Write your own, or come back tomorrow.", 429);
@@ -237,7 +264,10 @@ export async function clipIdeas(sb: SupabaseClient, deps: HookDeps, u: string, a
     const dl = await sb.storage.from("studio-uploads").download(clip.asset.object_key);
     if (dl.error || !dl.data) throw new ClipHookError("hook_clip_not_found", "That clip could not be read", 404);
     const file = join(dir, "clip.mp4"); await writeFile(file, Buffer.from(await dl.data.arrayBuffer()));
-    const content: any[] = [];
+    // the camera, measured on the clip (free): a slow pan is said to the writer as a fact, a fast swing too
+    const cam = await (deps.camera ?? cameraOf)(file, HOOK_LOOK_SECONDS).catch(() => null), camera = cameraKind(cam), brief = briefFor(camera);
+    (deps.log ?? console.log)(`[clip-hook] look camera ${JSON.stringify({ clip: clip.asset.id, travel: cam?.travel ?? null, fast_frames: cam?.fast_frames ?? null, fastest_px: cam?.fastest ?? null, said: saidOf(cam, camera) })}`);
+    const content: any[] = camera ? [{ type: "text", text: camera.kind === "pans" ? `Measured: the camera pans by about ${Math.round(camera.share * 100)} % of the picture's ${camera.axis} over these three seconds.` : "Measured: the camera swings fast through most of these three seconds." }] : [];
     for (const [k, at] of [0.2, 1.5, 2.8].entries()) {
       const still = join(dir, `s${k}.jpg`);
       await runFf(deps)(["-v", "error", "-nostdin", "-y", "-ss", at.toFixed(2), "-i", file, "-frames:v", "1", "-vf", "scale=512:-2", "-q:v", "5", still], 60_000);
@@ -245,8 +275,11 @@ export async function clipIdeas(sb: SupabaseClient, deps: HookDeps, u: string, a
     }
     content.push({ type: "text", text: "What is the scene (sky, room or none), where is its free background, and which hooks from the list for that scene fit this exact picture?" });
     const env = deps.env ?? process.env;
-    const raw: any = await ask(deps)({ model: env.STUDIO_CLIP_HOOKS_MODEL || "claude-sonnet-5-5", max_tokens: 1500, system: brief.system, output_config: { format: { type: "json_schema", schema: brief.schema } }, messages: [{ role: "user", content }] }, "clip_hook_ideas", u);
-    const out = cleanIdeas(raw, scenes);
+    const raw: any = await ask(deps)({ model: env.STUDIO_CLIP_HOOKS_MODEL || "claude-sonnet-5-5", max_tokens: HOOK_LOOK_TOKENS, system: brief.system, output_config: { format: { type: "json_schema", schema: brief.schema } }, messages: [{ role: "user", content }] }, "clip_hook_ideas", u);
+    let out = cleanIdeas(raw, scenes);
+    // an outdoor hook cannot be fitted on a camera that swings through nearly all of the opening: the job would refuse
+    // it before spending anything (hook_moving), so the look says so now, whatever the writer answered
+    if (camera?.kind === "fast" && out.scene === "sky") out = { candidate: false, why: HOOK_MOVING_LOOK, zone: null, ideas: [], scene: null };
     // An idea of the writer's that our own word screen holds back used to vanish without a trace, and when it was the
     // only one the clip was stored as "no hook fits" under the writer's description of a perfectly good clip (Dec 8
     // 2026: every Geyser idea, on four clips). Now it is said in the log, and a look that lost ALL its ideas that way
@@ -258,7 +291,7 @@ export async function clipIdeas(sb: SupabaseClient, deps: HookDeps, u: string, a
     }
     // the bucket takes text/plain, not JSON (studio-stunts.ts learned this on live)
     looked = true;
-    await sb.storage.from("studio-outputs").upload(key, Buffer.from(JSON.stringify(out)), { contentType: "text/plain", upsert: true }).catch(() => undefined);
+    await sb.storage.from("studio-outputs").upload(key, Buffer.from(JSON.stringify({ ...out, cam: { said: saidOf(cam, camera), travel: cam?.travel ?? null, fast_frames: cam?.fast_frames ?? null } })), { contentType: "text/plain", upsert: true }).catch(() => undefined);
     return out;
   } finally {
     // a look that gave no answer is not one of the person's looks for the day

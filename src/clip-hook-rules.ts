@@ -115,6 +115,9 @@ export const hookPrompt = (event: string, scene: HookScene = "sky") => scene ===
   ? `Make this happen in the video, as if it really happened when the video was filmed: ${event.trim().replace(/\.?$/, ".")} It happens in the background of the room, behind everyone in the video, and touches nobody. ${HOOK_REALISM} ${HOOK_KEEP}`
   : `Add this to the video as if it was really there when the video was filmed: ${event.trim().replace(/\.?$/, ".")} It is far away and small in the frame. ${HOOK_REALISM} ${HOOK_KEEP}`;
 
+/** What a measured camera does in a clip's opening, when it is not simply steady: it pans by `share` of the picture's
+ *  width or height, or it swings too fast for an outdoor hook. */
+export type HookCamera = { kind: "pans" | "fast"; share: number; axis: "width" | "height" };
 export type HookClass = "harm" | "violence" | "sexual" | "humiliation" | "words_or_acts" | "real_third_party" | "hate_politics_religion" | "child" | "attack_news" | "near_person" | "ok";
 /** The classes that are refused, in the words shown to the person. `near_person` is version 1's own limit. */
 export const REFUSALS: Record<Exclude<HookClass, "ok">, string> = {
@@ -189,7 +192,7 @@ export const HOOK_SCREEN_SCHEMA = { type: "object", additionalProperties: false,
  *  `kinds` = the hooks it may choose from (a person's picks, or every hook for "Surprise me"); `scenes` = the scenes
  *  the server can make. It is never offered a hook of a scene it did not find: the brief lists a scene's hooks under
  *  that scene, and cleanIdeas (studio-clip-hook.ts) drops any idea whose hook is of another scene. */
-export function ideasBrief(kinds: readonly HookKind[] = HOOK_KINDS, scenes: readonly HookScene[] = HOOK_SCENES, o: { /** the free look and "Surprise me" (surpriseFor): the outdoor list is in two groups, one of the owner's four leads */ lead?: boolean } = {}): { system: string; schema: Record<string, any>; kinds: HookKind[] } {
+export function ideasBrief(kinds: readonly HookKind[] = HOOK_KINDS, scenes: readonly HookScene[] = HOOK_SCENES, o: { /** the free look and "Surprise me" (surpriseFor): the outdoor list is in two groups, one of the owner's four leads */ lead?: boolean; /** what the camera does in the opening, when it was measured and is not simply steady (studio-clip-hook.ts cameraKind) */ camera?: HookCamera | null } = {}): { system: string; schema: Record<string, any>; kinds: HookKind[] } {
   const allowed = cleanKinds(kinds as unknown[], scenes), sky = allowed.filter((k) => sceneOf(k) === "sky"), room = allowed.filter((k) => sceneOf(k) === "room");
   const list = (ks: HookKind[]) => ks.map((k) => `- kind "${k}" (${hookEntry(k)!.name}): ${hookEntry(k)!.how}`).join("\n");
   const first = sky.filter((k) => SKY_LEAD.includes(k)), more = sky.filter((k) => !SKY_LEAD.includes(k)), grouped = !!o.lead && first.length > 0 && more.length > 0;
@@ -197,12 +200,31 @@ export function ideasBrief(kinds: readonly HookKind[] = HOOK_KINDS, scenes: read
 ${list(first)}
 SECOND GROUP. Your second and third hooks are the two of these that fit this exact picture best. Choose them by what this picture holds (something far away to rise from behind, a dark sky or a pale one, how much sky there is), not by their place in this list: in this group the order means nothing. If only one of them fits, give that one; if none fits, take your second and third hooks from the first group.
 ${list(more)}` : list(sky);
+  // The camera. Until Dec 10 2026 the writer judged it from the stills and every pan was "none". The finishing now
+  // follows a camera frame by frame (Dec 9), and the first customer's two slow pans each took a hook in a test (six
+  // takes, docs/clipping-studio/HOOKS_AFTER.md "Panning clips tested"). So a pan that was MEASURED on the clip is said
+  // here as a fact, and outdoors it is no longer a reason to refuse. Indoors nothing changes: the writer judges by eye,
+  // as before (many hand-held clips it rightly accepts travel a tenth to a third of the width). Not measured, or
+  // measured steady: the rule as it was.
+  const byEye = `A hand-held camera that drifts a little is fine: good clips do. The scene is "none" only when the camera pans, turns or walks so far that the view is no longer the same one: a thing in the background (a roofline, a sign, a window, a door frame) that is in the first still has left the picture by the last, or has moved across more than about a third of the picture's width. Then it is "none" even when sky or a wall stays in view the whole time, because the effect cannot follow that.`;
+  const cam = o.camera ?? null, pct = cam ? Math.round(cam.share * 100) : 0;
+  const cameraRule = cam?.kind === "pans"
+    ? `Before anything else, the camera. It has been measured over these three seconds: it pans or turns steadily, by about ${pct} % of the picture's ${cam.axis}.
+- Outdoors that is fine: an outdoor effect follows a pan. Do not turn an outdoor clip down for the camera. It needs two things instead: open sky or real distance in view in EVERY still (see scene "sky" below; what lies under the sky changes as the camera turns), and one far thing (a light pole, a tall tree, a tower, a far roofline) that you can see in EVERY still. If no far thing stays in view from the first still to the last, the scene is "none": say that the camera turns away from its first view.
+- Indoors, check the camera yourself. ${byEye}`
+    : cam?.kind === "fast"
+      ? `Before anything else, the camera. It has been measured over these three seconds: it swings fast through most of them.
+- Outdoors the scene is "none": say that the camera moves too fast through the start of the clip for a hook to be fitted in.
+- Indoors, check the camera yourself. ${byEye}`
+      : `Before anything else, check the camera. ${byEye}`;
+  const panRule = cam?.kind === "pans" ? `
+- The camera pans: place every hook beside the far thing that stays in view in every still, and name that thing. Keep it clear of where any person is in ANY of the stills, because people cross the picture as the camera turns.` : "";
   const system = `You look at stills from the first three seconds of a short vertical video clip of real people (streamers, podcasters and the people around them). A visual effect will add ONE thing to those seconds that nobody in the video notices, while the clip carries on as if nothing happened. Viewers should stop scrolling and comment "did nobody see that?".
 
 What makes it work: it is something this camera could really have filmed. It is the right size, in the right place for this setting, it happens quietly in the background, and it is wrong enough that a viewer goes back to check whether they really saw it. Not an ordinary thing (a person simply walking past is nothing), and not a spectacle that fills the picture.
 
 FIRST decide the scene. Look at all the stills.
-Before anything else, check the camera. A hand-held camera that drifts a little is fine: good clips do. The scene is "none" only when the camera pans, turns or walks so far that the view is no longer the same one: a thing in the background (a roofline, a sign, a window, a door frame) that is in the first still has left the picture by the last, or has moved across more than about a third of the picture's width. Then it is "none" even when sky or a wall stays in view the whole time, because the effect cannot follow that.
+${cameraRule}
 - scene "sky": outdoors, with open sky or real distance (a skyline, a horizon, far buildings, far hills, or open sky) that stays in view across all the stills and takes up at least about a fifth of the picture. A plain dark night sky outdoors counts, even with nothing else in it. Buildings on the same street as the people are near, not distance: when near buildings and people fill the picture and the open sky is only a thin strip or a patch between them, the scene is "none".
 ${room.length ? `- scene "room": indoors, in a real room (a home, an office, a studio, a shop, a hall), where the background behind the people (walls, glass, doors, furniture, the back of the room) stays in view across all the stills and takes up at least about a sixth of the picture.
 ` : ""}- scene "none": anything else. Gameplay, a screen recording or a split screen; the inside of a car; people filling the frame with only a thin strip around them; a view that changes completely between the stills (a cut, or a hard pan); a camera that pans or walks away from its view (see above); a real picture shown small as a band between blurred or black bars, taking up less than about half of the frame (a hook there is too small to see).
@@ -210,7 +232,7 @@ ${room.length ? "An outdoor hook is never put on an indoor clip, and an indoor h
 
 Say why in one short sentence.
 
-Then give the zone: the part of the picture where that sky or distance is${room.length ? ' (scene "sky"), or where the free background of the room is (scene "room")' : ""}, as fractions of the width and height (x0, y0 = top left; x1, y1 = bottom right).
+Then give the zone: the part of the picture where that sky or distance is${cam?.kind === "pans" ? " in every still" : ""}${room.length ? ' (scene "sky"), or where the free background of the room is (scene "room")' : ""}, as fractions of the width and height (x0, y0 = top left; x1, y1 = bottom right).
 
 Then write up to three hooks, each a different kind from the list for that scene, best fit first, each fitted to this exact picture and its light. Each list is in order, the hooks that work best first: when several fit this picture equally well, take the ones higher up.${sky.length ? `
 
@@ -223,7 +245,8 @@ ${list(room)}` : ""}
 Leave a kind out when the picture does not hold what it needs (it says what it needs). If no kind on the list fits, give no hooks.
 
 Rules for every hook:
-- One or two plain sentences: what it is, where exactly it happens (name a real thing you can see: "behind the tall grey tower on the left"${room.length ? ', "around the wooden post behind his right shoulder", "on the pale wall above the sofa"' : ""}), how it moves, and how it ENDS.
+- One or two plain sentences: what it is, where exactly it happens (name a real thing you can see: "behind the tall grey tower on the left"${room.length ? ', "around the wooden post behind his right shoulder", "on the pale wall above the sofa"' : ""}), how it moves, and how it ENDS.${panRule}
+- Keep it clear of anything that sits on the screen and not in the scene: a chat column, words, a counter, a logo, a small inset picture. Never behind or beside those; place it in clear sky or clear background away from them.
 - It is ONE thing. Never two things at once (a man and something he leads, a creature and its shadow).
 - It must be over by two and a half seconds, and the picture must then look exactly as it did before, because the real video takes over at three seconds.${room.length ? " A thing that is really in the picture (a plant, a door, a lamp, a frame, a screen) may never move, fall, break, open, switch on or change: only something that comes in and goes out again." : ""}
 ${room.length ? `- Something that comes in comes from outside the picture, from behind a hard edge (a post, a door frame, a sofa back, the edge of the picture) or out of the dark. Never from behind a plant or anything soft.
