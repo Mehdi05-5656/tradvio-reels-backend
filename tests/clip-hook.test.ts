@@ -10,7 +10,7 @@ import { creditValueFloor } from "../src/studio-pricing.js";
 import { hookPrompt, quickScreen, REFUSALS, HOOK_REALISM, HOOK_KEEP, HOOK_CATALOG, HOOK_KINDS, SURPRISE_KINDS, HOOK_WIDE, isWide, cleanKinds, ideasBrief, sceneOf, SKY_LEAD, SKY_ROTATE, surpriseFor, HOOK_SCENES } from "../src/clip-hook-rules.js";
 import { costUsd, credits, requestBody, routeFor, takeUsd, endpointOf } from "../src/clip-studio-engines.js";
 import { cameraSpeeds, fastFrames, shiftTrack, stepsOf, leftOut, refusalOf, blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH, eventSpan, boxMorph, peopleCore, blockShifts, similarityOf, lineOver, similarityOverTake, finishHook, finishGraph, roomProbe } from "../src/clip-hook-finish.js";
-import { ClipHookError, cleanIdeas, clipCant, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, roomsReady, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS, clipTitle, askModel, LOOK_PATIENCE, LOOK_FAILED, HOOK_ENGINE_TWICE, HOOK_OPENING, windowSeconds, openingArgs, clipIdeas } from "../src/studio-clip-hook.js";
+import { ClipHookError, cleanIdeas, clipCant, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, roomsReady, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS, clipTitle, askModel, LOOK_PATIENCE, LOOK_FAILED, HOOK_ENGINE_TWICE, HOOK_OPENING, windowSeconds, openingArgs, clipIdeas, clipFails, clipTriedWhy } from "../src/studio-clip-hook.js";
 
 const ENV = { STUDIO_CLIP_HOOKS_ENABLED: "true", HIGGSFIELD_API_KEY: "k", ANTHROPIC_API_KEY: "k" };
 
@@ -702,6 +702,43 @@ test("the page's list: for a run's clips, which can take a hook and why the othe
   assert.deepEqual([B(2), B(3), B(4), B(5)].map((id) => (r[id] as any).code), ["hook_already", "hook_no_recording", "hook_too_short", "hook_clip_not_found"]);
   assert.match((r[B(3)] as any).why, /30 days/);
   assert.deepEqual(await clipsCan(sb, UID, null), {});
+});
+// ---- the retry limit per clip (owner, Dec 9 2026: "add the retry limit per clip") ---------------------------------
+const TAKE_NO = "The hook did not come out right twice (the scene changed, or nothing appeared), so it was not used. Nothing was charged.";
+const packJob = (items: any[], ago = 600_000) => ({ id: `j${Math.random()}`, status: items.some((i) => i.state === "made") ? "done" : "failed", error_code: null, created_at: new Date(Date.now() - ago).toISOString(), options: { endpoint: "clone8/clip-hook-pack", clip_hook_pack: { clips: items.map((i) => i.asset_id) } }, progress: { items } });
+function withJobs(sb: any, jobs: any[] | Error) { const from = sb.from; let since = "";
+  sb.from = (name: string) => { if (name !== "studio_jobs") return from(name); const q: any = { select: () => q, eq: () => q, gte: (_k: string, v: string) => { since = v; return q; }, order: () => q, limit: () => q, then: (f: any) => { if (jobs instanceof Error) throw jobs; return f({ data: jobs.filter((j) => j.created_at >= since), error: null }); } }; return q; };
+  return sb; }
+test("a clip's tries today: one for each job it came out of with no hook after takes were made; our own failures, other tools and older jobs are not counted", async () => {
+  const jobs = [
+    packJob([{ asset_id: B(1), state: "failed", tried: true, why: TAKE_NO }, { asset_id: B(2), state: "made" }, { asset_id: B(3), state: "skipped", why: "This clip changes shot at 1.4 s." }]),
+    packJob([{ asset_id: B(1), state: "failed", why: TAKE_NO }]),                                        // written before the flag: counted by its words
+    packJob([{ asset_id: B(2), state: "failed", why: "something went wrong on our side" }]),            // ours, not the clip's
+    packJob([{ asset_id: B(4), state: "failed", tried: true, why: TAKE_NO }], 25 * 3600_000),            // yesterday
+    { id: "s1", status: "failed", error_code: "hook_take_rejected", created_at: new Date().toISOString(), options: { endpoint: "clone8/clip-hook", clip_hook: { asset_id: B(5) } }, progress: {} },
+    { id: "s2", status: "failed", error_code: "hook_cut", created_at: new Date().toISOString(), options: { endpoint: "clone8/clip-hook", clip_hook: { asset_id: B(5) } }, progress: {} },
+    { id: "x", status: "failed", error_code: "x", created_at: new Date().toISOString(), options: { endpoint: "clone8/kling" }, progress: { items: [{ asset_id: B(1), state: "failed", tried: true }] } }];
+  const n = await clipFails(withJobs(fakeSb().sb, jobs), UID);
+  assert.deepEqual([...n.entries()].sort(), [[B(1), 2], [B(5), 1]]);
+  // tries from before the finishing could follow a moving camera were our failures: never counted, however recent "now" is
+  const early = { ...packJob([{ asset_id: B(6), state: "failed", tried: true, why: TAKE_NO }]), created_at: "2026-12-10T02:15:47.000Z" };
+  assert.equal((await clipFails(withJobs(fakeSb().sb, [early]), UID, Date.parse("2026-12-10T05:00:00Z"))).size, 0);
+  assert.equal((await clipFails(withJobs(fakeSb().sb, new Error("database down")), UID)).size, 0, "if the jobs cannot be read nothing is counted: the limit never blocks by mistake");
+});
+test("a clip tried twice today with no hook is set aside until tomorrow: on its tile and at the price, before anything is asked or spent; admins are not held to it", async () => {
+  assert.equal(HOOK_LIMITS.clip_fails_per_day, 2);
+  const twice = [packJob([{ asset_id: B(1), state: "failed", tried: true, why: TAKE_NO }]), packJob([{ asset_id: B(1), state: "failed", tried: true, why: TAKE_NO }, { asset_id: B(2), state: "failed", tried: true, why: TAKE_NO }])];
+  const sb = () => withJobs(manySb({ [B(1)]: {}, [B(2)]: {} }), twice);
+  const r = await clipsCan(sb(), UID, [B(1), B(2)]);
+  assert.deepEqual(r[B(1)], { ok: false, code: "hook_clip_tried", why: clipTriedWhy(2) }); assert.match((r[B(1)] as any).why, /did not take a hook in 2 tries today.*tomorrow/);
+  assert.deepEqual(r[B(2)], { ok: true }, "once is not twice");
+  assert.deepEqual((await clipsCan(sb(), UID, [B(1)], { admin: true }))[B(1)], { ok: true });
+  // the price: refused with the same words, and nothing is looked at or screened for it
+  const OPEN = { ...ENV, STUDIO_CLIP_HOOKS_OPEN: "true" }; // a customer: hooks are open to everyone
+  const deps = { env: OPEN, roomsReady: false, ask: async () => { throw new Error("nothing may be asked for a clip that is set aside"); } } as any;
+  await assert.rejects(quoteClipHookPack(sb(), UID, { items: [{ asset_id: B(2) }, { asset_id: B(1) }] }, PLANS, { admin: false, env: OPEN, deps }), (e: any) => e.code === "hook_clip_tried" && e.status === 429 && e.message === clipTriedWhy(2));
+  const ok = await quoteClipHookPack(sb(), UID, { items: [{ asset_id: B(2) }] }, PLANS, { admin: false, env: OPEN, deps }); assert.equal(ok.options.clip_hook_pack.count, 1);
+  const own = await quoteClipHookPack(sb(), UID, { items: [{ asset_id: B(1) }] }, PLANS, { admin: true, env: OPEN, deps }); assert.equal(own.options.clip_hook_pack.count, 1);
 });
 test("hooks on chosen clips: one price for all of them, the hook chosen for each kept with its clip, the others left to us", async () => {
   const sb = manySb({ [B(1)]: {}, [B(2)]: {}, [B(3)]: {} });

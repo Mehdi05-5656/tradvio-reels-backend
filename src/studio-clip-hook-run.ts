@@ -23,7 +23,7 @@ import { cleanKinds, isWide, sceneOf, type HookKind, type HookScene } from "./cl
 import { costUsd, credits as hookCredits, routeFor } from "./clip-studio-engines.js";
 import { RecastError } from "./studio-recast.js";
 import { creditValueFloor, type PlanLike } from "./studio-pricing.js";
-import { ClipHookError, HOOK_LIMITS, HOOK_NAME, clipCant, clipTitle, clipHookScenes, clipHooksEnabled, clipHooksOpen, clipIdeas, hookRoutes, keptIdeas, loadClip, makeHook, roomsReady, screenEvent, type HookDeps, type HookInput, type Ideas } from "./studio-clip-hook.js";
+import { ClipHookError, HOOK_LIMITS, HOOK_NAME, HOOK_TRIED_CODES, clipCant, clipFails, clipTriedWhy, clipTitle, clipHookScenes, clipHooksEnabled, clipHooksOpen, clipIdeas, hookRoutes, keptIdeas, loadClip, makeHook, roomsReady, screenEvent, type HookDeps, type HookInput, type Ideas } from "./studio-clip-hook.js";
 
 type Env = Record<string, string | undefined>;
 export const PACK_ENDPOINT = "clone8/clip-hook-pack";
@@ -83,7 +83,7 @@ export const OWN_NEEDS_SKY = "Your own idea needs open sky, and this clip is ind
 // ---------------------------------------------------------------------------------------------------
 export const PACK_MAX = 10;
 /** Which of these clips can take a hook, and for the others why not: read from what is stored (no look, no cost). */
-export async function clipsCan(sb: SupabaseClient, u: string, ids: unknown): Promise<Record<string, { ok: true } | { ok: false; code: string; why: string }>> {
+export async function clipsCan(sb: SupabaseClient, u: string, ids: unknown, o: { /** Studio admins are not held to the per-clip retry limit (their own tests) */ admin?: boolean } = {}): Promise<Record<string, { ok: true } | { ok: false; code: string; why: string }>> {
   const list = [...new Set((Array.isArray(ids) ? ids : []).map(String).filter((x) => UUID.test(x)))].slice(0, 80), out: Record<string, any> = {};
   if (!list.length) return out;
   const [a, p] = await Promise.all([
@@ -91,7 +91,10 @@ export async function clipsCan(sb: SupabaseClient, u: string, ids: unknown): Pro
     sb.from("studio_projects").select("asset_id,source_key,source_expires_at").eq("user_id", u).in("asset_id", list)]);
   if (a.error) throw a.error; if (p.error) throw p.error;
   const assets = new Map((a.data ?? []).map((r: any) => [r.id, r])), projects = new Map((p.data ?? []).map((r: any) => [r.asset_id, r]));
-  for (const id of list) { const no = clipCant(assets.get(id), projects.get(id)); out[id] = no ? { ok: false, code: no.code, why: no.message } : { ok: true }; }
+  // a clip tried and failed twice in the last 24 hours is set aside until tomorrow (said on its tile, before anything is asked or paid)
+  const fails = o.admin ? new Map<string, number>() : await clipFails(sb, u);
+  for (const id of list) { const no = clipCant(assets.get(id), projects.get(id)), n = fails.get(id) ?? 0;
+    out[id] = no ? { ok: false, code: no.code, why: no.message } : n >= HOOK_LIMITS.clip_fails_per_day ? { ok: false, code: "hook_clip_tried", why: clipTriedWhy(n) } : { ok: true }; }
   return out;
 }
 /** The price of hooks on the clips a person chose, with the hook chosen for each, and the job's options. One hold of
@@ -105,8 +108,10 @@ export async function quoteClipHookPack(sb: SupabaseClient, u: string, raw: any,
   if (list.length > 4 * PACK_MAX) throw new ClipHookError("hook_bad_request", `Up to ${PACK_MAX} clips at a time`);
   const scenes = clipHookScenes(env, await roomsReady(deps, env)), clips: string[] = [], picks: Record<string, HookKind> = {}, events: Record<string, { event: string; sound: string }> = {};
   const kept = (deps as any).kept ?? keptIdeas;
+  const fails = o.admin ? new Map<string, number>() : await clipFails(sb, u);
   for (const it of list) {
     const clip = await loadClip(sb, u, it?.asset_id);   // (its own clip, ready, its recording kept, long enough, one shot at the start: or the plain reason)
+    { const n = fails.get(clip.asset.id) ?? 0; if (n >= HOOK_LIMITS.clip_fails_per_day) throw new ClipHookError("hook_clip_tried", clipTriedWhy(n), 429); }
     if (clips.includes(clip.asset.id)) continue;       // (the same clip twice is one hook)
     if (clips.length >= PACK_MAX) throw new ClipHookError("hook_bad_request", `Up to ${PACK_MAX} clips at a time`);
     // their own words for this clip: through the screen here too (the page checks as they type; the price never
@@ -160,9 +165,9 @@ export async function startRunHooks(sb: SupabaseClient, deps: { env?: Env; log?:
 // ---------------------------------------------------------------------------------------------------
 type Job = { id: string; user_id: string; tool: string; lease_token: string; options: any; credits_reserved: number; progress: any; attempts: number; created_at?: string };
 type Hooks = { renew: (p: Record<string, any>) => Promise<void>; fail: (code: string, retry: boolean, detail?: unknown) => Promise<string>; hf: (path: string, init?: RequestInit & { idempotency?: string }) => Promise<{ status: number; body: any }> };
-export type PackItem = { asset_id: string; state: "made" | "skipped" | "failed"; why?: string; kind?: HookKind | "own"; /** what the clip was found to be */ scene?: HookScene; title?: string; out?: string; output?: Record<string, any>; /** the template asked for did not fit, this one was used */ swapped?: boolean };
+export type PackItem = { asset_id: string; state: "made" | "skipped" | "failed"; /** failed after takes were made (counts toward the clip's tries today) */ tried?: boolean; why?: string; kind?: HookKind | "own"; /** what the clip was found to be */ scene?: HookScene; title?: string; out?: string; output?: Record<string, any>; /** the template asked for did not fit, this one was used */ swapped?: boolean };
 /** A hook that was tried and did not come out is "failed"; every other plain reason is a clip that did not fit. */
-const TRIED = new Set(["hook_take_rejected", "hook_engine_refused", "hook_engine_twice"]);
+const TRIED = new Set(HOOK_TRIED_CODES);
 
 /** Which event this clip gets, or null when nothing fits it.
  *  The writer has already looked at the clip and said what it is (`ideas.scene`); only hooks of THAT scene are in
@@ -262,7 +267,7 @@ export async function runClipHookPack(sb: SupabaseClient, deps: PackDeps, job: J
         if (e instanceof RecastError && (e.code === "lease_lost" || e.retry)) throw e; // (an outage: the whole job is tried again, and picks up here)
         const plain = e instanceof ClipHookError;
         const title = cur?.asset_id === assetId && cur?.input?.title ? String(cur.input.title) : await nameOf(sb, u, assetId);
-        item = { asset_id: assetId, state: plain && !TRIED.has(e.code) ? "skipped" : "failed", why: plain ? e.message : "something went wrong on our side", ...(cur?.kind ? { kind: cur.kind } : {}), ...(cur?.scene ?? seen ? { scene: cur?.scene ?? seen } : {}), ...(title ? { title } : {}) };
+        item = { asset_id: assetId, state: plain && !TRIED.has(e.code) ? "skipped" : "failed", ...(plain && TRIED.has(e.code) ? { tried: true } : {}), why: plain ? e.message : "something went wrong on our side", ...(cur?.kind ? { kind: cur.kind } : {}), ...(cur?.scene ?? seen ? { scene: cur?.scene ?? seen } : {}), ...(title ? { title } : {}) };
         log(`[clip-hook] pack ${job.id} clip ${assetId}: ${item.state} ${JSON.stringify({ code: e?.code ?? "error", detail: String(e?.message ?? e).slice(0, 200) })}`);
       }
       items.push(item); cur = null;
@@ -299,7 +304,7 @@ export async function runHooksStatus(sb: SupabaseClient, u: string, runJob: stri
 }
 
 export function registerClipHookRun(app: Express, sbFn: () => SupabaseClient, deps: HookDeps = {}) {
-  const { gate, fail } = hookRoutes(sbFn, deps);
+  const { gate, fail, admin } = hookRoutes(sbFn, deps);
   // a typed idea, checked while the run is being set up: free, and a no is an answer, not an error
   app.post("/api/studio/clip-hook/check", async (req: any, res: any) => {
     try { const u = await gate(req, res); if (!u) return;
@@ -309,7 +314,7 @@ export function registerClipHookRun(app: Express, sbFn: () => SupabaseClient, de
   });
   // the Viral Hook page: which of a run's clips can take a hook (free, nothing is looked at)
   app.post("/api/studio/clip-hook/can", async (req: any, res: any) => {
-    try { const u = await gate(req, res); if (!u) return; res.json({ clips: await clipsCan(sbFn(), u, req.body?.asset_ids) }); } catch (e) { fail(res, e); }
+    try { const u = await gate(req, res); if (!u) return; res.json({ clips: await clipsCan(sbFn(), u, req.body?.asset_ids, { admin: await admin(req).catch(() => false) }) }); } catch (e) { fail(res, e); }
   });
   app.get("/api/studio/clip-hook/run", async (req: any, res: any) => {
     try { const u = await gate(req, res); if (!u) return; res.json(await runHooksStatus(sbFn(), u, String(req.query?.job ?? ""))); } catch (e) { fail(res, e); }

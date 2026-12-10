@@ -54,7 +54,32 @@ export const HOOK_ENDPOINT = "clone8/clip-hook";
 /** The name customers see. The owner's, Dec 7 2026: the feature is "Viral Hook" (the home card says "Add a Viral Hook"). Changed here only. */
 export const HOOK_NAME = "Viral hook";
 export class ClipHookError extends Error { constructor(public code: string, message: string, public status = 400) { super(message); } }
-export const HOOK_LIMITS = { min_clip_seconds: 5, event_min: 12, event_max: 500, ideas_per_day: 20, tries: 2, keep_days: 30 };
+export const HOOK_LIMITS = { min_clip_seconds: 5, event_min: 12, event_max: 500, ideas_per_day: 20, tries: 2, keep_days: 30,
+  /** how many times in 24 hours one clip may be tried and come out with no hook before it is set aside until tomorrow */ clip_fails_per_day: 2,
+  /** tries before this moment are not counted: until then (Dec 9 2026 20:16 PT, backend 839cb5d) a clip with a moving camera failed through our finishing, not through the clip. The one customer who had tried by then must be able to try his clip again. */ clip_fails_since: Date.parse("2026-12-10T04:17:00Z") };
+/** The outcomes of a hook that was TRIED and did not come out (takes were made and paid for by us; the person is not
+ *  charged). Every other plain reason is a clip that did not fit, found before anything was spent. */
+export const HOOK_TRIED_CODES = ["hook_take_rejected", "hook_engine_refused", "hook_engine_twice"];
+const HOOK_OUR_FAULT = "something went wrong on our side";
+/** Said for a clip that has been tried and failed `clip_fails_per_day` times in the last 24 hours. Owner, Dec 9 2026:
+ *  "add the retry limit per clip". A failed try costs the person nothing and us up to two takes ($0.93), and nothing
+ *  stopped the same clip being run again and again: the first customer ran one clip twice in five minutes. */
+export const clipTriedWhy = (n: number) => `This clip did not take a hook in ${n} ${n === 1 ? "try" : "tries"} today. Pick another clip, or try this one again tomorrow.`;
+/** How many times each clip was tried and came out with no hook in the last 24 hours (this person's own jobs). A try
+ *  is one clip in one job, whatever the number of takes. A failure of ours ("something went wrong on our side") is
+ *  not the clip's and is not counted. If the jobs cannot be read, nothing is counted: the limit never blocks by mistake. */
+export async function clipFails(sb: SupabaseClient, u: string, now: number = Date.now()): Promise<Map<string, number>> {
+  const out = new Map<string, number>(), add = (id: unknown) => { if (typeof id === "string" && id) out.set(id, (out.get(id) ?? 0) + 1); };
+  try {
+    const r: any = await (sb.from("studio_jobs").select("id,status,error_code,options,progress,created_at").eq("user_id", u).eq("tool", "instrument") as any).gte("created_at", new Date(Math.max(now - 24 * 3600_000, HOOK_LIMITS.clip_fails_since)).toISOString()).order("created_at", { ascending: false }).limit(200);
+    for (const j of (r?.data ?? []) as any[]) {
+      const ep = String(j?.options?.endpoint ?? ""); if (!ep.startsWith("clone8/clip-hook")) continue;
+      if (j.options?.clip_hook_pack) { for (const it of (Array.isArray(j.progress?.items) ? j.progress.items : []) as any[]) if (it?.state === "failed" && (it.tried === true || (it.tried == null && it.why !== HOOK_OUR_FAULT))) add(it.asset_id); }
+      else if (j.status === "failed" && HOOK_TRIED_CODES.includes(String(j.error_code))) add(j.options?.clip_hook?.asset_id);
+    }
+  } catch { /* not counted */ }
+  return out;
+}
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
 const text = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
@@ -273,6 +298,7 @@ export async function quoteClipHook(sb: SupabaseClient, u: string, raw: any, pla
   const env = o.env ?? process.env, deps: HookDeps = { env, ...(o.deps ?? {}) };
   if (!clipHooksEnabled(env) || (!clipHooksOpen(env) && !o.admin)) throw new ClipHookError("hook_unknown", "That is not available yet", 404);
   const clip = await loadClip(sb, u, raw?.asset_id);
+  if (!o.admin) { const n = (await clipFails(sb, u)).get(clip.asset.id) ?? 0; if (n >= HOOK_LIMITS.clip_fails_per_day) throw new ClipHookError("hook_clip_tried", clipTriedWhy(n), 429); }
   // one of our own ideas for this clip is already inside the rules and is sent as written; anything else is screened
   let kept: Ideas | null = null;
   const scenes = clipHookScenes(env, await roomsReady(deps, env)), all = surpriseFor(clip.asset.id, scenes);   // the set clipIdeas asks about for this clip when nobody picked
@@ -525,7 +551,7 @@ export function hookRoutes(sbFn: () => SupabaseClient, deps: HookDeps = {}) {
     if (!clipHooksOpen(env) && !(await isStudioAdmin(req, sbFn(), env))) { res.status(503).json({ error: "tool_not_open", detail: "Hooks open soon" }); return null; }
     return u;
   };
-  return { gate, fail };
+  return { gate, fail, admin: (req: any) => isStudioAdmin(req, sbFn(), env) };
 }
 export function registerClipHook(app: Express, sbFn: () => SupabaseClient, deps: HookDeps = {}) {
   const { gate, fail } = hookRoutes(sbFn, deps);
