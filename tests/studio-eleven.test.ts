@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import express from "express";
 import { allInstruments, instrumentsEnabled, instrumentById, validateParams, tableUnits, tableUsd, unitLabel, quoteInstrument, publicInstrument, runInstrumentJob } from "../src/studio-instruments.js";
-import { ELEVEN_BASE, elevenEnabled, matchVoices, listVoices, resetVoiceCache, registerVoices, type Voice } from "../src/studio-eleven.js";
+import { ELEVEN_BASE, elevenEnabled, matchVoices, listVoices, resetVoiceCache, registerVoices, transcribe, type Voice } from "../src/studio-eleven.js";
 import { PLANS } from "../src/studio.js";
 import { buildSystemPrompt } from "../src/studio-knowledge.js";
 
@@ -192,4 +192,22 @@ test("audio tools are priced at ElevenLabs' list with no platform discount, at t
   assert.equal(instrumentDiscount(tts, env), 0, "the platform's discount is not ElevenLabs'");
   assert.equal(instrumentCredits(0.08, PLANS, env, { inst: tts }), creditsForCost(0.08, creditValueFloor(PLANS)), "list price, 50% margin");
   assert.equal(instrumentCredits(0.5, PLANS, env, { inst: dub, seconds: null }), creditsForCost(0.5, creditValueFloor(PLANS)), "dubbing (a video out, billed by the minute) keeps the standard margin");
+});
+
+test("speech to text: the subtitle file is asked for only with speakers on, because the service refuses it without them", async () => {
+  const sent: Array<{ diarize: string; formats: string | null }> = [];
+  // the service's own rule (seen on live Dec 10 2026): additional formats without diarization answer 400
+  const service: any = async (_url: string, init: any) => {
+    const diarize = String(init.body.get("diarize")), formats = init.body.get("additional_formats");
+    sent.push({ diarize, formats: formats == null ? null : String(formats) });
+    if (formats != null && diarize !== "true") return res(400, { detail: { type: "validation_error", code: "invalid_parameters", message: "Requesting additional formats must have diarization and timestamps enabled.", param: "additional_formats" } });
+    return res(200, { text: "Hello there", language_code: "en", additional_formats: formats != null ? [{ requested_format: "srt", content: "1\n00:00:00,000 --> 00:00:01,000\nHello there\n" }] : [] });
+  };
+  const deps: any = { env: ENV, fetch: service };
+  const words = await transcribe(deps, { audio: Buffer.from("RIFF"), diarize: false });
+  assert.deepEqual(sent[0], { diarize: "false", formats: null });
+  assert.equal(words.text, "Hello there"); assert.equal(words.srt, null);
+  const full = await transcribe(deps, { audio: Buffer.from("RIFF") });
+  assert.equal(sent[1].diarize, "true"); assert.equal(sent[1].formats, JSON.stringify([{ format: "srt" }]));
+  assert.ok(full.srt?.includes("Hello there"));
 });

@@ -129,7 +129,10 @@ export async function transcribe(deps: InstrumentDeps, p: { audio: Buffer; langu
   form.set("model_id", "scribe_v1");
   form.set("diarize", p.diarize === false ? "false" : "true");
   form.set("tag_audio_events", "false");
-  form.set("additional_formats", JSON.stringify([{ format: "srt" }]));
+  // The service refuses a subtitle file without speakers ("Requesting additional formats must have diarization and
+  // timestamps enabled.", 400): with speakers off every call failed, so the callers that only read the words (Shorts
+  // Studio's speech check, the caption writer) never heard anything (Dec 10 2026). Words only, then: srt is null.
+  if (p.diarize !== false) form.set("additional_formats", JSON.stringify([{ format: "srt" }]));
   if (p.language) form.set("language_code", p.language);
   const r = await eleven(deps, "/v1/speech-to-text", { method: "POST", body: form, timeoutMs: 300_000 });
   if (!r.ok) throw await rejected(r);
