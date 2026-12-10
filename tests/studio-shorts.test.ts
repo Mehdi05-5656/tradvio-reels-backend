@@ -123,6 +123,11 @@ test("engine request: the bodies the engine test ran; a saved character always g
   const fast = checkInput({ format: "sing_along", idea: "A duckling jumps in puddles", seconds: 8, speed: "fast" });
   assert.deepEqual(engineRequest(fast, "p", null), { speed: "fast", host: "fal", endpoint: "fal-ai/veo3.1/lite", usd: 0.4, body: { prompt: "p", duration: "8s", resolution: "720p", generate_audio: true, aspect_ratio: "9:16" } });
   assert.equal(engineRequest(fast, "p", "https://signed/c.jpg").endpoint, "alibaba/wan-3.0/reference-to-video", "the fast engine lost a saved character after a cut");
+  // Doorbell camera asks the engine to think first (the camera left its fixed view on 2 of 5 takes without it); no other format does
+  const door = engineRequest({ ...i, format: "doorbell_camera", seconds: 8 } as any, "p", null);
+  assert.deepEqual(door.body, { prompt: "p", duration: 8, resolution: "720p", aspect_ratio: "9:16", generate_audio: true, enable_thinking: true });
+  assert.equal(door.usd, 0.4, "think first changed our cost figure");
+  for (const f of ["animated_story", "sing_along", "anime", "security_camera", "animal_moment"]) assert.equal("enable_thinking" in engineRequest({ ...i, format: f, seconds: 8 } as any, "p", null).body, false, `${f} was sent think first`);
   assert.match(characterPrompt(fmt("anime"), "a swordswoman with a white braid"), /2D Japanese anime[\s\S]*One character, full body[\s\S]*No text/);
 });
 

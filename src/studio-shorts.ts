@@ -237,7 +237,9 @@ export function engineRequest(input: ShortsInput, prompt: string, referenceUrl: 
   const speed: ShortsSpeed = input.speed === "fast" && !referenceUrl ? "fast" : "standard", e = ENGINES[speed], usd = Math.round(input.seconds * e.usd_per_second * 10000) / 10000;
   if (speed === "fast") return { speed, host: "fal", endpoint: ENGINES.fast.text, usd, body: { prompt, duration: `${input.seconds}s`, resolution: "720p", generate_audio: true, aspect_ratio: "9:16" } };
   const base = { prompt, duration: input.seconds, resolution: "720p", aspect_ratio: "9:16", generate_audio: true };
-  return referenceUrl ? { speed, host: "hf", endpoint: ENGINES.standard.reference, usd, body: { ...base, image_urls: [referenceUrl] } } : { speed, host: "hf", endpoint: ENGINES.standard.text, usd, body: base };
+  if (referenceUrl) return { speed, host: "hf", endpoint: ENGINES.standard.reference, usd, body: { ...base, image_urls: [referenceUrl] } };
+  // "think first" is a setting of the text endpoint only; it goes out for the formats that ask for it (a fixed camera that drifted)
+  return { speed, host: "hf", endpoint: ENGINES.standard.text, usd, body: formatOf(input.format)?.think ? { ...base, enable_thinking: true } : base };
 }
 
 /** The picture drawn once for a described character: full body on a plain background, in the format's own look. */

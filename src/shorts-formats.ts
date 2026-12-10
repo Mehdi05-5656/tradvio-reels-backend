@@ -21,6 +21,8 @@ export type ShortsFormat = {
   /** the fast engine may be offered at 8 s when no saved character is used (engine test Dec 9 2026: only where it was good) */ fast: boolean;
   /** what the person is told when posting */ label: "none" | "ai" | "ai_song";
   /** our own overlay, drawn after the render (never by the model) */ overlay: "cctv" | "doorbell" | null;
+  /** the standard engine is asked to think before it films (its own setting, same list price). Doorbell camera: without it
+   *  the camera left its fixed view on 2 of 5 first takes; with it 6 of 6 daytime takes held (Dec 10 2026, BAKEOFF section 7) */ think?: boolean;
   /** the voices the clip should carry: none, a sung hook, or one quiet reaction from behind the camera */ speech: "none" | "sung" | "reaction";
   /** how the video prompt opens */ look: string;
   /** what the writer is told about this format */ recipe: string;
@@ -54,7 +56,7 @@ export const SHORTS_FORMATS: ShortsFormat[] = [
     sound: "quiet room tone or night air, and only the sounds the action makes",
     ideas: ["A raccoon discovers the trampoline in the backyard at night", "The office chair rolls itself to the window to watch the rain", "Two cats hold a meeting on the kitchen counter at 3 AM"] },
   { id: "doorbell_camera", name: "Doorbell camera", line: "Something arrives on the porch, and the doorbell camera catches all of it.",
-    kind: "camera", lengths: [8, 10], shots: "one", characters: false, fast: false, label: "ai", overlay: "doorbell", speech: "none",
+    kind: "camera", lengths: [8, 10], shots: "one", characters: false, fast: false, label: "ai", overlay: "doorbell", speech: "none", think: true,
     // the wording that held the camera still (Dec 9 2026: the shorter look drifted and lost the fisheye on one take of two;
     // this one held on its retake). The fixed things are named so the engine has something to keep in place.
     look: "Footage from a doorbell camera fixed to the wall beside a front door, seen from chest height, looking out and slightly down over a porch and a front path. The camera is locked off: the porch, the steps and the path stay in exactly the same place in every frame. Extreme wide-angle fisheye lens: straight lines bend at the edges and the corners are slightly dark. No door and no door frame in view. Slight compression noise.",
