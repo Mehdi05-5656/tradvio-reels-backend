@@ -58,7 +58,7 @@ export const SHORTS_FORMATS: ShortsFormat[] = [
     look: "Real doorbell camera footage: a fisheye wide-angle view from chest height beside a front door, looking out over a porch and a front path. Slight compression noise.",
     recipe: "One continuous take and the camera never moves. Something walks, rolls or flies up the front path to the door, does one unexpected thing right in front of the lens (large in the frame because of the wide angle), and leaves or stays. Animals, objects, weather or adults only; never a child, never a break-in, never anyone hurt. Say whether it is night or day.",
     sound: "outdoor air, footsteps or paws on the path, only the sounds the visitor makes",
-    ideas: ["A moose walks up, sniffs the doorbell and rings it with its nose", "A delivery drone lowers a single cupcake onto the doormat", "A family of ducks stops at the door as if waiting to be let in"] },
+    ideas: ["A peacock walks up to the front door and fans its tail at the camera", "A delivery drone lowers a single cupcake onto the doormat", "A family of ducks stops at the door as if waiting to be let in"] },
   { id: "animal_moment", name: "Animal moment", line: "A wild animal caught doing something you would not believe, filmed on a phone.",
     kind: "camera", lengths: [8, 10], shots: "one", characters: false, fast: false, label: "ai", overlay: null, speech: "reaction",
     look: "Real handheld phone footage of wildlife, filmed from a distance and zoomed in: slightly shaky, natural light, true colours, a little zoom softness.",
