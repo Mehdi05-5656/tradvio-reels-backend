@@ -55,7 +55,9 @@ export const SHORTS_FORMATS: ShortsFormat[] = [
     ideas: ["A raccoon discovers the trampoline in the backyard at night", "The office chair rolls itself to the window to watch the rain", "Two cats hold a meeting on the kitchen counter at 3 AM"] },
   { id: "doorbell_camera", name: "Doorbell camera", line: "Something arrives on the porch, and the doorbell camera catches all of it.",
     kind: "camera", lengths: [8, 10], shots: "one", characters: false, fast: false, label: "ai", overlay: "doorbell", speech: "none",
-    look: "Real doorbell camera footage: a fisheye wide-angle view from chest height beside a front door, looking out over a porch and a front path. Slight compression noise.",
+    // the wording that held the camera still (Dec 9 2026: the shorter look drifted and lost the fisheye on one take of two;
+    // this one held on its retake). The fixed things are named so the engine has something to keep in place.
+    look: "Footage from a doorbell camera fixed to the wall beside a front door, seen from chest height, looking out and slightly down over a porch and a front path. The camera is locked off: the porch, the steps and the path stay in exactly the same place in every frame. Extreme wide-angle fisheye lens: straight lines bend at the edges and the corners are slightly dark. No door and no door frame in view. Slight compression noise.",
     recipe: "One continuous take and the camera never moves. Something walks, rolls or flies up the front path to the door, does one unexpected thing right in front of the lens (large in the frame because of the wide angle), and leaves or stays. Animals, objects, weather or adults only; never a child, never a break-in, never anyone hurt. Say whether it is night or day.",
     sound: "outdoor air, footsteps or paws on the path, only the sounds the visitor makes",
     ideas: ["A peacock walks up to the front door and fans its tail at the camera", "A delivery drone lowers a single cupcake onto the doormat", "A family of ducks stops at the door as if waiting to be let in"] },
