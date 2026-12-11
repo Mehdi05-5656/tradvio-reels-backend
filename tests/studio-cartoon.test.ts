@@ -1,0 +1,276 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { CARTOON_LIMITS, CAST_ENDPOINT, addDrawnMember, addOwnMember, cartoonConfig, cartoonEnabled, cartoonOpen, episodesOf, memberDescribe, memberName, openEpisode, quoteCast, readShow, runCastJob, sceneOf, showLook, showName, storyOf } from "../src/studio-cartoon.js";
+import { writeFile } from "node:fs/promises";
+import { SHORTS_ENDPOINT, quoteShorts, runShortsJob } from "../src/studio-shorts-run.js";
+import { castLine, checkFrames, forgetScreens, videoPrompt, writerMessage, type ShortsInput, type ShortsPlan } from "../src/studio-shorts.js";
+import { forgetLooks } from "../src/studio-shorts-own.js";
+import { mainTrack } from "../src/composition.js";
+
+const PLANS = [{ id: "starter", credits: 1000, monthly_usd: 29, annual_usd_per_month: 24 }, { id: "studio", credits: 10000, monthly_usd: 199, annual_usd_per_month: 166 }] as any;
+const ENV = { STUDIO_SHORTS_ENABLED: "true", STUDIO_SHORTS_OPEN: "true", STUDIO_CARTOON_ENABLED: "true", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a", FAL_KEY: "f" };
+const U = "u1", SHOW = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", EP1 = "e1111111-1111-4111-8111-111111111111", EP2 = "e2222222-2222-4222-8222-222222222222";
+const FOX = "11111111-1111-4111-8111-111111111111", PIP = "22222222-2222-4222-8222-222222222222", OWL = "33333333-3333-4333-8333-333333333333";
+const member = (id: string, name: string, describe: string, asset_id: string, extra: any = {}) => ({ id, name, describe, asset_id, drawn: true, job_id: null, added_at: "2026-12-10T00:00:00Z", ...extra });
+const CAST = [member("m-fox", "Finn", "a small orange fox cub with a red scarf", FOX), member("m-pip", "Pip", "a round blue penguin chick with a green bobble hat", PIP)];
+const show = (extra: any = {}) => ({ id: SHOW, user_id: U, name: "Snow Pals", look: "animated_story", cast: CAST, state: "live", created_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-10T00:00:00Z", ...extra });
+const picture = (id: string, extra: any = {}) => ({ id, user_id: U, kind: "image", status: "ready", object_key: `${U}/${id}.jpg`, bytes: 300_000, name: `${id.slice(0, 4)}.jpg`, probe: {}, ...extra });
+const film = (id: string, extra: any = {}) => ({ id, user_id: U, kind: "video", status: "ready", object_key: `${U}/${id}.mp4`, bytes: 9_000_000, name: `${id.slice(0, 4)}.mp4`, probe: { duration: 10 }, ...extra });
+const scene = (id: string, episode: string, n: number, at: string, o: any = {}) => ({ id, user_id: U, status: o.status ?? "done", created_at: at,
+  options: { endpoint: "clone8/shorts", shorts: { format: "animated_story", idea: "x", seconds: 10, show: { id: SHOW, name: "Snow Pals", episode, scene: n }, cast: [{ id: "m-fox", name: "Finn", describe: CAST[0].describe, asset_id: FOX }] } },
+  progress: { plan: { title: o.title ?? `Title ${id}`, caption: o.caption ?? `Caption ${id}` }, note: "Filming your Short" },
+  outputs: (o.status ?? "done") === "done" ? [{ index: 1, key: `${U}/${id}/t/1.mp4`, poster_key: `${U}/${id}/t/1.jpg`, kind: "video", duration: 10.03, title: o.title ?? `Title ${id}`, caption: o.caption ?? `Caption ${id}`, ...(o.asset_id ? { asset_id: o.asset_id } : {}) }] : [] });
+
+/** A small database: tables as lists, the filters this feature uses (eq, in, also on a JSON path), insert, update, and
+ *  the two buckets. */
+function db(tables: Record<string, any[]>) {
+  const files = new Map<string, Buffer>(), completes: any[] = [];
+  const at = (row: any, path: string) => { let v = row; for (const k of path.split(/->>?/)) v = v?.[k]; return v; };
+  const sb: any = {
+    from: (t: string) => {
+      const rows = (tables[t] ??= []);
+      const q: any = { _w: [] as Array<(r: any) => boolean>, _op: "select", _set: null as any, _ins: null as any, _n: 0 as number,
+        select() { return q; }, order() { return q; }, limit(n: number) { q._n = n; return q; },
+        eq(k: string, v: any) { q._w.push((r: any) => String(at(r, k)) === String(v)); return q; },
+        in(k: string, v: any[]) { q._w.push((r: any) => v.map(String).includes(String(at(r, k)))); return q; },
+        insert(v: any) { q._op = "insert"; q._ins = v; return q; },
+        update(v: any) { q._op = "update"; q._set = v; return q; },
+        _run() {
+          if (q._op === "insert") { const made = (Array.isArray(q._ins) ? q._ins : [q._ins]).map((v: any) => ({ id: v.id ?? `new-${t}-${rows.length + 1}`, state: "live", created_at: "2026-12-10T01:00:00Z", updated_at: "2026-12-10T01:00:00Z", composition_rev: 0, ...v })); rows.push(...made); return made; }
+          const hit = rows.filter((r) => q._w.every((w: any) => w(r)));
+          if (q._op === "update") { for (const r of hit) Object.assign(r, q._set); return hit; }
+          return q._n ? hit.slice(0, q._n) : hit;
+        },
+        maybeSingle: async () => ({ data: q._run()[0] ?? null, error: null }),
+        then(ok: any, no: any) { return Promise.resolve({ data: q._run(), error: null }).then(ok, no); } };
+      return q;
+    },
+    storage: { from: (b: string) => ({
+      upload: async (k: string, buf: Buffer) => { files.set(`${b}/${k}`, Buffer.from(buf)); return { error: null }; },
+      download: async (k: string) => ({ data: files.has(`${b}/${k}`) ? new Blob([files.get(`${b}/${k}`)!]) : null, error: files.has(`${b}/${k}`) ? null : { message: "missing" } }),
+      createSignedUrl: async (k: string) => ({ data: { signedUrl: `https://signed/${b}/${k}` }, error: null }),
+    }) },
+    rpc: async (name: string, args: any) => { if (name === "studio_complete") completes.push(args); return { data: true, error: null }; },
+  };
+  return { sb, tables, files, completes };
+}
+/** Claude: the look at pictures, and the screen. Keeps what it was sent. */
+function claude(o: { pictures?: any; screen?: any } = {}) {
+  const asked: any[] = [];
+  const f: any = async (_u: string, init: any) => {
+    const b = JSON.parse(init.body); asked.push(b);
+    const pictures = Array.isArray(b.messages[0].content);
+    const answer = pictures ? o.pictures ?? { ok: true, reason: "", shows: ["a grey toy owl with yellow eyes"] } : o.screen ?? { ok: true, reason: "" };
+    return new Response(JSON.stringify({ model: b.model, usage: { input_tokens: 900, output_tokens: 30 }, content: [{ type: "text", text: JSON.stringify(answer) }] }), { status: 200 });
+  };
+  return { fetch: f, asked, get looks() { return asked.filter((b) => Array.isArray(b.messages[0].content)).length; } };
+}
+const small = async (b: Buffer) => Buffer.from(`small:${b.toString()}`);
+const PLAN: ShortsPlan = { title: "The Big Snowball", caption: "It was only a small snowball.", shots: ["The fox cub rolls a snowball.", "It grows.", "They run."], sound: "soft wind, a playful tune", lyrics: "", night: false, place: "", look: "" };
+
+test("the switches: off without its own switch or without AI Shorts; admins until it is opened", () => {
+  assert.equal(cartoonEnabled(ENV), true); assert.equal(cartoonOpen(ENV), false);
+  assert.equal(cartoonOpen({ ...ENV, STUDIO_CARTOON_OPEN: "open" }), true);
+  assert.equal(cartoonEnabled({ ...ENV, STUDIO_CARTOON_ENABLED: "" }), false);
+  assert.equal(cartoonEnabled({ ...ENV, STUDIO_SHORTS_ENABLED: "" }), false);
+  const c = cartoonConfig();
+  assert.equal(c.name, "Cartoon Channel Studio"); assert.deepEqual(c.looks.map((l) => l.id), ["animated_story", "sing_along", "anime"]);
+  assert.ok(c.looks.every((l) => l.lengths.length >= 2)); assert.equal(c.limits.scene_cast_max, 3);
+});
+
+test("what the person types: a show's name and look, a character's name and description, each refusal with what to do", () => {
+  assert.equal(showName("  Snow   Pals "), "Snow Pals"); assert.throws(() => showName("a"), (e: any) => e.code === "show_name_short");
+  assert.equal(showLook("anime"), "anime"); assert.throws(() => showLook("security_camera"), (e: any) => e.code === "show_look_unknown");
+  assert.equal(memberName(' "Finn" <b>'), "Finn b"); assert.throws(() => memberName(""), (e: any) => e.code === "cast_name_short");
+  assert.throws(() => memberName("finn", CAST as any), (e: any) => e.code === "cast_name_taken" && /already has a finn/i.test(e.message));
+  assert.throws(() => memberDescribe("a fox"), (e: any) => e.code === "cast_describe_short");
+  assert.equal(memberDescribe("x".repeat(500)).length, CARTOON_LIMITS.describe_max);
+});
+
+test("episodes are read from the show's jobs: grouped, in order, numbered; a failed scene is left out; one being made shows", () => {
+  const jobs = [scene("j3", EP2, 1, "2026-12-10T03:00:00Z"), scene("j1", EP1, 1, "2026-12-10T01:00:00Z", { title: "The Big Snowball", caption: "A snowball grows." }), scene("j2", EP1, 2, "2026-12-10T02:00:00Z", { title: "The Chase" }),
+    scene("j4", EP1, 3, "2026-12-10T04:00:00Z", { status: "failed" }), scene("j5", EP2, 2, "2026-12-10T05:00:00Z", { status: "running" })];
+  const eps = episodesOf(jobs);
+  assert.deepEqual(eps.map((e) => [e.id, e.number, e.scenes.map((s) => s.job_id).join(","), e.made, e.making]), [[EP1, 1, "j1,j2", 2, 0], [EP2, 2, "j3,j5", 1, 1]]);
+  assert.equal(eps[0].title, "The Big Snowball"); assert.equal(eps[0].summary, "A snowball grows."); assert.equal(eps[0].seconds, 20.1);
+  assert.equal(eps[1].scenes[1].status, "running"); assert.equal(eps[1].scenes[1].key, null); assert.equal(eps[1].scenes[1].note, "Filming your Short");
+  assert.deepEqual(eps[0].scenes[0].cast, ["m-fox"]);
+  assert.deepEqual(episodesOf([{ id: "x", status: "done", options: { shorts: { idea: "no show" } }, created_at: "2026-12-10T00:00:00Z" }]), []);
+});
+
+test("the story so far: one line per earlier episode, and this episode's finished scenes; the job being written is not read", async () => {
+  const d = db({ studio_jobs: [scene("j1", EP1, 1, "2026-12-10T01:00:00Z", { title: "The Big Snowball", caption: "A snowball grows." }), scene("j2", EP1, 2, "2026-12-10T02:00:00Z", { title: "The Chase", caption: "They run." }),
+    scene("j3", EP2, 1, "2026-12-10T03:00:00Z", { title: "The Lost Hat", caption: "Pip loses a hat." }), scene("j9", EP2, 2, "2026-12-10T04:00:00Z", { status: "running" })] });
+  const s = await storyOf(d.sb, U, { id: SHOW, name: "Snow Pals", episode: EP2, scene: 2 }, "j9");
+  assert.deepEqual(s.before, ["Episode 1, The Big Snowball: A snowball grows. Then: The Chase: They run."]);
+  assert.deepEqual(s.scene, ["The Lost Hat: Pip loses a hat."]);
+  const fresh = await storyOf(d.sb, U, { id: SHOW, name: "Snow Pals", episode: "e3333333-3333-4333-8333-333333333333", scene: 1 });
+  assert.equal(fresh.before.length, 2); assert.deepEqual(fresh.scene, []);
+});
+
+test("a scene's request: the show gives the look and the cast; who is in it must be picked; a new episode gets its own id", async () => {
+  const d = db({ studio_shows: [show()], studio_assets: [picture(FOX), picture(PIP)], studio_jobs: [scene("j1", EP1, 1, "2026-12-10T01:00:00Z")] });
+  const o = { admin: true, env: ENV };
+  await assert.rejects(sceneOf(d.sb, U, { show: { id: SHOW }, cast: ["m-fox"] }, { admin: false, env: ENV }), (e: any) => e.code === "cartoon_unknown");
+  await assert.rejects(sceneOf(d.sb, "someone-else", { show: { id: SHOW }, cast: ["m-fox"] }, o), (e: any) => e.code === "show_unknown");
+  await assert.rejects(sceneOf(d.sb, U, { show: { id: SHOW }, cast: [] }, o), (e: any) => e.code === "scene_cast_empty" && /Pick who is in this scene/.test(e.message));
+  await assert.rejects(sceneOf(d.sb, U, { show: { id: SHOW }, cast: ["m-fox", "m-pip", "a", "b"] }, o), (e: any) => e.code === "scene_cast_many");
+  await assert.rejects(sceneOf(d.sb, U, { show: { id: SHOW }, cast: ["m-gone"] }, o), (e: any) => e.code === "scene_cast_unknown");
+  await assert.rejects(sceneOf(d.sb, U, { show: { id: SHOW, episode: EP2 }, cast: ["m-fox"] }, o), (e: any) => e.code === "episode_unknown");
+  const first = await sceneOf(d.sb, U, { show: { id: SHOW }, cast: ["m-pip", "m-fox", "m-pip"] }, o);
+  assert.equal(first.format, "animated_story"); assert.deepEqual(first.cast.map((c) => c.name), ["Pip", "Finn"]); assert.equal(first.show.scene, 1);
+  assert.match(first.show.episode, /^[0-9a-f-]{36}$/); assert.notEqual(first.show.episode, EP1);
+  const next = await sceneOf(d.sb, U, { show: { id: SHOW, episode: EP1 }, cast: ["m-fox"] }, o);
+  assert.deepEqual(next.show, { id: SHOW, name: "Snow Pals", episode: EP1, scene: 2 });
+  // a character whose picture left the library says so, with what to do
+  d.tables.studio_assets = [picture(FOX)];
+  await assert.rejects(sceneOf(d.sb, U, { show: { id: SHOW }, cast: ["m-pip"] }, o), (e: any) => e.code === "cast_picture_gone" && /add it again/.test(e.message));
+});
+
+test("a scene is an AI Shorts job: same price, the cast as its pictures, described not looked at again; the writer, the prompt and the check know the cast", async () => {
+  forgetScreens(); forgetLooks();
+  const d = db({ studio_shows: [show()], studio_assets: [picture(FOX), picture(PIP)], studio_jobs: [] });
+  const c = claude();
+  const q: any = await quoteShorts(d.sb, U, { show: { id: SHOW }, cast: ["m-fox", "m-pip"], idea: "Finn rolls a snowball and it chases Pip down the hill", seconds: 10, format: "security_camera", references: [OWL], character: { describe: "ignored ignored ignored" } }, PLANS, { admin: true, env: ENV, deps: { fetch: c.fetch, small } });
+  const plain: any = await quoteShorts(d.sb, U, { format: "animated_story", idea: "A fox cub rolls a snowball and it chases a penguin down the hill", seconds: 10 }, PLANS, { admin: true, env: ENV, deps: { fetch: c.fetch, small } });
+  assert.equal(q.credits, plain.credits, "a scene costs what a Short of that length costs");
+  const input = q.options.shorts as ShortsInput;
+  assert.equal(input.format, "animated_story"); assert.equal(input.character, null); assert.equal(input.speed, "standard");
+  assert.deepEqual(input.references, [{ asset_id: FOX, shows: CAST[0].describe }, { asset_id: PIP, shows: CAST[1].describe }]);
+  assert.deepEqual(input.cast!.map((m) => m.name), ["Finn", "Pip"]); assert.equal(input.show!.scene, 1); assert.equal(input.show!.name, "Snow Pals");
+  assert.equal(c.looks, 0, "the cast's pictures were looked at when they joined: not again for every scene");
+  assert.equal(q.options.look_title, "Snow Pals · new episode · 10 s");
+  // the writer is told who is who by name, the earlier episodes and this episode so far
+  const w = writerMessage(input, ["Episode 1, The Lost Hat: Pip loses a hat."], ["The Big Snowball: A snowball grows."]);
+  assert.match(w, /The show's cast in this scene[\s\S]*never use a name[\s\S]*Picture 1, "Finn": a small orange fox cub with a red scarf; Picture 2, "Pip": a round blue penguin chick/);
+  assert.match(w, /Earlier episodes of this show, which this one must not repeat: Episode 1, The Lost Hat/);
+  assert.match(w, /This is scene 2 of one episode\. What has happened in this episode so far[\s\S]*The Big Snowball: A snowball grows\./);
+  assert.doesNotMatch(w, /The person's own picture/);
+  // the engine is pointed at each picture and never given a name
+  const p = videoPrompt(input, PLAN);
+  assert.match(p, /The characters are exactly the ones in the reference pictures: reference picture 1 is a small orange fox cub with a red scarf; reference picture 2 is a round blue penguin chick[\s\S]*Take only the character from each picture, not its background\. Each one looks exactly the same in every shot/);
+  assert.doesNotMatch(p, /Finn|Pip|person's own/);
+  assert.match(castLine([input.cast![0]]), /^The character is exactly the one in the reference picture: reference picture 1 is[\s\S]*It looks exactly the same/);
+  // the look at a take is shown every cast picture, in order
+  const ck = claude({ pictures: { format_ok: true, character_ok: true, stray_text: false, note: "" } });
+  const v = await checkFrames({ env: ENV, fetch: ck.fetch }, input, [Buffer.from("f1"), Buffer.from("f2")], [Buffer.from("fox"), Buffer.from("pip")], U);
+  assert.equal(v.ok, true);
+  const sent = ck.asked[0].messages[0].content;
+  assert.equal(sent.filter((x: any) => x.type === "image").length, 4); assert.match(sent[0].text, /reference pictures of the characters, in order/); assert.match(sent[3].text, /The characters: 1\. a small orange fox cub[\s\S]*2\. a round blue penguin chick/);
+});
+
+test("the cast: the person's own picture is looked at once and refused with words; a name is not used twice; six at most", async () => {
+  forgetLooks();
+  const d = db({ studio_shows: [show()], studio_assets: [picture(FOX), picture(PIP), picture(OWL)] });
+  d.files.set(`studio-uploads/${U}/${OWL}.jpg`, Buffer.from("owl"));
+  const c = claude();
+  const s = await addOwnMember(d.sb, { env: ENV, fetch: c.fetch, small }, U, await readShow(d.sb, U, SHOW), { name: "Hoot", asset_id: OWL });
+  assert.equal(s.cast.length, 3); assert.deepEqual([s.cast[2].name, s.cast[2].describe, s.cast[2].asset_id, s.cast[2].drawn], ["Hoot", "a grey toy owl with yellow eyes", OWL, false]);
+  assert.equal(d.tables.studio_shows[0].cast.length, 3, "written on the show");
+  await assert.rejects(addOwnMember(d.sb, { env: ENV, fetch: c.fetch, small }, U, s, { name: "Hoot 2", asset_id: OWL }), (e: any) => e.code === "cast_picture_taken");
+  await assert.rejects(addOwnMember(d.sb, { env: ENV, fetch: c.fetch, small }, U, s, { name: "hoot", asset_id: FOX }), (e: any) => e.code === "cast_name_taken");
+  // the person's own words describe it when they gave enough
+  forgetLooks(); d.tables.studio_shows[0].cast = CAST;
+  const typed = await addOwnMember(d.sb, { env: ENV, fetch: c.fetch, small }, U, await readShow(d.sb, U, SHOW), { name: "Hoot", asset_id: OWL, describe: "a sleepy grey owl with round glasses" });
+  assert.equal(typed.cast[2].describe, "a sleepy grey owl with round glasses");
+  // a picture that cannot be used is refused before anything is written
+  forgetLooks(); d.tables.studio_shows[0].cast = CAST;
+  const no = claude({ pictures: { ok: false, reason: "Picture 1 is a character from a film, so it cannot be used.", shows: [""] } });
+  await assert.rejects(addOwnMember(d.sb, { env: ENV, fetch: no.fetch, small }, U, await readShow(d.sb, U, SHOW), { name: "Hoot", asset_id: OWL }), (e: any) => e.code === "shorts_reference_refused");
+  assert.equal(d.tables.studio_shows[0].cast.length, 2);
+  d.tables.studio_shows[0].cast = Array.from({ length: 6 }, (_, i) => member(`m${i}`, `N${i}`, "a small round robot with one antenna", FOX));
+  await assert.rejects(addOwnMember(d.sb, { env: ENV, fetch: c.fetch, small }, U, await readShow(d.sb, U, SHOW), { name: "Seven", asset_id: OWL }), (e: any) => e.code === "cast_full" && /up to 6 characters/.test(e.message));
+});
+
+test("a drawn cast member: screened and priced, drawn once in the show's look, kept in the library and joined to the cast once", async () => {
+  forgetScreens();
+  const d = db({ studio_shows: [show({ cast: [CAST[0]] })], studio_assets: [picture(FOX)], studio_jobs: [] });
+  const c = claude();
+  const o = { admin: true, env: ENV, deps: { fetch: c.fetch } };
+  await assert.rejects(quoteCast(d.sb, U, { show_id: SHOW, name: "Pip", describe: "a round blue penguin chick with a green bobble hat" }, PLANS, { ...o, admin: false }), (e: any) => e.code === "cartoon_unknown");
+  await assert.rejects(quoteCast(d.sb, U, { show_id: SHOW, name: "Finn", describe: "a round blue penguin chick with a green bobble hat" }, PLANS, o), (e: any) => e.code === "cast_name_taken");
+  await assert.rejects(quoteCast(d.sb, U, { show_id: SHOW, name: "Pip", describe: "penguin" }, PLANS, o), (e: any) => e.code === "cast_describe_short");
+  const q: any = await quoteCast(d.sb, U, { show_id: SHOW, name: "Pip", describe: "a round blue penguin chick with a green bobble hat" }, PLANS, o);
+  assert.equal(q.options.endpoint, CAST_ENDPOINT); assert.equal(q.options.output, "image"); assert.equal(q.options.usd, 0.03); assert.ok(q.credits >= 1 && q.credits <= 6, `credits ${q.credits}`);
+  assert.deepEqual(q.options.cartoon_cast, { show_id: SHOW, look: "animated_story", name: "Pip", describe: "a round blue penguin chick with a green bobble hat" });
+  assert.equal(c.asked.length, 1, "the description is screened before the price");
+  forgetScreens();
+  const refused = claude({ screen: { ok: false, reason: "That is a character from a film. Describe one of your own." } });
+  await assert.rejects(quoteCast(d.sb, U, { show_id: SHOW, name: "Pip", describe: "the famous mouse from the theme park films" }, PLANS, { ...o, deps: { fetch: refused.fetch } }), (e: any) => /character from a film/.test(e.message));
+
+  // the job: one picture, one completion, then into the cast
+  const job: any = { id: "job-cast-1", user_id: U, lease_token: "t", credits_reserved: q.credits, attempts: 1, tool: "instrument", options: q.options, progress: {} };
+  const renewed: any[] = [], joined: any[] = [];
+  const fal: any = async (url: string, init: any) => {
+    if (/queue\.fal\.run/.test(url) && init?.method === "POST") { assert.match(JSON.parse(init.body).prompt, /Character sheet for a children's 3D animated feature film[\s\S]*a round blue penguin chick/); return new Response(JSON.stringify({ request_id: "r1", status_url: "https://queue.fal.run/x/requests/r1/status", response_url: "https://queue.fal.run/x/requests/r1" }), { status: 200 }); }
+    if (/\/status/.test(url)) return new Response(JSON.stringify({ status: "COMPLETED" }), { status: 200 });
+    if (/requests\/r1$/.test(url)) return new Response(JSON.stringify({ images: [{ url: "https://cdn/pip.jpg" }] }), { status: 200 });
+    if (url === "https://cdn/pip.jpg") return new Response(Buffer.from("pip-picture"), { status: 200 });
+    throw new Error(`unexpected ${url}`);
+  };
+  const state = await runCastJob(d.sb, { env: ENV, fetch: fal, sleep: async () => undefined, join: async (...a: any[]) => { joined.push(a); return a[2]; } }, job, { renew: async (p) => { renewed.push(p); Object.assign(job.progress, p); }, fail: async (code) => { throw new Error(`failed ${code}`); } });
+  assert.equal(state, "done"); assert.equal(d.completes.length, 1);
+  const out = d.completes[0].p_outputs[0];
+  assert.deepEqual([out.kind, out.title, out.endpoint, out.show_id], ["image", "Pip", CAST_ENDPOINT, SHOW]); assert.equal(d.files.get(`studio-outputs/${out.key}`)!.toString(), "pip-picture");
+  assert.ok(renewed.some((p) => p.request?.request_id === "r1"), "the request is kept, so a restart does not pay twice");
+  assert.equal(joined.length, 1); assert.equal(joined[0][3].status, "done");
+
+  // joining: the picture already in the library is used, the member is written once
+  const done = { ...job, status: "done", outputs: [{ ...out, asset_id: PIP }] };
+  d.tables.studio_assets.push(picture(PIP));
+  const s1 = await addDrawnMember(d.sb, U, await readShow(d.sb, U, SHOW), done);
+  assert.deepEqual(s1.cast.map((m) => [m.name, m.asset_id, m.drawn, m.job_id]), [["Finn", FOX, true, null], ["Pip", PIP, true, "job-cast-1"]]);
+  const s2 = await addDrawnMember(d.sb, U, await readShow(d.sb, U, SHOW), done);
+  assert.equal(s2.cast.length, 2, "asked again, nothing changes");
+  await assert.rejects(addDrawnMember(d.sb, U, s2, { ...done, id: "other", options: { cartoon_cast: { show_id: "another-show" } } }), (e: any) => e.code === "cast_drawing_unknown");
+});
+
+test("the editing room: one project from the first scene, later scenes joined in order once, each measured before it is joined", async () => {
+  const A1 = "a1111111-1111-4111-8111-111111111111", A2 = "a2222222-2222-4222-8222-222222222222", A3 = "a3333333-3333-4333-8333-333333333333";
+  const d = db({ studio_shows: [show()], studio_projects: [],
+    studio_assets: [film(A1, { probe: { duration: 10, width: 720, height: 1280, fps: 30 } }), film(A2), film(A3)],
+    studio_jobs: [scene("j1", EP1, 1, "2026-12-10T01:00:00Z", { asset_id: A1 }), scene("j2", EP1, 2, "2026-12-10T02:00:00Z", { asset_id: A2 }), scene("j3", EP1, 3, "2026-12-10T03:00:00Z", { status: "running" }), scene("j4", EP2, 1, "2026-12-10T04:00:00Z", { status: "running" })] });
+  for (const a of [A1, A2, A3]) d.files.set(`studio-uploads/${U}/${a}.mp4`, Buffer.from(`film:${a}`));
+  const measured: string[] = [];
+  const dims = async (b: Buffer) => { measured.push(b.toString()); return { width: 720, height: 1280, fps: 30 }; };
+  await assert.rejects(openEpisode(d.sb, U, SHOW, EP2, { dims }), (e: any) => e.code === "episode_unmade");
+  const r = await openEpisode(d.sb, U, SHOW, EP1, { dims });
+  assert.equal(r.scenes, 2); assert.equal(r.added, 1); assert.equal(d.tables.studio_projects.length, 1);
+  assert.deepEqual(measured, [`film:${A2}`], "only the film without a recorded size is measured");
+  assert.equal(d.tables.studio_assets.find((a) => a.id === A2).probe.width, 720);
+  const p = d.tables.studio_projects[0];
+  assert.equal(p.asset_id, A1); assert.equal(p.composition_rev, 1);
+  const items = mainTrack(p.composition).items;
+  assert.equal(items.length, 2); assert.deepEqual(items.map((i: any) => [i.at, i.out]), [[0, 10], [10, 10]]);
+  // opened again: nothing is added twice; a scene finished since then joins at the end
+  const again = await openEpisode(d.sb, U, SHOW, EP1, { dims });
+  assert.deepEqual([again.project_id, again.added], [r.project_id, 0]); assert.equal(mainTrack(d.tables.studio_projects[0].composition).items.length, 2);
+  Object.assign(d.tables.studio_jobs.find((j) => j.id === "j3"), scene("j3", EP1, 3, "2026-12-10T03:00:00Z", { asset_id: A3 }));
+  const third = await openEpisode(d.sb, U, SHOW, EP1, { dims });
+  assert.equal(third.added, 1); assert.equal(mainTrack(d.tables.studio_projects[0].composition).items.length, 3); assert.equal(d.tables.studio_projects[0].composition_rev, 2);
+});
+
+test("a scene through the job: the writer gets the story so far, the engine the cast's pictures in order, the look every cast picture", async () => {
+  const d = db({ studio_shows: [show()], studio_assets: [picture(FOX), picture(PIP)],
+    studio_jobs: [scene("j1", EP1, 1, "2026-12-10T01:00:00Z", { title: "The Lost Hat", caption: "Pip loses a hat." }), scene("j2", EP2, 1, "2026-12-10T02:00:00Z", { title: "The Big Snowball", caption: "A snowball grows." })] });
+  const calls: any[] = [], wrote: any[] = [], checks: any[] = []; let progress: any = {};
+  const h = { renew: async (p: any) => { progress = { ...progress, ...p }; }, fail: async (code: string) => { calls.push({ failed: code }); return "failed"; },
+    hf: async (path: string, init: any = {}) => { if (init.method === "POST") { calls.push({ path, body: JSON.parse(init.body) }); return { status: 200, body: { request_id: "r1" } }; } return { status: 200, body: { status: "completed", video: { url: "https://cdn/take-1.mp4" } } }; } };
+  const deps: any = { env: ENV, fetch: async (url: string) => new Response(Buffer.from(`bytes:${url}`), { status: 200 }), sleep: async () => undefined, now: () => Date.UTC(2026, 11, 10, 20, 0, 0), small,
+    write: async (_d: any, _i: any, _u: any, before: string[], sceneBefore: string[]) => { wrote.push({ before, sceneBefore }); return PLAN; },
+    run: async (args: string[]) => { await writeFile(args[args.length - 1], Buffer.from("video")); }, probe: async () => ({ seconds: 10.03, audio: true }), frames: async () => [Buffer.from("f1")],
+    check: async (_d: any, _i: any, _f: any, reference: any) => { checks.push(reference); return { ok: true, why: null, note: "" }; }, heard: async () => "" };
+  const shorts = { format: "animated_story", idea: "Finn and Pip run from the snowball", seconds: 10, speed: "standard", character: null,
+    references: [{ asset_id: FOX, shows: CAST[0].describe }, { asset_id: PIP, shows: CAST[1].describe }], cast: CAST.map(({ id, name, describe, asset_id }) => ({ id, name, describe, asset_id })), show: { id: SHOW, name: "Snow Pals", episode: EP2, scene: 2 } };
+  const r = await runShortsJob(d.sb, deps, { id: "j9", user_id: U, lease_token: "t9", credits_reserved: 66, options: { endpoint: SHORTS_ENDPOINT, shorts }, progress: {} }, h as any);
+  assert.equal(r, "done");
+  assert.deepEqual(wrote, [{ before: ["Episode 1, The Lost Hat: Pip loses a hat."], sceneBefore: ["The Big Snowball: A snowball grows."] }]);
+  assert.deepEqual(progress.series, ["Episode 1, The Lost Hat: Pip loses a hat."]); assert.deepEqual(progress.scene_before, ["The Big Snowball: A snowball grows."]);
+  assert.equal(calls.length, 1); assert.equal(calls[0].path, "/alibaba/wan-3.0/reference-to-video");
+  assert.deepEqual(calls[0].body.image_urls, [`https://signed/studio-uploads/${U}/${FOX}.jpg`, `https://signed/studio-uploads/${U}/${PIP}.jpg`]);
+  assert.match(calls[0].body.prompt, /reference picture 1 is a small orange fox cub with a red scarf; reference picture 2 is a round blue penguin chick/); assert.doesNotMatch(calls[0].body.prompt, /Finn|Pip/);
+  assert.equal(checks.length, 1); assert.equal(checks[0].length, 2, "both cast pictures are held against the frames");
+  assert.match(checks[0][0].toString(), new RegExp(`^small:bytes:https://signed/studio-uploads/${U}/${FOX}`));
+  assert.equal(d.completes[0].p_outputs[0].title, "The Big Snowball");
+});
+

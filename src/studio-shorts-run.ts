@@ -32,7 +32,8 @@ import { command } from "./video-render.js";
 import { LABEL_NOTE, formatOf } from "./shorts-formats.js";
 import { CHARACTER_ENDPOINT, CHARACTER_USD, ENGINES, ShortsError, cameraClockStart, cameraOverlayAss, characterBody, characterPrompt, checkFrames, checkInput, engineRequest, referencesOf, screenIdea, shortsConfig, shortsUsd, speechVerdict, videoPrompt, writePlan,
   type ShortsCharacter, type ShortsDeps, type ShortsInput, type ShortsPlan, type ShortsVerdict } from "./studio-shorts.js";
-import { ownOpen, ownReferences, signOwn, type OwnDeps } from "./studio-shorts-own.js";
+import { ownOpen, ownReferences, signOwn, smallJpeg, type OwnDeps } from "./studio-shorts-own.js";
+import { sceneOf, storyOf } from "./studio-cartoon.js";
 
 type Env = Record<string, string | undefined>;
 const on = (v: unknown) => /^(1|true|yes|on)$/i.test(String(v ?? ""));
@@ -70,6 +71,10 @@ export function configFor<T extends { formats: Array<{ id: string }>; free?: unk
 export async function quoteShorts(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env; deps?: OwnDeps }) {
   const env = o.env ?? process.env, deps: OwnDeps = { env, ...(o.deps ?? {}) };
   if (!shortsEnabled(env) || (!shortsOpen(env) && !o.admin)) throw new ShortsError("shorts_unknown", "AI Shorts is not open yet", 404);
+  // a scene of a Cartoon Channel Studio show (studio-cartoon.ts): the show gives the look and the cast's pictures, which
+  // were looked at when they joined the cast; nothing else of the request's format, character or pictures is used
+  const scene = raw?.show != null ? await sceneOf(sb, u, raw, { admin: o.admin, env }) : null;
+  if (scene) raw = { idea: raw.idea, seconds: raw.seconds, format: scene.format, references: scene.cast.map((c) => c.asset_id) };
   // Next episode: the person's own finished Short with a saved character; that character is kept exactly
   let previous: string | null = null, inherited: ShortsCharacter | null = null;
   if (raw?.previous_job) {
@@ -80,8 +85,9 @@ export async function quoteShorts(sb: SupabaseClient, u: string, raw: any, plans
     previous = pj.id; inherited = pj.options.shorts.character;
   }
   const input = checkInput(raw, inherited);
+  if (scene) { input.cast = scene.cast; input.show = scene.show; input.references = scene.cast.map((c) => ({ asset_id: c.asset_id, shows: c.describe })); }
   if (!o.admin && heldFormats(env).has(input.format)) throw new ShortsError("shorts_format_held", `${formatOf(input.format)!.name} is not open yet. Pick another format.`, 404);
-  if (!o.admin && !ownOpen(env) && (input.format === "free" || referencesOf(input).length)) throw new ShortsError("shorts_own_held", input.format === "free" ? "Pick one of the formats first." : "Your own pictures are not open in Shorts yet. Take them out to make this Short.", 404);
+  if (!scene && !o.admin && !ownOpen(env) && (input.format === "free" || referencesOf(input).length)) throw new ShortsError("shorts_own_held", input.format === "free" ? "Pick one of the formats first." : "Your own pictures are not open in Shorts yet. Take them out to make this Short.", 404);
   // the person's own pictures: theirs, usable, and what each shows, before the idea is screened and before any price.
   // A step that fails here leaves a line: the first live test met one "could not be checked just now" that nothing in
   // the log explained (Dec 10 2026; this path had no log at all). A refusal with words for the person is not a failure.
@@ -91,17 +97,17 @@ export async function quoteShorts(sb: SupabaseClient, u: string, raw: any, plans
       throw e;
     }
   };
-  if (referencesOf(input).length) input.references = await step("pictures", () => ownReferences(sb, deps, u, referencesOf(input).map((r) => r.asset_id)));
+  if (!scene && referencesOf(input).length) input.references = await step("pictures", () => ownReferences(sb, deps, u, referencesOf(input).map((r) => r.asset_id)));
   await step("screen", () => screenIdea(deps, input, u));
   const f = formatOf(input.format)!, e = ENGINES[input.speed];
   const usd = shortsUsd(input.seconds, { speed: input.speed, newCharacter: !!input.character && !previous });
   const credits = creditsForCost(usd, creditValueFloor(plans));
   return { tool: "instrument" as const, credits,
-    options: { endpoint: SHORTS_ENDPOINT, shorts: input, ...(previous ? { shorts_previous: previous } : {}), look_title: `${f.kind === "free" ? "Short" : f.name} · ${input.seconds} s${previous ? " · next episode" : ""}`, usd, cost_usd: usd, priced_by: "table" as const, units: input.seconds, output: "video" as const, params: {}, inputs: {} },
+    options: { endpoint: SHORTS_ENDPOINT, shorts: input, ...(previous ? { shorts_previous: previous } : {}), look_title: scene ? `${scene.show.name} · ${scene.show.scene > 1 ? `scene ${scene.show.scene}` : "new episode"} · ${input.seconds} s` : `${f.kind === "free" ? "Short" : f.name} · ${input.seconds} s${previous ? " · next episode" : ""}`, usd, cost_usd: usd, priced_by: "table" as const, units: input.seconds, output: "video" as const, params: {}, inputs: {} },
     summary: `${f.name} · ${input.seconds} s · ${e.name} · about ${e.minutes[0]}-${e.minutes[1]} min · not charged if it cannot be made`, floor: creditValueFloor(plans) };
 }
 
-type Deps = ShortsDeps & { now?: () => number; run?: (args: string[]) => Promise<unknown>; probe?: (file: string) => Promise<{ seconds: number; audio: boolean }>;
+type Deps = ShortsDeps & { /** a small JPEG of a picture, for the look */ small?: (bytes: Buffer) => Promise<Buffer>; now?: () => number; run?: (args: string[]) => Promise<unknown>; probe?: (file: string) => Promise<{ seconds: number; audio: boolean }>;
   write?: typeof writePlan; check?: typeof checkFrames;
   /** a few frames of a take, in order, as JPEGs */ frames?: (file: string, seconds: number, dir: string) => Promise<Buffer[]>;
   /** the words heard in a take; null when it cannot be listened to */ heard?: (file: string, dir: string) => Promise<string | null> };
@@ -127,14 +133,20 @@ export async function runShortsJob(sb: SupabaseClient, deps: Deps, job: any, h: 
       prev = r.data ?? null;
       if (!prev?.progress?.character_key) throw new ShortsError("shorts_episode_unknown", "The Short to continue is gone", 404);
     }
-    const series: string[] = p.series ?? (prev ? [...(prev.progress.series ?? []), prev.progress.plan?.title].filter(Boolean) : []);
+    let series: string[] = p.series ?? (prev ? [...(prev.progress.series ?? []), prev.progress.plan?.title].filter(Boolean) : []);
+    // a show's scene: the earlier episodes, and what this episode's earlier scenes already showed (studio-cartoon.ts)
+    let sceneBefore: string[] = p.scene_before ?? [];
+    if (input.show && !p.plan && !p.series) {
+      try { const s = await storyOf(sb, job.user_id, input.show, job.id); series = s.before; sceneBefore = s.scene; }
+      catch (e: any) { log(`[shorts] story so far left out ${JSON.stringify({ job: job.id, show: input.show.id, error: String(e?.message ?? e).slice(0, 160) })}`); }
+    }
 
     // 1. the shots
     let plan: ShortsPlan | null = p.plan ?? null;
     if (!plan) {
       await h.renew({ stage: "write", note: "Writing your Short" });
-      plan = await (deps.write ?? writePlan)(d, input, job.user_id ?? null, series);
-      await h.renew({ plan, series });
+      plan = await (deps.write ?? writePlan)(d, input, job.user_id ?? null, series, sceneBefore);
+      await h.renew({ plan, series, scene_before: sceneBefore });
     }
 
     // 2. the character picture: an earlier episode's, or drawn once now; its request is kept so a restart does not pay twice
@@ -169,6 +181,12 @@ export async function runShortsJob(sb: SupabaseClient, deps: Deps, job: any, h: 
     // character's picture first, theirs after it, which is the order the prompt numbers them in
     const ownUrls = await signOwn(sb, job.user_id, referencesOf(input));
     const referenceUrls = [...(referenceUrl ? [referenceUrl] : []), ...ownUrls];
+    // a show's cast: small copies of their pictures for the look at each take (left out if one cannot be read)
+    let castPics: Buffer[] = [];
+    if (input.cast?.length) {
+      try { castPics = await Promise.all(ownUrls.map(async (url) => { const r = await fx(url); if (!r.ok) throw new Error(`cast picture ${r.status}`); return (deps.small ?? smallJpeg)(Buffer.from(await r.arrayBuffer())); })); }
+      catch (e: any) { castPics = []; log(`[shorts] cast pictures left out of the check ${JSON.stringify({ job: job.id, error: String(e?.message ?? e).slice(0, 160) })}`); }
+    }
 
     // 3. the takes
     let take: Take | null = p.take ?? null, paid: number = p.paid ?? 0, refusals: number = p.refusals ?? 0;
@@ -225,7 +243,7 @@ export async function runShortsJob(sb: SupabaseClient, deps: Deps, job: any, h: 
       let verdict: ShortsVerdict = { ok: true, why: null, note: "" };
       try {
         const frames = await (deps.frames ?? defaultFrames(run))(file, input.seconds, dir);
-        if (frames.length) verdict = await (deps.check ?? checkFrames)(d, input, frames, reference, job.user_id ?? null, { look: plan.look });
+        if (frames.length) verdict = await (deps.check ?? checkFrames)(d, input, frames, castPics.length ? castPics : reference, job.user_id ?? null, { look: plan.look });
         if (verdict.ok && f.speech !== "sung" && f.speech !== "free") {
           const heard = await (deps.heard ?? defaultHeard(d, job, input.seconds))(file, dir);
           if (heard != null) verdict = speechVerdict(f, heard) ?? verdict;

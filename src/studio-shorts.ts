@@ -61,8 +61,13 @@ export type ShortsReference = { asset_id: string; shows: string };
  *  pictures, five clips and five sounds; pictures only for now: a clip or a sound as a reference has not been run or
  *  priced (the engine may bill the clip's seconds too), and the library holds no sound files. */
 export const OWN_LIMITS = { max: 6, kinds: ["image"] as const, max_bytes: 25 * 1024 * 1024 };
-export type ShortsInput = { format: ShortsFormatId; idea: string; seconds: number; speed: ShortsSpeed; character: ShortsCharacter | null; /** the person's own pictures; absent on Shorts made before Dec 10 2026 */ references?: ShortsReference[] };
+export type ShortsInput = { /** a show's scene: its cast and where it belongs */ cast?: ShortsCast[]; show?: ShortsShow; format: ShortsFormatId; idea: string; seconds: number; speed: ShortsSpeed; character: ShortsCharacter | null; /** the person's own pictures; absent on Shorts made before Dec 10 2026 */ references?: ShortsReference[] };
 export const referencesOf = (i: Pick<ShortsInput, "references">): ShortsReference[] => i.references ?? [];
+/** A scene of a Cartoon Channel Studio show (studio-cartoon.ts): the cast members in it, in the order their pictures are
+ *  given to the engine (they are also this input's `references`), and the show and episode it belongs to. */
+export type ShortsCast = { id: string; name: string; describe: string; asset_id: string };
+export type ShortsShow = { id: string; name: string; episode: string; scene: number };
+export const castOf = (i: Pick<ShortsInput, "cast">): ShortsCast[] => i.cast ?? [];
 /** Whether a format takes the person's own pictures: every one but the two whose camera must not move. */
 export const takesPictures = (f: ShortsFormat) => !f.overlay;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -202,16 +207,19 @@ export const PLAN_SCHEMA = { type: "object", additionalProperties: false, requir
   properties: { title: { type: "string" }, caption: { type: "string" }, shots: { type: "array", items: { type: "string" } }, sound: { type: "string" }, lyrics: { type: "string" }, night: { type: "boolean" }, place: { type: "string" }, look: { type: "string" } } } as const;
 
 /** What the writer is told for one Short. `before` are the titles of the earlier episodes of this series. */
-export function writerMessage(input: ShortsInput, before: string[] = []): string {
+export function writerMessage(input: ShortsInput, before: string[] = [], scene: string[] = []): string {
   const f = formatOf(input.format)!, [lo, hi] = shotRange(f, input.seconds);
-  const own = referencesOf(input);
+  // a show's cast are its pictures: the writer is told who they are by name, the person's-own-pictures line is not used
+  const cast = castOf(input), own = cast.length ? [] : referencesOf(input);
   return [
     f.kind === "free" ? `Format: none. ${f.recipe}` : `Format: ${f.name}. ${f.recipe}`,
     `Length: ${input.seconds} seconds. ${hi === 1 ? "Exactly one shot: one continuous take." : lo === 1 ? `One continuous take, or up to ${hi} shots with hard cuts between them.` : `${lo} to ${hi} shots with hard cuts between them.`}`,
     f.speech === "none" ? "Nobody speaks or sings in this video." : f.speech === "sung" ? `The song: ${input.seconds >= 15 ? "four" : "two"} short lines.` : f.speech === "free" ? "Nobody speaks unless the idea asks for it." : "Nobody in the frame speaks.",
     input.character ? `The person's saved character (it has a reference picture; describe it with these words): ${input.character.describe}` : null,
     own.length ? `The person's own ${own.length === 1 ? "picture" : "pictures"} (the video model is given ${own.length === 1 ? "it" : "them"}): ${own.map((r, i) => `picture ${i + 1} shows ${r.shows || "something of theirs"}`).join("; ")}.` : null,
-    before.length ? `Earlier episodes with this character, which this one must not repeat: ${before.slice(-8).join("; ")}.` : null,
+    cast.length ? `The show's cast in this scene (the video model is given a picture of each, in this order). Where the idea uses one of these names it means that character. In everything you write, never use a name: say who it is with these words. ${cast.map((c, i) => `Picture ${i + 1}, "${c.name}": ${c.describe}`).join("; ")}.` : null,
+    before.length ? (input.show ? `Earlier episodes of this show, which this one must not repeat: ${before.slice(-12).join(" | ")}.` : `Earlier episodes with this character, which this one must not repeat: ${before.slice(-8).join("; ")}.`) : null,
+    scene.length ? `This is scene ${scene.length + 1} of one episode. What has happened in this episode so far, which this scene carries on from without repeating it: ${scene.join(" Then: ")}.` : null,
     `The person's idea: ${input.idea}`,
   ].filter(Boolean).join("\n\n");
 }
@@ -231,10 +239,10 @@ export function checkPlan(raw: any, input: ShortsInput): ShortsPlan {
 }
 
 /** The one writer call. */
-export async function writePlan(d: ShortsDeps, input: ShortsInput, user: string | null, before: string[] = []): Promise<ShortsPlan> {
+export async function writePlan(d: ShortsDeps, input: ShortsInput, user: string | null, before: string[] = [], scene: string[] = []): Promise<ShortsPlan> {
   const env = d.env ?? process.env;
   const out = await askModel(d, { model: env.STUDIO_SHORTS_WRITER_MODEL || "claude-sonnet-5-5", max_tokens: 2000, system: WRITER_SYSTEM,
-    output_config: { format: { type: "json_schema", schema: PLAN_SCHEMA } }, messages: [{ role: "user", content: writerMessage(input, before) }] }, "shorts_writer", user, { attempt_ms: 90_000 });
+    output_config: { format: { type: "json_schema", schema: PLAN_SCHEMA } }, messages: [{ role: "user", content: writerMessage(input, before, scene) }] }, "shorts_writer", user, { attempt_ms: 90_000 });
   return checkPlan(out, input);
 }
 
@@ -252,6 +260,13 @@ export function ownLine(refs: ShortsReference[], first = 1): string {
   // live takes (BAKEOFF section 8)
   return `The person's own ${refs.length === 1 ? "picture is given as a reference" : "pictures are given as references"}: ${list}. Take only that main subject from each picture, and nothing else that is in the picture: not its background, not the things around it, not what holds it. The subject looks exactly as it does in its picture, in every shot: same face or shape, same colours, same markings.`;
 }
+/** A show's cast for the engine: each one pointed at by its picture and described, never named (a name gets drawn onto
+ *  the character). Only the character is taken from its picture, as with the person's own pictures (RULES 28). */
+export function castLine(cast: ShortsCast[]): string {
+  if (!cast.length) return "";
+  const list = cast.map((c, i) => `reference picture ${i + 1} is ${c.describe}`).join("; ");
+  return `The ${cast.length === 1 ? "character is exactly the one in the reference picture" : "characters are exactly the ones in the reference pictures"}: ${list}. Take only the character from ${cast.length === 1 ? "the picture" : "each picture"}, not its background. ${cast.length === 1 ? "It looks" : "Each one looks"} exactly the same in every shot: same face, same shape, same colours, same clothes.`;
+}
 /** Added when the engine refused a take: its filters flag harmless original cartoons (BAKEOFF §4, Cliffhanger's lesson). */
 export const RETAKE_NOTE = "Original characters in an original scene, invented for this video: not from any film, show, book, game or brand.";
 
@@ -260,7 +275,7 @@ export function videoPrompt(input: ShortsInput, plan: ShortsPlan, o: { reference
   const f = formatOf(input.format)!;
   const many = plan.shots.length > 1;
   // the kept character's picture goes first, the person's own pictures after it
-  const own = ownLine(referencesOf(input), input.character && o.reference ? 2 : 1);
+  const own = castOf(input).length ? castLine(castOf(input)) : ownLine(referencesOf(input), input.character && o.reference ? 2 : 1);
   const who = input.character ? (o.reference
     ? `The main character is exactly the one in the reference picture: ${input.character.describe}. It looks exactly the same in every shot: same face, same clothes, same colours.`
     : `The main character: ${input.character.describe}. It looks exactly the same in every shot: same clothes, same colours.`) : "";
@@ -351,19 +366,20 @@ export function speechVerdict(f: ShortsFormat, heard: string): ShortsVerdict | n
 }
 
 /** The look at the frames. `frames` are JPEGs in order; `reference` is the saved character's picture when there is one. */
-export async function checkFrames(d: ShortsDeps, input: ShortsInput, frames: Buffer[], reference: Buffer | null, user: string | null, o: { /** with no format: the look the writer chose */ look?: string } = {}): Promise<ShortsVerdict> {
+export async function checkFrames(d: ShortsDeps, input: ShortsInput, frames: Buffer[], reference: Buffer | Buffer[] | null, user: string | null, o: { /** with no format: the look the writer chose */ look?: string } = {}): Promise<ShortsVerdict> {
   const env = d.env ?? process.env, f = formatOf(input.format)!;
   // with no format there is no format to miss: the frames are held against what the person asked for
   const asked = f.kind === "free" ? `No format was chosen. What was asked for: ${input.idea}${o.look ? ` The look: ${o.look}` : ""} Answer format_ok false only when the frames plainly show something else, or nothing recognisable.` : `The format asked for: ${f.name}. ${f.look}`;
   const img = (b: Buffer) => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: b.toString("base64") } });
+  const refs = Array.isArray(reference) ? reference : reference ? [reference] : [];
   const out = await askModel(d, { model: env.STUDIO_SHORTS_CHECK_MODEL || "claude-sonnet-5-5", max_tokens: 400, system: CHECK_SYSTEM,
     output_config: { format: { type: "json_schema", schema: CHECK_SCHEMA } },
     messages: [{ role: "user", content: [
-      ...(reference ? [{ type: "text", text: "The reference picture of the main character:" }, img(reference)] : []),
-      { type: "text", text: `${asked}${input.character ? ` The main character: ${input.character.describe}.` : ""} The frames of the video, in order:` },
+      ...(refs.length === 1 ? [{ type: "text", text: "The reference picture of the main character:" }, img(refs[0])] : refs.length ? [{ type: "text", text: "The reference pictures of the characters, in order. character_ok is true when every one of them that appears in the frames is the same character as its picture:" }, ...refs.map(img)] : []),
+      { type: "text", text: `${asked}${input.character ? ` The main character: ${input.character.describe}.` : ""}${castOf(input).length ? ` The characters: ${castOf(input).map((c, i) => `${i + 1}. ${c.describe}`).join("; ")}.` : ""} The frames of the video, in order:` },
       ...frames.map(img),
     ] }] }, "shorts_check", user, { attempt_ms: 60_000 });
-  return verdictOf(out, !!reference, { text: f.kind !== "free" });
+  return verdictOf(out, refs.length > 0, { text: f.kind !== "free" });
 }
 
 // ---------------------------------------------------------------------------------------------------

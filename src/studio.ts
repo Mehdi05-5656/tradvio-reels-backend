@@ -199,7 +199,10 @@ export function toolsEnabled(env: Record<string, string | undefined> = process.e
     ugc_video: ugcOpen(env),
     // Shorts Studio (studio-shorts-run.ts): admins use it while only STUDIO_SHORTS_ENABLED; everyone once STUDIO_SHORTS_OPEN too
     shorts_on: /^(1|true|yes|on)$/i.test(String(env.STUDIO_SHORTS_ENABLED ?? "")),
-    shorts: /^(1|true|yes|on)$/i.test(String(env.STUDIO_SHORTS_ENABLED ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_SHORTS_OPEN ?? "")) };
+    shorts: /^(1|true|yes|on)$/i.test(String(env.STUDIO_SHORTS_ENABLED ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_SHORTS_OPEN ?? "")),
+    // Cartoon Channel Studio (studio-cartoon.ts): admins use it while only STUDIO_CARTOON_ENABLED; everyone once STUDIO_CARTOON_OPEN too
+    cartoon_on: /^(1|true|yes|on)$/i.test(String(env.STUDIO_CARTOON_ENABLED ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_SHORTS_ENABLED ?? "")),
+    cartoon: /^(1|true|yes|on)$/i.test(String(env.STUDIO_CARTOON_ENABLED ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_SHORTS_ENABLED ?? "")) && /^(1|true|yes|on|open)$/i.test(String(env.STUDIO_CARTOON_OPEN ?? "")) };
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -1370,6 +1373,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       if (body?.options?.drama_join != null) return (await quoteDramaJoin(sb, u, body.options.drama_join, { admin: !!o.owner, env })) as any;
       if (body?.options?.clip_hook != null) return (await quoteClipHook(sb, u, body.options.clip_hook, PLANS, { admin: !!o.owner, env })) as any; // clip hooks (studio-clip-hook.ts)
       if (body?.options?.clip_hook_pack != null) return (await (await import("./studio-clip-hook-run.js")).quoteClipHookPack(sb, u, body.options.clip_hook_pack, PLANS, { admin: !!o.owner, env })) as any; // hooks on chosen clips, the Viral Hook page (studio-clip-hook-run.ts)
+      if (body?.options?.cartoon_cast != null) return (await (await import("./studio-cartoon.js")).quoteCast(sb, u, body.options.cartoon_cast, PLANS, { admin: !!o.owner, env, deps: { log } })) as any; // a drawn cast member (studio-cartoon.ts); admins only until STUDIO_CARTOON_OPEN
       if (body?.options?.shorts != null) return (await (await import("./studio-shorts-run.js")).quoteShorts(sb, u, body.options.shorts, PLANS, { admin: !!o.owner, env, deps: { log } })) as any; // a Short (studio-shorts-run.ts): screened, then priced; admins only until STUDIO_SHORTS_OPEN
       // a product look (studio-product-looks.ts) or a hook (studio-hooks.ts): the same path, the recipe joins at run time
       // a TikTok Shop video (studio-tiktok-shop.ts): the plan's variant becomes our prompt on the server

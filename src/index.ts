@@ -91,6 +91,7 @@ import { registerStudios } from "./studio-studios.js";
 import { registerClipHook } from "./studio-clip-hook.js";
 import { registerClipHookRun } from "./studio-clip-hook-run.js";
 import { registerShorts } from "./studio-shorts-run.js";
+import { registerCartoon } from "./studio-cartoon.js";
 import { flushCosts, initCosts, registerStudioCosts } from "./studio-costs.js";
 import { registerContentPerf, startContentPerfLoop } from "./studio-content-perf-routes.js";
 import { stopGracefully, watchSuccessor } from "./studio-leases.js";
@@ -167,6 +168,7 @@ async function main() {
   registerStudios(app, getSb); // Editing Studios: multi-track projects, ops, quotes (off unless STUDIO_EDITING_STUDIOS_ENABLED; owner-only unless _OPEN)
   registerClipHookRun(app, getSb); // a run's hooks: the check of a typed idea, and what happened to them (same switches)
   registerClipHook(app, getSb); // clip hooks: ideas and price before the job (off unless STUDIO_CLIP_HOOKS_ENABLED; admins only unless _OPEN)
+  registerCartoon(app, getSb); // Cartoon Channel Studio: shows, cast, episodes, the editing room (off unless STUDIO_CARTOON_ENABLED; admins only unless _OPEN)
   registerShorts(app, getSb); // Shorts Studio: the formats and prices for its page (off unless STUDIO_SHORTS_ENABLED; admins only unless _OPEN)
   registerLiveClips(app, getSb); // Live Clips: the Streams page and link lookups (off unless STUDIO_LIVE_CLIPS_ENABLED; owner-only unless STUDIO_LIVE_CLIPS_OPEN)
   registerStudioCosts(app, getSb); // the admin panel's Money tab: what Clone8 paid, by vendor, tool and step
