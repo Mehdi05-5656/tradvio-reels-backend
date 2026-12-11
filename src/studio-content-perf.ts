@@ -485,14 +485,29 @@ export function summarize(input: { accounts: AccountRow[]; videos: VideoRow[]; s
 // ---------------------------------------------------------------------------------------------------
 export type Loaded = { accounts: AccountRow[]; videos: VideoRow[]; snapshots: SnapshotRow[]; account_snapshots: AccountSnapshotRow[]; signups: SignupRow[]; pulls?: Array<{ at: string; usd: number }> };
 
+/** Every row of a query, 1,000 at a time: the database answers at most 1,000 rows a request whatever .limit() asks
+ *  (Dec 11 2026: the page read only the newest 1,000 sign-ups, so a 7-day range showed 1.0K of 1,801 and older days 0,
+ *  and only 1,000 of 1,171 videos). The query is ordered by a unique column so pages never overlap. */
+export async function readAll<T>(page: (from: number, to: number) => PromiseLike<{ data: any; error: any }>, cap = 200_000): Promise<T[]> {
+  const out: T[] = [];
+  for (let from = 0; from < cap; from += 1000) {
+    const r = await page(from, from + 999);
+    if (r.error) throw r.error;
+    const rows = (r.data ?? []) as T[];
+    out.push(...rows);
+    if (rows.length < 1000) break;
+  }
+  return out;
+}
+
 /** Everything the summary needs. Snapshots are loaded whole (small for months: only changed readings are written). */
 export async function loadContent(sb: SupabaseClient, opts: { since: number; isInternal: (email: string | null | undefined) => boolean }): Promise<Loaded> {
-  const [acc, vid, asnap] = await Promise.all([
+  const [acc, vids, asnaps] = await Promise.all([
     sb.from("content_accounts").select("*").order("created_at"),
-    sb.from("content_videos").select("*").order("posted_at", { ascending: false }).limit(5000),
-    sb.from("content_account_snapshots").select("account_id,day,followers").order("day"),
+    readAll<VideoRow>((a, b) => sb.from("content_videos").select("*").order("posted_at", { ascending: false }).order("id").range(a, b), 20_000),
+    readAll<AccountSnapshotRow>((a, b) => sb.from("content_account_snapshots").select("account_id,day,followers").order("day").order("account_id").range(a, b)),
   ]);
-  for (const r of [acc, vid, asnap]) if (r.error) throw r.error;
+  if (acc.error) throw acc.error;
   const snaps: SnapshotRow[] = [];
   for (let from = 0; from < 200_000; from += 1000) {
     const r = await sb.from("content_snapshots").select("video_id,captured_at,views,likes,comments,shares,saves").order("captured_at", { ascending: true }).range(from, from + 999);
@@ -501,8 +516,7 @@ export async function loadContent(sb: SupabaseClient, opts: { since: number; isI
     if ((r.data ?? []).length < 1000) break;
   }
   // sign-ups: the answers at sign-up, the plan, the first paid invoice and the net cash in (Stripe fee removed)
-  const cust = await sb.from("studio_customers").select("user_id,created_at,onboarding,plan_id,status,stripe_customer_id,billing_source,owner_pass,country").gte("created_at", new Date(opts.since - 60 * DAY).toISOString()).order("created_at", { ascending: false }).limit(20000);
-  if (cust.error) throw cust.error;
+  const custRows = await readAll<any>((a, b) => sb.from("studio_customers").select("user_id,created_at,onboarding,plan_id,status,stripe_customer_id,billing_source,owner_pass,country").gte("created_at", new Date(opts.since - 60 * DAY).toISOString()).order("created_at", { ascending: false }).order("user_id").range(a, b));
   const emails = new Map<string, string | null>();
   const admin: any = (sb as any).auth?.admin;
   if (admin?.listUsers) for (let page = 1; page <= 20; page++) {
@@ -511,11 +525,11 @@ export async function loadContent(sb: SupabaseClient, opts: { since: number; isI
     for (const u of users) emails.set(u.id, u.email ?? null);
     if (users.length < 1000) break;
   }
-  const ids = ((cust.data ?? []) as any[]).map((c) => c.stripe_customer_id).filter(Boolean);
+  const ids = custRows.map((c) => c.stripe_customer_id).filter(Boolean);
   const paidAt = new Map<string, string>(), net = new Map<string, number>();
   if (ids.length) {
-    const ev = await sb.from("studio_stripe_events").select("type,received_at,payload").eq("type", "invoice.paid").gte("received_at", new Date(opts.since - 60 * DAY).toISOString()).order("received_at").limit(20000);
-    for (const e of (ev.data ?? []) as any[]) {
+    const ev = await readAll<any>((a, b) => sb.from("studio_stripe_events").select("type,received_at,payload").eq("type", "invoice.paid").gte("received_at", new Date(opts.since - 60 * DAY).toISOString()).order("received_at").order("id").range(a, b), 50_000);
+    for (const e of ev) {
       const o = e.payload?.data?.object ?? {}, c = o.customer;
       if (!c || o.livemode === false) continue;
       const paid = Number(o.amount_paid ?? 0) / 100;
@@ -524,7 +538,7 @@ export async function loadContent(sb: SupabaseClient, opts: { since: number; isI
       net.set(c, (net.get(c) ?? 0) + paid * (1 - 0.029) - 0.3);
     }
   }
-  const signups: SignupRow[] = ((cust.data ?? []) as any[]).map((c) => {
+  const signups: SignupRow[] = custRows.map((c) => {
     const ob = c.onboarding ?? {}, email = emails.get(c.user_id) ?? null;
     const real = !!c.stripe_customer_id && paidAt.has(c.stripe_customer_id) || (c.billing_source === "apple" && ["active", "trialing", "past_due"].includes(String(c.status)));
     const list = (x: any) => (Array.isArray(x) ? x.filter((y) => typeof y === "string").slice(0, 20) : []);
@@ -533,9 +547,9 @@ export async function loadContent(sb: SupabaseClient, opts: { since: number; isI
       goals: list(ob.goals), wants: list(ob.wants), role: typeof ob.role === "string" ? ob.role : null, plan: c.plan_id ?? null, stripe_customer_id: c.stripe_customer_id ?? null, billing_source: c.billing_source ?? null };
   });
   // what this page's readings cost (every ScrapeCreators call made for it is booked in studio_events with use=content)
-  const ev2 = await sb.from("studio_events").select("created_at,usd").eq("kind", "vendor").eq("name", "scrapecreators").eq("props->>use", "content").gte("created_at", new Date(opts.since).toISOString()).order("created_at", { ascending: false }).limit(50000);
-  const pulls = ((ev2.data ?? []) as any[]).map((e) => ({ at: e.created_at, usd: Number(e.usd) || 0 }));
-  return { accounts: (acc.data ?? []) as AccountRow[], videos: (vid.data ?? []) as VideoRow[], snapshots: snaps, account_snapshots: (asnap.data ?? []) as AccountSnapshotRow[], signups, pulls };
+  const ev2 = await readAll<any>((a, b) => sb.from("studio_events").select("created_at,usd").eq("kind", "vendor").eq("name", "scrapecreators").eq("props->>use", "content").gte("created_at", new Date(opts.since).toISOString()).order("created_at", { ascending: false }).order("id").range(a, b), 100_000);
+  const pulls = ev2.map((e) => ({ at: e.created_at, usd: Number(e.usd) || 0 }));
+  return { accounts: (acc.data ?? []) as AccountRow[], videos: vids, snapshots: snaps, account_snapshots: asnaps, signups, pulls };
 }
 
 /** The range from the page's "days" and the viewer's time zone: whole local days back from now ("all" = since tracking). */
