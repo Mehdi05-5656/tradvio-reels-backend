@@ -4,7 +4,8 @@
 import type { Express, Request, Response } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isInternalEmail, isStudioAdmin } from "./studio-admin-auth.js";
-import { accountForSignup, loadContent, parseProfileLink, pullContent, rangeBetween, rangeFor, sanitizeAccountInput, summarize, thinSnapshots, FEATURE_IDS, FEATURES, DAY, type Deps, type Loaded } from "./studio-content-perf.js";
+import { loadCreatorPay, loadSales, loadTools, sanitizeCreatorPay } from "./studio-content-sales.js";
+import { accountForSignup, loadContent, parseProfileLink, pullContent, rangeBetween, rangeFor, sanitizeAccountInput, summarize, thinSnapshots, FEATURE_IDS, FEATURES, DAY, type Deps, type Loaded, type SalesInput } from "./studio-content-perf.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PULL_GAP_MS = 10 * 60_000, SIGN_TTL_S = 3600, MAX_VIDEOS = 600;
@@ -13,13 +14,32 @@ export function contentPerfEnabled(env: Record<string, string | undefined> = pro
   return env.STUDIO_CONTENT_PERF_ENABLED === "true";
 }
 
-export function registerContentPerf(app: Express, sbFn: () => SupabaseClient, deps: Deps & { load?: typeof loadContent; pull?: typeof pullContent } = {}): void {
+export function registerContentPerf(app: Express, sbFn: () => SupabaseClient, deps: Deps & { load?: typeof loadContent; pull?: typeof pullContent; sales?: (sb: SupabaseClient, data: Loaded) => Promise<SalesInput> } = {}): void {
   const env = deps.env ?? process.env;
   const load = deps.load ?? loadContent, pull = deps.pull ?? pullContent;
   let cache: { at: number; data: Loaded } | null = null;
   let loading: Promise<Loaded> | null = null;
   let lastManualPull = 0;
   let pulling: Promise<any> | null = null;
+  // the sales: Stripe's charges (read at most every 5 minutes, one read at a time), the creator pay and buyers' tools
+  let salesCache: { at: number; data: SalesInput } | null = null;
+  let salesLoading: Promise<SalesInput> | null = null;
+  const SALES_TTL_MS = 5 * 60_000;
+  const readSales = deps.sales ?? (async (sb: SupabaseClient, data: Loaded): Promise<SalesInput> => {
+    const byCustomer = new Map(data.signups.filter((x) => x.stripe_customer_id).map((x) => [x.stripe_customer_id!, x.user_id]));
+    const [rows, creatorPay] = await Promise.all([
+      loadSales(deps, (c) => (c ? byCustomer.get(c) ?? null : null)).then((r) => ({ r, error: null as string | null })).catch((e) => ({ r: null, error: String(e?.message ?? e).slice(0, 120) })),
+      loadCreatorPay(sb).catch((e) => { console.log(`[content] creator pay: ${String(e?.message ?? e).slice(0, 120)}`); return { rows: [], ready: false }; }),
+    ]);
+    const tools = rows.r ? await loadTools(sb, rows.r.map((x) => x.user_id!).filter(Boolean)).catch(() => new Map()) : new Map();
+    if (rows.error) console.log(`[content] sales: ${rows.error}`);
+    return { rows: rows.r, error: rows.error, creatorPay, tools };
+  });
+  const salesFor = async (sb: SupabaseClient, data: Loaded, now: number, fresh: boolean): Promise<SalesInput> => {
+    if (salesCache && !fresh && now - salesCache.at < SALES_TTL_MS) return salesCache.data;
+    salesLoading ??= readSales(sb, data).then((d) => { salesCache = { at: now, data: d }; return d; }).finally(() => { salesLoading = null; });
+    return salesLoading;
+  };
   const userId = (req: Request): string | null => (req.auth && "user_id" in req.auth ? (req.auth as any).user_id : null);
   const fail = (res: Response, e: any, where: string) => {
     const msg = String(e?.message ?? e);
@@ -70,12 +90,13 @@ export function registerContentPerf(app: Express, sbFn: () => SupabaseClient, de
       const earliest = cache.data.videos.filter((v) => history.has(v.account_id) && v.posted_at).map((v) => v.posted_at!).sort()[0] ?? null;
       const custom = typeof req.query.from === "string" && typeof req.query.to === "string" ? rangeBetween(req.query.from, req.query.to, tz, now) : null;
       if (typeof req.query.from === "string" && !custom) return res.status(400).json({ error: "invalid_range", detail: "from and to are days (YYYY-MM-DD), from first, at most 400 days apart" });
-      const summary = summarize({ ...cache.data, range: custom ?? rangeFor(days, tz, now, tracking, earliest), hide_pre: req.query.hide_pre === "1", include_internal: req.query.internal === "1" });
+      const sales = await salesFor(sb, cache.data, now, req.query.fresh === "1");
+      const summary = summarize({ ...cache.data, range: custom ?? rangeFor(days, tz, now, tracking, earliest), hide_pre: req.query.hide_pre === "1", include_internal: req.query.internal === "1", sales });
       // the page lists at most MAX_VIDEOS videos (the biggest gains first, every one that brought a sign-up kept): the
       // stress test put 12,000 videos at 9 MB a response, which no page needs
       const videos_total = summary.videos.length;
       if (summary.videos.length > MAX_VIDEOS) {
-        const keep = new Set(summary.videos.filter((v) => v.signups_stated + v.signups_link + v.paid > 0).map((v) => v.id));
+        const keep = new Set([...summary.videos.filter((v) => v.signups_stated + v.signups_link + v.paid > 0 || (v.likely_sales ?? 0) > 0).map((v) => v.id), ...(summary.sales?.videos ?? []).map((x) => x.id)]);
         summary.videos = summary.videos.filter((v, i) => i < MAX_VIDEOS || keep.has(v.id));
       }
       const signed = await signAll(sb, [...summary.videos.map((v) => v.thumb_key!), ...summary.accounts.map((a) => a.avatar_key!)]);
@@ -143,6 +164,27 @@ export function registerContentPerf(app: Express, sbFn: () => SupabaseClient, de
       cache = null;
       res.json({ video: r.data });
     } catch (e) { fail(res, e, "video"); }
+  });
+
+  /** POST /api/studio/admin/content/creator-pay { month: "YYYY-MM", usd, note? }: what the owner paid creators that month
+   *  (one figure a month; saving again replaces it). { month, usd: null } removes the month. */
+  app.post("/api/studio/admin/content/creator-pay", async (req, res) => {
+    try {
+      const sb = sbFn();
+      if (!(await admin(req, res, sb))) return;
+      const b = req.body ?? {};
+      if (b.usd === null && /^\d{4}-(0[1-9]|1[0-2])$/.test(String(b.month ?? ""))) {
+        const r = await sb.from("content_creator_pay").delete().eq("month", String(b.month));
+        if (r.error) throw r.error;
+      } else {
+        const row = sanitizeCreatorPay(b);
+        if ("error" in row) return res.status(400).json(row);
+        const r = await sb.from("content_creator_pay").upsert({ ...row, updated_at: new Date(deps.now?.() ?? Date.now()).toISOString() }, { onConflict: "month" });
+        if (r.error) throw r.error;
+      }
+      salesCache = null;
+      res.json({ ok: true });
+    } catch (e) { fail(res, e, "creator-pay"); }
   });
 
   /** POST /api/studio/admin/content/pull: read every account now (at most once every 10 minutes; a named account any time). */
