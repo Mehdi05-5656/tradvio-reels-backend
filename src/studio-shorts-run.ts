@@ -30,8 +30,9 @@ import { creditValueFloor, creditsForCost, type PlanLike } from "./studio-pricin
 import { RecastError, billedUsdOf } from "./studio-recast.js";
 import { command } from "./video-render.js";
 import { LABEL_NOTE, formatOf } from "./shorts-formats.js";
-import { CHARACTER_ENDPOINT, CHARACTER_USD, ENGINES, ShortsError, cameraClockStart, cameraOverlayAss, characterBody, characterPrompt, checkFrames, checkInput, engineRequest, screenIdea, shortsConfig, shortsUsd, speechVerdict, videoPrompt, writePlan,
+import { CHARACTER_ENDPOINT, CHARACTER_USD, ENGINES, ShortsError, cameraClockStart, cameraOverlayAss, characterBody, characterPrompt, checkFrames, checkInput, engineRequest, referencesOf, screenIdea, shortsConfig, shortsUsd, speechVerdict, videoPrompt, writePlan,
   type ShortsCharacter, type ShortsDeps, type ShortsInput, type ShortsPlan, type ShortsVerdict } from "./studio-shorts.js";
+import { ownOpen, ownReferences, signOwn, type OwnDeps } from "./studio-shorts-own.js";
 
 type Env = Record<string, string | undefined>;
 const on = (v: unknown) => /^(1|true|yes|on)$/i.test(String(v ?? ""));
@@ -57,14 +58,17 @@ export const NOT_RIGHT: Record<NonNullable<ShortsVerdict["why"]>, string> = {
  *  far under the 50 % floor). `STUDIO_SHORTS_HELD` is a comma list; set it to an empty value to release every format. */
 export const heldFormats = (env: Env = process.env): Set<string> => new Set(String(env.STUDIO_SHORTS_HELD ?? "doorbell_camera").split(",").map((x) => x.trim()).filter(Boolean));
 /** The page's config as one person sees it: a held format is left out for customers and marked for admins. */
-export function configFor<T extends { formats: Array<{ id: string }> }>(cfg: T, admin: boolean, env: Env = process.env): T {
+export function configFor<T extends { formats: Array<{ id: string }>; free?: unknown; references?: unknown }>(cfg: T, admin: boolean, env: Env = process.env): T {
   const held = heldFormats(env);
-  return { ...cfg, formats: cfg.formats.filter((f) => admin || !held.has(f.id)).map((f) => (held.has(f.id) ? { ...f, held: true } : f)) };
+  // the Short with no format and the person's own pictures: admins until STUDIO_SHORTS_OWN opens them; a customer's
+  // config does not carry them, so the page draws neither
+  const own = admin || ownOpen(env);
+  return { ...cfg, ...(own ? { own_held: !ownOpen(env) } : { free: null, references: null }), formats: cfg.formats.filter((f) => admin || !held.has(f.id)).map((f) => (held.has(f.id) ? { ...f, held: true } : f)) };
 }
 
 /** The price shown on the key: the Short's cost at the margin floor. The idea is screened here, before the price. */
-export async function quoteShorts(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env; deps?: ShortsDeps }) {
-  const env = o.env ?? process.env, deps: ShortsDeps = { env, ...(o.deps ?? {}) };
+export async function quoteShorts(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env; deps?: OwnDeps }) {
+  const env = o.env ?? process.env, deps: OwnDeps = { env, ...(o.deps ?? {}) };
   if (!shortsEnabled(env) || (!shortsOpen(env) && !o.admin)) throw new ShortsError("shorts_unknown", "Shorts Studio is not open yet", 404);
   // Next episode: the person's own finished Short with a saved character; that character is kept exactly
   let previous: string | null = null, inherited: ShortsCharacter | null = null;
@@ -77,12 +81,15 @@ export async function quoteShorts(sb: SupabaseClient, u: string, raw: any, plans
   }
   const input = checkInput(raw, inherited);
   if (!o.admin && heldFormats(env).has(input.format)) throw new ShortsError("shorts_format_held", `${formatOf(input.format)!.name} is not open yet. Pick another format.`, 404);
+  if (!o.admin && !ownOpen(env) && (input.format === "free" || referencesOf(input).length)) throw new ShortsError("shorts_own_held", input.format === "free" ? "Pick one of the formats first." : "Your own pictures are not open in Shorts yet. Take them out to make this Short.", 404);
+  // the person's own pictures: theirs, usable, and what each shows, before the idea is screened and before any price
+  if (referencesOf(input).length) input.references = await ownReferences(sb, deps, u, referencesOf(input).map((r) => r.asset_id));
   await screenIdea(deps, input, u);
   const f = formatOf(input.format)!, e = ENGINES[input.speed];
   const usd = shortsUsd(input.seconds, { speed: input.speed, newCharacter: !!input.character && !previous });
   const credits = creditsForCost(usd, creditValueFloor(plans));
   return { tool: "instrument" as const, credits,
-    options: { endpoint: SHORTS_ENDPOINT, shorts: input, ...(previous ? { shorts_previous: previous } : {}), look_title: `${f.name} · ${input.seconds} s${previous ? " · next episode" : ""}`, usd, cost_usd: usd, priced_by: "table" as const, units: input.seconds, output: "video" as const, params: {}, inputs: {} },
+    options: { endpoint: SHORTS_ENDPOINT, shorts: input, ...(previous ? { shorts_previous: previous } : {}), look_title: `${f.kind === "free" ? "Short" : f.name} · ${input.seconds} s${previous ? " · next episode" : ""}`, usd, cost_usd: usd, priced_by: "table" as const, units: input.seconds, output: "video" as const, params: {}, inputs: {} },
     summary: `${f.name} · ${input.seconds} s · ${e.name} · about ${e.minutes[0]}-${e.minutes[1]} min · not charged if it cannot be made`, floor: creditValueFloor(plans) };
 }
 
@@ -150,13 +157,18 @@ export async function runShortsJob(sb: SupabaseClient, deps: Deps, job: any, h: 
       referenceUrl = s.data.signedUrl;
     }
 
+    // the person's own pictures, read from their library again (one may have been deleted since the price): the kept
+    // character's picture first, theirs after it, which is the order the prompt numbers them in
+    const ownUrls = await signOwn(sb, job.user_id, referencesOf(input));
+    const referenceUrls = [...(referenceUrl ? [referenceUrl] : []), ...ownUrls];
+
     // 3. the takes
     let take: Take | null = p.take ?? null, paid: number = p.paid ?? 0, refusals: number = p.refusals ?? 0;
     const verdicts: Array<ShortsVerdict & { take: number }> = [...(p.verdicts ?? [])];
     let final: string | null = null;
     for (;;) {
       if (!take) {
-        const rq = engineRequest(input, videoPrompt(input, plan, { reference: !!referenceUrl, retake: refusals > 0 }), referenceUrl), n = paid + refusals + 1;
+        const rq = engineRequest(input, videoPrompt(input, plan, { reference: !!referenceUrl, retake: refusals > 0 }), referenceUrls), n = paid + refusals + 1;
         if (rq.host === "hf") {
           const r = await h.hf(`/${rq.endpoint}`, { method: "POST", body: JSON.stringify(rq.body), idempotency: `${job.id}-short-${n}` });
           if (![200, 201, 202].includes(r.status) || !r.body?.request_id) throw new RecastError("recast_rejected", `take ${n}: ${r.status} ${JSON.stringify(r.body).slice(0, 200)}`);
@@ -205,8 +217,8 @@ export async function runShortsJob(sb: SupabaseClient, deps: Deps, job: any, h: 
       let verdict: ShortsVerdict = { ok: true, why: null, note: "" };
       try {
         const frames = await (deps.frames ?? defaultFrames(run))(file, input.seconds, dir);
-        if (frames.length) verdict = await (deps.check ?? checkFrames)(d, input, frames, reference, job.user_id ?? null);
-        if (verdict.ok && f.speech !== "sung") {
+        if (frames.length) verdict = await (deps.check ?? checkFrames)(d, input, frames, reference, job.user_id ?? null, { look: plan.look });
+        if (verdict.ok && f.speech !== "sung" && f.speech !== "free") {
           const heard = await (deps.heard ?? defaultHeard(d, job, input.seconds))(file, dir);
           if (heard != null) verdict = speechVerdict(f, heard) ?? verdict;
         }
@@ -241,7 +253,9 @@ export async function runShortsJob(sb: SupabaseClient, deps: Deps, job: any, h: 
     const outputs = [{ index: 1, key, poster_key: pu.error ? undefined : posterKey, kind: "video", duration: Math.round(seconds * 1000) / 1000, tool: "instrument", endpoint: SHORTS_ENDPOINT,
       title: plan.title, caption: plan.caption, format: f.id, label: f.label, label_note: LABEL_NOTE[f.label], takes: paid },
       // the saved character's picture, so the page can show who the series is about
-      ...(input.character && characterKey ? [{ index: 2, key: characterKey, kind: "image", tool: "instrument", endpoint: SHORTS_ENDPOINT, title: "Character", character: input.character.describe }] : [])];
+      // (its poster key is the picture itself, so the list of jobs carries its address: without it the page drew every
+      // saved character as an empty tile, owner Dec 10 2026)
+      ...(input.character && characterKey ? [{ index: 2, key: characterKey, poster_key: characterKey, kind: "image", tool: "instrument", endpoint: SHORTS_ENDPOINT, title: "Character", character: input.character.describe }] : [])];
     const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: job.credits_reserved });
     if (done.error) return "completion_unconfirmed";
     log(`[shorts] done ${JSON.stringify({ job: job.id, format: f.id, seconds, takes: paid, refusals })}`);

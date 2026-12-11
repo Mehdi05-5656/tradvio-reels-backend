@@ -8,23 +8,26 @@
 // the writer is told, how the video prompt opens, what sound it carries, what it never shows, and the note the person
 // gets when posting (docs/shorts-studio/RESEARCH.md §3: animated needs no AI label, realistic footage and an AI song do).
 
-export type ShortsFormatId = "animated_story" | "sing_along" | "anime" | "security_camera" | "doorbell_camera" | "animal_moment";
+export type ShortsFormatId = "animated_story" | "sing_along" | "anime" | "security_camera" | "doorbell_camera" | "animal_moment"
+  /** no format chosen: the person's own words decide the look (owner, Dec 10 2026: "they do not NEED to have a format/template selected") */ | "free";
 
 export type ShortsFormat = {
   id: ShortsFormatId; name: string;
   /** the card's one line */ line: string;
-  /** animated formats may show cartoon children and take saved characters; camera formats are realistic footage */
-  kind: "animated" | "camera";
+  /** animated formats may show cartoon children and take saved characters; camera formats are realistic footage; with
+   *  no format the look is whatever the person's words ask for */
+  kind: "animated" | "camera" | "free";
   /** the lengths offered, in seconds; the first is the default */ lengths: number[];
   /** one continuous take, or a short story in hard-cut shots */ shots: "one" | "story";
   /** saved characters (a reference picture) make sense here */ characters: boolean;
   /** the fast engine may be offered at 8 s when no saved character is used (engine test Dec 9 2026: only where it was good) */ fast: boolean;
-  /** what the person is told when posting */ label: "none" | "ai" | "ai_song";
+  /** what the person is told when posting */ label: "none" | "ai" | "ai_song" | "ai_if_real";
   /** our own overlay, drawn after the render (never by the model) */ overlay: "cctv" | "doorbell" | null;
   /** the standard engine is asked to think before it films (its own setting, same list price). Doorbell camera: without it
    *  the camera left its fixed view on 2 of 5 first takes; with it 6 of 6 daytime and 2 of 3 night takes held (Dec 10 2026,
    *  BAKEOFF section 7). The night line stays short: restating the camera in it put the camera in the wrong place twice. */ think?: boolean;
-  /** the voices the clip should carry: none, a sung hook, or one quiet reaction from behind the camera */ speech: "none" | "sung" | "reaction";
+  /** the voices the clip should carry: none, a sung hook, one quiet reaction from behind the camera, or whatever the
+   *  person's words ask for (no format: speech is not judged) */ speech: "none" | "sung" | "reaction" | "free";
   /** how the video prompt opens */ look: string;
   /** what the writer is told about this format */ recipe: string;
   /** what the sound should be when the writer gives none */ sound: string;
@@ -72,17 +75,30 @@ export const SHORTS_FORMATS: ShortsFormat[] = [
     ideas: ["A sea otter cracks a clam on its belly and offers a piece to its friend", "A red panda slides down a snowy branch on purpose, twice", "An octopus carries two coconut halves across the sand like a suitcase"] },
 ];
 
-export const formatOf = (id: unknown): ShortsFormat | null => SHORTS_FORMATS.find((f) => f.id === id) ?? null;
+/** A Short with no format chosen. Not one of the cards: the box works without one. The look, the shots and whether
+ *  anyone speaks all come from the person's own words; the writer fills in what they left out. No drawn character (a
+ *  drawn character needs a format's look); the person's own pictures are how something stays the same here. */
+export const FREE_FORMAT: ShortsFormat = { id: "free", name: "Your own style", line: "No format: your words decide the look.",
+  kind: "free", lengths: [8, 10, 15], shots: "story", characters: false, fast: false, label: "ai_if_real", overlay: null, speech: "free",
+  look: "",
+  recipe: "No format was chosen, so the person's own words decide everything: the look (animated or real footage, and which kind), the place, who is in it and what happens. Keep exactly what they asked for and fill in only what they left out, choosing what makes one clear, striking short video that works with the sound off. Use one continuous take when the idea is one moment, or a few shots with hard cuts when it is a small story. Someone may speak only when the idea asks for it: then write their exact words in quotes inside the shot, one short line at most per shot. Put the look into `look` as one sentence a video model can follow (for example \"Real handheld phone footage in daylight\" or \"Stop-motion clay animation with soft studio light\").",
+  sound: "the natural sound of the scene",
+  ideas: ["A paper boat sails down a rainy street and into a storm drain, filmed like a nature documentary", "A claymation chef flips a pancake so high it lands on the moon", "A golden retriever in sunglasses skateboards along the beach at sunset"] };
+
+/** The format by its id. Nothing, an empty value or "free" is the Short with no format. */
+export const formatOf = (id: unknown): ShortsFormat | null => (id == null || id === "" || id === "free" ? FREE_FORMAT : SHORTS_FORMATS.find((f) => f.id === id) ?? null);
 
 /** What the person is told beside Download (inform, never block). */
 export const LABEL_NOTE: Record<ShortsFormat["label"], string> = {
   none: "Clearly animated, so no AI label is needed when you post it.",
   ai: "This looks like real footage. Turn on the AI label when you post it on YouTube, TikTok or Instagram.",
   ai_song: "The song is AI-made. Turn on the AI label when you post it on YouTube or Instagram.",
+  ai_if_real: "If it looks like real footage, turn on the AI label when you post it on YouTube, TikTok or Instagram.",
 };
 
 /** How many shots a story format gets at a length: a new framing about every three seconds, never under two. */
 export function shotRange(f: ShortsFormat, seconds: number): [number, number] {
+  if (f.kind === "free") return [1, seconds >= 15 ? 5 : seconds >= 10 ? 4 : 3]; // one take or a small story: the idea decides
   if (f.shots === "one") return [1, 1];
   return seconds >= 15 ? [4, 5] : seconds >= 10 ? [3, 4] : [2, 3];
 }
