@@ -567,3 +567,18 @@ test("a talking scene through the job: the voices handed over once, the voice wa
   assert.equal(progress.verdicts[0].why, "lines"); assert.equal(progress.verdicts[1].ok, true);
 });
 
+test("a talking scene through the quote: its lines are kept, and a speaker with no voice is refused by name", async () => {
+  forgetScreens(); forgetLooks();
+  const voiced = CAST.map((m, i) => ({ ...m, voice: { key: `${U}/v${i}.mp3`, ref_key: `${U}/v${i}-ref.mp3`, seconds: 11, describe: "a voice", made_at: "2026-12-11T00:00:00Z" } }));
+  const ask = (cast: any[], body: any) => { const d = db({ studio_shows: [show({ cast })], studio_assets: [picture(FOX), picture(PIP)], studio_jobs: [] }); const c = claude(); return quoteShorts(d.sb, U, body, PLANS, { admin: true, env: ENV, deps: { fetch: c.fetch, small } }); };
+  const body = { show: { id: SHOW }, cast: ["m-fox", "m-pip"], idea: "They build a snow fort and it falls on them", seconds: 15, talk: "own", lines: [{ who: "m-fox", text: "Look, our fort is huge!" }, { who: "m-pip", text: "Oh no, it is wobbling!" }] };
+  await assert.rejects(ask(CAST, body), (e: any) => e.code === "voice_missing" && /Finn and Pip have no voice yet/.test(e.message));
+  const q: any = await ask(voiced, body);
+  const input = q.options.shorts as ShortsInput;
+  assert.equal(input.talk, "own"); assert.deepEqual(input.lines, body.lines, "the lines are kept as written");
+  assert.deepEqual(input.cast!.map((m) => m.voice), [`${U}/v0-ref.mp3`, `${U}/v1-ref.mp3`], "each speaker's voice goes with the scene");
+  const silent: any = await ask(voiced, { ...body, talk: undefined, lines: undefined });
+  assert.equal(silent.options.shorts.talk, undefined); assert.equal(q.credits, silent.credits, "talking costs what a scene costs");
+  await assert.rejects(ask(voiced, { ...body, lines: [{ who: "m-owl", text: "Hoot hoot hoot" }] }), (e: any) => e.code === "lines_who");
+});
+
