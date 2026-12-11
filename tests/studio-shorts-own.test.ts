@@ -4,7 +4,7 @@ import { writeFile } from "node:fs/promises";
 import { SHORTS_ENDPOINT, configFor, quoteShorts, runShortsJob } from "../src/studio-shorts-run.js";
 import { NO_CAPTIONS, OWN_LIMITS, checkInput, checkPlan, engineRequest, forgetScreens, ownLine, shortsConfig, speechVerdict, verdictOf, videoPrompt, writerMessage, type ShortsInput, type ShortsPlan } from "../src/studio-shorts.js";
 import { FREE_FORMAT, SHORTS_FORMATS, formatOf, shotRange } from "../src/shorts-formats.js";
-import { forgetLooks, ownOpen, ownReferences, ownRows } from "../src/studio-shorts-own.js";
+import { PICTURES_SYSTEM, forgetLooks, ownOpen, ownReferences, ownRows } from "../src/studio-shorts-own.js";
 
 const PLANS = [{ id: "starter", credits: 1000, monthly_usd: 29, annual_usd_per_month: 24 }, { id: "studio", credits: 10000, monthly_usd: 199, annual_usd_per_month: 166 }] as any;
 const ENV = { STUDIO_SHORTS_ENABLED: "true", STUDIO_SHORTS_OPEN: "true", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a", FAL_KEY: "f" };
@@ -182,3 +182,36 @@ test("run, no format with two own pictures: read from the library, sent as refer
     { ...h, hf: async (path: string, init: any = {}) => { calls2.push(path); return h.hf(path, init); }, fail: async (code: string) => { calls2.push(`failed:${code}`); return "failed"; } } as any);
   assert.equal(r2, "failed"); assert.deepEqual(calls2, ["failed:shorts_reference_unknown"]);
 });
+
+test("after the first live test: a picture is its subject alone; no pictures with a fixed-camera format; the page is told what works; a failed price check leaves a line", async () => {
+  // 1. the look describes the subject alone, and the prompt says to take nothing else from the picture
+  assert.match(PICTURES_SYSTEM, /main subject of that picture ALONE[\s\S]*Leave out everything else in the picture: the background[\s\S]*a leash/);
+  assert.match(ownLine([{ asset_id: A, shows: "a dark blue square perfume bottle" }]), /reference picture 1 shows a dark blue square perfume bottle\. Take only that main subject from each picture, and nothing else that is in the picture/);
+  forgetLooks();
+  const long = claude({ pictures: { ok: true, reason: "", shows: ["a dark blue square perfume bottle " + "x".repeat(200)] } });
+  const refs = await ownReferences(fakeSb([asset(A)]).sb, { env: ENV, fetch: long.fetch, small }, "u1", [A]);
+  assert.ok(refs[0].shows.length <= 80, "a description that runs on is cut");
+
+  // 2. the two formats whose camera must not move take no pictures: refused in the request, before anything is read
+  for (const format of ["security_camera", "doorbell_camera"]) assert.throws(() => checkInput({ format, idea: IDEA, references: [A] }), (e: any) => e.code === "shorts_reference_unfit" && /keeps its camera still[\s\S]*Take the format off to use your picture/.test(e.detail ?? e.message));
+  for (const format of ["animal_moment", "animated_story", "sing_along", "anime", "free"]) assert.equal(checkInput({ format, idea: IDEA, references: [A] }).references!.length, 1);
+  assert.equal(checkInput({ format: "security_camera", idea: IDEA }).format, "security_camera", "without a picture it is the format it was");
+  const cfg = shortsConfig(0.0166);
+  assert.deepEqual(cfg.formats.filter((f) => !f.pictures).map((f) => f.id), ["security_camera", "doorbell_camera"]);
+  // 3. what works, for the page to say before anyone spends on it
+  assert.match(cfg.references.works, /A pet, a product, a character you drew or a place[\s\S]*A person's face may not come out the same yet/);
+
+  // 4. a price check that fails leaves a line; a refusal with words for the person does not
+  forgetLooks(); forgetScreens();
+  const lines: string[] = [];
+  const down: any = async () => new Response("busy", { status: 503 });
+  await assert.rejects(quoteShorts(fakeSb([asset(A)]).sb, "u1", { idea: IDEA, references: [A] }, PLANS, { admin: true, env: ENV, deps: { fetch: down, small, log: (l) => lines.push(l), sleep: async () => undefined } }), (e: any) => e.code === "shorts_busy");
+  const failed = lines.filter((l) => l.startsWith("[shorts] quote failed"));
+  assert.equal(failed.length, 1); assert.match(failed[0], /"step":"pictures"[\s\S]*"format":"free"[\s\S]*"pictures":1[\s\S]*"code":"shorts_busy"/);
+  assert.equal(lines.filter((l) => l.startsWith("[shorts] ask lost")).length, 2, "and each lost ask is in the log too");
+  forgetLooks(); lines.length = 0;
+  const no = claude({ pictures: { ok: false, reason: "Picture 1 is a photo of a child, so it cannot be used.", shows: [""] } });
+  await assert.rejects(quoteShorts(fakeSb([asset(A)]).sb, "u1", { idea: IDEA, references: [A] }, PLANS, { admin: true, env: ENV, deps: { fetch: no.fetch, small, log: (l) => lines.push(l) } }), (e: any) => e.code === "shorts_reference_refused");
+  assert.equal(lines.filter((l) => l.startsWith("[shorts] quote failed")).length, 0);
+});
+

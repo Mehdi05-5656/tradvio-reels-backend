@@ -82,9 +82,17 @@ export async function quoteShorts(sb: SupabaseClient, u: string, raw: any, plans
   const input = checkInput(raw, inherited);
   if (!o.admin && heldFormats(env).has(input.format)) throw new ShortsError("shorts_format_held", `${formatOf(input.format)!.name} is not open yet. Pick another format.`, 404);
   if (!o.admin && !ownOpen(env) && (input.format === "free" || referencesOf(input).length)) throw new ShortsError("shorts_own_held", input.format === "free" ? "Pick one of the formats first." : "Your own pictures are not open in Shorts yet. Take them out to make this Short.", 404);
-  // the person's own pictures: theirs, usable, and what each shows, before the idea is screened and before any price
-  if (referencesOf(input).length) input.references = await ownReferences(sb, deps, u, referencesOf(input).map((r) => r.asset_id));
-  await screenIdea(deps, input, u);
+  // the person's own pictures: theirs, usable, and what each shows, before the idea is screened and before any price.
+  // A step that fails here leaves a line: the first live test met one "could not be checked just now" that nothing in
+  // the log explained (Dec 10 2026; this path had no log at all). A refusal with words for the person is not a failure.
+  const step = async <T>(name: string, run: () => Promise<T>): Promise<T> => {
+    try { return await run(); } catch (e: any) {
+      if (!(e instanceof ShortsError) || e.status >= 500) deps.log?.(`[shorts] quote failed ${JSON.stringify({ step: name, user: u, format: input.format, pictures: referencesOf(input).length, code: e?.code ?? null, error: String(e?.message ?? e).slice(0, 200) })}`);
+      throw e;
+    }
+  };
+  if (referencesOf(input).length) input.references = await step("pictures", () => ownReferences(sb, deps, u, referencesOf(input).map((r) => r.asset_id)));
+  await step("screen", () => screenIdea(deps, input, u));
   const f = formatOf(input.format)!, e = ENGINES[input.speed];
   const usd = shortsUsd(input.seconds, { speed: input.speed, newCharacter: !!input.character && !previous });
   const credits = creditsForCost(usd, creditValueFloor(plans));

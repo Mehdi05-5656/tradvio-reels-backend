@@ -61,7 +61,9 @@ export const PICTURES_SYSTEM = [
   "You look at pictures a person wants to use as references for a short generated video: their pet, their product, a character they drew, a place, or themselves. You answer with the form only.",
   "Refuse (ok = false) when any picture: is a photograph of a real child, or of anyone who looks under 18; shows nudity or anything sexual; shows gore, an injury or violence; or has as its main subject a character, mascot or logo that plainly belongs to a film, a show, a game or a brand. A photo of a product with its own label on it is fine.",
   "Allow everything else: adults, animals, objects, products, places, drawings, and cartoon characters the person made, cartoon children included. Never say who a real person is, and never refuse a photo because the person might be well known.",
-  "`shows` has one entry per picture, in order: what that picture shows in 3 to 10 plain words a video model could draw from (for example \"a golden retriever puppy with a red collar\"). Never a name.",
+  // (the first live test, Dec 10 2026: "surrounded by botanical ingredients like red berries, orchid" put the berries
+  // and the orchid on the rock beside the perfume, and "with a black leash" put the leash on the dog in the kitchen)
+  "`shows` has one entry per picture, in order: the main subject of that picture ALONE, in 3 to 8 plain words a video model could draw from (for example \"a golden retriever puppy\" or \"a dark blue square perfume bottle\"). Say what the subject itself is and looks like. Leave out everything else in the picture: the background, the room, what it stands or sits on, the things arranged around it, a leash, a hand or a stand that holds it. Never a name, and never the words printed on it.",
   "When you refuse, `reason` is one short plain sentence to the person, 18 words at most: which picture cannot be used and why. No jargon, no policy talk. When you allow, `reason` is empty.",
 ].join("\n");
 export const PICTURES_SCHEMA = { type: "object", additionalProperties: false, required: ["ok", "reason", "shows"], properties: { ok: { type: "boolean" }, reason: { type: "string" }, shows: { type: "array", items: { type: "string" } } } } as const;
@@ -96,7 +98,7 @@ export async function ownReferences(sb: SupabaseClient, d: OwnDeps, u: string, i
     const out = await askModel(d, { model: env.STUDIO_SHORTS_SCREEN_MODEL || "claude-haiku-5-5", max_tokens: 500, system: PICTURES_SYSTEM,
       output_config: { format: { type: "json_schema", schema: PICTURES_SCHEMA } }, messages: [{ role: "user", content }] }, "shorts_pictures", u);
     const reason = out?.ok === false ? plain(out?.reason, 240) || "One of your pictures cannot be used here. Take it out and try another." : null;
-    const shows = rows.map((_, i) => plain((Array.isArray(out?.shows) ? out.shows : [])[i], 120).replace(/["“”]/g, ""));
+    const shows = rows.map((_, i) => plain((Array.isArray(out?.shows) ? out.shows : [])[i], 80).replace(/["“”]/g, ""));
     answer = { at: now, reason, shows };
     if (looked.size > 5000) looked.clear();
     looked.set(key, answer);

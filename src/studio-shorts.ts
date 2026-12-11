@@ -63,6 +63,8 @@ export type ShortsReference = { asset_id: string; shows: string };
 export const OWN_LIMITS = { max: 6, kinds: ["image"] as const, max_bytes: 25 * 1024 * 1024 };
 export type ShortsInput = { format: ShortsFormatId; idea: string; seconds: number; speed: ShortsSpeed; character: ShortsCharacter | null; /** the person's own pictures; absent on Shorts made before Dec 10 2026 */ references?: ShortsReference[] };
 export const referencesOf = (i: Pick<ShortsInput, "references">): ShortsReference[] => i.references ?? [];
+/** Whether a format takes the person's own pictures: every one but the two whose camera must not move. */
+export const takesPictures = (f: ShortsFormat) => !f.overlay;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const words = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 
@@ -92,6 +94,9 @@ export function checkInput(raw: any, inherited: ShortsCharacter | null = null): 
   const ids: string[] = [...new Set((Array.isArray(raw?.references) ? raw.references : []).map((x: any) => String(typeof x === "string" ? x : x?.asset_id ?? "").trim()).filter(Boolean) as string[])];
   if (ids.some((id) => !UUID.test(id))) throw new ShortsError("shorts_reference_unknown", "One of your pictures could not be found. Take it out and add it again.", 400);
   if (ids.length > OWN_LIMITS.max) throw new ShortsError("shorts_references_many", `Use up to ${OWN_LIMITS.max} of your own pictures in one Short`, 400);
+  // a fixed-camera format did not hold its camera with a reference picture (Security camera, 2 takes of 2, and the look
+  // passed one; BAKEOFF section 8): refused here, before anything is looked at or priced, with what to do instead
+  if (ids.length && !takesPictures(f)) throw new ShortsError("shorts_reference_unfit", `${f.name} keeps its camera still, and it cannot do that yet with your own picture. Take the format off to use your picture, or take the picture out.`, 400);
   const references = ids.map((asset_id) => ({ asset_id, shows: "" }));
   const speed: ShortsSpeed = raw?.speed === "fast" && fastOffered(f, seconds, !!character || references.length > 0) ? "fast" : "standard";
   return { format: f.id, idea, seconds, speed, character, ...(references.length ? { references } : {}) };
@@ -243,7 +248,9 @@ export const NO_CAPTIONS = "No captions, no subtitles, no logos and no watermark
 export function ownLine(refs: ShortsReference[], first = 1): string {
   if (!refs.length) return "";
   const list = refs.map((r, i) => `reference picture ${first + i} shows ${r.shows || "the person's own subject"}`).join("; ");
-  return `The person's own ${refs.length === 1 ? "picture is given as a reference" : "pictures are given as references"}: ${list}. Everything pictured looks exactly as it does in its picture, in every shot: same face or shape, same colours, same markings.`;
+  // only the subject: the rest of a picture (its background, the props around it, a leash) came along into the first
+  // live takes (BAKEOFF section 8)
+  return `The person's own ${refs.length === 1 ? "picture is given as a reference" : "pictures are given as references"}: ${list}. Take only that main subject from each picture, and nothing else that is in the picture: not its background, not the things around it, not what holds it. The subject looks exactly as it does in its picture, in every shot: same face or shape, same colours, same markings.`;
 }
 /** Added when the engine refused a take: its filters flag harmless original cartoons (BAKEOFF §4, Cliffhanger's lesson). */
 export const RETAKE_NOTE = "Original characters in an original scene, invented for this video: not from any film, show, book, game or brand.";
@@ -373,8 +380,10 @@ export function shortsConfig(floor: number) {
     // the viewer is known (studio-shorts-run.ts configFor): admins until STUDIO_SHORTS_OWN opens them
     free: { id: FREE_FORMAT.id, name: FREE_FORMAT.name, line: FREE_FORMAT.line, lengths: FREE_FORMAT.lengths, label: FREE_FORMAT.label, label_note: LABEL_NOTE[FREE_FORMAT.label], ideas: FREE_FORMAT.ideas,
       prices: FREE_FORMAT.lengths.map((s) => ({ seconds: s, credits: shortsCredits(s, floor), with_new_character: null })) },
-    references: { max: OWN_LIMITS.max, kinds: [...OWN_LIMITS.kinds], max_mb: Math.round(OWN_LIMITS.max_bytes / 1024 / 1024), note: "A photo of a person must be of an adult who agreed to appear." },
-    formats: SHORTS_FORMATS.map((f) => ({ id: f.id, name: f.name, line: f.line, kind: f.kind, lengths: f.lengths, characters: f.characters, fast: f.fast, label: f.label, label_note: LABEL_NOTE[f.label], ideas: f.ideas,
+    references: { max: OWN_LIMITS.max, kinds: [...OWN_LIMITS.kinds], max_mb: Math.round(OWN_LIMITS.max_bytes / 1024 / 1024), note: "A photo of a person must be of an adult who agreed to appear.",
+      // what the first live test showed, said before anyone spends on it (BAKEOFF section 8)
+      works: "A pet, a product, a character you drew or a place stays looking like itself. A person's face may not come out the same yet." },
+    formats: SHORTS_FORMATS.map((f) => ({ id: f.id, name: f.name, line: f.line, kind: f.kind, lengths: f.lengths, characters: f.characters, /** takes the person's own pictures */ pictures: takesPictures(f), fast: f.fast, label: f.label, label_note: LABEL_NOTE[f.label], ideas: f.ideas,
       prices: f.lengths.map((s) => ({ seconds: s, credits: shortsCredits(s, floor), with_new_character: f.characters ? shortsCredits(s, floor, { newCharacter: true }) : null })) })),
   };
 }
