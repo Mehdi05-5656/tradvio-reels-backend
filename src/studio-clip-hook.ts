@@ -161,9 +161,12 @@ type Clip = { asset: { id: string; name: string | null; probe: any; collection_i
 // and 1218 wide both came back "Generation failed" in ten seconds), finishes the take on it the room way, and lays
 // the finished rectangle back over the whole opening. The game part is never sent anywhere and never changes.
 export const FACE_NO_ROOM = "The camera part of this split screen shows no room to put a hook in.";
+/** Which writing of the look's brief an answer was given under. 2 (Dec 10 2026): a game's picture is judged like a
+ *  filmed one. A kept "no" from an older brief may have been a "no" for being a game: it is asked again, once. */
+export const HOOK_BRIEF = 2;
 export const HOOK_FACE = { /** a camera part under this share of the picture's height is too small to put anything behind */ min_share: 0.25, /** what the engine is sent */ send: { w: 1280, h: 720 } };
 /** A rectangle of a clip's picture, in the pixels of a picture `of` wide and high. */
-export type FacePart = { x: number; y: number; w: number; h: number; of: { w: number; h: number } };
+export type FacePart = { x: number; y: number; w: number; h: number; of: { w: number; h: number }; /** a split screen's camera part (the default), or the band a whole picture is shown in */ kind?: "face" | "band" };
 /** Where a hook is made on a split-screen ("stacked") clip: the largest 16:9 rectangle inside its camera part, which
  *  lies across the top and is `divider` of the picture high (edit-render.ts layoutGraph, studio-live-clips.ts
  *  stackedLayout). null for every other clip, and for a camera part too small to work in. */
@@ -180,6 +183,33 @@ export function facePart(layout: any, canvas: { w?: number | null; h?: number | 
 }
 /** The layout a clip is rendered with: its composition's own clip when there is one, else the edit file. */
 const layoutOf = (p: any, comp?: CompositionDoc | null): any => (comp ? ((mainTrack(comp)?.items ?? [])[0] as any)?.clip?.layout : null) ?? p?.doc?.layout ?? p?.layout ?? null;
+/** The recording a clip is cut from, as its composition knows it. */
+const sourceOf = (comp?: CompositionDoc | null): { w: number; h: number } | null => { const it: any = comp ? (mainTrack(comp)?.items ?? [])[0] : null, m: any = it ? (comp!.media as any)?.[it.media] : null; return m && Number(m.width) > 0 && Number(m.height) > 0 ? { w: Number(m.width), h: Number(m.height) } : null; };
+/** Where a hook is made on a clip that shows its whole picture as a band over a blurred fill of itself (the cutter's
+ *  "fit": a game or a desktop in 16:9 on an upright frame; studio-clips.ts buildClipFilter): the largest 16:9 rectangle
+ *  inside that band. The band is the recording scaled to the frame's width and laid in its middle. Only when the
+ *  whole opening is shown that way (a clip can change between band and crop from shot to shot), and only a band at
+ *  least HOOK_FACE.min_share of the height. Tested Dec 10 2026 on two bands (case-game): the hook is right, and small:
+ *  the band is a third of the screen. The blurred fill is the original's and does not show the hook. */
+export function bandPart(layout: any, canvas: { w?: number | null; h?: number | null } | null | undefined, src: { w: number; h: number } | null, seconds: number): FacePart | null {
+  if (!layout || (layout.type !== "follow" && layout.type !== "fit") || !src || src.h / src.w >= 1.7) return null;
+  const W = Number(canvas?.w) || 720, H = Number(canvas?.h) || 1280, segs: any[] = Array.isArray(layout.path) ? layout.path : [];
+  const open = segs.filter((g) => Number(g?.start) < seconds + HOOK_OPENING.spare_s + 0.1 && Number(g?.end) > 0);
+  if (!(layout.type === "fit" && !segs.length) && (!open.length || !open.every((g) => g?.mode === "fit"))) return null;
+  const down = (n: number) => Math.max(2, Math.floor(n / 2) * 2), bh = even(W * src.h / src.w), by = Math.floor((H - bh) / 4) * 2;
+  if (bh < HOOK_FACE.min_share * H || bh > H) return null;
+  const wide = down(W * 9 / 16);
+  if (bh >= wide) return { x: 0, y: by + Math.floor((bh - wide) / 4) * 2, w: down(W), h: wide, of: { w: W, h: H }, kind: "band" };
+  const w = Math.min(down(W), down(bh * 16 / 9));
+  return { x: Math.floor((W - w) / 4) * 2, y: by, w, h: down(bh), of: { w: W, h: H }, kind: "band" };
+}
+/** The part of a clip's picture a hook is made in, when the clip is not one picture edge to edge: a split screen's
+ *  camera part (room hooks only, and only when rooms can be finished), else the band of a whole picture. */
+const partOf = (p: any, comp: CompositionDoc | null | undefined, o: { rooms: boolean; seconds: number }): { face: FacePart | null; part: FacePart | null } => {
+  const lay = layoutOf(p, comp), face = facePart(lay, comp?.canvas);
+  if (face) return { face, part: o.rooms ? face : null };
+  return { face: null, part: bandPart(lay, comp?.canvas, sourceOf(comp), o.seconds) };
+};
 /** ffmpeg: that rectangle of any rendering of the clip, at the size the engine is sent. */
 export const faceCrop = (f: FacePart): string => { const r = (n: number, of: number) => (n / of).toFixed(6);
   return `crop=trunc(iw*${r(f.w, f.of.w)}/2)*2:trunc(ih*${r(f.h, f.of.h)}/2)*2:trunc(iw*${r(f.x, f.of.w)}/2)*2:trunc(ih*${r(f.y, f.of.h)}/2)*2,scale=${HOOK_FACE.send.w}:${HOOK_FACE.send.h}:flags=lanczos,setsar=1`; };
@@ -297,8 +327,9 @@ const asked = new Map<string, { day: string; n: number }>(); // per person per d
 export async function clipIdeas(sb: SupabaseClient, deps: HookDeps, u: string, assetId: string, o: { fresh?: boolean; /** a run choosing its clips: not counted against the person's ideas for the day */ run?: boolean; /** the hooks the writer may choose from (a person's picks); none = every hook that can be made */ kinds?: readonly HookKind[] } = {}): Promise<Ideas> {
   const env0 = deps.env ?? process.env, scenes = clipHookScenes(env0, await roomsReady(deps, env0));
   const clip = await loadClip(sb, u, assetId);
-  // a split-screen clip is judged on its camera part alone (when this server can finish rooms: a hook there is a room hook)
-  const face = scenes.includes("room") ? facePart(layoutOf(clip.project, clip.comp), clip.comp?.canvas) : null;
+  // a split-screen clip is judged on its camera part alone (when this server can finish rooms: a hook there is a room
+  // hook); a clip that shows its whole picture as a band is judged on the band
+  const { face: stacked, part: face } = partOf(clip.project, clip.comp, { rooms: scenes.includes("room"), seconds: HOOK_LOOK_SECONDS }), partName = face ? (stacked ? "face" : "band") : null;
   // a person's picks are asked about as they are; with none, this clip's own list (the owner's four and a handful of
   // the other outdoor hooks that differs from clip to clip: surpriseFor)
   const picked = o.kinds ? cleanKinds([...o.kinds], scenes) : [], briefFor = (camera: HookCamera | null) => (picked.length ? ideasBrief(picked, scenes, { camera }) : ideasBrief(surpriseFor(clip.asset.id, scenes), scenes, { lead: true, camera }));
@@ -306,8 +337,9 @@ export async function clipIdeas(sb: SupabaseClient, deps: HookDeps, u: string, a
   // A kept "no" from before the camera was measured (Dec 10 2026) may have been a "no" for a pan the finishing can now
   // follow: it is asked again, once (the new answer says the camera was measured). A kept "yes" stays.
   // A split-screen clip's answer from before its camera part was looked at alone (it says no `face`) was a "no" for
-  // being a split screen: asked again, once.
-  if (!o.fresh) { const have = await sb.storage.from("studio-outputs").download(key); if (have.data) { try { const j = JSON.parse(await have.data.text()), kept = cleanIdeas(j, scenes); if (face ? !!j?.face : kept.candidate || j?.cam) return kept; } catch { /* remake */ } } }
+  // being a split screen: asked again, once. The same for a band clip's answer that does not say `band`, and for any
+  // "no" given under an older writing of the brief (HOOK_BRIEF): it may have been a "no" for being a game.
+  if (!o.fresh) { const have = await sb.storage.from("studio-outputs").download(key); if (have.data) { try { const j = JSON.parse(await have.data.text()), kept = cleanIdeas(j, scenes); if (face ? !!(j?.[partName!]) : kept.candidate || (j?.cam && Number(j?.brief) >= HOOK_BRIEF)) return kept; } catch { /* remake */ } } }
   const day = new Date().toISOString().slice(0, 10), c = asked.get(u);
   if (!o.run) {
     if (c && c.day === day && c.n >= HOOK_LIMITS.ideas_per_day) throw new ClipHookError("hook_ideas_limit", "That is enough ideas for today. Write your own, or come back tomorrow.", 429);
@@ -323,12 +355,12 @@ export async function clipIdeas(sb: SupabaseClient, deps: HookDeps, u: string, a
       file = join(dir, "face.mp4");
       await runFf(deps)(["-v", "error", "-nostdin", "-y", "-i", whole, "-t", String(HOOK_LOOK_SECONDS + 0.6), "-an", "-vf", `${faceCrop(face)},format=yuv420p`, "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", file], 2 * 60_000);
       // the camera part's own cuts (the clip's stored ones are mostly the game's): said now, as the job would before paying
-      const cuts = await (deps.cuts ?? sceneCuts)(file, HOOK_LOOK_SECONDS).catch(() => [] as number[]);
+      const cuts = stacked ? await (deps.cuts ?? sceneCuts)(file, HOOK_LOOK_SECONDS).catch(() => [] as number[]) : [];
       if (cuts.length) throw new ClipHookError("hook_cut", `This clip's camera changes shot at ${cuts[0].toFixed(1)} s. A hook needs the first ${HOOK_LOOK_SECONDS} seconds in one shot.`);
     }
     // the camera, measured on the clip (free): a slow pan is said to the writer as a fact, a fast swing too
     const cam = await (deps.camera ?? cameraOfOff)(file, HOOK_LOOK_SECONDS).catch(() => null), camera = cameraKind(cam), brief = briefFor(camera);
-    (deps.log ?? console.log)(`[clip-hook] look camera ${JSON.stringify({ clip: clip.asset.id, travel: cam?.travel ?? null, fast_frames: cam?.fast_frames ?? null, fastest_px: cam?.fastest ?? null, said: saidOf(cam, camera), ...(face ? { face: [face.x, face.y, face.w, face.h] } : {}) })}`);
+    (deps.log ?? console.log)(`[clip-hook] look camera ${JSON.stringify({ clip: clip.asset.id, travel: cam?.travel ?? null, fast_frames: cam?.fast_frames ?? null, fastest_px: cam?.fastest ?? null, said: saidOf(cam, camera), ...(face ? { [partName!]: [face.x, face.y, face.w, face.h] } : {}) })}`);
     const content: any[] = camera ? [{ type: "text", text: camera.kind === "pans" ? `Measured: the camera pans by about ${Math.round(camera.share * 100)} % of the picture's ${camera.axis} over these three seconds.` : "Measured: the camera swings fast through most of these three seconds." }] : [];
     for (const [k, at] of [0.2, 1.5, 2.8].entries()) {
       const still = join(dir, `s${k}.jpg`);
@@ -340,7 +372,7 @@ export async function clipIdeas(sb: SupabaseClient, deps: HookDeps, u: string, a
     const raw: any = await ask(deps)({ model: env.STUDIO_CLIP_HOOKS_MODEL || "claude-sonnet-5-5", max_tokens: HOOK_LOOK_TOKENS, system: brief.system, output_config: { format: { type: "json_schema", schema: brief.schema } }, messages: [{ role: "user", content }] }, "clip_hook_ideas", u);
     let out = cleanIdeas(raw, scenes);
     // on a camera part only a room hook can be made (the job cuts the part out for room hooks alone)
-    if (face && out.candidate && out.scene !== "room") out = { candidate: false, why: FACE_NO_ROOM, zone: null, ideas: [], scene: null };
+    if (stacked && face && out.candidate && out.scene !== "room") out = { candidate: false, why: FACE_NO_ROOM, zone: null, ideas: [], scene: null };
     // an outdoor hook cannot be fitted on a camera that swings through nearly all of the opening: the job would refuse
     // it before spending anything (hook_moving), so the look says so now, whatever the writer answered
     if (camera?.kind === "fast" && out.scene === "sky") out = { candidate: false, why: HOOK_MOVING_LOOK, zone: null, ideas: [], scene: null };
@@ -355,7 +387,7 @@ export async function clipIdeas(sb: SupabaseClient, deps: HookDeps, u: string, a
     }
     // the bucket takes text/plain, not JSON (studio-stunts.ts learned this on live)
     looked = true;
-    await sb.storage.from("studio-outputs").upload(key, Buffer.from(JSON.stringify({ ...out, cam: { said: saidOf(cam, camera), travel: cam?.travel ?? null, fast_frames: cam?.fast_frames ?? null }, ...(face ? { face: [face.x, face.y, face.w, face.h] } : {}) })), { contentType: "text/plain", upsert: true }).catch(() => undefined);
+    await sb.storage.from("studio-outputs").upload(key, Buffer.from(JSON.stringify({ ...out, cam: { said: saidOf(cam, camera), travel: cam?.travel ?? null, fast_frames: cam?.fast_frames ?? null }, brief: HOOK_BRIEF, ...(face ? { [partName!]: [face.x, face.y, face.w, face.h] } : {}) })), { contentType: "text/plain", upsert: true }).catch(() => undefined);
     return out;
   } finally {
     // a look that gave no answer is not one of the person's looks for the day
@@ -484,14 +516,15 @@ export async function makeHook(sb: SupabaseClient, deps: HookDeps, c: MakeCtx): 
     const L: EditLayer = { id: "hook", tool: "restyle" as any, lane: 1e9, from: 0, to: windowSeconds(S, clip.seconds), gen: { take: null, versions: [] } };
     const w = windowDoc(comp, L), facts = await factsFor(w), win = join(dir, "window.mp4"), baseFile = join(dir, "base.mp4");
     await run(compositionArgs({ ...w, media: comp.media }, facts, win, { level: -16 }).args, 3 * 60_000);
-    // A room hook on a split-screen clip is made on its camera part: the whole opening is rendered at the clip's own
-    // size, the part is cut out of it for the engine, and the finished part is laid back over it (step 4b).
-    const face = room ? facePart(layoutOf(p, comp), comp.canvas) : null, wholeFile = join(dir, "whole.mp4");
+    // A room hook on a split-screen clip is made on its camera part, and any hook on a clip that shows its whole picture
+    // as a band is made on the band: the whole opening is rendered at the clip's own size, the part is cut out of it
+    // for the engine, and the finished part is laid back over it (step 4b).
+    const parts = partOf(p, comp, { rooms: true, seconds: S }), face = parts.face ? (room ? parts.face : null) : parts.part, wholeFile = join(dir, "whole.mp4");
     const size = face ? { w: even(comp.canvas.w), h: even(comp.canvas.h) } : sendSize(comp.canvas.w, comp.canvas.h);
     await run(openingArgs(win, face ? wholeFile : baseFile, S, size), 2 * 60_000);
     if (face) await run(faceArgs(wholeFile, baseFile, face, S), 2 * 60_000);
     const sent = await (deps.probe ?? probeLocal)(baseFile), sentSeconds = Number(sent.vSeconds) || Number(sent.seconds) || 0;
-    log(`[clip-hook] opening ${JSON.stringify({ job: c.job_id, clip: o.asset_id, seconds: r3(sentSeconds), window: r3(L.to), ...(face ? { face: [face.x, face.y, face.w, face.h] } : {}) })}`);
+    log(`[clip-hook] opening ${JSON.stringify({ job: c.job_id, clip: o.asset_id, seconds: r3(sentSeconds), window: r3(L.to), ...(face ? { [parts.face ? "face" : "band"]: [face.x, face.y, face.w, face.h] } : {}) })}`);
     if (sentSeconds < S - HOOK_OPENING.slack_s) throw new Error(`clip-hook: the opening came out at ${sentSeconds.toFixed(3)} s, under the ${S} s the engine needs; it was not sent`);
     const cuts = await (deps.cuts ?? sceneCuts)(baseFile, S).catch(() => [] as number[]);
     if (cuts.length) throw new ClipHookError("hook_cut", `This clip changes shot at ${cuts[0].toFixed(1)} s. A hook needs the first ${S} seconds in one shot.`);

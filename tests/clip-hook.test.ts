@@ -10,7 +10,7 @@ import { creditValueFloor } from "../src/studio-pricing.js";
 import { hookPrompt, quickScreen, REFUSALS, HOOK_REALISM, HOOK_KEEP, HOOK_CATALOG, HOOK_KINDS, SURPRISE_KINDS, HOOK_WIDE, isWide, cleanKinds, ideasBrief, sceneOf, SKY_LEAD, SKY_ROTATE, surpriseFor, HOOK_SCENES } from "../src/clip-hook-rules.js";
 import { costUsd, credits, requestBody, routeFor, takeUsd, endpointOf } from "../src/clip-studio-engines.js";
 import { cameraSteps, cameraWay, screenApart, cameraSpeeds, fastFrames, shiftTrack, stepsOf, leftOut, refusalOf, blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH, eventSpan, boxMorph, peopleCore, blockShifts, similarityOf, lineOver, similarityOverTake, finishHook, finishGraph, roomProbe } from "../src/clip-hook-finish.js";
-import { facePart, faceCrop, faceArgs, layBackArgs, HOOK_FACE, FACE_NO_ROOM, ClipHookError, cleanIdeas, clipCant, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, roomsReady, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS, clipTitle, askModel, LOOK_PATIENCE, LOOK_FAILED, HOOK_ENGINE_TWICE, HOOK_OPENING, windowSeconds, openingArgs, clipIdeas, clipFails, clipTriedWhy, cameraKind, HOOK_PAN, HOOK_MOVING_LOOK } from "../src/studio-clip-hook.js";
+import { facePart, bandPart, HOOK_BRIEF, faceCrop, faceArgs, layBackArgs, HOOK_FACE, FACE_NO_ROOM, ClipHookError, cleanIdeas, clipCant, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, roomsReady, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS, clipTitle, askModel, LOOK_PATIENCE, LOOK_FAILED, HOOK_ENGINE_TWICE, HOOK_OPENING, windowSeconds, openingArgs, clipIdeas, clipFails, clipTriedWhy, cameraKind, HOOK_PAN, HOOK_MOVING_LOOK } from "../src/studio-clip-hook.js";
 
 const ENV = { STUDIO_CLIP_HOOKS_ENABLED: "true", HIGGSFIELD_API_KEY: "k", ANTHROPIC_API_KEY: "k" };
 
@@ -877,8 +877,10 @@ test("the free look measures the camera: a pan is told to the writer as a fact, 
   const none = { candidate: false, why: "The camera pans a long way to the right.", zone: null, ideas: [], scene: null };
   let n = 0; const deps = { env: ENV, run, camera: cam({ travel: [0.574, 0.049] }), ask: async () => { n++; return sky; }, log: () => undefined } as any;
   const again = await clipIdeas(store(none).sb, deps, UID, AID, { run: true }); assert.equal(n, 1); assert.equal(again.candidate, true);
-  const since = await clipIdeas(store({ ...none, cam: { said: "pans", travel: [0.9, 0], fast_frames: 0 } }).sb, deps, UID, AID, { run: true }); assert.equal(n, 1, "not asked"); assert.equal(since.candidate, false);
+  const since = await clipIdeas(store({ ...none, cam: { said: "pans", travel: [0.9, 0], fast_frames: 0 }, brief: HOOK_BRIEF }).sb, deps, UID, AID, { run: true }); assert.equal(n, 1, "not asked"); assert.equal(since.candidate, false);
   const yes = await clipIdeas(store({ ...sky, candidate: true }).sb, deps, UID, AID, { run: true }); assert.equal(n, 1, "not asked"); assert.equal(yes.candidate, true);
+  // a "no" given under the brief that turned every game down (it does not say which brief): asked again, once
+  const old = await clipIdeas(store({ ...none, why: "This is gameplay footage.", cam: { said: "steady", travel: [0, 0], fast_frames: 0 } }).sb, deps, UID, AID, { run: true }); assert.equal(n, 2, "asked again"); assert.equal(old.candidate, true);
 });
 
 // ---- the face cam part of a split-screen clip (Dec 10 2026; docs/clipping-studio/STATUS.md, "Hooks on gameplay clips") ----
@@ -981,5 +983,73 @@ test("a split-screen opening that comes back short after its camera part is laid
   const probe = f.deps.probe; f.deps.probe = async (file: string) => (file.endsWith("opening-whole.mp4") ? { w: 1080, h: 1920, fps: 30, seconds: 2.967, vSeconds: 2.967, start: 0 } : probe(file));
   assert.notEqual(await runClipHookJob(sb, f.deps, ROOM_JOB(), f.hooks), "done");
   assert.ok(!log.inserts.some((i: any) => i.name === "studio_assets"), "no clip is saved");
+});
+
+// ---- game pictures, and the band a whole picture is shown in (Dec 10 2026; clipping-studio-rnd/case-game) ----
+const BAND = (path: any[] = [{ start: 0, end: 5.8, mode: "fit", x0: 0.5, x1: 0.5 }, { start: 5.8, end: 30, mode: "crop", x0: 0.5, x1: 0.5 }]) => ({ type: "follow", divider: null, panes: [], path });
+const BANDED = (extra: any = {}) => ({ project: { doc: { source: { bucket: "studio-outputs" }, layout: BAND() } }, ...extra });
+test("the writer's brief: a game's picture is judged like a filmed one; only a screen recording that is not a game's world is turned down for what it is", () => {
+  const b = ideasBrief().system;
+  assert.match(b, /The clip may instead be footage of a video game: judge a game's picture exactly as you would a filmed one\./);
+  assert.match(b, /Keep every hook clear of what the game or the stream puts on the screen \(a map, bars, numbers, button prompts, chat, a small window with the streamer's camera\)/);
+  assert.ok(!/Gameplay, a screen recording/.test(b), "the sentence that turned every game down is gone");
+  assert.match(b, /scene "none": anything else\. A screen recording that is not a game's world \(a desktop, a web page, a board, a map, a menu\) or a split screen;/);
+  assert.equal(HOOK_BRIEF, 2);
+});
+test("the band: where a whole picture is shown over a blurred fill, the largest 16:9 rectangle inside it; none when the opening is cropped to fill, or changes, or the band is a sliver", () => {
+  const hd = { w: 1920, h: 1080 }, tall = { w: 1080, h: 1920 }, small = { w: 720, h: 1280 };
+  // the recording scaled to the frame's width, in the middle (studio-clips.ts buildClipFilter: scale=W:-2, overlay (H-h)/2)
+  assert.deepEqual(bandPart(BAND(), tall, hd, 3), { x: 0, y: 656, w: 1080, h: 606, of: tall, kind: "band" });
+  assert.deepEqual(bandPart(BAND(), small, hd, 3), { x: 0, y: 436, w: 720, h: 404, of: small, kind: "band" });
+  assert.deepEqual(bandPart({ type: "fit", divider: null, panes: [], path: [] }, small, hd, 3), { x: 0, y: 436, w: 720, h: 404, of: small, kind: "band" }, "a clip that is a band all the way");
+  // a 4:3 recording makes a taller band: 16:9 from its middle
+  assert.deepEqual(bandPart(BAND(), small, { w: 1440, h: 1080 }, 3), { x: 0, y: 438, w: 720, h: 404, of: small, kind: "band" });
+  // the opening must be a band for all of it (and a little more: the window the job cuts)
+  assert.equal(bandPart(BAND([{ start: 0, end: 30, mode: "crop", x0: 0.5, x1: 0.5 }]), small, hd, 3), null);
+  assert.equal(bandPart(BAND([{ start: 0, end: 2, mode: "fit", x0: 0.5, x1: 0.5 }, { start: 2, end: 30, mode: "crop", x0: 0.5, x1: 0.5 }]), small, hd, 3), null, "band, then cropped inside the opening");
+  assert.equal(bandPart(BAND([{ start: 0, end: 3.2, mode: "fit", x0: 0.5, x1: 0.5 }, { start: 3.2, end: 30, mode: "crop", x0: 0.5, x1: 0.5 }]), small, hd, 3), null, "the job's window runs half a second past the opening");
+  assert.equal(bandPart(BAND(), small, { w: 1080, h: 1920 }, 3), null, "an upright recording fills the frame");
+  assert.equal(bandPart(BAND(), small, { w: 3840, h: 1080 }, 3), null, `a band under ${HOOK_FACE.min_share} of the height`);
+  assert.equal(bandPart(BAND(), small, null, 3), null); assert.equal(bandPart(STACKED(), small, hd, 3), null); assert.equal(bandPart(null, small, hd, 3), null);
+  // back over the whole opening where it was cut from
+  const g = layBackArgs("a", "b", "c", bandPart(BAND(), small, hd, 3)!, small, 3); assert.match(g[g.indexOf("-filter_complex") + 1], /scale=720:404.*overlay=0:436:/);
+});
+test("the look on a band clip: the band is cut out and judged as a picture of its own; an outdoor answer counts there", async () => {
+  const ran: string[][] = [], seen: string[] = [], lines: string[] = [];
+  const run = async (args: string[]) => { ran.push(args); await writeFile(args[args.length - 1], "x"); return { stdout: "", stderr: "" } as any; };
+  const blast = { kind: "explosion", title: "Blast", event: "Far down the road behind the distant tree line an orange fireball bursts and turns into black smoke.", sound: "a far boom" };
+  const deps: any = { env: ENV, run, log: (l: string) => lines.push(l), ask: async () => ({ scene: "sky", why: "A game's highway with open sky and a far tree line.", zone: { x0: 0.35, y0: 0.05, x1: 1, y1: 0.48 }, ideas: [blast] }),
+    cuts: async (f: string) => { seen.push(`cuts:${nameOf(f)}`); return []; }, camera: async (f: string) => { seen.push(`camera:${nameOf(f)}`); return { speeds: [], frames: 90, fast_frames: 0, fastest: 0.6, too_fast: false, travel: [0.03, 0.02] }; } };
+  const out = await clipIdeas(fakeSb(BANDED()).sb, deps, UID, AID, { run: true });
+  assert.deepEqual([out.candidate, out.scene, out.ideas[0].kind], [true, "sky", "explosion"]);
+  assert.equal(nameOf(inOf(ran[0])), "clip.mp4"); assert.equal(nameOf(ran[0].at(-1)!), "face.mp4"); assert.ok(vfOf(ran[0]).includes("trunc(ih*0.315625/2)*2:trunc(iw*0.000000/2)*2:trunc(ih*0.341667/2)*2") && vfOf(ran[0]).includes("scale=1280:720"));
+  assert.deepEqual(seen, ["camera:face.mp4"], "the clip's stored cuts are the picture's own: nothing more to look for");
+  assert.ok(ran.slice(1).every((a) => nameOf(inOf(a)) === "face.mp4")); assert.match(lines.find((l) => /look camera/.test(l))!, /"band":\[0,656,1080,606\]/);
+  // a stored cut in the opening stops a band clip as it stops any clip that is one picture
+  await assert.rejects(clipIdeas(fakeSb(BANDED({ asset: { probe: { duration: 30, cuts: [1.2] } } })).sb, deps, UID, AID, { run: true }), (e: any) => e.code === "hook_cut");
+});
+test("a hook on a band clip is made on the band, outdoor or indoor: cut out for the engine, the camera measured and the take finished there, laid back where it was cut from", async () => {
+  const SKY_JOB = () => { const j: any = JOB(); j.options.clip_hook = { ...j.options.clip_hook, zone: { x0: 0.35, y0: 0.05, x1: 1, y1: 0.48 } }; return j; };
+  for (const [job, scene] of [[SKY_JOB(), "sky"], [ROOM_JOB(), "room"]] as const) {
+    const { sb } = fakeSb(BANDED()), f = runFakes({ finish: ["ok"] }); f.deps.roomsReady = true;
+    const fin: any[] = [], cams: string[] = [], base = f.deps.finish, cam0 = f.deps.camera, lines: string[] = [];
+    f.deps.finish = async (b: string, t: string, out: string, o: any) => { fin.push({ b: nameOf(b), o }); return base(b, t, out); };
+    f.deps.camera = async (b: string, s: number) => { cams.push(nameOf(b)); return cam0(b, s); }; f.deps.log = (l: string) => lines.push(l);
+    assert.equal(await runClipHookJob(sb, f.deps, job, f.hooks), "done");
+    const args: string[][] = f.calls.args, to = (n: string) => args.find((a) => nameOf(a.at(-1)!) === n)!;
+    assert.match(vfOf(to("whole.mp4")), /scale=1080:1920/); assert.equal(nameOf(inOf(to("base.mp4"))), "whole.mp4"); assert.ok(vfOf(to("base.mp4")).includes("trunc(ih*0.341667/2)*2") && vfOf(to("base.mp4")).includes("scale=1280:720"));
+    assert.equal(fin[0].b, "base.mp4");
+    if (scene === "sky") { assert.deepEqual(cams, ["base.mp4"], "the camera is measured on the band"); assert.deepEqual(fin[0].o.zone, { x0: 0.35, y0: 0.05, x1: 1, y1: 0.48 }, "the zone is the band's own"); assert.equal(fin[0].o.scene, undefined); }
+    else { assert.deepEqual(cams, []); assert.equal(fin[0].o.scene, "room"); }
+    const back = to("opening-whole.mp4"); assert.match(back[back.indexOf("-filter_complex") + 1], /scale=1080:606.*overlay=0:656:/);
+    assert.match(lines.find((l) => /\[clip-hook\] opening/.test(l))!, /"band":\[0,656,1080,606\]/);
+  }
+});
+test("a band clip's answer from before its band was looked at alone is asked again, once", async () => {
+  let asks = 0; const run = async (args: string[]) => { await writeFile(args[args.length - 1], "x"); return { stdout: "", stderr: "" } as any; };
+  const deps: any = { env: ENV, run, log: () => undefined, camera: async () => ({ speeds: [], frames: 90, fast_frames: 0, fastest: 0.3, too_fast: false, travel: [0, 0] }), ask: async () => { asks++; return { scene: "none", why: "Near buildings fill the band.", zone: null, ideas: [] }; } };
+  const kept = (body: any) => { const f = fakeSb(BANDED()); const dl = f.sb.storage.from; f.sb.storage.from = (b: string) => ({ ...dl(b), download: async (key: string) => (/ideas/.test(key) ? { data: { text: async () => JSON.stringify(body) }, error: null } : { data: { arrayBuffer: async () => new ArrayBuffer(8) }, error: null }) }); return f.sb; };
+  await clipIdeas(kept({ candidate: false, why: "A picture shown small as a band.", zone: null, ideas: [], scene: null, cam: { said: "steady" }, brief: 2 }), deps, UID, AID, { run: true }); assert.equal(asks, 1);
+  await clipIdeas(kept({ candidate: false, why: "Near buildings fill the band.", zone: null, ideas: [], scene: null, cam: { said: "steady" }, brief: 2, band: [0, 656, 1080, 606] }), deps, UID, AID, { run: true }); assert.equal(asks, 1);
 });
 
