@@ -42,7 +42,7 @@ import { command } from "./video-render.js";
 import { castAsset, castLike, placeholderLine, prepareReference, prepareReferenceWithin, type RefDeps } from "./studio-shop-reference.js";
 import { assFilter } from "./studio-caption-video.js";
 import { OVERHEAD, type PlanLike } from "./studio-pricing.js";
-import { cleanStory, compileStoryPrompt, planStories, splitStory, templateById, STORY_FORMAT, storiesOffered, storyExtraCredits, type StoryVariant } from "./studio-product-ads.js";
+import { cleanStory, compileStoryPrompt, planStories, splitStory, STORY_PICTURES, templateById, STORY_FORMAT, storiesOffered, storyExtraCredits, type StoryVariant } from "./studio-product-ads.js";
 
 type Env = Record<string, string | undefined>;
 type Deps = { env?: Env; log?: (line: string) => void; fetch?: typeof fetch };
@@ -583,7 +583,8 @@ export function characterQuoteRequest(options: any) {
 // ---------------------------------------------------------------------------------------------------
 // Quote: options.shop on an instrument job
 // ---------------------------------------------------------------------------------------------------
-export type ShopRun = { product: string; format: ShopFormatId; quality: ShopQualityId; seconds: ShopSeconds; variant: ShopVariant; source: string | null; closer: boolean; cast: string | null; text: boolean; label: boolean };
+export type ShopRun = { product: string; format: ShopFormatId; quality: ShopQualityId; seconds: ShopSeconds; variant: ShopVariant; source: string | null; closer: boolean; cast: string | null; text: boolean; label: boolean;
+  /** a story's own pictures (Product Ads: the seller's pet, place or person), filmed in both takes */ pictures?: string[] };
 export function cleanRun(raw: any): ShopRun {
   const o = raw && typeof raw === "object" ? raw : {};
   const format = formatById(o.format);
@@ -594,7 +595,8 @@ export function cleanRun(raw: any): ShopRun {
   if (format.needs_source && !source) throw new ShopStudioError("shop_source_required", "Pick the winning video to remake");
   const cast = UUID_RE.test(String(o.cast ?? "")) ? String(o.cast) : null;
   if (format.uses_cast && !cast) throw new ShopStudioError("shop_cast_required", "Pick who presents it");
-  return { product: String(o.product), format: format.id, quality: qualityById(o.quality).id, seconds, variant: format.id === "story" ? cleanStory(o.variant, seconds) : cleanVariant(o.variant, seconds, format), source, closer: !!o.closer && !!source, cast: format.hands ? null : cast, text: o.text === true, label: o.label === true };
+  return { product: String(o.product), format: format.id, quality: qualityById(o.quality).id, seconds, variant: format.id === "story" ? cleanStory(o.variant, seconds) : cleanVariant(o.variant, seconds, format), source, closer: !!o.closer && !!source, cast: format.hands ? null : cast, text: o.text === true, label: o.label === true,
+    ...(format.id === "story" ? { pictures: [...new Set<string>((Array.isArray(o.pictures) ? o.pictures : []).map((x: unknown) => String(x)).filter((x: string) => UUID_RE.test(x)))].slice(0, STORY_PICTURES) } : {}) };
 }
 /** The request for the instrument quote, and what the job keeps (the runner rebuilds the body from `shop.params`). */
 export async function shopQuoteRequest(sb: SupabaseClient, u: string, options: any, deps: RefDeps = {}) {
@@ -622,16 +624,18 @@ export async function shopQuoteRequest(sb: SupabaseClient, u: string, options: a
       if (!person || run.cast) covered = scan.covered_key;
     }
   }
-  const images = run.cast ? [run.cast, ...refs].slice(0, 9) : refs;
+  // a story's own pictures (the seller's pet, place or person) come after the product photos (studio-product-ads.ts)
+  const pictures = format.id === "story" ? (run.pictures ?? []) : [];
+  const images = [...(run.cast ? [run.cast, ...refs] : refs), ...pictures].slice(0, 9);
   const inputs: Record<string, string[]> = { image_urls: images };
   if (run.closer && run.source) inputs.video_urls = [run.source];
   const shape = { remake: format.id === "remake", cast: !!run.cast, refs: refs.length };
   const line = covered ? placeholderLine(!!run.cast) : null;
   // a story's problem shots as their own take without the product photo (studio-product-ads.ts splitStory); the plan's
   // times move so the reveal falls on a whole second
-  const split = format.id === "story" ? splitStory(run.variant as StoryVariant, facts, run.seconds, { cast: run.cast ?? null, refs: refs.length, endpoint: quality.endpoint, resolution: quality.resolution, env: deps.env }) : null;
+  const split = format.id === "story" ? splitStory(run.variant as StoryVariant, facts, run.seconds, { cast: run.cast ?? null, refs: refs.length, pictures, endpoint: quality.endpoint, resolution: quality.resolution, env: deps.env }) : null;
   if (split) run.variant = split.variant;
-  const body = split ? split.main.prompt : format.id === "story" ? compileStoryPrompt(run.variant as StoryVariant, facts, run.seconds, { cast: !!run.cast, refs: refs.length }) : compilePrompt(run.variant, facts, format, run.seconds, { ...shape, withVideo: !!inputs.video_urls }, line ? MAX_PROMPT - line.length - 2 : MAX_PROMPT);
+  const body = split ? split.main.prompt : format.id === "story" ? compileStoryPrompt(run.variant as StoryVariant, facts, run.seconds, { cast: !!run.cast, refs: refs.length, pictures: pictures.length }) : compilePrompt(run.variant, facts, format, run.seconds, { ...shape, withVideo: !!inputs.video_urls }, line ? MAX_PROMPT - line.length - 2 : MAX_PROMPT);
   const prompt = line ? `${line}\n\n${body}` : body;
   // a music-only story (studio-product-ads.ts) asks for no sound: nothing stray to replace, our music goes on after
   const params = { prompt, duration: run.seconds, resolution: quality.resolution, aspect_ratio: "9:16", generate_audio: format.id === "story" ? (run.variant as StoryVariant).story?.sound === "real" : true };
@@ -733,7 +737,7 @@ export async function checkShopSpeech(deps: Deps & { hear?: (audio: Buffer, seco
 // ---------------------------------------------------------------------------------------------------
 // Reading a winner for the plan: a frame a second (at most 20) and its words
 // ---------------------------------------------------------------------------------------------------
-async function readSource(sb: SupabaseClient, deps: Deps, u: string, id: string): Promise<{ frames: Buffer[]; words: string; seconds: number }> {
+export async function readSource(sb: SupabaseClient, deps: Deps, u: string, id: string): Promise<{ frames: Buffer[]; words: string; seconds: number }> {
   const a = await sb.from("studio_assets").select("id,kind,status,object_key,probe").eq("id", id).eq("user_id", u).maybeSingle();
   if (a.error) throw a.error;
   if (!a.data || a.data.kind !== "video" || a.data.status !== "ready") throw new ShopStudioError("shop_source_missing", "That video is not in your library yet", 404);

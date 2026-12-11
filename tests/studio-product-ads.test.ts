@@ -291,3 +291,25 @@ test("Product Ads' page: templates with a film are offered; the planner gets the
   const text = seen.messages[0].content.map((c: any) => c.text ?? "").join("\n");
   assert.match(text, /Template: The gift/); assert.match(text, /first-person story/); assert.equal(out.variants[0].story.voice, "first_person");
 });
+
+test("Product Ads: no template needed; an ad to copy and the seller's own pictures reach the planner, the takes and the prompts", async () => {
+  // the planner: the reference ad's frames and words, the pictures, and no template line when none is chosen
+  let seen: any = null;
+  await planStories({ env: {}, claude: async (body: any) => { seen = body; return { variants: [raw] }; } }, { facts, seconds: 15, count: 1, notes: null, template: null,
+    reference: { frames: [Buffer.from("f1"), Buffer.from("f2")], words: "my cat would not stop", seconds: 14 }, pictures: [{ bytes: Buffer.from("pet"), mediaType: "image/jpeg" }], photo: { bytes: Buffer.from("p"), mediaType: "image/jpeg" } }, "u");
+  const parts = seen.messages[0].content, text = parts.map((c: any) => c.text ?? "").join("\n");
+  assert.equal(parts.filter((c: any) => c.type === "image").length, 4, "the product, one picture, two frames");
+  assert.match(text, /An ad the seller wants copied \(14 s; 2 frames/); assert.match(text, /Never copy its product, brand, people or exact words/);
+  assert.match(text, /The seller's own pictures are attached/); assert.doesNotMatch(text, /Template:/);
+  // the takes: the pictures go into the problem take (which then follows them) and after the product photos in the main take
+  const v = cleanStory({ ...raw, animal: "a tabby" }, 15);
+  const sp = splitStory(v, facts, 15, { cast: null, refs: 2, pictures: ["pic1", "pic2"], endpoint: "bytedance/seedance-2.0/reference-to-video", resolution: "720p", env: {} })!;
+  assert.equal(sp.problem.endpoint, "bytedance/seedance-2.0/reference-to-video"); assert.deepEqual(sp.problem.inputs, { image_urls: ["pic1", "pic2"] });
+  assert.match(sp.problem.params.prompt, /2 reference images are the seller's own pet, home or people/); assert.doesNotMatch(sp.problem.params.prompt, /AMIR/);
+  assert.match(sp.main.prompt, /2 reference images after the product photos are the seller's own/);
+  assert.doesNotMatch(sp.room.prompt, /tabby/, "their own pet is pictured: the room picture draws none");
+  assert.ok(sp.main.prompt.length + sp.room.line.length + 2 <= MAX_PROMPT);
+  // the run keeps at most three of them, ids only
+  const run = cleanRun({ format: "story", product: "11111111-1111-4111-8111-111111111111", seconds: 15, variant: raw, pictures: ["22222222-2222-4222-8222-222222222222", "nope", "33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444", "55555555-5555-4555-8555-555555555555"] });
+  assert.equal(run.pictures!.length, 3);
+});

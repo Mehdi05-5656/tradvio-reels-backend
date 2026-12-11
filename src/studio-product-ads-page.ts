@@ -3,7 +3,8 @@
 // Shop Studio makes (options.shop, format "story"), so the price, the two takes, the room picture, the labels and the
 // captions are one code path. This file is only what the page needs that TikTok Shop's routes do not give it:
 //   GET  /api/studio/product-ads/config   the templates, the lengths and the prices
-//   POST /api/studio/product-ads/plan     stories for a product in a template (free, like every plan)
+//   POST /api/studio/product-ads/plan     stories for a product, in a template or copying an ad (or neither), with the
+//                                         seller's own pictures (free, like every plan)
 // Products come from the Products routes (any store's link, or a photo): /api/studio/products.
 // Switches: STUDIO_PRODUCT_ADS_ENABLED (admins) and STUDIO_PRODUCT_ADS_OPEN (everyone with a plan).
 import type { Express, Request, Response } from "express";
@@ -12,8 +13,8 @@ import { isStudioAdmin } from "./studio-admin-auth.js";
 import { loadImage, normalFacts } from "./studio-products.js";
 import { researchBrief } from "./studio-product-research.js";
 import type { PlanLike } from "./studio-pricing.js";
-import { planStories, storiesOffered, storyExtraCredits, templateById, templatesOffered } from "./studio-product-ads.js";
-import { qualityById, resolvePeople, shopPrice, SHOP_SECONDS, SHOP_LIMITS, shopStudioEnabled } from "./studio-tiktok-shop.js";
+import { planStories, storiesOffered, storyExtraCredits, STORY_PICTURES, templateById, templatesOffered } from "./studio-product-ads.js";
+import { qualityById, readSource, resolvePeople, shopPrice, SHOP_SECONDS, SHOP_LIMITS, shopStudioEnabled } from "./studio-tiktok-shop.js";
 
 type Env = Record<string, string | undefined>;
 type Deps = { env?: Env; log?: (line: string) => void; fetch?: typeof fetch; claude?: (body: any) => Promise<any> };
@@ -30,7 +31,7 @@ export function productAdsConfig(plans: PlanLike[], env: Env, admin: boolean) {
     templates: templatesOffered(admin), seconds: SHOP_SECONDS, default_seconds: 15,
     qualities: QUALITIES.map((q) => { const x = qualityById(q); return { id: x.id, title: x.title, line: x.line,
       credits: Object.fromEntries(SHOP_SECONDS.map((s) => [s, price(q, s, false)])), credits_real: Object.fromEntries(SHOP_SECONDS.map((s) => [s, price(q, s, true)])) }; }),
-    limits: { notes: 400, keyword: 12, variants: SHOP_LIMITS.variants }, admin_only: env.STUDIO_PRODUCT_ADS_OPEN !== "true",
+    limits: { notes: 400, keyword: 12, variants: SHOP_LIMITS.variants, pictures: STORY_PICTURES, reference_seconds: SHOP_LIMITS.source_seconds }, admin_only: env.STUDIO_PRODUCT_ADS_OPEN !== "true",
   };
 }
 
@@ -68,18 +69,24 @@ export function registerProductAds(app: Express, sbFn: () => SupabaseClient, pla
         const c = await sb.from("studio_customers").select("status").eq("user_id", g.u).maybeSingle();
         if (c.error || !c.data || !["active", "trialing"].includes(String(c.data.status))) return res.status(409).json({ error: "subscription_required", detail: "Product Ads comes with a Clone8 plan. Pick a plan to start." });
       }
-      const template = templateById(b.template);
-      if (!template || (!template.film && !g.admin)) throw bad("ads_template_unknown", "Pick a template");
+      // a template is optional (owner, Dec 11 2026: none chosen by default; the person picks one, copies an ad, or neither)
+      const template = b.template ? templateById(b.template) : null;
+      if (b.template && (!template || (!template.film && !g.admin))) throw bad("ads_template_unknown", "Pick a template");
       if (!UUID_RE.test(String(b.product ?? ""))) throw bad("ads_product_required", "Add your product first");
       const img = await loadImage(sb, g.u, String(b.product));
       if (!img.row.probe?.product) throw bad("ads_product_not_found", "That product is not in your library", 404);
       const facts = normalFacts(img.row.probe.product);
       const seconds = (SHOP_SECONDS as number[]).includes(Number(b.seconds)) ? Number(b.seconds) : 15;
       const people = await resolvePeople(sb, g.u, [...new Set<string>((Array.isArray(b.people) ? b.people : []).map((x: unknown) => String(x)))].slice(0, SHOP_LIMITS.variants));
-      const firstPerson = b.voice === "first_person" || (b.voice == null && template.voice === "first_person");
+      const firstPerson = b.voice === "first_person" || (b.voice == null && template?.voice === "first_person");
+      // an ad to copy (a video in their library, read for its frames and words; never sent to the video engine)
+      const reference = UUID_RE.test(String(b.reference ?? "")) ? await readSource(sb, d as any, g.u, String(b.reference)) : null;
+      // their own pictures (pet, place, person): the planner sees them, the takes are filmed with them
+      const pictureIds = [...new Set<string>((Array.isArray(b.pictures) ? b.pictures : []).map((x: unknown) => String(x)).filter((x: string) => UUID_RE.test(x)))].slice(0, STORY_PICTURES);
+      const pictures = await Promise.all(pictureIds.map(async (id) => { const p = await loadImage(sb, g.u, id); return { bytes: p.bytes, mediaType: p.mediaType }; }));
       const out = await planStories(d, { facts, seconds, count: Math.max(1, Math.min(3, Number(b.count) || 1)), notes: clean(b.notes, 400) || null, research: researchBrief(img.row.probe?.shop_kit?.research),
-        firstPerson, keyword: clean(b.keyword, 12) || null, people, template, photo: { bytes: img.bytes, mediaType: img.mediaType } }, g.u);
-      res.json({ template: template.id, seconds, variants: out.variants });
+        firstPerson, keyword: clean(b.keyword, 12) || null, people, template, reference, pictures, photo: { bytes: img.bytes, mediaType: img.mediaType } }, g.u);
+      res.json({ template: template?.id ?? null, reference: reference ? String(b.reference) : null, pictures: pictureIds, seconds, variants: out.variants });
     } catch (e) { fail(res, e); }
   });
 }

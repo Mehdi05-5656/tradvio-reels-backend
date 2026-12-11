@@ -210,18 +210,28 @@ export const STORY_TEMPLATES: StoryTemplate[] = [
   { id: "two_problems", name: "Two problems, one fix", line: "Problem 1. Problem 2. One product for both.", best_for: ["Home", "Baby gear", "Organisers"], film: true,
     direction: "Template: Two problems, one fix. Two short problem shots, each its own everyday problem the product solves, captioned \"Problem 1\" and \"Problem 2\" with a few words each (fixed camera or phone). Then \"One solution for both\": the product set up by hand (pov), and one shot for each problem now solved, in the same places." },
 ];
+/** How many of their own pictures (pet, place, person) a seller may add to a story. */
+export const STORY_PICTURES = 3;
 export const templateById = (id: unknown): StoryTemplate | null => STORY_TEMPLATES.find((t) => t.id === id) ?? null;
 /** The templates a viewer is offered: those with a film (an admin also sees the ones still waiting for theirs, held). */
 export const templatesOffered = (admin: boolean) => STORY_TEMPLATES.filter((t) => t.film || admin).map(({ direction: _d, ...t }) => ({ ...t, held: !t.film }));
 
 export type StoryPlanInput = { facts: ProductFacts; seconds: number; count: number; notes: string | null; research?: string | null;
   firstPerson?: boolean; keyword?: string | null; people?: Array<{ key: string; name: string; line: string }>; template?: StoryTemplate | null;
+  /** an ad the seller wants copied (its frames and words; never sent to the video engine) */ reference?: { frames: Buffer[]; words: string; seconds: number } | null;
+  /** the seller's own pictures (pet, place, person), filmed in the ad */ pictures?: Array<{ bytes: Buffer; mediaType: string }>;
   photo: { bytes: Buffer; mediaType: string } | null };
 export async function planStories(deps: Deps & { claude?: (body: any) => Promise<any> }, p: StoryPlanInput, userId: string): Promise<{ read: null; variants: StoryVariant[] }> {
   const env = deps.env ?? process.env;
   const n = Math.max(1, Math.min(6, Math.floor(p.count) || 3));
   const f = p.facts, content: any[] = [];
   if (p.photo) content.push({ type: "text", text: "The product photo:" }, { type: "image", source: { type: "base64", media_type: p.photo.mediaType, data: p.photo.bytes.toString("base64") } });
+  for (const [i, pic] of (p.pictures ?? []).entries()) content.push({ type: "text", text: `The seller's own picture ${i + 1}:` }, { type: "image", source: { type: "base64", media_type: pic.mediaType, data: pic.bytes.toString("base64") } });
+  if (p.reference?.frames.length) {
+    content.push({ type: "text", text: `An ad the seller wants copied (${Math.round(p.reference.seconds)} s; ${p.reference.frames.length} frames in order). Copy its story shape: how the problem is caught, the cameras, the order and pacing of the shots, where the product comes in, the caption style and voice. Never copy its product, brand, people or exact words; your story is about the seller's product, filmed fresh.` });
+    for (const b of p.reference.frames) content.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: b.toString("base64") } });
+    if (p.reference.words) content.push({ type: "text", text: `What is said in it: "${p.reference.words.slice(0, 800)}". Our ads have nobody talking: carry its message in the captions, in new words.` });
+  }
   const kw = p.keyword ? clean(p.keyword, 12).toUpperCase().replace(/[^A-Z0-9]/g, "") : "";
   content.push({ type: "text", text: [
     `Product: ${f.name} (${CATEGORY_LABEL[f.category] ?? f.category}). ${f.line ?? ""}`.trim(),
@@ -230,6 +240,7 @@ export async function planStories(deps: Deps & { claude?: (body: any) => Promise
     p.research ? `What we know about this product (its real use, its buyers):\n${p.research}` : null,
     p.people?.length ? `The person in the stories: ${p.people.map((x) => `${x.name} (${x.line})`).join("; ")}. Describe their clothes, not their face.` : null,
     p.template ? `${p.template.direction}\nEvery story follows this template; they differ in the problem, the place and the first shot.` : null,
+    p.pictures?.length ? `The seller's own pictures are attached after the product photo (${p.pictures.length}): their pet, home or people. Use what they show: describe the animal exactly as pictured in "animal", the place as pictured in "setting", a person as pictured in "person" (clothes and look, never a name). Whatever they show appears in the story.` : null,
     p.firstPerson ? "Write the captions as a first-person story (the buyer telling it)." : "Write the captions in the chapters voice.",
     kw ? `End every story on the comment keyword ${kw}.` : "Choose per story: a comment keyword ending or a loop.",
     `Length: exactly ${p.seconds} seconds. Write ${n} different stories (different problem, device, place and first shot).`,
@@ -264,7 +275,7 @@ export function cutSentences(t: string, n: number): string {
 }
 /** `part`: a two-take story (splitStory) makes its problem shots as their own take WITHOUT the product photo and
  *  without a word about the product ("problem"), and the rest from the reveal on with it ("main"). */
-export function compileStoryPrompt(v: StoryVariant, facts: ProductFacts, seconds: number, o: { cast: boolean; refs: number; part?: "problem" | "main" }, max = MAX_PROMPT): string {
+export function compileStoryPrompt(v: StoryVariant, facts: ProductFacts, seconds: number, o: { cast: boolean; refs: number; part?: "problem" | "main"; pictures?: number }, max = MAX_PROMPT): string {
   const s = v.story;
   const product = [facts.name, facts.colour ? `(${facts.colour})` : null, facts.label_text ? `with the label "${cut(facts.label_text, 100)}"` : null].filter(Boolean).join(" ");
   const firstFix = s.shots.find((x) => x.role !== "problem");
@@ -277,6 +288,8 @@ export function compileStoryPrompt(v: StoryVariant, facts: ProductFacts, seconds
     `Setting: ${dot(cut(v.setting, 120))}.`,
     problemTake ? null : `Keep the EXACT product from the ${o.cast ? "other " : ""}reference images: ${product}. Same shape, colour, label and count in every shot; never invent text or logos.${o.part === "main" ? "" : reveal != null ? ` It first appears at ${reveal.toFixed(1)} s; before that it is not in the picture at all.` : " It is not seen or not in use before its reveal."}`,
     problemTake || !facts.use ? null : `It only does this: ${cut(facts.use, 140)}.`,
+    // the seller's own pictures (Product Ads): after the product photos in the main take, the first ones in the problem take
+    o.pictures ? `${o.pictures === 1 ? "One reference image" : `${o.pictures} reference images`}${problemTake ? "" : " after the product photos"} ${o.pictures === 1 ? "is" : "are"} the seller's own pet, home or people: they appear exactly as pictured.` : null,
     s.shots.map((x, i) => `${x.from.toFixed(1)}-${x.to.toFixed(1)}s (${x.device}${x.role === "problem" && !problemTake ? ", no product" : ""}): ${cutSentences(x.shot, caps[i] ?? shotCap)}`).join("\n"),
     // a music-only story is made without sound (generate_audio false): its sound line would only cost room
     s.sound === "music" ? null : `Sound: ${cut(v.sound, 100)}. Nobody speaks, no music.`,
@@ -342,8 +355,8 @@ export type StorySplit = { at: number; variant: StoryVariant; main: { prompt: st
 /** Live story 5 (job b61f239d, Dec 10 2026): the two takes were two different rooms (honey wood floor and a white
  *  lamp, then pale laminate and another sofa). One picture of the place, with the pet in it, is made first and given
  *  to both takes as their last reference image. No product and no person in it. */
-export function storyRoom(v: StoryVariant, endpoint: string): StoryRoom {
-  const pet = v.story.animal ? dot(cut(v.story.animal, 110)) : null;
+export function storyRoom(v: StoryVariant, endpoint: string, o: { pet?: boolean } = {}): StoryRoom {
+  const pet = v.story.animal && o.pet !== false ? dot(cut(v.story.animal, 110)) : null;
   return {
     endpoint,
     prompt: `Ordinary phone photo of ${dot(cut(v.setting, 160))}. Wide view from a corner of the place at eye level, the whole floor and the walls in view, natural daylight, lived-in, slightly imperfect, photorealistic.${pet ? ` ${pet} sits on the floor a few steps away, whole body in view.` : ""} No people. No products or toys on the floor. No text, logos or watermarks.`,
@@ -351,20 +364,22 @@ export function storyRoom(v: StoryVariant, endpoint: string): StoryRoom {
   };
 }
 /** The two takes of a story, or null for one take. */
-export function splitStory(v: StoryVariant, facts: ProductFacts, seconds: number, o: { cast: string | null; refs: number; endpoint: string; resolution: string; env?: Env }): StorySplit | null {
+export function splitStory(v: StoryVariant, facts: ProductFacts, seconds: number, o: { cast: string | null; refs: number; pictures?: string[]; endpoint: string; resolution: string; env?: Env }): StorySplit | null {
   if (!splitOn(o.env)) return null;
   const at = splitAt(v.story, seconds);
   if (at == null) return null;
   const variant = snapStory(v, seconds, at);
   const sound = v.story.sound === "real";
   // both prompts leave room for the room line, which joins them only when the picture was made (withRoom)
-  const room = storyRoom(variant, o.endpoint), max = MAX_PROMPT - room.line.length - 2;
-  const problemPrompt = compileStoryPrompt(storyPart(variant, 0, at), facts, at, { cast: !!o.cast, refs: 0, part: "problem" }, max);
+  const pics = o.pictures ?? [];
+  // with the seller's own pictures the room picture draws no animal (theirs is pictured)
+  const room = storyRoom(variant, o.endpoint, { pet: !pics.length }), max = MAX_PROMPT - room.line.length - 2;
+  const problemPrompt = compileStoryPrompt(storyPart(variant, 0, at), facts, at, { cast: !!o.cast, refs: 0, part: "problem", pictures: pics.length }, max);
   return {
     at, variant, room,
-    main: { prompt: compileStoryPrompt(storyPart(variant, at, seconds), facts, seconds - at, { cast: !!o.cast, refs: o.refs, part: "main" }, max), seconds: seconds - at },
+    main: { prompt: compileStoryPrompt(storyPart(variant, at, seconds), facts, seconds - at, { cast: !!o.cast, refs: o.refs, part: "main", pictures: pics.length }, max), seconds: seconds - at },
     problem: {
-      endpoint: o.cast ? o.endpoint : textEndpoint(o.endpoint), seconds: at, inputs: o.cast ? { image_urls: [o.cast] } : {},
+      endpoint: o.cast || pics.length ? o.endpoint : textEndpoint(o.endpoint), seconds: at, inputs: o.cast || pics.length ? { image_urls: [...(o.cast ? [o.cast] : []), ...pics] } : {},
       params: { prompt: problemPrompt, duration: at, resolution: o.resolution, aspect_ratio: "9:16", generate_audio: sound },
     },
   };
