@@ -83,7 +83,8 @@ export const FREE_FORMAT: ShortsFormat = { id: "free", name: "Your own style", l
   look: "",
   recipe: "No format was chosen, so the person's own words decide everything: the look (animated or real footage, and which kind), the place, who is in it and what happens. Keep exactly what they asked for and fill in only what they left out, choosing what makes one clear, striking short video that works with the sound off. Use one continuous take when the idea is one moment, or a few shots with hard cuts when it is a small story. Someone may speak only when the idea asks for it: then write their exact words in quotes inside the shot, one short line at most per shot. Put the look into `look` as one sentence a video model can follow (for example \"Real handheld phone footage in daylight\" or \"Stop-motion clay animation with soft studio light\").",
   sound: "the natural sound of the scene",
-  ideas: ["A paper boat sails down a rainy street and into a storm drain, filmed like a nature documentary", "A claymation chef flips a pancake so high it lands on the moon", "A golden retriever in sunglasses skateboards along the beach at sunset"] };
+  // (short enough to sit in three lines of the box on a phone)
+  ideas: ["A paper boat sails down a rainy street like a nature documentary", "A clay chef flips a pancake so high it lands on the moon", "A golden retriever in sunglasses skateboards along the beach"] };
 
 /** The format by its id. Nothing, an empty value or "free" is the Short with no format. */
 export const formatOf = (id: unknown): ShortsFormat | null => (id == null || id === "" || id === "free" ? FREE_FORMAT : SHORTS_FORMATS.find((f) => f.id === id) ?? null);
