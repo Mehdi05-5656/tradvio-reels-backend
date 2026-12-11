@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CARTOON_LIMITS, CAST_ENDPOINT, addDrawnMember, addOwnMember, cartoonConfig, cartoonEnabled, cartoonOpen, episodesOf, forgetIdeas, memberDescribe, memberName, nextIdeas, openEpisode, quoteCast, readShow, runCastJob, sceneOf, showLook, showName, storyOf, warmScene } from "../src/studio-cartoon.js";
+import { CARTOON_LIMITS, CAST_ENDPOINT, addDrawnMember, addOwnMember, cartoonConfig, cartoonEnabled, cartoonOpen, episodesOf, forgetIdeas, memberDescribe, memberName, nextIdeas, openEpisode, placed, quoteCast, readShow, runCastJob, sceneOf, showLook, showName, storyOf, warmScene } from "../src/studio-cartoon.js";
 import { writeFile } from "node:fs/promises";
 import { SHORTS_ENDPOINT, quoteShorts, runShortsJob } from "../src/studio-shorts-run.js";
 import { castLine, checkFrames, engineRequest, forgetScreens, videoPrompt, writerMessage, type ShortsInput, type ShortsPlan } from "../src/studio-shorts.js";
 import { forgetLooks } from "../src/studio-shorts-own.js";
-import { apply, mainTrack } from "../src/composition.js";
+import { length, mainTrack } from "../src/composition.js";
 
 const PLANS = [{ id: "starter", credits: 1000, monthly_usd: 29, annual_usd_per_month: 24 }, { id: "studio", credits: 10000, monthly_usd: 199, annual_usd_per_month: 166 }] as any;
 const ENV = { STUDIO_SHORTS_ENABLED: "true", STUDIO_SHORTS_OPEN: "true", STUDIO_CARTOON_ENABLED: "true", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a", FAL_KEY: "f" };
@@ -374,9 +374,10 @@ test("a finished scene goes into the library with its size, so the editing room 
   assert.equal(again.project_id, r.project_id, "the episode keeps its project"); assert.equal(again.added, 1); assert.equal(d.tables.studio_projects.length, 1);
   const items = mainTrack(d.tables.studio_projects[0].composition).items as any[];
   assert.equal(items.length, 3); assert.match(items[0].media, /^lib_a0000000/); assert.deepEqual(items.map((x) => x.at), [0, 10, 20]);
-  // and the editor's own steps for the room: a film put in at a place, and a scene moved
-  const moved = apply(d.tables.studio_projects[0].composition, { op: "reorder", item: items[0].id, index: 2 } as any);
+  // the studio's own move of a scene on the track: closed up, nothing else touched
+  const comp = d.tables.studio_projects[0].composition, moved = placed(comp, items[0].id, 2, length as any);
   assert.deepEqual(mainTrack(moved).items.map((x: any) => x.id), [items[1].id, items[2].id, items[0].id]); assert.deepEqual(mainTrack(moved).items.map((x: any) => x.at), [0, 10, 20]);
-  assert.equal(apply(moved, { op: "reorder", item: "nope", index: 0 } as any), moved);
+  assert.equal(placed(moved, "nope", 0, length as any), moved); assert.equal(placed(moved, items[1].id, 0, length as any), moved);
+  assert.deepEqual(Object.keys(moved.media).sort(), Object.keys(comp.media).sort());
 });
 

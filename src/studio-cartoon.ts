@@ -362,6 +362,20 @@ async function measure(bytes: Buffer): Promise<{ width: number; height: number; 
   } finally { await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
 }
 
+/** A composition with one of its main-track items moved to another place (0 = first), everything after it shifted so
+ *  the track has no gap. The editor's own rules (composition.ts) have no such step and are another thread's file, kept
+ *  line for line with the app's copy; this is the same closing-up they do, done here. Returns the same composition when
+ *  there is nothing to move. */
+export function placed<T extends { tracks: any[] }>(comp: T, itemId: string, index: number, length: (it: any) => number): T {
+  const ti = comp.tracks.findIndex((t) => t.kind === "video"); if (ti < 0) return comp;
+  const items: any[] = comp.tracks[ti].items.slice(), from = items.findIndex((x) => x.id === itemId);
+  if (from < 0 || !Number.isInteger(index)) return comp;
+  const to = Math.min(items.length - 1, Math.max(0, index)); if (to === from) return comp;
+  const [it] = items.splice(from, 1); items.splice(to, 0, it);
+  let at = 0; const rippled = items.map((x) => { const out = { ...x, at: Math.round(at * 1000) / 1000 }; at += length(x); return out; });
+  return { ...comp, tracks: comp.tracks.map((t, k) => (k === ti ? { ...t, items: rippled } : t)) };
+}
+
 /** A scene's film in the library (brought over once: its id is written on the job's output). */
 async function bring(sb: SupabaseClient, u: string, showName: string, job: any, d: RoomDeps): Promise<string | null> {
   const out = ((job?.outputs ?? []) as any[]).find((o) => o?.kind === "video" && o?.key);
@@ -404,7 +418,7 @@ export async function openEpisode(sb: SupabaseClient, u: string, showId: string,
     assets.push(id);
   }
   const { openForAsset, addLibraryMedia } = await import("./studios-open.js");
-  const { apply, libMedia, mainTrack, serverOwned } = await import("./composition.js");
+  const { apply, length, libMedia, mainTrack, serverOwned } = await import("./composition.js");
   // the first scene ever made keeps the project
   const first = made.reduce((a, s) => (String(s.created_at).localeCompare(String(a.created_at)) < 0 ? s : a), made[0]);
   const base = assets[made.indexOf(first)];
@@ -423,7 +437,9 @@ export async function openEpisode(sb: SupabaseClient, u: string, showId: string,
     let index = 0;
     for (let k = i - 1; k >= 0; k--) { const key = keyOf(assets[k]); const at = key ? mainTrack(comp).items.map((x: any) => x.media).lastIndexOf(key) : -1; if (at >= 0) { index = at + 1; break; } }
     const r = await addLibraryMedia(sb, u, comp, a);
-    const next = apply(r.comp, { op: "add_video", media: r.media_id, index } as any);
+    // joined at the end by the editor's own step, then moved to its place
+    const joined = apply(r.comp, { op: "add_video", media: r.media_id } as any), mine = mainTrack(joined).items[mainTrack(joined).items.length - 1];
+    const next = mainTrack(joined).items.length > mainTrack(comp).items.length ? placed(joined, mine.id, index, length as any) : joined;
     if (mainTrack(next).items.length <= mainTrack(comp).items.length) throw new ShortsError("episode_scene_unjoined", "One of this episode's scenes could not be joined in the editing room. Try again.", 500, true);
     comp = next; added += 1;
   }

@@ -75,8 +75,7 @@ export type Op =
   | { op: 'add_text'; text: string; at: number; dur: number; style?: string; box?: Box; anim?: TextItem['anim'] }
   | { op: 'set_text'; item: string; text?: string; style?: string; box?: Box; dur?: number; anim?: TextItem['anim'] }
   | { op: 'add_audio'; media: string; at: number; in?: number; out?: number; gain?: number; duck?: boolean }
-  | { op: 'add_video'; media: string; in?: number; out?: number; /** where on the main track it is put (0 = first); absent = at the end */ index?: number }
-  | { op: 'reorder'; item: string; /** the main-track item's new place, counted from 0 */ index: number }
+  | { op: 'add_video'; media: string; in?: number; out?: number }
   | { op: 'captions'; on?: boolean; style?: Record<string, any> | null; censor?: boolean }
   | { op: 'camera'; item: string; move: CameraMove | null; from?: number; to?: number }
   | { op: 'look'; item: string; preset: string | null; intensity?: number }
@@ -327,20 +326,7 @@ export function apply(doc: CompositionDoc, op: Op): CompositionDoc {
       const inn = clamp(op.in ?? 0, 0, media.seconds - MIN_ITEM);
       const out = clamp(op.out ?? media.seconds, inn + MIN_ITEM, media.seconds);
       const item: VideoItem = { id: nextId(doc, 'v'), type: 'video', media: op.media, in: r3(inn), out: r3(out), at: 0, speed: 1, volume: 1 };
-      // (a place may be named: a scene added between two others, Cartoon Channel Studio's editing room)
-      const i = Number.isInteger(op.index) ? clamp(op.index as number, 0, main.items.length) : main.items.length;
-      return withItems(doc, main, [...main.items.slice(0, i), item, ...main.items.slice(i)]);
-    }
-    case 'reorder': {
-      // a main-track item moved to another place; the track is rippled, so everything after it shifts. Overlays that
-      // sit at a time (text, music, AI edit layers) stay at their time: the Cartoon Channel Studio's editing room, which
-      // offers this, has none bound to a clip
-      const main = mainTrack(doc), from = main.items.findIndex((x) => x.id === op.item);
-      if (from < 0 || !Number.isInteger(op.index)) return doc;
-      const to = clamp(op.index, 0, main.items.length - 1);
-      if (to === from) return doc;
-      const items = main.items.slice(); const [it] = items.splice(from, 1); items.splice(to, 0, it);
-      return withItems(doc, main, items);
+      return withItems(doc, main, [...main.items, item]);
     }
     case 'captions': {
       // word-by-word captions over the whole video, drawn by the Captions tool's engine
