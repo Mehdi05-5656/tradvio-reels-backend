@@ -281,7 +281,7 @@ test("Product Ads' page: templates with a film are offered; the planner gets the
   assert.ok(STORY_TEMPLATES.length >= 8); assert.equal(new Set(STORY_TEMPLATES.map((t) => t.id)).size, STORY_TEMPLATES.length);
   for (const t of STORY_TEMPLATES) { assert.match(t.direction, /^Template: /); assert.ok(t.line.length <= 70, t.id); assert.ok(t.best_for.length >= 2); }
   const user = templatesOffered(false), admin = templatesOffered(true);
-  assert.ok(user.every((t) => t.film && !t.held) && user.length >= 4); assert.equal(admin.length, STORY_TEMPLATES.length);
+  assert.ok(user.every((t) => t.film && !t.held) && user.length >= 7); assert.equal(admin.length, STORY_TEMPLATES.length);
   assert.ok(!("direction" in user[0]), "the planner's direction stays on the server");
   assert.equal(templateById("nope"), null);
   const cfg = productAdsConfig(PLANS, {}, false);
