@@ -126,3 +126,23 @@ test("Amazon product pages: the landing image, its title and bullets; a robot ch
   assert.ok(isAmazonUrl("https://www.amazon.com/dp/B08ZY8HT1G") && isAmazonUrl("https://amzn.to/3abc") && isAmazonUrl("https://www.amazon.co.uk/dp/x") && isAmazonUrl("https://a.co/d/abc"));
   assert.ok(!isAmazonUrl("https://notamazon.com/x") && !isAmazonUrl("https://shop.example.com"));
 });
+
+test("reading a product (a link or a photo) needs a plan once Product Ads opens to everyone; the list does not (Dec 11 2026)", async () => {
+  const { registerProducts } = await import("../src/studio-products.js");
+  const routes = new Map<string, any>();
+  const app: any = { get: (p: string, h: any) => routes.set(`GET ${p}`, h), post: (p: string, h: any) => routes.set(`POST ${p}`, h), patch: (p: string, h: any) => routes.set(`PATCH ${p}`, h) };
+  let status: string | null = null;
+  const chain: any = { select: () => chain, eq: () => chain, not: () => chain, order: () => chain, limit: async () => ({ data: [], error: null }), maybeSingle: async () => ({ data: status ? { status } : null, error: null }) };
+  const sb: any = { from: () => chain, storage: { from: () => ({ createSignedUrls: async () => ({ data: [] }) }) } };
+  registerProducts(app, () => sb, { env: { STUDIO_PRODUCT_ADS_OPEN: "true" }, log: () => undefined });
+  const call = async (key: string, body: any = {}) => { let code = 200, json: any = null; const res: any = { status: (c: number) => { code = c; return res; }, json: (j: any) => { json = j; return res; }, setHeader: () => res };
+    await routes.get(key)({ auth: { user_id: "u1", email: "someone@example.com" }, body, params: {} }, res); return { code, json }; };
+  for (const key of ["POST /api/studio/products/import", "POST /api/studio/products"]) {
+    const r = await call(key, { url: "https://www.amazon.com/dp/B08ZY8HT1G", asset_id: "x" });
+    assert.equal(r.code, 409, key); assert.equal(r.json.error, "subscription_required", "the page opens the plans");
+  }
+  assert.equal((await call("GET /api/studio/products")).code, 200, "listing their own products costs us nothing");
+  status = "active";
+  const paid = await call("POST /api/studio/products/import", { url: "not a link" });
+  assert.equal(paid.json.error, "product_link_invalid", "with a plan the import goes on to read the link");
+});

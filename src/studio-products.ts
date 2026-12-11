@@ -350,6 +350,18 @@ export function registerProducts(app: Express, sbFn: () => SupabaseClient, deps:
     if (env.STUDIO_PRODUCTS_OPEN !== "true" && env.STUDIO_PRODUCT_ADS_OPEN !== "true" && !(await isStudioAdmin(req, sbFn(), env))) { res.status(404).json({ error: "not_found" }); return null; }
     return u;
   };
+  // the routes that read a product (Claude, and for a link our scraping service: about 2 cents a time) spend our money
+  // before any credit is: a Clone8 plan first, like TikTok Shop's import (owner rule: non-payers run nothing; Product Ads
+  // opened to everyone, Dec 11 2026, "they would still go through the paywall process per usual"). The page opens the
+  // plans on "subscription_required" (src/lib/api.ts). Admins are never stopped.
+  const paid = async (req: Request, res: Response): Promise<string | null> => {
+    const u = await gate(req, res); if (!u) return null;
+    if (await isStudioAdmin(req, sbFn(), env)) return u;
+    const c = await sbFn().from("studio_customers").select("status").eq("user_id", u).maybeSingle();
+    if (!c.error && c.data && ["active", "trialing"].includes(String(c.data.status))) return u;
+    res.status(409).json({ error: "subscription_required", detail: "Bringing in a product comes with a Clone8 plan. Pick a plan to start." });
+    return null;
+  };
   const fail = (res: Response, e: any) => {
     if (e instanceof ProductError || e instanceof LookError || e instanceof ShopError) return res.status(e.status).json({ error: e.code, detail: e.message });
     const code = e?.code ?? null;
@@ -376,7 +388,7 @@ export function registerProducts(app: Express, sbFn: () => SupabaseClient, deps:
 
   // a picture already in the library becomes a product (Claude reads it)
   app.post("/api/studio/products", async (req, res) => {
-    const u = await gate(req, res); if (!u) return;
+    const u = await paid(req, res); if (!u) return;
     try {
       const sb = sbFn();
       const img = await loadImage(sb, u, String(req.body?.asset_id ?? ""));
@@ -388,7 +400,7 @@ export function registerProducts(app: Express, sbFn: () => SupabaseClient, deps:
 
   // a shop link (TikTok Shop, Amazon, Shopify, any product page): its picture into the library, its words to Claude
   app.post("/api/studio/products/import", async (req, res) => {
-    const u = await gate(req, res); if (!u) return;
+    const u = await paid(req, res); if (!u) return;
     const url = clean(req.body?.url, 1000);
     if (!safeUrl(url)) return res.status(400).json({ error: "product_link_invalid", detail: "Paste the full https link to the product page" });
     try {
