@@ -157,6 +157,31 @@ export async function storyOf(sb: SupabaseClient, u: string, show: SceneShow, no
 }
 
 // ---------------------------------------------------------------------------------------------------
+// How a scene meets the scenes either side of it (owner, Dec 10 2026: "blend seamlessly ... clean and smooth")
+// ---------------------------------------------------------------------------------------------------
+/** frames: the engine starts on the scene before's last frame (and ends on the scene after's first, when there is one):
+ *  the cut does not show (join test, CARTOON_CHANNEL_PLAN 13.10: 0.99 similarity at both cuts). The engine takes either
+ *  frames or reference pictures, so this is only for a scene whose cast were all in the scene before: they come from
+ *  that frame. reference: the neighbours' frames go to the engine as more reference pictures beside the cast's (a scene
+ *  put before the first, or one with a character the scene before did not have): close, not invisible (0.89 to 0.92).
+ *  cast: no neighbour, as before. */
+export type JoinWay = "frames" | "reference" | "cast";
+export type SceneJoin = { way: JoinWay; before: { job_id: string; key: string } | null; after: { job_id: string; key: string } | null };
+export function joinWay(before: Pick<Scene, "job_id" | "key" | "cast"> | null, after: Pick<Scene, "job_id" | "key"> | null, cast: string[]): SceneJoin {
+  const b = before?.key ? { job_id: before.job_id, key: before.key } : null, a = after?.key ? { job_id: after.job_id, key: after.key } : null;
+  if (b && cast.length && cast.every((id) => (before!.cast ?? []).includes(id))) return { way: "frames", before: b, after: a };
+  if (b || a) return { way: "reference", before: b, after: a };
+  return { way: "cast", before: null, after: null };
+}
+/** The finished scenes right before and right after a scene's place in its episode. */
+export async function joinOf(sb: SupabaseClient, u: string, show: SceneShow, cast: string[], not: string | null = null): Promise<SceneJoin> {
+  const eps = episodesOf((await showJobs(sb, u, [show.id])).filter((j) => j.id !== not));
+  const mine = (eps.find((e) => e.id === show.episode)?.scenes ?? []).filter((s) => s.status === "done" && s.key);
+  const at = Number.isFinite(Number(show.at)) ? Number(show.at) : Infinity;
+  return joinWay(mine.filter((s) => s.at < at).pop() ?? null, mine.find((s) => s.at > at) ?? null, cast);
+}
+
+// ---------------------------------------------------------------------------------------------------
 // A scene: what studio-shorts-run.ts's quote turns the page's request into
 // ---------------------------------------------------------------------------------------------------
 /** The show, the cast members picked, the episode and the place in it, for one scene's request:

@@ -30,10 +30,10 @@ import { creditValueFloor, creditsForCost, type PlanLike } from "./studio-pricin
 import { RecastError, billedUsdOf } from "./studio-recast.js";
 import { command } from "./video-render.js";
 import { LABEL_NOTE, formatOf } from "./shorts-formats.js";
-import { CHARACTER_ENDPOINT, CHARACTER_USD, ENGINES, ShortsError, cameraClockStart, cameraOverlayAss, characterBody, characterPrompt, checkFrames, checkInput, engineRequest, referencesOf, screenIdea, shortsConfig, shortsUsd, speechVerdict, videoPrompt, writePlan,
+import { CHARACTER_ENDPOINT, CHARACTER_USD, ENGINES, ShortsError, castOf, cameraClockStart, cameraOverlayAss, characterBody, characterPrompt, checkFrames, checkInput, engineRequest, referencesOf, screenIdea, shortsConfig, shortsUsd, speechVerdict, videoPrompt, writePlan,
   type ShortsCharacter, type ShortsDeps, type ShortsInput, type ShortsPlan, type ShortsVerdict } from "./studio-shorts.js";
 import { ownOpen, ownReferences, signOwn, smallJpeg, type OwnDeps } from "./studio-shorts-own.js";
-import { sceneOf, storyOf, warmScene } from "./studio-cartoon.js";
+import { joinOf, sceneOf, storyOf, warmScene, type SceneJoin } from "./studio-cartoon.js";
 
 type Env = Record<string, string | undefined>;
 const on = (v: unknown) => /^(1|true|yes|on)$/i.test(String(v ?? ""));
@@ -111,7 +111,7 @@ export async function quoteShorts(sb: SupabaseClient, u: string, raw: any, plans
     summary: `${f.name} · ${input.seconds} s · ${e.name} · about ${e.minutes[0]}-${e.minutes[1]} min · not charged if it cannot be made`, floor: creditValueFloor(plans) };
 }
 
-type Deps = ShortsDeps & { /** a small JPEG of a picture, for the look */ small?: (bytes: Buffer) => Promise<Buffer>; /** a show's finished scene, brought into the library */ warm?: typeof warmScene; now?: () => number; run?: (args: string[]) => Promise<unknown>; probe?: (file: string) => Promise<{ seconds: number; audio: boolean; width?: number; height?: number; fps?: number | null }>;
+type Deps = ShortsDeps & { /** a small JPEG of a picture, for the look */ small?: (bytes: Buffer) => Promise<Buffer>; /** a show's finished scene, brought into the library */ warm?: typeof warmScene; /** the scenes either side of a show's scene */ joinOf?: typeof joinOf; now?: () => number; run?: (args: string[]) => Promise<unknown>; probe?: (file: string) => Promise<{ seconds: number; audio: boolean; width?: number; height?: number; fps?: number | null }>;
   write?: typeof writePlan; check?: typeof checkFrames;
   /** a few frames of a take, in order, as JPEGs */ frames?: (file: string, seconds: number, dir: string) => Promise<Buffer[]>;
   /** the words heard in a take; null when it cannot be listened to */ heard?: (file: string, dir: string) => Promise<string | null> };
@@ -192,13 +192,44 @@ export async function runShortsJob(sb: SupabaseClient, deps: Deps, job: any, h: 
       catch (e: any) { castPics = []; log(`[shorts] cast pictures left out of the check ${JSON.stringify({ job: job.id, error: String(e?.message ?? e).slice(0, 160) })}`); }
     }
 
+    // a show's scene meets the scenes either side of it: their frames are cut and handed to the engine once, and kept in
+    // the job so every take (and a restart) uses the same ones
+    let meet: { way: SceneJoin["way"]; start?: string | null; end?: string | null; before?: string | null; after?: string | null } | null = p.join ?? null;
+    if (input.show && !meet) {
+      try {
+        const j = await (deps.joinOf ?? joinOf)(sb, job.user_id, input.show, castOf(input).map((c) => c.id), job.id);
+        if (j.way === "cast") meet = { way: "cast" };
+        else {
+          const frame = async (key: string, which: "first" | "last") => {
+            const dl = await sb.storage.from("studio-outputs").download(key);
+            if (dl.error || !dl.data) throw new Error(`the scene's film ${key} could not be read`);
+            const film = join(dir, `n-${which}.mp4`), pic = join(dir, `n-${which}.jpg`);
+            await writeFile(film, Buffer.from(await dl.data.arrayBuffer()));
+            await run(which === "last" ? ["-v", "error", "-y", "-sseof", "-0.2", "-i", film, "-vf", "format=yuvj420p", "-update", "1", "-q:v", "2", pic]
+              : ["-v", "error", "-y", "-i", film, "-vf", "format=yuvj420p", "-frames:v", "1", "-q:v", "2", pic]);
+            const up = await h.hf("/files/generate-upload-url", { method: "POST", body: JSON.stringify({ content_type: "image/jpeg" }) });
+            if (up.status !== 200 || !up.body?.upload_url || !up.body?.public_url) throw new Error(`no upload address (${up.status})`);
+            const put = await fx(String(up.body.upload_url), { method: "PUT", headers: { "Content-Type": "image/jpeg", ...(up.body.upload_headers ?? {}) }, body: await readFile(pic), signal: AbortSignal.timeout(120_000) } as any);
+            if (!put.ok) throw new Error(`frame upload ${put.status}`);
+            return String(up.body.public_url);
+          };
+          meet = { way: j.way, start: j.before ? await frame(j.before.key, "last") : null, end: j.after ? await frame(j.after.key, "first") : null, before: j.before?.job_id ?? null, after: j.after?.job_id ?? null };
+        }
+      } catch (e: any) { meet = { way: "cast" }; log(`[shorts] meet left out ${JSON.stringify({ job: job.id, error: String(e?.message ?? e).slice(0, 160) })}`); }
+      await h.renew({ join: meet });
+      log(`[shorts] meet ${JSON.stringify({ job: job.id, way: meet.way, before: meet.before ?? null, after: meet.after ?? null })}`);
+    }
+    const frames = meet?.way === "frames" && meet.start ? { start: meet.start, end: meet.end ?? null } : null;
+    const joinRefs = meet?.way === "reference" ? [meet.start, meet.end].filter(Boolean) as string[] : [];
+    const promptJoin = frames ? { way: "frames" as const, start: true, end: !!frames.end } : joinRefs.length ? { way: "reference" as const, start: !!meet!.start, end: !!meet!.end, from: referenceUrls.length + 1 } : null;
+
     // 3. the takes
     let take: Take | null = p.take ?? null, paid: number = p.paid ?? 0, refusals: number = p.refusals ?? 0;
     const verdicts: Array<ShortsVerdict & { take: number }> = [...(p.verdicts ?? [])];
     let final: string | null = null;
     for (;;) {
       if (!take) {
-        const rq = engineRequest(input, videoPrompt(input, plan, { reference: !!referenceUrl, retake: refusals > 0 }), referenceUrls), n = paid + refusals + 1;
+        const rq = engineRequest(input, videoPrompt(input, plan, { reference: !!referenceUrl, retake: refusals > 0, join: promptJoin }), [...referenceUrls, ...joinRefs], frames), n = paid + refusals + 1;
         if (rq.host === "hf") {
           const r = await h.hf(`/${rq.endpoint}`, { method: "POST", body: JSON.stringify(rq.body), idempotency: `${job.id}-short-${n}` });
           if (![200, 201, 202].includes(r.status) || !r.body?.request_id) throw new RecastError("recast_rejected", `take ${n}: ${r.status} ${JSON.stringify(r.body).slice(0, 200)}`);

@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CARTOON_LIMITS, CAST_ENDPOINT, addDrawnMember, addOwnMember, cartoonConfig, cartoonEnabled, cartoonOpen, episodesOf, forgetIdeas, memberDescribe, memberName, nextIdeas, openEpisode, placed, quoteCast, readShow, runCastJob, sceneOf, showLook, showName, storyOf, warmScene } from "../src/studio-cartoon.js";
+import { CARTOON_LIMITS, CAST_ENDPOINT, addDrawnMember, addOwnMember, cartoonConfig, cartoonEnabled, cartoonOpen, episodesOf, forgetIdeas, memberDescribe, memberName, nextIdeas, openEpisode, placed, quoteCast, readShow, runCastJob, sceneOf, showLook, showName, storyOf, warmScene, joinWay } from "../src/studio-cartoon.js";
 import { writeFile } from "node:fs/promises";
 import { SHORTS_ENDPOINT, quoteShorts, runShortsJob } from "../src/studio-shorts-run.js";
-import { castLine, checkFrames, engineRequest, forgetScreens, videoPrompt, writerMessage, type ShortsInput, type ShortsPlan } from "../src/studio-shorts.js";
+import { castLine, checkFrames, engineRequest, forgetScreens, joinLine, videoPrompt, writerMessage, type ShortsInput, type ShortsPlan } from "../src/studio-shorts.js";
 import { forgetLooks } from "../src/studio-shorts-own.js";
 import { RecastError } from "../src/studio-recast.js";
 import { length, mainTrack } from "../src/composition.js";
@@ -415,5 +415,62 @@ test("a long take: the lease is renewed while the engine works, so a 30 s scene 
   // the lease is lost while the engine still works: the run stops, finishes nothing and marks nothing paid
   const lost = await run(true);
   assert.match(String(lost.r), /lease_lost|failed|retry/, `the run ends on the lost lease (${lost.r})`); assert.equal(lost.d.completes.length, 0); assert.equal(lost.progress.paid ?? 0, 0); assert.equal(lost.posts.length, 1);
+});
+
+test("a scene meets its neighbours: it starts on the last frame of the scene before (and ends on the first of the scene after) when its cast were all in it; otherwise those frames go as reference pictures", async () => {
+  // the way, for each place
+  const sc = (id: string, cast: string[]) => ({ job_id: id, key: `${U}/${id}/t/1.mp4`, cast });
+  assert.equal(joinWay(sc("a", ["m-fox", "m-pip"]), sc("b", []), ["m-fox", "m-pip"]).way, "frames");
+  assert.equal(joinWay(sc("a", ["m-fox", "m-pip"]), null, ["m-pip"]).way, "frames", "a scene at the end starts on the frame before");
+  assert.equal(joinWay(sc("a", ["m-fox"]), sc("b", []), ["m-fox", "m-pip"]).way, "reference", "a character the scene before did not have needs its picture");
+  assert.equal(joinWay(null, sc("b", []), ["m-fox"]).way, "reference", "before the first scene there is no frame to start from");
+  assert.equal(joinWay(null, null, ["m-fox"]).way, "cast");
+  // the request: the same engine and price, its frames in place of pictures
+  const input: any = { format: "animated_story", idea: "x x x x", seconds: 15, speed: "standard", character: null, cast: CAST.map(({ id, name, describe, asset_id }) => ({ id, name, describe, asset_id })) };
+  const rq = engineRequest(input, "p", ["https://signed/fox", "https://signed/pip"], { start: "https://hf/start.jpg", end: "https://hf/end.jpg" });
+  assert.equal(rq.endpoint, "alibaba/wan-3.0/image-to-video"); assert.equal(rq.usd, 0.75);
+  assert.deepEqual([rq.body.image_url, rq.body.end_image_url, rq.body.image_urls, rq.body.aspect_ratio], ["https://hf/start.jpg", "https://hf/end.jpg", undefined, "9:16"]);
+  assert.equal(engineRequest(input, "p", null, { start: "https://hf/start.jpg" }).body.end_image_url, undefined);
+  const plan = { title: "t", caption: "c", shots: ["One.", "Two."], sound: "music", night: false, place: "", lyrics: "" } as any;
+  const framesPrompt = videoPrompt(input, plan, { join: { way: "frames", start: true, end: true } });
+  assert.match(framesPrompt, /The video starts exactly on the given first frame and ends exactly on the given last frame/);
+  assert.match(framesPrompt, /The characters: a small orange fox cub/); assert.doesNotMatch(framesPrompt, /reference picture/i, "no pictures go with frames");
+  assert.equal(joinLine({ way: "reference", start: false, end: true, from: 3 }), "Reference picture 3 is where it ends: the last frame is exactly this picture.");
+  assert.equal(joinLine(null), "");
+
+  // the job, for a scene put between two: the frames are cut from the neighbours' films, handed over once, and every take uses them
+  const run = async (after: string) => {
+    const d = db({ studio_shows: [show()], studio_assets: [picture(FOX), picture(PIP)], studio_jobs: [
+      scene("j1", EP1, 1, "2026-12-10T01:00:00Z", { title: "One" }), scene("j2", EP1, 2, "2026-12-10T02:00:00Z", { title: "Two" })] });
+    for (const j of d.tables.studio_jobs) { j.options.shorts.cast = CAST.map(({ id, name, describe, asset_id }) => ({ id, name, describe, asset_id })); d.files.set(`studio-outputs/${j.outputs[0].key}`, Buffer.from(`film ${j.id}`)); }
+    const cuts: string[][] = [], posts: any[] = [], puts: string[] = []; let progress: any = {}, uploads = 0;
+    const h = { renew: async (p: any) => { progress = { ...progress, ...p }; }, fail: async () => "failed",
+      hf: async (path: string, init: any = {}) => {
+        if (path === "/files/generate-upload-url") { uploads += 1; return { status: 200, body: { upload_url: `https://put/${uploads}`, public_url: `https://hf/frame-${uploads}.jpg` } }; }
+        if (init.method === "POST") { posts.push({ path, body: JSON.parse(init.body) }); return { status: 200, body: { request_id: "r1" } }; }
+        return { status: 200, body: { status: "completed", video: { url: "https://cdn/take-1.mp4" } } }; } };
+    const deps: any = { env: ENV, sleep: async () => undefined, now: () => Date.UTC(2026, 11, 10, 22, 0, 0), small,
+      fetch: async (url: string, init: any = {}) => { if (init.method === "PUT") { puts.push(url); return new Response("", { status: 200 }); } return new Response(Buffer.from(`bytes:${url}`), { status: 200 }); },
+      write: async () => PLAN, run: async (args: string[]) => { if (args.some((x) => /\/n-(first|last)\.jpg$/.test(x))) cuts.push(args); await writeFile(args[args.length - 1], Buffer.from("x")); },
+      probe: async () => ({ seconds: 15.02, audio: true }), frames: async () => [Buffer.from("f1")], check: async () => ({ ok: true, why: null, note: "" }), heard: async () => "" };
+    const shorts = { format: "animated_story", idea: "They slide across the pond", seconds: 15, speed: "standard", character: null,
+      references: [{ asset_id: FOX, shows: CAST[0].describe }, { asset_id: PIP, shows: CAST[1].describe }], cast: CAST.map(({ id, name, describe, asset_id }) => ({ id, name, describe, asset_id })),
+      show: { id: SHOW, name: "Snow Pals", episode: EP1, scene: 2, at: after === "start" ? 0.5 : 1.5 } };
+    const r = await runShortsJob(d.sb, deps, { id: "j9", user_id: U, lease_token: "t9", credits_reserved: 97, options: { endpoint: SHORTS_ENDPOINT, shorts }, progress: {} }, h as any);
+    return { r, cuts, posts, puts, progress, uploads };
+  };
+  const between = await run("j1");
+  assert.equal(between.r, "done");
+  assert.equal(between.progress.join.way, "frames"); assert.deepEqual([between.progress.join.before, between.progress.join.after], ["j1", "j2"]);
+  assert.equal(between.cuts.length, 2); assert.ok(between.cuts[0].includes("-sseof"), "the last frame of the scene before"); assert.ok(between.cuts[1].includes("-frames:v"), "the first frame of the scene after");
+  assert.equal(between.posts.length, 1); assert.equal(between.posts[0].path, "/alibaba/wan-3.0/image-to-video");
+  assert.deepEqual([between.posts[0].body.image_url, between.posts[0].body.end_image_url], ["https://hf/frame-1.jpg", "https://hf/frame-2.jpg"]);
+  assert.match(between.posts[0].body.prompt, /starts exactly on the given first frame and ends exactly on the given last frame/);
+  assert.equal(between.puts.length, 2);
+  // put before the first scene: no frame to start from, so the cast's pictures go, then scene one's first frame as the end
+  const first = await run("start");
+  assert.equal(first.progress.join.way, "reference"); assert.equal(first.posts[0].path, "/alibaba/wan-3.0/reference-to-video");
+  assert.equal(first.posts[0].body.image_urls.length, 3); assert.equal(first.posts[0].body.image_urls[2], "https://hf/frame-1.jpg");
+  assert.match(first.posts[0].body.prompt, /Reference picture 3 is where it ends/);
 });
 

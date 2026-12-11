@@ -29,7 +29,7 @@ export class ShortsError extends DramaError {}
 // ---------------------------------------------------------------------------------------------------
 export type ShortsSpeed = "standard" | "fast";
 export const ENGINES = {
-  standard: { name: "Wan 3.0", host: "hf" as const, text: "alibaba/wan-3.0/text-to-video", reference: "alibaba/wan-3.0/reference-to-video", usd_per_second: 0.05, max_seconds: 30, minutes: [3, 6] as [number, number] },
+  standard: { name: "Wan 3.0", host: "hf" as const, text: "alibaba/wan-3.0/text-to-video", reference: "alibaba/wan-3.0/reference-to-video", /** first (and last) frame given */ frames: "alibaba/wan-3.0/image-to-video", usd_per_second: 0.05, max_seconds: 30, minutes: [3, 6] as [number, number] },
   fast: { name: "Veo 3.1 Lite", host: "fal" as const, text: "fal-ai/veo3.1/lite", reference: null, usd_per_second: 0.05, max_seconds: 8, minutes: [1, 2] as [number, number] },
 };
 export const CHARACTER_ENDPOINT = "bytedance/seedream/v5.5/text-to-image";
@@ -286,11 +286,23 @@ export function castLine(cast: ShortsCast[]): string {
 export const RETAKE_NOTE = "Original characters in an original scene, invented for this video: not from any film, show, book, game or brand.";
 
 /** The words sent to the engine. The saved character is described and pointed at, never named. */
-export function videoPrompt(input: ShortsInput, plan: ShortsPlan, o: { reference?: boolean; retake?: boolean } = {}): string {
+/** How a show's scene meets its neighbours, for the prompt: `frames` = the engine is given the first (and last) frame
+ *  itself; `reference` = the neighbours' frames follow the cast's pictures, starting at picture `from`. */
+export type PromptJoin = { way: "frames" | "reference"; start: boolean; end: boolean; from?: number };
+export function joinLine(j: PromptJoin | null | undefined): string {
+  if (!j || (!j.start && !j.end)) return "";
+  if (j.way === "frames") return `The video starts exactly on the given first frame${j.end ? " and ends exactly on the given last frame" : ""}: the same place, light, framing and characters as ${j.end ? "those pictures" : "that picture"}.`;
+  let n = j.from ?? 1;
+  return [j.start ? `Reference picture ${n++} is where this video starts: the first frame is exactly this picture, the same place, framing, light and poses.` : "",
+    j.end ? `Reference picture ${n} is where it ends: the last frame is exactly this picture.` : ""].filter(Boolean).join(" ");
+}
+export function videoPrompt(input: ShortsInput, plan: ShortsPlan, o: { reference?: boolean; retake?: boolean; join?: PromptJoin | null } = {}): string {
   const f = formatOf(input.format)!;
   const many = plan.shots.length > 1;
-  // the kept character's picture goes first, the person's own pictures after it
-  const own = castOf(input).length ? castLine(castOf(input)) : ownLine(referencesOf(input), input.character && o.reference ? 2 : 1);
+  // the kept character's picture goes first, the person's own pictures after it; a scene that starts on the frame before
+  // it gets no pictures (the engine takes frames or pictures), so its cast are described
+  const own = castOf(input).length ? (o.join?.way === "frames" ? `The characters: ${castOf(input).map((c) => c.describe).join(", and ")}. Each one looks exactly the same in every shot: same face, same clothes, same colours.` : castLine(castOf(input)))
+    : ownLine(referencesOf(input), input.character && o.reference ? 2 : 1);
   const who = input.character ? (o.reference
     ? `The main character is exactly the one in the reference picture: ${input.character.describe}. It looks exactly the same in every shot: same face, same clothes, same colours.`
     : `The main character: ${input.character.describe}. It looks exactly the same in every shot: same clothes, same colours.`) : "";
@@ -301,16 +313,18 @@ export function videoPrompt(input: ShortsInput, plan: ShortsPlan, o: { reference
     : f.speech === "reaction" ? `Sound: ${plan.sound}. Nobody in the frame speaks.` : f.speech === "free" ? `Sound: ${plan.sound}.` : `Sound: ${plan.sound}. Nobody speaks.`;
   // with no format the look is the writer's sentence, from the person's own words
   const look = f.kind === "free" ? plan.look ?? "" : f.look;
-  return [look, aspectOf(input) === "16:9" ? "Wide 16:9 video." : "Vertical video.", light, who, own, film, f.kind === "camera" ? "Completely realistic motion and physics." : "", sound, f.kind === "free" ? NO_CAPTIONS : NO_TEXT, o.retake ? RETAKE_NOTE : ""].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+  return [look, aspectOf(input) === "16:9" ? "Wide 16:9 video." : "Vertical video.", light, who, own, joinLine(o.join), film, f.kind === "camera" ? "Completely realistic motion and physics." : "", sound, f.kind === "free" ? NO_CAPTIONS : NO_TEXT, o.retake ? RETAKE_NOTE : ""].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
 }
 
 /** Which model films it, and the body it is sent. A saved character always goes to the standard engine's reference mode. */
-export function engineRequest(input: ShortsInput, prompt: string, reference: string | string[] | null): { speed: ShortsSpeed; host: "hf" | "fal"; endpoint: string; body: Record<string, any>; usd: number } {
+export function engineRequest(input: ShortsInput, prompt: string, reference: string | string[] | null, frames: { start: string; end?: string | null } | null = null): { speed: ShortsSpeed; host: "hf" | "fal"; endpoint: string; body: Record<string, any>; usd: number } {
   // the kept character's picture and the person's own pictures, in the order the prompt numbers them
   const urls = (Array.isArray(reference) ? reference : reference ? [reference] : []).filter(Boolean), referenceUrl = urls.length > 0;
   const speed: ShortsSpeed = input.speed === "fast" && !referenceUrl ? "fast" : "standard", e = ENGINES[speed], usd = Math.round(input.seconds * e.usd_per_second * 10000) / 10000;
   if (speed === "fast") return { speed, host: "fal", endpoint: ENGINES.fast.text, usd, body: { prompt, duration: `${input.seconds}s`, resolution: "720p", generate_audio: true, aspect_ratio: "9:16" } };
   const base = { prompt, duration: input.seconds, resolution: "720p", aspect_ratio: aspectOf(input), generate_audio: true };
+  // a show's scene that starts on the frame before it: same engine, same price, its frames in place of reference pictures
+  if (frames?.start) return { speed: "standard", host: "hf", endpoint: ENGINES.standard.frames, usd: Math.round(input.seconds * ENGINES.standard.usd_per_second * 10000) / 10000, body: { ...base, image_url: frames.start, ...(frames.end ? { end_image_url: frames.end } : {}) } };
   if (referenceUrl) return { speed, host: "hf", endpoint: ENGINES.standard.reference, usd, body: { ...base, image_urls: urls } };
   // "think first" is a setting of the text endpoint only; it goes out for the formats that ask for it (a fixed camera that drifted)
   return { speed, host: "hf", endpoint: ENGINES.standard.text, usd, body: formatOf(input.format)?.think ? { ...base, enable_thinking: true } : base };
