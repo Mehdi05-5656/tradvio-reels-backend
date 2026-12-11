@@ -166,3 +166,28 @@ test("a two-take story: the problem take is sent without the product photo, refu
   assert.equal(await runInstrumentJob(b.sb, b.deps, b.job as any), "failed");
   assert.equal(b.rpc.find((x) => x.name === "studio_fail").args.p_reason, "recast_nsfw");
 });
+
+test("a two-take story with its room picture: both takes get it last, the problem take moves to the reference model", async () => {
+  const r = rig({ req_1: { status: "completed", video: { url: "https://cdn/main.mp4" } } });
+  const base = r.deps.fetch, sent: any[] = [];
+  r.deps.fetch = async (url: string, init: any = {}) => {
+    const json = (b: any) => ({ ok: true, status: 200, headers: new Headers({ "content-type": "application/json" }), text: async () => JSON.stringify(b) });
+    if (url === `${HF_BASE}/bytedance/seedance-2.0/reference-to-video` && init.headers?.["idempotency-key"] === `${JOB}-problem`) { sent.push(JSON.parse(init.body)); return json({ request_id: "prob_1" }); }
+    if (url.includes("requests/prob_1/status")) return json({ status: "completed", video: { url: "https://cdn/problem.mp4" } });
+    return base(url, init);
+  };
+  let made = 0;
+  r.deps.storyRoom = async () => { made++; return "https://signed/room.jpg"; };
+  r.deps.joinTakes = async () => undefined; r.deps.finishStory = async () => ({ seconds: 15, shots: [{ plan: 1, product: "absent" }, { plan: 3, product: "right" }] });
+  r.job.options = { ...r.job.options, inputs: { image_urls: [PRODUCT] }, shop: {
+    params: { prompt: "main", duration: 10 }, variant: { story: { sound: "music", shots: [{ role: "problem" }, { role: "problem" }, { role: "fix" }] } },
+    room: { prompt: "a room", line: "ROOM LINE", endpoint: "bytedance/seedance-2.0/reference-to-video" },
+    problem: { endpoint: "bytedance/seedance-2.0/text-to-video", inputs: {}, seconds: 5, cost_usd: 0.8675, params: { prompt: "problem", duration: 5 } },
+  } } as any;
+  assert.equal(await runInstrumentJob(r.sb, r.deps, r.job as any), "done");
+  const main = r.calls.find((c) => c.url === `${HF_BASE}/bytedance/seedance-2.0/reference-to-video` && c.headers?.["idempotency-key"] === JOB)!;
+  assert.equal(main.body.image_urls.length, 2); assert.equal(main.body.image_urls[1], "https://signed/room.jpg");
+  assert.equal(main.body.prompt, "main\n\nROOM LINE");
+  assert.equal(sent.length, 1); assert.deepEqual(sent[0].image_urls, ["https://signed/room.jpg"]); assert.equal(sent[0].prompt, "problem\n\nROOM LINE");
+  assert.equal(made, 2, "asked once per take (the second reads the kept key)");
+});

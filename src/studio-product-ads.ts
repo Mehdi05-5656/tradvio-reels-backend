@@ -303,7 +303,21 @@ export function storyPart(v: StoryVariant, from: number, to: number): StoryVaria
 /** The text-only twin of a reference endpoint (the problem take when no cast picture goes with it). */
 export const textEndpoint = (endpoint: string) => endpoint.replace(/\/reference-to-video$/, "/text-to-video");
 export type ProblemTake = { endpoint: string; params: Record<string, any>; inputs: Record<string, string[]>; seconds: number; usd?: number; cost_usd?: number | null };
-export type StorySplit = { at: number; variant: StoryVariant; main: { prompt: string; seconds: number }; problem: ProblemTake };
+/** The room picture's request and the line both takes get when it was made (`endpoint` = the reference model the
+ *  problem take moves to, since it then has a picture to follow). */
+export type StoryRoom = { prompt: string; line: string; endpoint: string };
+export type StorySplit = { at: number; variant: StoryVariant; main: { prompt: string; seconds: number }; problem: ProblemTake; room: StoryRoom };
+/** Live story 5 (job b61f239d, Dec 10 2026): the two takes were two different rooms (honey wood floor and a white
+ *  lamp, then pale laminate and another sofa). One picture of the place, with the pet in it, is made first and given
+ *  to both takes as their last reference image. No product and no person in it. */
+export function storyRoom(v: StoryVariant, endpoint: string): StoryRoom {
+  const pet = v.story.animal ? dot(cut(v.story.animal, 110)) : null;
+  return {
+    endpoint,
+    prompt: `Ordinary phone photo of ${dot(cut(v.setting, 160))}. Wide view from a corner of the place at eye level, the whole floor and the walls in view, natural daylight, lived-in, slightly imperfect, photorealistic.${pet ? ` ${pet} sits on the floor a few steps away, whole body in view.` : ""} No people. No products or toys on the floor. No text, logos or watermarks.`,
+    line: `The LAST reference image is the place${pet ? " and the animal" : ""}: every shot is filmed in this exact place (same floor, walls, furniture and windows)${pet ? ", with this exact animal" : ""}; the light and the camera follow each shot.`,
+  };
+}
 /** The two takes of a story, or null for one take. */
 export function splitStory(v: StoryVariant, facts: ProductFacts, seconds: number, o: { cast: string | null; refs: number; endpoint: string; resolution: string; env?: Env }): StorySplit | null {
   if (!splitOn(o.env)) return null;
@@ -311,10 +325,12 @@ export function splitStory(v: StoryVariant, facts: ProductFacts, seconds: number
   if (at == null) return null;
   const variant = snapStory(v, seconds, at);
   const sound = v.story.sound === "real";
-  const problemPrompt = compileStoryPrompt(storyPart(variant, 0, at), facts, at, { cast: !!o.cast, refs: 0, part: "problem" });
+  // both prompts leave room for the room line, which joins them only when the picture was made (withRoom)
+  const room = storyRoom(variant, o.endpoint), max = MAX_PROMPT - room.line.length - 2;
+  const problemPrompt = compileStoryPrompt(storyPart(variant, 0, at), facts, at, { cast: !!o.cast, refs: 0, part: "problem" }, max);
   return {
-    at, variant,
-    main: { prompt: compileStoryPrompt(storyPart(variant, at, seconds), facts, seconds - at, { cast: !!o.cast, refs: o.refs, part: "main" }), seconds: seconds - at },
+    at, variant, room,
+    main: { prompt: compileStoryPrompt(storyPart(variant, at, seconds), facts, seconds - at, { cast: !!o.cast, refs: o.refs, part: "main" }, max), seconds: seconds - at },
     problem: {
       endpoint: o.cast ? o.endpoint : textEndpoint(o.endpoint), seconds: at, inputs: o.cast ? { image_urls: [o.cast] } : {},
       params: { prompt: problemPrompt, duration: at, resolution: o.resolution, aspect_ratio: "9:16", generate_audio: sound },
@@ -328,6 +344,47 @@ export function joinTakesArgs(problem: string, main: string, out: string, size: 
   const chain = audio ? `${v(0)};${v(1)};[0:a:0]aresample=48000[a0];[1:a:0]aresample=48000[a1];[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]` : `${v(0)};${v(1)};[v0][v1]concat=n=2:v=1:a=0[v]`;
   return ["-v", "error", "-nostdin", "-y", "-i", problem, "-i", main, "-filter_complex", chain, "-map", "[v]", ...(audio ? ["-map", "[a]", "-c:a", "aac", "-b:a", "160k"] : []),
     "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-movflags", "+faststart", out];
+}
+
+/** A take's request with the room picture as its last reference image and the room line under its prompt. */
+export function withRoom(body: Record<string, any>, url: string, line: string): Record<string, any> {
+  body.image_urls = [...(Array.isArray(body.image_urls) ? body.image_urls : []).slice(0, 8), url];
+  body.prompt = `${String(body.prompt ?? "")}\n\n${line}`;
+  return body;
+}
+const ROOM_ENDPOINT = "bytedance/seedream/v5.5/text-to-image";
+/** The room picture's link for this job: made once (its key is kept in the job's progress, so a restart does not pay
+ *  twice), then signed again each time. Null when it could not be made: the story is then made as before, the problem
+ *  take from words alone, never failed for a picture. */
+export async function makeStoryRoom(sb: SupabaseClient, deps: Deps & { sleep?: (ms: number) => Promise<void>; now?: () => number }, job: any, renew: (p: Record<string, any>) => Promise<void>): Promise<string | null> {
+  const env = deps.env ?? process.env, log = deps.log ?? (() => undefined), f = deps.fetch ?? fetch, room: StoryRoom | undefined = job?.options?.shop?.room;
+  if (!room || job.progress?.room === "none") return null;
+  const sign = async (key: string) => { const s = await sb.storage.from("studio-outputs").createSignedUrl(key, 7200); return s.error || !s.data ? null : s.data.signedUrl; };
+  if (job.progress?.room_key) return sign(String(job.progress.room_key));
+  try {
+    if (!env.FAL_KEY) throw new Error("no picture key");
+    const { falSubmit, falPoll } = await import("./studio-fal.js");
+    const sleep = deps.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms))), now = deps.now ?? Date.now;
+    await renew({ note: "Setting the scene" });
+    const q = await falSubmit(f, env, ROOM_ENDPOINT, { prompt: room.prompt, image_size: { width: 1072, height: 1424 }, num_images: 1, output_format: "jpeg", enable_safety_checker: true, watermark: false, sync_mode: false });
+    let res: any = null; const t0 = now();
+    for (;;) { if (now() - t0 > 4 * 60_000) throw new Error("the room picture took too long"); const r = await falPoll(f, env, q); if (r.state === "done") { res = r.result; break; } await sleep(3000); }
+    const url = res?.images?.[0]?.url; if (!url) throw new Error("no room picture came back");
+    // billed once it is made, whatever happens to it after
+    recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "fal", product: ROOM_ENDPOINT, source: "product_ads_room", units: { images: 1 }, usd: STORY_ROOM_USD, basis: "list", ref: `fal:${q.request_id}`, note: "a story's room picture, given to both takes" });
+    const img = await f(url); if (!img.ok) throw new Error(`room download ${img.status}`);
+    const key = `${job.user_id}/${job.id}/${job.lease_token}/room.jpg`;
+    const up = await sb.storage.from("studio-outputs").upload(key, Buffer.from(await img.arrayBuffer()), { contentType: "image/jpeg", upsert: true });
+    if (up.error) throw up.error;
+    await renew({ room_key: key });
+    log(`[product-ads] room picture ${JSON.stringify({ job: job.id, request: q.request_id })}`);
+    return sign(key);
+  } catch (e: any) {
+    if (e?.code === "lease_lost" || /lease_lost/.test(String(e?.message ?? e))) throw e;
+    log(`[product-ads] room picture left out ${JSON.stringify({ job: job?.id, error: String(e?.message ?? e).slice(0, 160) })}`);
+    await renew({ room: "none" });
+    return null;
+  }
 }
 
 /** The problem take joined in front of the main take, in place (studio-instruments.ts). */
@@ -553,7 +610,9 @@ export const storyMusicUsd = (seconds: number) => Math.round((seconds / 60) * MU
 export const STORY_CLAUDE_USD = 0.05;
 export const storyBedUsd = (seconds: number) => Math.round(seconds * 40 * 0.000165 * 10000) / 10000;
 /** The sound bed is only possible with the scene's own sound ("real"); music-only stories have no sound to replace. */
-export const storyExtraUsd = (seconds: number, real = true) => Math.round((storyMusicUsd(seconds) + (real ? storyBedUsd(seconds) : 0) + STORY_CLAUDE_USD) * 10000) / 10000;
+/** The picture of the room both takes are filmed in (Seedream 5.5 at 1.5k, list price; makeStoryRoom). */
+export const STORY_ROOM_USD = 0.03;
+export const storyExtraUsd = (seconds: number, real = true) => Math.round((storyMusicUsd(seconds) + (real ? storyBedUsd(seconds) : 0) + STORY_CLAUDE_USD + STORY_ROOM_USD) * 10000) / 10000;
 export const storyExtraCredits = (plans: PlanLike[], seconds: number, real = true) => creditsForCost(storyExtraUsd(seconds, real), creditValueFloor(plans));
 
 /** Whether the clip has a sound track (a music-only story is rendered without one). */

@@ -31,7 +31,7 @@ import { presetChoices, withRecipe, type Preset } from "./studio-presets.js";
 import { withLookRecipe } from "./studio-product-looks.js";
 import { finishLookVideo } from "./studio-products.js";
 import { checkShopSpeech, finishShopVideo } from "./studio-tiktok-shop.js";
-import { finishStoryForJob, joinTakes, storyCheck } from "./studio-product-ads.js";
+import { finishStoryForJob, joinTakes, makeStoryRoom, storyCheck, withRoom } from "./studio-product-ads.js";
 import { checkShopFaces } from "./studio-shop-reference.js";
 import { addHookVoice, hookStillRecipe, restoreHookVoice, withHookRecipe } from "./studio-hooks.js";
 import { runAdJob } from "./studio-ads.js";
@@ -317,6 +317,7 @@ export type InstrumentDeps = { fetch?: typeof fetch; env?: Record<string, string
   hookVoice?: (sb: any, deps: any, job: any, body: Record<string, any>) => Promise<void>;
   finishShop?: (deps: any, job: any, file: string, seconds: number) => Promise<boolean>;
   joinTakes?: (problem: string, main: string) => Promise<void>;
+  storyRoom?: (sb: any, deps: any, job: any, renew: (p: Record<string, any>) => Promise<void>) => Promise<string | null>;
   finishStory?: (sb: any, deps: any, job: any, file: string, seconds: number) => Promise<{ seconds: number; shots?: Array<{ plan: number; product: string }> } | null>;
   shopSpeech?: (deps: any, job: any, file: string, seconds: number) => Promise<{ ok: boolean; heard: string; fixed?: string | null } | null>;
   shopFaces?: (deps: any, videoUrl: string, userId: string) => Promise<{ ok: boolean; inset: boolean; problem: string } | null>;
@@ -484,10 +485,14 @@ async function sendProblemTake(sb: SupabaseClient, deps: InstrumentDeps, job: Jo
   const p = job.options.shop.problem, inputs = p.inputs ?? {};
   const urls = await signInputs(sb, job, inputAssetIds(inputs));
   const body = buildBody(p.params ?? {}, inputs, (id) => urls.get(id) ?? "");
-  const r = await hf(deps, `/${p.endpoint}`, { method: "POST", body: JSON.stringify(body), idempotency: take > 0 ? `${job.id}-problem-r${take}` : `${job.id}-problem` });
+  // with the room picture the take follows it (the reference model); without it, words alone as planned
+  const room = job.options.shop.room ? await (deps.storyRoom ?? makeStoryRoom)(sb, deps, job, (x) => renew(sb, job, x)) : null;
+  const endpoint = room ? String(job.options.shop.room.endpoint) : String(p.endpoint);
+  if (room) withRoom(body, room, String(job.options.shop.room.line));
+  const r = await hf(deps, `/${endpoint}`, { method: "POST", body: JSON.stringify(body), idempotency: take > 0 ? `${job.id}-problem-r${take}` : `${job.id}-problem` });
   if (![200, 201, 202].includes(r.status) || !r.body?.request_id) throw new RecastError("recast_rejected", `problem take ${r.status}: ${JSON.stringify(r.body).slice(0, 200)}`);
   await renew(sb, job, { problem: { request: String(r.body.request_id), take } });
-  (deps.log ?? (() => undefined))(`[product-ads] problem take submitted ${JSON.stringify({ job: job.id, endpoint: p.endpoint, take, request: String(r.body.request_id) })}`);
+  (deps.log ?? (() => undefined))(`[product-ads] problem take submitted ${JSON.stringify({ job: job.id, endpoint, room: !!room, take, request: String(r.body.request_id) })}`);
 }
 /** Waits for the problem take, books its cost once, downloads it; one more try after a refusal, then the job fails
  *  (a story without its problem is not the story the person paid for). */
@@ -510,7 +515,7 @@ async function waitProblemTake(sb: SupabaseClient, deps: InstrumentDeps, job: Jo
     if (!pr.booked) {
       const billed = billedUsdOf(st.body), est = Number(p.cost_usd), table = Number(p.usd);
       const usd = billed ?? (Number.isFinite(est) && est > 0 ? est : Number.isFinite(table) ? table : 0);
-      if (usd > 0) recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "higgsfield", product: String(p.endpoint), source: "product_ads_problem_take", units: { requests: 1, units: Number(p.seconds) || 1 },
+      if (usd > 0) recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "higgsfield", product: String(job.progress?.room_key ? job.options.shop.room?.endpoint ?? p.endpoint : p.endpoint), source: "product_ads_problem_take", units: { requests: 1, units: Number(p.seconds) || 1 },
         usd, basis: billed != null ? "metered" : Number.isFinite(est) && est > 0 ? "list" : "estimated", ref: `higgsfield:${pr.request}`, note: "a story's problem shots, made without the product photo" });
       await renew(sb, job, { problem: { ...pr, booked: true } });
     }
@@ -563,6 +568,8 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
       }
       // a preset's recipe is ours and stays on the server: the job keeps only what the person chose, the recipe joins here
       const body = buildBody(o.shop ? ((plain ? o.shop.fallback_params : o.shop.params) ?? {}) : o.look ? withLookRecipe(o.look, o.params ?? {}) : o.hook ? withHookRecipe(o.hook, o.params ?? {}) : o.hook_still ? hookStillRecipe(o.hook_still, o.params?.setting ?? "") : withRecipe(o.preset, o.params ?? {}), inputs, (id) => urls.get(id) ?? "");
+      // a two-take story: the picture of its room, made once, is the last reference of both takes (studio-product-ads.ts)
+      if (o.shop?.room) { const room = await (deps.storyRoom ?? makeStoryRoom)(sb, deps, job, (p) => renew(sb, job, p)); if (room) withRoom(body, room, String(o.shop.room.line)); }
       // a hook: the line in the character's voice joins the request (studio-hooks.ts)
       if (o.hook) { await renew(sb, job, { note: "Recording the voice" }); await (deps.hookVoice ?? addHookVoice)(sb, deps, job, body); }
       await renew(sb, job, { note: "Sending the request to the renderer" });

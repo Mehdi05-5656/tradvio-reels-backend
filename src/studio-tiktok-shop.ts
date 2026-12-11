@@ -642,7 +642,7 @@ export async function shopQuoteRequest(sb: SupabaseClient, u: string, options: a
   return {
     run, format, quality, facts,
     req: { endpoint: quality.endpoint, params, inputs },
-    keep: { shop: { ...run, params: sent, title: run.variant.title, ...(split ? { problem: split.problem, split_at: split.at } : {}), ...(fallback_params ? { fallback_params } : {}), ...(covered ? { covered_key: covered } : {}), ...(autoCast ? { auto_cast: autoCast } : {}) }, product: run.product, look_title: `${format.title}: ${run.variant.title}`.slice(0, 60) },
+    keep: { shop: { ...run, params: sent, title: run.variant.title, ...(split ? { problem: split.problem, split_at: split.at, room: split.room } : {}), ...(fallback_params ? { fallback_params } : {}), ...(covered ? { covered_key: covered } : {}), ...(autoCast ? { auto_cast: autoCast } : {}) }, product: run.product, look_title: `${format.title}: ${run.variant.title}`.slice(0, 60) },
   };
 }
 

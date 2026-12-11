@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cutSentences, splitAt, snapStory, storyPart, splitStory, joinTakesArgs, textEndpoint, cleanShots, cleanStory, compileStoryPrompt, noEmoji, keepEmoji, layoutCaption, storyOverlay, emojiCode, STORY_EMOJI, planStories, realSpans, shotsToDrop, storiesOffered, storyExtraCredits, storyMusicUsd, storyOverlayAss, STORY_FORMAT, STORY_SYSTEM, labelShots, storyCheck, type RealShot } from "../src/studio-product-ads.js";
+import { storyRoom, withRoom, makeStoryRoom, cutSentences, splitAt, snapStory, storyPart, splitStory, joinTakesArgs, textEndpoint, cleanShots, cleanStory, compileStoryPrompt, noEmoji, keepEmoji, layoutCaption, storyOverlay, emojiCode, STORY_EMOJI, planStories, realSpans, shotsToDrop, storiesOffered, storyExtraCredits, storyMusicUsd, storyOverlayAss, STORY_FORMAT, STORY_SYSTEM, labelShots, storyCheck, type RealShot } from "../src/studio-product-ads.js";
 import { cleanRun, formatById, SHOP_FORMATS, shopQuoteRequest } from "../src/studio-tiktok-shop.js";
 import { MAX_PROMPT } from "../src/studio-instruments.js";
 import { creditValueFloor } from "../src/studio-pricing.js";
 import { PLANS } from "../src/studio.js";
 
+const TOTAL_MUSIC = 339, TOTAL_REAL = 351; // a 15 s Standard story (Dec 10 2026: the room picture priced in; 335 / 348 before)
 const facts = { name: "AMIR motion night light", category: "home", colour: "white", label_text: null, line: "A small square stick-on LED light that switches on when it senses motion in the dark.", use: "stuck on a hallway or stair wall; turns on only in the dark when someone walks by, off after about 20 s" } as any;
 const raw = {
   title: "Night hallway fall", person: "an elderly woman in her late 70s, short grey hair, light blue nightgown, beige slippers", setting: "an upstairs hallway in a family home",
@@ -87,10 +88,12 @@ test("a story's extras (music, a sound bed, Claude) are priced in: the first liv
   const { shopPrice, qualityById } = await import("../src/studio-tiktok-shop.js");
   const seedance = shopPrice(PLANS, qualityById("standard"), 15, false, {}).credits;
   const total = seedance + storyExtraCredits(PLANS, 15, true);
-  assert.equal(total, 348, "with the scene's own sound (owner's yes, Dec 8 2026)");
+  assert.equal(total, TOTAL_REAL, "with the scene's own sound, the room picture priced in");
   // music only: no sound bed can be needed; job 5105b84e's cost without its bed ($2.6910) still clears the floor
   const musicOnly = seedance + storyExtraCredits(PLANS, 15, false);
-  assert.equal(musicOnly, 335);
+  assert.equal(musicOnly, TOTAL_MUSIC);
+  // live story 5 (job b61f239d) booked $2.677 with its plan; with the room picture ($0.03) it clears the floor
+  assert.ok(1 - (2.677 + 0.03) / (musicOnly * floor) >= 0.5, "two takes and a room picture");
   assert.ok(1 - 2.691 / (musicOnly * floor) >= 0.5, "music-only margin");
   assert.equal(cleanStory(raw, 15).story.sound, "music", "music only by default"); assert.equal(cleanStory({ ...raw, sound: "real" }, 15).story.sound, "real");
   // job 08b7dc3d booked $2.7857 (Seedance 2.6025, bed 0.0995, music 0.0377, Claude 0.0459)
@@ -234,4 +237,26 @@ test("the quote of a two-take story: the main take sent for its own seconds, the
   assert.equal(shop.variant.story.shots[2].from, 5, "the plan's times stay the full story's, for the captions");
   const one = await shopQuoteRequest(sb, "u", { shop: { format: "story", product: id, quality: "standard", seconds: 15, variant: v } }, { env: { STUDIO_PRODUCT_ADS_SPLIT: "false" } });
   assert.equal((one.keep.shop as any).problem, undefined); assert.equal((one.keep.shop as any).params.duration, 15);
+});
+
+test("the room picture: the place and the pet, no product; the last reference of a take, its line under the prompt", async () => {
+  const v = cleanStory({ ...raw, animal: "Brown tabby cat with dark stripes." }, 15);
+  const room = storyRoom(v, "bytedance/seedance-2.0/reference-to-video");
+  assert.match(room.prompt, /an upstairs hallway in a family home/); assert.match(room.prompt, /Brown tabby cat with dark stripes sits on the floor/);
+  assert.doesNotMatch(room.prompt, /AMIR|night light/); assert.match(room.prompt, /No people\. No products/);
+  assert.match(room.line, /LAST reference image is the place and the animal/);
+  assert.doesNotMatch(storyRoom(cleanStory(raw, 15), "x").line, /animal/);
+  const sp = splitStory(v, facts, 15, { cast: null, refs: 2, endpoint: "bytedance/seedance-2.0/reference-to-video", resolution: "720p", env: {} })!;
+  assert.ok(sp.main.prompt.length + sp.room.line.length + 2 <= MAX_PROMPT); assert.ok(sp.problem.params.prompt.length + sp.room.line.length + 2 <= MAX_PROMPT);
+  const body = withRoom({ prompt: "p", image_urls: ["a", "b"] }, "https://room", room.line);
+  assert.deepEqual(body.image_urls, ["a", "b", "https://room"]); assert.ok(body.prompt.endsWith(room.line));
+  assert.equal(withRoom({ prompt: "p", image_urls: Array.from({ length: 9 }, (_, i) => `i${i}`) }, "r", "l").image_urls.length, 9, "never more than nine references");
+  assert.deepEqual(withRoom({ prompt: "p" }, "r", "l").image_urls, ["r"]);
+  // made once: a kept key is signed again; no picture key = left out, remembered, never a failure
+  const sb: any = { storage: { from: () => ({ createSignedUrl: async (k: string) => ({ data: { signedUrl: `https://signed/${k}` }, error: null }) }) } };
+  const seen: any[] = [];
+  assert.equal(await makeStoryRoom(sb, { env: {} }, { id: "j", options: { shop: { room } }, progress: { room_key: "u/j/t/room.jpg" } }, async () => undefined), "https://signed/u/j/t/room.jpg");
+  assert.equal(await makeStoryRoom(sb, { env: {} }, { id: "j", options: { shop: { room } }, progress: {} }, async (p) => { seen.push(p); }), null);
+  assert.deepEqual(seen, [{ room: "none" }]);
+  assert.equal(await makeStoryRoom(sb, { env: { FAL_KEY: "k" } }, { id: "j", options: { shop: { room } }, progress: { room: "none" } }, async () => { throw new Error("not asked again"); }), null);
 });
