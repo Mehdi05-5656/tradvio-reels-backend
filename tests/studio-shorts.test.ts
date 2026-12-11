@@ -156,7 +156,7 @@ test("check: only what a viewer would plainly notice fails; speech is judged by 
 
 test("config for the page: every format with the price of each length, the engines by their real names, nothing the writer is told", () => {
   const c = shortsConfig(FLOOR);
-  assert.equal(c.formats.length, 6); assert.equal(c.name, "Shorts Studio");
+  assert.equal(c.formats.length, 6); assert.equal(c.name, "AI Shorts");
   const story = c.formats.find((f) => f.id === "animated_story")!;
   assert.deepEqual(story.prices, [{ seconds: 15, credits: 97, with_new_character: 101 }, { seconds: 10, credits: 66, with_new_character: 70 }]);
   assert.equal(c.formats.find((f) => f.id === "security_camera")!.prices[0].with_new_character, null);

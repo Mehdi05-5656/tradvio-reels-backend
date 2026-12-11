@@ -138,7 +138,7 @@ export const SHORTS_BUSY = "This could not be checked just now. Try again in a m
 /** One structured answer from a model, asked at most twice, with a person's patience (they are watching a spinner). */
 export async function askModel(d: ShortsDeps, body: Record<string, any>, feature: string, user: string | null, o: { attempt_ms?: number } = {}): Promise<any> {
   const env = d.env ?? process.env, key = env.ANTHROPIC_API_KEY, log = d.log ?? (() => undefined), pause = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  if (!key) throw new ShortsError("shorts_unavailable", "Shorts Studio is not switched on yet", 503);
+  if (!key) throw new ShortsError("shorts_unavailable", "AI Shorts is not switched on yet", 503);
   for (let n = 1; ; n++) {
     let status = 0, out: any = null;
     try {
@@ -372,7 +372,7 @@ export async function checkFrames(d: ShortsDeps, input: ShortsInput, frames: Buf
 /** The formats, the prices of every length and the engines, for the page (nothing the writer is told). */
 export function shortsConfig(floor: number) {
   return {
-    name: "Shorts Studio",
+    name: "AI Shorts",
     limits: SHORTS_LIMITS,
     engines: { standard: { name: ENGINES.standard.name, minutes: ENGINES.standard.minutes }, fast: { name: ENGINES.fast.name, minutes: ENGINES.fast.minutes, max_seconds: ENGINES.fast.max_seconds } },
     character_credits: creditsForCost(CHARACTER_USD, floor),

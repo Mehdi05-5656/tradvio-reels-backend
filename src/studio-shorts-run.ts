@@ -69,7 +69,7 @@ export function configFor<T extends { formats: Array<{ id: string }>; free?: unk
 /** The price shown on the key: the Short's cost at the margin floor. The idea is screened here, before the price. */
 export async function quoteShorts(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env; deps?: OwnDeps }) {
   const env = o.env ?? process.env, deps: OwnDeps = { env, ...(o.deps ?? {}) };
-  if (!shortsEnabled(env) || (!shortsOpen(env) && !o.admin)) throw new ShortsError("shorts_unknown", "Shorts Studio is not open yet", 404);
+  if (!shortsEnabled(env) || (!shortsOpen(env) && !o.admin)) throw new ShortsError("shorts_unknown", "AI Shorts is not open yet", 404);
   // Next episode: the person's own finished Short with a saved character; that character is kept exactly
   let previous: string | null = null, inherited: ShortsCharacter | null = null;
   if (raw?.previous_job) {
@@ -309,9 +309,9 @@ export function registerShorts(app: Express, sbFn: () => SupabaseClient, deps: S
   app.get("/api/studio/shorts/config", async (req: any, res: any) => {
     try {
       const u = req.auth && "user_id" in req.auth ? req.auth.user_id : null; if (!u) return res.status(401).json({ error: "unauthorized" });
-      if (!shortsEnabled(env)) return res.status(503).json({ error: "tool_not_open", detail: "Shorts Studio is not switched on yet" });
+      if (!shortsEnabled(env)) return res.status(503).json({ error: "tool_not_open", detail: "AI Shorts is not switched on yet" });
       const admin = await (await import("./studio-admin-auth.js")).isStudioAdmin(req, sbFn(), env);
-      if (!shortsOpen(env) && !admin) return res.status(503).json({ error: "tool_not_open", detail: "Shorts Studio opens soon" });
+      if (!shortsOpen(env) && !admin) return res.status(503).json({ error: "tool_not_open", detail: "AI Shorts opens soon" });
       const { PLANS } = await import("./studio.js");
       res.json({ ...configFor(shortsConfig(creditValueFloor(PLANS)), admin, env), open: shortsOpen(env) });
     } catch (e: any) { deps.log?.(`[shorts] route ${String(e?.message ?? e).slice(0, 200)}`); res.status(500).json({ error: "internal_error" }); }
