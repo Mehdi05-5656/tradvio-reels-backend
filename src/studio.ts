@@ -34,7 +34,7 @@ import { quoteDramaJoin, quoteDramaScene } from "./studio-drama-studio.js";
 import { ClipHookError, quoteClipHook } from "./studio-clip-hook.js";
 import { DramaError } from "./studio-drama.js";
 import { characterQuoteRequest, shopPrice, shopQuoteRequest, shopStudioEnabled, shopStudioOpen, ShopStudioError } from "./studio-tiktok-shop.js";
-import { storiesOffered, storyExtraCredits } from "./studio-product-ads.js";
+import { productAdsEnabled, storiesOffered, storyExtraCredits } from "./studio-product-ads.js";
 import { LookError } from "./studio-product-looks.js";
 import { randomUUID } from "node:crypto";
 import { receiptFromEvent, sendReceipt } from "./studio-receipts.js";
@@ -200,6 +200,9 @@ export function toolsEnabled(env: Record<string, string | undefined> = process.e
     // Shorts Studio (studio-shorts-run.ts): admins use it while only STUDIO_SHORTS_ENABLED; everyone once STUDIO_SHORTS_OPEN too
     shorts_on: /^(1|true|yes|on)$/i.test(String(env.STUDIO_SHORTS_ENABLED ?? "")),
     shorts: /^(1|true|yes|on)$/i.test(String(env.STUDIO_SHORTS_ENABLED ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_SHORTS_OPEN ?? "")),
+    // Product Ads (studio-product-ads-page.ts): story ads on their own page; admins while only _ENABLED, everyone once _OPEN
+    product_ads_on: productAdsEnabled(env) && shopStudioEnabled(env),
+    product_ads: env.STUDIO_PRODUCT_ADS_OPEN === "true" && shopStudioEnabled(env),
     // Cartoon Channel Studio (studio-cartoon.ts): admins use it while only STUDIO_CARTOON_ENABLED; everyone once STUDIO_CARTOON_OPEN too
     cartoon_on: /^(1|true|yes|on)$/i.test(String(env.STUDIO_CARTOON_ENABLED ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_SHORTS_ENABLED ?? "")),
     cartoon: /^(1|true|yes|on)$/i.test(String(env.STUDIO_CARTOON_ENABLED ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_SHORTS_ENABLED ?? "")) && /^(1|true|yes|on|open)$/i.test(String(env.STUDIO_CARTOON_OPEN ?? "")) };

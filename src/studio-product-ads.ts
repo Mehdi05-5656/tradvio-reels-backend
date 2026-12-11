@@ -183,8 +183,39 @@ export function cleanStory(raw: any, seconds: number, voice: StoryPlan["voice"] 
   };
 }
 
+// ---------------------------------------------------------------------------------------------------
+// Templates (Product Ads' own page, studio-product-ads-page.ts): one story shape each
+// ---------------------------------------------------------------------------------------------------
+// Owner, Dec 10 2026: "make that into its own feature page, with a bunch of different templates ... for all sorts of
+// dropshippable / Amazon products". A template is a direction for the planner (which camera catches what, how the
+// product comes in, the caption voice), never another engine: every one is the same two takes, labels and captions.
+// `film` = its own real example exists (a template is offered only with its film: an example must play the day it
+// ships, CLONE8_LOOK 1j). `shape: "showcase"` = no problem shots (one take).
+export type StoryTemplate = { id: string; name: string; line: string; best_for: string[]; direction: string; voice?: StoryPlan["voice"]; film: boolean };
+export const STORY_TEMPLATES: StoryTemplate[] = [
+  { id: "home_cam", name: "Caught on camera", line: "The home camera catches the mess. Your product ends it.", best_for: ["Pets", "Home", "Kids' mess"], film: true,
+    direction: "Template: Caught on camera. The problem is caught by a fixed home camera (homecam) in daylight: a pet, a spill, something knocked over, a daily annoyance. Optionally the usual fix fails on a phone. The product comes in by hand (pov), works at pet or hand height (phone), and the last shot is the same home camera, calm." },
+  { id: "night_cam", name: "3 AM", line: "Night vision shows what goes wrong in the dark.", best_for: ["Safety", "Sleep", "Elder care"], film: true,
+    direction: "Template: 3 AM. The problem happens at night on an infrared camera (nightcam): a stumble in a dark hallway, a pet wrecking the room, a noise, something left on. The first caption is a time and a place (\"3 AM. Dark hallway.\"). The fix is shown in warm daylight by hand (pov), then the same place the next night, now safe or calm (homecam or nightcam)." },
+  { id: "yard_cam", name: "Backyard cam", line: "It happened outside. The camera saw it.", best_for: ["Outdoor", "Garden", "Pets", "Deliveries"], film: true,
+    direction: "Template: Backyard cam. The problem is caught outside by a fixed outdoor camera (homecam under the eave, or doorbell): a pet escaping, a parcel left in the rain, a gate, a garden or patio mess. The product is put on or set up by hand (phone or pov), then the same outdoor camera shows the problem solved, and a close, warm last shot." },
+  { id: "gift", name: "The gift", line: "No problem. Just the moment they open it.", best_for: ["Gifts", "Decor", "Gadgets"], film: true, voice: "first_person",
+    direction: "Template: The gift. This template replaces the problem shape: there is NO problem shot, so every shot has the role fix or payoff. Open on the product already working at its most beautiful (phone), then the person it was given to reacting (phone, from behind or the side), the product close, and a wide last shot of the room changed by it. ONE caption for the whole video, the same words on every shot, naming who it is the best gift for (\"The BEST gift for your girlfriend\"). No comment keyword unless asked." },
+  { id: "versus", name: "Old way vs this", line: "The usual fix fails. Yours works, side by side.", best_for: ["Cleaning", "Kitchen", "Tools", "Beauty tools"], film: false,
+    direction: "Template: Old way vs this. Shot 1 shows the problem close (phone or pov): the stain, the mess, the stuck thing. Shot 2 is the usual fix failing on it, captioned with its plain name (\"Dish soap\"). Then \"VS\" and the product doing the same job on the same surface, clearly better but realistic. The last shot shows the same object, done. Hands only." },
+  { id: "dash_cam", name: "Dash cam", line: "The dash cam caught it. Never again.", best_for: ["Car", "Travel", "Commute"], film: false,
+    direction: "Template: Dash cam. The problem is caught inside or from the car (dashcam for the road, phone for the cabin): a drink tipping, a phone sliding off, things rolling under the seat, a dark boot. The product is fitted by hand (pov) and the same drive is shown again, calm. Nobody's face; hands, the cabin and the road. Never a crash, speeding or anyone hurt." },
+  { id: "my_story", name: "My story", line: "Told like a friend would: what happened, what I got.", best_for: ["Family", "Safety", "Health aids"], film: false, voice: "first_person",
+    direction: "Template: My story. A first-person story in the captions (\"My dad fell at night...\", \"So I got him this\", \"Now I sleep better\"). The problem is caught on a fixed camera (homecam or nightcam) and is about someone the buyer cares for (a parent, a partner, a pet); the product is given and put on by hand (phone), and the last shots show it in their day. Warm, never frightening: nobody is hurt on screen." },
+  { id: "two_problems", name: "Two problems, one fix", line: "Problem 1. Problem 2. One product for both.", best_for: ["Home", "Baby gear", "Organisers"], film: false,
+    direction: "Template: Two problems, one fix. Two short problem shots, each its own everyday problem the product solves, captioned \"Problem 1\" and \"Problem 2\" with a few words each (fixed camera or phone). Then \"One solution for both\": the product set up by hand (pov), and one shot for each problem now solved, in the same places." },
+];
+export const templateById = (id: unknown): StoryTemplate | null => STORY_TEMPLATES.find((t) => t.id === id) ?? null;
+/** The templates a viewer is offered: those with a film (an admin also sees the ones still waiting for theirs, held). */
+export const templatesOffered = (admin: boolean) => STORY_TEMPLATES.filter((t) => t.film || admin).map(({ direction: _d, ...t }) => ({ ...t, held: !t.film }));
+
 export type StoryPlanInput = { facts: ProductFacts; seconds: number; count: number; notes: string | null; research?: string | null;
-  firstPerson?: boolean; keyword?: string | null; people?: Array<{ key: string; name: string; line: string }>;
+  firstPerson?: boolean; keyword?: string | null; people?: Array<{ key: string; name: string; line: string }>; template?: StoryTemplate | null;
   photo: { bytes: Buffer; mediaType: string } | null };
 export async function planStories(deps: Deps & { claude?: (body: any) => Promise<any> }, p: StoryPlanInput, userId: string): Promise<{ read: null; variants: StoryVariant[] }> {
   const env = deps.env ?? process.env;
@@ -198,6 +229,7 @@ export async function planStories(deps: Deps & { claude?: (body: any) => Promise
     f.use ? `What it really does, where and how it is used: ${f.use}` : null,
     p.research ? `What we know about this product (its real use, its buyers):\n${p.research}` : null,
     p.people?.length ? `The person in the stories: ${p.people.map((x) => `${x.name} (${x.line})`).join("; ")}. Describe their clothes, not their face.` : null,
+    p.template ? `${p.template.direction}\nEvery story follows this template; they differ in the problem, the place and the first shot.` : null,
     p.firstPerson ? "Write the captions as a first-person story (the buyer telling it)." : "Write the captions in the chapters voice.",
     kw ? `End every story on the comment keyword ${kw}.` : "Choose per story: a comment keyword ending or a loop.",
     `Length: exactly ${p.seconds} seconds. Write ${n} different stories (different problem, device, place and first shot).`,

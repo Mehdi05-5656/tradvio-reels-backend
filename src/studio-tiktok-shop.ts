@@ -42,7 +42,7 @@ import { command } from "./video-render.js";
 import { castAsset, castLike, placeholderLine, prepareReference, prepareReferenceWithin, type RefDeps } from "./studio-shop-reference.js";
 import { assFilter } from "./studio-caption-video.js";
 import { OVERHEAD, type PlanLike } from "./studio-pricing.js";
-import { cleanStory, compileStoryPrompt, planStories, splitStory, STORY_FORMAT, storiesOffered, storyExtraCredits, type StoryVariant } from "./studio-product-ads.js";
+import { cleanStory, compileStoryPrompt, planStories, splitStory, templateById, STORY_FORMAT, storiesOffered, storyExtraCredits, type StoryVariant } from "./studio-product-ads.js";
 
 type Env = Record<string, string | undefined>;
 type Deps = { env?: Env; log?: (line: string) => void; fetch?: typeof fetch };
@@ -642,7 +642,7 @@ export async function shopQuoteRequest(sb: SupabaseClient, u: string, options: a
   return {
     run, format, quality, facts,
     req: { endpoint: quality.endpoint, params, inputs },
-    keep: { shop: { ...run, params: sent, title: run.variant.title, ...(split ? { problem: split.problem, split_at: split.at, room: split.room } : {}), ...(fallback_params ? { fallback_params } : {}), ...(covered ? { covered_key: covered } : {}), ...(autoCast ? { auto_cast: autoCast } : {}) }, product: run.product, look_title: `${format.title}: ${run.variant.title}`.slice(0, 60) },
+    keep: { shop: { ...run, params: sent, title: run.variant.title, ...(split ? { problem: split.problem, split_at: split.at, room: split.room } : {}), ...(format.id === "story" && templateById(options?.shop?.template) ? { template: templateById(options.shop.template)!.id } : {}), ...(fallback_params ? { fallback_params } : {}), ...(covered ? { covered_key: covered } : {}), ...(autoCast ? { auto_cast: autoCast } : {}) }, product: run.product, look_title: `${format.title}: ${run.variant.title}`.slice(0, 60) },
   };
 }
 

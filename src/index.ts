@@ -71,6 +71,7 @@ import { registerPerformance, startPerformanceLoop } from "./studio-performance-
 import { registerOutputAsset } from "./studio-output-asset.js";
 import { registerProducts } from "./studio-products.js";
 import { registerTikTokShop } from "./studio-tiktok-shop.js";
+import { registerProductAds } from "./studio-product-ads-page.js";
 import { registerImageStudio } from "./studio-image.js";
 import { registerHooks } from "./studio-hooks.js";
 import { registerPeople } from "./studio-people.js";
@@ -191,6 +192,7 @@ async function main() {
   registerOutputAsset(app, getSb); // a finished video into the library, so any other tool can take it
   registerHooks(app, getSb); // the Cast (preset AI characters with fixed voices) and Hooks (picture first, then lip-synced lines); owner-only
   registerTikTokShop(app, getSb, PLANS); // TikTok Shop Content Studio: product link in, shoppable videos out (STUDIO_TIKTOK_SHOP_ENABLED / _OPEN, both off)
+  registerProductAds(app, getSb, PLANS); // Product Ads: story ads as their own page, by template (STUDIO_PRODUCT_ADS_ENABLED / _OPEN)
   registerImageStudio(app, getSb); // Create image: prompt polish and prompt-from-picture for the image page (on with Seedream 5.5)
   registerProducts(app, getSb); // Products: a product picture, read by Claude, and its shots and animations (owner-only until STUDIO_PRODUCTS_OPEN)
   registerPeople(app, getSb); // who is in a clip: faces for the chat card and the Swap page

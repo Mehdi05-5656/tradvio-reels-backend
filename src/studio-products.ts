@@ -322,7 +322,8 @@ export function registerProducts(app: Express, sbFn: () => SupabaseClient, deps:
   const gate = async (req: Request, res: Response): Promise<string | null> => {
     const u = req.auth && "user_id" in req.auth ? req.auth.user_id : null;
     if (!u) { res.status(401).json({ error: "unauthorized" }); return null; }
-    if (env.STUDIO_PRODUCTS_OPEN !== "true" && !(await isStudioAdmin(req, sbFn(), env))) { res.status(404).json({ error: "not_found" }); return null; }
+    // (Product Ads brings products in through these routes too: open with it, studio-product-ads-page.ts)
+    if (env.STUDIO_PRODUCTS_OPEN !== "true" && env.STUDIO_PRODUCT_ADS_OPEN !== "true" && !(await isStudioAdmin(req, sbFn(), env))) { res.status(404).json({ error: "not_found" }); return null; }
     return u;
   };
   const fail = (res: Response, e: any) => {

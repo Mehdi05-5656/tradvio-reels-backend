@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { storyRoom, withRoom, makeStoryRoom, cutSentences, splitAt, snapStory, storyPart, splitStory, joinTakesArgs, textEndpoint, cleanShots, cleanStory, compileStoryPrompt, noEmoji, keepEmoji, layoutCaption, storyOverlay, emojiCode, STORY_EMOJI, planStories, realSpans, shotsToDrop, storiesOffered, storyExtraCredits, storyMusicUsd, storyOverlayAss, STORY_FORMAT, STORY_SYSTEM, labelShots, storyCheck, type RealShot } from "../src/studio-product-ads.js";
+import { STORY_TEMPLATES, templateById, templatesOffered, storyRoom, withRoom, makeStoryRoom, cutSentences, splitAt, snapStory, storyPart, splitStory, joinTakesArgs, textEndpoint, cleanShots, cleanStory, compileStoryPrompt, noEmoji, keepEmoji, layoutCaption, storyOverlay, emojiCode, STORY_EMOJI, planStories, realSpans, shotsToDrop, storiesOffered, storyExtraCredits, storyMusicUsd, storyOverlayAss, STORY_FORMAT, STORY_SYSTEM, labelShots, storyCheck, type RealShot } from "../src/studio-product-ads.js";
 import { cleanRun, formatById, SHOP_FORMATS, shopQuoteRequest } from "../src/studio-tiktok-shop.js";
 import { MAX_PROMPT } from "../src/studio-instruments.js";
 import { creditValueFloor } from "../src/studio-pricing.js";
@@ -274,4 +274,20 @@ test("live job d0178137: a cut back to an earlier planned shot keeps the caption
   assert.ok(order[order.length - 1].startsWith('Comment "PLAY" for the link'));
   assert.ok(!caps.some((c, i) => c[1] === "Caption 3" && caps.slice(0, i).some((p) => p[1] === "Caption 4")), "never back to the solution line");
   assert.ok(caps.some((c) => c[1] === "Caption 4" && c[0] === "0:00:07.17"), "the reached caption runs on through the cut back");
+});
+
+test("Product Ads' page: templates with a film are offered; the planner gets the template; prices follow the story's", async () => {
+  const { productAdsConfig } = await import("../src/studio-product-ads-page.js");
+  assert.ok(STORY_TEMPLATES.length >= 8); assert.equal(new Set(STORY_TEMPLATES.map((t) => t.id)).size, STORY_TEMPLATES.length);
+  for (const t of STORY_TEMPLATES) { assert.match(t.direction, /^Template: /); assert.ok(t.line.length <= 70, t.id); assert.ok(t.best_for.length >= 2); }
+  const user = templatesOffered(false), admin = templatesOffered(true);
+  assert.ok(user.every((t) => t.film && !t.held) && user.length >= 4); assert.equal(admin.length, STORY_TEMPLATES.length);
+  assert.ok(!("direction" in user[0]), "the planner's direction stays on the server");
+  assert.equal(templateById("nope"), null);
+  const cfg = productAdsConfig(PLANS, {}, false);
+  assert.equal(cfg.qualities[0].credits[15], TOTAL_MUSIC); assert.equal(cfg.qualities[0].credits_real[15], TOTAL_REAL); assert.equal(cfg.admin_only, true);
+  let seen: any = null;
+  const out = await planStories({ env: {}, claude: async (body: any) => { seen = body; return { variants: [raw] }; } }, { facts, seconds: 15, count: 1, notes: null, template: templateById("gift"), firstPerson: true, photo: null }, "u");
+  const text = seen.messages[0].content.map((c: any) => c.text ?? "").join("\n");
+  assert.match(text, /Template: The gift/); assert.match(text, /first-person story/); assert.equal(out.variants[0].story.voice, "first_person");
 });
