@@ -210,3 +210,15 @@ test("routes: creator pay is saved per month (and removed), and the page's answe
     assert.equal(salesReads, 2, "a change to the pay reads again");
   } finally { srv.close(); }
 });
+
+test("readAll reads every page past the database's 1,000-row answer (Dec 11 2026: 1,000 of 1,801 sign-ups)", async () => {
+  const { readAll } = await import("../src/studio-content-perf.js");
+  const rows = Array.from({ length: 2500 }, (_, i) => ({ i }));
+  const asked: Array<[number, number]> = [];
+  const got = await readAll<{ i: number }>(async (a, b) => { asked.push([a, b]); return { data: rows.slice(a, Math.min(b + 1, a + 1000)), error: null }; });
+  assert.equal(got.length, 2500);
+  assert.deepEqual(asked, [[0, 999], [1000, 1999], [2000, 2999]]);
+  const exact = await readAll(async (a) => ({ data: a === 0 ? rows.slice(0, 1000) : [], error: null }));
+  assert.equal(exact.length, 1000, "a full page is followed by one more read, which comes back empty");
+  await assert.rejects(readAll(async () => ({ data: null, error: new Error("boom") })), /boom/);
+});
