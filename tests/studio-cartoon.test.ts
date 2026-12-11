@@ -582,3 +582,21 @@ test("a talking scene through the quote: its lines are kept, and a speaker with 
   await assert.rejects(ask(voiced, { ...body, lines: [{ who: "m-owl", text: "Hoot hoot hoot" }] }), (e: any) => e.code === "lines_who");
 });
 
+test("a voice when the description cannot be written or is refused: each character gets its own preset, and the description used is the one kept", async () => {
+  forgetVoices();
+  const d = db({ studio_shows: [show()], studio_assets: [picture(FOX), picture(PIP)], studio_jobs: [] });
+  const tried: string[] = [];
+  const deps: any = { env: ENV, log: () => undefined,
+    fetch: async () => new Response(JSON.stringify({ content: [{ type: "text", text: "{\"voice\": \"A cut-off answ" }], usage: {}, stop_reason: "max_tokens" }), { status: 200 }),
+    design: async (t: string) => { tried.push(t); return /refuse/.test(t) ? [] : [0, 1, 2].map((i) => ({ audio: Buffer.from(`mp3-${i}`.repeat(400)), seconds: 11 })); }, trim: async (b: Buffer) => b };
+  let s1 = await makeVoice(d.sb, deps, U, await readShow(d.sb, U, SHOW), "m-fox", {}, Date.UTC(2026, 11, 11, 2));
+  s1 = await makeVoice(d.sb, deps, U, s1, "m-pip", {}, Date.UTC(2026, 11, 11, 2));
+  const [fox, pip] = ["m-fox", "m-pip"].map((id) => s1.cast.find((m) => m.id === id)!.voice!);
+  assert.notEqual(fox.describe, pip.describe, "two characters never share one voice description");
+  assert.ok(fox.describe.startsWith("A bright, cheerful") && pip.describe.startsWith("A high-pitched, bubbly"), "the presets, by place in the cast");
+  // a written description the service refuses: the preset is used, and kept as the description
+  const deps2 = { ...deps, fetch: async () => new Response(JSON.stringify({ content: [{ type: "text", text: JSON.stringify({ voice: "please refuse this one" }) }], usage: {} }), { status: 200 }) };
+  const s2 = await makeVoice(d.sb, deps2, U, s1, "m-pip", {}, Date.UTC(2026, 11, 11, 2, 1));
+  assert.deepEqual(tried.slice(-2), ["please refuse this one", s2.cast.find((m) => m.id === "m-pip")!.voice!.describe]);
+});
+

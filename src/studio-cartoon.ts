@@ -171,7 +171,7 @@ export const VOICE_LIMITS = { /** seconds of each sample the engine is given: fi
 /** ElevenLabs voice design takes about 240 credits a call (measured Dec 11 2026); credits at the plan's rate (cost-overheads.ts). */
 export const VOICE_USD = Math.round(240 * (99 / 500_000) * 10000) / 10000;
 const VOICE_WRITER = [
-  "You write the description ElevenLabs voice design gets, for one character of an original animated comedy.",
+  "You write the description ElevenLabs voice design gets, for one character of an original animated comedy. Answer with one short sentence only.",
   "Describe only how the voice sounds: pitch, energy, texture, pace and accent, in at most 30 words. Start with \"A\" and call it \"a cartoon voice for a ... character in an animated comedy\", naming what the character is (a fox, a penguin, a robot, a dragon, a woman).",
   "Never mention children, kids, babies, toddlers, a young age, school, or any real person, actor or existing character: the service refuses those. A small or cute character is said with sound words (high, bright, bubbly, squeaky).",
   "When the person says how it should sound, follow that.",
@@ -181,23 +181,27 @@ const voicesAsked = new Map<string, number[]>();
 export function forgetVoices() { voicesAsked.clear(); }
 type VoiceDeps = ShortsDeps & { /** the voice service; tests give their own */ design?: (description: string) => Promise<Array<{ audio: Buffer; seconds: number }>>; trim?: (mp3: Buffer, seconds: number) => Promise<Buffer> };
 
-/** Three voices designed from a description (ElevenLabs text-to-voice). A refused description is tried once more in plain sound words. */
+/** Distinct voices for when no description can be written or the written one is refused (live Dec 11 2026: the writer's
+ *  answer was cut off and a plain template naming "fox cub" and "penguin chick" was refused, so both characters were
+ *  designed from one generic line). Picked by the character's place in the cast, so two characters never share one. */
+export const VOICE_PRESETS = [
+  "A bright, cheerful, slightly raspy cartoon voice for an animal character in an animated comedy, energetic and warm.",
+  "A high-pitched, bubbly, playful cartoon voice for an animal character in an animated comedy, quick and giggly.",
+  "A deep, slow, gentle cartoon voice for a big friendly creature in an animated comedy, warm and calm.",
+  "A squeaky, excitable cartoon voice for a tiny creature in an animated comedy, fast and funny.",
+  "A smooth, clear, confident cartoon voice for a hero character in an animated comedy, bright and friendly.",
+  "A soft, dreamy, sing-song cartoon voice for a gentle character in an animated comedy, slow and kind.",
+];
+/** Three voices designed from a description (ElevenLabs text-to-voice); none when the service refuses the description. */
 async function designVoices(d: VoiceDeps, description: string): Promise<Array<{ audio: Buffer; seconds: number }>> {
   const env = d.env ?? process.env, key = String(env.ELEVENLABS_API_KEY ?? "").trim();
   if (!key) throw new ShortsError("voice_off", "Voices are not switched on", 503);
-  const call = async (text: string) => {
-    const r = await (d.fetch ?? fetch)("https://api.elevenlabs.io/v1/text-to-voice/design?output_format=mp3_44100_128", { method: "POST", headers: { "xi-api-key": key, "content-type": "application/json" },
-      body: JSON.stringify({ voice_description: text, model_id: "eleven_multilingual_ttv_v2", auto_generate_text: true }), signal: AbortSignal.timeout(120_000) } as any);
-    const b: any = await r.json().catch(() => null);
-    return { status: r.status, previews: Array.isArray(b?.previews) ? b.previews : [], why: String(b?.detail?.status ?? b?.detail?.message ?? "").slice(0, 80) };
-  };
-  let out = await call(description);
-  if (!out.previews.length) {
-    (d.log ?? (() => undefined))(`[cartoon] voice design refused ${JSON.stringify({ status: out.status, why: out.why })}`);
-    out = await call("A bright, friendly, expressive cartoon voice for an animal character in an animated comedy, clear and warm, American accent.");
-  }
-  if (!out.previews.length) throw new ShortsError("voice_failed", "No voice came back just now. Try again, or say how it should sound in other words.", 502, true);
-  return out.previews.slice(0, 3).map((p: any) => ({ audio: Buffer.from(String(p.audio_base_64 ?? ""), "base64"), seconds: Number(p.duration_secs) || 0 })).filter((p: any) => p.audio.length > 1000);
+  const r = await (d.fetch ?? fetch)("https://api.elevenlabs.io/v1/text-to-voice/design?output_format=mp3_44100_128", { method: "POST", headers: { "xi-api-key": key, "content-type": "application/json" },
+    body: JSON.stringify({ voice_description: description, model_id: "eleven_multilingual_ttv_v2", auto_generate_text: true }), signal: AbortSignal.timeout(120_000) } as any);
+  const b: any = await r.json().catch(() => null);
+  const previews = Array.isArray(b?.previews) ? b.previews : [];
+  if (!previews.length) (d.log ?? (() => undefined))(`[cartoon] voice design refused ${JSON.stringify({ status: r.status, why: String(b?.detail?.status ?? b?.detail?.message ?? "").slice(0, 80) })}`);
+  return previews.slice(0, 3).map((p: any) => ({ audio: Buffer.from(String(p.audio_base_64 ?? ""), "base64"), seconds: Number(p.duration_secs) || 0 })).filter((p: any) => p.audio.length > 1000);
 }
 async function trimMp3(mp3: Buffer, seconds: number): Promise<Buffer> {
   const { mkdtemp, writeFile, readFile, rm } = await import("node:fs/promises"), { tmpdir } = await import("node:os"), { join } = await import("node:path");
@@ -215,14 +219,16 @@ export async function makeVoice(sb: SupabaseClient, d: VoiceDeps, u: string, sho
   voicesAsked.set(u, [...asked, now]);
   const sounds = String(raw?.sounds ?? "").replace(/\s+/g, " ").trim().slice(0, VOICE_LIMITS.sounds_max);
   const env = d.env ?? process.env;
-  let description = `A friendly, expressive cartoon voice for a character in an animated comedy: ${m.describe.replace(/\b(baby|child|kid|toddler|little (girl|boy))\b/gi, "small")}.`;
+  const preset = VOICE_PRESETS[Math.max(0, show.cast.findIndex((c) => c.id === m.id)) % VOICE_PRESETS.length];
+  let written: string | null = null;
   try {
-    const out = await askModel(d, { model: env.STUDIO_CARTOON_IDEAS_MODEL || "claude-haiku-5-5", max_tokens: 200, system: VOICE_WRITER, output_config: { format: { type: "json_schema", schema: VOICE_SCHEMA } },
+    const out = await askModel(d, { model: env.STUDIO_CARTOON_IDEAS_MODEL || "claude-haiku-5-5", max_tokens: 600, system: VOICE_WRITER, output_config: { format: { type: "json_schema", schema: VOICE_SCHEMA } },
       messages: [{ role: "user", content: `The character: ${m.describe}${sounds ? `\nHow the person says it should sound: ${sounds}` : ""}` }] }, "cartoon_voice", u, { attempt_ms: 30_000 });
-    const v = String(out?.voice ?? "").replace(/\s+/g, " ").trim(); if (v.length >= 12) description = v.slice(0, 300);
-  } catch { /* the plain description stands */ }
-  const made = await (d.design ?? ((t: string) => designVoices(d, t)))(description);
-  if (!made.length) throw new ShortsError("voice_failed", "No voice came back just now. Try again.", 502, true);
+    const v = String(out?.voice ?? "").replace(/\s+/g, " ").trim(); if (v.length >= 12) written = v.slice(0, 300);
+  } catch (e: any) { (d.log ?? (() => undefined))(`[cartoon] voice description not written ${JSON.stringify({ member: m.id, error: String(e?.message ?? e).slice(0, 120) })}`); }
+  let made: Array<{ audio: Buffer; seconds: number }> = [], description = "";
+  for (const t of [written, preset].filter(Boolean) as string[]) { made = await (d.design ?? ((x: string) => designVoices(d, x)))(t); if (made.length) { description = t; break; } }
+  if (!made.length) throw new ShortsError("voice_failed", "No voice came back just now. Try again, or say how it should sound in other words.", 502, true);
   const stamp = new Date(now).toISOString().replace(/[^0-9]/g, "").slice(0, 14), at = new Date(now).toISOString();
   const options: CastVoice[] = [];
   for (const [i, v] of made.entries()) {
