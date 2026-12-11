@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { PLANS } from "../src/studio.js";
 import { PACK_ENDPOINT, PACK_MAX, clipsCan, quoteClipHookPack } from "../src/studio-clip-hook-run.js";
 import { creditValueFloor } from "../src/studio-pricing.js";
-import { hookPrompt, quickScreen, REFUSALS, HOOK_REALISM, HOOK_KEEP, HOOK_KEEP_TOUCH, isTouch, HOOK_CATALOG, HOOK_KINDS, SURPRISE_KINDS, HOOK_WIDE, isWide, cleanKinds, ideasBrief, sceneOf, SKY_LEAD, SKY_ROTATE, surpriseFor, HOOK_SCENES } from "../src/clip-hook-rules.js";
+import { hookPrompt, quickScreen, REFUSALS, HOOK_REALISM, HOOK_KEEP, HOOK_KEEP_TOUCH, HOOK_TOUCH, isTouch, kindFits, HOOK_CATALOG, HOOK_KINDS, SURPRISE_KINDS, HOOK_WIDE, isWide, cleanKinds, ideasBrief, sceneOf, SKY_LEAD, SKY_ROTATE, surpriseFor, HOOK_SCENES } from "../src/clip-hook-rules.js";
 import { costUsd, credits, requestBody, routeFor, takeUsd, endpointOf } from "../src/clip-studio-engines.js";
 import { cameraSteps, cameraWay, screenApart, cameraSpeeds, fastFrames, shiftTrack, stepsOf, leftOut, refusalOf, blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH, eventSpan, boxMorph, peopleCore, blockShifts, similarityOf, lineOver, similarityOverTake, finishHook, finishGraph, roomProbe } from "../src/clip-hook-finish.js";
 import { facePart, bandPart, HOOK_BRIEF, faceCrop, faceArgs, layBackArgs, HOOK_FACE, FACE_NO_ROOM, ClipHookError, cleanIdeas, clipCant, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, roomsReady, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS, clipTitle, askModel, LOOK_PATIENCE, LOOK_FAILED, HOOK_ENGINE_TWICE, HOOK_OPENING, windowSeconds, openingArgs, clipIdeas, clipFails, clipTriedWhy, cameraKind, HOOK_PAN, HOOK_MOVING_LOOK } from "../src/studio-clip-hook.js";
@@ -474,7 +474,7 @@ test("the catalog: 36 hooks, each of one scene, each written so the server's own
   assert.deepEqual(HOOK_KINDS.filter((k) => sceneOf(k) === "sky"), ["explosion", "meteor", "rocket", "jetpack", "duck", "booster", "ring", "geyser", "giant", "chain", "fireworks", "bats", "dragon", "shower", "whale", "robot", "flyer", "ufo", "beam", "balloons"], "twenty outdoors (owner, Dec 8 2026): his four first, then the sixteen new ones, strongest first by our read");
   // owner, Dec 8 2026, on the sixteen new outdoor hooks: "Yes, open them": Surprise me and the free look choose from all twenty
   assert.deepEqual(SURPRISE_KINDS.filter((k) => sceneOf(k) === "sky"), HOOK_KINDS.filter((k) => sceneOf(k) === "sky"));
-  assert.equal(HOOK_KINDS.filter((k) => sceneOf(k) === "room").length, 16);   // fourteen behind the people, two that happen to a person
+  assert.equal(HOOK_KINDS.filter((k) => sceneOf(k) === "room").length, 14); assert.deepEqual(HOOK_KINDS.filter((k) => sceneOf(k) === "person"), ["sparrow", "plane"]);   // fourteen behind the people; two that happen to a person have their own scene since Dec 10 2026
   for (const h of HOOK_CATALOG) assert.ok(quickScreen(h.how).ok, `${h.kind}: its own wording would be thrown away by the quick screen`);
   assert.deepEqual(cleanKinds(["purple", "nope", "meteor", "purple", 7]), ["purple", "meteor"]);
   assert.deepEqual(cleanKinds(["purple", "meteor"], ["sky"]), ["meteor"]);
@@ -490,7 +490,7 @@ test("the writer's brief: the scene is decided first, each scene lists only its 
   const all = ideasBrief();
   assert.match(all.system, /FIRST decide the scene/); assert.match(all.system, /An outdoor hook is never put on an indoor clip/);
   assert.ok(all.system.indexOf('Kinds for scene "sky"') < all.system.indexOf('kind "jetpack"') && all.system.indexOf('kind "jetpack"') < all.system.indexOf('Kinds for scene "room"') && all.system.indexOf('Kinds for scene "room"') < all.system.indexOf('kind "purple"'));
-  assert.deepEqual(all.schema.properties.scene.enum, ["sky", "room", "none"]); assert.equal(all.schema.properties.ideas.items.properties.kind.enum.length, 36);
+  assert.deepEqual(all.schema.properties.scene.enum, ["sky", "room", "person", "none"], "every hook: the person scene too"); assert.equal(all.schema.properties.ideas.items.properties.kind.enum.length, 36);
   const picks = ideasBrief(["purple", "explosion"]);
   assert.deepEqual(picks.kinds, ["purple", "explosion"]); assert.deepEqual(picks.schema.properties.ideas.items.properties.kind.enum, ["purple", "explosion"]);
   assert.ok(!picks.system.includes('kind "meteor"') && !picks.system.includes('kind "hands"'));
@@ -500,16 +500,20 @@ test("the writer's brief: the scene is decided first, each scene lists only its 
   assert.match(all.system, /It is ONE thing/); assert.match(all.system, /may never move, fall, break, open, switch on or change/); assert.match(all.system, /Never write "glowing"/);
 });
 // ---- hooks that happen TO a person (Dec 10 2026) -------------------------------------------------------------
-test("hooks that happen to a person: two, indoors, made only when picked, and never part of a look nobody picked them for", () => {
+test("hooks that happen to a person: two, of their own scene, made only when picked, and never part of a look nobody picked them for", () => {
   // owner, Dec 10 2026: "do things TO the user / or a person already in a shot", then "Yes, build it"
   const touch = HOOK_CATALOG.filter((h: any) => h.touch);
   assert.deepEqual(touch.map((h) => h.kind), ["sparrow", "plane"]);
-  for (const h of touch as any[]) { assert.equal(h.scene, "room", h.kind); assert.equal(h.picked_only, true, h.kind); assert.ok(quickScreen(h.how).ok, h.kind); }
+  for (const h of touch as any[]) { assert.equal(h.scene, "person", h.kind); assert.equal(h.picked_only, true, h.kind); assert.ok(quickScreen(h.how).ok, h.kind); }
   assert.ok(isTouch("sparrow") && isTouch("plane") && !isTouch("deer") && !isTouch("explosion") && !isTouch("nope"));
   assert.ok(!SURPRISE_KINDS.includes("sparrow" as any) && !SURPRISE_KINDS.includes("plane" as any));
   // the look nobody picked for is word for word what it was: no clip's kept answer is asked again because of these two
   for (const id of ["840402e7-0000-4000-8000-000000000000", "7292fb8b-0000-4000-8000-000000000000"]) { const k = surpriseFor(id); assert.ok(!k.includes("sparrow" as any) && !k.includes("plane" as any)); const b = ideasBrief(k, HOOK_SCENES, { lead: true }).system; assert.doesNotMatch(b, /happen TO one person/); assert.match(b, /anything on or touching the people in the clip, and nothing/); }
-  assert.deepEqual(cleanKinds(["sparrow", "plane"], ["sky"]), [], "a server that cannot finish rooms does not offer them");
+  assert.deepEqual(cleanKinds(["sparrow", "plane"], ["sky"]), [], "only where the scene is offered");
+  assert.deepEqual(cleanKinds(["sparrow", "plane"], ["sky", "person"]), ["sparrow", "plane"], "the person scene needs no room: no people outline, no switch");
+  // an answer the look kept while these two were room hooks (Dec 10 21:12 PT to the person scene) still stands
+  assert.ok(kindFits("sparrow", "person") && kindFits("sparrow", "room") && !kindFits("sparrow", "sky") && !kindFits("sparrow", null));
+  assert.ok(kindFits("purple", "room") && !kindFits("purple", "person") && !kindFits("explosion", "room"));
 });
 test("hooks that happen to a person: the engine is told it happens to the people, in the words the test proved", () => {
   const p = hookPrompt("A small brown sparrow lands on his left shoulder, hops once, and flies off", "room", { touch: true });
@@ -521,33 +525,64 @@ test("hooks that happen to a person: the engine is told it happens to the people
   assert.equal(hookPrompt("Two hands curl around the post", "room", {}), hookPrompt("Two hands curl around the post", "room"));
   assert.match(hookPrompt("Two hands curl around the post", "room", { touch: false }), /behind everyone in the video, and touches nobody/);
 });
-test("hooks that happen to a person: the writer's brief lists them apart, as the only kinds that may touch anyone", () => {
+test("hooks that happen to a person: the writer's brief gives them their own scene, any clip with one adult in clear view", () => {
+  // Dec 10 2026: the owner's MrBeast clips (close people, a racetrack, a car) had no sky and no room, and got nothing;
+  // with this scene the look offered the two hooks on 4 of 6 such clips and still refused a cut and a turning camera
   const only = ideasBrief(["sparrow"]);
-  assert.deepEqual(only.kinds, ["sparrow"]); assert.deepEqual(only.schema.properties.scene.enum, ["sky", "room", "none"]);
-  assert.match(only.system, /Kinds for scene "room" that happen TO one person in the clip \(the only kinds that may touch anyone/);
+  assert.deepEqual(only.kinds, ["sparrow"]); assert.deepEqual(only.schema.properties.scene.enum, ["sky", "person", "none"]);
+  assert.match(only.system, /- scene "person": one adult shows clearly from the chest up \(indoors, outdoors or in a car\) and stays in view/);
+  assert.match(only.system, /Take it when the clip is not "sky" or "room", or when it is but no hooks are listed below for that scene/);
+  assert.match(only.system, /the inside of a car or people filling the frame with only a thin strip around them, unless it is scene "person"/);
+  assert.match(only.system, /Choose only from the list under the scene you found\./); assert.doesNotMatch(only.system, /On this run only the scene "sky" can be made/);
+  assert.match(only.system, /or the free background beside the person's head and shoulder \(scene "person"\)/);
+  assert.match(only.system, /Kinds for scene "person", which happen TO one person in the clip \(the only kinds that may touch anyone/);
   assert.doesNotMatch(only.system, /each happens BEHIND the people/, "no list of hooks behind the people when none was picked");
   assert.match(only.system, /It never crosses or covers a face, it never changes the person, their hair or their clothes/);
+  assert.match(only.system, /Something that comes in comes from outside the picture/, "the rule on how a thing comes in holds for them too");
   assert.match(only.system, /anything on or touching the people in the clip except the kinds listed as happening to one person/);
-  assert.match(only.system, /"on the left shoulder of the man in the brown hoodie"/);
   const both = ideasBrief(["purple", "plane", "meteor"]);
-  assert.ok(both.system.indexOf("each happens BEHIND the people") < both.system.indexOf('kind "purple"') && both.system.indexOf('kind "purple"') < both.system.indexOf("happen TO one person") && both.system.indexOf("happen TO one person") < both.system.indexOf('kind "plane"'));
+  assert.deepEqual(both.schema.properties.scene.enum, ["sky", "room", "person", "none"]);
+  assert.ok(both.system.indexOf("each happens BEHIND the people") < both.system.indexOf('kind "purple"') && both.system.indexOf('kind "purple"') < both.system.indexOf('Kinds for scene "person"') && both.system.indexOf('Kinds for scene "person"') < both.system.indexOf('kind "plane"'));
   assert.equal(both.system.split('kind "plane"').length, 2, "listed once, under its own heading");
+  // no person hook asked about: not a word of the person scene
+  for (const b of [ideasBrief(["purple", "meteor"]), ideasBrief(SURPRISE_KINDS), ideasBrief(HOOK_KINDS, ["sky"])]) { assert.doesNotMatch(b.system, /scene "person"/); assert.ok(!b.schema.properties.scene.enum.includes("person")); }
 });
-test("hooks that happen to a person: the job sends the engine the person's words and finishes the take the room way", async () => {
-  const { sb } = fakeSb(), f = runFakes({ finish: ["ok"] }); f.deps.roomsReady = true;
-  const j: any = JOB(); j.options.clip_hook = { ...j.options.clip_hook, scene: "room", kind: "sparrow", touch: true, event: "A small brown sparrow lands on his left shoulder, hops once, and flies off out of the top of the picture." };
-  const sent: any[] = [], hf = f.hooks.hf; f.hooks.hf = async (path: string, init: any) => { if (init?.method === "POST") sent.push(JSON.parse(init.body)); return hf(path, init); };
-  const seen: any[] = [], fin = f.deps.finish; f.deps.finish = async (b: string, t: string, out: string, o: any, d: any) => { seen.push({ o, d }); return fin(b, t, out); };
-  f.deps.people = async (fr: Uint8Array[], w: number, h: number) => fr.map(() => new Float32Array(w * h));
-  assert.equal(await runClipHookJob(sb, f.deps, j, f.hooks), "done");
-  assert.equal(sent.length, 1); assert.match(JSON.stringify(sent[0]), /It happens to the people in the video themselves, in front of what is behind them/); assert.doesNotMatch(JSON.stringify(sent[0]), /touches nobody/);
-  assert.equal(seen.length, 1); assert.equal(seen[0].o.scene, "room"); assert.equal(seen[0].o.max_share_pct, undefined, "the usual patch limit: it is a small thing");
+test("hooks that happen to a person: the job sends the engine the person's words and finishes over the whole picture, the person included", async () => {
+  // Dec 10 2026: finished the room way (people as filmed) a bird that landed inside MrBeast's outline was erased and the
+  // take passed; finished this way the bird and the airplane stayed whole on both test takes
+  for (const scene of ["person", "room", "sky"]) {   // "room": a look kept while they were room hooks
+    const { sb } = fakeSb(), f = runFakes({ finish: ["ok"] }); f.deps.roomsReady = scene === "room";
+    const j: any = JOB(); j.options.clip_hook = { ...j.options.clip_hook, scene, kind: "sparrow", touch: true, zone: { x0: 0.5, y0: 0.1, x1: 0.9, y1: 0.4 }, event: "A small brown sparrow lands on his left shoulder, hops once, and flies off out of the top of the picture." };
+    const sent: any[] = [], hf = f.hooks.hf; f.hooks.hf = async (path: string, init: any) => { if (init?.method === "POST") sent.push(JSON.parse(init.body)); return hf(path, init); };
+    const seen: any[] = []; f.deps.finish = async (b: string, t: string, out: string, o: any, d: any) => { seen.push({ o, d }); await writeFile(out, "x"); return { ok: true, stats: { patch_peak_pct: 7.4, event_seconds: 1.33 } }; };
+    f.deps.people = async () => { throw new Error("the people's outline is not used"); };
+    assert.equal(await runClipHookJob(sb, f.deps, j, f.hooks), "done", scene);
+    assert.equal(sent.length, 1); assert.match(JSON.stringify(sent[0]), /It happens to the people in the video themselves, in front of what is behind them/); assert.doesNotMatch(JSON.stringify(sent[0]), /touches nobody/);
+    assert.equal(seen.length, 1); assert.equal(seen[0].o.scene, undefined, `${scene}: not the room way`); assert.deepEqual(seen[0].o.zone, HOOK_TOUCH.zone, "the whole picture, not the look's zone");
+    assert.ok(Array.isArray(seen[0].o.speeds), "the camera is measured, as for an outdoor hook"); assert.equal(seen[0].d, undefined);
+  }
   // the same job without the mark is a hook behind everyone, as before
-  const g = runFakes({ finish: ["ok"] }); g.deps.roomsReady = true; g.deps.people = f.deps.people;
+  const g = runFakes({ finish: ["ok"] }); g.deps.roomsReady = true; g.deps.people = async (fr: Uint8Array[], w: number, h: number) => fr.map(() => new Float32Array(w * h));
   const k: any = JOB(); k.options.clip_hook = { ...k.options.clip_hook, scene: "room", kind: "purple", event: "A tall thin purple man strolls across the back of the room and is gone." };
   const sent2: any[] = [], hf2 = g.hooks.hf; g.hooks.hf = async (path: string, init: any) => { if (init?.method === "POST") sent2.push(JSON.parse(init.body)); return hf2(path, init); };
+  const seen2: any[] = [], fin2 = g.deps.finish; g.deps.finish = async (b: string, t: string, out: string, o: any, d: any) => { seen2.push(o); return fin2(b, t, out); };
   assert.equal(await runClipHookJob(fakeSb().sb, g.deps, k, g.hooks), "done");
-  assert.match(JSON.stringify(sent2[0]), /behind everyone in the video, and touches nobody/);
+  assert.match(JSON.stringify(sent2[0]), /behind everyone in the video, and touches nobody/); assert.equal(seen2[0].scene, "room");
+});
+test("hooks that happen to a person: a take where it shows for under 0.8 s is refused, a second take is asked for, and two such takes charge nothing", async () => {
+  const mk = (secs: number[]) => { const { sb, log } = fakeSb(), f = runFakes({ finish: [] }); let n = 0;
+    f.deps.finish = async (_b: string, _t: string, out: string) => { await writeFile(out, "x"); return { ok: true, stats: { patch_peak_pct: 5.3, event_seconds: secs[n++] } }; };
+    const j: any = JOB(); j.options.clip_hook = { ...j.options.clip_hook, scene: "person", kind: "sparrow", touch: true, event: "A small brown sparrow lands on his left shoulder, hops once, and flies off out of the top of the picture." };
+    return { sb, log, f, j }; };
+  const a = mk([0.13, 1.33]);
+  assert.equal(await runClipHookJob(a.sb, a.f.deps, a.j, a.f.hooks), "done");
+  assert.equal(a.f.calls.hf.filter((c: string) => c.startsWith("POST")).length, 2, "the 0.13 s take is refused, a second one made");
+  const b = mk([0.13, 0.5]);
+  assert.equal(await runClipHookJob(b.sb, b.f.deps, b.j, b.f.hooks), "failed");
+  assert.deepEqual(b.f.calls.fail.map((x: any) => x.code), ["hook_take_rejected"]);
+  // every other hook keeps its short events (the owner's Sparks on a face cam showed for 0.5 s and was good)
+  const c = mk([0.5]); c.j.options.clip_hook = { ...c.j.options.clip_hook, scene: "sky", kind: "explosion", touch: undefined, event: "Far away on a distant rooftop a fireball erupts and turns into black smoke." };
+  assert.equal(await runClipHookJob(c.sb, c.f.deps, c.j, c.f.hooks), "done");
 });
 test("Surprise me never makes the five hooks the owner turned down; a person can still pick them", () => {
   // owner, Dec 7 2026: plain shadow "looks normal", giant hand "sucks", demon and dinosaur "not believable", balls "no good";
@@ -657,11 +692,12 @@ test("the writer's answer: an idea is kept only if its hook belongs to the scene
   assert.equal(cleanIdeas({ scene: "room", why: "a room", zone, ideas: [idea("meteor")] }).candidate, false);
 });
 test("rooms are offered only when the server can finish them AND the switch is on", () => {
-  assert.deepEqual(clipHookScenes({}), ["sky"]);
-  assert.deepEqual(clipHookScenes({ STUDIO_CLIP_HOOK_ROOMS: "true" }), ["sky"], "the switch alone is not enough: the server must have proven it can finish a room hook");
-  assert.deepEqual(clipHookScenes({ STUDIO_CLIP_HOOK_ROOMS: "true" }, true), ["sky", "room"]);
-  assert.deepEqual(clipHookScenes({}, true), ["sky"]);
-  assert.deepEqual(clipHookKinds({}), ["explosion", "meteor", "rocket", "jetpack", "duck", "booster", "ring", "geyser", "giant", "chain", "fireworks", "bats", "dragon", "shower", "whale", "robot", "flyer", "ufo", "beam", "balloons"]);
+  // "person" needs neither the switch nor the people's outline: it is finished the outdoor way
+  assert.deepEqual(clipHookScenes({}), ["sky", "person"]);
+  assert.deepEqual(clipHookScenes({ STUDIO_CLIP_HOOK_ROOMS: "true" }), ["sky", "person"], "the switch alone is not enough: the server must have proven it can finish a room hook");
+  assert.deepEqual(clipHookScenes({ STUDIO_CLIP_HOOK_ROOMS: "true" }, true), ["sky", "room", "person"]);
+  assert.deepEqual(clipHookScenes({}, true), ["sky", "person"]);
+  assert.deepEqual(clipHookKinds({}).filter((k) => sceneOf(k) !== "person"), ["explosion", "meteor", "rocket", "jetpack", "duck", "booster", "ring", "geyser", "giant", "chain", "fireworks", "bats", "dragon", "shower", "whale", "robot", "flyer", "ufo", "beam", "balloons"]);
   assert.equal(clipHookKinds({ STUDIO_CLIP_HOOK_ROOMS: "true" }, true).length, 36);
 });
 

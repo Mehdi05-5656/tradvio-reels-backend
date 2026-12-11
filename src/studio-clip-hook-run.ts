@@ -19,7 +19,7 @@
 // What a person does not pay for is carried by the price of the hooks that are made (clip-studio-engines.ts).
 import type { Express } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { cleanKinds, isTouch, isWide, sceneOf, type HookKind, type HookScene } from "./clip-hook-rules.js";
+import { cleanKinds, isTouch, isWide, kindFits, sceneOf, type HookKind, type HookScene } from "./clip-hook-rules.js";
 import { costUsd, credits as hookCredits, routeFor } from "./clip-studio-engines.js";
 import { RecastError } from "./studio-recast.js";
 import { creditValueFloor, type PlanLike } from "./studio-pricing.js";
@@ -183,7 +183,7 @@ export function chooseEvent(p: Pick<Pack, "mode" | "kind" | "kinds" | "event" | 
   // (ideas kept before hooks had kinds: explosion, meteor, rocket, in that order)
   const OLD: HookKind[] = ["explosion", "meteor", "rocket"];
   const picks = p.mode === "kind" ? (p.kinds?.length ? p.kinds : p.kind ? [p.kind] : []) : null;
-  const fit = ideas.ideas.map((i, k) => ({ ...i, kind: i.kind ?? OLD[k] })).filter((i) => !!i.kind && sceneOf(i.kind) === scene && (!picks || picks.includes(i.kind!)));
+  const fit = ideas.ideas.map((i, k) => ({ ...i, kind: i.kind ?? OLD[k] })).filter((i) => !!i.kind && kindFits(i.kind, scene) && (!picks || picks.includes(i.kind!)));
   if (!fit.length) return null;
   const n = (k: HookKind) => used.filter((x) => x === k).length;
   const i = [...fit].sort((a, b) => n(a.kind!) - n(b.kind!))[0]; // (a stable sort: ties keep the writer's order, its best fit first)

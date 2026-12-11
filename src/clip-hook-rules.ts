@@ -23,7 +23,9 @@ export const HOOK_KEEP = "Keep everything else exactly the same: every person's 
 // (docs/clipping-studio/HOOKS_IN_RUN.md sections 15 to 20). THE BAND he judges by: something this camera could really
 // have filmed, the right size, in the right place for the setting, sly, and wrong enough to make you watch again.
 // The app shows the same list (tradvio-reels-v2: src/pages/studio/clip-hook-catalog.ts); the order is his verdicts.
-export const HOOK_SCENES = ["sky", "room"] as const;
+// "person" (Dec 10 2026, owner: "Yes, build both"): the scene of the hooks that happen TO one person. It needs no sky
+// and no room, only one adult in clear view: it is how a clip of close people outdoors or in a car gets a hook.
+export const HOOK_SCENES = ["sky", "room", "person"] as const;
 export type HookScene = (typeof HOOK_SCENES)[number];
 export type HookEntry = { kind: string; scene: HookScene; name: string; /** what the writer is told: what it is, what the picture must hold for it, how it ends */ how: string;
   /** true = made only when a person picks it, never by "Surprise me": the owner turned these down in the test rounds
@@ -78,9 +80,10 @@ export const HOOK_CATALOG = [
   { kind: "balls", scene: "room", name: "Ball drop", how: "hundreds of bright orange ping-pong balls pour down from above the top of the picture behind the people and bounce out of sight below.", picked_only: true, wide: true },
   { kind: "trex", scene: "room", name: "Dinosaur", how: "on the wall behind the people, the big dark flat shadow of a tyrannosaurus with tiny arms stomps across the wall, its jaws opening and closing. Needs a lit stretch of plain wall behind them.", picked_only: true, wide: true },
   { kind: "shadow", scene: "room", name: "Shadow", how: "on the wall behind the people, the tall dark shadow of an unseen person walks across the wall, as if someone passed in front of a light off camera. Needs a lit stretch of plain wall behind them.", picked_only: true, wide: true },
-  // the two hooks that happen TO a person (touch): made only when picked until the owner has judged them on more clips
-  { kind: "sparrow", scene: "room", name: "Bird on the shoulder", how: "a small brown sparrow flies in from the edge of the picture, lands on one person's shoulder (name whose, and which shoulder), hops once, and flies off out of the top of the picture. Needs a person whose shoulder shows clearly, with free background beside or above it for the bird to come in through.", picked_only: true, touch: true },
-  { kind: "plane", scene: "room", name: "Paper airplane", how: "a folded white paper airplane glides in from the edge of the picture, bumps softly against the side of one person's head, cap or hood (name whose), and drops straight down out of the bottom of the picture. It comes from the side, never at a face. Needs a person whose head shows clearly, with free background beside it for the airplane to come in through.", picked_only: true, touch: true },
+  // the two hooks that happen TO a person (touch): scene "person" (any clip where one adult shows clearly, indoors,
+  // outdoors or in a car); made only when picked until the owner has judged them on more clips
+  { kind: "sparrow", scene: "person", name: "Bird on the shoulder", how: "a small brown sparrow flies in from the edge of the picture, lands on one person's shoulder (name whose, and which shoulder), hops once, and flies off out of the top of the picture. Needs a person whose shoulder shows clearly, with free background beside or above it for the bird to come in through.", picked_only: true, touch: true },
+  { kind: "plane", scene: "person", name: "Paper airplane", how: "a folded white paper airplane glides in from the edge of the picture, bumps softly against the side of one person's head, cap or hood (name whose), and drops straight down out of the bottom of the picture. It comes from the side, never at a face. Needs a person whose head shows clearly, with free background beside it for the airplane to come in through.", picked_only: true, touch: true },
 ] as const satisfies readonly HookEntry[];
 export type HookKind = (typeof HOOK_CATALOG)[number]["kind"];
 /** Every kind there is, in the catalog's order. */
@@ -90,6 +93,14 @@ export const HOOK_WIDE = { max_share_pct: 55, max_mean_pct: 35 };
 export const isWide = (kind: unknown): boolean => !!(hookEntry(kind) as HookEntry | undefined)?.wide;
 /** Does this hook happen to a person in the clip (not behind everyone)? */
 export const isTouch = (kind: unknown): boolean => !!(hookEntry(kind) as HookEntry | undefined)?.touch;
+/** Can a hook of this kind be made on a clip the look called `scene`? A kind of that scene can. So can a hook on a
+ *  person under "room": from Dec 10 21:12 PT until the "person" scene, these two were room hooks, and the answers the
+ *  look kept then (a room clip, Bird on the shoulder) still stand. */
+export const kindFits = (kind: unknown, scene: HookScene | null | undefined): boolean => !!scene && (sceneOf(kind) === scene || (isTouch(kind) && scene === "room"));
+/** A hook on a person: the patch may cover the person where the thing touches them (finished the outdoor way, over the
+ *  whole picture, as in the tests of Dec 10 2026), and a take where it shows for less than this is refused: finished the
+ *  room way, a bird inside the person's outline was erased and the take still passed with 0.13 s of it to see. */
+export const HOOK_TOUCH = { min_event_s: 0.8, zone: { x0: 0, y0: 0, x1: 1, y1: 1 } };
 /** The hooks "Surprise me" chooses among: every hook but the ones made only when picked. */
 export const SURPRISE_KINDS = (HOOK_CATALOG as readonly HookEntry[]).filter((h) => !h.picked_only).map((h) => h.kind) as readonly HookKind[];
 const BY_KIND = new Map<string, HookEntry>(HOOK_CATALOG.map((h) => [h.kind, h]));
@@ -211,8 +222,9 @@ export const HOOK_SCREEN_SCHEMA = { type: "object", additionalProperties: false,
  *  that scene, and cleanIdeas (studio-clip-hook.ts) drops any idea whose hook is of another scene. */
 export function ideasBrief(kinds: readonly HookKind[] = HOOK_KINDS, scenes: readonly HookScene[] = HOOK_SCENES, o: { /** the free look and "Surprise me" (surpriseFor): the outdoor list is in two groups, one of the owner's four leads */ lead?: boolean; /** what the camera does in the opening, when it was measured and is not simply steady (studio-clip-hook.ts cameraKind) */ camera?: HookCamera | null } = {}): { system: string; schema: Record<string, any>; kinds: HookKind[] } {
   const allowed = cleanKinds(kinds as unknown[], scenes), sky = allowed.filter((k) => sceneOf(k) === "sky"), room = allowed.filter((k) => sceneOf(k) === "room");
-  // room hooks are of two sorts: behind everyone (all of them until Dec 10 2026), and the ones that happen to a person
-  const behind = room.filter((k) => !isTouch(k)), onPerson = room.filter((k) => isTouch(k));
+  // room hooks happen behind everyone; the hooks that happen TO a person have their own scene ("person"), and every
+  // line about them below is written only when one of them is asked about, so no other brief changes
+  const behind = room, onPerson = allowed.filter((k) => sceneOf(k) === "person"), inner = room.length > 0 || onPerson.length > 0;
   const list = (ks: HookKind[]) => ks.map((k) => `- kind "${k}" (${hookEntry(k)!.name}): ${hookEntry(k)!.how}`).join("\n");
   const first = sky.filter((k) => SKY_LEAD.includes(k)), more = sky.filter((k) => !SKY_LEAD.includes(k)), grouped = !!o.lead && first.length > 0 && more.length > 0;
   const skyList = grouped ? `FIRST GROUP. Your first hook is the one of these that fits this picture best:
@@ -250,12 +262,13 @@ FIRST decide the scene. Look at all the stills.
 ${cameraRule}
 - scene "sky": outdoors, with open sky or real distance (a skyline, a horizon, far buildings, far hills, or open sky) that stays in view across all the stills and takes up at least about a fifth of the picture. A plain dark night sky outdoors counts, even with nothing else in it. Buildings on the same street as the people are near, not distance: when near buildings and people fill the picture and the open sky is only a thin strip or a patch between them, the scene is "none".
 ${room.length ? `- scene "room": indoors, in a real room (a home, an office, a studio, a shop, a hall), where the background behind the people (walls, glass, doors, furniture, the back of the room) stays in view across all the stills and takes up at least about a sixth of the picture.
-` : ""}- scene "none": anything else. A screen recording that is not a game's world (a desktop, a web page, a board, a map, a menu) or a split screen; the inside of a car; people filling the frame with only a thin strip around them; a view that changes completely between the stills (a cut, or a hard pan); a camera that pans or walks away from its view (see above); a real picture shown small as a band between blurred or black bars, taking up less than about half of the frame (a hook there is too small to see).
-${room.length ? "An outdoor hook is never put on an indoor clip, and an indoor hook never on an outdoor clip. Choose only from the list under the scene you found." : 'On this run only the scene "sky" can be made: a clip that is indoors is scene "none".'}
+` : ""}${onPerson.length ? `- scene "person": one adult shows clearly from the chest up (indoors, outdoors or in a car) and stays in view, about the same size and in the same place, across all the stills, with free background beside or above their head and shoulder. Take it when the clip is not "sky" or "room", or when it is but no hooks are listed below for that scene. Only the kinds listed under scene "person" are used there.
+` : ""}- scene "none": anything else. A screen recording that is not a game's world (a desktop, a web page, a board, a map, a menu) or a split screen; ${onPerson.length ? 'the inside of a car or people filling the frame with only a thin strip around them, unless it is scene "person";' : "the inside of a car; people filling the frame with only a thin strip around them;"} a view that changes completely between the stills (a cut, or a hard pan); a camera that pans or walks away from its view (see above); a real picture shown small as a band between blurred or black bars, taking up less than about half of the frame (a hook there is too small to see).
+${room.length ? "An outdoor hook is never put on an indoor clip, and an indoor hook never on an outdoor clip. Choose only from the list under the scene you found." : onPerson.length ? "Choose only from the list under the scene you found." : 'On this run only the scene "sky" can be made: a clip that is indoors is scene "none".'}
 
 Say why in one short sentence.
 
-Then give the zone: the part of the picture where that sky or distance is${cam?.kind === "pans" ? " in every still" : ""}${room.length ? ' (scene "sky"), or where the free background of the room is (scene "room")' : ""}, as fractions of the width and height (x0, y0 = top left; x1, y1 = bottom right).
+Then give the zone: the part of the picture where that sky or distance is${cam?.kind === "pans" ? " in every still" : ""}${room.length ? ' (scene "sky"), or where the free background of the room is (scene "room")' : ""}${onPerson.length ? `${room.length ? "," : ' (scene "sky"),'} or the free background beside the person's head and shoulder (scene "person")` : ""}, as fractions of the width and height (x0, y0 = top left; x1, y1 = bottom right).
 
 Then write up to three hooks, each a different kind from the list for that scene, best fit first, each fitted to this exact picture and its light. Each list is in order, the hooks that work best first: when several fit this picture equally well, take the ones higher up.${sky.length ? `
 
@@ -265,7 +278,7 @@ ${skyList}` : ""}${behind.length ? `
 Kinds for scene "room" (each happens BEHIND the people, never on them, never between them and the camera, and is the size it would really be at that spot):
 ${list(behind)}` : ""}${onPerson.length ? `
 
-Kinds for scene "room" that happen TO one person in the clip (the only kinds that may touch anyone: one small, harmless thing comes in from outside the picture, touches one adult lightly from the side or from above, and leaves. It never crosses or covers a face, it never changes the person, their hair or their clothes, and it is the size it would really be):
+Kinds for scene "person", which happen TO one person in the clip (the only kinds that may touch anyone: one small, harmless thing comes in from outside the picture, touches one adult lightly from the side or from above, and leaves. It never crosses or covers a face, it never changes the person, their hair or their clothes, and it is the size it would really be):
 ${list(onPerson)}` : ""}
 
 Leave a kind out when the picture does not hold what it needs (it says what it needs). If no kind on the list fits, give no hooks.
@@ -274,8 +287,8 @@ Rules for every hook:
 - One or two plain sentences: what it is, where exactly it happens (name a real thing you can see: "behind the tall grey tower on the left"${room.length ? ', "around the wooden post behind his right shoulder", "on the pale wall above the sofa"' : ""}${onPerson.length ? ', "on the left shoulder of the man in the brown hoodie"' : ""}), how it moves, and how it ENDS.${panRule}
 - Keep it clear of anything that sits on the screen and not in the scene: a chat column, words, a counter, a logo, a small inset picture. Never behind or beside those; place it in clear sky or clear background away from them.
 - It is ONE thing. Never two things at once (a man and something he leads, a creature and its shadow).
-- It must be over by two and a half seconds, and the picture must then look exactly as it did before, because the real video takes over at three seconds.${room.length ? " A thing that is really in the picture (a plant, a door, a lamp, a frame, a screen) may never move, fall, break, open, switch on or change: only something that comes in and goes out again." : ""}
-${room.length ? `- Something that comes in comes from outside the picture, from behind a hard edge (a post, a door frame, a sofa back, the edge of the picture) or out of the dark. Never from behind a plant or anything soft.
+- It must be over by two and a half seconds, and the picture must then look exactly as it did before, because the real video takes over at three seconds.${inner ? " A thing that is really in the picture (a plant, a door, a lamp, a frame, a screen) may never move, fall, break, open, switch on or change: only something that comes in and goes out again." : ""}
+${inner ? `- Something that comes in comes from outside the picture, from behind a hard edge (a post, a door frame, a sofa back, the edge of the picture) or out of the dark. Never from behind a plant or anything soft.
 ` : ""}- Never write "glowing", "giant" (except for the kinds named so), "tiny", "faint", "subtle" or "brief".
 - Any person or figure that appears is an adult, a stranger, never a child, and looks like nobody in particular. Do not name a character from a film, game or cartoon.
 
@@ -283,7 +296,7 @@ Never: anyone hurt, weapons aimed at people, anything sexual or humiliating, rea
 
 Titles are two to four words, plain. The sound is a short phrase describing the event's sound as it would be heard from where the camera is.`;
   const schema = { type: "object", additionalProperties: false, required: ["scene", "why", "zone", "ideas"], properties: {
-    scene: { type: "string", enum: room.length ? ["sky", "room", "none"] : ["sky", "none"] }, why: { type: "string" },
+    scene: { type: "string", enum: ["sky", ...(room.length ? ["room"] : []), ...(onPerson.length ? ["person"] : []), "none"] }, why: { type: "string" },
     zone: { type: "object", additionalProperties: false, required: ["x0", "y0", "x1", "y1"], properties: { x0: { type: "number" }, y0: { type: "number" }, x1: { type: "number" }, y1: { type: "number" } } },
     ideas: { type: "array", items: { type: "object", additionalProperties: false, required: ["kind", "title", "event", "sound"], properties: { kind: { type: "string", enum: allowed.length ? allowed : [...HOOK_KINDS] }, title: { type: "string" }, event: { type: "string" }, sound: { type: "string" } } } } } };
   return { system, schema, kinds: allowed };

@@ -38,7 +38,7 @@ import { finishHook, roomProbe, cameraOf, type FinishResult, type People, type Z
 // the checks run in a worker thread of their own: on the server's thread they froze every request (Dec 8-10 2026)
 import { finishHookOff, cameraOfOff, roomProbeOff } from "./clip-hook-thread.js";
 import { peopleOutline } from "./clip-hook-people.js";
-import { HOOK_KINDS, HOOK_SCENES, HOOK_WIDE, isTouch, isWide, surpriseFor, HOOK_SCREEN_SCHEMA, HOOK_SCREEN_SYSTEM, REFUSALS, cleanKinds, hookPrompt, ideasBrief, quickScreen, sceneOf, type HookCamera, type HookKind, type HookScene } from "./clip-hook-rules.js";
+import { HOOK_KINDS, HOOK_SCENES, HOOK_TOUCH, HOOK_WIDE, isTouch, isWide, kindFits, surpriseFor, HOOK_SCREEN_SCHEMA, HOOK_SCREEN_SYSTEM, REFUSALS, cleanKinds, hookPrompt, ideasBrief, quickScreen, sceneOf, type HookCamera, type HookKind, type HookScene } from "./clip-hook-rules.js";
 import { costUsd, credits as hookCredits, endpointOf, minutesOf, requestBody, routeFor, takeUsd } from "./clip-studio-engines.js";
 
 type Env = Record<string, string | undefined>;
@@ -49,7 +49,7 @@ export const clipHooksOpen = (env: Env = process.env) => clipHooksEnabled(env) &
 /** The scenes hooks can be made for: sky always; rooms only when they are switched on (STUDIO_CLIP_HOOK_ROOMS) AND this
  *  server has proven it can finish them (`roomsReady` below; say so with the second argument). The app shows only the
  *  hooks of these scenes. */
-export const clipHookScenes = (env: Env = process.env, ready: boolean = false): HookScene[] => HOOK_SCENES.filter((s) => s === "sky" || (ready && on(env.STUDIO_CLIP_HOOK_ROOMS)));
+export const clipHookScenes = (env: Env = process.env, ready: boolean = false): HookScene[] => HOOK_SCENES.filter((s) => s === "sky" || s === "person" || (ready && on(env.STUDIO_CLIP_HOOK_ROOMS)));
 /** The hooks that can be chosen right now, in the catalog's order. */
 export const clipHookKinds = (env: Env = process.env, ready: boolean = false): HookKind[] => cleanKinds([...HOOK_KINDS], clipHookScenes(env, ready));
 export const HOOK_ENDPOINT = "clone8/clip-hook";
@@ -161,6 +161,9 @@ type Clip = { asset: { id: string; name: string | null; probe: any; collection_i
 // and 1218 wide both came back "Generation failed" in ten seconds), finishes the take on it the room way, and lays
 // the finished rectangle back over the whole opening. The game part is never sent anywhere and never changes.
 export const FACE_NO_ROOM = "The camera part of this split screen shows no room to put a hook in.";
+/** The hooks that happen to a person are not made on a split screen's camera part yet: said before anything is asked
+ *  (the job would make them on the whole split picture, which nobody has tried). */
+export const FACE_NO_PERSON = "Hooks on a person cannot be made on a split screen's camera yet.";
 /** Which writing of the look's brief an answer was given under. 2 (Dec 10 2026): a game's picture is judged like a
  *  filmed one. A kept "no" from an older brief may have been a "no" for being a game: it is asked again, once. */
 export const HOOK_BRIEF = 2;
@@ -288,10 +291,10 @@ const clampZone = (z: any): Zone | null => {
  *  found, so an outdoor hook can never land on an indoor clip or the other way round, whatever the model wrote.
  *  (Answers kept before the scene existed carry `candidate` only: those were all open-sky clips.) */
 export function cleanIdeas(raw: any, scenes: readonly HookScene[] = HOOK_SCENES): Ideas {
-  const said = raw?.scene === "sky" || raw?.scene === "room" ? (raw.scene as HookScene) : raw?.scene == null && raw?.candidate ? "sky" : null;
+  const said = raw?.scene === "sky" || raw?.scene === "room" || raw?.scene === "person" ? (raw.scene as HookScene) : raw?.scene == null && raw?.candidate ? "sky" : null;
   const scene = said && scenes.includes(said) ? said : null;
   const ideas: Idea[] = (Array.isArray(raw?.ideas) ? raw.ideas : []).map((i: any) => ({ title: text(i?.title, 40), event: text(i?.event, HOOK_LIMITS.event_max), sound: text(i?.sound, 120), ...((HOOK_KINDS as readonly string[]).includes(i?.kind) ? { kind: i.kind as HookKind } : {}) }))
-    .filter((i: Idea) => i.title && i.event.length >= HOOK_LIMITS.event_min && quickScreen(i.event).ok && (!i.kind || sceneOf(i.kind) === scene)).slice(0, 3);
+    .filter((i: Idea) => i.title && i.event.length >= HOOK_LIMITS.event_min && quickScreen(i.event).ok && (!i.kind || kindFits(i.kind, scene))).slice(0, 3);
   const zone = clampZone(raw?.zone), candidate = !!scene && !!zone && ideas.length > 0;
   return { candidate, why: text(raw?.why, 200), zone: candidate ? zone : null, ideas: candidate ? ideas : [], scene: candidate ? scene : null };
 }
@@ -333,6 +336,7 @@ export async function clipIdeas(sb: SupabaseClient, deps: HookDeps, u: string, a
   // a person's picks are asked about as they are; with none, this clip's own list (the owner's four and a handful of
   // the other outdoor hooks that differs from clip to clip: surpriseFor)
   const picked = o.kinds ? cleanKinds([...o.kinds], scenes) : [], briefFor = (camera: HookCamera | null) => (picked.length ? ideasBrief(picked, scenes, { camera }) : ideasBrief(surpriseFor(clip.asset.id, scenes), scenes, { lead: true, camera }));
+  if (stacked && face && picked.length && picked.every((k) => isTouch(k))) return { candidate: false, why: FACE_NO_PERSON, zone: null, ideas: [], scene: null };
   const key = ideasKey(u, clip.asset.id, briefFor(null).kinds);
   // A kept "no" from before the camera was measured (Dec 10 2026) may have been a "no" for a pan the finishing can now
   // follow: it is asked again, once (the new answer says the camera was measured). A kept "yes" stays.
@@ -496,7 +500,9 @@ export async function makeHook(sb: SupabaseClient, deps: HookDeps, c: MakeCtx): 
   try {
     if (!o?.asset_id || !o.event) throw new ClipHookError("hook_bad_request", "The hook's request is incomplete");
     // a room hook needs a server that can finish one (the switch, the people's outline, its ffmpeg): said here, before anything is spent
-    const room = (o.scene ?? "sky") === "room";
+    // A hook on a person is never finished the room way, whatever scene its look said (before the "person" scene these
+    // two were room hooks): the room way keeps people as filmed and erased a bird that landed inside the person.
+    const touch = !!o.touch || isTouch((o as any).kind), room = (o.scene ?? "sky") === "room" && !touch;
     if (room && !(await roomsReady(deps, env))) throw new ClipHookError("hook_take_rejected", "Indoor hooks cannot be finished yet");
     const clip = await loadClip(sb, u, o.asset_id), p = clip.project, comp = clip.comp;
     const fetchTo = async (c: CompositionDoc, mid: string, file: string) => { const f = fileOf(p as any, c, mid); const dl = await sb.storage.from(f.bucket).download(f.key); if (dl.error || !dl.data) throw new RecastError("recast_source_gone", `could not read ${mid}`, true); await writeFile(file, Buffer.from(await dl.data.arrayBuffer())); };
@@ -544,7 +550,7 @@ export async function makeHook(sb: SupabaseClient, deps: HookDeps, c: MakeCtx): 
         const up = await sb.storage.from("studio-outputs").upload(key, await readFile(baseFile), { contentType: "video/mp4", upsert: true }); if (up.error) throw up.error;
         const signed = await sb.storage.from("studio-outputs").createSignedUrl(key, 8 * 3600); if (signed.error || !signed.data?.signedUrl) throw new RecastError("recast_source_gone", "could not sign the clip's opening", true);
         await renew({ stage: "making", message: attempt === 1 ? "Making the hook" : "Making it once more", attempt, request: null });
-        const r = await h.hf(`/${endpointOf("hook")}`, { method: "POST", body: JSON.stringify(requestBody("hook", signed.data.signedUrl, hookPrompt(o.event, o.scene ?? "sky", { touch: !!o.touch }))), idempotency: `${c.idem}-hook-${attempt}` });
+        const r = await h.hf(`/${endpointOf("hook")}`, { method: "POST", body: JSON.stringify(requestBody("hook", signed.data.signedUrl, hookPrompt(o.event, o.scene ?? "sky", { touch }))), idempotency: `${c.idem}-hook-${attempt}` });
         if (![200, 201, 202].includes(r.status) || !r.body?.request_id) throw new RecastError("recast_rejected", `engine ${r.status}: ${JSON.stringify(r.body).slice(0, 200)}`);
         await renew({ request: String(r.body.request_id), attempt, submitted_at: Date.now() });
       }
@@ -596,8 +602,10 @@ export async function makeHook(sb: SupabaseClient, deps: HookDeps, c: MakeCtx): 
         ? await (deps.finish ? deps.finish(baseFile, take, opening, { seconds: S, scene: "room", ...(o.wide ? HOOK_WIDE : {}) }, { people: peopleOf(deps) })
           : deps.people ? finishHook(baseFile, take, opening, { seconds: S, scene: "room", ...(o.wide ? HOOK_WIDE : {}) }, { people: deps.people })
           : finishHookOff(baseFile, take, opening, { seconds: S, scene: "room", ...(o.wide ? HOOK_WIDE : {}) }))
-        : await (deps.finish ?? finishHookOff)(baseFile, take, opening, { seconds: S, zone: o.zone ?? null, speeds: cam?.speeds ?? null });
-      log(`[clip-hook] finish ${JSON.stringify({ job: c.job_id, clip: o.asset_id, attempt, ...fin })}`);
+        : await (deps.finish ?? finishHookOff)(baseFile, take, opening, { seconds: S, zone: touch ? HOOK_TOUCH.zone : o.zone ?? null, speeds: cam?.speeds ?? null });
+      // a hook on a person that is there for only a moment is not a hook: refused, and a second take is asked for
+      if (touch && fin.ok && !((Number((fin.stats as any)?.event_seconds) || 0) >= HOOK_TOUCH.min_event_s)) fin = { ok: false, reason: "faint", stats: fin.stats };
+      log(`[clip-hook] finish ${JSON.stringify({ job: c.job_id, clip: o.asset_id, attempt, ...(touch ? { touch: true } : {}), ...fin })}`);
       if (fin.ok) break;
       if (attempt < HOOK_LIMITS.tries) await renew({ request: null, attempt: attempt + 1, rejected: [...(st.rejected ?? []), (fin as any).reason] });
     }
