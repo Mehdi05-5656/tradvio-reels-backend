@@ -88,7 +88,7 @@ export async function clipsCan(sb: SupabaseClient, u: string, ids: unknown, o: {
   if (!list.length) return out;
   const [a, p] = await Promise.all([
     sb.from("studio_assets").select("id,kind,status,object_key,probe").eq("user_id", u).in("id", list),
-    sb.from("studio_projects").select("asset_id,source_key,source_expires_at").eq("user_id", u).in("asset_id", list)]);
+    sb.from("studio_projects").select("asset_id,source_key,source_expires_at,layout:doc->layout").eq("user_id", u).in("asset_id", list)]);
   if (a.error) throw a.error; if (p.error) throw p.error;
   const assets = new Map((a.data ?? []).map((r: any) => [r.id, r])), projects = new Map((p.data ?? []).map((r: any) => [r.asset_id, r]));
   // a clip tried and failed twice in the last 24 hours is set aside until tomorrow (said on its tile, before anything is asked or paid)

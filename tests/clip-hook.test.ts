@@ -10,7 +10,7 @@ import { creditValueFloor } from "../src/studio-pricing.js";
 import { hookPrompt, quickScreen, REFUSALS, HOOK_REALISM, HOOK_KEEP, HOOK_CATALOG, HOOK_KINDS, SURPRISE_KINDS, HOOK_WIDE, isWide, cleanKinds, ideasBrief, sceneOf, SKY_LEAD, SKY_ROTATE, surpriseFor, HOOK_SCENES } from "../src/clip-hook-rules.js";
 import { costUsd, credits, requestBody, routeFor, takeUsd, endpointOf } from "../src/clip-studio-engines.js";
 import { cameraSteps, cameraWay, screenApart, cameraSpeeds, fastFrames, shiftTrack, stepsOf, leftOut, refusalOf, blur, bestOffset, findShift, fitGain, components, strongestTrack, softPatch, FINISH, eventSpan, boxMorph, peopleCore, blockShifts, similarityOf, lineOver, similarityOverTake, finishHook, finishGraph, roomProbe } from "../src/clip-hook-finish.js";
-import { ClipHookError, cleanIdeas, clipCant, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, roomsReady, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS, clipTitle, askModel, LOOK_PATIENCE, LOOK_FAILED, HOOK_ENGINE_TWICE, HOOK_OPENING, windowSeconds, openingArgs, clipIdeas, clipFails, clipTriedWhy, cameraKind, HOOK_PAN, HOOK_MOVING_LOOK } from "../src/studio-clip-hook.js";
+import { facePart, faceCrop, faceArgs, layBackArgs, HOOK_FACE, FACE_NO_ROOM, ClipHookError, cleanIdeas, clipCant, clipHookKinds, clipHookScenes, clipHooksEnabled, clipHooksOpen, loadClip, quoteClipHook, roomsReady, runClipHookJob, screenEvent, sendSize, withHook, HOOK_LIMITS, clipTitle, askModel, LOOK_PATIENCE, LOOK_FAILED, HOOK_ENGINE_TWICE, HOOK_OPENING, windowSeconds, openingArgs, clipIdeas, clipFails, clipTriedWhy, cameraKind, HOOK_PAN, HOOK_MOVING_LOOK } from "../src/studio-clip-hook.js";
 
 const ENV = { STUDIO_CLIP_HOOKS_ENABLED: "true", HIGGSFIELD_API_KEY: "k", ANTHROPIC_API_KEY: "k" };
 
@@ -879,5 +879,107 @@ test("the free look measures the camera: a pan is told to the writer as a fact, 
   const again = await clipIdeas(store(none).sb, deps, UID, AID, { run: true }); assert.equal(n, 1); assert.equal(again.candidate, true);
   const since = await clipIdeas(store({ ...none, cam: { said: "pans", travel: [0.9, 0], fast_frames: 0 } }).sb, deps, UID, AID, { run: true }); assert.equal(n, 1, "not asked"); assert.equal(since.candidate, false);
   const yes = await clipIdeas(store({ ...sky, candidate: true }).sb, deps, UID, AID, { run: true }); assert.equal(n, 1, "not asked"); assert.equal(yes.candidate, true);
+});
+
+// ---- the face cam part of a split-screen clip (Dec 10 2026; docs/clipping-studio/STATUS.md, "Hooks on gameplay clips") ----
+const STACKED = (divider: number | null = 0.333) => ({ type: "stacked", divider, panes: [{ role: "cam", from: { x: 0, y: 0.605, w: 0.293, h: 0.395 } }], path: [] });
+const SPLIT = (extra: any = {}) => ({ project: { doc: { source: { bucket: "studio-outputs" }, layout: STACKED() } }, ...extra });
+const ROOMS_ENV = { ...ENV, STUDIO_CLIP_HOOK_ROOMS: "true" };
+const vfOf = (a: string[]) => a[a.indexOf("-vf") + 1] ?? "", inOf = (a: string[]) => a[a.indexOf("-i") + 1] ?? "", nameOf = (f: string) => f.split("/").pop()!;
+
+test("the face cam part: the largest 16:9 rectangle inside the camera part across the top; none for a clip that is one picture or a camera part too small", () => {
+  const of = { w: 1080, h: 1920 };
+  // the cutter's camera part is 600 to 640 lines of 1920 (studio-live-clips.ts stackedLayout)
+  assert.deepEqual(facePart(STACKED(0.333), of), { x: 0, y: 0, w: 1080, h: 606, of });
+  assert.deepEqual(facePart(STACKED(0.316), of), { x: 0, y: 0, w: 1080, h: 606, of });
+  assert.deepEqual(facePart(STACKED(0.313), of), { x: 6, y: 0, w: 1066, h: 600, of }, "a camera part flatter than 16:9 gives up a little width, in the middle");
+  assert.deepEqual(facePart(STACKED(0.6), of), { x: 0, y: 0, w: 1080, h: 606, of }, "a taller one: its top");
+  assert.deepEqual(facePart(STACKED(0.333), { w: 720, h: 1280 }), { x: 0, y: 0, w: 720, h: 404, of: { w: 720, h: 1280 } });
+  assert.equal(facePart(STACKED(0.15), of), null, `under ${HOOK_FACE.min_share} of the height there is nothing to put a hook behind`);
+  assert.equal(facePart(STACKED(null), of), null); assert.equal(facePart({ type: "follow", divider: null, panes: [], path: [] }, of), null);
+  assert.equal(facePart({ type: "stacked", divider: 0.333, panes: [{ role: "content", from: {} }] }, of), null, "stacked without a camera box"); assert.equal(facePart(null, of), null);
+  // cut out by shares of the picture, so the same rectangle is taken from a rendering of any size; always 1280x720 for the engine
+  assert.equal(faceCrop(facePart(STACKED(0.333), of)!), "crop=trunc(iw*1.000000/2)*2:trunc(ih*0.315625/2)*2:trunc(iw*0.000000/2)*2:trunc(ih*0.000000/2)*2,scale=1280:720:flags=lanczos,setsar=1");
+  assert.deepEqual(HOOK_FACE.send, { w: 1280, h: 720 }, "the engine refused 1282x720 and 1218x720 at once (Dec 10 2026)");
+});
+test("the face cam part goes to the engine as 3 seconds to the frame, and comes back over the whole opening with its last frame held", () => {
+  const f = facePart(STACKED(0.333), { w: 1080, h: 1920 })!;
+  const cut = faceArgs("/t/whole.mp4", "/t/base.mp4", f, 3);
+  assert.equal(inOf(cut), "/t/whole.mp4"); assert.equal(cut[cut.indexOf("-t") + 1], "3"); assert.ok(vfOf(cut).startsWith("crop=") && vfOf(cut).includes("scale=1280:720")); assert.ok(!cut.includes("-filter_complex"), "no picture laid over another: no frame lost");
+  const back = layBackArgs("/t/whole.mp4", "/t/opening.mp4", "/t/opening-whole.mp4", f, { w: 1080, h: 1920 }, 3), g = back[back.indexOf("-filter_complex") + 1];
+  assert.equal(g, "[1:v]scale=1080:606:flags=lanczos,setsar=1[f];[0:v][f]overlay=0:0:eof_action=repeat,tpad=stop_mode=clone:stop_duration=1,fps=30,format=yuv420p[v]");
+  assert.equal(back[back.indexOf("-frames:v") + 1], "90", "the server's ffmpeg drops the last frame of an overlay: the frame is held and the count is set");
+  // a camera part that gave up width goes back in the middle
+  const n = facePart(STACKED(0.313), { w: 1080, h: 1920 })!, gn = layBackArgs("a", "b", "c", n, { w: 1080, h: 1920 }, 3); assert.match(gn[gn.indexOf("-filter_complex") + 1], /scale=1066:600.*overlay=6:0:/);
+});
+test("what stops a clip: a split-screen clip is not stopped by the game's cuts; a clip that is one picture still is", () => {
+  const a = { id: AID, kind: "video", status: "ready", object_key: "k", probe: { duration: 30, cuts: [1.2], width: 1080, height: 1920 } }, p = { source_key: "s", source_expires_at: null };
+  assert.equal(clipCant(a, p)?.code, "hook_cut");
+  assert.equal(clipCant(a, { ...p, doc: { layout: STACKED() } }), null); assert.equal(clipCant(a, { ...p, layout: STACKED() }), null, "the page's list reads the layout alone");
+  assert.equal(clipCant(a, { ...p, doc: { layout: STACKED(0.15) } })?.code, "hook_cut", "a camera part too small to work in: the clip is one picture again");
+});
+test("the look on a split-screen clip: its camera part is cut out, and the cuts, the camera and the stills are all taken from that part", async () => {
+  const ran: string[][] = [], seen: string[] = [], lines: string[] = [], asked: any[] = [];
+  const run = async (args: string[]) => { ran.push(args); await writeFile(args[args.length - 1], "x"); return { stdout: "", stderr: "" } as any; };
+  const idea = { kind: "purple", title: "Purple man", event: "A very tall, very thin man with bright purple skin in a neat grey suit strolls across the back of the kitchen behind him and leaves.", sound: "soft steps" };
+  const deps = (o: { cuts?: number[]; answer?: any } = {}): any => ({ env: ROOMS_ENV, roomsReady: true, run, log: (l: string) => lines.push(l),
+    ask: async (req: any) => { asked.push(req); return o.answer ?? { scene: "room", why: "A dark kitchen behind the man, steady camera.", zone: { x0: 0, y0: 0.05, x1: 1, y1: 0.7 }, ideas: [idea] }; },
+    cuts: async (f: string) => { seen.push(`cuts:${nameOf(f)}`); return o.cuts ?? []; }, camera: async (f: string) => { seen.push(`camera:${nameOf(f)}`); return { speeds: [], frames: 90, fast_frames: 0, fastest: 0.3, too_fast: false, travel: [0.01, 0.01] }; } });
+  // the game cuts at 1.2 s: stored on the clip, and no reason to stop
+  const split = () => fakeSb(SPLIT({ asset: { probe: { duration: 30, title: "GTA", cuts: [1.2], width: 1080, height: 1920 } } }));
+  const out = await clipIdeas(split().sb, deps(), UID, AID, { run: true });
+  assert.equal(out.candidate, true); assert.equal(out.scene, "room"); assert.equal(out.ideas[0].kind, "purple");
+  assert.equal(nameOf(inOf(ran[0])), "clip.mp4"); assert.equal(nameOf(ran[0].at(-1)!), "face.mp4"); assert.ok(vfOf(ran[0]).startsWith("crop=trunc(iw*1.000000/2)*2:trunc(ih*0.315625/2)*2") && vfOf(ran[0]).includes("scale=1280:720"));
+  assert.deepEqual(seen, ["cuts:face.mp4", "camera:face.mp4"]);
+  assert.equal(ran.length, 4); assert.ok(ran.slice(1).every((a) => nameOf(inOf(a)) === "face.mp4"), "the three stills are of the camera part");
+  assert.match(lines.find((l) => /look camera/.test(l))!, /"face":\[0,0,1080,606\]/);
+  assert.match(asked[0].system, /Kinds for scene "sky"/, "the writer's brief is the one every clip gets");
+  // the camera part itself changes shot: said at the look, in the camera's own words
+  await assert.rejects(clipIdeas(split().sb, deps({ cuts: [1.4] }), UID, AID, { run: true }), (e: any) => e instanceof ClipHookError && e.code === "hook_cut" && /camera changes shot at 1\.4 s/.test(e.message));
+  // a camera part with open sky in it: only a room hook can be made there, so it is a "no" with the reason
+  const sky = await clipIdeas(split().sb, deps({ answer: { scene: "sky", why: "Open sky behind him.", zone: { x0: 0, y0: 0, x1: 1, y1: 0.4 }, ideas: [{ kind: "explosion", title: "Blast", event: "Far away behind the far hills an orange fireball rises and turns to black smoke.", sound: "a far boom" }] } }), UID, AID, { run: true });
+  assert.deepEqual([sky.candidate, sky.why], [false, FACE_NO_ROOM]);
+  // a clip that is one picture: nothing is cut out, and its stored cut stops it as before
+  ran.length = 0; seen.length = 0;
+  const whole = await clipIdeas(fakeSb().sb, deps(), UID, AID, { run: true }); assert.equal(whole.candidate, true);
+  assert.equal(ran.length, 3); assert.ok(ran.every((a) => nameOf(inOf(a)) === "clip.mp4")); assert.deepEqual(seen, ["camera:clip.mp4"]);
+  await assert.rejects(clipIdeas(fakeSb({ asset: { probe: { duration: 30, cuts: [1.2] } } }).sb, deps(), UID, AID, { run: true }), (e: any) => e.code === "hook_cut");
+  // a server that cannot finish rooms: a split screen is looked at whole, as before (and its stored cut is not a stop here either)
+  ran.length = 0; await clipIdeas(split().sb, { ...deps(), env: ENV, roomsReady: false }, UID, AID, { run: true }); assert.ok(ran.every((a) => nameOf(inOf(a)) === "clip.mp4"));
+});
+test("a split-screen clip's answer from before its camera part was looked at alone is asked again, once; the new one is kept", async () => {
+  let asks = 0; const run = async (args: string[]) => { await writeFile(args[args.length - 1], "x"); return { stdout: "", stderr: "" } as any; };
+  const deps: any = { env: ROOMS_ENV, roomsReady: true, run, log: () => undefined, cuts: async () => [], camera: async () => ({ speeds: [], frames: 90, fast_frames: 0, fastest: 0.3, too_fast: false, travel: [0, 0] }),
+    ask: async () => { asks++; return { scene: "none", why: "A face fills the camera part.", zone: null, ideas: [] }; } };
+  const kept = (body: any) => { const f = fakeSb(SPLIT()); const dl = f.sb.storage.from; f.sb.storage.from = (b: string) => ({ ...dl(b), download: async (key: string) => (/ideas/.test(key) ? { data: { text: async () => JSON.stringify(body) }, error: null } : { data: { arrayBuffer: async () => new ArrayBuffer(8) }, error: null }) }); return f.sb; };
+  // "no" for being a split screen, with the camera measured on the whole picture: asked again on the camera part
+  await clipIdeas(kept({ candidate: false, why: "This is a split screen: gameplay.", zone: null, ideas: [], scene: null, cam: { said: "turns away" } }), deps, UID, AID, { run: true }); assert.equal(asks, 1);
+  // the answer about the camera part (it says so) is kept: nothing is asked
+  await clipIdeas(kept({ candidate: false, why: "A face fills the camera part.", zone: null, ideas: [], scene: null, cam: { said: "steady" }, face: [0, 0, 1080, 606] }), deps, UID, AID, { run: true }); assert.equal(asks, 1);
+});
+test("a room hook on a split-screen clip is made on its camera part: cut out for the engine, finished, laid back over the whole opening; every other hook is made on the whole picture", async () => {
+  const { sb } = fakeSb(SPLIT()), f = runFakes({ finish: ["ok"] }); f.deps.roomsReady = true;
+  const fin: any[] = [], base = f.deps.finish; f.deps.finish = async (b: string, t: string, out: string, o: any) => { fin.push({ b: nameOf(b), out: nameOf(out), o }); return base(b, t, out); };
+  const lines: string[] = []; f.deps.log = (l: string) => lines.push(l);
+  assert.equal(await runClipHookJob(sb, f.deps, ROOM_JOB(), f.hooks), "done");
+  const args: string[][] = f.calls.args, to = (n: string) => args.find((a) => nameOf(a.at(-1)!) === n)!, at = (n: string) => args.findIndex((a) => nameOf(a.at(-1)!) === n);
+  assert.match(vfOf(to("whole.mp4")), /scale=1080:1920/, "the whole opening at the clip's own size");
+  assert.equal(nameOf(inOf(to("base.mp4"))), "whole.mp4"); assert.ok(vfOf(to("base.mp4")).includes("trunc(ih*0.315625/2)*2") && vfOf(to("base.mp4")).includes("scale=1280:720"));
+  assert.deepEqual(fin.map((x) => [x.b, x.out, x.o.scene]), [["base.mp4", "opening.mp4", "room"]], "the room finishing works on the camera part");
+  const back = to("opening-whole.mp4"); assert.deepEqual([nameOf(back[back.indexOf("-i") + 1]), nameOf(back[back.indexOf("-i") + 3])], ["whole.mp4", "opening.mp4"]); assert.match(back[back.indexOf("-filter_complex") + 1], /scale=1080:606.*overlay=0:0/);
+  assert.ok(at("whole.mp4") < at("base.mp4") && at("base.mp4") < at("opening-whole.mp4") && at("opening-whole.mp4") < at("out.mp4"), "in that order, before the clip is put together");
+  assert.ok(to("out.mp4").some((x) => /opening-whole\.mp4$/.test(x)), "the clip is put together with the whole opening, not the camera part alone");
+  assert.match(lines.find((l) => /\[clip-hook\] opening/.test(l))!, /"face":\[0,0,1080,606\]/);
+  // an outdoor hook on the same clip, and a room hook on a clip that is one picture: the whole picture at 720, as before
+  for (const [db, job] of [[fakeSb(SPLIT()).sb, JOB()], [fakeSb().sb, ROOM_JOB()]] as const) {
+    const g = runFakes({ finish: ["ok"] }); g.deps.roomsReady = true; assert.equal(await runClipHookJob(db, g.deps, job, g.hooks), "done");
+    const ga: string[][] = g.calls.args; assert.ok(!ga.some((a) => /whole\.mp4$/.test(a.at(-1)!))); assert.match(vfOf(ga.find((a) => nameOf(a.at(-1)!) === "base.mp4")!), /scale=720:1280/);
+  }
+});
+test("a split-screen opening that comes back short after its camera part is laid over it is never used", async () => {
+  const { sb, log } = fakeSb(SPLIT()), f = runFakes({ finish: ["ok"] }); f.deps.roomsReady = true;
+  const probe = f.deps.probe; f.deps.probe = async (file: string) => (file.endsWith("opening-whole.mp4") ? { w: 1080, h: 1920, fps: 30, seconds: 2.967, vSeconds: 2.967, start: 0 } : probe(file));
+  assert.notEqual(await runClipHookJob(sb, f.deps, ROOM_JOB(), f.hooks), "done");
+  assert.ok(!log.inserts.some((i: any) => i.name === "studio_assets"), "no clip is saved");
 });
 
