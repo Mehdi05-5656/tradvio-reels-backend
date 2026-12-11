@@ -485,20 +485,8 @@ export function summarize(input: { accounts: AccountRow[]; videos: VideoRow[]; s
 // ---------------------------------------------------------------------------------------------------
 export type Loaded = { accounts: AccountRow[]; videos: VideoRow[]; snapshots: SnapshotRow[]; account_snapshots: AccountSnapshotRow[]; signups: SignupRow[]; pulls?: Array<{ at: string; usd: number }> };
 
-/** Every row of a query, 1,000 at a time: the database answers at most 1,000 rows a request whatever .limit() asks
- *  (Dec 11 2026: the page read only the newest 1,000 sign-ups, so a 7-day range showed 1.0K of 1,801 and older days 0,
- *  and only 1,000 of 1,171 videos). The query is ordered by a unique column so pages never overlap. */
-export async function readAll<T>(page: (from: number, to: number) => PromiseLike<{ data: any; error: any }>, cap = 200_000): Promise<T[]> {
-  const out: T[] = [];
-  for (let from = 0; from < cap; from += 1000) {
-    const r = await page(from, from + 999);
-    if (r.error) throw r.error;
-    const rows = (r.data ?? []) as T[];
-    out.push(...rows);
-    if (rows.length < 1000) break;
-  }
-  return out;
-}
+export { readAll } from "./read-all.js";
+import { readAll } from "./read-all.js";
 
 /** Everything the summary needs. Snapshots are loaded whole (small for months: only changed readings are written). */
 export async function loadContent(sb: SupabaseClient, opts: { since: number; isInternal: (email: string | null | undefined) => boolean }): Promise<Loaded> {

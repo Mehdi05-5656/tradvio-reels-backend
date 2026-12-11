@@ -17,6 +17,22 @@ test("a finished session and a declined charge each become one row with the pers
   assert.equal(rows[0].created_at, new Date(1795700000 * 1000).toISOString(), "dated when the checkout started");
 });
 
+/** studio_customers answers the customer map; studio_events answers the "already written" lookup by ref, at most
+ *  1,000 rows a request like the real database (with the range asked for). */
+function fakeEvents(inserted: any[], ranges: Array<[number, number]> = []) {
+  return { from: (t: string) => ({
+    select: () => {
+      let refs: string[] | null = null;
+      const q: any = {
+        in: (col: string, v: any[]) => { if (t === "studio_customers") return Promise.resolve({ data: [{ user_id: "22222222-2222-4222-8222-222222222222", stripe_customer_id: "cus_B" }], error: null }); if (col === "props->>ref") refs = v; return q; },
+        eq: () => q, gte: () => q, order: () => q,
+        range: async (a: number, b: number) => { ranges.push([a, b]); const all = inserted.filter((r) => !refs || refs.includes(r.props?.ref)).map((r) => ({ ref: r.props?.ref ?? null })); return { data: all.slice(a, Math.min(b + 1, a + 1000)), error: null }; },
+      };
+      return q;
+    },
+    insert: async (rows: any[]) => { inserted.push(...rows); return { error: null }; } }) } as any;
+}
+
 test("the hourly read writes each session and decline once, and only reads Stripe", async () => {
   const inserted: any[] = []; const calls: string[] = [];
   const f = (async (url: any, init?: any) => {
@@ -24,13 +40,7 @@ test("the hourly read writes each session and decline once, and only reads Strip
     const body = String(url).includes("checkout/sessions") ? { data: [session({})], has_more: false } : { data: [declined({}), { id: "ch_ok", status: "succeeded" }], has_more: false };
     return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
   }) as any;
-  const sb: any = { from: (t: string) => ({
-    select: () => {
-      const q: any = { in: () => (t === "studio_customers" ? Promise.resolve({ data: [{ user_id: "22222222-2222-4222-8222-222222222222", stripe_customer_id: "cus_B" }], error: null }) : q), eq: () => q, gte: () => q,
-        limit: async () => ({ data: inserted.map((r) => ({ props: r.props })), error: null }) };
-      return q;
-    },
-    insert: async (rows: any[]) => { inserted.push(...rows); return { error: null }; } }) };
+  const sb = fakeEvents(inserted);
   const env = { STRIPE_SECRET_KEY: "sk_test_x" };
   const a = await watchCheckouts(sb, 2, { env, fetch: f, now: () => 1795790000 * 1000 });
   assert.deepEqual(a, { sessions: 1, declines: 1, written: 2 });
@@ -39,4 +49,21 @@ test("the hourly read writes each session and decline once, and only reads Strip
   assert.equal(b.written, 0, "already written: not again");
   assert.ok(calls.every((c) => c.startsWith("GET https://api.stripe.com/v1/")), "read only");
   assert.equal((await watchCheckouts(sb, 2, { env: {}, fetch: f })).written, 0, "no Stripe key: nothing");
+});
+
+test("already written is checked by ref, past 1,000 rows (Dec 11 2026: 104,000 duplicates after restarts)", async () => {
+  // 1,500 rows of other checkouts first, then the two this read will see: the old one-request check saw 1,000 rows
+  // and wrote these two again; the lookup by ref finds them
+  const inserted: any[] = Array.from({ length: 1500 }, (_, i) => ({ name: "checkout_outcome", props: { ref: `cs_old_${i}` } }));
+  const f = (async (url: any) => new Response(JSON.stringify(String(url).includes("checkout/sessions") ? { data: [session({})], has_more: false } : { data: [declined({})], has_more: false }), { status: 200, headers: { "content-type": "application/json" } })) as any;
+  const env = { STRIPE_SECRET_KEY: "sk_test_x" };
+  assert.equal((await watchCheckouts(fakeEvents(inserted), 14, { env, fetch: f, now: () => 1795790000 * 1000 })).written, 2);
+  for (let i = 0; i < 1200; i++) inserted.push({ name: "checkout_outcome", props: { ref: `cs_more_${i}` } });
+  const ranges: Array<[number, number]> = [];
+  assert.equal((await watchCheckouts(fakeEvents(inserted, ranges), 14, { env, fetch: f, now: () => 1795790000 * 1000 })).written, 0);
+  assert.equal(inserted.length, 2702, "nothing written twice");
+  // a ref already written 1,200 times (as on live today) is still found, through every page
+  const dup: any[] = Array.from({ length: 1200 }, () => ({ name: "checkout_outcome", props: { ref: "cs_dup" } }));
+  const dupSession = (async (url: any) => new Response(JSON.stringify(String(url).includes("checkout/sessions") ? { data: [session({ id: "cs_dup" })], has_more: false } : { data: [], has_more: false }), { status: 200, headers: { "content-type": "application/json" } })) as any;
+  assert.equal((await watchCheckouts(fakeEvents(dup), 14, { env, fetch: dupSession, now: () => 1795790000 * 1000 })).written, 0);
 });

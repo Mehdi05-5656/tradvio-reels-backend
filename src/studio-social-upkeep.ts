@@ -13,6 +13,7 @@
 //
 // Once a day the service's bill is written to the cost ledger (studio_costs), one row per profile with its share of
 // the day, so the Money tab shows what posting costs and for whom. Switch: STUDIO_SOCIAL_CLEANUP=on (default) | dry | off.
+import { readAllResult } from "./read-all.js";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getSocialProvider, providerNamed, type SocialDeps, type SocialProvider } from "./social-provider.js";
 import { hasPlanAccess } from "./studio-limits.js";
@@ -150,8 +151,10 @@ export async function upkeepFacts(sb: SupabaseClient, users: string[], idleDays:
   const since = new Date(now - (idleDays + 1) * 86400_000).toISOString();
   const [cust, recent, open, creators] = await Promise.all([
     sb.from("studio_customers").select("user_id,status,owner_pass").in("user_id", users),
-    sb.from("studio_social_posts").select("user_id,created_at").in("user_id", users).gte("created_at", since).limit(10_000),
-    sb.from("studio_social_posts").select("user_id").in("user_id", users).in("status", ["scheduled", "sending"]).limit(10_000),
+    // every row, not the database's first 1,000 (Dec 11 2026: 1,336 posts in the 31-day window; a person whose posts
+    // fell outside the 1,000 returned could look idle and have their accounts cleared)
+    readAllResult<any>((a, b) => sb.from("studio_social_posts").select("user_id,created_at").in("user_id", users).gte("created_at", since).order("id").range(a, b), 100_000),
+    readAllResult<any>((a, b) => sb.from("studio_social_posts").select("user_id").in("user_id", users).in("status", ["scheduled", "sending"]).order("id").range(a, b), 100_000),
     sb.from("studio_creator_accounts").select("user_id").in("user_id", users).in("status", ["pending_bio", "active"]),
   ]);
   if (cust.error) throw cust.error;
@@ -185,7 +188,7 @@ export async function socialUpkeep(sb: SupabaseClient, deps: SocialDeps & { prov
   out.profiles = all.length;
   const facts = await upkeepFacts(sb, rows.map((x) => x.user_id), s.idleDays, now);
   // the people with posts still to go out: their posts are checked against the accounts still linked (takeOffGoneAccounts)
-  const waiting = await sb.from("studio_social_posts").select("user_id").in("status", ["scheduled", "queued"]).limit(5000);
+  const waiting = await readAllResult<any>((a, b) => sb.from("studio_social_posts").select("user_id").in("status", ["scheduled", "queued"]).order("id").range(a, b), 100_000);
   const withWaiting = new Set<string>(waiting.error ? [] : ((waiting.data ?? []) as any[]).map((x) => x.user_id));
   for (const row of rows) {
     const f = facts.get(row.user_id)!;

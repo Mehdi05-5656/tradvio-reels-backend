@@ -13,6 +13,7 @@
 // sums up the last 24 hours (kept as a `health_digest` event). GET /api/studio/admin/health?hours=24 (owner only)
 // answers with the same numbers for the admin panel's Health page. Events are kind "vendor" without dollars: kept in
 // our table only (no product analytics, no cost rows). Off with STUDIO_RUN_HEALTH=off. Never throws.
+import { readAllResult } from "./read-all.js";
 import type { Express } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { readFile } from "node:fs/promises";
@@ -173,11 +174,12 @@ export function healthWindow(rows: { jobs: any[]; waits: any[]; problems: any[];
 async function loadWindow(sb: SupabaseClient, hours: number) {
   const since = new Date(Date.now() - hours * HOUR).toISOString();
   const [jobs, waits, problems, failures, snapshots] = await Promise.all([
-    sb.from("studio_jobs").select("id,user_id,tool,status,created_at,started_at,finished_at,attempts,error_code,progress").gte("created_at", since).order("created_at", { ascending: false }).limit(5000),
-    sb.from("studio_events").select("user_id,props,created_at").eq("kind", "vendor").eq("name", "queue_wait").gte("created_at", since).limit(20000),
-    sb.from("studio_events").select("user_id,props,created_at").eq("kind", "vendor").eq("name", "run_problem").gte("created_at", since).limit(5000),
-    sb.from("studio_failures").select("at,job_id,user_id,tool,kind,code,detail").gte("at", since).order("at", { ascending: false }).limit(2000),
-    sb.from("studio_events").select("props,created_at").eq("kind", "vendor").eq("name", "health_snapshot").gte("created_at", since).order("created_at", { ascending: true }).limit(20000),
+    // every row of the window, 1,000 a request (a 30-day window held 1,255 jobs and 2,027 snapshots on Dec 11 2026)
+    readAllResult<any>((a, b) => sb.from("studio_jobs").select("id,user_id,tool,status,created_at,started_at,finished_at,attempts,error_code,progress").gte("created_at", since).order("created_at", { ascending: false }).order("id").range(a, b), 50_000),
+    readAllResult<any>((a, b) => sb.from("studio_events").select("user_id,props,created_at").eq("kind", "vendor").eq("name", "queue_wait").gte("created_at", since).order("id").range(a, b), 50_000),
+    readAllResult<any>((a, b) => sb.from("studio_events").select("user_id,props,created_at").eq("kind", "vendor").eq("name", "run_problem").gte("created_at", since).order("id").range(a, b), 20_000),
+    readAllResult<any>((a, b) => sb.from("studio_failures").select("at,job_id,user_id,tool,kind,code,detail").gte("at", since).order("at", { ascending: false }).order("id").range(a, b), 20_000),
+    readAllResult<any>((a, b) => sb.from("studio_events").select("props,created_at").eq("kind", "vendor").eq("name", "health_snapshot").gte("created_at", since).order("created_at", { ascending: true }).order("id").range(a, b), 50_000),
   ]);
   for (const r of [jobs, waits, problems, failures, snapshots]) if (r.error) throw r.error;
   return { jobs: jobs.data ?? [], waits: waits.data ?? [], problems: problems.data ?? [], failures: failures.data ?? [], snapshots: snapshots.data ?? [] };

@@ -64,7 +64,7 @@ function fakeSb(rows: Record<string, any[]>, fail = false) {
   return { from(table: string) {
     const f: ((r: any) => boolean)[] = []; let head = false, sort: { k: string; asc: boolean } | null = null, lim = Infinity;
     const q: any = {
-      select(_c: string, o?: any) { head = !!o?.head; return q; }, order(k: string, o?: any) { sort = { k, asc: o?.ascending !== false }; return q; }, limit(n: number) { lim = n; return q; },
+      select(_c: string, o?: any) { head = !!o?.head; return q; }, order(k: string, o?: any) { sort = { k, asc: o?.ascending !== false }; return q; }, limit(n: number) { lim = n; return q; }, range() { return q; },
       in(k: string, v: any[]) { f.push((r) => v.includes(r[k])); return q; }, gte(k: string, v: any) { f.push((r) => r[k] != null && r[k] >= v); return q; },
       lt(k: string, v: any) { f.push((r) => r[k] != null && r[k] < v); return q; }, is(k: string, v: any) { f.push((r) => r[k] == v); return q; },
       not(k: string, _op: string, v: any) { f.push((r) => !(r[k] == v)); return q; },

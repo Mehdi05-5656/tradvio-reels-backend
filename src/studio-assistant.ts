@@ -6,6 +6,7 @@
 // The model is Claude (Anthropic Messages API, tool use). It knows only what studio-knowledge.ts tells it: the live
 // tools, prices, catalog and the person's own library. It never starts work: propose_plan returns a priced plan to
 // the person; confirm is a separate route the interface calls on their click.
+import { readAllResult } from "./read-all.js";
 import { walletOf } from "./studio-team.js";
 import { claudeBody } from "./claude-body.js";
 import { expandTikTok, isTikTokPhoto, isTikTokSound } from "./tiktok-link.js";
@@ -336,7 +337,7 @@ async function userContext(sb: SupabaseClient, u: string): Promise<{ user: Knowl
   const list = all.filter((a) => !a.collection_id).slice(0, 60);
   const colRows = (cols.error ? [] : (cols.data ?? [])) as any[];
   const counts = new Map<string, number>();
-  if (colRows.length) { const c = await sb.from("studio_assets").select("collection_id").eq("user_id", u).neq("status", "deleted").in("collection_id", colRows.map((x) => x.id)).limit(5000); for (const r of (c.data ?? []) as any[]) counts.set(r.collection_id, (counts.get(r.collection_id) ?? 0) + 1); }
+  if (colRows.length) { const c = await readAllResult<any>((a, b) => sb.from("studio_assets").select("collection_id").eq("user_id", u).neq("status", "deleted").in("collection_id", colRows.map((x) => x.id)).order("id").range(a, b), 100_000); for (const r of (c.data ?? []) as any[]) counts.set(r.collection_id, (counts.get(r.collection_id) ?? 0) + 1); }
   const named = await withAssetNames(sb, u, (jobs.data ?? []) as any[]);
   return {
     assets: list, memory,

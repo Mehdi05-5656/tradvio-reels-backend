@@ -1,6 +1,7 @@
 // "Trending on Clone8" (owner, Dec 6 2026: the home's top row is trending for everyone, regardless of sign-up answers,
 // "based on most used features"). Ranks the features by how many different people ran each one in the last 14 days and
 // returns only the order: never counts, people or anything per account, so it is public (the landing page reads it too).
+import { readAllResult } from "./read-all.js";
 import type { Express } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
@@ -49,7 +50,7 @@ export function registerTrending(app: Express, sbFn: () => SupabaseClient, log: 
     if (cache && now() - cache.at < TTL_MS) return res.json({ pages: cache.pages, window_days: TRENDING_DAYS });
     try {
       const since = new Date(now() - TRENDING_DAYS * 86400000).toISOString();
-      const r = await sbFn().from("studio_jobs").select("tool,user_id,endpoint:options->>endpoint,platform:options->source->>platform").gte("created_at", since).limit(20000);
+      const r = await readAllResult<any>((a, b) => sbFn().from("studio_jobs").select("tool,user_id,endpoint:options->>endpoint,platform:options->source->>platform").gte("created_at", since).order("id").range(a, b), 100_000); // 679 jobs in 14 days on Dec 11 2026
       if (r.error) throw new Error(r.error.message);
       cache = { at: now(), pages: rankPages((r.data ?? []) as Row[]) };
       res.json({ pages: cache.pages, window_days: TRENDING_DAYS });

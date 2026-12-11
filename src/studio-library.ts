@@ -3,6 +3,7 @@
 // uploads. Imports bring many short videos in at once: files and zips go straight from the browser to storage (the zip
 // is opened in the browser, never uploaded whole); links (pasted, or read from a spreadsheet or a public Google Sheet)
 // are fetched here by a background job, priced per link and refunded per link that fails.
+import { readAllResult } from "./read-all.js";
 import { withCostRun } from "./studio-costs.js";
 import { studioFail } from "./studio-fail.js";
 import { randomUUID } from "node:crypto";
@@ -168,7 +169,7 @@ export async function publicCollections(sb: SupabaseClient, rows: Row[]): Promis
   const ids = rows.map((r) => r.id);
   const importIds = rows.filter((r) => r.kind === "import").map((r) => r.id);
   const [assets, jobs, spent] = await Promise.all([
-    sb.from("studio_assets").select("collection_id,probe,created_at").in("collection_id", ids).neq("status", "deleted").order("created_at", { ascending: true }).limit(5000),
+    readAllResult<any>((a, b) => sb.from("studio_assets").select("collection_id,probe,created_at").in("collection_id", ids).neq("status", "deleted").order("created_at", { ascending: true }).order("id").range(a, b), 100_000), // one person had 782 files in collections on Dec 11 2026
     sb.from("studio_jobs").select("id,status,progress,options,tool,created_at").in("id", rows.map((r) => r.job_id).filter(Boolean) as string[]),
     // what every import into an import collection has cost so far (an account card shows it)
     importIds.length ? sb.from("studio_jobs").select("options,credits_charged,credits_reserved,status").eq("tool", "import").in("options->>collection_id", importIds).limit(2000) : Promise.resolve({ data: [] as any[] }),

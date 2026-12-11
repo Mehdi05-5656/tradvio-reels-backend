@@ -112,7 +112,7 @@ export function computeDay(inp: DayInput, env: Env = process.env): Row[] {
     m.plan_changes = inv("subscription_update").length; m.plan_changes_usd = usd(inv("subscription_update"));
     const ev = (name: string) => a.dayEvents.filter((e) => e.name === name);
     m.topups = ev("topup").length; m.topup_credits = ev("topup").reduce((s, e) => s + (Number(e.props?.credits) || 0), 0);
-    m.checkouts_opened = ev("plan").length; m.declines = ev("payment_declined").length;
+    m.checkouts_opened = ev("plan").length; m.declines = new Set(ev("payment_declined").map((e) => e.props?.ref ?? `${e.user_id}:${e.created_at}`)).size; // one per declined charge (the watcher wrote duplicates until Dec 11 2026)
     const cancels = ev("plan_cancel");
     m.cancels = cancels.length;
     m.cancel_hours_after_paying = cancels.map((e) => { const s = Date.parse(e.props?.started ?? ""); return Number.isFinite(s) ? Math.round((Date.parse(e.created_at) - s) / 3600_000) : null; }).filter((x) => x !== null);

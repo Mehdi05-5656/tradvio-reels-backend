@@ -97,7 +97,7 @@ function fakeSb(t: Record<string, any[]>) {
       const rows = () => (t[table] ??= []);
       const f: Array<(r: any) => boolean> = []; let op: any = null, one = false;
       const q: any = {
-        select() { return q; }, order() { return q; }, limit() { return q; },
+        select() { return q; }, order() { return q; }, limit() { return q; }, range() { return q; },
         eq(k: string, v: any) { f.push((r) => r[k] === v); return q; }, neq(k: string, v: any) { f.push((r) => r[k] !== v); return q; },
         in(k: string, v: any[]) { f.push((r) => v.includes(r[k])); return q; }, is(k: string, v: any) { f.push((r) => (r[k] ?? null) === v); return q; },
         maybeSingle() { one = true; return q; }, single() { one = true; return q; },

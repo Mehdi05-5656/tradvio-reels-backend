@@ -4,6 +4,7 @@
 // grants credits (studio_apply_subscription, studio_grant). Tools cost credits that are reserved when a
 // job is created and settled by the worker that runs it. Every route here is for the signed-in person
 // themselves; nothing is operator-only except what the access gate already enforces elsewhere.
+import { readAllResult } from "./read-all.js";
 import { hdAllowed } from "./studio-quality.js";
 import { registerBusy } from "./studio-busy.js";
 import { grantForYear } from "./studio-credits.js";
@@ -1610,8 +1611,8 @@ export async function studioOverview(sb: SupabaseClient, env: Record<string, str
   const since = new Date(now.getTime() - 30 * 86400000).toISOString();
   const [customers, jobs, ledger] = await Promise.all([
     sb.from("studio_customers").select("user_id,plan_id,billing_interval,status,period_end,cancel_at_period_end,credits_per_period,onboarding,created_at,updated_at").order("created_at", { ascending: false }).limit(500),
-    sb.from("studio_jobs").select("id,user_id,tool,status,credits_reserved,credits_charged,error_code,options,progress,attempts,created_at,started_at,finished_at").gte("created_at", since).order("created_at", { ascending: false }).limit(2000),
-    sb.from("studio_credit_ledger").select("user_id,delta,reason,ref,note,created_at").gte("created_at", since).limit(5000),
+    readAllResult<any>((a, b) => sb.from("studio_jobs").select("id,user_id,tool,status,credits_reserved,credits_charged,error_code,options,progress,attempts,created_at,started_at,finished_at").gte("created_at", since).order("created_at", { ascending: false }).order("id").range(a, b), 20_000), // 30 days held 1,255 jobs on Dec 11 2026
+    readAllResult<any>((a, b) => sb.from("studio_credit_ledger").select("user_id,delta,reason,ref,note,created_at").gte("created_at", since).order("id").range(a, b), 50_000), // 1,544 rows in 30 days
   ]);
   for (const r of [customers, jobs, ledger]) if (r.error) throw r.error;
   const rows = (customers.data ?? []) as any[];

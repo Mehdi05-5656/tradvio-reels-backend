@@ -18,7 +18,7 @@ function fakeSb(tables: Record<string, any[]>) {
       const filters: ((r: any) => boolean)[] = [];
       let op: any = null, head = false, maybe = false;
       const q: any = {
-        select(_c?: string, o?: any) { if (o?.head) head = true; return q; }, limit() { return q; }, order() { return q; },
+        select(_c?: string, o?: any) { if (o?.head) head = true; return q; }, limit() { return q; }, range() { return q; }, order() { return q; },
         eq(k: string, v: any) { filters.push((r) => r[k] === v); return q; },
         in(k: string, v: any[]) { filters.push((r) => v.includes(r[k])); return q; },
         gte(k: string, v: any) { filters.push((r) => r[k] >= v); return q; },

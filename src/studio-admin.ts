@@ -393,7 +393,8 @@ export function computeAdmin(d: AdminData, opt: AdminOptions, env: Env = process
     performance: { connected_users: new Set(d.perfAccounts.filter((a) => keep(a.user_id)).map((a) => a.user_id)).size, accounts: d.perfAccounts.filter((a) => keep(a.user_id)).length, insights: d.insights.filter((i) => keep(i.user_id) && inRange(i.created_at, since, until)).length },
     emails: group(evIn.filter((e) => e.kind === "email"), (e) => e.name),
     signup_emails: signupEmails,
-    checkouts: group(evIn.filter((e) => e.kind === "checkout"), (e) => e.name),
+    // one row per checkout or declined charge (the watcher wrote duplicates of the same ref until Dec 11 2026)
+    checkouts: group((() => { const seen = new Set<string>(); return evIn.filter((e) => { if (e.kind !== "checkout") return false; const r = e.props?.ref; if (!r) return true; const k = `${e.name}:${r}`; if (seen.has(k)) return false; seen.add(k); return true; }); })(), (e) => e.name),
     tracked_since: events.length ? events.reduce((m, e) => (e.created_at < m ? e.created_at : m), events[0].created_at) : null,
   };
 

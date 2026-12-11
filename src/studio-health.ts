@@ -1,5 +1,6 @@
 // Studio health, for the operator: one read of the job and webhook tables, turned into Pipeline-page cards and alerts.
 // The same counts feed both, so a card that says "needs attention" and an alert that fires agree.
+import { readAllResult } from "./read-all.js";
 import type { JobCard, Health } from "./ops-pipeline.js";
 
 export type ToolHealth = { queued: number; running: number; stale_running: number; oldest_queued_at: string | null; latest_finished_at: string | null; done_24h: number; failed_24h: number; total: number };
@@ -30,7 +31,7 @@ export async function collectStudioHealth(sb: any, now = new Date()): Promise<St
     const [open, finished, total, evTotal, evLatest, evOld, evErr] = await Promise.all([
       sb.from("studio_jobs").select("tool,status,created_at,lease_until").in("status", ["queued", "running"]).limit(1000),
       sb.from("studio_jobs").select("tool,status,finished_at,error_code").in("status", ["done", "failed"]).gte("finished_at", h24).limit(5000),
-      sb.from("studio_jobs").select("tool").limit(5000),
+      readAllResult<any>((a, b) => sb.from("studio_jobs").select("tool").order("id").range(a, b), 500_000), // every job (2,038 on Dec 11 2026; one request returns 1,000)
       sb.from("studio_stripe_events").select("id", { count: "exact", head: true }),
       sb.from("studio_stripe_events").select("received_at").order("received_at", { ascending: false }).limit(1),
       sb.from("studio_stripe_events").select("id", { count: "exact", head: true }).is("processed_at", null).lt("received_at", lag),

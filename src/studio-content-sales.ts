@@ -13,6 +13,7 @@
 // said they heard of us on, in proportion to those views, weighted by how well the video's theme (clipping or stories,
 // from its tag, its caption or its account) fits what the buyer said they wanted. An account or video they did name, or
 // a link's utm_source, wins outright. It is an estimate and the page says so.
+import { readAll } from "./read-all.js";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 export const HOUR = 3600_000, DAY = 86400_000;
@@ -89,9 +90,8 @@ export async function loadTools(sb: SupabaseClient, userIds: string[]): Promise<
   const out = new Map<string, Map<string, number>>();
   const ids = [...new Set(userIds.filter(Boolean))];
   for (let i = 0; i < ids.length; i += 150) {
-    const r = await sb.from("studio_jobs").select("user_id,tool").in("user_id", ids.slice(i, i + 150)).limit(20000);
-    if (r.error) throw r.error;
-    for (const j of (r.data ?? []) as any[]) { const m = out.get(j.user_id) ?? new Map<string, number>(); m.set(j.tool, (m.get(j.tool) ?? 0) + 1); out.set(j.user_id, m); }
+    const r = await readAll<any>((a, b) => sb.from("studio_jobs").select("user_id,tool").in("user_id", ids.slice(i, i + 150)).order("id").range(a, b), 100_000);
+    for (const j of r) { const m = out.get(j.user_id) ?? new Map<string, number>(); m.set(j.tool, (m.get(j.tool) ?? 0) + 1); out.set(j.user_id, m); }
   }
   return new Map([...out].map(([u, m]) => [u, [...m].sort((a, b) => b[1] - a[1])]));
 }

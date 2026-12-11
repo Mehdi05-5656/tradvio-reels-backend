@@ -8,6 +8,7 @@
 //     funding, wallet, three_ds, amount, currency }  (Stripe's own words: decline_code, outcome.reason, ...)
 // Written once per ref (session or charge id). Switch: STUDIO_CHECKOUT_WATCH=off.
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { readAll } from "./read-all.js";
 
 type Env = Record<string, string | undefined>;
 type Deps = { env?: Env; fetch?: typeof fetch; now?: () => number; log?: (l: string) => void };
@@ -74,10 +75,15 @@ export async function watchCheckouts(sb: SupabaseClient, days: number, deps: Dep
   }
   const rows = watchRows(sessions, failed, (c) => (c ? map.get(c) ?? null : null));
   if (!rows.length) return { sessions: sessions.length, declines: failed.length, written: 0 };
-  // written once per ref: the refs already recorded in the window are skipped
-  const had = await sb.from("studio_events").select("props").eq("kind", "checkout").in("name", ["checkout_outcome", "payment_declined"]).gte("created_at", new Date((from - 86400) * 1000).toISOString()).limit(20_000);
-  if (had.error) throw had.error;
-  const seen = new Set(((had.data ?? []) as any[]).map((x) => x.props?.ref).filter(Boolean));
+  // written once per ref: the refs about to be written are looked up by name, 100 at a time, every page read. (Until
+  // Dec 11 2026 this read the window's rows in one request, which the database cuts at 1,000: after each restart the
+  // 14-day backfill saw 1,000 of its own rows and wrote about 1,070 duplicates, 104,000 rows by Dec 11.)
+  const refs = [...new Set(rows.map((r) => String(r.props.ref)))];
+  const seen = new Set<string>();
+  for (let i = 0; i < refs.length; i += 100) {
+    const had = await readAll<{ ref: string | null }>((a, b) => sb.from("studio_events").select("ref:props->>ref").eq("kind", "checkout").in("name", ["checkout_outcome", "payment_declined"]).in("props->>ref", refs.slice(i, i + 100)).order("id").range(a, b));
+    for (const x of had) if (x.ref) seen.add(x.ref);
+  }
   const fresh = rows.filter((r) => !seen.has(r.props.ref));
   for (let i = 0; i < fresh.length; i += 500) { const ins = await sb.from("studio_events").insert(fresh.slice(i, i + 500)); if (ins.error) throw ins.error; }
   return { sessions: sessions.length, declines: failed.length, written: fresh.length };

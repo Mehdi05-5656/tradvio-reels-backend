@@ -18,6 +18,7 @@
 // pricing it as the whole stream said "$7.73, margin -243 %" for a run that cost 25 cents (Nov 19 2026). Revenue is
 // the credits charged at the cheapest credit we sell, so a margin here is the lowest it can be. Off with
 // STUDIO_CLIPS_WATCH=off. Never throws.
+import { readAllResult } from "./read-all.js";
 import type { Express } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { PLANS } from "./studio.js";
@@ -175,13 +176,14 @@ export function digestText(s: ReturnType<typeof clipsSummary>, runs: ClipsRun[],
 
 async function load(sb: SupabaseClient, sinceIso: string) {
   const [j, e] = await Promise.all([
-    sb.from("studio_jobs").select("id,user_id,status,error_code,credits_reserved,credits_charged,options,created_at,started_at,finished_at").eq("tool", "clips").gte("created_at", sinceIso).order("created_at").limit(1000),
-    sb.from("studio_events").select("name,kind,user_id,usd,props,created_at").gte("created_at", sinceIso).in("name", ["clips_done", "youtube_proxy", "clips_choose", "clips_frame", "clips_lean_paused", "live_clips_verify", "elevenlabs_scribe", "groq_whisper"]).order("created_at").limit(5000),
+    readAllResult<any>((a, b) => sb.from("studio_jobs").select("id,user_id,status,error_code,credits_reserved,credits_charged,options,created_at,started_at,finished_at").eq("tool", "clips").gte("created_at", sinceIso).order("created_at").order("id").range(a, b), 20_000),
+    readAllResult<any>((a, b) => sb.from("studio_events").select("name,kind,user_id,usd,props,created_at").gte("created_at", sinceIso).in("name", ["clips_done", "youtube_proxy", "clips_choose", "clips_frame", "clips_lean_paused", "live_clips_verify", "elevenlabs_scribe", "groq_whisper"]).order("created_at").order("id").range(a, b), 100_000),
   ]);
   if (j.error) throw j.error; if (e.error) throw e.error;
   const ids = (j.data ?? []).map((x: any) => x.id); const rows: any[] = [];
   for (let i = 0; i < ids.length; i += 150) {
-    const c = await sb.from("studio_costs").select("job_id,provider,usd").in("job_id", ids.slice(i, i + 150)).limit(10000);
+    // a clip run books about 35 cost rows (up to 473): 150 runs are thousands of rows, read 1,000 a request
+    const c = await readAllResult<any>((a, b) => sb.from("studio_costs").select("job_id,provider,usd").in("job_id", ids.slice(i, i + 150)).order("id").range(a, b), 200_000);
     if (c.error) break; rows.push(...(c.data ?? []));
   }
   return { jobs: j.data ?? [], events: e.data ?? [], ledger: ledgerByJob(rows) };
