@@ -260,3 +260,18 @@ test("the room picture: the place and the pet, no product; the last reference of
   assert.deepEqual(seen, [{ room: "none" }]);
   assert.equal(await makeStoryRoom(sb, { env: { FAL_KEY: "k" } }, { id: "j", options: { shop: { room } }, progress: { room: "none" } }, async () => { throw new Error("not asked again"); }), null);
 });
+
+test("live job d0178137: a cut back to an earlier planned shot keeps the caption already reached", () => {
+  const cap = (n: number) => `Caption ${n}`;
+  const v = cleanStory({ ...raw, cta: "play", shots: [[0, 3, "problem", "homecam"], [3, 5, "problem", "phone"], [5, 8, "fix", "pov"], [8, 11, "payoff", "phone"], [11, 13, "payoff", "pov"], [13, 15, "payoff", "homecam"]]
+    .map(([from, to, role, device], i) => ({ from, to, role, device, shot: `shot ${i + 1}`, caption: cap(i + 1) })) }, 15);
+  // the labels of the live job: 9.88-11.08 s labelled as planned shot 3 again
+  const shots: RealShot[] = ([[0, 1], [1.88, 2], [5.04, 3], [6.29, 3], [7.17, 4], [7.96, 4], [9.88, 3], [11.08, 5], [12.46, 6]] as const)
+    .map(([from, plan], i, a) => ({ from, to: a[i + 1]?.[0] ?? 15.08, plan, product: "right" as const }));
+  const caps = storyOverlayAss(v.story, shots, 15.08, { label: false, now: new Date() }).split("\n").filter((l) => l.includes(",Cap,")).map((l) => [l.split(",")[1], l.split(",,").pop()!.replace(/\{[^}]*\}/g, "")]);
+  const order = caps.map((c) => c[1]).filter((t, i, a) => t !== a[i - 1]);
+  assert.deepEqual(order.slice(0, 5), ["Caption 1", "Caption 2", "Caption 3", "Caption 4", "Caption 5"]);
+  assert.ok(order[order.length - 1].startsWith('Comment "PLAY" for the link'));
+  assert.ok(!caps.some((c, i) => c[1] === "Caption 3" && caps.slice(0, i).some((p) => p[1] === "Caption 4")), "never back to the solution line");
+  assert.ok(caps.some((c) => c[1] === "Caption 4" && c[0] === "0:00:07.17"), "the reached caption runs on through the cut back");
+});

@@ -545,9 +545,13 @@ export function storyOverlay(story: StoryPlan, shots: RealShot[], seconds: numbe
   // line (the planner wrote "Comment PLAY" into the last shot too, so it flashed for 0.2 s before ours).
   const callsComment = (x: string) => !!story.cta && (/\bcomment\b/i.test(x) || new RegExp(`\\b${story.cta}\\b`).test(x));
   const caps: Array<{ from: number; to: number; text: string }> = [];
-  let ctaAt = seconds;
+  // Captions never go back: live job d0178137 (Dec 10 2026) cut back to the hands for 1.2 s at 9.88 s, that shot was
+  // labelled as planned shot 3 again, and "Hands-free play" went back to "The solution". A shot labelled as an earlier
+  // planned shot keeps the caption already reached (the camera overlays below still follow each shot's own label).
+  let ctaAt = seconds, reached = 1;
   shots.forEach((s, i) => {
-    const plan = i === 0 ? 1 : s.plan;
+    const plan = i === 0 ? 1 : Math.max(reached, s.plan);
+    reached = plan;
     const text = keepEmoji(story.shots[plan - 1]?.caption ?? "").replace(/[{}\\]/g, "");
     if (!text) return;
     if (callsComment(text)) { if (s.from >= seconds - 3.5) ctaAt = Math.min(ctaAt, s.from); return; }
