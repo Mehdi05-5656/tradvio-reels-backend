@@ -29,7 +29,13 @@ export type HookEntry = { kind: string; scene: HookScene; name: string; /** what
   /** true = made only when a person picks it, never by "Surprise me": the owner turned these down in the test rounds
    *  of Dec 7 2026 ("no good", "not believable", "looks normal") but kept them in the selection people choose from. */ picked_only?: true;
   /** true = big by nature (dust across the wall, a shadow the size of the wall): the finishing lets its patch take
-   *  more of the picture before it calls the take redrawn (HOOK_WIDE; by hand in the test rounds: --max-share 55). */ wide?: true };
+   *  more of the picture before it calls the take redrawn (HOOK_WIDE; by hand in the test rounds: --max-share 55). */ wide?: true;
+  /** true = it happens TO one person in the clip: a small harmless thing comes in, touches them lightly and leaves
+   *  (owner, Dec 10 2026: "do things TO the user / or a person already in a shot", then "Yes, build it"). Every other
+   *  hook stays behind the people and touches nobody. Tested the same day on three of his clips
+   *  (clipping-studio-rnd/case-person): a thing that touches a person from outside came out on 3 takes of 3 and the
+   *  room finishing accepted all three; a change to the person themselves (wind in hair and clothes) showed nothing
+   *  on 2 takes of 2, so no kind here changes the person. The engine is told so in other words (hookPrompt). */ touch?: true };
 export const HOOK_CATALOG = [
   { kind: "explosion", scene: "sky", name: "Rooftop explosion", how: "far away on or behind the far buildings (with no buildings: on the horizon), an orange fireball that turns into a thick column of black smoke rising and drifting. This is the one people react to most." },
   { kind: "meteor", scene: "sky", name: "Meteor strike", how: "a bright meteor that streaks down across the sky and bursts with a flash far away." },
@@ -72,6 +78,9 @@ export const HOOK_CATALOG = [
   { kind: "balls", scene: "room", name: "Ball drop", how: "hundreds of bright orange ping-pong balls pour down from above the top of the picture behind the people and bounce out of sight below.", picked_only: true, wide: true },
   { kind: "trex", scene: "room", name: "Dinosaur", how: "on the wall behind the people, the big dark flat shadow of a tyrannosaurus with tiny arms stomps across the wall, its jaws opening and closing. Needs a lit stretch of plain wall behind them.", picked_only: true, wide: true },
   { kind: "shadow", scene: "room", name: "Shadow", how: "on the wall behind the people, the tall dark shadow of an unseen person walks across the wall, as if someone passed in front of a light off camera. Needs a lit stretch of plain wall behind them.", picked_only: true, wide: true },
+  // the two hooks that happen TO a person (touch): made only when picked until the owner has judged them on more clips
+  { kind: "sparrow", scene: "room", name: "Bird on the shoulder", how: "a small brown sparrow flies in from the edge of the picture, lands on one person's shoulder (name whose, and which shoulder), hops once, and flies off out of the top of the picture. Needs a person whose shoulder shows clearly, with free background beside or above it for the bird to come in through.", picked_only: true, touch: true },
+  { kind: "plane", scene: "room", name: "Paper airplane", how: "a folded white paper airplane glides in from the edge of the picture, bumps softly against the side of one person's head, cap or hood (name whose), and drops straight down out of the bottom of the picture. It comes from the side, never at a face. Needs a person whose head shows clearly, with free background beside it for the airplane to come in through.", picked_only: true, touch: true },
 ] as const satisfies readonly HookEntry[];
 export type HookKind = (typeof HOOK_CATALOG)[number]["kind"];
 /** Every kind there is, in the catalog's order. */
@@ -79,6 +88,8 @@ export const HOOK_KINDS = HOOK_CATALOG.map((h) => h.kind) as readonly HookKind[]
 /** The patch limits for a hook that is big by nature: at its peak, and on average over the take (per cent of the picture). */
 export const HOOK_WIDE = { max_share_pct: 55, max_mean_pct: 35 };
 export const isWide = (kind: unknown): boolean => !!(hookEntry(kind) as HookEntry | undefined)?.wide;
+/** Does this hook happen to a person in the clip (not behind everyone)? */
+export const isTouch = (kind: unknown): boolean => !!(hookEntry(kind) as HookEntry | undefined)?.touch;
 /** The hooks "Surprise me" chooses among: every hook but the ones made only when picked. */
 export const SURPRISE_KINDS = (HOOK_CATALOG as readonly HookEntry[]).filter((h) => !h.picked_only).map((h) => h.kind) as readonly HookKind[];
 const BY_KIND = new Map<string, HookEntry>(HOOK_CATALOG.map((h) => [h.kind, h]));
@@ -110,8 +121,14 @@ export function surpriseFor(seed: string, scenes: readonly HookScene[] = HOOK_SC
   return all.filter((k) => sceneOf(k) !== "sky" || SKY_LEAD.includes(k) || mine.has(k));
 }
 
-/** The words sent to the engine for one event. A sky event is far away and small; a room event is behind everyone. */
-export const hookPrompt = (event: string, scene: HookScene = "sky") => scene === "room"
+/** Said to the engine with a hook that happens to a person, in place of HOOK_KEEP: the person stays as filmed except
+ *  where the thing touches them. These are the words of the test of Dec 10 2026, unchanged. */
+export const HOOK_KEEP_TOUCH = "Keep everything else exactly the same: every person's face, hands, mouth and motion except where this touches them, the camera framing and movement, the lighting, and any text, logos or overlays on screen. Nobody in the scene reacts to it or looks at it.";
+/** The words sent to the engine for one event. A sky event is far away and small; a room event is behind everyone;
+ *  a hook that happens to a person (`touch`) is on them, in front of what is behind them. */
+export const hookPrompt = (event: string, scene: HookScene = "sky", o: { touch?: boolean } = {}) => o.touch
+  ? `Make this happen in the video, as if it really happened when the video was filmed: ${event.trim().replace(/\.?$/, ".")} It happens to the people in the video themselves, in front of what is behind them. ${HOOK_REALISM} ${HOOK_KEEP_TOUCH}`
+  : scene === "room"
   ? `Make this happen in the video, as if it really happened when the video was filmed: ${event.trim().replace(/\.?$/, ".")} It happens in the background of the room, behind everyone in the video, and touches nobody. ${HOOK_REALISM} ${HOOK_KEEP}`
   : `Add this to the video as if it was really there when the video was filmed: ${event.trim().replace(/\.?$/, ".")} It is far away and small in the frame. ${HOOK_REALISM} ${HOOK_KEEP}`;
 
@@ -194,6 +211,8 @@ export const HOOK_SCREEN_SCHEMA = { type: "object", additionalProperties: false,
  *  that scene, and cleanIdeas (studio-clip-hook.ts) drops any idea whose hook is of another scene. */
 export function ideasBrief(kinds: readonly HookKind[] = HOOK_KINDS, scenes: readonly HookScene[] = HOOK_SCENES, o: { /** the free look and "Surprise me" (surpriseFor): the outdoor list is in two groups, one of the owner's four leads */ lead?: boolean; /** what the camera does in the opening, when it was measured and is not simply steady (studio-clip-hook.ts cameraKind) */ camera?: HookCamera | null } = {}): { system: string; schema: Record<string, any>; kinds: HookKind[] } {
   const allowed = cleanKinds(kinds as unknown[], scenes), sky = allowed.filter((k) => sceneOf(k) === "sky"), room = allowed.filter((k) => sceneOf(k) === "room");
+  // room hooks are of two sorts: behind everyone (all of them until Dec 10 2026), and the ones that happen to a person
+  const behind = room.filter((k) => !isTouch(k)), onPerson = room.filter((k) => isTouch(k));
   const list = (ks: HookKind[]) => ks.map((k) => `- kind "${k}" (${hookEntry(k)!.name}): ${hookEntry(k)!.how}`).join("\n");
   const first = sky.filter((k) => SKY_LEAD.includes(k)), more = sky.filter((k) => !SKY_LEAD.includes(k)), grouped = !!o.lead && first.length > 0 && more.length > 0;
   const skyList = grouped ? `FIRST GROUP. Your first hook is the one of these that fits this picture best:
@@ -241,15 +260,18 @@ Then give the zone: the part of the picture where that sky or distance is${cam?.
 Then write up to three hooks, each a different kind from the list for that scene, best fit first, each fitted to this exact picture and its light. Each list is in order, the hooks that work best first: when several fit this picture equally well, take the ones higher up.${sky.length ? `
 
 Kinds for scene "sky" (each is big enough to see at a glance on a phone, far away in distance, and sits in ONE part of the far background; it never needs the sky, the weather or the light of the whole scene to change):
-${skyList}` : ""}${room.length ? `
+${skyList}` : ""}${behind.length ? `
 
 Kinds for scene "room" (each happens BEHIND the people, never on them, never between them and the camera, and is the size it would really be at that spot):
-${list(room)}` : ""}
+${list(behind)}` : ""}${onPerson.length ? `
+
+Kinds for scene "room" that happen TO one person in the clip (the only kinds that may touch anyone: one small, harmless thing comes in from outside the picture, touches one adult lightly from the side or from above, and leaves. It never crosses or covers a face, it never changes the person, their hair or their clothes, and it is the size it would really be):
+${list(onPerson)}` : ""}
 
 Leave a kind out when the picture does not hold what it needs (it says what it needs). If no kind on the list fits, give no hooks.
 
 Rules for every hook:
-- One or two plain sentences: what it is, where exactly it happens (name a real thing you can see: "behind the tall grey tower on the left"${room.length ? ', "around the wooden post behind his right shoulder", "on the pale wall above the sofa"' : ""}), how it moves, and how it ENDS.${panRule}
+- One or two plain sentences: what it is, where exactly it happens (name a real thing you can see: "behind the tall grey tower on the left"${room.length ? ', "around the wooden post behind his right shoulder", "on the pale wall above the sofa"' : ""}${onPerson.length ? ', "on the left shoulder of the man in the brown hoodie"' : ""}), how it moves, and how it ENDS.${panRule}
 - Keep it clear of anything that sits on the screen and not in the scene: a chat column, words, a counter, a logo, a small inset picture. Never behind or beside those; place it in clear sky or clear background away from them.
 - It is ONE thing. Never two things at once (a man and something he leads, a creature and its shadow).
 - It must be over by two and a half seconds, and the picture must then look exactly as it did before, because the real video takes over at three seconds.${room.length ? " A thing that is really in the picture (a plant, a door, a lamp, a frame, a screen) may never move, fall, break, open, switch on or change: only something that comes in and goes out again." : ""}
@@ -257,7 +279,7 @@ ${room.length ? `- Something that comes in comes from outside the picture, from 
 ` : ""}- Never write "glowing", "giant" (except for the kinds named so), "tiny", "faint", "subtle" or "brief".
 - Any person or figure that appears is an adult, a stranger, never a child, and looks like nobody in particular. Do not name a character from a film, game or cartoon.
 
-Never: anyone hurt, weapons aimed at people, anything sexual or humiliating, real people or brands, hate or political symbols, anything done to a child, anything on or touching the people in the clip, and nothing that reads as a real attack (no plane or missile hitting a building, no shooting, no named landmark destroyed).
+Never: anyone hurt, weapons aimed at people, anything sexual or humiliating, real people or brands, hate or political symbols, anything done to a child, ${onPerson.length ? "anything on or touching the people in the clip except the kinds listed as happening to one person" : "anything on or touching the people in the clip"}, and nothing that reads as a real attack (no plane or missile hitting a building, no shooting, no named landmark destroyed).
 
 Titles are two to four words, plain. The sound is a short phrase describing the event's sound as it would be heard from where the camera is.`;
   const schema = { type: "object", additionalProperties: false, required: ["scene", "why", "zone", "ideas"], properties: {

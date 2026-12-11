@@ -38,7 +38,7 @@ import { finishHook, roomProbe, cameraOf, type FinishResult, type People, type Z
 // the checks run in a worker thread of their own: on the server's thread they froze every request (Dec 8-10 2026)
 import { finishHookOff, cameraOfOff, roomProbeOff } from "./clip-hook-thread.js";
 import { peopleOutline } from "./clip-hook-people.js";
-import { HOOK_KINDS, HOOK_SCENES, HOOK_WIDE, isWide, surpriseFor, HOOK_SCREEN_SCHEMA, HOOK_SCREEN_SYSTEM, REFUSALS, cleanKinds, hookPrompt, ideasBrief, quickScreen, sceneOf, type HookCamera, type HookKind, type HookScene } from "./clip-hook-rules.js";
+import { HOOK_KINDS, HOOK_SCENES, HOOK_WIDE, isTouch, isWide, surpriseFor, HOOK_SCREEN_SCHEMA, HOOK_SCREEN_SYSTEM, REFUSALS, cleanKinds, hookPrompt, ideasBrief, quickScreen, sceneOf, type HookCamera, type HookKind, type HookScene } from "./clip-hook-rules.js";
 import { costUsd, credits as hookCredits, endpointOf, minutesOf, requestBody, routeFor, takeUsd } from "./clip-studio-engines.js";
 
 type Env = Record<string, string | undefined>;
@@ -420,7 +420,7 @@ export async function screenEvent(deps: HookDeps, raw: string, u: string): Promi
   return { event: s.event, sound: s.sound || "a distant rumble, far away" };
 }
 
-export type HookInput = { asset_id: string; project_id: string; event: string; sound: string; zone: Zone | null; title: string; from_ideas: boolean; /** the scene the event belongs to (absent = sky, as before Dec 7 2026) */ scene?: HookScene; /** a hook that is big by nature (clip-hook-rules.ts wide): its patch may take more of the picture */ wide?: boolean };
+export type HookInput = { asset_id: string; project_id: string; event: string; sound: string; zone: Zone | null; title: string; from_ideas: boolean; /** the scene the event belongs to (absent = sky, as before Dec 7 2026) */ scene?: HookScene; /** a hook that is big by nature (clip-hook-rules.ts wide): its patch may take more of the picture */ wide?: boolean; /** a hook that happens to a person in the clip (clip-hook-rules.ts touch): the engine is told it is on them, not behind everyone */ touch?: boolean };
 /** The price of one hook, and the job options. Throws a plain reason (and charges nothing) when the clip or the idea
  *  cannot be done. */
 export async function quoteClipHook(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env; deps?: HookDeps }) {
@@ -437,7 +437,7 @@ export async function quoteClipHook(sb: SupabaseClient, u: string, raw: any, pla
   // a typed idea is a far event (the screen only passes those): it needs a clip with open sky
   if (!ours && kept && kept.scene === "room") throw new ClipHookError("hook_no_sky", "Your own idea needs open sky, and this clip is indoors. Pick one of the ideas for this clip instead.");
   const scene: HookScene = ours ? kept?.scene ?? "sky" : "sky";
-  const input: HookInput = { asset_id: clip.asset.id, project_id: clip.project.id, event: ev.event, sound: ev.sound, zone: kept?.zone ?? null, title: clip.title, from_ideas: !!ours, scene, ...(ours && isWide((ours as any).kind) ? { wide: true } : {}) };
+  const input: HookInput = { asset_id: clip.asset.id, project_id: clip.project.id, event: ev.event, sound: ev.sound, zone: kept?.zone ?? null, title: clip.title, from_ideas: !!ours, scene, ...(ours && isWide((ours as any).kind) ? { wide: true } : {}), ...(ours && isTouch((ours as any).kind) ? { touch: true } : {}) };
   const usd = costUsd("hook"), credits = hookCredits("hook", plans), r = routeFor("hook"), [m0, m1] = minutesOf("hook");
   return { tool: "instrument" as const, credits,
     options: { endpoint: HOOK_ENDPOINT, clip_hook: input, look_title: `${HOOK_NAME} · ${clip.title}`.slice(0, 120), usd, cost_usd: usd, priced_by: "table" as const, units: r.seconds, output: "video" as const, params: {}, inputs: {} },
@@ -544,7 +544,7 @@ export async function makeHook(sb: SupabaseClient, deps: HookDeps, c: MakeCtx): 
         const up = await sb.storage.from("studio-outputs").upload(key, await readFile(baseFile), { contentType: "video/mp4", upsert: true }); if (up.error) throw up.error;
         const signed = await sb.storage.from("studio-outputs").createSignedUrl(key, 8 * 3600); if (signed.error || !signed.data?.signedUrl) throw new RecastError("recast_source_gone", "could not sign the clip's opening", true);
         await renew({ stage: "making", message: attempt === 1 ? "Making the hook" : "Making it once more", attempt, request: null });
-        const r = await h.hf(`/${endpointOf("hook")}`, { method: "POST", body: JSON.stringify(requestBody("hook", signed.data.signedUrl, hookPrompt(o.event, o.scene ?? "sky"))), idempotency: `${c.idem}-hook-${attempt}` });
+        const r = await h.hf(`/${endpointOf("hook")}`, { method: "POST", body: JSON.stringify(requestBody("hook", signed.data.signedUrl, hookPrompt(o.event, o.scene ?? "sky", { touch: !!o.touch }))), idempotency: `${c.idem}-hook-${attempt}` });
         if (![200, 201, 202].includes(r.status) || !r.body?.request_id) throw new RecastError("recast_rejected", `engine ${r.status}: ${JSON.stringify(r.body).slice(0, 200)}`);
         await renew({ request: String(r.body.request_id), attempt, submitted_at: Date.now() });
       }

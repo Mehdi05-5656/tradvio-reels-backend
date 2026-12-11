@@ -138,6 +138,23 @@ test("no credits left when the clips are done: no hooks, said on the run, nothin
   assert.equal((await startRunHooks(thrown.sb, { env: ENV }, { job: RUNJOB({ count: 1, mode: "surprise", per_hook: 90, hold: 90 }), made: MADE, collection_id: "c1" })).started, false, "never throws into the run");
 });
 
+test("a picked hook that happens to a person: the look is asked about that hook and the job is told it touches someone", async () => {
+  // (Dec 10 2026) the mark travels with the event from the run to the job, like a big hook's wider limit
+  const { sb } = fakeSb(), { calls, hooks, deps } = packFakes({ sky: {} });
+  const seen: Record<string, any> = { [A(1)]: IDEAS(["sparrow"], "room"), [A(2)]: IDEAS(["purple"], "room"), [A(3)]: { candidate: false, why: "open sky, and the pick is an indoor hook", scene: "sky", zone: null, ideas: [] } };
+  const asked: any[] = [], made: any[] = [], make = deps.make;
+  deps.ideas = async (_sb: any, _d: any, _u: string, id: string, opt: any) => { asked.push(opt.kinds); calls.looked.push(id); return seen[id]; };
+  deps.kept = async () => null;
+  deps.make = async (a: any, b: any, c: any) => { made.push([c.input.asset_id, c.input.scene, c.input.touch ?? null, c.input.wide ?? null]); return make(a, b, c); };
+  const pack = { run: "", from: "page", collection_id: null, clips: [A(1), A(2), A(3)], count: 3, picks: { [A(1)]: "sparrow", [A(2)]: "purple", [A(3)]: "plane" } };
+  assert.equal(await runClipHookPack(sb, deps, PACKJOB(pack), hooks), "done");
+  assert.deepEqual(asked, [["sparrow"], ["purple"], ["plane"]]);
+  assert.deepEqual(made, [[A(1), "room", true, null], [A(2), "room", null, null]], "only the hook that touches a person carries the mark; the outdoor clip gets none and is not charged");
+  const items = calls.renew.filter((r: any) => r.items).at(-1).items;
+  assert.deepEqual(items.map((i: any) => [i.state, i.kind ?? null]), [["made", "sparrow"], ["made", "purple"], ["skipped", null]]);
+  assert.match(items[2].why, /the hook you picked does not fit this clip/);
+});
+
 // ---- the pack job --------------------------------------------------------------------------------------
 function packFakes(o: { sky: Record<string, string[] | null>; make?: Record<string, "ok" | "rejected" | "refused" | "outage" | "engine_no"> }) {
   const calls: any = { looked: [] as string[], made: [] as any[], renew: [] as any[], fail: [] as any[] };
