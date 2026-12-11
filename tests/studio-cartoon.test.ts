@@ -600,3 +600,17 @@ test("a voice when the description cannot be written or is refused: each charact
   assert.deepEqual(tried.slice(-2), ["please refuse this one", s2.cast.find((m) => m.id === "m-pip")!.voice!.describe]);
 });
 
+test("a voice is written to be told apart from the voices the show already has", async () => {
+  forgetVoices();
+  const withFinn = CAST.map((m) => (m.id === "m-fox" ? { ...m, voice: { key: "k", ref_key: "r", seconds: 11, describe: "A high, bright, bubbly cartoon voice for a fox character.", made_at: "2026-12-11T00:00:00Z" } } : m));
+  const d = db({ studio_shows: [show({ cast: withFinn })], studio_assets: [picture(FOX), picture(PIP)], studio_jobs: [] });
+  const asked: any[] = [];
+  const deps: any = { env: ENV, log: () => undefined,
+    fetch: async (_u: string, init: any) => { asked.push(JSON.parse(init.body)); return new Response(JSON.stringify({ content: [{ type: "text", text: JSON.stringify({ voice: "A low, slow, raspy cartoon voice for a penguin character in an animated comedy." }) }], usage: {} }), { status: 200 }); },
+    design: async () => [0, 1, 2].map((i) => ({ audio: Buffer.from(`mp3-${i}`.repeat(400)), seconds: 11 })), trim: async (b: Buffer) => b };
+  await makeVoice(d.sb, deps, U, await readShow(d.sb, U, SHOW), "m-pip", {}, Date.UTC(2026, 11, 11, 3));
+  assert.match(asked[0].messages[0].content, /The voices the show already has, which this one must not sound like: Finn: A high, bright, bubbly cartoon voice for a fox character\./);
+  assert.match(asked[0].system, /clearly different from every one of them in at least two of pitch/);
+  assert.doesNotMatch(asked[0].messages[0].content, /Pip: /, "not told about its own voice");
+});
+

@@ -173,7 +173,8 @@ export const VOICE_USD = Math.round(240 * (99 / 500_000) * 10000) / 10000;
 const VOICE_WRITER = [
   "You write the description ElevenLabs voice design gets, for one character of an original animated comedy. Answer with one short sentence only.",
   "Describe only how the voice sounds: pitch, energy, texture, pace and accent, in at most 30 words. Start with \"A\" and call it \"a cartoon voice for a ... character in an animated comedy\", naming what the character is (a fox, a penguin, a robot, a dragon, a woman).",
-  "Never mention children, kids, babies, toddlers, a young age, school, or any real person, actor or existing character: the service refuses those. A small or cute character is said with sound words (high, bright, bubbly, squeaky).",
+  "Never mention children, kids, babies, toddlers, a young age, school, or any real person, actor or existing character: the service refuses those. Say a character's size or cuteness with sound words, never with age words.",
+  "Each character in a show must be told apart by ear: when you are given the voices the show already has, make this one clearly different from every one of them in at least two of pitch (high, middle, low), pace (quick, steady, slow) and texture (raspy, smooth, nasal, breathy, booming). Do not reach for high, bright and bubbly unless no other voice already sounds like that.",
   "When the person says how it should sound, follow that.",
 ].join("\n");
 export const VOICE_SCHEMA = { type: "object", additionalProperties: false, required: ["voice"], properties: { voice: { type: "string" } } } as const;
@@ -221,9 +222,12 @@ export async function makeVoice(sb: SupabaseClient, d: VoiceDeps, u: string, sho
   const env = d.env ?? process.env;
   const preset = VOICE_PRESETS[Math.max(0, show.cast.findIndex((c) => c.id === m.id)) % VOICE_PRESETS.length];
   let written: string | null = null;
+  // the voices the rest of the cast already has: this one is written to be told apart from them (owner, Dec 11 2026:
+  // Finn's and Pip's first written voices were both "high, bright, bubbly, squeaky")
+  const others = show.cast.filter((c) => c.id !== m.id && c.voice?.describe).map((c) => `${c.name}: ${c.voice!.describe}`);
   try {
     const out = await askModel(d, { model: env.STUDIO_CARTOON_IDEAS_MODEL || "claude-haiku-5-5", max_tokens: 600, system: VOICE_WRITER, output_config: { format: { type: "json_schema", schema: VOICE_SCHEMA } },
-      messages: [{ role: "user", content: `The character: ${m.describe}${sounds ? `\nHow the person says it should sound: ${sounds}` : ""}` }] }, "cartoon_voice", u, { attempt_ms: 30_000 });
+      messages: [{ role: "user", content: `The character: ${m.describe}${sounds ? `\nHow the person says it should sound: ${sounds}` : ""}${others.length ? `\nThe voices the show already has, which this one must not sound like: ${others.join(" | ")}` : ""}` }] }, "cartoon_voice", u, { attempt_ms: 30_000 });
     const v = String(out?.voice ?? "").replace(/\s+/g, " ").trim(); if (v.length >= 12) written = v.slice(0, 300);
   } catch (e: any) { (d.log ?? (() => undefined))(`[cartoon] voice description not written ${JSON.stringify({ member: m.id, error: String(e?.message ?? e).slice(0, 120) })}`); }
   let made: Array<{ audio: Buffer; seconds: number }> = [], description = "";
