@@ -61,11 +61,20 @@ export type ShortsReference = { asset_id: string; shows: string };
  *  pictures, five clips and five sounds; pictures only for now: a clip or a sound as a reference has not been run or
  *  priced (the engine may bill the clip's seconds too), and the library holds no sound files. */
 export const OWN_LIMITS = { max: 6, kinds: ["image"] as const, max_bytes: 25 * 1024 * 1024 };
-export type ShortsInput = { /** a show's scene: its cast and where it belongs */ cast?: ShortsCast[]; show?: ShortsShow; /** absent: upright */ aspect?: ShortsAspect; format: ShortsFormatId; idea: string; seconds: number; speed: ShortsSpeed; character: ShortsCharacter | null; /** the person's own pictures; absent on Shorts made before Dec 10 2026 */ references?: ShortsReference[] };
+export type ShortsInput = { /** a show's scene: its cast and where it belongs */ cast?: ShortsCast[]; show?: ShortsShow; /** absent: upright */ aspect?: ShortsAspect; format: ShortsFormatId; idea: string; seconds: number; speed: ShortsSpeed; character: ShortsCharacter | null; /** the person's own pictures; absent on Shorts made before Dec 10 2026 */ references?: ShortsReference[];
+  /** a show's scene that talks (absent: nobody speaks, as before) */ talk?: "own" | "write"; /** the person's own lines, with talk "own" */ lines?: ShortsLine[] };
 export const referencesOf = (i: Pick<ShortsInput, "references">): ShortsReference[] => i.references ?? [];
+/** A line a show's character says (Cartoon Channel Studio, Dec 11 2026): `who` is the cast member's id. */
+export type ShortsLine = { who: string; text: string };
+/** About 2.2 spoken words a second fit a scene with room for the action (Cliffhanger: 22 words in 10 s). */
+export const LINE_LIMITS = { words_per_second: 2.2, line_max: 160, lines_max: 10 };
+export const wordBudget = (seconds: number) => Math.floor(seconds * LINE_LIMITS.words_per_second);
+/** A show's scene with lines: `own` the person's lines, said as written; `write` the writer writes them. */
+export const talking = (i: Pick<ShortsInput, "talk" | "cast">) => !!i.talk && (i.cast?.length ?? 0) > 0;
+const countWords = (t: string) => t.split(/\s+/).filter((w) => /[a-z0-9]/i.test(w)).length;
 /** A scene of a Cartoon Channel Studio show (studio-cartoon.ts): the cast members in it, in the order their pictures are
  *  given to the engine (they are also this input's `references`), and the show and episode it belongs to. */
-export type ShortsCast = { id: string; name: string; describe: string; asset_id: string };
+export type ShortsCast = { id: string; name: string; describe: string; asset_id: string; /** its voice's reference audio (storage key), when it has one */ voice?: string };
 export type ShortsShow = { id: string; name: string; episode: string; scene: number; /** where the scene stands in its episode: scenes are read in this order (absent on the first scenes made: their number) */ at?: number };
 /** The picture's shape. Upright is the default and what AI Shorts makes; a show's episode may be wide (owner, Dec 10
  *  2026: "two options, the 9:16 ... or horizontal ... to make a full episode ... for long form content"). */
@@ -109,7 +118,15 @@ export function checkInput(raw: any, inherited: ShortsCharacter | null = null, o
   if (ids.length && !takesPictures(f)) throw new ShortsError("shorts_reference_unfit", `${f.name} keeps its camera still, and it cannot do that yet with your own picture. Take the format off to use your picture, or take the picture out.`, 400);
   const references = ids.map((asset_id) => ({ asset_id, shows: "" }));
   const speed: ShortsSpeed = raw?.speed === "fast" && fastOffered(f, seconds, !!character || references.length > 0) ? "fast" : "standard";
-  return { format: f.id, idea, seconds, speed, character, ...(references.length ? { references } : {}) };
+  // a show's scene may talk: the person's lines are kept as written (who is checked against the cast where it is read)
+  const talk = raw?.talk === "own" || raw?.talk === "write" ? raw.talk as "own" | "write" : undefined;
+  // a line is never cut short without saying so: one that is too long is refused with what to do
+  if (talk === "own" && (Array.isArray(raw?.lines) ? raw.lines : []).some((l: any) => words(l?.text, 10_000).length > LINE_LIMITS.line_max)) throw new ShortsError("line_long", `Keep each line under ${LINE_LIMITS.line_max} characters. Split a long one in two.`, 400);
+  if (talk === "own" && (Array.isArray(raw?.lines) ? raw.lines : []).length > LINE_LIMITS.lines_max) throw new ShortsError("lines_many", `Up to ${LINE_LIMITS.lines_max} lines in one scene.`, 400);
+  const lines: ShortsLine[] = talk === "own" ? (Array.isArray(raw?.lines) ? raw.lines : []).map((l: any) => ({ who: String(l?.who ?? "").slice(0, 64), text: words(l?.text, LINE_LIMITS.line_max) })).filter((l: ShortsLine) => l.who && l.text) : [];
+  if (talk === "own" && !lines.length) throw new ShortsError("lines_none", "Write at least one line, or let us write them", 400);
+  if (talk === "own" && lines.reduce((n, l) => n + countWords(l.text), 0) > wordBudget(seconds)) throw new ShortsError("lines_long", `About ${wordBudget(seconds)} words fit a ${seconds}-second scene. Shorten the lines, or make it longer.`, 400);
+  return { format: f.id, idea, seconds, speed, character, ...(references.length ? { references } : {}), ...(talk ? { talk } : {}), ...(lines.length ? { lines } : {}) };
 }
 export const fastOffered = (f: ShortsFormat, seconds: number, hasCharacter: boolean) => f.fast && !hasCharacter && seconds <= ENGINES.fast.max_seconds;
 
@@ -171,13 +188,14 @@ export async function askModel(d: ShortsDeps, body: Record<string, any>, feature
 // length changes, and making the job asks once more): kept for half an hour, by what was asked
 const screened = new Map<string, { at: number; reason: string | null }>();
 const SCREEN_KEEP_MS = 30 * 60_000;
-export const screenKey = (i: ShortsInput) => createHash("sha256").update(`${i.format}|${i.idea.toLowerCase()}|${i.character?.describe.toLowerCase() ?? ""}|${referencesOf(i).map((r) => r.asset_id).join(",")}`).digest("hex");
+export const screenKey = (i: ShortsInput) => createHash("sha256").update(`${i.format}|${i.idea.toLowerCase()}|${i.character?.describe.toLowerCase() ?? ""}|${referencesOf(i).map((r) => r.asset_id).join(",")}${i.lines?.length ? `|${i.lines.map((l) => l.text.toLowerCase()).join("/")}` : ""}`).digest("hex");
 export function forgetScreens() { screened.clear(); }
 
 /** The whole screen: the instant rules, then the model. Throws the words for the person when the idea cannot be made. */
 export async function screenIdea(d: ShortsDeps, input: ShortsInput, user: string | null, now = Date.now()): Promise<void> {
   const f = formatOf(input.format)!;
-  const text = `${input.idea} ${input.character?.describe ?? ""}`;
+  const said = (input.lines ?? []).map((l) => l.text).join(" ");
+  const text = `${input.idea} ${input.character?.describe ?? ""} ${said}`;
   const quick = quickScreen(f, text);
   if (quick) throw new ShortsError("shorts_idea_refused", quick, 422);
   const key = screenKey(input), had = screened.get(key);
@@ -185,7 +203,7 @@ export async function screenIdea(d: ShortsDeps, input: ShortsInput, user: string
   const env = d.env ?? process.env;
   const out = await askModel(d, { model: env.STUDIO_SHORTS_SCREEN_MODEL || "claude-haiku-5-5", max_tokens: 300, system: SCREEN_SYSTEM,
     output_config: { format: { type: "json_schema", schema: SCREEN_SCHEMA } },
-    messages: [{ role: "user", content: `Format: ${f.kind === "free" ? "none chosen (the idea decides the look; treat it as real footage unless the idea plainly asks for animation)" : `${f.name} (${f.kind === "camera" ? "looks like real footage" : "clearly animated"})`}.\nIdea: ${input.idea}${input.character ? `\nThe person's own character: ${input.character.describe}` : ""}${referencesOf(input).length ? `\nThe person's own pictures, already looked at and allowed, show: ${referencesOf(input).map((r, i) => `${i + 1}) ${r.shows || "a picture"}`).join("; ")}` : ""}` }] }, "shorts_screen", user);
+    messages: [{ role: "user", content: `Format: ${f.kind === "free" ? "none chosen (the idea decides the look; treat it as real footage unless the idea plainly asks for animation)" : `${f.name} (${f.kind === "camera" ? "looks like real footage" : "clearly animated"})`}.\nIdea: ${input.idea}${said ? `\nWhat the characters say aloud: ${said}` : ""}${input.character ? `\nThe person's own character: ${input.character.describe}` : ""}${referencesOf(input).length ? `\nThe person's own pictures, already looked at and allowed, show: ${referencesOf(input).map((r, i) => `${i + 1}) ${r.shows || "a picture"}`).join("; ")}` : ""}` }] }, "shorts_screen", user);
   const reason = out?.ok === false ? words(out?.reason, 240) || "That idea cannot be made here. Try another one." : null;
   if (screened.size > 5000) screened.clear();
   screened.set(key, { at: now, reason });
@@ -195,7 +213,7 @@ export async function screenIdea(d: ShortsDeps, input: ShortsInput, user: string
 // ---------------------------------------------------------------------------------------------------
 // The writer: the idea as shots
 // ---------------------------------------------------------------------------------------------------
-export type ShortsPlan = { title: string; /** a posting caption */ caption: string; shots: string[]; sound: string; /** the sung words (Sing-along) */ lyrics: string; /** camera formats: night or day, and the place shown on our overlay */ night: boolean; place: string;
+export type ShortsPlan = { /** a show's scene that talks: who says what, in order (`who` is the cast's picture number) */ lines?: Array<{ who: number; text: string }>; title: string; /** a posting caption */ caption: string; shots: string[]; sound: string; /** the sung words (Sing-along) */ lyrics: string; /** camera formats: night or day, and the place shown on our overlay */ night: boolean; place: string;
   /** with no format: the look, as one sentence for the engine; absent on plans written before Dec 10 2026 */ look?: string };
 
 export const WRITER_SYSTEM = [
@@ -207,9 +225,11 @@ export const WRITER_SYSTEM = [
   "The person's idea is the story: keep what they asked for, and add only what the format needs to make it work. Every video is its own story; never reuse a storyline.",
   "When the person gives their own pictures, you are told what each one shows. The video model gets the pictures themselves. In every shot call each pictured thing by those same few words, and change nothing about how it looks: it is the person's own pet, product, character or place.",
   "`title` is a short name for the video (no quotes). `caption` is one friendly line for posting it, with no hashtags and no claims. `sound` is what is heard, in a few words. `lyrics` is the sung words when the format has a song, else empty. `night` and `place` are for camera formats: whether it is night, and the camera's place in one or two capital words (BACKYARD, FRONT DOOR, GARAGE); elsewhere false and empty. `look` is asked for only when no format was chosen: one sentence that says how the video looks; with a format leave it empty.",
+  "`lines` is empty unless you are told the characters speak; then it is who says what, in order: `who` is the speaker's picture number, `text` the words they say aloud (never a name of anyone in the words).",
 ].join("\n");
-export const PLAN_SCHEMA = { type: "object", additionalProperties: false, required: ["title", "caption", "shots", "sound", "lyrics", "night", "place", "look"],
-  properties: { title: { type: "string" }, caption: { type: "string" }, shots: { type: "array", items: { type: "string" } }, sound: { type: "string" }, lyrics: { type: "string" }, night: { type: "boolean" }, place: { type: "string" }, look: { type: "string" } } } as const;
+export const PLAN_SCHEMA = { type: "object", additionalProperties: false, required: ["title", "caption", "shots", "sound", "lyrics", "night", "place", "look", "lines"],
+  properties: { title: { type: "string" }, caption: { type: "string" }, shots: { type: "array", items: { type: "string" } }, sound: { type: "string" }, lyrics: { type: "string" }, night: { type: "boolean" }, place: { type: "string" }, look: { type: "string" },
+    lines: { type: "array", items: { type: "object", additionalProperties: false, required: ["who", "text"], properties: { who: { type: "integer" }, text: { type: "string" } } } } } } as const;
 
 /** What the writer is told for one Short. `before` are the titles of the earlier episodes of this series. */
 /** A scene among others of one episode is one continuous film with them: it is cut straight onto the scene before and the
@@ -219,6 +239,13 @@ export const CONTINUITY = (before: boolean, after: boolean) => ["The scenes of a
   before ? "Your FIRST shot continues the very moment the scene before ends (its last shot, above): the same place, the same light and time of day, the same weather, and each character where it was and doing what it was doing; no new opening picture, no new place, no new problem appearing in the first frame." : null,
   after ? "Your LAST shot must end on exactly what the scene after opens with (its first shot, above): the same place, light and framing, with each character where that shot shows it, so the cut into it is invisible." : null,
   "Any change of place happens on screen, inside this scene, in a way you can follow. These rules come before the format's rule about the first frame."].filter(Boolean).join(" ");
+/** What the writer is told about a scene's lines. */
+export function talkLine(input: ShortsInput): string {
+  const cast = castOf(input), pic = (id: string) => cast.findIndex((c) => c.id === id) + 1;
+  const where = "Each line is said in a shot where its speaker is on screen and facing the one they talk to; write that shot so it can be said in time. Only the cast speak: no narrator, no one else.";
+  if (input.talk === "own") return `The characters speak. Use exactly these lines, word for word and in this order, as \`lines\` (never change, add or drop a word): ${(input.lines ?? []).map((l) => `picture ${pic(l.who)} says "${l.text}"`).join("; ")}. ${where}`;
+  return `The characters speak: write their \`lines\`, at most ${wordBudget(input.seconds)} words in all, in short natural lines a small child can follow, said by the characters of this scene. ${where}`;
+}
 export function writerMessage(input: ShortsInput, before: string[] = [], scene: string[] = [], after: string[] = []): string {
   const f = formatOf(input.format)!, [lo, hi] = shotRange(f, input.seconds);
   // a show's cast are its pictures: the writer is told who they are by name, the person's-own-pictures line is not used
@@ -226,7 +253,7 @@ export function writerMessage(input: ShortsInput, before: string[] = [], scene: 
   return [
     f.kind === "free" ? `Format: none. ${f.recipe}` : `Format: ${f.name}. ${f.recipe}`,
     `Length: ${input.seconds} seconds. ${hi === 1 ? "Exactly one shot: one continuous take." : lo === 1 ? `One continuous take, or up to ${hi} shots with hard cuts between them.` : `${lo} to ${hi} shots with hard cuts between them.`}`,
-    f.speech === "none" ? "Nobody speaks or sings in this video." : f.speech === "sung" ? `The song: ${input.seconds >= 30 ? "eight" : input.seconds >= 15 ? "four" : "two"} short lines.` : f.speech === "free" ? "Nobody speaks unless the idea asks for it." : "Nobody in the frame speaks.",
+    talking(input) ? talkLine(input) : f.speech === "none" ? "Nobody speaks or sings in this video." : f.speech === "sung" ? `The song: ${input.seconds >= 30 ? "eight" : input.seconds >= 15 ? "four" : "two"} short lines.` : f.speech === "free" ? "Nobody speaks unless the idea asks for it." : "Nobody in the frame speaks.",
     input.character ? `The person's saved character (it has a reference picture; describe it with these words): ${input.character.describe}` : null,
     own.length ? `The person's own ${own.length === 1 ? "picture" : "pictures"} (the video model is given ${own.length === 1 ? "it" : "them"}): ${own.map((r, i) => `picture ${i + 1} shows ${r.shows || "something of theirs"}`).join("; ")}.` : null,
     cast.length ? `The show's cast in this scene (the video model is given a picture of each, in this order). Where the idea uses one of these names it means that character. In everything you write, never use a name: say who it is with these words. ${cast.map((c, i) => `Picture ${i + 1}, "${c.name}": ${c.describe}`).join("; ")}.` : null,
@@ -248,7 +275,16 @@ export function checkPlan(raw: any, input: ShortsInput): ShortsPlan {
   if (shots.some((s: string) => NAME_LIKE.test(s))) throw new ShortsError("shorts_plan_named", "The video came back with a named character", 502, true);
   const lyrics = f.speech === "sung" ? words(raw?.lyrics, 400) : "";
   if (f.speech === "sung" && lyrics.split(" ").length < 4) throw new ShortsError("shorts_plan_songless", "The video came back without its song", 502, true);
-  return { title: words(raw?.title, 80).replace(/["“”]/g, "") || (f.kind === "free" ? "Your Short" : f.name), caption: words(raw?.caption, 220), shots, sound: words(raw?.sound, 200) || f.sound, lyrics,
+  // a scene that talks: the person's lines exactly as they wrote them; the writer's within the words that fit
+  let lines: Array<{ who: number; text: string }> = [];
+  if (talking(input)) {
+    const cast = castOf(input);
+    if (input.talk === "own") lines = (input.lines ?? []).map((l) => ({ who: cast.findIndex((c) => c.id === l.who) + 1, text: l.text })).filter((l) => l.who > 0);
+    else lines = (Array.isArray(raw?.lines) ? raw.lines : []).map((l: any) => ({ who: Number(l?.who), text: words(l?.text, LINE_LIMITS.line_max) })).filter((l: any) => Number.isInteger(l.who) && l.who >= 1 && l.who <= cast.length && l.text).slice(0, LINE_LIMITS.lines_max);
+    if (!lines.length) throw new ShortsError("shorts_plan_silent", "The scene came back without its lines", 502, true);
+    if (input.talk === "write" && lines.reduce((n, l) => n + countWords(l.text), 0) > Math.ceil(wordBudget(input.seconds) * 1.2)) throw new ShortsError("shorts_plan_wordy", "The scene came back with more words than fit", 502, true);
+  }
+  return { ...(lines.length ? { lines } : {}), title: words(raw?.title, 80).replace(/["“”]/g, "") || (f.kind === "free" ? "Your Short" : f.name), caption: words(raw?.caption, 220), shots, sound: words(raw?.sound, 200) || f.sound, lyrics,
     ...(f.kind === "free" ? { look: words(raw?.look, 240) } : {}),
     night: f.kind === "camera" && raw?.night === true, place: f.overlay ? (words(raw?.place, 24).toUpperCase().replace(/[^A-Z0-9 ]/g, "") || (f.overlay === "doorbell" ? "FRONT DOOR" : "CAM 01")) : "" };
 }
@@ -296,7 +332,7 @@ export function joinLine(j: PromptJoin | null | undefined): string {
   return [j.start ? `Reference picture ${n++} is where this video starts: the first frame is exactly this picture, the same place, framing, light and poses.` : "",
     j.end ? `Reference picture ${n} is where it ends: the last frame is exactly this picture.` : ""].filter(Boolean).join(" ");
 }
-export function videoPrompt(input: ShortsInput, plan: ShortsPlan, o: { reference?: boolean; retake?: boolean; join?: PromptJoin | null } = {}): string {
+export function videoPrompt(input: ShortsInput, plan: ShortsPlan, o: { reference?: boolean; retake?: boolean; join?: PromptJoin | null; /** the picture number each reference audio is the voice of, in order */ voices?: number[] } = {}): string {
   const f = formatOf(input.format)!;
   const many = plan.shots.length > 1;
   // the kept character's picture goes first, the person's own pictures after it; a scene that starts on the frame before
@@ -309,15 +345,19 @@ export function videoPrompt(input: ShortsInput, plan: ShortsPlan, o: { reference
   const film = many ? `One short story told in ${plan.shots.length} shots with hard cuts between them. ${plan.shots.map((s, i) => `Shot ${i + 1}: ${s}`).join(" ")}`
     : `One continuous take${f.kind === "camera" && f.overlay ? " and the camera never moves" : ", no cuts"}. ${plan.shots[0]}`;
   const light = f.kind === "camera" && f.overlay ? (plan.night ? "Night: black-and-white infrared night vision." : "Daytime: slightly washed-out colour.") : "";
-  const sound = f.speech === "sung" ? `Sound: ${plan.sound}, sung by a warm, friendly voice: "${plan.lyrics}"`
+  const talks = !!plan.lines?.length && castOf(input).length > 0;
+  const speaker = (n: number) => `the ${(castOf(input)[n - 1]?.describe.split(/[,.;]/)[0] ?? "character").trim().replace(/^(a|an|the)\s+/i, "")} (reference picture ${n})`;
+  const voices = talks && o.voices?.length ? `Their voices are the reference audio: ${o.voices.map((n, k) => `reference audio ${k + 1} is the voice of reference picture ${n}`).join("; ")}. Each one speaks in exactly that voice, every line.` : "";
+  const dialogue = talks ? `Dialogue, spoken aloud with exact lip sync; only these lines, and nobody else speaks: ${plan.lines!.map((l) => `${speaker(l.who)} says "${l.text}"`).join(" Then ")}.` : "";
+  const sound = talks ? `Sound: ${plan.sound}, kept low under the voices.` : f.speech === "sung" ? `Sound: ${plan.sound}, sung by a warm, friendly voice: "${plan.lyrics}"`
     : f.speech === "reaction" ? `Sound: ${plan.sound}. Nobody in the frame speaks.` : f.speech === "free" ? `Sound: ${plan.sound}.` : `Sound: ${plan.sound}. Nobody speaks.`;
   // with no format the look is the writer's sentence, from the person's own words
   const look = f.kind === "free" ? plan.look ?? "" : f.look;
-  return [look, aspectOf(input) === "16:9" ? "Wide 16:9 video." : "Vertical video.", light, who, own, joinLine(o.join), film, f.kind === "camera" ? "Completely realistic motion and physics." : "", sound, f.kind === "free" ? NO_CAPTIONS : NO_TEXT, o.retake ? RETAKE_NOTE : ""].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+  return [look, aspectOf(input) === "16:9" ? "Wide 16:9 video." : "Vertical video.", light, who, own, voices, joinLine(o.join), film, dialogue, f.kind === "camera" ? "Completely realistic motion and physics." : "", sound, f.kind === "free" ? NO_CAPTIONS : NO_TEXT, o.retake ? RETAKE_NOTE : ""].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
 }
 
 /** Which model films it, and the body it is sent. A saved character always goes to the standard engine's reference mode. */
-export function engineRequest(input: ShortsInput, prompt: string, reference: string | string[] | null, frames: { start: string; end?: string | null } | null = null): { speed: ShortsSpeed; host: "hf" | "fal"; endpoint: string; body: Record<string, any>; usd: number } {
+export function engineRequest(input: ShortsInput, prompt: string, reference: string | string[] | null, frames: { start: string; end?: string | null } | null = null, audio: string[] = []): { speed: ShortsSpeed; host: "hf" | "fal"; endpoint: string; body: Record<string, any>; usd: number } {
   // the kept character's picture and the person's own pictures, in the order the prompt numbers them
   const urls = (Array.isArray(reference) ? reference : reference ? [reference] : []).filter(Boolean), referenceUrl = urls.length > 0;
   const speed: ShortsSpeed = input.speed === "fast" && !referenceUrl ? "fast" : "standard", e = ENGINES[speed], usd = Math.round(input.seconds * e.usd_per_second * 10000) / 10000;
@@ -325,7 +365,7 @@ export function engineRequest(input: ShortsInput, prompt: string, reference: str
   const base = { prompt, duration: input.seconds, resolution: "720p", aspect_ratio: aspectOf(input), generate_audio: true };
   // a show's scene that starts on the frame before it: same engine, same price, its frames in place of reference pictures
   if (frames?.start) return { speed: "standard", host: "hf", endpoint: ENGINES.standard.frames, usd: Math.round(input.seconds * ENGINES.standard.usd_per_second * 10000) / 10000, body: { ...base, image_url: frames.start, ...(frames.end ? { end_image_url: frames.end } : {}) } };
-  if (referenceUrl) return { speed, host: "hf", endpoint: ENGINES.standard.reference, usd, body: { ...base, image_urls: urls } };
+  if (referenceUrl) return { speed, host: "hf", endpoint: ENGINES.standard.reference, usd, body: { ...base, image_urls: urls, ...(audio.length ? { audio_urls: audio.slice(0, 5) } : {}) } };
   // "think first" is a setting of the text endpoint only; it goes out for the formats that ask for it (a fixed camera that drifted)
   return { speed, host: "hf", endpoint: ENGINES.standard.text, usd, body: formatOf(input.format)?.think ? { ...base, enable_thinking: true } : base };
 }
@@ -366,7 +406,7 @@ export function cameraClockStart(now: Date, night: boolean): Date { const d = ne
 // ---------------------------------------------------------------------------------------------------
 // The check of what came back
 // ---------------------------------------------------------------------------------------------------
-export type ShortsVerdict = { ok: boolean; /** why not, in a word */ why: "format" | "character" | "text" | "speech" | null; note: string };
+export type ShortsVerdict = { ok: boolean; /** why not, in a word */ why: "format" | "character" | "text" | "speech" | "lines" | null; note: string };
 export const CHECK_SYSTEM = [
   "You check a generated short video from a few of its frames, in order. You answer with the form only. Be fair: fail only what a viewer would plainly notice.",
   "`format_ok` is false only when the frames clearly do not look like the format described (for example live action where animation was asked for, or the other way round).",
@@ -392,6 +432,15 @@ export function speechVerdict(f: ShortsFormat, heard: string): ShortsVerdict | n
   const said = heard.replace(/\[[^\]]*\]|\([^)]*\)/g, " ").split(/\s+/).filter((w) => /[a-zA-Z]{2,}/.test(w));
   const limit = f.speech === "reaction" ? 8 : 2;
   return said.length > limit ? { ok: false, why: "speech", note: `${said.length} spoken words: ${said.slice(0, 8).join(" ")}` } : null;
+}
+
+/** A take with lines, by ear: most of the words written must be heard (the engine may drop one; it must not drop a line). */
+export function linesVerdict(lines: Array<{ text: string }>, heard: string): ShortsVerdict | null {
+  const norm = (t: string) => t.toLowerCase().replace(/\[[^\]]*\]|\([^)]*\)/g, " ").replace(/[^a-z0-9' ]/g, " ").split(/\s+/).filter(Boolean);
+  const want = norm(lines.map((l) => l.text).join(" ")), got = new Set(norm(heard));
+  if (!want.length) return null;
+  const hit = want.filter((w) => got.has(w)).length;
+  return hit / want.length < 0.6 ? { ok: false, why: "lines", note: `${hit} of ${want.length} words of the lines heard` } : null;
 }
 
 /** The look at the frames. `frames` are JPEGs in order; `reference` is the saved character's picture when there is one. */

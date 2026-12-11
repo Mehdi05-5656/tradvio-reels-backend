@@ -24,6 +24,7 @@ import { falPoll, falSubmit } from "./studio-fal.js";
 import { creditValueFloor, creditsForCost, type PlanLike } from "./studio-pricing.js";
 import { RecastError } from "./studio-recast.js";
 import { formatOf } from "./shorts-formats.js";
+import { command } from "./video-render.js";
 import { CHARACTER_ENDPOINT, CHARACTER_USD, ENGINES, ShortsError, askModel, characterBody, characterPrompt, screenIdea, shortsCredits, type ShortsAspect, type ShortsDeps, type ShortsInput } from "./studio-shorts.js";
 import { ownReferences, ownRows, type OwnDeps } from "./studio-shorts-own.js";
 
@@ -46,10 +47,15 @@ export const CARTOON_ASPECTS: ShortsAspect[] = ["9:16", "16:9"];
 export const CARTOON_LIMITS = { name_min: 2, name_max: 40, shows_max: 20, cast_max: 6, scene_cast_max: 3, member_name_max: 24, describe_min: 12, describe_max: 300 };
 
 export type CastMember = { id: string; name: string; /** the character alone, in words a video model can draw from */ describe: string; /** its picture in the person's library */ asset_id: string;
-  /** drawn by us from the description (false: the person's own picture) */ drawn: boolean; /** the job that drew it */ job_id?: string | null; added_at: string };
+  /** drawn by us from the description (false: the person's own picture) */ drawn: boolean; /** the job that drew it */ job_id?: string | null; added_at: string;
+  /** how it sounds: a voice designed from its description, kept so it is the same in every scene (owner, Dec 11 2026:
+   *  "consistent voice with each character"); absent until it is made */ voice?: CastVoice | null;
+  /** the other voices made with it, to pick from instead */ voice_options?: CastVoice[] };
+/** A character's voice: the full sample to listen to, and the first few seconds that go to the engine as reference audio. */
+export type CastVoice = { key: string; ref_key: string; seconds: number; /** what it was made from */ describe: string; made_at: string };
 export type Show = { id: string; user_id: string; name: string; look: CartoonLook; cast: CastMember[]; created_at: string; updated_at: string };
 /** What a scene's job carries about its cast: enough to write it, film it and check it without reading the show again. */
-export type SceneCast = Pick<CastMember, "id" | "name" | "describe" | "asset_id">;
+export type SceneCast = Pick<CastMember, "id" | "name" | "describe" | "asset_id"> & { /** its voice's reference audio (storage key), when it has one */ voice?: string };
 export type SceneShow = { id: string; name: string; /** the episode this scene belongs to */ episode: string; /** its number in the episode when it was asked for */ scene: number;
   /** where it stands in its episode: scenes are read in this order, so one can be put before or between others (absent on the first scenes ever made: their number) */ at?: number };
 
@@ -157,6 +163,86 @@ export async function storyOf(sb: SupabaseClient, u: string, show: SceneShow, no
 }
 
 // ---------------------------------------------------------------------------------------------------
+// A character's voice (owner, Dec 11 2026: characters that talk, "consistent voice with each character"; asked, they
+// chose "made from its description" and the voice way only for scenes with lines). The voice test (CARTOON_CHANNEL_PLAN
+// 14.5): a short sample of each voice given to Wan 3.0 as reference audio was "the best all around".
+// ---------------------------------------------------------------------------------------------------
+export const VOICE_LIMITS = { /** seconds of each sample the engine is given: five voices may share its 30 s */ ref_seconds: 6, per_hour: 20, sounds_max: 160 };
+/** ElevenLabs voice design takes about 240 credits a call (measured Dec 11 2026); credits at the plan's rate (cost-overheads.ts). */
+export const VOICE_USD = Math.round(240 * (99 / 500_000) * 10000) / 10000;
+const VOICE_WRITER = [
+  "You write the description ElevenLabs voice design gets, for one character of an original animated comedy.",
+  "Describe only how the voice sounds: pitch, energy, texture, pace and accent, in at most 30 words. Start with \"A\" and call it \"a cartoon voice for a ... character in an animated comedy\", naming what the character is (a fox, a penguin, a robot, a dragon, a woman).",
+  "Never mention children, kids, babies, toddlers, a young age, school, or any real person, actor or existing character: the service refuses those. A small or cute character is said with sound words (high, bright, bubbly, squeaky).",
+  "When the person says how it should sound, follow that.",
+].join("\n");
+export const VOICE_SCHEMA = { type: "object", additionalProperties: false, required: ["voice"], properties: { voice: { type: "string" } } } as const;
+const voicesAsked = new Map<string, number[]>();
+export function forgetVoices() { voicesAsked.clear(); }
+type VoiceDeps = ShortsDeps & { /** the voice service; tests give their own */ design?: (description: string) => Promise<Array<{ audio: Buffer; seconds: number }>>; trim?: (mp3: Buffer, seconds: number) => Promise<Buffer> };
+
+/** Three voices designed from a description (ElevenLabs text-to-voice). A refused description is tried once more in plain sound words. */
+async function designVoices(d: VoiceDeps, description: string): Promise<Array<{ audio: Buffer; seconds: number }>> {
+  const env = d.env ?? process.env, key = String(env.ELEVENLABS_API_KEY ?? "").trim();
+  if (!key) throw new ShortsError("voice_off", "Voices are not switched on", 503);
+  const call = async (text: string) => {
+    const r = await (d.fetch ?? fetch)("https://api.elevenlabs.io/v1/text-to-voice/design?output_format=mp3_44100_128", { method: "POST", headers: { "xi-api-key": key, "content-type": "application/json" },
+      body: JSON.stringify({ voice_description: text, model_id: "eleven_multilingual_ttv_v2", auto_generate_text: true }), signal: AbortSignal.timeout(120_000) } as any);
+    const b: any = await r.json().catch(() => null);
+    return { status: r.status, previews: Array.isArray(b?.previews) ? b.previews : [], why: String(b?.detail?.status ?? b?.detail?.message ?? "").slice(0, 80) };
+  };
+  let out = await call(description);
+  if (!out.previews.length) {
+    (d.log ?? (() => undefined))(`[cartoon] voice design refused ${JSON.stringify({ status: out.status, why: out.why })}`);
+    out = await call("A bright, friendly, expressive cartoon voice for an animal character in an animated comedy, clear and warm, American accent.");
+  }
+  if (!out.previews.length) throw new ShortsError("voice_failed", "No voice came back just now. Try again, or say how it should sound in other words.", 502, true);
+  return out.previews.slice(0, 3).map((p: any) => ({ audio: Buffer.from(String(p.audio_base_64 ?? ""), "base64"), seconds: Number(p.duration_secs) || 0 })).filter((p: any) => p.audio.length > 1000);
+}
+async function trimMp3(mp3: Buffer, seconds: number): Promise<Buffer> {
+  const { mkdtemp, writeFile, readFile, rm } = await import("node:fs/promises"), { tmpdir } = await import("node:os"), { join } = await import("node:path");
+  const dir = await mkdtemp(join(tmpdir(), "cartoon-voice-"));
+  try { await writeFile(join(dir, "a.mp3"), mp3); await command("ffmpeg", ["-v", "error", "-y", "-i", join(dir, "a.mp3"), "-t", String(seconds), "-c:a", "libmp3lame", "-b:a", "128k", join(dir, "b.mp3")], undefined, 60_000); return await readFile(join(dir, "b.mp3")); }
+  finally { await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
+}
+/** Make a cast member's voice: a description written from the character (and how the person says it should sound),
+ *  three voices designed from it, the first kept, the others offered. Free to the person; our cost is in the ledger. */
+export async function makeVoice(sb: SupabaseClient, d: VoiceDeps, u: string, show: Show, memberId: string, raw: { sounds?: unknown } = {}, now = Date.now()): Promise<Show> {
+  const m = show.cast.find((c) => c.id === memberId);
+  if (!m) throw new ShortsError("member_unknown", "That character is no longer in your show", 404);
+  const asked = (voicesAsked.get(u) ?? []).filter((t) => now - t < 3600_000);
+  if (asked.length >= VOICE_LIMITS.per_hour) throw new ShortsError("voices_many", "That is a lot of voices for one hour. Keep one of these, or try again later.", 429);
+  voicesAsked.set(u, [...asked, now]);
+  const sounds = String(raw?.sounds ?? "").replace(/\s+/g, " ").trim().slice(0, VOICE_LIMITS.sounds_max);
+  const env = d.env ?? process.env;
+  let description = `A friendly, expressive cartoon voice for a character in an animated comedy: ${m.describe.replace(/\b(baby|child|kid|toddler|little (girl|boy))\b/gi, "small")}.`;
+  try {
+    const out = await askModel(d, { model: env.STUDIO_CARTOON_IDEAS_MODEL || "claude-haiku-5-5", max_tokens: 200, system: VOICE_WRITER, output_config: { format: { type: "json_schema", schema: VOICE_SCHEMA } },
+      messages: [{ role: "user", content: `The character: ${m.describe}${sounds ? `\nHow the person says it should sound: ${sounds}` : ""}` }] }, "cartoon_voice", u, { attempt_ms: 30_000 });
+    const v = String(out?.voice ?? "").replace(/\s+/g, " ").trim(); if (v.length >= 12) description = v.slice(0, 300);
+  } catch { /* the plain description stands */ }
+  const made = await (d.design ?? ((t: string) => designVoices(d, t)))(description);
+  if (!made.length) throw new ShortsError("voice_failed", "No voice came back just now. Try again.", 502, true);
+  const stamp = new Date(now).toISOString().replace(/[^0-9]/g, "").slice(0, 14), at = new Date(now).toISOString();
+  const options: CastVoice[] = [];
+  for (const [i, v] of made.entries()) {
+    const key = `${u}/cartoon/${show.id}/${m.id}/voice-${stamp}-${i}.mp3`, ref_key = key.replace(/\.mp3$/, "-ref.mp3");
+    const ref = await (d.trim ?? trimMp3)(v.audio, VOICE_LIMITS.ref_seconds);
+    for (const [k, b] of [[key, v.audio], [ref_key, ref]] as const) { const up = await sb.storage.from("studio-outputs").upload(k, b, { contentType: "audio/mpeg", upsert: true }); if (up.error) throw up.error; }
+    options.push({ key, ref_key, seconds: Math.round(v.seconds * 10) / 10, describe: description, made_at: at });
+  }
+  recordCost({ job_id: null, user_id: u, tool: "instrument", provider: "elevenlabs", product: "text-to-voice design", source: "cartoon_voice", units: { voices: made.length }, usd: VOICE_USD, basis: "list", note: `Cartoon Channel Studio voice for ${m.name}` });
+  return writeCast(sb, show, show.cast.map((c) => (c.id === m.id ? { ...c, voice: options[0], voice_options: options } : c)));
+}
+/** Keep another of the voices made with it. */
+export async function pickVoice(sb: SupabaseClient, u: string, show: Show, memberId: string, n: unknown): Promise<Show> {
+  const m = show.cast.find((c) => c.id === memberId), k = Number(n);
+  if (!m) throw new ShortsError("member_unknown", "That character is no longer in your show", 404);
+  const v = m.voice_options?.[k]; if (!Number.isInteger(k) || !v) throw new ShortsError("voice_unknown", "That voice could not be found. Make a new one.", 400);
+  return writeCast(sb, show, show.cast.map((c) => (c.id === m.id ? { ...c, voice: v } : c)));
+}
+
+// ---------------------------------------------------------------------------------------------------
 // How a scene meets the scenes either side of it (owner, Dec 10 2026: "blend seamlessly ... clean and smooth")
 // ---------------------------------------------------------------------------------------------------
 /** frames: the engine starts on the scene before's last frame (and ends on the scene after's first, when there is one):
@@ -167,18 +253,18 @@ export async function storyOf(sb: SupabaseClient, u: string, show: SceneShow, no
  *  cast: no neighbour, as before. */
 export type JoinWay = "frames" | "reference" | "cast";
 export type SceneJoin = { way: JoinWay; before: { job_id: string; key: string } | null; after: { job_id: string; key: string } | null };
-export function joinWay(before: Pick<Scene, "job_id" | "key" | "cast"> | null, after: Pick<Scene, "job_id" | "key"> | null, cast: string[]): SceneJoin {
+export function joinWay(before: Pick<Scene, "job_id" | "key" | "cast"> | null, after: Pick<Scene, "job_id" | "key"> | null, cast: string[], o: { /** a scene with lines: its voices go as reference audio, which the frames way cannot take */ talk?: boolean } = {}): SceneJoin {
   const b = before?.key ? { job_id: before.job_id, key: before.key } : null, a = after?.key ? { job_id: after.job_id, key: after.key } : null;
-  if (b && cast.length && cast.every((id) => (before!.cast ?? []).includes(id))) return { way: "frames", before: b, after: a };
+  if (!o.talk && b && cast.length && cast.every((id) => (before!.cast ?? []).includes(id))) return { way: "frames", before: b, after: a };
   if (b || a) return { way: "reference", before: b, after: a };
   return { way: "cast", before: null, after: null };
 }
 /** The finished scenes right before and right after a scene's place in its episode. */
-export async function joinOf(sb: SupabaseClient, u: string, show: SceneShow, cast: string[], not: string | null = null): Promise<SceneJoin> {
+export async function joinOf(sb: SupabaseClient, u: string, show: SceneShow, cast: string[], not: string | null = null, o: { talk?: boolean } = {}): Promise<SceneJoin> {
   const eps = episodesOf((await showJobs(sb, u, [show.id])).filter((j) => j.id !== not));
   const mine = (eps.find((e) => e.id === show.episode)?.scenes ?? []).filter((s) => s.status === "done" && s.key);
   const at = Number.isFinite(Number(show.at)) ? Number(show.at) : Infinity;
-  return joinWay(mine.filter((s) => s.at < at).pop() ?? null, mine.find((s) => s.at > at) ?? null, cast);
+  return joinWay(mine.filter((s) => s.at < at).pop() ?? null, mine.find((s) => s.at > at) ?? null, cast, o);
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -215,7 +301,7 @@ export async function sceneOf(sb: SupabaseClient, u: string, raw: any, o: { admi
       at = next ? (ep.scenes[k].at + next.at) / 2 : ep.scenes[k].at + 1; scene = k + 2;
     } else { at = last.at + 1; scene = ep.scenes.length + 1; }
   } else episode = randomUUID();
-  return { format: show.look, cast: cast.map(({ id, name, describe, asset_id }) => ({ id, name, describe, asset_id })), show: { id: show.id, name: show.name, episode, scene, at }, aspect, lengths: CARTOON_LENGTHS };
+  return { format: show.look, cast: cast.map(({ id, name, describe, asset_id, voice }) => ({ id, name, describe, asset_id, ...(voice?.ref_key ? { voice: voice.ref_key } : {}) })), show: { id: show.id, name: show.name, episode, scene, at }, aspect, lengths: CARTOON_LENGTHS };
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -502,7 +588,11 @@ async function viewShow(sb: SupabaseClient, show: Show, jobs: any[]) {
   const cast = await Promise.all(show.cast.map(async (c) => {
     const a = rows.find((r) => r.id === c.asset_id), ok = a && a.status === "ready" && a.object_key;
     const s = ok ? await sb.storage.from("studio-uploads").createSignedUrl(a.object_key, 7200) : null;
-    return { ...c, picture: s?.data?.signedUrl ?? null, gone: !ok };
+    const sign = async (k?: string) => (k ? (await sb.storage.from("studio-outputs").createSignedUrl(k, 7200)).data?.signedUrl ?? null : null);
+    const voice = c.voice ? { url: await sign(c.voice.key), seconds: c.voice.seconds, describe: c.voice.describe, n: Math.max(0, (c.voice_options ?? []).findIndex((o) => o.key === c.voice!.key)) } : null;
+    const voice_options = await Promise.all((c.voice_options ?? []).map(async (o) => ({ url: await sign(o.key), seconds: o.seconds })));
+    const { voice: _v, voice_options: _o, ...rest } = c;
+    return { ...rest, picture: s?.data?.signedUrl ?? null, gone: !ok, voice, voice_options };
   }));
   return { id: show.id, name: show.name, look: show.look, cast, episodes: episodesOf(jobs.filter((j) => showOf(j)?.id === show.id)), created_at: show.created_at, updated_at: show.updated_at };
 }
@@ -596,6 +686,18 @@ export function registerCartoon(app: Express, sbFn: () => SupabaseClient, deps: 
   app.post("/api/studio/cartoon/shows/:id/ideas", async (req: any, res: any) => {
     const u = await gate(req, res); if (!u) return;
     try { const sb = sbFn(); res.json(await nextIdeas(sb, { ...deps, env, log }, u, await readShow(sb, u, req.params.id), req.body ?? {})); } catch (e) { fail(res, e, "ideas"); }
+  });
+
+  // a character's voice: made from its description (and how the person says it should sound), or another one picked
+  app.post("/api/studio/cartoon/shows/:id/cast/:member/voice", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try { const sb = sbFn(), show = await makeVoice(sb, { ...deps, env, log }, u, await readShow(sb, u, req.params.id), String(req.params.member), req.body ?? {}); res.json({ show: await viewShow(sb, show, await showJobs(sb, u, [show.id])) }); }
+    catch (e) { fail(res, e, "voice"); }
+  });
+  app.post("/api/studio/cartoon/shows/:id/cast/:member/voice/pick", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try { const sb = sbFn(), show = await pickVoice(sb, u, await readShow(sb, u, req.params.id), String(req.params.member), req.body?.n); res.json({ show: await viewShow(sb, show, await showJobs(sb, u, [show.id])) }); }
+    catch (e) { fail(res, e, "voice"); }
   });
 
   app.post("/api/studio/cartoon/shows/:id/episodes/:episode/edit", async (req: any, res: any) => {

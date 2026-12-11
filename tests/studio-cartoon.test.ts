@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CARTOON_LIMITS, CAST_ENDPOINT, addDrawnMember, addOwnMember, cartoonConfig, cartoonEnabled, cartoonOpen, episodesOf, forgetIdeas, memberDescribe, memberName, nextIdeas, openEpisode, placed, quoteCast, readShow, runCastJob, sceneOf, showLook, showName, storyOf, warmScene, joinWay } from "../src/studio-cartoon.js";
+import { CARTOON_LIMITS, CAST_ENDPOINT, addDrawnMember, addOwnMember, cartoonConfig, cartoonEnabled, cartoonOpen, episodesOf, forgetIdeas, memberDescribe, memberName, nextIdeas, openEpisode, placed, quoteCast, readShow, runCastJob, sceneOf, showLook, showName, storyOf, warmScene, joinWay, makeVoice, pickVoice, forgetVoices } from "../src/studio-cartoon.js";
 import { writeFile } from "node:fs/promises";
 import { SHORTS_ENDPOINT, quoteShorts, runShortsJob } from "../src/studio-shorts-run.js";
-import { castLine, checkFrames, engineRequest, forgetScreens, joinLine, videoPrompt, writerMessage, type ShortsInput, type ShortsPlan } from "../src/studio-shorts.js";
+import { castLine, checkFrames, checkInput, checkPlan, engineRequest, forgetScreens, joinLine, linesVerdict, talkLine, videoPrompt, writerMessage, type ShortsInput, type ShortsPlan } from "../src/studio-shorts.js";
 import { forgetLooks } from "../src/studio-shorts-own.js";
 import { RecastError } from "../src/studio-recast.js";
 import { length, mainTrack } from "../src/composition.js";
@@ -472,5 +472,98 @@ test("a scene meets its neighbours: it starts on the last frame of the scene bef
   assert.equal(first.progress.join.way, "reference"); assert.equal(first.posts[0].path, "/alibaba/wan-3.0/reference-to-video");
   assert.equal(first.posts[0].body.image_urls.length, 3); assert.equal(first.posts[0].body.image_urls[2], "https://hf/frame-1.jpg");
   assert.match(first.posts[0].body.prompt, /Reference picture 3 is where it ends/);
+});
+
+test("characters that talk: a voice made for each from its description, three to pick from, kept; free to the person, a limit an hour", async () => {
+  forgetVoices();
+  const d = db({ studio_shows: [show()], studio_assets: [picture(FOX), picture(PIP)], studio_jobs: [] });
+  const c = claude(); const asked: string[] = [];
+  const deps: any = { env: ENV, fetch: async (url: string, init: any) => { if (/anthropic/.test(url)) { asked.push(JSON.parse(init.body).messages[0].content); return new Response(JSON.stringify({ content: [{ type: "text", text: JSON.stringify({ voice: "A high, bubbly cartoon voice for a penguin character in an animated comedy." }) }], usage: {} }), { status: 200 }); } return c.fetch(url, init); },
+    design: async (t: string) => { asked.push(`design:${t}`); return [0, 1, 2].map((i) => ({ audio: Buffer.from(`mp3-${i}`.repeat(400)), seconds: 11 + i })); }, trim: async (b: Buffer) => Buffer.from(`ref:${b.length}`) };
+  const s1 = await makeVoice(d.sb, deps, U, await readShow(d.sb, U, SHOW), "m-pip", { sounds: "squeaky and fast" }, Date.UTC(2026, 11, 11, 1));
+  const pip = s1.cast.find((m) => m.id === "m-pip")!;
+  assert.equal(pip.voice_options!.length, 3); assert.equal(pip.voice!.key, pip.voice_options![0].key);
+  assert.match(pip.voice!.ref_key, /-ref\.mp3$/); assert.equal(pip.voice!.describe, "A high, bubbly cartoon voice for a penguin character in an animated comedy.");
+  assert.match(asked[0], /a round blue penguin chick[\s\S]*squeaky and fast/, "the voice is written from the character and how the person says it should sound");
+  assert.ok(d.files.has(`studio-outputs/${pip.voice!.key}`) && d.files.has(`studio-outputs/${pip.voice!.ref_key}`));
+  assert.equal((await readShow(d.sb, U, SHOW)).cast.find((m) => m.id === "m-pip")!.voice!.key, pip.voice!.key, "kept with the show");
+  const s2 = await pickVoice(d.sb, U, s1, "m-pip", 2);
+  assert.equal(s2.cast.find((m) => m.id === "m-pip")!.voice!.key, pip.voice_options![2].key);
+  await assert.rejects(pickVoice(d.sb, U, s2, "m-pip", 7), (e: any) => e.code === "voice_unknown");
+  for (let k = 0; k < 19; k++) await makeVoice(d.sb, deps, U, s2, "m-fox", {}, Date.UTC(2026, 11, 11, 1, 1));
+  await assert.rejects(makeVoice(d.sb, deps, U, s2, "m-fox", {}, Date.UTC(2026, 11, 11, 1, 2)), (e: any) => e.code === "voices_many");
+});
+
+test("characters that talk: the person's lines or the writer's, the voice way, each voice tied to its picture, the lines checked by ear", async () => {
+  const PLAN4 = { ...PLAN, shots: [...PLAN.shots, "They laugh in the snow."] };
+  // the input keeps the person's lines; none, or more words than fit, is refused with what to do
+  const raw = { format: "animated_story", idea: "They find a flower", seconds: 15, talk: "own", lines: [{ who: "m-fox", text: "Look, Pip! The bunny loves the flower!" }, { who: "m-pip", text: "Ooh! Can we find one too?" }] };
+  const input: any = checkInput(raw, null, { lengths: [15, 30] });
+  assert.equal(input.talk, "own"); assert.equal(input.lines.length, 2);
+  assert.throws(() => checkInput({ ...raw, lines: [] }, null, { lengths: [15, 30] }), (e: any) => e.code === "lines_none");
+  assert.throws(() => checkInput({ ...raw, lines: [{ who: "m-fox", text: "word ".repeat(20) }, { who: "m-pip", text: "word ".repeat(20) }] }, null, { lengths: [15, 30] }), (e: any) => e.code === "lines_long");
+  assert.ok(checkInput({ ...raw, seconds: 30, lines: [{ who: "m-fox", text: "word ".repeat(20) }, { who: "m-pip", text: "word ".repeat(20) }] }, null, { lengths: [15, 30] }), "the same lines fit 30 s");
+  assert.throws(() => checkInput({ ...raw, lines: [{ who: "m-fox", text: "word ".repeat(40) }] }, null, { lengths: [15, 30] }), (e: any) => e.code === "line_long", "a long line is refused, never cut");
+  input.cast = CAST.map(({ id, name, describe, asset_id }, i) => ({ id, name, describe, asset_id, voice: `voice-${i}.mp3` }));
+  // the writer is given the lines to place, word for word; or told to write them within the words that fit
+  assert.match(talkLine(input), /Use exactly these lines, word for word[\s\S]*picture 1 says "Look, Pip! The bunny loves the flower!"; picture 2 says "Ooh! Can we find one too\?"/);
+  assert.match(talkLine({ ...input, talk: "write" }), /write their `lines`, at most 33 words/);
+  assert.match(writerMessage(input), /The characters speak/); assert.doesNotMatch(writerMessage(input), /Nobody speaks/);
+  // the person's lines are kept as they wrote them, whatever the writer sends back; the writer's are checked
+  const plan = checkPlan({ ...PLAN4, lines: [{ who: 2, text: "changed" }] }, input);
+  assert.deepEqual(plan.lines, [{ who: 1, text: "Look, Pip! The bunny loves the flower!" }, { who: 2, text: "Ooh! Can we find one too?" }]);
+  assert.throws(() => checkPlan({ ...PLAN4, lines: [] }, { ...input, talk: "write" }), (e: any) => e.code === "shorts_plan_silent");
+  assert.deepEqual(checkPlan({ ...PLAN4, lines: [{ who: 9, text: "x" }, { who: 2, text: "Hello there" }] }, { ...input, talk: "write" }).lines, [{ who: 2, text: "Hello there" }]);
+  assert.equal(checkPlan(PLAN4, { format: "animated_story", idea: "x x x x", seconds: 15, speed: "standard", character: null } as any).lines, undefined, "an AI Short has no lines");
+  // the prompt: each reference audio is the voice of its picture; the lines with who says them; no "nobody speaks"
+  const p = videoPrompt(input, plan, { voices: [1, 2] });
+  assert.match(p, /reference audio 1 is the voice of reference picture 1; reference audio 2 is the voice of reference picture 2/);
+  assert.match(p, /the small orange fox cub with a red scarf \(reference picture 1\) says "Look, Pip! The bunny loves the flower!" Then the round blue penguin chick with a green bobble hat \(reference picture 2\) says "Ooh! Can we find one too\?"/);
+  assert.doesNotMatch(p, /Nobody speaks/);
+  const rq = engineRequest(input, p, ["https://p/1.jpg", "https://p/2.jpg"], null, ["https://a/1.mp3", "https://a/2.mp3"]);
+  assert.equal(rq.endpoint, "alibaba/wan-3.0/reference-to-video"); assert.deepEqual(rq.body.audio_urls, ["https://a/1.mp3", "https://a/2.mp3"]); assert.equal(rq.usd, 0.75, "the same price");
+  // a scene that talks never starts on a frame: the engine takes a frame or reference audio, not both
+  const sc = (id: string, cast: string[]) => ({ job_id: id, key: `${U}/${id}/t/1.mp4`, cast });
+  assert.equal(joinWay(sc("a", ["m-fox", "m-pip"]), null, ["m-fox", "m-pip"], { talk: true }).way, "reference");
+  // by ear: most of the words must be heard
+  assert.equal(linesVerdict(plan.lines!, "Look Pip the bunny loves the flower. Ooh can we find one too?"), null);
+  assert.equal(linesVerdict(plan.lines!, "Look at that.")!.why, "lines");
+});
+
+test("a talking scene through the job: the voices handed over once, the voice way with the frame before as a picture, a take that drops its lines is made again", async () => {
+  const d = db({ studio_shows: [show()], studio_assets: [picture(FOX), picture(PIP)], studio_jobs: [scene("j1", EP1, 1, "2026-12-10T01:00:00Z", { title: "One" })] });
+  d.tables.studio_jobs[0].options.shorts.cast = CAST.map(({ id, name, describe, asset_id }) => ({ id, name, describe, asset_id }));
+  d.files.set(`studio-outputs/${d.tables.studio_jobs[0].outputs[0].key}`, Buffer.from("film j1"));
+  for (const k of ["fox", "pip"]) d.files.set(`studio-outputs/${U}/voice-${k}-ref.mp3`, Buffer.from(`voice ${k}`));
+  const posts: any[] = [], uploads: string[] = []; let progress: any = {}, hears = 0;
+  const h = { renew: async (p: any) => { progress = { ...progress, ...p }; }, fail: async (code: string) => `failed:${code}`,
+    hf: async (path: string, init: any = {}) => {
+      if (path === "/files/generate-upload-url") { const t = JSON.parse(init.body).content_type; uploads.push(t); return { status: 200, body: { upload_url: `https://put/${uploads.length}`, public_url: `https://hf/${uploads.length}.${t === "audio/mpeg" ? "mp3" : "jpg"}` } }; }
+      if (init.method === "POST") { posts.push({ path, body: JSON.parse(init.body) }); return { status: 200, body: { request_id: `r${posts.length}` } }; }
+      return { status: 200, body: { status: "completed", video: { url: "https://cdn/take.mp4" } } }; } };
+  const deps: any = { env: ENV, sleep: async () => undefined, now: () => Date.UTC(2026, 11, 11, 2), small,
+    fetch: async (url: string, init: any = {}) => (init.method === "PUT" ? new Response("", { status: 200 }) : new Response(Buffer.from(`bytes:${url}`), { status: 200 })),
+    write: async (_d: any, input: any) => checkPlan({ ...PLAN, shots: [...PLAN.shots, "They laugh."], lines: [] }, input),
+    run: async (args: string[]) => { await writeFile(args[args.length - 1], Buffer.from("x")); }, probe: async () => ({ seconds: 15.02, audio: true }), frames: async () => [Buffer.from("f1")],
+    check: async () => ({ ok: true, why: null, note: "" }),
+    heard: async () => (++hears === 1 ? "mumble mumble" : "Look Pip the bunny loves the flower. Ooh can we find one too?") };
+  const cast = CAST.map(({ id, name, describe, asset_id }, i) => ({ id, name, describe, asset_id, voice: `${U}/voice-${i ? "pip" : "fox"}-ref.mp3` }));
+  const shorts = { format: "animated_story", idea: "They find a flower", seconds: 15, speed: "standard", character: null, talk: "own",
+    lines: [{ who: "m-fox", text: "Look, Pip! The bunny loves the flower!" }, { who: "m-pip", text: "Ooh! Can we find one too?" }],
+    references: [{ asset_id: FOX, shows: CAST[0].describe }, { asset_id: PIP, shows: CAST[1].describe }], cast, show: { id: SHOW, name: "Snow Pals", episode: EP1, scene: 2, at: 2 } };
+  const r = await runShortsJob(d.sb, deps, { id: "j7", user_id: U, lease_token: "t7", credits_reserved: 97, options: { endpoint: SHORTS_ENDPOINT, shorts }, progress: {} }, h as any);
+  assert.equal(r, "done");
+  assert.equal(progress.join.way, "reference", "a talking scene does not start on the frame: it is a picture");
+  assert.deepEqual(uploads, ["image/jpeg", "audio/mpeg", "audio/mpeg"], "the frame before and the two voices, handed over once");
+  assert.equal(posts.length, 2, "the first take dropped its lines and was made again");
+  for (const p of posts) {
+    assert.equal(p.path, "/alibaba/wan-3.0/reference-to-video");
+    assert.equal(p.body.image_urls.length, 3, "the two characters, then the frame the scene starts from");
+    assert.deepEqual(p.body.audio_urls, ["https://hf/2.mp3", "https://hf/3.mp3"]);
+    assert.match(p.body.prompt, /reference audio 1 is the voice of reference picture 1; reference audio 2 is the voice of reference picture 2/);
+    assert.match(p.body.prompt, /Reference picture 3 is where this video starts/);
+    assert.match(p.body.prompt, /says "Look, Pip! The bunny loves the flower!" Then/);
+  }
+  assert.equal(progress.verdicts[0].why, "lines"); assert.equal(progress.verdicts[1].ok, true);
 });
 

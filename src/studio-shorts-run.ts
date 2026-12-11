@@ -30,7 +30,7 @@ import { creditValueFloor, creditsForCost, type PlanLike } from "./studio-pricin
 import { RecastError, billedUsdOf } from "./studio-recast.js";
 import { command } from "./video-render.js";
 import { LABEL_NOTE, formatOf } from "./shorts-formats.js";
-import { CHARACTER_ENDPOINT, CHARACTER_USD, ENGINES, ShortsError, castOf, cameraClockStart, cameraOverlayAss, characterBody, characterPrompt, checkFrames, checkInput, engineRequest, referencesOf, screenIdea, shortsConfig, shortsUsd, speechVerdict, videoPrompt, writePlan,
+import { CHARACTER_ENDPOINT, CHARACTER_USD, ENGINES, ShortsError, castOf, linesVerdict, talking, cameraClockStart, cameraOverlayAss, characterBody, characterPrompt, checkFrames, checkInput, engineRequest, referencesOf, screenIdea, shortsConfig, shortsUsd, speechVerdict, videoPrompt, writePlan,
   type ShortsCharacter, type ShortsDeps, type ShortsInput, type ShortsPlan, type ShortsVerdict } from "./studio-shorts.js";
 import { ownOpen, ownReferences, signOwn, smallJpeg, type OwnDeps } from "./studio-shorts-own.js";
 import { joinOf, sceneOf, storyOf, warmScene, type SceneJoin } from "./studio-cartoon.js";
@@ -55,6 +55,7 @@ export const NOT_RIGHT: Record<NonNullable<ShortsVerdict["why"]>, string> = {
   format: "We made it twice and it did not come out in this format. You were not charged. Try wording the idea differently.",
   character: "We made it twice and your character did not stay the same. You were not charged. Try a simpler idea for this character.",
   text: "We made it twice and stray words showed up in the picture. You were not charged. Try wording the idea differently.",
+  lines: "We made it twice and the lines were not said clearly. You were not charged. Try shorter lines.",
   speech: "We made it twice and someone spoke where nobody should. You were not charged. Try wording the idea differently.",
 };
 
@@ -90,6 +91,13 @@ export async function quoteShorts(sb: SupabaseClient, u: string, raw: any, plans
   }
   const input = checkInput(raw, inherited, scene ? { lengths: scene.lengths } : {});
   if (scene) { input.cast = scene.cast; input.show = scene.show; if (scene.aspect === "16:9") input.aspect = "16:9"; input.references = scene.cast.map((c) => ({ asset_id: c.asset_id, shows: c.describe })); }
+  if (input.talk && !scene) { delete input.talk; delete input.lines; } // lines are a show's: an AI Short is made as before
+  if (scene && input.talk) {
+    if ((input.lines ?? []).some((l) => !scene.cast.some((c) => c.id === l.who))) throw new ShortsError("lines_who", "A line is said by a character who is not in this scene. Add them to the scene, or give the line to someone who is.", 400);
+    const speakers = input.talk === "own" ? scene.cast.filter((c) => input.lines!.some((l) => l.who === c.id)) : scene.cast;
+    const mute = speakers.filter((c) => !c.voice).map((c) => c.name);
+    if (mute.length) throw new ShortsError("voice_missing", `${mute.join(" and ")} ${mute.length === 1 ? "has" : "have"} no voice yet. Make ${mute.length === 1 ? "one" : "theirs"} under Characters first.`, 400);
+  }
   if (!o.admin && heldFormats(env).has(input.format)) throw new ShortsError("shorts_format_held", `${formatOf(input.format)!.name} is not open yet. Pick another format.`, 404);
   if (!scene && !o.admin && !ownOpen(env) && (input.format === "free" || referencesOf(input).length)) throw new ShortsError("shorts_own_held", input.format === "free" ? "Pick one of the formats first." : "Your own pictures are not open in Shorts yet. Take them out to make this Short.", 404);
   // the person's own pictures: theirs, usable, and what each shows, before the idea is screened and before any price.
@@ -197,7 +205,7 @@ export async function runShortsJob(sb: SupabaseClient, deps: Deps, job: any, h: 
     let meet: { way: SceneJoin["way"]; start?: string | null; end?: string | null; before?: string | null; after?: string | null } | null = p.join ?? null;
     if (input.show && !meet) {
       try {
-        const j = await (deps.joinOf ?? joinOf)(sb, job.user_id, input.show, castOf(input).map((c) => c.id), job.id);
+        const j = await (deps.joinOf ?? joinOf)(sb, job.user_id, input.show, castOf(input).map((c) => c.id), job.id, { talk: talking(input) });
         if (j.way === "cast") meet = { way: "cast" };
         else {
           const frame = async (key: string, which: "first" | "last") => {
@@ -219,6 +227,21 @@ export async function runShortsJob(sb: SupabaseClient, deps: Deps, job: any, h: 
       await h.renew({ join: meet });
       log(`[shorts] meet ${JSON.stringify({ job: job.id, way: meet.way, before: meet.before ?? null, after: meet.after ?? null })}`);
     }
+    // a scene that talks: each speaker's voice sample, read from storage and handed to the engine once, kept in the job
+    let voices: { urls: string[]; pictures: number[] } = p.voices ?? { urls: [], pictures: [] };
+    if (talking(input) && plan.lines?.length && !p.voices) {
+      const cast = castOf(input), who = [...new Set(plan.lines.map((l) => l.who))].sort((a, b) => a - b).filter((n) => cast[n - 1]?.voice);
+      for (const n of who.slice(0, 5)) {
+        const dl = await sb.storage.from("studio-outputs").download(cast[n - 1].voice!);
+        if (dl.error || !dl.data) throw new ShortsError("voice_gone", `${cast[n - 1].name}'s voice could not be read. Make it again under Characters.`, 404);
+        const up = await h.hf("/files/generate-upload-url", { method: "POST", body: JSON.stringify({ content_type: "audio/mpeg" }) });
+        if (up.status !== 200 || !up.body?.upload_url || !up.body?.public_url) throw new RecastError("recast_rejected", `no upload address for a voice (${up.status})`, true);
+        const put = await fx(String(up.body.upload_url), { method: "PUT", headers: { "Content-Type": "audio/mpeg", ...(up.body.upload_headers ?? {}) }, body: Buffer.from(await dl.data.arrayBuffer()), signal: AbortSignal.timeout(120_000) } as any);
+        if (!put.ok) throw new RecastError("recast_rejected", `voice upload ${put.status}`, true);
+        voices.urls.push(String(up.body.public_url)); voices.pictures.push(n);
+      }
+      await h.renew({ voices });
+    }
     const frames = meet?.way === "frames" && meet.start ? { start: meet.start, end: meet.end ?? null } : null;
     const joinRefs = meet?.way === "reference" ? [meet.start, meet.end].filter(Boolean) as string[] : [];
     const promptJoin = frames ? { way: "frames" as const, start: true, end: !!frames.end } : joinRefs.length ? { way: "reference" as const, start: !!meet!.start, end: !!meet!.end, from: referenceUrls.length + 1 } : null;
@@ -229,7 +252,7 @@ export async function runShortsJob(sb: SupabaseClient, deps: Deps, job: any, h: 
     let final: string | null = null;
     for (;;) {
       if (!take) {
-        const rq = engineRequest(input, videoPrompt(input, plan, { reference: !!referenceUrl, retake: refusals > 0, join: promptJoin }), [...referenceUrls, ...joinRefs], frames), n = paid + refusals + 1;
+        const rq = engineRequest(input, videoPrompt(input, plan, { reference: !!referenceUrl, retake: refusals > 0, join: promptJoin, voices: voices.pictures }), [...referenceUrls, ...joinRefs], frames, voices.urls), n = paid + refusals + 1;
         if (rq.host === "hf") {
           const r = await h.hf(`/${rq.endpoint}`, { method: "POST", body: JSON.stringify(rq.body), idempotency: `${job.id}-short-${n}` });
           if (![200, 201, 202].includes(r.status) || !r.body?.request_id) throw new RecastError("recast_rejected", `take ${n}: ${r.status} ${JSON.stringify(r.body).slice(0, 200)}`);
@@ -281,9 +304,9 @@ export async function runShortsJob(sb: SupabaseClient, deps: Deps, job: any, h: 
       try {
         const frames = await (deps.frames ?? defaultFrames(run))(file, input.seconds, dir);
         if (frames.length) verdict = await (deps.check ?? checkFrames)(d, input, frames, castPics.length ? castPics : reference, job.user_id ?? null, { look: plan.look });
-        if (verdict.ok && f.speech !== "sung" && f.speech !== "free") {
+        if (verdict.ok && (talking(input) ? !!plan.lines?.length : f.speech !== "sung" && f.speech !== "free")) {
           const heard = await (deps.heard ?? defaultHeard(d, job, input.seconds))(file, dir);
-          if (heard != null) verdict = speechVerdict(f, heard) ?? verdict;
+          if (heard != null) verdict = (talking(input) ? linesVerdict(plan.lines ?? [], heard) : speechVerdict(f, heard)) ?? verdict;
         }
       } catch (e: any) { log(`[shorts] check left out ${JSON.stringify({ job: job.id, take: take.n, error: String(e?.message ?? e).slice(0, 160) })}`); }
       verdicts.push({ take: take.n, ...verdict });
