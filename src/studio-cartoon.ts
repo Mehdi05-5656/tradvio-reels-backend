@@ -299,7 +299,7 @@ export async function openEpisode(sb: SupabaseClient, u: string, showId: string,
     if (!id) {
       const job = jobs.find((j) => j.id === s.job_id), out = ((job.outputs ?? []) as any[]).find((o) => o?.key === s.key);
       const { promoteOutput } = await import("./studio-assistant.js");
-      id = await promoteOutput(sb, { env: d.env ?? process.env, log: d.log ?? (() => undefined) } as any, u, { ...job, outputs: [out] }, `${show.name} · ${s.title ?? `scene ${s.scene}`}`);
+      id = await promoteOutput(sb, { env: d.env ?? process.env, log: d.log ?? (() => undefined) } as any, u, { ...job, outputs: [out] }, `${show.name} - ${s.title ?? `scene ${s.scene}`}`);
       const outs = ((job.outputs ?? []) as any[]).map((o) => (o?.key === s.key ? { ...o, asset_id: id } : o));
       await sb.from("studio_jobs").update({ outputs: outs }).eq("id", job.id).eq("user_id", u);
       job.outputs = outs;
