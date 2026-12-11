@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { LOOKS, PRODUCT_CATEGORIES, fitsCategory, lookById, lookChoices, lookRequest, lookSfx, looksFor, publicLook, withLookRecipe, LookError } from "../src/studio-product-looks.js";
 import { instrumentById, validateParams, validateInputs } from "../src/studio-instruments.js";
-import { normalFacts, readShopPage } from "../src/studio-products.js";
+import { isAmazonUrl, isBlockedPage, normalFacts, readShopPage } from "../src/studio-products.js";
 
 const ENV = { HIGGSFIELD_API_KEY: "id:secret", STUDIO_INSTRUMENTS_ENABLED: "true" };
 const IMG = "dddddddd-dddd-4ddd-8ddd-dddddddddddd", EXP = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
@@ -104,4 +104,25 @@ test("look examples: 33 real examples on our own storage; motion ones play a cli
   assert.ok(looksFor("fashion").every((l) => l.example || l.id === "move-custom"));
   assert.ok(!looksFor("fashion").some((l) => l.id === "move-sway"));
   assert.ok(looksFor("fashion", { admin: true }).some((l) => l.id === "move-sway"));
+});
+
+test("Amazon product pages: the landing image, its title and bullets; a robot check is told apart (live, Dec 10 2026)", () => {
+  // the shape of an Amazon product page: no JSON-LD product, no og:image
+  const amazon = `<html><head><title>Amazon.com: Electric Spin Scrubber : Health &amp; Household</title></head><body>
+    <span id="productTitle" class="a-size-large">   Electric Spin Scrubber, Cordless Cleaning Brush   </span>
+    <div id="feature-bullets"><ul><li><span class="a-list-item"> 7 replaceable heads </span></li><li><span class="a-list-item">IPX7 waterproof</span></li></ul></div>
+    <img alt="x" src="https://m.media-amazon.com/images/I/small._AC_SX38_.jpg" data-old-hires="https://m.media-amazon.com/images/I/61big._AC_SL1500_.jpg" id="landingImage"
+      data-a-dynamic-image="{&quot;https://m.media-amazon.com/images/I/61a._AC_SX300_.jpg&quot;:[300,300],&quot;https://m.media-amazon.com/images/I/61b._AC_SX679_.jpg&quot;:[679,679]}"></body></html>`;
+  const a = readShopPage(amazon, "https://www.amazon.com/dp/B08ZY8HT1G");
+  assert.equal(a.image, "https://m.media-amazon.com/images/I/61big._AC_SL1500_.jpg", "the large one");
+  assert.equal(a.title, "Electric Spin Scrubber, Cordless Cleaning Brush");
+  assert.equal(a.text, "7 replaceable heads IPX7 waterproof");
+  // no data-old-hires: the biggest of the dynamic list; neither: the first hiRes of the image block
+  assert.equal(readShopPage(amazon.replace(/data-old-hires="[^"]+"/, ""), "https://www.amazon.com/x").image, "https://m.media-amazon.com/images/I/61b._AC_SX679_.jpg");
+  assert.equal(readShopPage(`<script>var d={"colorImages":{"initial":[{"hiRes":"https://m.media-amazon.com/images/I/71hr.jpg","large":"x"}]}}</script>`, "https://www.amazon.com/x").image, "https://m.media-amazon.com/images/I/71hr.jpg");
+  // the robot check
+  assert.ok(isBlockedPage(`<html><head><title dir="ltr">Robot Check</title></head><form action="/errors/validateCaptcha">Type the characters you see in this image</form>`));
+  assert.ok(!isBlockedPage(amazon));
+  assert.ok(isAmazonUrl("https://www.amazon.com/dp/B08ZY8HT1G") && isAmazonUrl("https://amzn.to/3abc") && isAmazonUrl("https://www.amazon.co.uk/dp/x") && isAmazonUrl("https://a.co/d/abc"));
+  assert.ok(!isAmazonUrl("https://notamazon.com/x") && !isAmazonUrl("https://shop.example.com"));
 });

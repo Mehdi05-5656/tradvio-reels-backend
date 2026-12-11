@@ -213,9 +213,33 @@ export function readShopPage(html: string, base: string): { image: string | null
   price = price ?? (meta("product:price:amount") ? `${meta("product:price:amount")}${meta("product:price:currency") ? ` ${meta("product:price:currency")}` : ""}` : null);
   // TikTok Shop's page carries no JSON-LD; its price sits in the page data as "real_price":"$71.49" (seen Nov 26 2026)
   if (price == null) { const m = html.match(/"real_price":"([^"]{1,24})"/); if (m) price = m[1]; }
+  // Amazon's product pages carry neither JSON-LD nor og:image (live, Dec 10 2026: four Amazon links all answered
+  // "product_link_no_picture"). Their main photo is the landing image: data-old-hires (the large one), else the biggest
+  // in data-a-dynamic-image, else the first "hiRes" of the image block; the name is #productTitle, the words the
+  // feature bullets.
+  if (!image) {
+    const hires = /<img[^>]+id=["']landingImage["'][^>]*data-old-hires=["']([^"']+)["']|<img[^>]+data-old-hires=["']([^"']+)["'][^>]*id=["']landingImage["']/i.exec(html);
+    const dyn = /data-a-dynamic-image=["']([^"']+)["']/i.exec(html);
+    let best: string | null = null;
+    if (dyn) { try { const m = JSON.parse(decode(dyn[1])) as Record<string, [number, number]>; best = Object.entries(m).sort((a, b) => b[1][0] * b[1][1] - a[1][0] * a[1][1])[0]?.[0] ?? null; } catch { best = null; } }
+    const hiRes = /"hiRes":"(https:[^"]+)"/.exec(html)?.[1] ?? null;
+    image = (hires?.[1] ?? hires?.[2]) || best || hiRes || null;
+  }
+  const amazonTitle = /<span[^>]+id=["']productTitle["'][^>]*>([\s\S]*?)<\/span>/i.exec(html)?.[1]?.replace(/\s+/g, " ").trim();
+  if (amazonTitle && (!title || /amazon\.com/i.test(title))) title = amazonTitle;
+  if (!text) {
+    const bullets = /<div[^>]+id=["']feature-bullets["'][^>]*>([\s\S]*?)<\/div>/i.exec(html)?.[1];
+    const lines = bullets ? [...bullets.matchAll(/<span[^>]*class=["'][^"']*a-list-item[^"']*["'][^>]*>([\s\S]*?)<\/span>/gi)].map((m) => m[1].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()).filter(Boolean) : [];
+    if (lines.length) text = lines.slice(0, 6).join(" ").slice(0, 1200);
+  }
   if (image) { try { image = new URL(decode(image), base).toString(); } catch { image = null; } }
   return { image, title: title ? decode(title).trim() : null, text: text ? decode(text).trim() : null, price };
 }
+/** A page that is a robot check, not the product (Amazon's "Type the characters you see", a captcha wall). */
+export function isBlockedPage(html: string): boolean {
+  return /validateCaptcha|Type the characters you see in this image|Enter the characters you see below|api-services-support@amazon\.com|automated access to Amazon data|<title[^>]*>\s*Robot Check/i.test(html);
+}
+export const isAmazonUrl = (u: string) => { try { return /(^|\.)(amazon\.[a-z.]{2,6}|amzn\.(to|eu|asia)|a\.co)$/i.test(new URL(u).hostname); } catch { return false; } };
 
 export async function storeImage(sb: SupabaseClient, u: string, bytes: Buffer, name: string): Promise<string> {
   const jpg = bytes[0] === 0xff && bytes[1] === 0xd8 ? bytes : await toJpeg(bytes);
@@ -394,9 +418,16 @@ export function registerProducts(app: Express, sbFn: () => SupabaseClient, deps:
         }
       }
       const page = await getSafe(f, url, PAGE_MAX, "text/html,application/xhtml+xml");
-      if (!page || !/html/i.test(page.type)) throw new ProductError("product_link_unreadable", "That page didn't let us read it. Save a photo of the product and upload it instead.", 422);
-      const shop = readShopPage(page.bytes.toString("utf8"), page.url);
-      if (!shop.image) throw new ProductError("product_link_no_picture", "We couldn't find the product picture on that page. Upload a photo of it instead.", 422);
+      if (!page || !/html/i.test(page.type)) throw new ProductError("product_link_unreadable", isAmazonUrl(url) ? "Amazon doesn't let us read this product page. Save the product's main photo from the page (or take a screenshot of it) and add it as a photo instead." : "That page didn't let us read it. Save a photo of the product and upload it instead.", 422);
+      const html = page.bytes.toString("utf8");
+      const shop = readShopPage(html, page.url);
+      if (!shop.image) {
+        // which it was, so a live try tells us (Amazon: a robot check, or a page our reader does not know)
+        const blocked = isBlockedPage(html), amazon = isAmazonUrl(url) || isAmazonUrl(page.url);
+        log(`[products] import without a picture ${JSON.stringify({ host: (() => { try { return new URL(page.url).hostname; } catch { return null; } })(), blocked, amazon, bytes: page.bytes.length, title: (/<title[^>]*>([^<]{0,80})/i.exec(html)?.[1] ?? "").trim() })}`);
+        if (blocked || amazon) throw new ProductError(blocked ? "product_link_blocked" : "product_link_no_picture", `${amazon ? "Amazon" : "That shop"} doesn't let us read this product page. Save the product's main photo from the page (or take a screenshot of it) and add it as a photo instead.`, 422);
+        throw new ProductError("product_link_no_picture", "We couldn't find the product picture on that page. Upload a photo of it instead.", 422);
+      }
       const pic = await getSafe(f, shop.image, IMAGE_MAX, "image/*");
       if (!pic || !/^image\/(jpeg|png|webp)/i.test(pic.type)) throw new ProductError("product_link_no_picture", "We couldn't download the product picture from that page. Upload a photo of it instead.", 422);
       const sb = sbFn();
