@@ -46,6 +46,10 @@ export const MAX_PAID_TAKES = 2;
 /** a take the engine refuses (unbilled) is sent again reworded this many times before the run gives up */
 export const MAX_REFUSALS = 2;
 const POLL_MS = 8_000, MAX_WAIT_MS = 25 * 60_000;
+/** A job's lease lasts 10 minutes (studio_claim) and a 30 s take renders for longer than that (13 min 16 s on live,
+ *  job 22e43359, Dec 10 2026): unrenewed, the job was claimed a second time while the first run still waited, and
+ *  both runs booked the take. The wait renews the lease this often; a lost lease ends the wait. */
+const LEASE_RENEW_MS = 2 * 60_000;
 /** What the person reads when both takes missed. They were not charged. */
 export const NOT_RIGHT: Record<NonNullable<ShortsVerdict["why"]>, string> = {
   format: "We made it twice and it did not come out in this format. You were not charged. Try wording the idea differently.",
@@ -206,9 +210,10 @@ export async function runShortsJob(sb: SupabaseClient, deps: Deps, job: any, h: 
         await h.renew({ take, stage: "film", engine: ENGINES[rq.speed].name, note: paid ? "Filming it once more" : "Filming your Short" });
       }
       // wait for this take
-      let url: string | null = null, refused: string | null = null, billed: number | null = null;
+      let url: string | null = null, refused: string | null = null, billed: number | null = null, renewed = now();
       for (;;) {
         if (now() - take.started > MAX_WAIT_MS) throw new RecastError("recast_timeout");
+        if (now() - renewed >= LEASE_RENEW_MS) { await h.renew({}); renewed = now(); }
         try {
           if (take.host === "hf") {
             const q = await h.hf(`/requests/${encodeURIComponent(take.request)}/status`, { method: "GET" });
@@ -234,8 +239,9 @@ export async function runShortsJob(sb: SupabaseClient, deps: Deps, job: any, h: 
       }
       if (!take.booked) {
         paid += 1;
-        recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: take.host === "hf" ? "higgsfield" : "fal", product: take.endpoint, source: "shorts_take", units: { seconds: input.seconds }, usd: billed ?? take.usd, basis: billed != null ? "metered" : "list", ref: `${take.host === "hf" ? "higgsfield" : "fal"}:${take.request}`, note: `Shorts Studio ${f.name}, take ${paid}` });
+        // the lease is renewed first: a run that has lost the job to another run stops here and books nothing (the other books it)
         take.booked = true; await h.renew({ take, paid });
+        recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: take.host === "hf" ? "higgsfield" : "fal", product: take.endpoint, source: "shorts_take", units: { seconds: input.seconds }, usd: billed ?? take.usd, basis: billed != null ? "metered" : "list", ref: `${take.host === "hf" ? "higgsfield" : "fal"}:${take.request}`, note: `Shorts Studio ${f.name}, take ${paid}` });
       }
       const v = await fx(url!); if (!v.ok) throw new RecastError("recast_failed", `take ${take.n} download ${v.status}`, true);
       const file = join(dir, `take-${take.n}.mp4`); await writeFile(file, Buffer.from(await v.arrayBuffer()));

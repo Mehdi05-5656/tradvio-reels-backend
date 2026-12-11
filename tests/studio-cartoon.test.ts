@@ -5,6 +5,7 @@ import { writeFile } from "node:fs/promises";
 import { SHORTS_ENDPOINT, quoteShorts, runShortsJob } from "../src/studio-shorts-run.js";
 import { castLine, checkFrames, engineRequest, forgetScreens, videoPrompt, writerMessage, type ShortsInput, type ShortsPlan } from "../src/studio-shorts.js";
 import { forgetLooks } from "../src/studio-shorts-own.js";
+import { RecastError } from "../src/studio-recast.js";
 import { length, mainTrack } from "../src/composition.js";
 
 const PLANS = [{ id: "starter", credits: 1000, monthly_usd: 29, annual_usd_per_month: 24 }, { id: "studio", credits: 10000, monthly_usd: 199, annual_usd_per_month: 166 }] as any;
@@ -78,7 +79,7 @@ test("the switches: off without its own switch or without AI Shorts; admins unti
   assert.equal(c.limits.scene_cast_max, 3);
   // 15 s first (the default), then 30; upright first, then wide; a price for each length, 30 s about twice 15 s
   assert.deepEqual(c.lengths, [15, 30]); assert.deepEqual(c.aspects, ["9:16", "16:9"]);
-  assert.deepEqual(c.prices.map((x) => x.seconds), [15, 30]); assert.ok(c.prices[1].credits > c.prices[0].credits * 1.8 && c.prices[1].credits < c.prices[0].credits * 2.1, JSON.stringify(c.prices));
+  assert.deepEqual(c.prices.map((x) => x.seconds), [15, 30]); assert.deepEqual(c.prices.map((x) => x.minutes), [[3, 6], [12, 16]], "a 30 s scene says it takes longer"); assert.ok(c.prices[1].credits > c.prices[0].credits * 1.8 && c.prices[1].credits < c.prices[0].credits * 2.1, JSON.stringify(c.prices));
   assert.ok(c.character_credits >= 1 && c.character_credits <= 6); assert.equal(c.engine.name, "Wan 3.0");
 });
 
@@ -379,5 +380,32 @@ test("a finished scene goes into the library with its size, so the editing room 
   assert.deepEqual(mainTrack(moved).items.map((x: any) => x.id), [items[1].id, items[2].id, items[0].id]); assert.deepEqual(mainTrack(moved).items.map((x: any) => x.at), [0, 10, 20]);
   assert.equal(placed(moved, "nope", 0, length as any), moved); assert.equal(placed(moved, items[1].id, 0, length as any), moved);
   assert.deepEqual(Object.keys(moved.media).sort(), Object.keys(comp.media).sort());
+});
+
+test("a long take: the lease is renewed while the engine works, so a 30 s scene is not picked up twice; a lost lease ends the run with nothing finished", async () => {
+  const run = async (lose: boolean) => {
+    const d = db({ studio_shows: [show()], studio_assets: [picture(FOX), picture(PIP)], studio_jobs: [] });
+    let clock = Date.UTC(2026, 11, 10, 21, 0, 0), polls = 0, progress: any = {}; const renews: any[] = [], posts: any[] = [];
+    const h = { renew: async (p: any) => { if (lose && renews.length >= 6) throw new RecastError("lease_lost"); renews.push({ at: clock, keys: Object.keys(p) }); progress = { ...progress, ...p }; },
+      fail: async () => "failed",
+      // the engine answers "in progress" for 13 minutes, then gives the film
+      hf: async (path: string, init: any = {}) => { if (init.method === "POST") { posts.push(path); return { status: 200, body: { request_id: "r30" } }; } polls += 1; return { status: 200, body: clock - progress.take.started >= 13 * 60_000 ? { status: "completed", video: { url: "https://cdn/take-30.mp4" } } : { status: "in_progress" } }; } };
+    const deps: any = { env: ENV, fetch: async (url: string) => new Response(Buffer.from(`bytes:${url}`), { status: 200 }), sleep: async (ms: number) => { clock += ms; }, now: () => clock, small,
+      write: async () => PLAN, run: async (args: string[]) => { await writeFile(args[args.length - 1], Buffer.from("video")); }, probe: async () => ({ seconds: 30.02, audio: true }), frames: async () => [Buffer.from("f1")],
+      check: async () => ({ ok: true, why: null, note: "" }), heard: async () => "" };
+    const shorts = { format: "animated_story", idea: "Finn and Pip take a lost bunny home", seconds: 30, speed: "standard", character: null, aspect: "16:9",
+      references: [{ asset_id: FOX, shows: CAST[0].describe }, { asset_id: PIP, shows: CAST[1].describe }], cast: CAST.map(({ id, name, describe, asset_id }) => ({ id, name, describe, asset_id })), show: { id: SHOW, name: "Snow Pals", episode: EP2, scene: 1, at: 1 } };
+    const r = await runShortsJob(d.sb, deps, { id: "j30", user_id: U, lease_token: "t30", credits_reserved: 191, options: { endpoint: SHORTS_ENDPOINT, shorts }, progress: {} }, h as any).catch((e: any) => `threw:${e?.code ?? e?.message}`);
+    return { r, d, renews, posts, polls, progress, started: Date.UTC(2026, 11, 10, 21, 0, 0) };
+  };
+  const ok = await run(false);
+  assert.equal(ok.r, "done"); assert.equal(ok.posts.length, 1, "one request to the engine");
+  const waiting = ok.renews.filter((x) => x.keys.length === 0);
+  assert.ok(waiting.length >= 6, `the lease is renewed every two minutes of a 13-minute wait (${waiting.length} times)`);
+  let last = ok.progress.take.started; for (const x of waiting) { assert.ok(x.at - last <= 2 * 60_000 + 8_000, "never more than two minutes and one poll apart"); last = x.at; }
+  assert.equal(ok.progress.paid, 1); assert.equal(ok.progress.take.booked, true); assert.equal(ok.d.completes.length, 1);
+  // the lease is lost while the engine still works: the run stops, finishes nothing and marks nothing paid
+  const lost = await run(true);
+  assert.match(String(lost.r), /lease_lost|failed|retry/, `the run ends on the lost lease (${lost.r})`); assert.equal(lost.d.completes.length, 0); assert.equal(lost.progress.paid ?? 0, 0); assert.equal(lost.posts.length, 1);
 });
 

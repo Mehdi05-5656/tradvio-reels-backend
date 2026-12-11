@@ -455,12 +455,15 @@ export async function openEpisode(sb: SupabaseClient, u: string, showId: string,
 // ---------------------------------------------------------------------------------------------------
 // What the page is told, and the routes
 // ---------------------------------------------------------------------------------------------------
+/** How long a scene takes, said to the person before they pay. A 30 s take is far slower than a 15 s one: 13 min 43 s
+ *  from the click to the film on live (job 22e43359, Dec 10 2026: one take, 13 min 16 s in the engine). */
+export const minutesFor = (seconds: number): [number, number] => (seconds >= 30 ? [12, 16] : ENGINES.standard.minutes);
 export function cartoonConfig(floor: number) {
   return { name: "Cartoon Channel Studio", limits: CARTOON_LIMITS,
     looks: CARTOON_LOOKS.map((id) => { const f = formatOf(id)!; return { id, name: f.name, line: f.line }; }),
     // a scene's lengths and shapes, the first of each chosen when the page opens; the price of each length is an AI Shorts
     // scene's (the cost at the margin floor)
-    lengths: CARTOON_LENGTHS, aspects: CARTOON_ASPECTS, prices: CARTOON_LENGTHS.map((seconds) => ({ seconds, credits: shortsCredits(seconds, floor) })),
+    lengths: CARTOON_LENGTHS, aspects: CARTOON_ASPECTS, prices: CARTOON_LENGTHS.map((seconds) => ({ seconds, credits: shortsCredits(seconds, floor), minutes: minutesFor(seconds) })),
     character_credits: creditsForCost(CHARACTER_USD, floor), engine: { name: ENGINES.standard.name, minutes: ENGINES.standard.minutes },
     cast_note: "A pet, a toy or a character you drew can join the cast from your own picture. A photo of a person must be of an adult who agreed to appear." };
 }
