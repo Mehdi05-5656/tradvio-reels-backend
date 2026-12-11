@@ -266,7 +266,36 @@ export type Summary = {
   notes: string[];
   /** the money over the range and which videos most likely brought it (null when the sales were not read) */
   sales: SalesSummary | null;
+  /** where the range's sign-ups came from (the country at sign-up; platforms never say where viewers are), the top 5 */
+  countries: CountriesOut;
 };
+export type CountryOut = { country: string; signups: number; signups_prev: number; share: number; buyers: number; conversion: number | null; revenue_usd: number | null };
+export type CountriesOut = { rows: CountryOut[]; total: number; known: number; unknown: number; other: { signups: number; buyers: number; revenue_usd: number | null } };
+
+/** The top countries of the range's sign-ups: how many, their share of all sign-ups, how many have paid since, and the
+ *  money that came in over the range from people of that country (null when the sales were not read). Pure. */
+export function topCountries(inRangeSignups: SignupRow[], prevSignups: SignupRow[], allSignups: SignupRow[], sales: SaleRow[] | null, range: { since: number; until: number }, n = 5): CountriesOut {
+  const cc = (x: string | null | undefined) => (x && /^[A-Za-z]{2}$/.test(x) ? x.toUpperCase() : null);
+  const by = new Map<string, { signups: number; prev: number; buyers: number; usd: number }>();
+  const get = (k: string) => { let x = by.get(k); if (!x) { x = { signups: 0, prev: 0, buyers: 0, usd: 0 }; by.set(k, x); } return x; };
+  let unknown = 0;
+  for (const s of inRangeSignups) { const c = cc(s.country); if (!c) { unknown++; continue; } const x = get(c); x.signups++; if (s.paid) x.buyers++; }
+  for (const s of prevSignups) { const c = cc(s.country); if (c) get(c).prev++; }
+  const countryOf = new Map(allSignups.map((s) => [s.user_id, cc(s.country)]));
+  const internal = new Set(allSignups.filter((s) => s.internal).map((s) => s.user_id));
+  if (sales) for (const r of sales) {
+    const t = Date.parse(r.at); if (t < range.since || t >= range.until) continue;
+    if (r.user_id && internal.has(r.user_id)) continue;
+    const c = (r.user_id ? countryOf.get(r.user_id) : null) ?? cc(r.country);
+    if (c) get(c).usd += Math.max(0, r.usd - r.refunded_usd);
+  }
+  const total = inRangeSignups.length, known = total - unknown;
+  const ranked = [...by.entries()].sort((a, b) => b[1].signups - a[1].signups || b[1].usd - a[1].usd || a[0].localeCompare(b[0]));
+  const out = (c: string, x: { signups: number; prev: number; buyers: number; usd: number }): CountryOut => ({ country: c, signups: x.signups, signups_prev: x.prev, share: total ? x.signups / total : 0, buyers: x.buyers, conversion: x.signups >= 10 ? x.buyers / x.signups : null, revenue_usd: sales ? Math.round(x.usd * 100) / 100 : null });
+  const top = ranked.filter(([, x]) => x.signups > 0).slice(0, n), rest = ranked.filter(([c]) => !top.some(([t]) => t === c));
+  return { rows: top.map(([c, x]) => out(c, x)), total, known, unknown,
+    other: { signups: rest.reduce((a, [, x]) => a + x.signups, 0), buyers: rest.reduce((a, [, x]) => a + x.buyers, 0), revenue_usd: sales ? Math.round(rest.reduce((a, [, x]) => a + x.usd, 0) * 100) / 100 : null } };
+}
 
 const zeroGain = (): Gain => ({ views: 0, likes: 0, comments: 0, shares: 0, saves: 0, revised: false });
 const addGain = (a: Gain, b: Gain): Gain => ({ views: a.views + b.views, likes: a.likes + b.likes, comments: a.comments + b.comments, shares: a.shares + b.shares, saves: a.saves + b.saves, revised: a.revised || b.revised });
@@ -452,6 +481,7 @@ export function summarize(input: { accounts: AccountRow[]; videos: VideoRow[]; s
   if (vids.some((v) => v.gain.revised)) notes.push("A platform revised a count downward on at least one video; the drop was not subtracted.");
   if (!accounts.some((a) => a.cost_usd_per_video != null || a.cost_usd_per_month != null)) notes.push("No account has a cost yet, so CPM and cost per sign-up are blank. Set costs under Accounts.");
   const sales = input.sales ? salesOf(input.sales) : null;
+  const countries = topCountries(S, Sprev, input.signups, input.sales?.rows ?? null, { since, until });
   if (sales) {
     // each video and account carries its likely sales; the day rows carry the money
     const sv = new Map(sales.videos.map((x) => [x.id, x])), sa = new Map(sales.accounts.map((x) => [x.id, x]));
@@ -460,7 +490,7 @@ export function summarize(input: { accounts: AccountRow[]; videos: VideoRow[]; s
     const byDay = new Map(sales.daily.map((x) => [x.day, x]));
     for (const d of daily) { const x = byDay.get(d.day); d.revenue_usd = x?.usd ?? 0; d.new_customers = x?.new_customers ?? 0; }
   }
-  return { range: { days: range.days, since: new Date(since).toISOString(), until: new Date(until).toISOString(), tracking_since: tracking }, kpis, daily, now, accounts: accs, videos: vids.sort((x, y) => y.gain.views - x.gain.views || (y.posted_at ?? "").localeCompare(x.posted_at ?? "")), stated: statedList, by_feature, by_hour, by_weekday, by_length, notes, sales };
+  return { range: { days: range.days, since: new Date(since).toISOString(), until: new Date(until).toISOString(), tracking_since: tracking }, kpis, daily, now, accounts: accs, videos: vids.sort((x, y) => y.gain.views - x.gain.views || (y.posted_at ?? "").localeCompare(x.posted_at ?? "")), stated: statedList, by_feature, by_hour, by_weekday, by_length, notes, sales, countries };
 
   function salesOf(si: SalesInput): SalesSummary {
     // every video counts toward a buyer, the ones the range hides too (a sale can come from any video moving at the time)

@@ -222,3 +222,25 @@ test("readAll reads every page past the database's 1,000-row answer (Dec 11 2026
   assert.equal(exact.length, 1000, "a full page is followed by one more read, which comes back empty");
   await assert.rejects(readAll(async () => ({ data: null, error: new Error("boom") })), /boom/);
 });
+
+test("top countries: the range's sign-ups by country, their share, who paid, and the money from each", async () => {
+  const { topCountries } = await import("../src/studio-content-perf.js");
+  const su = (id: string, country: string | null, paid = false, at = T0 + HOUR, internal = false): SignupRow => ({ user_id: id, created_at: iso(at), heard: null, heard_account: null, heard_video: null, utm_source: null, country, paid, paid_at: null, net_usd: 0, internal });
+  const inRange = [
+    ...Array.from({ length: 12 }, (_, i) => su(`us${i}`, "US", i < 3)), ...Array.from({ length: 4 }, (_, i) => su(`au${i}`, "au", i === 0)),
+    su("in0", "IN"), su("in1", "IN"), su("ca0", "CA"), su("ph0", "PH"), su("pk0", "PK"), su("x0", null), su("x1", ""),
+  ];
+  const prev = [su("p1", "US", false, T0 - HOUR), su("p2", "US", false, T0 - HOUR)];
+  const sales: SaleRow[] = [sale({ user_id: "us0", usd: 29 }), sale({ user_id: "us1", usd: 288, refunded_usd: 288 }), sale({ user_id: "au0", usd: 29 }), sale({ user_id: "nobody", usd: 10, country: "GB" }), sale({ user_id: "us2", usd: 29, at: iso(T0 - DAY) })];
+  const c = topCountries(inRange, prev, [...inRange, ...prev], sales, range);
+  assert.equal(c.total, 23); assert.equal(c.unknown, 2); assert.equal(c.known, 21);
+  assert.deepEqual(c.rows.map((r) => r.country), ["US", "AU", "IN", "CA", "GB"].slice(0, 3).concat(c.rows.slice(3).map((r) => r.country)));
+  const us = c.rows[0];
+  assert.deepEqual([us.signups, us.signups_prev, us.buyers, us.revenue_usd], [12, 2, 3, 29], "the refunded $288 and yesterday's sale are not counted");
+  assert.ok(Math.abs(us.share - 12 / 23) < 1e-9);
+  assert.equal(us.conversion, 0.25);
+  assert.equal(c.rows[1].country, "AU"); assert.equal(c.rows[1].revenue_usd, 29); assert.equal(c.rows[1].conversion, null, "under 10 sign-ups");
+  assert.equal(c.rows.length, 5);
+  assert.equal(c.other.signups + c.rows.reduce((a, r) => a + r.signups, 0), 21);
+  assert.equal(topCountries(inRange, [], inRange, null, range).rows[0].revenue_usd, null, "no sales read: no money shown");
+});
