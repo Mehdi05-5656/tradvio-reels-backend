@@ -146,12 +146,14 @@ export async function showJobs(sb: SupabaseClient, u: string, showIds: string[])
  *  read itself). */
 export async function storyOf(sb: SupabaseClient, u: string, show: SceneShow, not: string | null = null): Promise<{ before: string[]; scene: string[]; after: string[] }> {
   const eps = episodesOf((await showJobs(sb, u, [show.id])).filter((j) => j.id !== not));
-  const line = (s: Scene, end = false) => [s.title, s.caption].filter(Boolean).join(": ") + (end && s.shots.length ? ` (It ends: ${s.shots[s.shots.length - 1]})` : "");
+  // the scene just before keeps how it ends, the scene just after how it opens: the new scene is written to meet both (owner,
+  // Dec 10 2026: "when a scene is added it has to blend seamlessly to the scene after it - to look clean and smooth")
+  const line = (s: Scene, end = false, open = false) => [s.title, s.caption].filter(Boolean).join(": ") + (end && s.shots.length ? ` (It ends: ${s.shots[s.shots.length - 1]})` : "") + (open && s.shots.length ? ` (It opens: ${s.shots[0]})` : "");
   const before = eps.filter((e) => e.id !== show.episode && e.made).map((e) => `Episode ${e.number}, ${e.scenes.filter((s) => s.status === "done").map((s) => line(s)).join(" Then: ")}`);
   const mine = (eps.find((e) => e.id === show.episode)?.scenes ?? []).filter((s) => s.status === "done");
   const at = Number.isFinite(Number(show.at)) ? Number(show.at) : Infinity;
   const prior = mine.filter((s) => s.at < at), later = mine.filter((s) => s.at > at);
-  return { before: before.slice(-12), scene: prior.map((s, i) => line(s, i === prior.length - 1)).slice(-6), after: later.slice(0, 2).map((s) => line(s)) };
+  return { before: before.slice(-12), scene: prior.map((s, i) => line(s, i === prior.length - 1)).slice(-6), after: later.slice(0, 2).map((s, i) => line(s, false, i === 0)) };
 }
 
 // ---------------------------------------------------------------------------------------------------

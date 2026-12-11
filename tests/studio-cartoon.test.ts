@@ -309,6 +309,7 @@ test("a scene's place: at the end, after a given scene, or before the first; epi
   const d = db({ studio_shows: [show()], studio_assets: [picture(FOX), picture(PIP)], studio_jobs: [
     scene("j1", EP1, 1, "2026-12-10T01:00:00Z", { title: "One", caption: "first." }), scene("j2", EP1, 2, "2026-12-10T02:00:00Z", { title: "Two", caption: "second." })] });
   d.tables.studio_jobs[0].progress.plan.shots = ["They wake up.", "They see snow.", "They run outside."];
+  d.tables.studio_jobs[1].progress.plan.shots = ["They slide across the frozen pond.", "They fall in a heap."];
   const o = { admin: true, env: ENV };
   const end = await sceneOf(d.sb, U, { show: { id: SHOW, episode: EP1 }, cast: ["m-fox"] }, o);
   assert.deepEqual([end.show.scene, end.show.at], [3, 3]);
@@ -320,8 +321,15 @@ test("a scene's place: at the end, after a given scene, or before the first; epi
   await assert.rejects(sceneOf(d.sb, U, { show: { id: SHOW, episode: EP1, after: "nope" }, cast: ["m-fox"] }, o), (e: any) => e.code === "scene_place_unknown");
   // the story for the scene put between: what stands before it (with how it ends), and what comes after
   const s = await storyOf(d.sb, U, between.show);
-  assert.deepEqual(s.scene, ["One: first. (It ends: They run outside.)"]); assert.deepEqual(s.after, ["Two: second."]);
-  assert.match(writerMessage({ format: "animated_story", idea: "They slip on the ice", seconds: 15, speed: "standard", character: null, show: between.show }, [], s.scene, s.after), /What happens right after this scene, which this scene must lead into and must not show itself: Two: second\./);
+  assert.deepEqual(s.scene, ["One: first. (It ends: They run outside.)"]); assert.deepEqual(s.after, ["Two: second. (It opens: They slide across the frozen pond.)"]);
+  assert.match(writerMessage({ format: "animated_story", idea: "They slip on the ice", seconds: 15, speed: "standard", character: null, show: between.show }, [], s.scene, s.after), /What happens right after this scene, which this scene must lead into and must not show itself: Two: second\. \(It opens: They slide across the frozen pond\.\)/);
+  // it is joined to both: its first shot carries on from where scene one ends, its last shot ends on what scene two opens with
+  const both = writerMessage({ format: "animated_story", idea: "They slip on the ice", seconds: 15, speed: "standard", character: null, show: between.show }, [], s.scene, s.after);
+  assert.match(both, /Your FIRST shot continues the very moment the scene before ends/); assert.match(both, /Your LAST shot must end on exactly what the scene after opens with/);
+  const atEnd = writerMessage({ format: "animated_story", idea: "x x x x", seconds: 15, speed: "standard", character: null, show: end.show }, [], ["One: first."], []);
+  assert.match(atEnd, /Your FIRST shot continues/); assert.doesNotMatch(atEnd, /Your LAST shot must end/);
+  const alone = writerMessage({ format: "animated_story", idea: "x x x x", seconds: 15, speed: "standard", character: null }, [], [], []);
+  assert.doesNotMatch(alone, /cut straight together/, "a first scene, or an AI Short, is written as before");
   // once made, the scenes are read in their places
   const mid = scene("j3", EP1, 2, "2026-12-10T03:00:00Z", { title: "Middle" }); mid.options.shorts.show.at = 1.5;
   const head = scene("j4", EP1, 1, "2026-12-10T04:00:00Z", { title: "Opening" }); head.options.shorts.show.at = 0.5;

@@ -212,6 +212,13 @@ export const PLAN_SCHEMA = { type: "object", additionalProperties: false, requir
   properties: { title: { type: "string" }, caption: { type: "string" }, shots: { type: "array", items: { type: "string" } }, sound: { type: "string" }, lyrics: { type: "string" }, night: { type: "boolean" }, place: { type: "string" }, look: { type: "string" } } } as const;
 
 /** What the writer is told for one Short. `before` are the titles of the earlier episodes of this series. */
+/** A scene among others of one episode is one continuous film with them: it is cut straight onto the scene before and the
+ *  scene after, with no new opening (owner, Dec 10 2026: "it has to blend seamlessly ... clean and smooth"). This comes
+ *  before the format's own rule for the first frame, which is for the first scene of an episode. */
+export const CONTINUITY = (before: boolean, after: boolean) => ["The scenes of an episode are cut straight together into one film, so this scene must join them with no visible jump.",
+  before ? "Your FIRST shot continues the very moment the scene before ends (its last shot, above): the same place, the same light and time of day, the same weather, and each character where it was and doing what it was doing; no new opening picture, no new place, no new problem appearing in the first frame." : null,
+  after ? "Your LAST shot must end on exactly what the scene after opens with (its first shot, above): the same place, light and framing, with each character where that shot shows it, so the cut into it is invisible." : null,
+  "Any change of place happens on screen, inside this scene, in a way you can follow. These rules come before the format's rule about the first frame."].filter(Boolean).join(" ");
 export function writerMessage(input: ShortsInput, before: string[] = [], scene: string[] = [], after: string[] = []): string {
   const f = formatOf(input.format)!, [lo, hi] = shotRange(f, input.seconds);
   // a show's cast are its pictures: the writer is told who they are by name, the person's-own-pictures line is not used
@@ -227,6 +234,7 @@ export function writerMessage(input: ShortsInput, before: string[] = [], scene: 
     aspectOf(input) === "16:9" ? "The picture is wide (16:9), like a television episode: stage the action across the width of the frame." : null,
     scene.length ? `This is scene ${scene.length + 1} of one episode. What has happened in this episode so far, which this scene carries on from without repeating it: ${scene.join(" Then: ")}.` : null,
     after.length ? `What happens right after this scene, which this scene must lead into and must not show itself: ${after.join(" Then: ")}.` : null,
+    scene.length || after.length ? CONTINUITY(scene.length > 0, after.length > 0) : null,
     `The person's idea: ${input.idea}`,
   ].filter(Boolean).join("\n\n");
 }
