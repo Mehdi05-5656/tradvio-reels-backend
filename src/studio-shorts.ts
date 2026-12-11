@@ -61,12 +61,16 @@ export type ShortsReference = { asset_id: string; shows: string };
  *  pictures, five clips and five sounds; pictures only for now: a clip or a sound as a reference has not been run or
  *  priced (the engine may bill the clip's seconds too), and the library holds no sound files. */
 export const OWN_LIMITS = { max: 6, kinds: ["image"] as const, max_bytes: 25 * 1024 * 1024 };
-export type ShortsInput = { /** a show's scene: its cast and where it belongs */ cast?: ShortsCast[]; show?: ShortsShow; format: ShortsFormatId; idea: string; seconds: number; speed: ShortsSpeed; character: ShortsCharacter | null; /** the person's own pictures; absent on Shorts made before Dec 10 2026 */ references?: ShortsReference[] };
+export type ShortsInput = { /** a show's scene: its cast and where it belongs */ cast?: ShortsCast[]; show?: ShortsShow; /** absent: upright */ aspect?: ShortsAspect; format: ShortsFormatId; idea: string; seconds: number; speed: ShortsSpeed; character: ShortsCharacter | null; /** the person's own pictures; absent on Shorts made before Dec 10 2026 */ references?: ShortsReference[] };
 export const referencesOf = (i: Pick<ShortsInput, "references">): ShortsReference[] => i.references ?? [];
 /** A scene of a Cartoon Channel Studio show (studio-cartoon.ts): the cast members in it, in the order their pictures are
  *  given to the engine (they are also this input's `references`), and the show and episode it belongs to. */
 export type ShortsCast = { id: string; name: string; describe: string; asset_id: string };
-export type ShortsShow = { id: string; name: string; episode: string; scene: number };
+export type ShortsShow = { id: string; name: string; episode: string; scene: number; /** where the scene stands in its episode: scenes are read in this order (absent on the first scenes made: their number) */ at?: number };
+/** The picture's shape. Upright is the default and what AI Shorts makes; a show's episode may be wide (owner, Dec 10
+ *  2026: "two options, the 9:16 ... or horizontal ... to make a full episode ... for long form content"). */
+export type ShortsAspect = "9:16" | "16:9";
+export const aspectOf = (i: Pick<ShortsInput, "aspect">): ShortsAspect => (i.aspect === "16:9" ? "16:9" : "9:16");
 export const castOf = (i: Pick<ShortsInput, "cast">): ShortsCast[] => i.cast ?? [];
 /** Whether a format takes the person's own pictures: every one but the two whose camera must not move. */
 export const takesPictures = (f: ShortsFormat) => !f.overlay;
@@ -75,14 +79,15 @@ const words = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").
 
 /** The request, cleaned. Every refusal says what to do instead. `inherited` is the character of the Short this one
  *  continues ("Next episode"): it is kept as it is, so a series cannot drift by re-describing. */
-export function checkInput(raw: any, inherited: ShortsCharacter | null = null): ShortsInput {
+export function checkInput(raw: any, inherited: ShortsCharacter | null = null, o: { /** the lengths offered where the request comes from (a show's scene has its own) */ lengths?: number[] } = {}): ShortsInput {
   // no format is a Short in the person's own style; a format that does not exist is still a mistake
   const f = formatOf(raw?.format);
   if (!f) throw new ShortsError("shorts_format_unknown", "Pick one of the formats, or none", 400);
   const idea = words(raw?.idea, SHORTS_LIMITS.idea_max);
   if (idea.length < SHORTS_LIMITS.idea_min) throw new ShortsError("shorts_idea_short", "Say what happens, in a line (or tap Give me an idea)", 400);
   const n = Number(raw?.seconds);
-  const seconds = f.lengths.includes(n) ? n : f.lengths[0];
+  const lengths = o.lengths?.length ? o.lengths : f.lengths;
+  const seconds = lengths.includes(n) ? n : lengths[0];
   let character: ShortsCharacter | null = inherited;
   if (!character && raw?.character != null && raw.character !== false) {
     if (f.kind === "free") throw new ShortsError("shorts_character_unfit", "A drawn character needs a format, so we know how to draw it. Pick an animated format, or add your own picture instead.", 400);
@@ -207,19 +212,21 @@ export const PLAN_SCHEMA = { type: "object", additionalProperties: false, requir
   properties: { title: { type: "string" }, caption: { type: "string" }, shots: { type: "array", items: { type: "string" } }, sound: { type: "string" }, lyrics: { type: "string" }, night: { type: "boolean" }, place: { type: "string" }, look: { type: "string" } } } as const;
 
 /** What the writer is told for one Short. `before` are the titles of the earlier episodes of this series. */
-export function writerMessage(input: ShortsInput, before: string[] = [], scene: string[] = []): string {
+export function writerMessage(input: ShortsInput, before: string[] = [], scene: string[] = [], after: string[] = []): string {
   const f = formatOf(input.format)!, [lo, hi] = shotRange(f, input.seconds);
   // a show's cast are its pictures: the writer is told who they are by name, the person's-own-pictures line is not used
   const cast = castOf(input), own = cast.length ? [] : referencesOf(input);
   return [
     f.kind === "free" ? `Format: none. ${f.recipe}` : `Format: ${f.name}. ${f.recipe}`,
     `Length: ${input.seconds} seconds. ${hi === 1 ? "Exactly one shot: one continuous take." : lo === 1 ? `One continuous take, or up to ${hi} shots with hard cuts between them.` : `${lo} to ${hi} shots with hard cuts between them.`}`,
-    f.speech === "none" ? "Nobody speaks or sings in this video." : f.speech === "sung" ? `The song: ${input.seconds >= 15 ? "four" : "two"} short lines.` : f.speech === "free" ? "Nobody speaks unless the idea asks for it." : "Nobody in the frame speaks.",
+    f.speech === "none" ? "Nobody speaks or sings in this video." : f.speech === "sung" ? `The song: ${input.seconds >= 30 ? "eight" : input.seconds >= 15 ? "four" : "two"} short lines.` : f.speech === "free" ? "Nobody speaks unless the idea asks for it." : "Nobody in the frame speaks.",
     input.character ? `The person's saved character (it has a reference picture; describe it with these words): ${input.character.describe}` : null,
     own.length ? `The person's own ${own.length === 1 ? "picture" : "pictures"} (the video model is given ${own.length === 1 ? "it" : "them"}): ${own.map((r, i) => `picture ${i + 1} shows ${r.shows || "something of theirs"}`).join("; ")}.` : null,
     cast.length ? `The show's cast in this scene (the video model is given a picture of each, in this order). Where the idea uses one of these names it means that character. In everything you write, never use a name: say who it is with these words. ${cast.map((c, i) => `Picture ${i + 1}, "${c.name}": ${c.describe}`).join("; ")}.` : null,
     before.length ? (input.show ? `Earlier episodes of this show, which this one must not repeat: ${before.slice(-12).join(" | ")}.` : `Earlier episodes with this character, which this one must not repeat: ${before.slice(-8).join("; ")}.`) : null,
+    aspectOf(input) === "16:9" ? "The picture is wide (16:9), like a television episode: stage the action across the width of the frame." : null,
     scene.length ? `This is scene ${scene.length + 1} of one episode. What has happened in this episode so far, which this scene carries on from without repeating it: ${scene.join(" Then: ")}.` : null,
+    after.length ? `What happens right after this scene, which this scene must lead into and must not show itself: ${after.join(" Then: ")}.` : null,
     `The person's idea: ${input.idea}`,
   ].filter(Boolean).join("\n\n");
 }
@@ -239,10 +246,10 @@ export function checkPlan(raw: any, input: ShortsInput): ShortsPlan {
 }
 
 /** The one writer call. */
-export async function writePlan(d: ShortsDeps, input: ShortsInput, user: string | null, before: string[] = [], scene: string[] = []): Promise<ShortsPlan> {
+export async function writePlan(d: ShortsDeps, input: ShortsInput, user: string | null, before: string[] = [], scene: string[] = [], after: string[] = []): Promise<ShortsPlan> {
   const env = d.env ?? process.env;
   const out = await askModel(d, { model: env.STUDIO_SHORTS_WRITER_MODEL || "claude-sonnet-5-5", max_tokens: 2000, system: WRITER_SYSTEM,
-    output_config: { format: { type: "json_schema", schema: PLAN_SCHEMA } }, messages: [{ role: "user", content: writerMessage(input, before, scene) }] }, "shorts_writer", user, { attempt_ms: 90_000 });
+    output_config: { format: { type: "json_schema", schema: PLAN_SCHEMA } }, messages: [{ role: "user", content: writerMessage(input, before, scene, after) }] }, "shorts_writer", user, { attempt_ms: 90_000 });
   return checkPlan(out, input);
 }
 
@@ -286,7 +293,7 @@ export function videoPrompt(input: ShortsInput, plan: ShortsPlan, o: { reference
     : f.speech === "reaction" ? `Sound: ${plan.sound}. Nobody in the frame speaks.` : f.speech === "free" ? `Sound: ${plan.sound}.` : `Sound: ${plan.sound}. Nobody speaks.`;
   // with no format the look is the writer's sentence, from the person's own words
   const look = f.kind === "free" ? plan.look ?? "" : f.look;
-  return [look, "Vertical video.", light, who, own, film, f.kind === "camera" ? "Completely realistic motion and physics." : "", sound, f.kind === "free" ? NO_CAPTIONS : NO_TEXT, o.retake ? RETAKE_NOTE : ""].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+  return [look, aspectOf(input) === "16:9" ? "Wide 16:9 video." : "Vertical video.", light, who, own, film, f.kind === "camera" ? "Completely realistic motion and physics." : "", sound, f.kind === "free" ? NO_CAPTIONS : NO_TEXT, o.retake ? RETAKE_NOTE : ""].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
 }
 
 /** Which model films it, and the body it is sent. A saved character always goes to the standard engine's reference mode. */
@@ -295,7 +302,7 @@ export function engineRequest(input: ShortsInput, prompt: string, reference: str
   const urls = (Array.isArray(reference) ? reference : reference ? [reference] : []).filter(Boolean), referenceUrl = urls.length > 0;
   const speed: ShortsSpeed = input.speed === "fast" && !referenceUrl ? "fast" : "standard", e = ENGINES[speed], usd = Math.round(input.seconds * e.usd_per_second * 10000) / 10000;
   if (speed === "fast") return { speed, host: "fal", endpoint: ENGINES.fast.text, usd, body: { prompt, duration: `${input.seconds}s`, resolution: "720p", generate_audio: true, aspect_ratio: "9:16" } };
-  const base = { prompt, duration: input.seconds, resolution: "720p", aspect_ratio: "9:16", generate_audio: true };
+  const base = { prompt, duration: input.seconds, resolution: "720p", aspect_ratio: aspectOf(input), generate_audio: true };
   if (referenceUrl) return { speed, host: "hf", endpoint: ENGINES.standard.reference, usd, body: { ...base, image_urls: urls } };
   // "think first" is a setting of the text endpoint only; it goes out for the formats that ask for it (a fixed camera that drifted)
   return { speed, host: "hf", endpoint: ENGINES.standard.text, usd, body: formatOf(input.format)?.think ? { ...base, enable_thinking: true } : base };

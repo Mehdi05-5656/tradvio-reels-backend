@@ -24,7 +24,7 @@ import { falPoll, falSubmit } from "./studio-fal.js";
 import { creditValueFloor, creditsForCost, type PlanLike } from "./studio-pricing.js";
 import { RecastError } from "./studio-recast.js";
 import { formatOf } from "./shorts-formats.js";
-import { CHARACTER_ENDPOINT, CHARACTER_USD, ShortsError, characterBody, characterPrompt, screenIdea, type ShortsDeps, type ShortsInput } from "./studio-shorts.js";
+import { CHARACTER_ENDPOINT, CHARACTER_USD, ENGINES, ShortsError, askModel, characterBody, characterPrompt, screenIdea, shortsCredits, type ShortsAspect, type ShortsDeps, type ShortsInput } from "./studio-shorts.js";
 import { ownReferences, ownRows, type OwnDeps } from "./studio-shorts-own.js";
 
 type Env = Record<string, string | undefined>;
@@ -37,6 +37,11 @@ export const cartoonOpen = (env: Env = process.env) => cartoonEnabled(env) && on
 export const CARTOON_LOOKS = ["animated_story", "sing_along", "anime"] as const;
 export type CartoonLook = (typeof CARTOON_LOOKS)[number];
 export const CAST_ENDPOINT = "clone8/cartoon-cast";
+/** A scene's lengths and shapes (owner, Dec 10 2026: "default to 15 seconds, and in addition, offer 30"; "two options,
+ *  the 9:16 ... or horizontal ... to make a full episode ... for long form content. Default will be 9:16"). The first of
+ *  each is the default. The engine films up to 30 s in one take, in either shape. */
+export const CARTOON_LENGTHS = [15, 30];
+export const CARTOON_ASPECTS: ShortsAspect[] = ["9:16", "16:9"];
 /** Six in a cast; three in one scene until more is tested (two held in the engine test, docs/shorts-studio/BAKEOFF.md). */
 export const CARTOON_LIMITS = { name_min: 2, name_max: 40, shows_max: 20, cast_max: 6, scene_cast_max: 3, member_name_max: 24, describe_min: 12, describe_max: 300 };
 
@@ -45,7 +50,8 @@ export type CastMember = { id: string; name: string; /** the character alone, in
 export type Show = { id: string; user_id: string; name: string; look: CartoonLook; cast: CastMember[]; created_at: string; updated_at: string };
 /** What a scene's job carries about its cast: enough to write it, film it and check it without reading the show again. */
 export type SceneCast = Pick<CastMember, "id" | "name" | "describe" | "asset_id">;
-export type SceneShow = { id: string; name: string; /** the episode this scene belongs to */ episode: string; /** 1 for the scene that starts an episode */ scene: number };
+export type SceneShow = { id: string; name: string; /** the episode this scene belongs to */ episode: string; /** its number in the episode when it was asked for */ scene: number;
+  /** where it stands in its episode: scenes are read in this order, so one can be put before or between others (absent on the first scenes ever made: their number) */ at?: number };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const words = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
@@ -97,13 +103,15 @@ async function writeCast(sb: SupabaseClient, show: Show, cast: CastMember[]): Pr
 // ---------------------------------------------------------------------------------------------------
 // Episodes, read from the show's jobs
 // ---------------------------------------------------------------------------------------------------
-export type Scene = { job_id: string; status: string; scene: number; title: string | null; caption: string | null; key: string | null; poster_key: string | null; seconds: number | null; asset_id: string | null; cast: string[]; note: string | null };
-export type Episode = { id: string; number: number; title: string; summary: string | null; scenes: Scene[]; seconds: number; made: number; making: number; started_at: string };
+export type Scene = { job_id: string; status: string; scene: number; /** its place in the episode */ at: number; title: string | null; caption: string | null; /** what happens in it, shot by shot (the writer's own words) */ shots: string[];
+  key: string | null; poster_key: string | null; seconds: number | null; asset_id: string | null; cast: string[]; note: string | null; created_at: string };
+export type Episode = { id: string; number: number; title: string; summary: string | null; /** the shape of its first scene, which every later scene keeps */ aspect: ShortsAspect; scenes: Scene[]; seconds: number; made: number; making: number; started_at: string };
 const GONE = new Set(["failed", "canceled", "cancelled", "refunded", "deleted"]);
 const showOf = (j: any): SceneShow | null => (j?.options?.shorts?.show?.id ? j.options.shorts.show : null);
 
-/** A show's episodes from its jobs: grouped by the episode id each job carries, scenes in the order they were made,
- *  episodes numbered by when their first scene was made. A scene that failed is left out (it was refunded). */
+/** A show's episodes from its jobs: grouped by the episode id each job carries, scenes in the order of their place
+ *  (`at`; a scene made before places existed stands at its number), episodes numbered by when their first scene was
+ *  made. A scene that failed is left out (it was refunded). */
 export function episodesOf(jobs: any[]): Episode[] {
   const by = new Map<string, any[]>();
   for (const j of [...jobs].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)))) {
@@ -111,13 +119,16 @@ export function episodesOf(jobs: any[]): Episode[] {
     by.set(s.episode, [...(by.get(s.episode) ?? []), j]);
   }
   return [...by.entries()].map(([id, js], i) => {
-    const scenes: Scene[] = js.map((j, k) => {
-      const out = j.status === "done" ? ((j.outputs ?? []) as any[]).find((o) => o?.kind === "video") ?? null : null;
-      return { job_id: j.id, status: String(j.status), scene: k + 1, title: out?.title ?? j.progress?.plan?.title ?? null, caption: out?.caption ?? j.progress?.plan?.caption ?? null, key: out?.key ?? null, poster_key: out?.poster_key ?? null,
-        seconds: out ? Number(out.duration) || null : Number(j.options?.shorts?.seconds) || null, asset_id: out?.asset_id ?? null, cast: ((j.options?.shorts?.cast ?? []) as SceneCast[]).map((c) => c.id), note: j.status === "done" ? null : j.progress?.note ?? null };
+    const placed = js.map((j, k) => { const s = showOf(j)!, at = Number(s.at); return { j, at: Number.isFinite(at) && at > 0 ? at : Number(s.scene) > 0 ? Number(s.scene) : k + 1 }; })
+      .sort((a, b) => a.at - b.at || String(a.j.created_at).localeCompare(String(b.j.created_at)));
+    const scenes: Scene[] = placed.map(({ j, at }, k) => {
+      const out = j.status === "done" ? ((j.outputs ?? []) as any[]).find((o) => o?.kind === "video") ?? null : null, plan = j.progress?.plan ?? null;
+      return { job_id: j.id, status: String(j.status), scene: k + 1, at, title: out?.title ?? plan?.title ?? null, caption: out?.caption ?? plan?.caption ?? null, shots: Array.isArray(plan?.shots) ? plan.shots.map(String) : [], key: out?.key ?? null, poster_key: out?.poster_key ?? null,
+        seconds: out ? Number(out.duration) || null : Number(j.options?.shorts?.seconds) || null, asset_id: out?.asset_id ?? null, cast: ((j.options?.shorts?.cast ?? []) as SceneCast[]).map((c) => c.id), note: j.status === "done" ? null : j.progress?.note ?? null, created_at: String(j.created_at) };
     });
     const made = scenes.filter((s) => s.status === "done");
-    return { id, number: i + 1, title: made[0]?.title ?? `Episode ${i + 1}`, summary: made[0]?.caption ?? null, scenes, seconds: Math.round(made.reduce((n, s) => n + (s.seconds ?? 0), 0) * 10) / 10, made: made.length, making: scenes.length - made.length, started_at: String(js[0].created_at) };
+    return { id, number: i + 1, title: made[0]?.title ?? `Episode ${i + 1}`, summary: made[0]?.caption ?? null, aspect: js[0].options?.shorts?.aspect === "16:9" ? "16:9" : "9:16", scenes,
+      seconds: Math.round(made.reduce((n, s) => n + (s.seconds ?? 0), 0) * 10) / 10, made: made.length, making: scenes.length - made.length, started_at: String(js[0].created_at) };
   });
 }
 const JOB_COLS = "id,user_id,status,options,progress,outputs,created_at";
@@ -129,22 +140,29 @@ export async function showJobs(sb: SupabaseClient, u: string, showIds: string[])
   return (r.data ?? []) as any[];
 }
 
-/** What the writer is told about the show so far: one line per earlier episode, and the scenes of this episode that
- *  are already made. `not` is the job being written (a restart must not read itself). */
-export async function storyOf(sb: SupabaseClient, u: string, show: SceneShow, not: string | null = null): Promise<{ before: string[]; scene: string[] }> {
+/** What the writer is told about the show so far: one line per earlier episode; the finished scenes of this episode
+ *  that stand before this one (the last of them with how it ends, so this scene can pick up from there); and, for a
+ *  scene put before or between others, what comes right after it. `not` is the job being written (a restart must not
+ *  read itself). */
+export async function storyOf(sb: SupabaseClient, u: string, show: SceneShow, not: string | null = null): Promise<{ before: string[]; scene: string[]; after: string[] }> {
   const eps = episodesOf((await showJobs(sb, u, [show.id])).filter((j) => j.id !== not));
-  const line = (s: Scene) => [s.title, s.caption].filter(Boolean).join(": ");
-  const before = eps.filter((e) => e.id !== show.episode && e.made).map((e) => `Episode ${e.number}, ${e.scenes.filter((s) => s.status === "done").map(line).join(" Then: ")}`);
-  const scene = (eps.find((e) => e.id === show.episode)?.scenes ?? []).filter((s) => s.status === "done").map(line);
-  return { before: before.slice(-12), scene: scene.slice(-6) };
+  const line = (s: Scene, end = false) => [s.title, s.caption].filter(Boolean).join(": ") + (end && s.shots.length ? ` (It ends: ${s.shots[s.shots.length - 1]})` : "");
+  const before = eps.filter((e) => e.id !== show.episode && e.made).map((e) => `Episode ${e.number}, ${e.scenes.filter((s) => s.status === "done").map((s) => line(s)).join(" Then: ")}`);
+  const mine = (eps.find((e) => e.id === show.episode)?.scenes ?? []).filter((s) => s.status === "done");
+  const at = Number.isFinite(Number(show.at)) ? Number(show.at) : Infinity;
+  const prior = mine.filter((s) => s.at < at), later = mine.filter((s) => s.at > at);
+  return { before: before.slice(-12), scene: prior.map((s, i) => line(s, i === prior.length - 1)).slice(-6), after: later.slice(0, 2).map((s) => line(s)) };
 }
 
 // ---------------------------------------------------------------------------------------------------
 // A scene: what studio-shorts-run.ts's quote turns the page's request into
 // ---------------------------------------------------------------------------------------------------
-/** The show, the cast members picked and the episode, for one scene's request: `{ show: { id, episode? }, cast: [ids] }`.
- *  Every picture is read from the library again (one may have been deleted since it joined the cast). */
-export async function sceneOf(sb: SupabaseClient, u: string, raw: any, o: { admin: boolean; env?: Env }): Promise<{ format: CartoonLook; cast: SceneCast[]; show: SceneShow }> {
+/** The show, the cast members picked, the episode and the place in it, for one scene's request:
+ *  `{ show: { id, episode?, after? }, cast: [ids], aspect? }`. `after` is the scene this one follows (its job id), or
+ *  "start" for before the first; without it the scene goes at the end. A new episode takes the shape asked for; a
+ *  scene of an episode takes its episode's (owner: "locked to the original dimensions of the first scene to promote
+ *  consistency"). Every picture is read from the library again (one may have been deleted since it joined the cast). */
+export async function sceneOf(sb: SupabaseClient, u: string, raw: any, o: { admin: boolean; env?: Env }): Promise<{ format: CartoonLook; cast: SceneCast[]; show: SceneShow; aspect: ShortsAspect; lengths: number[] }> {
   const env = o.env ?? process.env;
   if (!cartoonEnabled(env) || (!cartoonOpen(env) && !o.admin)) throw new ShortsError("cartoon_unknown", "Cartoon Channel Studio is not open yet", 404);
   const show = await readShow(sb, u, raw?.show?.id);
@@ -154,15 +172,72 @@ export async function sceneOf(sb: SupabaseClient, u: string, raw: any, o: { admi
   const cast = ids.map((id) => { const c = show.cast.find((m) => m.id === id); if (!c) throw new ShortsError("scene_cast_unknown", "One of these characters is no longer in your show. Pick again.", 400); return c; });
   try { await ownRows(sb, u, cast.map((c) => c.asset_id)); }
   catch (e: any) { if (e instanceof ShortsError && e.code === "shorts_reference_unknown") throw new ShortsError("cast_picture_gone", "A character's picture is no longer in your library. Take that character out of the show and add it again.", 404); throw e; }
-  // the episode: one of this show's own (the next scene of it), or a new one
-  let episode = String(raw?.show?.episode ?? ""), scene = 1;
+  // the episode: one of this show's own (a scene more for it, at the place asked for), or a new one
+  let episode = String(raw?.show?.episode ?? ""), scene = 1, at = 1, aspect: ShortsAspect = raw?.aspect === "16:9" ? "16:9" : "9:16";
   if (episode) {
     const ep = UUID.test(episode) ? episodesOf(await showJobs(sb, u, [show.id])).find((e) => e.id === episode) : null;
     if (!ep) throw new ShortsError("episode_unknown", "That episode could not be found", 404);
-    scene = ep.scenes.length + 1;
-    if (scene > 20) throw new ShortsError("episode_full", "An episode has up to 20 scenes. Start the next episode.", 400);
+    if (ep.scenes.length >= 20) throw new ShortsError("episode_full", "An episode has up to 20 scenes. Start the next episode.", 400);
+    aspect = ep.aspect;
+    const after = raw?.show?.after == null || raw.show.after === "" ? null : String(raw.show.after), last = ep.scenes[ep.scenes.length - 1];
+    if (after === "start") { at = ep.scenes[0].at / 2; scene = 1; }
+    else if (after) {
+      const k = ep.scenes.findIndex((s) => s.job_id === after);
+      if (k < 0) throw new ShortsError("scene_place_unknown", "The scene to put this one after could not be found. Add it at the end instead.", 404);
+      const next = ep.scenes[k + 1];
+      at = next ? (ep.scenes[k].at + next.at) / 2 : ep.scenes[k].at + 1; scene = k + 2;
+    } else { at = last.at + 1; scene = ep.scenes.length + 1; }
   } else episode = randomUUID();
-  return { format: show.look, cast: cast.map(({ id, name, describe, asset_id }) => ({ id, name, describe, asset_id })), show: { id: show.id, name: show.name, episode, scene } };
+  return { format: show.look, cast: cast.map(({ id, name, describe, asset_id }) => ({ id, name, describe, asset_id })), show: { id: show.id, name: show.name, episode, scene, at }, aspect, lengths: CARTOON_LENGTHS };
+}
+
+// ---------------------------------------------------------------------------------------------------
+// "Magic next": what could happen next, from what already happened
+// ---------------------------------------------------------------------------------------------------
+export const IDEAS_SYSTEM = [
+  "You help someone write their own cartoon show. You are given the show's characters, what happened in its earlier episodes, and, when a scene is being added, what has happened in that episode so far. You answer with three ideas for what happens next.",
+  "Each idea is ONE line of at most 150 characters, in plain words, said the way a person would type it: what happens, with the characters' names. No numbering, no quotes, no camera words.",
+  "The three ideas go in three different directions (for example a problem, a surprise, a funny turn), so the person has a real choice.",
+  "For the next SCENE: it carries on directly from where the last scene ended and does not repeat anything already shown. If something comes after it, it must lead into that.",
+  "For the next EPISODE: a new little story that the earlier episodes have not told, with the same characters.",
+  "Gentle and fit for a children's cartoon: nothing frightening, cruel or violent. Only the show's own characters: never a character, name or place from a film, show, book, game or brand.",
+].join("\n");
+export const IDEAS_SCHEMA = { type: "object", additionalProperties: false, required: ["ideas"], properties: { ideas: { type: "array", items: { type: "string" } } } } as const;
+const ideasKept = new Map<string, { at: number; ideas: string[] }>(), ideasAsked = new Map<string, number[]>();
+export function forgetIdeas() { ideasKept.clear(); ideasAsked.clear(); }
+/** Three ideas for the next scene of an episode (at the place asked for) or for the next episode. Free for the person;
+ *  one small ask of the text model each (kept ten minutes for the same question; `more` asks again). A person may
+ *  ask 40 times an hour. */
+export async function nextIdeas(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show, raw: { episode?: unknown; after?: unknown; more?: unknown }, now = Date.now()): Promise<{ ideas: string[]; for: "scene" | "episode" }> {
+  const eps = episodesOf(await showJobs(sb, u, [show.id]));
+  const ep = raw?.episode ? eps.find((e) => e.id === String(raw.episode)) ?? null : null;
+  if (raw?.episode && !ep) throw new ShortsError("episode_unknown", "That episode could not be found", 404);
+  const made = (ep?.scenes ?? []).filter((s) => s.status === "done");
+  const after = raw?.after == null || raw.after === "" ? null : String(raw.after);
+  const k = after === "start" ? -1 : after ? made.findIndex((s) => s.job_id === after) : made.length - 1;
+  const prior = made.slice(0, k + 1), later = made.slice(k + 1);
+  const key = `${u}|${show.id}|${ep?.id ?? "new"}|${after ?? ""}|${made.length}|${eps.length}|${show.cast.map((c) => c.id).join(",")}`;
+  const kept = ideasKept.get(key);
+  if (kept && !raw?.more && now - kept.at < 10 * 60_000) return { ideas: kept.ideas, for: ep ? "scene" : "episode" };
+  const asked = (ideasAsked.get(u) ?? []).filter((t) => now - t < 3600_000);
+  if (asked.length >= 40) throw new ShortsError("ideas_many", "That is a lot of ideas for one hour. Type your own, or ask again later.", 429);
+  ideasAsked.set(u, [...asked, now]);
+  const line = (s: Scene) => [s.title, s.caption].filter(Boolean).join(": ");
+  const f = formatOf(show.look)!;
+  const message = [
+    `The show: "${show.name}", in the look "${f.name}" (${f.line})`,
+    `Its characters: ${show.cast.map((c) => `${c.name}, ${c.describe}`).join("; ") || "none yet"}.`,
+    eps.filter((e) => e.id !== ep?.id && e.made).length ? `Earlier episodes: ${eps.filter((e) => e.id !== ep?.id && e.made).slice(-10).map((e) => `Episode ${e.number}, ${e.scenes.filter((s) => s.status === "done").map(line).join(" Then: ")}`).join(" | ")}` : "No earlier episodes.",
+    ep ? (prior.length ? `This episode so far: ${prior.map(line).join(" Then: ")}.${prior[prior.length - 1].shots.length ? ` The last scene's shots: ${prior[prior.length - 1].shots.join(" / ")}` : ""}` : "This scene will be the first of its episode.") : null,
+    ep && later.length ? `What comes right after the new scene: ${later.slice(0, 2).map(line).join(" Then: ")}.` : null,
+    ep ? "Give three ideas for the next SCENE of this episode." : "Give three ideas for the next EPISODE.",
+  ].filter(Boolean).join("\n\n");
+  const env = d.env ?? process.env;
+  const out = await askModel(d, { model: env.STUDIO_CARTOON_IDEAS_MODEL || "claude-haiku-5-5", max_tokens: 500, system: IDEAS_SYSTEM, output_config: { format: { type: "json_schema", schema: IDEAS_SCHEMA } }, messages: [{ role: "user", content: message }] }, "cartoon_ideas", u, { attempt_ms: 30_000 });
+  const ideas = (Array.isArray(out?.ideas) ? out.ideas : []).map((x: unknown) => words(String(x ?? "").replace(/^[\s\d.)\-"“”]+|["“”]+$/g, ""), 200)).filter((x: string) => x.length >= 8).slice(0, 3);
+  if (!ideas.length) throw new ShortsError("ideas_none", "No ideas came back just now. Type your own, or ask again.", 503, true);
+  ideasKept.set(key, { at: now, ideas });
+  return { ideas, for: ep ? "scene" : "episode" };
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -287,6 +362,34 @@ async function measure(bytes: Buffer): Promise<{ width: number; height: number; 
   } finally { await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
 }
 
+/** A scene's film in the library (brought over once: its id is written on the job's output). */
+async function bring(sb: SupabaseClient, u: string, showName: string, job: any, d: RoomDeps): Promise<string | null> {
+  const out = ((job?.outputs ?? []) as any[]).find((o) => o?.kind === "video" && o?.key);
+  if (!out) return null;
+  if (out.asset_id && UUID.test(String(out.asset_id))) return String(out.asset_id);
+  const { promoteOutput } = await import("./studio-assistant.js");
+  const id = await promoteOutput(sb, { env: d.env ?? process.env, log: d.log ?? (() => undefined) } as any, u, { ...job, outputs: [out] }, `${showName} - ${out.title ?? "scene"}`);
+  const outs = ((job.outputs ?? []) as any[]).map((o) => (o?.key === out.key ? { ...o, asset_id: id } : o));
+  await sb.from("studio_jobs").update({ outputs: outs }).eq("id", job.id).eq("user_id", u);
+  job.outputs = outs;
+  return id;
+}
+/** A show's scene that just finished: into the library, with its size written on the file, so the episode's editing
+ *  room has nothing to fetch when it is opened. Called by the scene's own job, which knows the film's size. */
+export async function warmScene(sb: SupabaseClient, u: string, show: Pick<SceneShow, "name">, job: any, measured: { width?: number; height?: number; fps?: number | null }, d: RoomDeps = {}): Promise<string | null> {
+  const id = await bring(sb, u, show.name, job, d);
+  if (id && Number(measured.width) > 0 && Number(measured.height) > 0) {
+    const r = await sb.from("studio_assets").select("probe").eq("id", id).eq("user_id", u).maybeSingle();
+    if (!r.error && r.data) await sb.from("studio_assets").update({ probe: { ...((r.data as any).probe ?? {}), width: measured.width, height: measured.height, ...(measured.fps ? { fps: measured.fps } : {}) } }).eq("id", id).eq("user_id", u);
+  }
+  return id;
+}
+
+/** The Editing Studios project of an episode: its scenes on the main track in the episode's order. The project is the
+ *  one of the episode's first-made scene (so it stays the same project when a scene is later put before it); every other
+ *  finished scene that is not yet in it is put in at its place: after the nearest earlier scene that is on the track.
+ *  A scene already in the project is not added twice, and what the person cut or moved there is left as it is. Each
+ *  scene's film is brought into the library and measured on the way, if its own job has not done that already. */
 export async function openEpisode(sb: SupabaseClient, u: string, showId: string, episodeId: string, d: RoomDeps = {}): Promise<{ project_id: string; scenes: number; added: number }> {
   const show = await readShow(sb, u, showId);
   const jobs = await showJobs(sb, u, [show.id]);
@@ -295,30 +398,32 @@ export async function openEpisode(sb: SupabaseClient, u: string, showId: string,
   if (!made.length) throw new ShortsError("episode_unmade", "This episode has no finished scene yet", 409);
   const assets: string[] = [];
   for (const s of made) {
-    let id = s.asset_id;
-    if (!id) {
-      const job = jobs.find((j) => j.id === s.job_id), out = ((job.outputs ?? []) as any[]).find((o) => o?.key === s.key);
-      const { promoteOutput } = await import("./studio-assistant.js");
-      id = await promoteOutput(sb, { env: d.env ?? process.env, log: d.log ?? (() => undefined) } as any, u, { ...job, outputs: [out] }, `${show.name} - ${s.title ?? `scene ${s.scene}`}`);
-      const outs = ((job.outputs ?? []) as any[]).map((o) => (o?.key === s.key ? { ...o, asset_id: id } : o));
-      await sb.from("studio_jobs").update({ outputs: outs }).eq("id", job.id).eq("user_id", u);
-      job.outputs = outs;
-    }
-    await sized(sb, u, id!, d);
-    assets.push(id!);
+    const id = s.asset_id ?? (await bring(sb, u, show.name, jobs.find((j) => j.id === s.job_id), d));
+    if (!id) throw new ShortsError("episode_scene_gone", "One of this episode's scenes could not be read", 404);
+    await sized(sb, u, id, d);
+    assets.push(id);
   }
   const { openForAsset, addLibraryMedia } = await import("./studios-open.js");
-  const { apply, libMedia, mainTrack } = await import("./composition.js");
-  const project_id = await openForAsset(sb, u, assets[0]);
+  const { apply, libMedia, mainTrack, serverOwned } = await import("./composition.js");
+  // the first scene ever made keeps the project
+  const first = made.reduce((a, s) => (String(s.created_at).localeCompare(String(a.created_at)) < 0 ? s : a), made[0]);
+  const base = assets[made.indexOf(first)];
+  const project_id = await openForAsset(sb, u, base);
   if (assets.length === 1) return { project_id, scenes: 1, added: 0 };
   const { compositionOf } = await import("./studio-studios.js");
   const row = await sb.from("studio_projects").select("id,composition,doc,composition_rev").eq("id", project_id).eq("user_id", u).maybeSingle();
   if (row.error || !row.data) throw row.error ?? new ShortsError("episode_project_gone", "The editing room could not be opened. Try again.", 500, true);
   let comp = compositionOf(row.data as any), added = 0;
-  for (const a of assets.slice(1)) {
-    if (comp.media[libMedia(a)]) continue;
+  // the project's own film is the media it was opened from; every other scene is a library film added to it
+  const baseKey = Object.keys(comp.media).find((k) => !serverOwned(k)) ?? null;
+  const keyOf = (asset: string) => (asset === base ? baseKey : libMedia(asset));
+  for (const [i, a] of assets.entries()) {
+    if (a === base || comp.media[libMedia(a)]) continue;
+    // its place: right after the nearest earlier scene that is on the track (the start, if none is)
+    let index = 0;
+    for (let k = i - 1; k >= 0; k--) { const key = keyOf(assets[k]); const at = key ? mainTrack(comp).items.map((x: any) => x.media).lastIndexOf(key) : -1; if (at >= 0) { index = at + 1; break; } }
     const r = await addLibraryMedia(sb, u, comp, a);
-    const next = apply(r.comp, { op: "add_video", media: r.media_id } as any);
+    const next = apply(r.comp, { op: "add_video", media: r.media_id, index } as any);
     if (mainTrack(next).items.length <= mainTrack(comp).items.length) throw new ShortsError("episode_scene_unjoined", "One of this episode's scenes could not be joined in the editing room. Try again.", 500, true);
     comp = next; added += 1;
   }
@@ -334,9 +439,13 @@ export async function openEpisode(sb: SupabaseClient, u: string, showId: string,
 // ---------------------------------------------------------------------------------------------------
 // What the page is told, and the routes
 // ---------------------------------------------------------------------------------------------------
-export function cartoonConfig() {
+export function cartoonConfig(floor: number) {
   return { name: "Cartoon Channel Studio", limits: CARTOON_LIMITS,
-    looks: CARTOON_LOOKS.map((id) => { const f = formatOf(id)!; return { id, name: f.name, line: f.line, lengths: f.lengths }; }),
+    looks: CARTOON_LOOKS.map((id) => { const f = formatOf(id)!; return { id, name: f.name, line: f.line }; }),
+    // a scene's lengths and shapes, the first of each chosen when the page opens; the price of each length is an AI Shorts
+    // scene's (the cost at the margin floor)
+    lengths: CARTOON_LENGTHS, aspects: CARTOON_ASPECTS, prices: CARTOON_LENGTHS.map((seconds) => ({ seconds, credits: shortsCredits(seconds, floor) })),
+    character_credits: creditsForCost(CHARACTER_USD, floor), engine: { name: ENGINES.standard.name, minutes: ENGINES.standard.minutes },
     cast_note: "A pet, a toy or a character you drew can join the cast from your own picture. A photo of a person must be of an adult who agreed to appear." };
 }
 
@@ -354,6 +463,7 @@ async function viewShow(sb: SupabaseClient, show: Show, jobs: any[]) {
 
 export function registerCartoon(app: Express, sbFn: () => SupabaseClient, deps: OwnDeps = {}) {
   const env = deps.env ?? process.env, log = deps.log ?? ((s: string) => console.log(s));
+  const floor = async () => creditValueFloor((await import("./studio.js")).PLANS);
   const gate = async (req: any, res: any): Promise<string | null> => {
     const u = req.auth && "user_id" in req.auth ? req.auth.user_id : null;
     if (!u) { res.status(401).json({ error: "unauthorized" }); return null; }
@@ -375,7 +485,7 @@ export function registerCartoon(app: Express, sbFn: () => SupabaseClient, deps: 
       if (r.error) throw r.error;
       const shows = ((r.data ?? []) as any[]).map((s) => ({ ...s, cast: Array.isArray(s.cast) ? s.cast : [] })) as Show[];
       const jobs = await showJobs(sb, u, shows.map((s) => s.id));
-      res.json({ ...cartoonConfig(), open: cartoonOpen(env), shows: await Promise.all(shows.map((s) => viewShow(sb, s, jobs))) });
+      res.json({ ...cartoonConfig(await floor()), open: cartoonOpen(env), shows: await Promise.all(shows.map((s) => viewShow(sb, s, jobs))) });
     } catch (e) { fail(res, e, "list"); }
   });
 
@@ -434,6 +544,12 @@ export function registerCartoon(app: Express, sbFn: () => SupabaseClient, deps: 
       if (!show.cast.some((c) => c.id === req.params.member)) throw new ShortsError("cast_unknown", "That character is not in this show", 404);
       res.json({ show: await one(sb, u, await writeCast(sb, show, show.cast.filter((c) => c.id !== req.params.member))) });
     } catch (e) { fail(res, e, "cast out"); }
+  });
+
+  // "magic next": three ideas for the next scene of an episode ({ episode, after? }) or for the next episode ({})
+  app.post("/api/studio/cartoon/shows/:id/ideas", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try { const sb = sbFn(); res.json(await nextIdeas(sb, { ...deps, env, log }, u, await readShow(sb, u, req.params.id), req.body ?? {})); } catch (e) { fail(res, e, "ideas"); }
   });
 
   app.post("/api/studio/cartoon/shows/:id/episodes/:episode/edit", async (req: any, res: any) => {

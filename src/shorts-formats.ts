@@ -101,5 +101,6 @@ export const LABEL_NOTE: Record<ShortsFormat["label"], string> = {
 export function shotRange(f: ShortsFormat, seconds: number): [number, number] {
   if (f.kind === "free") return [1, seconds >= 15 ? 5 : seconds >= 10 ? 4 : 3]; // one take or a small story: the idea decides
   if (f.shots === "one") return [1, 1];
-  return seconds >= 15 ? [4, 5] : seconds >= 10 ? [3, 4] : [2, 3];
+  // (30 s is a show's scene, Cartoon Channel Studio: a longer story, more shots)
+  return seconds >= 30 ? [6, 8] : seconds >= 15 ? [4, 5] : seconds >= 10 ? [3, 4] : [2, 3];
 }

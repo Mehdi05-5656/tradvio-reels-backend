@@ -33,7 +33,7 @@ import { LABEL_NOTE, formatOf } from "./shorts-formats.js";
 import { CHARACTER_ENDPOINT, CHARACTER_USD, ENGINES, ShortsError, cameraClockStart, cameraOverlayAss, characterBody, characterPrompt, checkFrames, checkInput, engineRequest, referencesOf, screenIdea, shortsConfig, shortsUsd, speechVerdict, videoPrompt, writePlan,
   type ShortsCharacter, type ShortsDeps, type ShortsInput, type ShortsPlan, type ShortsVerdict } from "./studio-shorts.js";
 import { ownOpen, ownReferences, signOwn, smallJpeg, type OwnDeps } from "./studio-shorts-own.js";
-import { sceneOf, storyOf } from "./studio-cartoon.js";
+import { sceneOf, storyOf, warmScene } from "./studio-cartoon.js";
 
 type Env = Record<string, string | undefined>;
 const on = (v: unknown) => /^(1|true|yes|on)$/i.test(String(v ?? ""));
@@ -84,8 +84,8 @@ export async function quoteShorts(sb: SupabaseClient, u: string, raw: any, plans
     if (!pj || pj.options?.endpoint !== SHORTS_ENDPOINT || pj.status !== "done" || !pj.progress?.character_key || !pj.options?.shorts?.character) throw new ShortsError("shorts_episode_unknown", "Continue from one of your finished Shorts that has a saved character", 404);
     previous = pj.id; inherited = pj.options.shorts.character;
   }
-  const input = checkInput(raw, inherited);
-  if (scene) { input.cast = scene.cast; input.show = scene.show; input.references = scene.cast.map((c) => ({ asset_id: c.asset_id, shows: c.describe })); }
+  const input = checkInput(raw, inherited, scene ? { lengths: scene.lengths } : {});
+  if (scene) { input.cast = scene.cast; input.show = scene.show; if (scene.aspect === "16:9") input.aspect = "16:9"; input.references = scene.cast.map((c) => ({ asset_id: c.asset_id, shows: c.describe })); }
   if (!o.admin && heldFormats(env).has(input.format)) throw new ShortsError("shorts_format_held", `${formatOf(input.format)!.name} is not open yet. Pick another format.`, 404);
   if (!scene && !o.admin && !ownOpen(env) && (input.format === "free" || referencesOf(input).length)) throw new ShortsError("shorts_own_held", input.format === "free" ? "Pick one of the formats first." : "Your own pictures are not open in Shorts yet. Take them out to make this Short.", 404);
   // the person's own pictures: theirs, usable, and what each shows, before the idea is screened and before any price.
@@ -107,7 +107,7 @@ export async function quoteShorts(sb: SupabaseClient, u: string, raw: any, plans
     summary: `${f.name} · ${input.seconds} s · ${e.name} · about ${e.minutes[0]}-${e.minutes[1]} min · not charged if it cannot be made`, floor: creditValueFloor(plans) };
 }
 
-type Deps = ShortsDeps & { /** a small JPEG of a picture, for the look */ small?: (bytes: Buffer) => Promise<Buffer>; now?: () => number; run?: (args: string[]) => Promise<unknown>; probe?: (file: string) => Promise<{ seconds: number; audio: boolean }>;
+type Deps = ShortsDeps & { /** a small JPEG of a picture, for the look */ small?: (bytes: Buffer) => Promise<Buffer>; /** a show's finished scene, brought into the library */ warm?: typeof warmScene; now?: () => number; run?: (args: string[]) => Promise<unknown>; probe?: (file: string) => Promise<{ seconds: number; audio: boolean; width?: number; height?: number; fps?: number | null }>;
   write?: typeof writePlan; check?: typeof checkFrames;
   /** a few frames of a take, in order, as JPEGs */ frames?: (file: string, seconds: number, dir: string) => Promise<Buffer[]>;
   /** the words heard in a take; null when it cannot be listened to */ heard?: (file: string, dir: string) => Promise<string | null> };
@@ -135,9 +135,9 @@ export async function runShortsJob(sb: SupabaseClient, deps: Deps, job: any, h: 
     }
     let series: string[] = p.series ?? (prev ? [...(prev.progress.series ?? []), prev.progress.plan?.title].filter(Boolean) : []);
     // a show's scene: the earlier episodes, and what this episode's earlier scenes already showed (studio-cartoon.ts)
-    let sceneBefore: string[] = p.scene_before ?? [];
+    let sceneBefore: string[] = p.scene_before ?? [], sceneAfter: string[] = p.scene_after ?? [];
     if (input.show && !p.plan && !p.series) {
-      try { const s = await storyOf(sb, job.user_id, input.show, job.id); series = s.before; sceneBefore = s.scene; }
+      try { const s = await storyOf(sb, job.user_id, input.show, job.id); series = s.before; sceneBefore = s.scene; sceneAfter = s.after; }
       catch (e: any) { log(`[shorts] story so far left out ${JSON.stringify({ job: job.id, show: input.show.id, error: String(e?.message ?? e).slice(0, 160) })}`); }
     }
 
@@ -145,8 +145,8 @@ export async function runShortsJob(sb: SupabaseClient, deps: Deps, job: any, h: 
     let plan: ShortsPlan | null = p.plan ?? null;
     if (!plan) {
       await h.renew({ stage: "write", note: "Writing your Short" });
-      plan = await (deps.write ?? writePlan)(d, input, job.user_id ?? null, series, sceneBefore);
-      await h.renew({ plan, series, scene_before: sceneBefore });
+      plan = await (deps.write ?? writePlan)(d, input, job.user_id ?? null, series, sceneBefore, sceneAfter);
+      await h.renew({ plan, series, scene_before: sceneBefore, scene_after: sceneAfter });
     }
 
     // 2. the character picture: an earlier episode's, or drawn once now; its request is kept so a restart does not pay twice
@@ -275,7 +275,8 @@ export async function runShortsJob(sb: SupabaseClient, deps: Deps, job: any, h: 
     const up = await sb.storage.from("studio-outputs").upload(key, await readFile(out), { contentType: "video/mp4", upsert: true });
     if (up.error) throw up.error;
     const pu = hasPoster ? await sb.storage.from("studio-outputs").upload(posterKey, await readFile(poster), { contentType: "image/jpeg", upsert: true }) : { error: true as any };
-    const seconds = (await probe(out).catch(() => ({ seconds: input.seconds }))).seconds || input.seconds;
+    const measured: { seconds: number; width?: number; height?: number; fps?: number | null } = await probe(out).catch(() => ({ seconds: input.seconds }));
+    const seconds = measured.seconds || input.seconds;
     const outputs = [{ index: 1, key, poster_key: pu.error ? undefined : posterKey, kind: "video", duration: Math.round(seconds * 1000) / 1000, tool: "instrument", endpoint: SHORTS_ENDPOINT,
       title: plan.title, caption: plan.caption, format: f.id, label: f.label, label_note: LABEL_NOTE[f.label], takes: paid },
       // the saved character's picture, so the page can show who the series is about
@@ -284,6 +285,10 @@ export async function runShortsJob(sb: SupabaseClient, deps: Deps, job: any, h: 
       ...(input.character && characterKey ? [{ index: 2, key: characterKey, poster_key: characterKey, kind: "image", tool: "instrument", endpoint: SHORTS_ENDPOINT, title: "Character", character: input.character.describe }] : [])];
     const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: job.credits_reserved });
     if (done.error) return "completion_unconfirmed";
+    // a show's scene goes into the library now, with its size on it, so its episode's editing room opens at once
+    // (it took 8 s on live to bring two scenes over when the room was opened, Dec 10 2026). A miss here loses nothing:
+    // the room brings it over itself.
+    if (input.show) await (deps.warm ?? warmScene)(sb, job.user_id, input.show, { ...job, status: "done", outputs }, measured, { env, log }).catch((e: any) => log(`[shorts] scene not brought to the library ${JSON.stringify({ job: job.id, error: String(e?.message ?? e).slice(0, 160) })}`));
     log(`[shorts] done ${JSON.stringify({ job: job.id, format: f.id, seconds, takes: paid, refusals })}`);
     return "done";
   } catch (e: any) {
@@ -295,10 +300,11 @@ export async function runShortsJob(sb: SupabaseClient, deps: Deps, job: any, h: 
 }
 
 async function defaultRun(args: string[]) { return command("ffmpeg", args, undefined, 300_000); }
-async function defaultProbe(file: string): Promise<{ seconds: number; audio: boolean }> {
-  const out = (await command("ffprobe", ["-v", "error", "-show_entries", "stream=codec_type:format=duration", "-of", "json", file], undefined, 60_000)).toString();
+async function defaultProbe(file: string): Promise<{ seconds: number; audio: boolean; width?: number; height?: number; fps?: number | null }> {
+  const out = (await command("ffprobe", ["-v", "error", "-show_entries", "stream=codec_type,width,height,r_frame_rate:format=duration", "-of", "json", file], undefined, 60_000)).toString();
   const j = JSON.parse(out);
-  return { seconds: Number(j?.format?.duration) || 0, audio: (j?.streams ?? []).some((x: any) => x?.codec_type === "audio") };
+  const v = (j?.streams ?? []).find((x: any) => x?.codec_type === "video") ?? {}, [n, den] = String(v.r_frame_rate ?? "").split("/").map(Number);
+  return { seconds: Number(j?.format?.duration) || 0, audio: (j?.streams ?? []).some((x: any) => x?.codec_type === "audio"), width: Number(v.width) || undefined, height: Number(v.height) || undefined, fps: n > 0 && den > 0 ? Math.round((n / den) * 100) / 100 : null };
 }
 /** Four frames across the take (12 %, 37 %, 62 %, 87 %), 360 px wide: enough to see the format, the character and stray words. */
 const defaultFrames = (run: (args: string[]) => Promise<unknown>) => async (file: string, seconds: number, dir: string): Promise<Buffer[]> => {

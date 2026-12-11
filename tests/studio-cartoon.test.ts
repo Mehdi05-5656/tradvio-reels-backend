@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CARTOON_LIMITS, CAST_ENDPOINT, addDrawnMember, addOwnMember, cartoonConfig, cartoonEnabled, cartoonOpen, episodesOf, memberDescribe, memberName, openEpisode, quoteCast, readShow, runCastJob, sceneOf, showLook, showName, storyOf } from "../src/studio-cartoon.js";
+import { CARTOON_LIMITS, CAST_ENDPOINT, addDrawnMember, addOwnMember, cartoonConfig, cartoonEnabled, cartoonOpen, episodesOf, forgetIdeas, memberDescribe, memberName, nextIdeas, openEpisode, quoteCast, readShow, runCastJob, sceneOf, showLook, showName, storyOf, warmScene } from "../src/studio-cartoon.js";
 import { writeFile } from "node:fs/promises";
 import { SHORTS_ENDPOINT, quoteShorts, runShortsJob } from "../src/studio-shorts-run.js";
-import { castLine, checkFrames, forgetScreens, videoPrompt, writerMessage, type ShortsInput, type ShortsPlan } from "../src/studio-shorts.js";
+import { castLine, checkFrames, engineRequest, forgetScreens, videoPrompt, writerMessage, type ShortsInput, type ShortsPlan } from "../src/studio-shorts.js";
 import { forgetLooks } from "../src/studio-shorts-own.js";
-import { mainTrack } from "../src/composition.js";
+import { apply, mainTrack } from "../src/composition.js";
 
 const PLANS = [{ id: "starter", credits: 1000, monthly_usd: 29, annual_usd_per_month: 24 }, { id: "studio", credits: 10000, monthly_usd: 199, annual_usd_per_month: 166 }] as any;
 const ENV = { STUDIO_SHORTS_ENABLED: "true", STUDIO_SHORTS_OPEN: "true", STUDIO_CARTOON_ENABLED: "true", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a", FAL_KEY: "f" };
@@ -73,9 +73,13 @@ test("the switches: off without its own switch or without AI Shorts; admins unti
   assert.equal(cartoonOpen({ ...ENV, STUDIO_CARTOON_OPEN: "open" }), true);
   assert.equal(cartoonEnabled({ ...ENV, STUDIO_CARTOON_ENABLED: "" }), false);
   assert.equal(cartoonEnabled({ ...ENV, STUDIO_SHORTS_ENABLED: "" }), false);
-  const c = cartoonConfig();
+  const c = cartoonConfig(0.0166);
   assert.equal(c.name, "Cartoon Channel Studio"); assert.deepEqual(c.looks.map((l) => l.id), ["animated_story", "sing_along", "anime"]);
-  assert.ok(c.looks.every((l) => l.lengths.length >= 2)); assert.equal(c.limits.scene_cast_max, 3);
+  assert.equal(c.limits.scene_cast_max, 3);
+  // 15 s first (the default), then 30; upright first, then wide; a price for each length, 30 s about twice 15 s
+  assert.deepEqual(c.lengths, [15, 30]); assert.deepEqual(c.aspects, ["9:16", "16:9"]);
+  assert.deepEqual(c.prices.map((x) => x.seconds), [15, 30]); assert.ok(c.prices[1].credits > c.prices[0].credits * 1.8 && c.prices[1].credits < c.prices[0].credits * 2.1, JSON.stringify(c.prices));
+  assert.ok(c.character_credits >= 1 && c.character_credits <= 6); assert.equal(c.engine.name, "Wan 3.0");
 });
 
 test("what the person types: a show's name and look, a character's name and description, each refusal with what to do", () => {
@@ -121,7 +125,8 @@ test("a scene's request: the show gives the look and the cast; who is in it must
   assert.equal(first.format, "animated_story"); assert.deepEqual(first.cast.map((c) => c.name), ["Pip", "Finn"]); assert.equal(first.show.scene, 1);
   assert.match(first.show.episode, /^[0-9a-f-]{36}$/); assert.notEqual(first.show.episode, EP1);
   const next = await sceneOf(d.sb, U, { show: { id: SHOW, episode: EP1 }, cast: ["m-fox"] }, o);
-  assert.deepEqual(next.show, { id: SHOW, name: "Snow Pals", episode: EP1, scene: 2 });
+  assert.deepEqual(next.show, { id: SHOW, name: "Snow Pals", episode: EP1, scene: 2, at: 2 });
+  assert.equal(first.show.at, 1); assert.equal(first.aspect, "9:16"); assert.deepEqual(first.lengths, [15, 30]);
   // a character whose picture left the library says so, with what to do
   d.tables.studio_assets = [picture(FOX)];
   await assert.rejects(sceneOf(d.sb, U, { show: { id: SHOW }, cast: ["m-pip"] }, o), (e: any) => e.code === "cast_picture_gone" && /add it again/.test(e.message));
@@ -131,15 +136,15 @@ test("a scene is an AI Shorts job: same price, the cast as its pictures, describ
   forgetScreens(); forgetLooks();
   const d = db({ studio_shows: [show()], studio_assets: [picture(FOX), picture(PIP)], studio_jobs: [] });
   const c = claude();
-  const q: any = await quoteShorts(d.sb, U, { show: { id: SHOW }, cast: ["m-fox", "m-pip"], idea: "Finn rolls a snowball and it chases Pip down the hill", seconds: 10, format: "security_camera", references: [OWL], character: { describe: "ignored ignored ignored" } }, PLANS, { admin: true, env: ENV, deps: { fetch: c.fetch, small } });
-  const plain: any = await quoteShorts(d.sb, U, { format: "animated_story", idea: "A fox cub rolls a snowball and it chases a penguin down the hill", seconds: 10 }, PLANS, { admin: true, env: ENV, deps: { fetch: c.fetch, small } });
+  const q: any = await quoteShorts(d.sb, U, { show: { id: SHOW }, cast: ["m-fox", "m-pip"], idea: "Finn rolls a snowball and it chases Pip down the hill", seconds: 15, format: "security_camera", references: [OWL], character: { describe: "ignored ignored ignored" } }, PLANS, { admin: true, env: ENV, deps: { fetch: c.fetch, small } });
+  const plain: any = await quoteShorts(d.sb, U, { format: "animated_story", idea: "A fox cub rolls a snowball and it chases a penguin down the hill", seconds: 15 }, PLANS, { admin: true, env: ENV, deps: { fetch: c.fetch, small } });
   assert.equal(q.credits, plain.credits, "a scene costs what a Short of that length costs");
   const input = q.options.shorts as ShortsInput;
   assert.equal(input.format, "animated_story"); assert.equal(input.character, null); assert.equal(input.speed, "standard");
   assert.deepEqual(input.references, [{ asset_id: FOX, shows: CAST[0].describe }, { asset_id: PIP, shows: CAST[1].describe }]);
   assert.deepEqual(input.cast!.map((m) => m.name), ["Finn", "Pip"]); assert.equal(input.show!.scene, 1); assert.equal(input.show!.name, "Snow Pals");
   assert.equal(c.looks, 0, "the cast's pictures were looked at when they joined: not again for every scene");
-  assert.equal(q.options.look_title, "Snow Pals · new episode · 10 s");
+  assert.equal(q.options.look_title, "Snow Pals · new episode · 15 s"); assert.equal(input.aspect, undefined, "upright is the default and is not written");
   // the writer is told who is who by name, the earlier episodes and this episode so far
   const w = writerMessage(input, ["Episode 1, The Lost Hat: Pip loses a hat."], ["The Big Snowball: A snowball grows."]);
   assert.match(w, /The show's cast in this scene[\s\S]*never use a name[\s\S]*Picture 1, "Finn": a small orange fox cub with a red scarf; Picture 2, "Pip": a round blue penguin chick/);
@@ -265,6 +270,7 @@ test("a scene through the job: the writer gets the story so far, the engine the 
   const r = await runShortsJob(d.sb, deps, { id: "j9", user_id: U, lease_token: "t9", credits_reserved: 66, options: { endpoint: SHORTS_ENDPOINT, shorts }, progress: {} }, h as any);
   assert.equal(r, "done");
   assert.deepEqual(wrote, [{ before: ["Episode 1, The Lost Hat: Pip loses a hat."], sceneBefore: ["The Big Snowball: A snowball grows."] }]);
+  assert.deepEqual(progress.scene_after, []);
   assert.deepEqual(progress.series, ["Episode 1, The Lost Hat: Pip loses a hat."]); assert.deepEqual(progress.scene_before, ["The Big Snowball: A snowball grows."]);
   assert.equal(calls.length, 1); assert.equal(calls[0].path, "/alibaba/wan-3.0/reference-to-video");
   assert.deepEqual(calls[0].body.image_urls, [`https://signed/studio-uploads/${U}/${FOX}.jpg`, `https://signed/studio-uploads/${U}/${PIP}.jpg`]);
@@ -272,5 +278,105 @@ test("a scene through the job: the writer gets the story so far, the engine the 
   assert.equal(checks.length, 1); assert.equal(checks[0].length, 2, "both cast pictures are held against the frames");
   assert.match(checks[0][0].toString(), new RegExp(`^small:bytes:https://signed/studio-uploads/${U}/${FOX}`));
   assert.equal(d.completes[0].p_outputs[0].title, "The Big Snowball");
+});
+
+test("shape and length: a new episode may be wide and 30 s; a scene of an episode keeps its episode's shape; the engine is asked for it", async () => {
+  forgetScreens();
+  const wide = scene("j1", EP1, 1, "2026-12-10T01:00:00Z"); wide.options.shorts.aspect = "16:9";
+  const d = db({ studio_shows: [show()], studio_assets: [picture(FOX), picture(PIP)], studio_jobs: [wide, scene("j2", EP2, 1, "2026-12-10T02:00:00Z")] });
+  const c = claude(), o = { admin: true, env: ENV, deps: { fetch: c.fetch, small } };
+  const q: any = await quoteShorts(d.sb, U, { show: { id: SHOW }, cast: ["m-fox"], idea: "Finn sails a paper boat across the big pond", seconds: 30, aspect: "16:9" }, PLANS, o);
+  const input = q.options.shorts as ShortsInput;
+  assert.equal(input.seconds, 30); assert.equal(input.aspect, "16:9");
+  const q15: any = await quoteShorts(d.sb, U, { show: { id: SHOW }, cast: ["m-fox"], idea: "Finn sails a paper boat across the big pond", seconds: 15 }, PLANS, o);
+  assert.ok(q.credits > q15.credits * 1.8, `30 s ${q.credits} against 15 s ${q15.credits}`);
+  // a length the studio does not offer falls back to its first, as everywhere
+  assert.equal((await quoteShorts(d.sb, U, { show: { id: SHOW }, cast: ["m-fox"], idea: "Finn sails a paper boat across the big pond", seconds: 10 }, PLANS, o) as any).options.shorts.seconds, 15);
+  // the engine and the writer
+  const rq = engineRequest(input, "words", ["https://signed/a.jpg"]);
+  assert.equal(rq.body.aspect_ratio, "16:9"); assert.equal(rq.body.duration, 30); assert.equal(rq.usd, 1.5);
+  assert.match(videoPrompt(input, PLAN), /Wide 16:9 video\./); assert.doesNotMatch(videoPrompt(input, PLAN), /Vertical video/);
+  assert.match(writerMessage(input), /The picture is wide \(16:9\)[\s\S]*/); assert.match(writerMessage(input), /6 to 8 shots/);
+  assert.match(videoPrompt({ ...input, aspect: undefined }, PLAN), /Vertical video\./);
+  // a scene of a wide episode is wide whatever is asked; a scene of an upright one is upright
+  assert.equal((await sceneOf(d.sb, U, { show: { id: SHOW, episode: EP1 }, cast: ["m-fox"], aspect: "9:16" }, { admin: true, env: ENV })).aspect, "16:9");
+  assert.equal((await sceneOf(d.sb, U, { show: { id: SHOW, episode: EP2 }, cast: ["m-fox"], aspect: "16:9" }, { admin: true, env: ENV })).aspect, "9:16");
+  assert.equal(episodesOf(d.tables.studio_jobs)[0].aspect, "16:9");
+});
+
+test("a scene's place: at the end, after a given scene, or before the first; episodes read in that order; the writer knows what comes after", async () => {
+  const d = db({ studio_shows: [show()], studio_assets: [picture(FOX), picture(PIP)], studio_jobs: [
+    scene("j1", EP1, 1, "2026-12-10T01:00:00Z", { title: "One", caption: "first." }), scene("j2", EP1, 2, "2026-12-10T02:00:00Z", { title: "Two", caption: "second." })] });
+  d.tables.studio_jobs[0].progress.plan.shots = ["They wake up.", "They see snow.", "They run outside."];
+  const o = { admin: true, env: ENV };
+  const end = await sceneOf(d.sb, U, { show: { id: SHOW, episode: EP1 }, cast: ["m-fox"] }, o);
+  assert.deepEqual([end.show.scene, end.show.at], [3, 3]);
+  const between = await sceneOf(d.sb, U, { show: { id: SHOW, episode: EP1, after: "j1" }, cast: ["m-fox"] }, o);
+  assert.deepEqual([between.show.scene, between.show.at], [2, 1.5]);
+  const start = await sceneOf(d.sb, U, { show: { id: SHOW, episode: EP1, after: "start" }, cast: ["m-fox"] }, o);
+  assert.deepEqual([start.show.scene, start.show.at], [1, 0.5]);
+  assert.deepEqual([(await sceneOf(d.sb, U, { show: { id: SHOW, episode: EP1, after: "j2" }, cast: ["m-fox"] }, o)).show.at], [3]);
+  await assert.rejects(sceneOf(d.sb, U, { show: { id: SHOW, episode: EP1, after: "nope" }, cast: ["m-fox"] }, o), (e: any) => e.code === "scene_place_unknown");
+  // the story for the scene put between: what stands before it (with how it ends), and what comes after
+  const s = await storyOf(d.sb, U, between.show);
+  assert.deepEqual(s.scene, ["One: first. (It ends: They run outside.)"]); assert.deepEqual(s.after, ["Two: second."]);
+  assert.match(writerMessage({ format: "animated_story", idea: "They slip on the ice", seconds: 15, speed: "standard", character: null, show: between.show }, [], s.scene, s.after), /What happens right after this scene, which this scene must lead into and must not show itself: Two: second\./);
+  // once made, the scenes are read in their places
+  const mid = scene("j3", EP1, 2, "2026-12-10T03:00:00Z", { title: "Middle" }); mid.options.shorts.show.at = 1.5;
+  const head = scene("j4", EP1, 1, "2026-12-10T04:00:00Z", { title: "Opening" }); head.options.shorts.show.at = 0.5;
+  d.tables.studio_jobs.push(mid, head);
+  const ep = episodesOf(d.tables.studio_jobs)[0];
+  assert.deepEqual(ep.scenes.map((x) => [x.scene, x.job_id]), [[1, "j4"], [2, "j1"], [3, "j3"], [4, "j2"]]); assert.equal(ep.title, "Opening");
+  assert.deepEqual(ep.scenes[1].shots, ["They wake up.", "They see snow.", "They run outside."]);
+});
+
+test("magic next: three ideas from what already happened, for the next scene or the next episode; kept for the same question; a limit an hour", async () => {
+  forgetIdeas();
+  const d = db({ studio_shows: [show()], studio_jobs: [scene("j1", EP1, 1, "2026-12-10T01:00:00Z", { title: "The Big Snowball", caption: "A snowball grows." }), scene("j2", EP2, 1, "2026-12-10T02:00:00Z", { title: "The Lost Hat", caption: "Pip loses a hat." })] });
+  d.tables.studio_jobs[1].progress.plan.shots = ["Pip looks under the sled.", "The hat is on the snowman."];
+  const asked: any[] = [];
+  const ai: any = async (_u: string, init: any) => { const b = JSON.parse(init.body); asked.push(b); return new Response(JSON.stringify({ model: b.model, usage: { input_tokens: 400, output_tokens: 60 }, content: [{ type: "text", text: JSON.stringify({ ideas: ["1. Finn climbs the snowman to fetch the hat and it starts to wobble", "\"Pip trades the snowman a carrot for the hat\"", "A gust of wind carries the hat up into a pine tree", "a fourth"] }) }] }), { status: 200 }); };
+  const dd = { env: ENV, fetch: ai };
+  const sc = await nextIdeas(d.sb, dd, U, await readShow(d.sb, U, SHOW), { episode: EP2 });
+  assert.equal(sc.for, "scene"); assert.deepEqual(sc.ideas, ["Finn climbs the snowman to fetch the hat and it starts to wobble", "Pip trades the snowman a carrot for the hat", "A gust of wind carries the hat up into a pine tree"]);
+  const msg = asked[0].messages[0].content as string;
+  assert.match(msg, /Its characters: Finn, a small orange fox cub with a red scarf; Pip, a round blue penguin chick/);
+  assert.match(msg, /Earlier episodes: Episode 1, The Big Snowball: A snowball grows\./);
+  assert.match(msg, /This episode so far: The Lost Hat: Pip loses a hat\.\. The last scene's shots: Pip looks under the sled\. \/ The hat is on the snowman\./);
+  assert.match(msg, /Give three ideas for the next SCENE/); assert.match(asked[0].system, /children's cartoon[\s\S]*never a character, name or place from a film/);
+  // the same question is not asked twice; "more" asks again; a new episode is its own question
+  await nextIdeas(d.sb, dd, U, await readShow(d.sb, U, SHOW), { episode: EP2 }); assert.equal(asked.length, 1);
+  await nextIdeas(d.sb, dd, U, await readShow(d.sb, U, SHOW), { episode: EP2, more: true }); assert.equal(asked.length, 2);
+  const epi = await nextIdeas(d.sb, dd, U, await readShow(d.sb, U, SHOW), {});
+  assert.equal(epi.for, "episode"); assert.match(asked[2].messages[0].content, /Give three ideas for the next EPISODE/); assert.doesNotMatch(asked[2].messages[0].content, /This episode so far/);
+  await assert.rejects(nextIdeas(d.sb, dd, U, await readShow(d.sb, U, SHOW), { episode: "e9999999-9999-4999-8999-999999999999" }), (e: any) => e.code === "episode_unknown");
+  // forty an hour
+  const t = Date.UTC(2026, 11, 11, 0, 0, 0);
+  forgetIdeas(); for (let i = 0; i < 40; i++) await nextIdeas(d.sb, dd, U, await readShow(d.sb, U, SHOW), { more: true }, t + i);
+  await assert.rejects(nextIdeas(d.sb, dd, U, await readShow(d.sb, U, SHOW), { more: true }, t + 50), (e: any) => e.code === "ideas_many" && e.status === 429);
+  await nextIdeas(d.sb, dd, U, await readShow(d.sb, U, SHOW), { more: true }, t + 3600_001 + 50);
+});
+
+test("a finished scene goes into the library with its size, so the editing room has nothing to fetch; a scene put before the first joins at the front of the same project", async () => {
+  const A1 = "a1111111-1111-4111-8111-111111111111", A2 = "a2222222-2222-4222-8222-222222222222", A0 = "a0000000-0000-4000-8000-000000000000";
+  const d = db({ studio_shows: [show()], studio_projects: [],
+    studio_assets: [film(A1, { probe: { duration: 10, width: 720, height: 1280, fps: 30 } }), film(A2, { probe: { duration: 10, width: 720, height: 1280 } }), film(A0)],
+    studio_jobs: [scene("j1", EP1, 1, "2026-12-10T01:00:00Z", { asset_id: A1 }), scene("j2", EP1, 2, "2026-12-10T02:00:00Z", { asset_id: A2 })] });
+  const dims = async () => { throw new Error("nothing should need measuring"); };
+  const r = await openEpisode(d.sb, U, SHOW, EP1, { dims });
+  assert.equal(r.added, 1);
+  // a scene made later, placed before the first: its own job brings it over and writes its size
+  const head = scene("j0", EP1, 1, "2026-12-10T05:00:00Z", { asset_id: A0 }); head.options.shorts.show.at = 0.5;
+  d.tables.studio_jobs.push(head);
+  const id = await warmScene(d.sb, U, { name: "Snow Pals" }, head, { width: 720, height: 1280, fps: 30 });
+  assert.equal(id, A0); assert.deepEqual([d.tables.studio_assets[2].probe.width, d.tables.studio_assets[2].probe.height, d.tables.studio_assets[2].probe.duration], [720, 1280, 10]);
+  const again = await openEpisode(d.sb, U, SHOW, EP1, { dims });
+  assert.equal(again.project_id, r.project_id, "the episode keeps its project"); assert.equal(again.added, 1); assert.equal(d.tables.studio_projects.length, 1);
+  const items = mainTrack(d.tables.studio_projects[0].composition).items as any[];
+  assert.equal(items.length, 3); assert.match(items[0].media, /^lib_a0000000/); assert.deepEqual(items.map((x) => x.at), [0, 10, 20]);
+  // and the editor's own steps for the room: a film put in at a place, and a scene moved
+  const moved = apply(d.tables.studio_projects[0].composition, { op: "reorder", item: items[0].id, index: 2 } as any);
+  assert.deepEqual(mainTrack(moved).items.map((x: any) => x.id), [items[1].id, items[2].id, items[0].id]); assert.deepEqual(mainTrack(moved).items.map((x: any) => x.at), [0, 10, 20]);
+  assert.equal(apply(moved, { op: "reorder", item: "nope", index: 0 } as any), moved);
 });
 
