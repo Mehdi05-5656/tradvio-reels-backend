@@ -616,44 +616,70 @@ test("a voice is written to be told apart from the voices the show already has",
 
 
 import { forgetPersonalities, setPersonality, writePersonalities } from "../src/studio-cartoon.js";
-import { SHOW_PLAN_SCHEMA, STORY_RULES, beatPlan, storyScene, writePlan } from "../src/studio-shorts.js";
+import { PLAN_SCHEMA, SHOW_PLAN_SCHEMA, STORY_RULES, beatPlan, storyScene, writePlan } from "../src/studio-shorts.js";
 
 const storyInput = (o: any = {}): ShortsInput => ({ format: "animated_story", idea: "Finn stacks a tall snowball tower to show off", seconds: 15, speed: "standard", character: null,
   cast: [{ id: "m-fox", name: "Finn", describe: CAST[0].describe, asset_id: FOX, personality: "A show-off who is sure every plan works; always says \"Watch this!\"" }, { id: "m-pip", name: "Pip", describe: CAST[1].describe, asset_id: PIP, personality: "Calm and deadpan, always right at the worst moment." }],
   show: { id: SHOW, name: "Snow Pals", episode: EP1, scene: 1 }, references: [{ asset_id: FOX, shows: CAST[0].describe }, { asset_id: PIP, shows: CAST[1].describe }], ...o });
 
-test("a show's story scene is written to hold viewers: hook, but/therefore, stacked problems, a planted twist, an ending by its place", () => {
+test("a show's story scene is written to be followed: the idea kept, the goal said, every moment caused, one gag in 15 s, an ending by its place", () => {
   const alone = writerMessage(storyInput());
   assert.ok(storyScene(storyInput()));
   assert.ok(alone.includes(STORY_RULES));
-  assert.match(alone, /The first frame is the hook[\s\S]*BUT or THEREFORE, never "and then"[\s\S]*Stack the problems[\s\S]*Plant the twist/);
-  assert.match(alone, /0-2 s the hook[\s\S]*13-15 s the button[\s\S]*end on a button[\s\S]*`spine\.ending` is "button"/);
+  assert.match(alone, /a five-year-old must be able to follow it[\s\S]*Keep the person's idea[\s\S]*Say the goal plainly[\s\S]*Cause and effect, every shot[\s\S]*No magic, coincidence or secret helper[\s\S]*The ending comes from what the viewer already saw/);
+  assert.match(alone, /ONE clear gag[\s\S]*8-12 s it goes wrong BECAUSE of the try[\s\S]*12-15 s the punchline[\s\S]*`spine\.ending` is "button"/);
   assert.match(alone, /First fill `spine`/);
-  // the show's comedy recipe, not the AI Short's calm one
   assert.match(alone, /A gentle comedy scene for all ages/); assert.doesNotMatch(alone, /Calm pace|sweet payoff/);
-  // how each character acts goes with how it looks
   assert.match(alone, /Picture 1, "Finn": a small orange fox cub with a red scarf \(how it acts: A show-off/);
-  // a scene with another after it ends on the open question; one that carries on starts a NEW problem
   const between = writerMessage(storyInput(), [], ["The Tower: Finn builds."], ["The Fall: it falls."]);
   assert.match(between, /does NOT finish the story[\s\S]*`spine\.ending` is "cliffhanger"/);
   assert.match(between, /a NEW one caused by how the scene before ended/);
-  assert.match(beatPlan(30, false), /6-12 s the first try, YES BUT; 12-18 s the second try, NO AND/);
-  // lines aim at about two-thirds of what fits, in character, never announcing the plot
-  assert.match(talkLine(storyInput({ talk: "write" })), /about 21 words in all and never more than 33[\s\S]*in character[\s\S]*at least one is a joke[\s\S]*"It works!"/);
-  // AI Shorts and a sing-along show are written as before
+  assert.match(beatPlan(30, false), /10-17 s BECAUSE OF THAT a second, bigger try built on what failed/);
+  // a rewrite is told what the reader could not follow
+  assert.match(writerMessage(storyInput(), [], [], [], ["Shot 3: why does the wind stack the bricks?"]), /could not follow it: Shot 3: why does the wind stack the bricks\?/);
+  // lines carry the story: the goal, the plan, then the punchline
+  assert.match(talkLine(storyInput({ talk: "write" })), /about 21 words in all and never more than 33[\s\S]*the first line says the goal, a line says the plan/);
   const plain = writerMessage({ ...storyInput(), cast: undefined, show: undefined } as any);
-  assert.doesNotMatch(plain, /The first frame is the hook|spine/); assert.match(plain, /Calm pace/);
+  assert.doesNotMatch(plain, /five-year-old must|spine/); assert.match(plain, /Calm pace/);
   assert.equal(storyScene(storyInput({ format: "sing_along" })), false);
 });
 
-test("the story scene's plan is asked for with its spine first, and the spine is kept", async () => {
-  let asked: any = null;
-  const answer = { spine: { want: "the tallest tower", obstacle: "it leans", plant: "Pip sniffles", ending: "button", last_beat: "Pip: Tallest pile ever." }, title: "Tallest Pile", caption: "x", shots: ["a", "b", "c", "d", "e"], sound: "s", lyrics: "", night: false, place: "", look: "", lines: [] };
-  const d: any = { env: ENV, log: () => undefined, fetch: async (_u: string, init: any) => { asked = JSON.parse(init.body); return new Response(JSON.stringify({ content: [{ type: "text", text: JSON.stringify(answer) }], usage: {} }), { status: 200 }); } };
-  const plan = await writePlan(d, storyInput(), U);
-  assert.deepEqual(asked.output_config.format.schema, SHOW_PLAN_SCHEMA); assert.equal(Object.keys(asked.output_config.format.schema.properties)[0], "spine");
-  assert.deepEqual(plan.spine, answer.spine);
-  assert.equal(checkPlan(answer, { ...storyInput(), cast: undefined, show: undefined } as any).spine, undefined, "an AI Short keeps no spine");
+/** Claude for the writer and the cold reader, told apart by what they are asked. */
+function writerAndReader(plans: any[], reads: any[]) {
+  const asked: any[] = [];
+  return { asked, fetch: async (_u: string, init: any) => { const b = JSON.parse(init.body); asked.push(b);
+    const a = /cartoon scene for small children/.test(String(b.system)) ? reads.shift() : plans.shift();
+    if (a === undefined) return new Response("no", { status: 500 });
+    return new Response(JSON.stringify({ content: [{ type: "text", text: JSON.stringify(a) }], usage: {} }), { status: 200 }); } };
+}
+const PLAN_A = { spine: { want: "a fort", obstacle: "wind", plant: "a log", ending: "button", last_beat: "the hat on top" }, title: "Fort", caption: "x", shots: ["a", "b", "c", "d", "e"], sound: "s", lyrics: "", night: false, place: "", look: "", lines: [] };
+
+test("a story scene is read cold before it is filmed: clear, it goes as written; not clear, it is written once more with what was not followed", async () => {
+  const ok = writerAndReader([PLAN_A], [{ retell: "Finn wants a fort.", problems: [], idea_kept: true, clear: true }]);
+  const p1 = await writePlan({ env: ENV, log: () => undefined, fetch: ok.fetch } as any, storyInput(), U);
+  assert.equal(ok.asked.length, 2); assert.deepEqual(ok.asked[0].output_config.format.schema, SHOW_PLAN_SCHEMA);
+  assert.equal(Object.keys(ok.asked[0].output_config.format.schema.properties)[0], "spine");
+  assert.match(ok.asked[1].messages[0].content, /The shots:\n1\. a[\s\S]*Nobody speaks\.[\s\S]*The idea it was written from: Finn stacks/);
+  assert.doesNotMatch(ok.asked[1].messages[0].content, /spine|a fort/, "the reader is not given the writer's plan");
+  assert.deepEqual(p1.spine, PLAN_A.spine); assert.equal(p1.read!.clear, true); assert.equal(p1.rewrites, undefined);
+  const PLAN_B = { ...PLAN_A, title: "Fort 2" };
+  const bad = writerAndReader([PLAN_A, PLAN_B], [{ retell: "?", problems: ["Shot 3: why does the wind stack the bricks?"], idea_kept: false, clear: false }, { retell: "ok", problems: [], idea_kept: true, clear: true }]);
+  const logs: string[] = [];
+  const p2 = await writePlan({ env: ENV, log: (l: string) => logs.push(l), fetch: bad.fetch } as any, storyInput(), U);
+  assert.equal(p2.title, "Fort 2"); assert.equal(p2.rewrites, 1); assert.equal(p2.read!.clear, true);
+  assert.match(bad.asked[2].messages[0].content, /could not follow it: Shot 3: why does the wind stack the bricks\?/);
+  assert.ok(logs.some((l) => /cold read: not clear, written again/.test(l)));
+  // a reader that says clear while the idea was changed is not clear
+  const flip = writerAndReader([PLAN_A, PLAN_B], [{ retell: "x", problems: [], idea_kept: false, clear: true }, { retell: "x", problems: [], idea_kept: true, clear: true }]);
+  assert.equal((await writePlan({ env: ENV, log: () => undefined, fetch: flip.fetch } as any, storyInput(), U)).rewrites, 1);
+  // a reader that fails leaves the scene as written; an AI Short is never read
+  const none = writerAndReader([PLAN_A], []);
+  const p3 = await writePlan({ env: ENV, log: () => undefined, fetch: none.fetch, sleep: async () => undefined } as any, storyInput(), U);
+  assert.equal(p3.title, "Fort"); assert.equal(p3.read, undefined);
+  const plainAsk = writerAndReader([{ ...PLAN_A, spine: undefined }], []);
+  await writePlan({ env: ENV, log: () => undefined, fetch: plainAsk.fetch } as any, { ...storyInput(), cast: undefined, show: undefined } as any, U);
+  assert.equal(plainAsk.asked.length, 1); assert.deepEqual(plainAsk.asked[0].output_config.format.schema, PLAN_SCHEMA);
+  assert.equal(checkPlan(PLAN_A, { ...storyInput(), cast: undefined, show: undefined } as any).spine, undefined, "an AI Short keeps no spine");
 });
 
 test("a scene that ended on an open question hands it to the next scene and to the ideas", async () => {
