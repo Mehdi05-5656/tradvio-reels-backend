@@ -769,8 +769,10 @@ export function cartoonConfig(floor: number) {
     // scene's (the cost at the margin floor)
     // (a story look's scenes are written, read cold and often written again: priced at the floor with that work, Dec 11
     // 2026; `prices` is the story looks' price, `prices_by_look` each look's own)
-    lengths: CARTOON_LENGTHS, aspects: CARTOON_ASPECTS, prices: CARTOON_LENGTHS.map((seconds) => ({ seconds, credits: shortsCredits(seconds, floor, { story: true }), minutes: minutesFor(seconds) })),
-    prices_by_look: Object.fromEntries(CARTOON_LOOKS.map((id) => [id, CARTOON_LENGTHS.map((seconds) => ({ seconds, credits: shortsCredits(seconds, floor, { story: formatOf(id)!.shots === "story" }), minutes: minutesFor(seconds) }))])),
+    lengths: CARTOON_LENGTHS, aspects: CARTOON_ASPECTS, prices: CARTOON_LENGTHS.map((seconds) => ({ seconds, credits: shortsCredits(seconds, floor, { story: true }), talk_credits: shortsCredits(seconds, floor, { story: true, revoice: true }), minutes: minutesFor(seconds) })),
+    // `talk_credits`: a story scene where two or more characters talk is re-voiced (studio-revoice.ts) and costs that
+    // (owner, Dec 12 2026: only talking scenes pay it); absent where a look is not re-voiced
+    prices_by_look: Object.fromEntries(CARTOON_LOOKS.map((id) => { const story = formatOf(id)!.shots === "story"; return [id, CARTOON_LENGTHS.map((seconds) => ({ seconds, credits: shortsCredits(seconds, floor, { story }), ...(story ? { talk_credits: shortsCredits(seconds, floor, { story, revoice: true }) } : {}), minutes: minutesFor(seconds) }))]; })),
     character_credits: creditsForCost(CHARACTER_USD, floor), engine: { name: ENGINES.standard.name, minutes: ENGINES.standard.minutes },
     cast_note: "A pet, a toy or a character you drew can join the cast from your own picture. A photo of a person must be of an adult who agreed to appear." };
 }

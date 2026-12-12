@@ -46,14 +46,18 @@ export const CHARACTER_USD = 0.03;
 export const STORY_TEXT_USD = 0.15;
 export const STORY_TEXT_USD_LONG = 0.21;
 const storyText = (seconds: number) => (seconds >= 30 ? STORY_TEXT_USD_LONG : STORY_TEXT_USD);
+/** A talking scene with two or more characters is re-voiced (studio-revoice.ts): the voices isolated, each line turned into
+ *  its speaker's own voice. About $0.09 for 15 s and $0.17 for 30 s (REVOICE_PLAN section 5, measured $0.25 for three
+ *  15 s films with their checks). Owner, Dec 12 2026: only talking scenes pay it ("Only talking scenes"): 124 / 235. */
+export const REVOICE_USD_PER_SECOND = 0.006;
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
 /** What a Short costs us: the clip at the engine's list rate, the text models, and a new character picture if one is drawn. */
-export function shortsUsd(seconds: number, o: { speed?: ShortsSpeed; newCharacter?: boolean; /** a show's story scene */ story?: boolean } = {}): number {
-  return r2(seconds * ENGINES[o.speed ?? "standard"].usd_per_second + (o.story ? storyText(seconds) : TEXT_USD) + (o.newCharacter ? CHARACTER_USD : 0));
+export function shortsUsd(seconds: number, o: { speed?: ShortsSpeed; newCharacter?: boolean; /** a show's story scene */ story?: boolean; /** re-voiced (two or more speak) */ revoice?: boolean } = {}): number {
+  return r2(seconds * ENGINES[o.speed ?? "standard"].usd_per_second + (o.story ? storyText(seconds) : TEXT_USD) + (o.newCharacter ? CHARACTER_USD : 0) + (o.revoice ? seconds * REVOICE_USD_PER_SECOND : 0));
 }
 /** Its price: the cost at the margin floor. `floor` is what one credit earns on the cheapest plan. */
-export const shortsCredits = (seconds: number, floor: number, o: { speed?: ShortsSpeed; newCharacter?: boolean; story?: boolean } = {}) => creditsForCost(shortsUsd(seconds, o), floor);
+export const shortsCredits = (seconds: number, floor: number, o: { speed?: ShortsSpeed; newCharacter?: boolean; story?: boolean; revoice?: boolean } = {}) => creditsForCost(shortsUsd(seconds, o), floor);
 
 // ---------------------------------------------------------------------------------------------------
 // The person's input
@@ -284,6 +288,9 @@ export const PLAN_SCHEMA = { type: "object", additionalProperties: false, requir
 // Shorts and the one-take formats are written as before.
 // ---------------------------------------------------------------------------------------------------
 export const storyScene = (i: Pick<ShortsInput, "show" | "format">) => !!i.show && formatOf(i.format)?.shots === "story";
+/** A story scene that is re-voiced, and priced so: talking, with two or more cast in it (with the person's own lines, two
+ *  or more of them speaking). Written lines are re-voiced only when two or more end up speaking. */
+export const revoiced = (i: Pick<ShortsInput, "show" | "format" | "talk" | "cast" | "lines">) => storyScene(i) && talking(i) && (i.talk === "own" ? new Set((i.lines ?? []).map((l) => l.who)).size >= 2 : (i.cast?.length ?? 0) >= 2);
 // Dec 11 2026, owner on the first story films: "the plots still do not make any sense ... its just more so like 'whats
 // happening'". The first rules asked for five beats and a surprise in 15 s; the writer filled them with tricks that had no
 // visible cause (a wind that secretly stacks bricks, a mound that breathes). Clarity and cause now come first.

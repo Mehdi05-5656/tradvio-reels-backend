@@ -29,8 +29,9 @@ import { falPoll, falSubmit } from "./studio-fal.js";
 import { creditValueFloor, creditsForCost, type PlanLike } from "./studio-pricing.js";
 import { RecastError, billedUsdOf } from "./studio-recast.js";
 import { command } from "./video-render.js";
+import { revoiceTake, speakersOf } from "./studio-revoice.js";
 import { LABEL_NOTE, formatOf } from "./shorts-formats.js";
-import { CHARACTER_ENDPOINT, CHARACTER_USD, ENGINES, ShortsError, castOf, storyScene, linesVerdict, talking, cameraClockStart, cameraOverlayAss, characterBody, characterPrompt, checkFrames, checkInput, engineRequest, referencesOf, screenIdea, shortsConfig, shortsUsd, speechVerdict, videoPrompt, writePlan, type SceneMemory,
+import { CHARACTER_ENDPOINT, CHARACTER_USD, ENGINES, ShortsError, castOf, storyScene, revoiced, linesVerdict, talking, cameraClockStart, cameraOverlayAss, characterBody, characterPrompt, checkFrames, checkInput, engineRequest, referencesOf, screenIdea, shortsConfig, shortsUsd, speechVerdict, videoPrompt, writePlan, type SceneMemory,
   type ShortsCharacter, type ShortsDeps, type ShortsInput, type ShortsPlan, type ShortsVerdict } from "./studio-shorts.js";
 import { ownOpen, ownReferences, signOwn, smallJpeg, type OwnDeps } from "./studio-shorts-own.js";
 import { joinOf, sceneOf, storyOf, warmScene, type SceneJoin } from "./studio-cartoon.js";
@@ -114,7 +115,7 @@ export async function quoteShorts(sb: SupabaseClient, u: string, raw: any, plans
   if (!scene && referencesOf(input).length) input.references = await step("pictures", () => ownReferences(sb, deps, u, referencesOf(input).map((r) => r.asset_id)));
   await step("screen", () => screenIdea(deps, input, u));
   const f = formatOf(input.format)!, e = ENGINES[input.speed];
-  const usd = shortsUsd(input.seconds, { speed: input.speed, newCharacter: !!input.character && !previous, story: storyScene(input) });
+  const usd = shortsUsd(input.seconds, { speed: input.speed, newCharacter: !!input.character && !previous, story: storyScene(input), revoice: revoiced(input) });
   const credits = creditsForCost(usd, creditValueFloor(plans));
   return { tool: "instrument" as const, credits,
     options: { endpoint: SHORTS_ENDPOINT, shorts: input, ...(previous ? { shorts_previous: previous } : {}), look_title: scene ? `${scene.show.name} · ${scene.show.scene > 1 ? `scene ${scene.show.scene}` : "new episode"} · ${input.seconds} s` : `${f.kind === "free" ? "Short" : f.name} · ${input.seconds} s${previous ? " · next episode" : ""}`, usd, cost_usd: usd, priced_by: "table" as const, units: input.seconds, output: "video" as const, params: {}, inputs: {} },
@@ -124,7 +125,8 @@ export async function quoteShorts(sb: SupabaseClient, u: string, raw: any, plans
 type Deps = ShortsDeps & { /** a small JPEG of a picture, for the look */ small?: (bytes: Buffer) => Promise<Buffer>; /** a show's finished scene, brought into the library */ warm?: typeof warmScene; /** the scenes either side of a show's scene */ joinOf?: typeof joinOf; now?: () => number; run?: (args: string[]) => Promise<unknown>; probe?: (file: string) => Promise<{ seconds: number; audio: boolean; width?: number; height?: number; fps?: number | null }>;
   write?: typeof writePlan; check?: typeof checkFrames;
   /** a few frames of a take, in order, as JPEGs */ frames?: (file: string, seconds: number, dir: string) => Promise<Buffer[]>;
-  /** the words heard in a take; null when it cannot be listened to */ heard?: (file: string, dir: string) => Promise<string | null> };
+  /** the words heard in a take; null when it cannot be listened to */ heard?: (file: string, dir: string) => Promise<string | null>;
+  /** a talking scene's take with each character's own voice on its lines; null leaves the take as it is */ revoice?: typeof revoiceTake };
 type Hooks = { renew: (p: Record<string, any>) => Promise<void>; fail: (code: string, retry: boolean, detail?: unknown) => Promise<string>;
   hf: (path: string, init?: RequestInit & { idempotency?: string }) => Promise<{ status: number; body: any }> };
 type Take = { n: number; host: "hf" | "fal"; endpoint: string; request: string; status_url?: string; response_url?: string; usd: number; started: number; booked?: boolean };
@@ -322,12 +324,19 @@ export async function runShortsJob(sb: SupabaseClient, deps: Deps, job: any, h: 
     // 4. our overlay on camera formats (left out rather than failing a good take), the poster, the files
     await h.renew({ stage: "finish", note: "Finishing" });
     let out = final;
+    // a scene where two or more characters speak: each line in its speaker's own voice (studio-revoice.ts). The engine
+    // does not hold the voices it is given; a re-voice that fails leaves the take as it is
+    if (storyScene(input) && talking(input) && plan.lines?.length && speakersOf(plan.lines).length >= 2) {
+      await h.renew({ note: "Giving each character its own voice" });
+      const rv = await (deps.revoice ?? revoiceTake)(sb, d, job, { file: final!, dir, seconds: input.seconds, lines: plan.lines, cast: castOf(input) }).catch(() => null);
+      if (rv) out = rv;
+    }
     if (f.overlay) {
       try {
         const ass = join(dir, "o.ass"), with_ = join(dir, "out.mp4");
         await writeFile(ass, cameraOverlayAss(f.overlay, input.seconds, cameraClockStart(new Date(now()), plan.night), plan.place));
         const { assFilter } = await import("./studio-caption-video.js");
-        await run(["-v", "error", "-nostdin", "-y", "-i", final, "-vf", assFilter(ass, env), "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-c:a", "copy", "-movflags", "+faststart", with_]);
+        await run(["-v", "error", "-nostdin", "-y", "-i", out!, "-vf", assFilter(ass, env), "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-c:a", "copy", "-movflags", "+faststart", with_]);
         await readFile(with_); out = with_;
       } catch (e: any) { log(`[shorts] overlay left out ${JSON.stringify({ job: job.id, error: String(e?.message ?? e).slice(0, 160) })}`); }
     }

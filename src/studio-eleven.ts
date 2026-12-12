@@ -103,6 +103,23 @@ export async function voiceChange(deps: InstrumentDeps, p: { voice_id: string; a
   if (!r.ok) throw await rejected(r);
   return Buffer.from(await r.arrayBuffer());
 }
+/** An instant clone of a voice sample: a voice id to speak in (Cartoon Channel Studio's re-voice, studio-revoice.ts,
+ *  makes one per speaker for a take and deletes it after). Free on the plan; the account has 660 slots. */
+export async function cloneVoice(deps: InstrumentDeps, p: { name: string; audio: Buffer }): Promise<string> {
+  const form = new FormData();
+  form.set("name", p.name.slice(0, 60));
+  form.set("remove_background_noise", "false");
+  form.append("files", new Blob([new Uint8Array(p.audio)], { type: "audio/mpeg" }), "sample.mp3");
+  const r = await eleven(deps, "/v1/voices/add", { method: "POST", body: form, timeoutMs: 120_000 });
+  if (!r.ok) throw await rejected(r);
+  const id = (await r.json() as any)?.voice_id;
+  if (!id) throw new RecastError("audio_rejected", "no voice id came back");
+  return String(id);
+}
+export async function deleteVoice(deps: InstrumentDeps, id: string): Promise<void> {
+  const r = await eleven(deps, `/v1/voices/${encodeURIComponent(id)}`, { method: "DELETE", timeoutMs: 60_000 });
+  if (!r.ok && r.status !== 404) throw await rejected(r);
+}
 export async function isolateVoice(deps: InstrumentDeps, audio: Buffer): Promise<Buffer> {
   const form = new FormData();
   form.set("audio", new Blob([new Uint8Array(audio)], { type: "audio/wav" }), "source.wav");

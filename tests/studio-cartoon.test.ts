@@ -535,7 +535,7 @@ test("a talking scene through the job: the voices handed over once, the voice wa
   d.tables.studio_jobs[0].options.shorts.cast = CAST.map(({ id, name, describe, asset_id }) => ({ id, name, describe, asset_id }));
   d.files.set(`studio-outputs/${d.tables.studio_jobs[0].outputs[0].key}`, Buffer.from("film j1"));
   for (const k of ["fox", "pip"]) d.files.set(`studio-outputs/${U}/voice-${k}-ref.mp3`, Buffer.from(`voice ${k}`));
-  const posts: any[] = [], uploads: string[] = []; let progress: any = {}, hears = 0;
+  const posts: any[] = [], uploads: string[] = [], revoiced: any[] = []; let progress: any = {}, hears = 0;
   const h = { renew: async (p: any) => { progress = { ...progress, ...p }; }, fail: async (code: string) => `failed:${code}`,
     hf: async (path: string, init: any = {}) => {
       if (path === "/files/generate-upload-url") { const t = JSON.parse(init.body).content_type; uploads.push(t); return { status: 200, body: { upload_url: `https://put/${uploads.length}`, public_url: `https://hf/${uploads.length}.${t === "audio/mpeg" ? "mp3" : "jpg"}` } }; }
@@ -546,7 +546,8 @@ test("a talking scene through the job: the voices handed over once, the voice wa
     write: async (_d: any, input: any) => checkPlan({ ...PLAN, shots: [...PLAN.shots, "They laugh."], lines: [] }, input),
     run: async (args: string[]) => { await writeFile(args[args.length - 1], Buffer.from("x")); }, probe: async () => ({ seconds: 15.02, audio: true }), frames: async () => [Buffer.from("f1")],
     check: async () => ({ ok: true, why: null, note: "" }),
-    heard: async () => (++hears === 1 ? "mumble mumble" : "Look Pip the bunny loves the flower. Ooh can we find one too?") };
+    heard: async () => (++hears === 1 ? "mumble mumble" : "Look Pip the bunny loves the flower. Ooh can we find one too?"),
+    revoice: async (_sb: any, _d: any, job: any, o: any) => { revoiced.push({ job: job.id, ...o }); const f = `${o.dir}/rv.mp4`; await writeFile(f, Buffer.from("revoiced film")); return f; } };
   const cast = CAST.map(({ id, name, describe, asset_id }, i) => ({ id, name, describe, asset_id, voice: `${U}/voice-${i ? "pip" : "fox"}-ref.mp3` }));
   const shorts = { format: "animated_story", idea: "They find a flower", seconds: 15, speed: "standard", character: null, talk: "own",
     lines: [{ who: "m-fox", text: "Look, Pip! The bunny loves the flower!" }, { who: "m-pip", text: "Ooh! Can we find one too?" }],
@@ -565,6 +566,11 @@ test("a talking scene through the job: the voices handed over once, the voice wa
     assert.match(p.body.prompt, /says "Look, Pip! The bunny loves the flower!" Then/);
   }
   assert.equal(progress.verdicts[0].why, "lines"); assert.equal(progress.verdicts[1].ok, true);
+  // two characters spoke: the passed take (only it) is re-voiced, and the re-voiced film is the one kept
+  assert.equal(revoiced.length, 1); assert.deepEqual(revoiced[0].lines.map((l: any) => l.who), [1, 2]); assert.equal(revoiced[0].cast[1].voice, `${U}/voice-pip-ref.mp3`);
+  assert.match(String(revoiced[0].file), /take-2\.mp4$/);
+  const kept = [...d.files.entries()].find(([k]) => /j7\/t7\/1\.mp4$/.test(k));
+  assert.equal(String(kept?.[1]), "revoiced film");
 });
 
 test("a talking scene through the quote: its lines are kept, and a speaker with no voice is refused by name", async () => {
@@ -578,7 +584,7 @@ test("a talking scene through the quote: its lines are kept, and a speaker with 
   assert.equal(input.talk, "own"); assert.deepEqual(input.lines, body.lines, "the lines are kept as written");
   assert.deepEqual(input.cast!.map((m) => m.voice), [`${U}/v0-ref.mp3`, `${U}/v1-ref.mp3`], "each speaker's voice goes with the scene");
   const silent: any = await ask(voiced, { ...body, talk: undefined, lines: undefined });
-  assert.equal(silent.options.shorts.talk, undefined); assert.equal(q.credits, silent.credits, "talking costs what a scene costs");
+  assert.equal(silent.options.shorts.talk, undefined); assert.equal(silent.credits, 112); assert.equal(q.credits, 124, "two characters talking: re-voiced, 124 (owner, Dec 12 2026)");
   await assert.rejects(ask(voiced, { ...body, lines: [{ who: "m-owl", text: "Hoot hoot hoot" }] }), (e: any) => e.code === "lines_who");
 });
 
