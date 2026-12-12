@@ -38,13 +38,17 @@ export const TEXT_USD = 0.03;
 export const CHARACTER_USD = 0.03;
 /** A show's story scene: the writer, the cold reader and, about five times in six, a second writing and reading
  *  (clarity side-by-side round 2, Dec 11 2026: $0.085 a scene measured, plus the screen and the look at the take). The
- *  owner set its price at the margin floor: "Yes, 109 and deploy" (15 s 109 credits, 30 s 202). */
+ *  owner set its price at the margin floor: "Yes, 109 and deploy" (15 s 109 credits, 30 s 202). With the full pipeline
+ *  (Dec 12 2026) a 30 s scene's writing measured $0.196 (STORY_PIPELINE_SIDE_BY_SIDE.md), 47.8 % margin at 202 credits;
+ *  the owner raised it: "Yes, 213" ($0.21 of text). A 15 s scene stays at $0.12 (mean measured $0.104). */
 export const STORY_TEXT_USD = 0.12;
+export const STORY_TEXT_USD_LONG = 0.21;
+const storyText = (seconds: number) => (seconds >= 30 ? STORY_TEXT_USD_LONG : STORY_TEXT_USD);
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
 /** What a Short costs us: the clip at the engine's list rate, the text models, and a new character picture if one is drawn. */
 export function shortsUsd(seconds: number, o: { speed?: ShortsSpeed; newCharacter?: boolean; /** a show's story scene */ story?: boolean } = {}): number {
-  return r2(seconds * ENGINES[o.speed ?? "standard"].usd_per_second + (o.story ? STORY_TEXT_USD : TEXT_USD) + (o.newCharacter ? CHARACTER_USD : 0));
+  return r2(seconds * ENGINES[o.speed ?? "standard"].usd_per_second + (o.story ? storyText(seconds) : TEXT_USD) + (o.newCharacter ? CHARACTER_USD : 0));
 }
 /** Its price: the cost at the margin floor. `floor` is what one credit earns on the cheapest plan. */
 export const shortsCredits = (seconds: number, floor: number, o: { speed?: ShortsSpeed; newCharacter?: boolean; story?: boolean } = {}) => creditsForCost(shortsUsd(seconds, o), floor);

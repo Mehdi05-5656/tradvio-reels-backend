@@ -721,9 +721,11 @@ test("each character gets a personality, written for the cast at once and opposi
 
 test("the page's prices: a story look's scene at the story price, the one-take look at the AI Short's", () => {
   const cfg: any = cartoonConfig(0.0161);
-  assert.deepEqual(cfg.prices.map((p: any) => p.credits), [109, 202]);
-  assert.deepEqual(cfg.prices_by_look.animated_story.map((p: any) => p.credits), [109, 202]);
-  assert.deepEqual(cfg.prices_by_look.anime.map((p: any) => p.credits), [109, 202]);
+  assert.deepEqual(cfg.prices.map((p: any) => p.credits), [109, 213]);
+  assert.deepEqual(cfg.prices_by_look.animated_story.map((p: any) => p.credits), [109, 213]);
+  assert.deepEqual(cfg.prices_by_look.anime.map((p: any) => p.credits), [109, 213]);
+  // owner, Dec 12 2026: "Yes, 213" for a 30 s story scene; the sing-along (no story writing) keeps its price
+  assert.deepEqual(cfg.prices_by_look.sing_along.map((p: any) => p.credits), [97, 191]);
   assert.deepEqual(cfg.prices_by_look.sing_along.map((p: any) => p.credits), [97, 191]);
 });
 
