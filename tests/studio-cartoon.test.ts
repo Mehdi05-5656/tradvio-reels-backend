@@ -139,7 +139,7 @@ test("a scene is an AI Shorts job: the story price, the cast as its pictures, de
   const c = claude();
   const q: any = await quoteShorts(d.sb, U, { show: { id: SHOW }, cast: ["m-fox", "m-pip"], idea: "Finn rolls a snowball and it chases Pip down the hill", seconds: 15, format: "security_camera", references: [OWL], character: { describe: "ignored ignored ignored" } }, PLANS, { admin: true, env: ENV, deps: { fetch: c.fetch, small } });
   const plain: any = await quoteShorts(d.sb, U, { format: "animated_story", idea: "A fox cub rolls a snowball and it chases a penguin down the hill", seconds: 15 }, PLANS, { admin: true, env: ENV, deps: { fetch: c.fetch, small } });
-  assert.equal(plain.credits, 97, "an AI Short keeps its price"); assert.equal(q.credits, 109, "a show's story scene is priced with its writing, reading and rewriting (owner: 109)");
+  assert.equal(plain.credits, 97, "an AI Short keeps its price"); assert.equal(q.credits, 112, "a show's story scene is priced with its writing, reading and rewriting (owner: 109)");
   const input = q.options.shorts as ShortsInput;
   assert.equal(input.format, "animated_story"); assert.equal(input.character, null); assert.equal(input.speed, "standard");
   assert.deepEqual(input.references, [{ asset_id: FOX, shows: CAST[0].describe }, { asset_id: PIP, shows: CAST[1].describe }]);
@@ -721,9 +721,9 @@ test("each character gets a personality, written for the cast at once and opposi
 
 test("the page's prices: a story look's scene at the story price, the one-take look at the AI Short's", () => {
   const cfg: any = cartoonConfig(0.0161);
-  assert.deepEqual(cfg.prices.map((p: any) => p.credits), [109, 213]);
-  assert.deepEqual(cfg.prices_by_look.animated_story.map((p: any) => p.credits), [109, 213]);
-  assert.deepEqual(cfg.prices_by_look.anime.map((p: any) => p.credits), [109, 213]);
+  assert.deepEqual(cfg.prices.map((p: any) => p.credits), [112, 213]);
+  assert.deepEqual(cfg.prices_by_look.animated_story.map((p: any) => p.credits), [112, 213]);
+  assert.deepEqual(cfg.prices_by_look.anime.map((p: any) => p.credits), [112, 213]);
   // owner, Dec 12 2026: "Yes, 213" for a 30 s story scene; the sing-along (no story writing) keeps its price
   assert.deepEqual(cfg.prices_by_look.sing_along.map((p: any) => p.credits), [97, 191]);
   assert.deepEqual(cfg.prices_by_look.sing_along.map((p: any) => p.credits), [97, 191]);

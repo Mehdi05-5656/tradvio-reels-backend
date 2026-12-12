@@ -40,8 +40,10 @@ export const CHARACTER_USD = 0.03;
  *  (clarity side-by-side round 2, Dec 11 2026: $0.085 a scene measured, plus the screen and the look at the take). The
  *  owner set its price at the margin floor: "Yes, 109 and deploy" (15 s 109 credits, 30 s 202). With the full pipeline
  *  (Dec 12 2026) a 30 s scene's writing measured $0.196 (STORY_PIPELINE_SIDE_BY_SIDE.md), 47.8 % margin at 202 credits;
- *  the owner raised it: "Yes, 213" ($0.21 of text). A 15 s scene stays at $0.12 (mean measured $0.104). */
-export const STORY_TEXT_USD = 0.12;
+ *  the owner raised it: "Yes, 213" ($0.21 of text). The first two 15 s scenes filmed on live with the full pipeline
+ *  measured $0.136 and $0.146 of text with the look at the take (jobs 072fb353, 335896f2): 49.4 % and 48.9 % at 109
+ *  credits. Owner, Dec 12 2026: "Yes, 112" ($0.15 of text for a 15 s story scene). */
+export const STORY_TEXT_USD = 0.15;
 export const STORY_TEXT_USD_LONG = 0.21;
 const storyText = (seconds: number) => (seconds >= 30 ? STORY_TEXT_USD_LONG : STORY_TEXT_USD);
 const r2 = (n: number) => Math.round(n * 100) / 100;
