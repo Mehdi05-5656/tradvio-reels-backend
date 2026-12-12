@@ -354,12 +354,18 @@ export const CONTINUITY = (before: boolean, after: boolean) => ["The scenes of a
   before ? "Your FIRST shot continues the very moment the scene before ends (its last shot, above): the same place, the same light and time of day, the same weather, and each character where it was and doing what it was doing; no new opening picture, no new place, no new problem appearing in the first frame." : null,
   after ? "Your LAST shot must end on exactly what the scene after opens with (its first shot, above): the same place, light and framing, with each character where that shot shows it, so the cut into it is invisible." : null,
   "Any change of place happens on screen, inside this scene, in a way you can follow. These rules come before the format's rule about the first frame."].filter(Boolean).join(" ");
+/** One speaker per shot (owner, Dec 12 2026). With two characters speaking in one shot, the engine gave the second one the
+ *  first one's voice: in The Basket Sled (job 335896f2) the penguin's lines that shared a shot with the fox came out in the
+ *  fox's voice (444-500 Hz against the penguin's 239), and the owner heard both sound the same; in the episode 8 refilm,
+ *  every shot with one speaker kept its own voice. The owner's condition: the talk between the characters must not get
+ *  worse, so a reply is never dropped or shortened; it gets its own shot, cut the way a cartoon cuts a conversation. */
+export const ONE_SPEAKER = "Only ONE character speaks in each shot (it may say up to two short lines there). Cut a conversation the way a cartoon does: the shot belongs to the one speaking, framed on them with the other on screen listening and reacting, and a reply opens the next shot, cut straight onto the one answering. Never drop, merge or shorten a reply to fit this: give the answer its own shot, so the back-and-forth stays just as lively.";
 /** What the writer is told about a scene's lines. */
 export function talkLine(input: ShortsInput): string {
   const cast = castOf(input), pic = (id: string) => cast.findIndex((c) => c.id === id) + 1;
   const where = "Each line is said in a shot where its speaker is on screen and facing the one they talk to; write that shot so it can be said in time. Only the cast speak: no narrator, no one else.";
-  if (input.talk === "own") return `The characters speak. Use exactly these lines, word for word and in this order, as \`lines\` (never change, add or drop a word): ${(input.lines ?? []).map((l) => `picture ${pic(l.who)} says "${l.text}"`).join("; ")}. ${where}`;
-  if (storyScene(input)) return `The characters speak: write their \`lines\`, about ${storyWords(input.seconds)} words in all and never more than ${wordBudget(input.seconds)}, most lines seven words or fewer. The lines carry the story for a child: the first line says the goal, a line says the plan before it is tried, and the last line can be the punchline. Every line is in character (its talk rules, when the bible gives them) and fits what the picture shows; no empty exclamation on its own ("Oh no!", "Hooray!"). Each line's \`shot\` is the shot it is said in, at most two lines in one shot. ${where}`;
+  if (input.talk === "own") return `The characters speak. Use exactly these lines, word for word and in this order, as \`lines\` (never change, add or drop a word): ${(input.lines ?? []).map((l) => `picture ${pic(l.who)} says "${l.text}"`).join("; ")}. ${where}${storyScene(input) ? ` ${ONE_SPEAKER}` : ""}`;
+  if (storyScene(input)) return `The characters speak: write their \`lines\`, about ${storyWords(input.seconds)} words in all and never more than ${wordBudget(input.seconds)}, most lines seven words or fewer. The lines carry the story for a child: the first line says the goal, a line says the plan before it is tried, and the last line can be the punchline. Every line is in character (its talk rules, when the bible gives them) and fits what the picture shows; no empty exclamation on its own ("Oh no!", "Hooray!"). Each line's \`shot\` is the shot it is said in. ${ONE_SPEAKER} ${where}`;
   return `The characters speak: write their \`lines\`, at most ${wordBudget(input.seconds)} words in all, in short natural lines a small child can follow, said by the characters of this scene. ${where}`;
 }
 /** A second writing: what the cold reader could not follow and what the code checks found (a clarity fix), or, for a
@@ -456,6 +462,15 @@ export function storyProblems(plan: ShortsPlan, input: ShortsInput, memory: Scen
     if ((plan.lines ?? []).some((l) => !l.shot)) out.push("Every line must say which shot it is said in.");
     const per = new Map<number, number>(); for (const l of plan.lines ?? []) if (l.shot) per.set(l.shot, (per.get(l.shot) ?? 0) + 1);
     for (const [shot, k] of per) if (k > 2) out.push(`Shot ${shot} has ${k} lines: at most two lines in one shot.`);
+  }
+  // one speaker per shot (ONE_SPEAKER), the person's own lines too; only asked when the turns can fit the shots allowed
+  // (a person's own lines that change speaker more often than that are filmed with a cut inside the shot, videoPrompt)
+  if (talking(input)) {
+    const ls = plan.lines ?? [], turns = ls.filter((l, i) => i === 0 || l.who !== ls[i - 1].who).length;
+    if (turns <= shotRange(formatOf(input.format)!, input.seconds)[1]) {
+      const who = new Map<number, Set<number>>(); for (const l of ls) if (l.shot) who.set(l.shot, (who.get(l.shot) ?? new Set<number>()).add(l.who));
+      for (const [shot, w] of who) if (w.size > 1) out.push(`Shot ${shot} has ${w.size} characters speaking (pictures ${[...w].join(" and ")}): only one character speaks in each shot. Give the reply its own shot, cut onto the one answering, and keep every line as it is.`);
+    }
   }
   plan.shots.forEach((x, i) => { if (countWords(x) > SHOT_WORDS_MAX) out.push(`Shot ${i + 1} has too much in it for three seconds: one clear action, under 60 words.`); });
   const last = memory[memory.length - 1];
@@ -577,8 +592,16 @@ export function videoPrompt(input: ShortsInput, plan: ShortsPlan, o: { reference
   const speaker = (n: number) => `the ${(castOf(input)[n - 1]?.describe.split(/[,.;]/)[0] ?? "character").trim().replace(/^(a|an|the)\s+/i, "")} (reference picture ${n})`;
   const inShots = talks && plan.lines!.every((l) => !!l.shot && l.shot >= 1 && l.shot <= plan.shots.length);
   const audioOf = (n: number) => (o.voices?.length ? o.voices.indexOf(n) + 1 : 0);
-  const say = (l: { who: number; text: string }) => `${speaker(l.who).replace(/^the/, "The")}${audioOf(l.who) > 0 ? `, in the voice of reference audio ${audioOf(l.who)},` : ""} says aloud: "${l.text}"`;
-  const said = (i: number) => (inShots ? plan.lines!.filter((l) => l.shot === i + 1).map(say).map((x) => ` ${x}.`).join(" Then") : "");
+  const voiceOf = (n: number) => (audioOf(n) > 0 ? `, in the voice of reference audio ${audioOf(n)},` : "");
+  const say = (l: { who: number; text: string }) => `${speaker(l.who).replace(/^the/, "The")}${voiceOf(l.who)} says aloud: "${l.text}"`;
+  // one speaker per shot (ONE_SPEAKER); a shot that still has two (a person's own lines that turn more often than the shots
+  // allow, or a second writing that kept it) cuts onto the one answering, so the engine never voices two in one take
+  const said = (i: number) => {
+    if (!inShots) return "";
+    const ls = plan.lines!.filter((l) => l.shot === i + 1);
+    return ls.map((l, k) => (k === 0 ? ` ${say(l)}.` : l.who === ls[k - 1].who ? ` Then ${speaker(l.who)}${voiceOf(l.who)} says aloud: "${l.text}".`
+      : ` Hard cut to a close shot of ${speaker(l.who)}, who${voiceOf(l.who)} says aloud: "${l.text}".`)).join("");
+  };
   const film = many ? `One short story told in ${plan.shots.length} shots with hard cuts between them. ${plan.shots.map((s, i) => `Shot ${i + 1}: ${s}${said(i)}`).join(" ")}`
     : `One continuous take${f.kind === "camera" && f.overlay ? " and the camera never moves" : ", no cuts"}. ${plan.shots[0]}${said(0)}`;
   const light = f.kind === "camera" && f.overlay ? (plan.night ? "Night: black-and-white infrared night vision." : "Daytime: slightly washed-out colour.") : "";
