@@ -344,7 +344,9 @@ export function checkPlan(raw: any, input: ShortsInput): ShortsPlan {
 /** The one writer call. */
 export async function writePlan(d: ShortsDeps, input: ShortsInput, user: string | null, before: string[] = [], scene: string[] = [], after: string[] = []): Promise<ShortsPlan> {
   const env = d.env ?? process.env;
-  const out = await askModel(d, { model: env.STUDIO_SHORTS_WRITER_MODEL || "claude-sonnet-5-5", max_tokens: 2000, system: WRITER_SYSTEM,
+  // room to think: the writer thinks before it answers and the thinking counts against max_tokens (Dec 11 2026: a story
+  // scene's answer was cut off at 2,000 tokens, all of them thinking; the plain writer was already using 1,699 of 2,000)
+  const out = await askModel(d, { model: env.STUDIO_SHORTS_WRITER_MODEL || "claude-sonnet-5-5", max_tokens: 8000, system: WRITER_SYSTEM,
     output_config: { format: { type: "json_schema", schema: storyScene(input) ? SHOW_PLAN_SCHEMA : PLAN_SCHEMA } }, messages: [{ role: "user", content: writerMessage(input, before, scene, after) }] }, "shorts_writer", user, { attempt_ms: 90_000 });
   return checkPlan(out, input);
 }
