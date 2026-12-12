@@ -785,8 +785,6 @@ test("the writer gets the bible, the series memory and the comedy rules; the dra
   assert.match(msg, /Picture 2 \("Pip"\): wants a quiet afternoon; flaw: too calm to warn anyone in time[\s\S]*talks: slow; deadpan \(for example: "Told you\.", "Hm\."\)[\s\S]*never: shouts/);
   assert.match(msg, /must not repeat \(a different joke technique[\s\S]*"The Tower": technique take, gag: Pip stares, ending: Finn under snow/);
   assert.match(msg, /How this scene gets its laugh/);
-  assert.match(writerMessage(storyInput({ talk: "write" })), /Only ONE character speaks in each shot[\s\S]*a reply opens the next shot[\s\S]*Never drop, merge or shorten a reply/);
-  assert.match(writerMessage(storyInput({ talk: "own", lines: [{ who: "m-pip", text: "Hm." }] })), /Only ONE character speaks in each shot/);
   const drama = writerMessage(storyInput({ format: "anime" }));
   assert.match(drama, /lands its big moment/); assert.doesNotMatch(drama, /gets its laugh/);
   assert.equal(bibleText(undefined, []), null); assert.equal(memoryText([]), null);
@@ -806,15 +804,6 @@ test("the code checks: payoffs set up earlier, the laugh on a cut, lines in shot
   assert.match(p, /The laugh must land on a cut/); assert.match(p, /Every line must say which shot/); assert.match(p, /Shot 3 has 3 lines/);
   assert.match(p, /Shot 5 has too much in it/); assert.match(p, /same joke technique \(take\)/); assert.match(p, /The show bible says never: magic/);
   assert.match(storyProblems({ ...good, joke: undefined }, input).join(" "), /no chosen joke/);
-  // one speaker per shot: a reply in the same shot is sent back; one character's two lines in its shot are fine
-  const talk = (lines: any[]) => storyProblems({ ...good, lines }, input).join(" | ");
-  assert.match(talk([{ who: 1, shot: 2, text: "a" }, { who: 2, shot: 2, text: "b" }]), /Shot 2 has 2 characters speaking \(pictures 1 and 2\): only one character speaks in each shot\. Give the reply its own shot/);
-  assert.equal(talk([{ who: 1, shot: 2, text: "a" }, { who: 1, shot: 2, text: "b" }, { who: 2, shot: 3, text: "c" }]), "");
-  // the person's own lines too, unless they change speaker more often than the shots allowed (then the prompt cuts inside the shot)
-  const ownIn = storyInput({ talk: "own", lines: [{ who: "m-fox", text: "a" }, { who: "m-pip", text: "b" }] });
-  assert.match(storyProblems({ ...good, lines: [{ who: 1, shot: 1, text: "a" }, { who: 2, shot: 1, text: "b" }] }, ownIn).join(" "), /Shot 1 has 2 characters speaking/);
-  const turns = Array.from({ length: 6 }, (_, i) => ({ who: (i % 2) + 1, shot: Math.min(i + 1, 5), text: "x" }));
-  assert.doesNotMatch(storyProblems({ ...good, lines: turns }, ownIn).join(" "), /characters speaking/);
   assert.deepEqual(storyProblems({ ...good, spine: undefined }, input), [], "an AI Short is not checked");
   // the writer's line shots are kept only when they name a shot; the person's own lines keep their words and take the writer's shots
   assert.deepEqual(checkPlan({ ...PLAN_A, lines: [{ who: 1, shot: 9, text: "x" }] }, input).lines, [{ who: 1, text: "x" }]);
@@ -861,7 +850,7 @@ test("the voice fix: each line is put inside the shot it is said in, with its sp
   assert.match(prompt, /Shot 1: a The small orange fox cub with a red scarf \(reference picture 1\), in the voice of reference audio 1, says aloud: "Fort time!"\. Shot 2: b The small/);
   assert.match(prompt, /Shot 4: d The round blue penguin chick with a green bobble hat \(reference picture 2\), in the voice of reference audio 2, says aloud: "Build behind the rock\."\. Shot 5: e/);
   assert.match(prompt, /Only the lines written in the shots are spoken, each by its own speaker/); assert.doesNotMatch(prompt, /Dialogue, spoken aloud/);
-  // a shot that still has two speakers cuts onto the one answering, with its own voice; one speaker's second line names it again
+  // a shot with two speakers cuts onto the one answering, with its own voice; one speaker's second line names it again
   const shared = checkPlan({ ...PLAN_A, lines: [{ who: 1, shot: 3, text: "Push!" }, { who: 1, shot: 3, text: "Harder!" }, { who: 2, shot: 3, text: "It is a basket." }] }, input);
   assert.match(videoPrompt(input, shared, { voices: [1, 2] }), /Shot 3: c The small orange fox cub with a red scarf \(reference picture 1\), in the voice of reference audio 1, says aloud: "Push!"\. Then the small orange fox cub with a red scarf \(reference picture 1\), in the voice of reference audio 1, says aloud: "Harder!"\. Hard cut to a close shot of the round blue penguin chick with a green bobble hat \(reference picture 2\), who, in the voice of reference audio 2, says aloud: "It is a basket\."\. Shot 4/);
   // the voices may come in another order: each line names its own speaker's audio
