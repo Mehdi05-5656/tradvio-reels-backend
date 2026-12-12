@@ -746,7 +746,7 @@ test("the show bible is written once for the whole cast, kept on the show, and o
   const a = ask([BIBLE_OUT]);
   const s1 = await writeBible(d.sb, { env: ENV, log: () => undefined, fetch: a.fetch } as any, U, await readShow(d.sb, U, SHOW));
   assert.equal(a.asked[0].model, "claude-sonnet-5-5"); assert.deepEqual(a.asked[0].output_config.format.schema, BIBLE_SCHEMA);
-  assert.match(a.asked[0].system, /show bible[\s\S]*opposites[\s\S]*children's cartoon/);
+  assert.match(a.asked[0].system, /show bible[\s\S]*Never write something that happens the same way every time[\s\S]*opposites[\s\S]*children's cartoon/);
   assert.equal(s1.bible!.logline, BIBLE_OUT.logline); assert.deepEqual(s1.bible!.characters.map((c) => c.id), ["m-fox", "m-pip"]);
   assert.equal(d.tables.studio_shows[0].bible.characters[1].filter, "everything is a little silly");
   // written: nothing is asked again
@@ -795,7 +795,7 @@ test("the code checks: payoffs set up earlier, the laugh on a cut, lines in shot
   const input = storyInput({ talk: "write", bible: { banned: ["magic"] } as any });
   const good: ShortsPlan = { ...(checkPlan({ ...PLAN_A, lines: [{ who: 1, shot: 1, text: "Fort time!" }] }, input)) };
   assert.deepEqual(storyProblems(good, input), []);
-  const bad: ShortsPlan = { ...good, shots: ["a", "b", "c", "d", "a magic gust " + "word ".repeat(60)], setups: [{ setup: "a log", setup_shot: 4, payoff: "it rolls", payoff_shot: 2 }], joke: { technique: "take", gag: "x", laugh_shot: 1 },
+  const bad: ShortsPlan = { ...good, shots: ["a", "b", "c", "d", "a magic gust " + "word ".repeat(70)], setups: [{ setup: "a log", setup_shot: 4, payoff: "it rolls", payoff_shot: 2 }], joke: { technique: "take", gag: "x", laugh_shot: 1 },
     lines: [{ who: 1, text: "a" }, { who: 2, shot: 3, text: "b" }, { who: 1, shot: 3, text: "c" }, { who: 2, shot: 3, text: "d" }] };
   const p = storyProblems(bad, input, [{ title: "t", technique: "take" }]).join(" | ");
   assert.match(p, /"it rolls" \(shot 2\) uses "a log", which must be shown in an earlier shot/);
@@ -838,7 +838,7 @@ test("the table read: a clear scene with flat lines gets one punch-up with its j
   // a failed code check is a clarity fix, even when the reader followed it
   const f = writerAndReader([{ ...withLines, joke: { technique: "take", gag: "x", laugh_shot: 1 } }, withLines], [clearRead({ lines: [] }), clearRead({ lines: [] })]);
   const s = await writePlan({ env: ENV, log: () => undefined, fetch: f.fetch } as any, input, U);
-  assert.match(f.asked[2].messages[0].content, /broke a rule: The laugh must land on a cut/); assert.equal(s.punched, false);
+  assert.match(f.asked[2].messages[0].content, /broke a rule: The laugh must land on a cut/); assert.equal(s.punched, undefined);
 });
 
 test("the voice fix: each line is put inside the shot it is said in, with its speaker's picture and voice", () => {
@@ -869,7 +869,7 @@ test("the pitch room: five ideas pitched, repeats and the last scene's technique
   const s1 = scene("j1", EP1, 1, "2026-12-10T01:00:00Z"), s2 = scene("j2", EP1, 2, "2026-12-10T02:00:00Z");
   (s2.progress.plan as any).joke = { technique: "take", gag: "Pip stares", laugh_shot: 4 }; (s2.progress.plan as any).spine = { want: "w", obstacle: "o", plant: "p", ending: "button", last_beat: "Finn under snow" };
   const mem = memoryOf(episodesOf([s1, s2]));
-  assert.deepEqual(mem[1], { title: "Title j2", technique: "take", gag: "Pip stares", ending: "Finn under snow" });
+  assert.deepEqual(mem[1], { title: "Title j2", technique: "take", gag: "Pip stares", ending: "Finn under snow", said: null });
   const s = await storyOf(db({ studio_jobs: [s1, s2] }).sb, U, { id: SHOW, name: "Snow Pals", episode: EP2, scene: 1 });
   assert.equal(s.memory.length, 2);
   // the ideas are asked for five, with techniques, and told the memory

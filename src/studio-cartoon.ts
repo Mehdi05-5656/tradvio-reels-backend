@@ -126,7 +126,7 @@ async function writeCast(sb: SupabaseClient, show: Show, cast: CastMember[]): Pr
 export type Scene = { job_id: string; status: string; scene: number; /** its place in the episode */ at: number; title: string | null; caption: string | null; /** what happens in it, shot by shot (the writer's own words) */ shots: string[];
   key: string | null; poster_key: string | null; seconds: number | null; asset_id: string | null; cast: string[]; note: string | null; created_at: string;
   /** the question it ended on, when it was written to end on one (a cliffhanger inside its episode) */ left_open?: string | null;
-  /** its joke and how it ended, for the series memory (absent on scenes written before the full pipeline) */ technique?: string | null; gag?: string | null; ending?: string | null };
+  /** its joke and how it ended, for the series memory (absent on scenes written before the full pipeline) */ technique?: string | null; gag?: string | null; ending?: string | null; said?: string | null };
 export type Episode = { id: string; number: number; title: string; summary: string | null; /** the shape of its first scene, which every later scene keeps */ aspect: ShortsAspect; scenes: Scene[]; seconds: number; made: number; making: number; started_at: string };
 const GONE = new Set(["failed", "canceled", "cancelled", "refunded", "deleted"]);
 const showOf = (j: any): SceneShow | null => (j?.options?.shorts?.show?.id ? j.options.shorts.show : null);
@@ -148,7 +148,7 @@ export function episodesOf(jobs: any[]): Episode[] {
       return { job_id: j.id, status: String(j.status), scene: k + 1, at, title: out?.title ?? plan?.title ?? null, caption: out?.caption ?? plan?.caption ?? null, shots: Array.isArray(plan?.shots) ? plan.shots.map(String) : [], key: out?.key ?? null, poster_key: out?.poster_key ?? null,
         seconds: out ? Number(out.duration) || null : Number(j.options?.shorts?.seconds) || null, asset_id: out?.asset_id ?? null, cast: ((j.options?.shorts?.cast ?? []) as SceneCast[]).map((c) => c.id), note: j.status === "done" ? null : j.progress?.note ?? null, created_at: String(j.created_at),
         left_open: plan?.spine?.ending === "cliffhanger" && plan.spine.last_beat ? String(plan.spine.last_beat) : null,
-        technique: plan?.joke?.technique ? String(plan.joke.technique) : null, gag: plan?.joke?.gag ? String(plan.joke.gag) : null, ending: plan?.spine?.last_beat ? String(plan.spine.last_beat) : null };
+        technique: plan?.joke?.technique ? String(plan.joke.technique) : null, gag: plan?.joke?.gag ? String(plan.joke.gag) : null, ending: plan?.spine?.last_beat ? String(plan.spine.last_beat) : null, said: Array.isArray(plan?.lines) && plan.lines.length ? String(plan.lines[plan.lines.length - 1]?.text ?? "") || null : null };
     });
     const made = scenes.filter((s) => s.status === "done");
     return { id, number: i + 1, title: made[0]?.title ?? `Episode ${i + 1}`, summary: made[0]?.caption ?? null, aspect: js[0].options?.shorts?.aspect === "16:9" ? "16:9" : "9:16", scenes,
@@ -171,7 +171,7 @@ export async function showJobs(sb: SupabaseClient, u: string, showIds: string[])
 /** The series memory: the show's most recent finished scenes, oldest first, with the joke and the ending each used. */
 export function memoryOf(eps: Episode[]): SceneMemory[] {
   return eps.flatMap((e) => e.scenes.filter((s) => s.status === "done")).sort((a, b) => a.created_at.localeCompare(b.created_at)).slice(-6)
-    .map((s) => ({ title: s.title ?? "a scene", technique: s.technique ?? null, gag: s.gag ?? null, ending: s.ending ?? null }));
+    .map((s) => ({ title: s.title ?? "a scene", technique: s.technique ?? null, gag: s.gag ?? null, ending: s.ending ?? null, said: s.said ?? null }));
 }
 export async function storyOf(sb: SupabaseClient, u: string, show: SceneShow, not: string | null = null): Promise<{ before: string[]; scene: string[]; after: string[]; memory: SceneMemory[] }> {
   const eps = episodesOf((await showJobs(sb, u, [show.id])).filter((j) => j.id !== not));
@@ -465,6 +465,7 @@ export const BIBLE_WRITER = [
   "You are the head writer of an original animated show and you write its show bible: the page every episode keeps to. You are given the show's name, its look and its characters (how each looks and, when given, how each acts). Write only what the show needs; plain words a parent would understand.",
   "For the show: `logline` (one sentence: who the show is about and what keeps happening to them); `world` (where it happens, one or two sentences); `rules` (three to five short rules of how this world works, so stories stay believable, for example \"animals talk, but nothing magic happens\"); `tone` (one sentence: how funny, how gentle, how fast); `relationships` (one or two sentences: how the characters get on, where the friction comes from); `places` (three to five places stories happen); `running_gags` (two or three gags that can come back, each with how often, for example \"at most once an episode\"); `banned` (three to six things that never happen in this show).",
   "For each character you are asked about (by name): `want` (what it wants most, simply), `flaw` (the flaw that makes trouble, said as behaviour), `fear` (one small thing it is afraid of), `filter` (how it sees the world, its comic point of view, in a few words), `voice` (three short rules for how it talks, for example \"short sentences\", \"asks a lot of questions\"), `samples` (two lines it might say, each seven words or fewer, with no names), `poses` (three poses or faces it is known for, that an animator can draw), `never` (two or three things it never does).",
+  "Never write something that happens the same way every time (\"always lands in a drift\", \"it somehow helps\"), in the logline, a running gag or a character: a running gag is something a character does or says, and it may go differently each time; a fixed outcome makes every story the same. A personality you are given that says what \"always\" happens is a trait to grow from, not an outcome to keep.",
   "The characters are opposites: their filters, flaws and ways of talking must clearly contrast, so every scene has friction. Keep each given personality: the bible grows from it, never against it.",
   "Fit the look: a comedy look gets gentle comedy where characters get embarrassed or messy, never hurt; an action look gets drama and action. Always fit for a children's cartoon: kind at heart, nothing frightening, cruel or violent. Never a real person or any existing character, show, place or brand.",
 ].join("\n");

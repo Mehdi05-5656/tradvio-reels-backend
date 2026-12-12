@@ -244,6 +244,9 @@ export const TECHNIQUE_LINES: Record<Technique, string> = {
   callback: "the callback: something from earlier in the scene (or the show) comes back as the punchline",
   understatement: "understatement: a calm, tiny reaction to something enormous",
 };
+/** A shot the code check calls crowded: the rule asks for under 60 words, and the first full-pipeline side-by-side (Dec 12
+ *  2026) paid for second writings over shots of 61 to 68 words that read fine; only a clear overrun is sent back. */
+export const SHOT_WORDS_MAX = 72;
 export type ShortsJoke = { technique: Technique; /** the joke in a few words */ gag: string; /** the shot where the laugh lands (the first moment after a cut) */ laugh_shot: number };
 /** Something shown early that the scene uses later. */
 export type ShortsSetup = { setup: string; setup_shot: number; payoff: string; payoff_shot: number };
@@ -358,8 +361,8 @@ export function talkLine(input: ShortsInput): string {
  *  kept as they are). A plain list is a clarity fix (the first writer took one). */
 export type Rewrite = { problems: string[]; notes?: string[]; lock?: { laugh: string; last_beat: string } | null };
 /** What recent scenes of the show used, for the writer and the ideas: jokes and endings not to repeat. */
-export type SceneMemory = { title: string; technique?: string | null; gag?: string | null; ending?: string | null };
-export const memoryText = (m: SceneMemory[]): string | null => (m.length ? `What the show's most recent scenes already used, which this one must not repeat (a different joke technique, a different gag, a different kind of ending): ${m.slice(-6).map((x) => `"${x.title}": ${[x.technique ? `technique ${x.technique.replace(/_/g, " ")}` : null, x.gag ? `gag: ${x.gag}` : null, x.ending ? `ending: ${x.ending}` : null].filter(Boolean).join(", ") || "no notes"}`).join("; ")}.` : null);
+export type SceneMemory = { title: string; technique?: string | null; gag?: string | null; ending?: string | null; /** its last spoken line (a catchphrase used up) */ said?: string | null };
+export const memoryText = (m: SceneMemory[]): string | null => (m.length ? `What the show's most recent scenes already used, which this one must not repeat (a different joke technique, a different gag, a different kind of ending): ${m.slice(-6).map((x) => `"${x.title}": ${[x.technique ? `technique ${x.technique.replace(/_/g, " ")}` : null, x.gag ? `gag: ${x.gag}` : null, x.ending ? `ending: ${x.ending}` : null, x.said ? `last line: "${x.said}"` : null].filter(Boolean).join(", ") || "no notes"}`).join("; ")}.` : null);
 /** Whether a show's look is a comedy (the drama look gets a big moment instead of a laugh). */
 const comedy = (input: Pick<ShortsInput, "format">) => input.format !== "anime";
 export const DRAMA_RULES = [
@@ -448,7 +451,7 @@ export function storyProblems(plan: ShortsPlan, input: ShortsInput, memory: Scen
     const per = new Map<number, number>(); for (const l of plan.lines ?? []) if (l.shot) per.set(l.shot, (per.get(l.shot) ?? 0) + 1);
     for (const [shot, k] of per) if (k > 2) out.push(`Shot ${shot} has ${k} lines: at most two lines in one shot.`);
   }
-  plan.shots.forEach((x, i) => { if (countWords(x) > 60) out.push(`Shot ${i + 1} has too much in it for three seconds: one clear action, under 60 words.`); });
+  plan.shots.forEach((x, i) => { if (countWords(x) > SHOT_WORDS_MAX) out.push(`Shot ${i + 1} has too much in it for three seconds: one clear action, under 60 words.`); });
   const last = memory[memory.length - 1];
   if (plan.joke && last?.technique && last.technique === plan.joke.technique) out.push(`The scene before used the same joke technique (${plan.joke.technique.replace(/_/g, " ")}): pick a different one.`);
   const text = `${plan.shots.join(" ")} ${(plan.lines ?? []).map((l) => l.text).join(" ")}`.toLowerCase();
@@ -481,7 +484,7 @@ export async function writePlan(d: ShortsDeps, input: ShortsInput, user: string 
   const second = await readCold(d, input, again, user).catch(() => null);
   if (!fix && (!second || !second.clear)) { log(`[shorts] punch-up not kept: the second read could not follow it ${JSON.stringify({ problems: second?.problems.slice(0, 4) ?? [] })}`); return { ...plan, read: read!, rewrites: 1, punched: false }; }
   if (second && !second.clear) log(`[shorts] cold read: still not clear ${JSON.stringify({ problems: second.problems.slice(0, 4) })}`);
-  return { ...again, ...(second ? { read: second } : {}), rewrites: 1, punched: !fix };
+  return { ...again, ...(second ? { read: second } : {}), rewrites: 1, ...(fix ? {} : { punched: true }) };
 }
 
 /** The table read: someone who sees only the shots and hears only the lines, as a viewer does, retells the scene and
