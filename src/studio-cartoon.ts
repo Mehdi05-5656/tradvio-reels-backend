@@ -392,7 +392,7 @@ export async function writePersonalities(sb: SupabaseClient, d: ShortsDeps, u: s
   personalitiesAsked.set(u, [...asked, now]);
   const env = d.env ?? process.env, f = formatOf(show.look)!;
   try {
-    const out = await askModel(d, { model: env.STUDIO_CARTOON_IDEAS_MODEL || "claude-haiku-5-5", max_tokens: 800, system: PERSONALITY_WRITER, output_config: { format: { type: "json_schema", schema: PERSONALITY_SCHEMA } },
+    const out = await askModel(d, { model: env.STUDIO_CARTOON_IDEAS_MODEL || "claude-haiku-5-5", max_tokens: 2000, system: PERSONALITY_WRITER, output_config: { format: { type: "json_schema", schema: PERSONALITY_SCHEMA } },
       messages: [{ role: "user", content: [`The show: "${show.name}", in the look "${f.name}" (${f.line})`,
         `The characters: ${show.cast.map((c) => `${c.name}: ${c.describe}${c.personality ? ` (personality, keep it: ${c.personality})` : ""}`).join("; ")}.`,
         `Write the personality of: ${missing.map((c) => c.name).join(", ")}.`].join("\n\n") }] }, "cartoon_personality", u, { attempt_ms: 30_000 });

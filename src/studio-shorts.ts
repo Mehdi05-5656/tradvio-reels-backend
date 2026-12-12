@@ -250,6 +250,7 @@ export const STORY_RULES = [
   "- Stack the problems: the first try fails, and the next try makes things worse before the end.",
   "- Plant the twist: what pays off at the end is shown (or said) early, best in the first shot, so the ending is a surprise that makes sense.",
   "- Picture first: every turn reads with the sound off, with big clear faces and bodies. Every shot changes something (a new framing, a new action, a reveal); no shot only holds a calm view.",
+  "- One clear action per shot, in at most two short sentences (under 60 words): the video model films about three seconds a shot and drops what does not fit. Simple physical comedy it can show (a slip, a pop out of the snow, a squash), not a chain of tricks.",
   "- Each character acts from its personality; the trouble comes from who they are, and two characters react in opposite ways.",
   "- Characters may be embarrassed, squashed or covered in snow, never hurt, never mean, never sad at the end. End on a laugh, a surprise or a win.",
 ].join("\n");
