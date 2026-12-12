@@ -133,13 +133,13 @@ test("a scene's request: the show gives the look and the cast; who is in it must
   await assert.rejects(sceneOf(d.sb, U, { show: { id: SHOW }, cast: ["m-pip"] }, o), (e: any) => e.code === "cast_picture_gone" && /add it again/.test(e.message));
 });
 
-test("a scene is an AI Shorts job: same price, the cast as its pictures, described not looked at again; the writer, the prompt and the check know the cast", async () => {
+test("a scene is an AI Shorts job: the story price, the cast as its pictures, described not looked at again; the writer, the prompt and the check know the cast", async () => {
   forgetScreens(); forgetLooks();
   const d = db({ studio_shows: [show()], studio_assets: [picture(FOX), picture(PIP)], studio_jobs: [] });
   const c = claude();
   const q: any = await quoteShorts(d.sb, U, { show: { id: SHOW }, cast: ["m-fox", "m-pip"], idea: "Finn rolls a snowball and it chases Pip down the hill", seconds: 15, format: "security_camera", references: [OWL], character: { describe: "ignored ignored ignored" } }, PLANS, { admin: true, env: ENV, deps: { fetch: c.fetch, small } });
   const plain: any = await quoteShorts(d.sb, U, { format: "animated_story", idea: "A fox cub rolls a snowball and it chases a penguin down the hill", seconds: 15 }, PLANS, { admin: true, env: ENV, deps: { fetch: c.fetch, small } });
-  assert.equal(q.credits, plain.credits, "a scene costs what a Short of that length costs");
+  assert.equal(plain.credits, 97, "an AI Short keeps its price"); assert.equal(q.credits, 109, "a show's story scene is priced with its writing, reading and rewriting (owner: 109)");
   const input = q.options.shorts as ShortsInput;
   assert.equal(input.format, "animated_story"); assert.equal(input.character, null); assert.equal(input.speed, "standard");
   assert.deepEqual(input.references, [{ asset_id: FOX, shows: CAST[0].describe }, { asset_id: PIP, shows: CAST[1].describe }]);
@@ -717,3 +717,12 @@ test("each character gets a personality, written for the cast at once and opposi
   const same = await writePersonalities(d.sb, bad, U, await readShow(d.sb, U, SHOW));
   assert.equal(same.cast[0].personality, null);
 });
+
+test("the page's prices: a story look's scene at the story price, the one-take look at the AI Short's", () => {
+  const cfg: any = cartoonConfig(0.0161);
+  assert.deepEqual(cfg.prices.map((p: any) => p.credits), [109, 202]);
+  assert.deepEqual(cfg.prices_by_look.animated_story.map((p: any) => p.credits), [109, 202]);
+  assert.deepEqual(cfg.prices_by_look.anime.map((p: any) => p.credits), [109, 202]);
+  assert.deepEqual(cfg.prices_by_look.sing_along.map((p: any) => p.credits), [97, 191]);
+});
+

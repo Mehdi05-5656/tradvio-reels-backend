@@ -636,7 +636,10 @@ export function cartoonConfig(floor: number) {
     looks: CARTOON_LOOKS.map((id) => { const f = formatOf(id)!; return { id, name: f.name, line: f.line }; }),
     // a scene's lengths and shapes, the first of each chosen when the page opens; the price of each length is an AI Shorts
     // scene's (the cost at the margin floor)
-    lengths: CARTOON_LENGTHS, aspects: CARTOON_ASPECTS, prices: CARTOON_LENGTHS.map((seconds) => ({ seconds, credits: shortsCredits(seconds, floor), minutes: minutesFor(seconds) })),
+    // (a story look's scenes are written, read cold and often written again: priced at the floor with that work, Dec 11
+    // 2026; `prices` is the story looks' price, `prices_by_look` each look's own)
+    lengths: CARTOON_LENGTHS, aspects: CARTOON_ASPECTS, prices: CARTOON_LENGTHS.map((seconds) => ({ seconds, credits: shortsCredits(seconds, floor, { story: true }), minutes: minutesFor(seconds) })),
+    prices_by_look: Object.fromEntries(CARTOON_LOOKS.map((id) => [id, CARTOON_LENGTHS.map((seconds) => ({ seconds, credits: shortsCredits(seconds, floor, { story: formatOf(id)!.shots === "story" }), minutes: minutesFor(seconds) }))])),
     character_credits: creditsForCost(CHARACTER_USD, floor), engine: { name: ENGINES.standard.name, minutes: ENGINES.standard.minutes },
     cast_note: "A pet, a toy or a character you drew can join the cast from your own picture. A photo of a person must be of an adult who agreed to appear." };
 }

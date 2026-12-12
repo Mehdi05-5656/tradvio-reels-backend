@@ -36,14 +36,18 @@ export const CHARACTER_ENDPOINT = "bytedance/seedream/v5.5/text-to-image";
 /** The screen, the writer and the check, per run. An estimate until the first live runs are in the ledger (BAKEOFF §5). */
 export const TEXT_USD = 0.03;
 export const CHARACTER_USD = 0.03;
+/** A show's story scene: the writer, the cold reader and, about five times in six, a second writing and reading
+ *  (clarity side-by-side round 2, Dec 11 2026: $0.085 a scene measured, plus the screen and the look at the take). The
+ *  owner set its price at the margin floor: "Yes, 109 and deploy" (15 s 109 credits, 30 s 202). */
+export const STORY_TEXT_USD = 0.12;
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
 /** What a Short costs us: the clip at the engine's list rate, the text models, and a new character picture if one is drawn. */
-export function shortsUsd(seconds: number, o: { speed?: ShortsSpeed; newCharacter?: boolean } = {}): number {
-  return r2(seconds * ENGINES[o.speed ?? "standard"].usd_per_second + TEXT_USD + (o.newCharacter ? CHARACTER_USD : 0));
+export function shortsUsd(seconds: number, o: { speed?: ShortsSpeed; newCharacter?: boolean; /** a show's story scene */ story?: boolean } = {}): number {
+  return r2(seconds * ENGINES[o.speed ?? "standard"].usd_per_second + (o.story ? STORY_TEXT_USD : TEXT_USD) + (o.newCharacter ? CHARACTER_USD : 0));
 }
 /** Its price: the cost at the margin floor. `floor` is what one credit earns on the cheapest plan. */
-export const shortsCredits = (seconds: number, floor: number, o: { speed?: ShortsSpeed; newCharacter?: boolean } = {}) => creditsForCost(shortsUsd(seconds, o), floor);
+export const shortsCredits = (seconds: number, floor: number, o: { speed?: ShortsSpeed; newCharacter?: boolean; story?: boolean } = {}) => creditsForCost(shortsUsd(seconds, o), floor);
 
 // ---------------------------------------------------------------------------------------------------
 // The person's input

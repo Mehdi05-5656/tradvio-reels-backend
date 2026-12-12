@@ -30,7 +30,7 @@ import { creditValueFloor, creditsForCost, type PlanLike } from "./studio-pricin
 import { RecastError, billedUsdOf } from "./studio-recast.js";
 import { command } from "./video-render.js";
 import { LABEL_NOTE, formatOf } from "./shorts-formats.js";
-import { CHARACTER_ENDPOINT, CHARACTER_USD, ENGINES, ShortsError, castOf, linesVerdict, talking, cameraClockStart, cameraOverlayAss, characterBody, characterPrompt, checkFrames, checkInput, engineRequest, referencesOf, screenIdea, shortsConfig, shortsUsd, speechVerdict, videoPrompt, writePlan,
+import { CHARACTER_ENDPOINT, CHARACTER_USD, ENGINES, ShortsError, castOf, storyScene, linesVerdict, talking, cameraClockStart, cameraOverlayAss, characterBody, characterPrompt, checkFrames, checkInput, engineRequest, referencesOf, screenIdea, shortsConfig, shortsUsd, speechVerdict, videoPrompt, writePlan,
   type ShortsCharacter, type ShortsDeps, type ShortsInput, type ShortsPlan, type ShortsVerdict } from "./studio-shorts.js";
 import { ownOpen, ownReferences, signOwn, smallJpeg, type OwnDeps } from "./studio-shorts-own.js";
 import { joinOf, sceneOf, storyOf, warmScene, type SceneJoin } from "./studio-cartoon.js";
@@ -114,7 +114,7 @@ export async function quoteShorts(sb: SupabaseClient, u: string, raw: any, plans
   if (!scene && referencesOf(input).length) input.references = await step("pictures", () => ownReferences(sb, deps, u, referencesOf(input).map((r) => r.asset_id)));
   await step("screen", () => screenIdea(deps, input, u));
   const f = formatOf(input.format)!, e = ENGINES[input.speed];
-  const usd = shortsUsd(input.seconds, { speed: input.speed, newCharacter: !!input.character && !previous });
+  const usd = shortsUsd(input.seconds, { speed: input.speed, newCharacter: !!input.character && !previous, story: storyScene(input) });
   const credits = creditsForCost(usd, creditValueFloor(plans));
   return { tool: "instrument" as const, credits,
     options: { endpoint: SHORTS_ENDPOINT, shorts: input, ...(previous ? { shorts_previous: previous } : {}), look_title: scene ? `${scene.show.name} · ${scene.show.scene > 1 ? `scene ${scene.show.scene}` : "new episode"} · ${input.seconds} s` : `${f.kind === "free" ? "Short" : f.name} · ${input.seconds} s${previous ? " · next episode" : ""}`, usd, cost_usd: usd, priced_by: "table" as const, units: input.seconds, output: "video" as const, params: {}, inputs: {} },
