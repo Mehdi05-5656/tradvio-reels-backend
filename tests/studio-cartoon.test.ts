@@ -850,9 +850,6 @@ test("the voice fix: each line is put inside the shot it is said in, with its sp
   assert.match(prompt, /Shot 1: a The small orange fox cub with a red scarf \(reference picture 1\), in the voice of reference audio 1, says aloud: "Fort time!"\. Shot 2: b The small/);
   assert.match(prompt, /Shot 4: d The round blue penguin chick with a green bobble hat \(reference picture 2\), in the voice of reference audio 2, says aloud: "Build behind the rock\."\. Shot 5: e/);
   assert.match(prompt, /Only the lines written in the shots are spoken, each by its own speaker/); assert.doesNotMatch(prompt, /Dialogue, spoken aloud/);
-  // a shot with two speakers cuts onto the one answering, with its own voice; one speaker's second line names it again
-  const shared = checkPlan({ ...PLAN_A, lines: [{ who: 1, shot: 3, text: "Push!" }, { who: 1, shot: 3, text: "Harder!" }, { who: 2, shot: 3, text: "It is a basket." }] }, input);
-  assert.match(videoPrompt(input, shared, { voices: [1, 2] }), /Shot 3: c The small orange fox cub with a red scarf \(reference picture 1\), in the voice of reference audio 1, says aloud: "Push!"\. Then the small orange fox cub with a red scarf \(reference picture 1\), in the voice of reference audio 1, says aloud: "Harder!"\. Hard cut to a close shot of the round blue penguin chick with a green bobble hat \(reference picture 2\), who, in the voice of reference audio 2, says aloud: "It is a basket\."\. Shot 4/);
   // the voices may come in another order: each line names its own speaker's audio
   assert.match(videoPrompt(input, plan, { voices: [2, 1] }), /chick with a green bobble hat \(reference picture 2\), in the voice of reference audio 1,/);
   // a plan written before (no shots on its lines) is filmed as before

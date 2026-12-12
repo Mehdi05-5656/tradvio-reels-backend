@@ -577,20 +577,8 @@ export function videoPrompt(input: ShortsInput, plan: ShortsPlan, o: { reference
   const speaker = (n: number) => `the ${(castOf(input)[n - 1]?.describe.split(/[,.;]/)[0] ?? "character").trim().replace(/^(a|an|the)\s+/i, "")} (reference picture ${n})`;
   const inShots = talks && plan.lines!.every((l) => !!l.shot && l.shot >= 1 && l.shot <= plan.shots.length);
   const audioOf = (n: number) => (o.voices?.length ? o.voices.indexOf(n) + 1 : 0);
-  const voiceOf = (n: number) => (audioOf(n) > 0 ? `, in the voice of reference audio ${audioOf(n)},` : "");
-  const say = (l: { who: number; text: string }) => `${speaker(l.who).replace(/^the/, "The")}${voiceOf(l.who)} says aloud: "${l.text}"`;
-  // a cut onto the one answering (owner, Dec 12 2026): with two characters speaking in one continuous shot, the engine
-  // gave the second one the first one's voice (The Basket Sled, job 335896f2: the penguin's lines that shared a shot with
-  // the fox measured 444-500 Hz against its own 239, and the owner heard both sound the same; the episode 8 refilm, one
-  // speaker per shot, was right). One speaker per shot in the WRITING made the talk worse in 7 of 12 scripts (a 15 s
-  // scene has too few shots for every reply; research/STORY_PIPELINE_SIDE_BY_SIDE.md), so the writing keeps a line and
-  // its answer in one shot and the film cuts inside that shot onto the one answering, in its own voice
-  const said = (i: number) => {
-    if (!inShots) return "";
-    const ls = plan.lines!.filter((l) => l.shot === i + 1);
-    return ls.map((l, k) => (k === 0 ? ` ${say(l)}.` : l.who === ls[k - 1].who ? ` Then ${speaker(l.who)}${voiceOf(l.who)} says aloud: "${l.text}".`
-      : ` Hard cut to a close shot of ${speaker(l.who)}, who${voiceOf(l.who)} says aloud: "${l.text}".`)).join("");
-  };
+  const say = (l: { who: number; text: string }) => `${speaker(l.who).replace(/^the/, "The")}${audioOf(l.who) > 0 ? `, in the voice of reference audio ${audioOf(l.who)},` : ""} says aloud: "${l.text}"`;
+  const said = (i: number) => (inShots ? plan.lines!.filter((l) => l.shot === i + 1).map(say).map((x) => ` ${x}.`).join(" Then") : "");
   const film = many ? `One short story told in ${plan.shots.length} shots with hard cuts between them. ${plan.shots.map((s, i) => `Shot ${i + 1}: ${s}${said(i)}`).join(" ")}`
     : `One continuous take${f.kind === "camera" && f.overlay ? " and the camera never moves" : ", no cuts"}. ${plan.shots[0]}${said(0)}`;
   const light = f.kind === "camera" && f.overlay ? (plan.night ? "Night: black-and-white infrared night vision." : "Daytime: slightly washed-out colour.") : "";
