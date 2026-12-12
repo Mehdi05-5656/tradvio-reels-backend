@@ -358,8 +358,11 @@ export const CONTINUITY = (before: boolean, after: boolean) => ["The scenes of a
  *  first one's voice: in The Basket Sled (job 335896f2) the penguin's lines that shared a shot with the fox came out in the
  *  fox's voice (444-500 Hz against the penguin's 239), and the owner heard both sound the same; in the episode 8 refilm,
  *  every shot with one speaker kept its own voice. The owner's condition: the talk between the characters must not get
- *  worse, so a reply is never dropped or shortened; it gets its own shot, cut the way a cartoon cuts a conversation. */
-export const ONE_SPEAKER = "Only ONE character speaks in each shot (it may say up to two short lines there). Cut a conversation the way a cartoon does: the shot belongs to the one speaking, framed on them with the other on screen listening and reacting, and a reply opens the next shot, cut straight onto the one answering. Never drop, merge or shorten a reply to fit this: give the answer its own shot, so the back-and-forth stays just as lively.";
+ *  worse, so a reply is never dropped or shortened; it gets its own shot, cut the way a cartoon cuts a conversation.
+ *  With the rule alone (Dec 12 2026, 3 ideas written twice, a blind reader on the talk) the writer dropped the closing
+ *  exchange in all 3 scripts the reader marked worse: the quiet character went silent after the fall and the last line
+ *  answered nothing (research/STORY_PIPELINE_SIDE_BY_SIDE.md, one speaker per shot). The last sentence keeps it. */
+export const ONE_SPEAKER = "Only ONE character speaks in each shot (it may say up to two short lines there). Cut a conversation the way a cartoon does: the shot belongs to the one speaking, framed on them with the other on screen listening and reacting, and a reply opens the next shot, cut straight onto the one answering. Never drop, merge or shorten a reply to fit this: give the answer its own shot, so the back-and-forth stays just as lively. Keep the exchange that ends the scene: when one character's line sets up the punchline and the other answers it, the first line ends its shot and the answer opens the next, so the last line still answers something just said; the character who saw it coming speaks after it goes wrong too.";
 /** What the writer is told about a scene's lines. */
 export function talkLine(input: ShortsInput): string {
   const cast = castOf(input), pic = (id: string) => cast.findIndex((c) => c.id === id) + 1;
