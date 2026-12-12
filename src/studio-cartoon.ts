@@ -376,7 +376,8 @@ export async function nextIdeas(sb: SupabaseClient, d: ShortsDeps, u: string, sh
 // ---------------------------------------------------------------------------------------------------
 export const PERSONALITY_LIMITS = { min: 8, max: 200, per_hour: 30 };
 export const PERSONALITY_WRITER = [
-  "You give the characters of an original animated show their personalities. For each character you are asked about, write ONE sentence of at most 25 words: its one main trait shown by what it does, the thing it always does (its running gag), and, only if it fits, a catchphrase of at most four words in quotes.",
+  "You give the characters of an original animated show their personalities. For each character you are asked about, write ONE sentence of at most 25 words: its one main trait, said as how it acts and reacts (rushes in, plans everything, worries, shows off), and, only if it fits, a catchphrase of at most four words in quotes.",
+  "Never write something that happens to the character every time (\"always falls\", \"always gets stuck\", \"always ends up in the snow\"): a trait shapes every story, a fixed outcome makes every story the same.",
   "The characters must be clear opposites of each other, so every scene has friction: the show-off and the deadpan, the worrier and the daredevil, the planner and the one who just jumps in. When some personalities are already given, keep them and make the new ones contrast with them.",
   "Fit the show's look: a comedy look gets comic traits; an action look (anime) gets dramatic ones. Kind at heart: never mean, cruel or frightening. Never a real person or any existing character, show or brand. Use the character's name.",
 ].join("\n");

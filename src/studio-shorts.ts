@@ -254,7 +254,8 @@ export const STORY_RULES = [
   "- A character's try is a plan we understand: we see (or hear) what they mean to do before they do it, then see it go wrong because of something we saw.",
   "- The ending comes from what the viewer already saw (a thing in the scene, a character's trait, the earlier mistake), never from something new. A surprise is good only when, looking back, it makes sense.",
   "- One clear action per shot, in at most two short sentences (under 60 words): the video model films about three seconds a shot. Big, simple physical comedy it can show (a slip, a squash, a pop out of the snow); never a chain of tricks or a detail small in the background.",
-  "- Each character acts from its personality; the trouble comes from who they are.",
+  "- Each character acts from its personality: its trait decides how it reacts (rushes in, plans first). A personality that says what \"always\" happens to a character is a trait, not something that must happen here. Its running gag or catchphrase appears at most once and only where it truly fits; never build the scene around it, and never end it the way the earlier episodes ended.",
+  "- Nothing happens off screen: if something gets built, moved, fixed or found, we see it happen; a character who is stuck is seen getting free before it does anything else; no jump to a finished result.",
   "- Characters may be embarrassed, squashed or covered in snow, never hurt, never mean, never sad at the end. End on a laugh or a win.",
 ].join("\n");
 /** About two-thirds of what could be said: the story must read on mute (research, rule 8). */
@@ -371,7 +372,8 @@ export async function writePlan(d: ShortsDeps, input: ShortsInput, user: string 
 export const COLD_READER = [
   "You watch a short cartoon scene for small children. You are given only what a viewer gets: the shots in order (what the picture shows) and the lines the characters say. Nothing else.",
   "First retell it plainly, as you would to a five-year-old: what the main character wants, and for each shot what happens and WHY it happens, naming what on screen or in the lines caused it.",
-  "Then list in `problems` every moment a viewer could not explain from what came before it: something that happens for no visible reason, a goal that changes, magic or a coincidence that was never set up, an action whose purpose is not shown or said, an ending that does not come from what we saw, a setup too small to notice. Write each problem as one short sentence naming the shot. An empty list means it is easy to follow.",
+  "Then list in `problems` every moment a viewer could not explain from what came before it: something that happens for no visible reason, a goal that changes, magic or a coincidence that was never set up, an action whose purpose is not shown or said, a result that appears without being shown happening (a thing finished, moved or fixed off screen), an ending that does not come from what we saw, a setup too small to notice. Write each problem as one short sentence naming the shot. An empty list means it is easy to follow.",
+  "Jokes a child gets are not problems: a silly excuse or boast that the picture shows is untrue, an exaggeration, a slapstick fall, a lucky bounce played for a laugh. Ordinary things a child accepts without being shown are not problems either (snow is deep, a drift is there, wind blows). Flag only what would leave a small viewer asking \"what happened?\" or \"why did that happen?\".",
   "Last, you are told the idea it was written from: `idea_kept` is false if the scene changed or reversed the idea's own problem.",
   "`clear` is true only when `problems` is empty and `idea_kept` is true.",
 ].join("\n");

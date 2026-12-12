@@ -627,6 +627,7 @@ test("a show's story scene is written to be followed: the idea kept, the goal sa
   assert.ok(storyScene(storyInput()));
   assert.ok(alone.includes(STORY_RULES));
   assert.match(alone, /a five-year-old must be able to follow it[\s\S]*Keep the person's idea[\s\S]*Say the goal plainly[\s\S]*Cause and effect, every shot[\s\S]*No magic, coincidence or secret helper[\s\S]*The ending comes from what the viewer already saw/);
+  assert.match(alone, /is a trait, not something that must happen here[\s\S]*at most once[\s\S]*Nothing happens off screen/);
   assert.match(alone, /ONE clear gag[\s\S]*8-12 s it goes wrong BECAUSE of the try[\s\S]*12-15 s the punchline[\s\S]*`spine\.ending` is "button"/);
   assert.match(alone, /First fill `spine`/);
   assert.match(alone, /A gentle comedy scene for all ages/); assert.doesNotMatch(alone, /Calm pace|sweet payoff/);
@@ -661,6 +662,7 @@ test("a story scene is read cold before it is filmed: clear, it goes as written;
   assert.equal(Object.keys(ok.asked[0].output_config.format.schema.properties)[0], "spine");
   assert.match(ok.asked[1].messages[0].content, /The shots:\n1\. a[\s\S]*Nobody speaks\.[\s\S]*The idea it was written from: Finn stacks/);
   assert.doesNotMatch(ok.asked[1].messages[0].content, /spine|a fort/, "the reader is not given the writer's plan");
+  assert.match(ok.asked[1].system, /a thing finished, moved or fixed off screen[\s\S]*Jokes a child gets are not problems/);
   assert.deepEqual(p1.spine, PLAN_A.spine); assert.equal(p1.read!.clear, true); assert.equal(p1.rewrites, undefined);
   const PLAN_B = { ...PLAN_A, title: "Fort 2" };
   const bad = writerAndReader([PLAN_A, PLAN_B], [{ retell: "?", problems: ["Shot 3: why does the wind stack the bricks?"], idea_kept: false, clear: false }, { retell: "ok", problems: [], idea_kept: true, clear: true }]);
