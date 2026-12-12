@@ -352,12 +352,12 @@ test("magic next: three ideas from what already happened, for the next scene or 
   assert.match(msg, /Its characters: Finn, a small orange fox cub with a red scarf; Pip, a round blue penguin chick/);
   assert.match(msg, /Earlier episodes: Episode 1, The Big Snowball: A snowball grows\./);
   assert.match(msg, /This episode so far: The Lost Hat: Pip loses a hat\.\. The last scene's shots: Pip looks under the sled\. \/ The hat is on the snowman\./);
-  assert.match(msg, /Give three ideas for the next SCENE/); assert.match(asked[0].system, /children's cartoon[\s\S]*never a character, name or place from a film/);
+  assert.match(msg, /Pitch five ideas for the next SCENE/); assert.match(asked[0].system, /children's cartoon[\s\S]*never a character, name or place from a film/);
   // the same question is not asked twice; "more" asks again; a new episode is its own question
   await nextIdeas(d.sb, dd, U, await readShow(d.sb, U, SHOW), { episode: EP2 }); assert.equal(asked.length, 1);
   await nextIdeas(d.sb, dd, U, await readShow(d.sb, U, SHOW), { episode: EP2, more: true }); assert.equal(asked.length, 2);
   const epi = await nextIdeas(d.sb, dd, U, await readShow(d.sb, U, SHOW), {});
-  assert.equal(epi.for, "episode"); assert.match(asked[2].messages[0].content, /Give three ideas for the next EPISODE/); assert.doesNotMatch(asked[2].messages[0].content, /This episode so far/);
+  assert.equal(epi.for, "episode"); assert.match(asked[2].messages[0].content, /Pitch five ideas for the next EPISODE/); assert.doesNotMatch(asked[2].messages[0].content, /This episode so far/);
   await assert.rejects(nextIdeas(d.sb, dd, U, await readShow(d.sb, U, SHOW), { episode: "e9999999-9999-4999-8999-999999999999" }), (e: any) => e.code === "episode_unknown");
   // forty an hour
   const t = Date.UTC(2026, 11, 11, 0, 0, 0);
@@ -629,7 +629,8 @@ test("a show's story scene is written to be followed: the idea kept, the goal sa
   assert.match(alone, /a five-year-old must be able to follow it[\s\S]*Keep the person's idea[\s\S]*Say the goal plainly[\s\S]*Cause and effect, every shot[\s\S]*No magic, coincidence or secret helper[\s\S]*The ending comes from what the viewer already saw/);
   assert.match(alone, /is a trait, not something that must happen here[\s\S]*at most once[\s\S]*Nothing happens off screen/);
   assert.match(alone, /ONE clear gag[\s\S]*8-12 s it goes wrong BECAUSE of the try[\s\S]*12-15 s the punchline[\s\S]*`spine\.ending` is "button"/);
-  assert.match(alone, /First fill `spine`/);
+  assert.match(alone, /Work in this order\. First `spine`[\s\S]*Then `setups`[\s\S]*and `joke`/);
+  assert.match(alone, /How this scene gets its laugh[\s\S]*Pick ONE joke technique[\s\S]*The laugh lands on a cut[\s\S]*Setups and payoffs[\s\S]*poses and faces/);
   assert.match(alone, /A gentle comedy scene for all ages/); assert.doesNotMatch(alone, /Calm pace|sweet payoff/);
   assert.match(alone, /Picture 1, "Finn": a small orange fox cub with a red scarf \(how it acts: A show-off/);
   const between = writerMessage(storyInput(), [], ["The Tower: Finn builds."], ["The Fall: it falls."]);
@@ -637,7 +638,7 @@ test("a show's story scene is written to be followed: the idea kept, the goal sa
   assert.match(between, /a NEW one caused by how the scene before ended/);
   assert.match(beatPlan(30, false), /10-17 s BECAUSE OF THAT a second, bigger try built on what failed/);
   // a rewrite is told what the reader could not follow
-  assert.match(writerMessage(storyInput(), [], [], [], ["Shot 3: why does the wind stack the bricks?"]), /could not follow it: Shot 3: why does the wind stack the bricks\?/);
+  assert.match(writerMessage(storyInput(), [], [], [], ["Shot 3: why does the wind stack the bricks?"]), /could not follow it, or broke a rule: Shot 3: why does the wind stack the bricks\?/);
   // lines carry the story: the goal, the plan, then the punchline
   assert.match(talkLine(storyInput({ talk: "write" })), /about 21 words in all and never more than 33[\s\S]*the first line says the goal, a line says the plan/);
   const plain = writerMessage({ ...storyInput(), cast: undefined, show: undefined } as any);
@@ -653,7 +654,7 @@ function writerAndReader(plans: any[], reads: any[]) {
     if (a === undefined) return new Response("no", { status: 500 });
     return new Response(JSON.stringify({ content: [{ type: "text", text: JSON.stringify(a) }], usage: {} }), { status: 200 }); } };
 }
-const PLAN_A = { spine: { want: "a fort", obstacle: "wind", plant: "a log", ending: "button", last_beat: "the hat on top" }, title: "Fort", caption: "x", shots: ["a", "b", "c", "d", "e"], sound: "s", lyrics: "", night: false, place: "", look: "", lines: [] };
+const PLAN_A = { spine: { want: "a fort", obstacle: "wind", plant: "a log", ending: "button", last_beat: "the hat on top" }, setups: [{ setup: "a log", setup_shot: 1, payoff: "the log rolls", payoff_shot: 4 }], joke: { technique: "take", gag: "Pip stares", laugh_shot: 5 }, title: "Fort", caption: "x", shots: ["a", "b", "c", "d", "e"], sound: "s", lyrics: "", night: false, place: "", look: "", lines: [] };
 
 test("a story scene is read cold before it is filmed: clear, it goes as written; not clear, it is written once more with what was not followed", async () => {
   const ok = writerAndReader([PLAN_A], [{ retell: "Finn wants a fort.", problems: [], idea_kept: true, clear: true }]);
@@ -669,8 +670,8 @@ test("a story scene is read cold before it is filmed: clear, it goes as written;
   const logs: string[] = [];
   const p2 = await writePlan({ env: ENV, log: (l: string) => logs.push(l), fetch: bad.fetch } as any, storyInput(), U);
   assert.equal(p2.title, "Fort 2"); assert.equal(p2.rewrites, 1); assert.equal(p2.read!.clear, true);
-  assert.match(bad.asked[2].messages[0].content, /could not follow it: Shot 3: why does the wind stack the bricks\?/);
-  assert.ok(logs.some((l) => /cold read: not clear, written again/.test(l)));
+  assert.match(bad.asked[2].messages[0].content, /could not follow it, or broke a rule: Shot 3: why does the wind stack the bricks\?/);
+  assert.ok(logs.some((l) => /table read: fix/.test(l)));
   // a reader that says clear while the idea was changed is not clear
   const flip = writerAndReader([PLAN_A, PLAN_B], [{ retell: "x", problems: [], idea_kept: false, clear: true }, { retell: "x", problems: [], idea_kept: true, clear: true }]);
   assert.equal((await writePlan({ env: ENV, log: () => undefined, fetch: flip.fetch } as any, storyInput(), U)).rewrites, 1);
@@ -726,3 +727,157 @@ test("the page's prices: a story look's scene at the story price, the one-take l
   assert.deepEqual(cfg.prices_by_look.sing_along.map((p: any) => p.credits), [97, 191]);
 });
 
+
+// ---------------------------------------------------------------------------------------------------
+// The full story pipeline (docs/shorts-studio/STORY_PIPELINE_PLAN.md, Dec 11 2026)
+// ---------------------------------------------------------------------------------------------------
+import { BIBLE_SCHEMA, forgetBibles, memoryOf, overlap, pickIdeas, sceneBible, setBible, writeBible } from "../src/studio-cartoon.js";
+import { COLD_SCHEMA, TECHNIQUES, bibleText, memoryText, storyProblems } from "../src/studio-shorts.js";
+
+const BIBLE_OUT = { logline: "Two snow friends who never agree on how to play.", world: "A snowy hill by a frozen pond.", rules: ["animals talk", "nothing magic happens"], tone: "Gentle, quick, silly.", relationships: "Finn rushes in; Pip sighs and is right.",
+  places: ["the hill", "the pond"], running_gags: [{ gag: "Finn says \"Watch this!\"", every: "at most once an episode" }], banned: ["anyone getting hurt", "magic"],
+  characters: [{ name: "Finn", want: "to be the best at everything", flaw: "rushes in without looking", fear: "being laughed at", filter: "everything is a contest", voice: ["short loud sentences", "brags"], samples: ["Watch this!", "Easy peasy!"], poses: ["chest puffed out"], never: ["admits a mistake first"] },
+    { name: "Pip", want: "a quiet afternoon", flaw: "too calm to warn anyone in time", fear: "loud noises", filter: "everything is a little silly", voice: ["slow", "deadpan"], samples: ["Told you.", "Hm."], poses: ["flat stare at the camera"], never: ["shouts"] }] };
+const ask = (answers: any[]) => { const asked: any[] = []; return { asked, fetch: async (_u: string, init: any) => { const b = JSON.parse(init.body); asked.push(b); const a = answers.shift(); if (a === undefined) return new Response("no", { status: 500 }); return new Response(JSON.stringify({ content: [{ type: "text", text: JSON.stringify(a) }], usage: {} }), { status: 200 }); } }; };
+
+test("the show bible is written once for the whole cast, kept on the show, and only the new character's part is added later", async () => {
+  forgetBibles();
+  const d = db({ studio_shows: [show()] });
+  const a = ask([BIBLE_OUT]);
+  const s1 = await writeBible(d.sb, { env: ENV, log: () => undefined, fetch: a.fetch } as any, U, await readShow(d.sb, U, SHOW));
+  assert.equal(a.asked[0].model, "claude-sonnet-5-5"); assert.deepEqual(a.asked[0].output_config.format.schema, BIBLE_SCHEMA);
+  assert.match(a.asked[0].system, /show bible[\s\S]*opposites[\s\S]*children's cartoon/);
+  assert.equal(s1.bible!.logline, BIBLE_OUT.logline); assert.deepEqual(s1.bible!.characters.map((c) => c.id), ["m-fox", "m-pip"]);
+  assert.equal(d.tables.studio_shows[0].bible.characters[1].filter, "everything is a little silly");
+  // written: nothing is asked again
+  await writeBible(d.sb, { env: ENV, log: () => undefined, fetch: a.fetch } as any, U, await readShow(d.sb, U, SHOW));
+  assert.equal(a.asked.length, 1);
+  // a third character: only its part, the show's part kept as it was
+  d.tables.studio_shows[0].cast = [...CAST, member("m-owl", "Olive", "a grey owl with round glasses", OWL)];
+  const b = ask([{ ...BIBLE_OUT, logline: "SOMETHING ELSE", characters: [{ ...BIBLE_OUT.characters[0], name: "Olive", filter: "everything is a puzzle" }] }]);
+  const s2 = await writeBible(d.sb, { env: ENV, log: () => undefined, fetch: b.fetch } as any, U, await readShow(d.sb, U, SHOW));
+  assert.match(b.asked[0].messages[0].content, /Write the parts of: Olive\./); assert.match(b.asked[0].messages[0].content, /must contrast with: Finn sees the world as everything is a contest/);
+  assert.equal(s2.bible!.logline, BIBLE_OUT.logline, "the show's part is kept"); assert.equal(s2.bible!.characters.find((c) => c.id === "m-owl")!.filter, "everything is a puzzle");
+  // a scene's bible has only its characters
+  assert.deepEqual(sceneBible(s2, ["m-pip"])!.characters.map((c) => c.id), ["m-pip"]);
+  // an answer missing what the writer needs leaves the show as it was
+  forgetBibles(); const d2 = db({ studio_shows: [show()] }), logs: string[] = [];
+  const s3 = await writeBible(d2.sb, { env: ENV, log: (l: string) => logs.push(l), fetch: ask([{ ...BIBLE_OUT, characters: [{ name: "Finn", want: "", flaw: "", fear: "", filter: "", voice: [], samples: [], poses: [], never: [] }] }]).fetch } as any, U, await readShow(d2.sb, U, SHOW));
+  assert.equal(s3.bible ?? null, null); assert.ok(logs.some((l) => /bible not written/.test(l)));
+});
+
+test("the person changes the bible; their words are kept and a character keeps what the writer needs", async () => {
+  forgetBibles();
+  const d = db({ studio_shows: [show()] });
+  const s1 = await writeBible(d.sb, { env: ENV, log: () => undefined, fetch: ask([BIBLE_OUT]).fetch } as any, U, await readShow(d.sb, U, SHOW));
+  const s2 = await setBible(d.sb, s1, { show: { tone: "Loud and fast." }, characters: [{ id: "m-pip", never: ["runs"] }] });
+  assert.equal(s2.bible!.tone, "Loud and fast."); assert.equal(s2.bible!.logline, BIBLE_OUT.logline); assert.deepEqual(s2.bible!.characters[1].never, ["runs"]); assert.ok(s2.bible!.edited_at);
+  await assert.rejects(setBible(d.sb, s2, { characters: [{ id: "m-fox", flaw: "" }] }), (e: any) => e.code === "bible_character_short");
+  await assert.rejects(setBible(d.sb, { ...s2, bible: null }, {}), (e: any) => e.code === "bible_none");
+});
+
+test("the writer gets the bible, the series memory and the comedy rules; the drama look gets a big moment instead", () => {
+  const bible: any = { ...BIBLE_OUT, characters: BIBLE_OUT.characters.map((c, i) => ({ ...c, id: i ? "m-pip" : "m-fox" })) };
+  const msg = writerMessage(storyInput({ bible }), [], [], [], [], [{ title: "The Tower", technique: "take", gag: "Pip stares", ending: "Finn under snow" }]);
+  assert.match(msg, /The show bible, which every scene keeps to\. Two snow friends[\s\S]*Never in this show: anyone getting hurt; magic/);
+  assert.match(msg, /Picture 2 \("Pip"\): wants a quiet afternoon; flaw: too calm to warn anyone in time[\s\S]*talks: slow; deadpan \(for example: "Told you\.", "Hm\."\)[\s\S]*never: shouts/);
+  assert.match(msg, /must not repeat \(a different joke technique[\s\S]*"The Tower": technique take, gag: Pip stares, ending: Finn under snow/);
+  assert.match(msg, /How this scene gets its laugh/);
+  const drama = writerMessage(storyInput({ format: "anime" }));
+  assert.match(drama, /lands its big moment/); assert.doesNotMatch(drama, /gets its laugh/);
+  assert.equal(bibleText(undefined, []), null); assert.equal(memoryText([]), null);
+  // the punch-up is told to keep the joke and the ending
+  const punch = writerMessage(storyInput(), [], [], [], { problems: [], notes: ['Line 2 ("We go now"): sharpen, flat.'], lock: { laugh: "take: Pip stares", last_beat: "Finn under snow" } });
+  assert.match(punch, /was clear\. A table read marked[\s\S]*Line 2[\s\S]*Keep the joke \(take: Pip stares\) and the ending \(Finn under snow\) exactly/);
+});
+
+test("the code checks: payoffs set up earlier, the laugh on a cut, lines in shots, no crowded shot, no repeated technique, nothing banned", () => {
+  const input = storyInput({ talk: "write", bible: { banned: ["magic"] } as any });
+  const good: ShortsPlan = { ...(checkPlan({ ...PLAN_A, lines: [{ who: 1, shot: 1, text: "Fort time!" }] }, input)) };
+  assert.deepEqual(storyProblems(good, input), []);
+  const bad: ShortsPlan = { ...good, shots: ["a", "b", "c", "d", "a magic gust " + "word ".repeat(60)], setups: [{ setup: "a log", setup_shot: 4, payoff: "it rolls", payoff_shot: 2 }], joke: { technique: "take", gag: "x", laugh_shot: 1 },
+    lines: [{ who: 1, text: "a" }, { who: 2, shot: 3, text: "b" }, { who: 1, shot: 3, text: "c" }, { who: 2, shot: 3, text: "d" }] };
+  const p = storyProblems(bad, input, [{ title: "t", technique: "take" }]).join(" | ");
+  assert.match(p, /"it rolls" \(shot 2\) uses "a log", which must be shown in an earlier shot/);
+  assert.match(p, /The laugh must land on a cut/); assert.match(p, /Every line must say which shot/); assert.match(p, /Shot 3 has 3 lines/);
+  assert.match(p, /Shot 5 has too much in it/); assert.match(p, /same joke technique \(take\)/); assert.match(p, /The show bible says never: magic/);
+  assert.match(storyProblems({ ...good, joke: undefined }, input).join(" "), /no chosen joke/);
+  assert.deepEqual(storyProblems({ ...good, spine: undefined }, input), [], "an AI Short is not checked");
+  // the writer's line shots are kept only when they name a shot; the person's own lines keep their words and take the writer's shots
+  assert.deepEqual(checkPlan({ ...PLAN_A, lines: [{ who: 1, shot: 9, text: "x" }] }, input).lines, [{ who: 1, text: "x" }]);
+  const own = storyInput({ talk: "own", lines: [{ who: "m-pip", text: "Told you." }] });
+  assert.deepEqual(checkPlan({ ...PLAN_A, lines: [{ who: 1, shot: 4, text: "changed words" }] }, own).lines, [{ who: 2, text: "Told you.", shot: 4 }]);
+  assert.ok(TECHNIQUES.includes(checkPlan(PLAN_A, storyInput()).joke!.technique));
+});
+
+test("the table read: a clear scene with flat lines gets one punch-up with its joke locked; a punch-up the reader cannot follow is thrown away", async () => {
+  const input = storyInput({ talk: "write" });
+  const withLines = { ...PLAN_A, lines: [{ who: 1, shot: 1, text: "Fort time!" }, { who: 2, shot: 3, text: "That log is round." }] };
+  const clearRead = (o: any = {}) => ({ retell: "ok", problems: [], lines: [{ n: 1, verdict: "keep", note: "" }, { n: 2, verdict: "sharpen", note: "say it funnier" }], lands: true, laugh: "shot 5", idea_kept: true, clear: true, ...o });
+  // punched and kept
+  const a = writerAndReader([withLines, { ...withLines, title: "Fort punched" }], [clearRead(), clearRead({ lines: [] })]);
+  const logs: string[] = [];
+  const p = await writePlan({ env: ENV, log: (l: string) => logs.push(l), fetch: a.fetch } as any, input, U);
+  assert.equal(p.title, "Fort punched"); assert.equal(p.punched, true); assert.equal(p.rewrites, 1);
+  assert.deepEqual(a.asked[1].output_config.format.schema, COLD_SCHEMA);
+  assert.match(a.asked[1].messages[0].content, /1\. the small orange fox cub with a red scarf \(shot 1\) says "Fort time!"/);
+  assert.match(a.asked[2].messages[0].content, /table read marked[\s\S]*Line 2 \("That log is round\."\): sharpen, say it funnier[\s\S]*Keep the joke \(take: Pip stares\) and the ending \(the hat on top\)/);
+  assert.ok(logs.some((l) => /table read: punch-up/.test(l)));
+  // the punch-up broke clarity: the first version is kept
+  const b = writerAndReader([withLines, { ...withLines, title: "Fort broken" }], [clearRead(), { retell: "?", problems: ["Shot 2: why?"], lines: [], lands: true, laugh: "", idea_kept: true, clear: false }]);
+  const q = await writePlan({ env: ENV, log: () => undefined, fetch: b.fetch } as any, input, U);
+  assert.equal(q.title, "Fort"); assert.equal(q.punched, false); assert.equal(q.read!.clear, true);
+  // all keep and the ending lands: no second writing
+  const c = writerAndReader([withLines], [clearRead({ lines: [{ n: 1, verdict: "keep", note: "" }, { n: 2, verdict: "keep", note: "" }] })]);
+  const r = await writePlan({ env: ENV, log: () => undefined, fetch: c.fetch } as any, input, U);
+  assert.equal(c.asked.length, 2); assert.equal(r.rewrites, undefined); assert.deepEqual(r.read!.notes, []);
+  // the ending does not land: a punch-up that may change it
+  const e = writerAndReader([withLines, withLines], [clearRead({ lines: [], lands: false }), clearRead({ lines: [] })]);
+  await writePlan({ env: ENV, log: () => undefined, fetch: e.fetch } as any, input, U);
+  assert.match(e.asked[2].messages[0].content, /The last shot does not land/); assert.doesNotMatch(e.asked[2].messages[0].content, /Keep the joke/);
+  // a failed code check is a clarity fix, even when the reader followed it
+  const f = writerAndReader([{ ...withLines, joke: { technique: "take", gag: "x", laugh_shot: 1 } }, withLines], [clearRead({ lines: [] }), clearRead({ lines: [] })]);
+  const s = await writePlan({ env: ENV, log: () => undefined, fetch: f.fetch } as any, input, U);
+  assert.match(f.asked[2].messages[0].content, /broke a rule: The laugh must land on a cut/); assert.equal(s.punched, false);
+});
+
+test("the voice fix: each line is put inside the shot it is said in, with its speaker's picture and voice", () => {
+  const input = storyInput({ talk: "write" });
+  const plan = checkPlan({ ...PLAN_A, lines: [{ who: 1, shot: 1, text: "Fort time!" }, { who: 1, shot: 2, text: "Watch this!" }, { who: 2, shot: 4, text: "Build behind the rock." }] }, input);
+  const prompt = videoPrompt(input, plan, { voices: [1, 2] });
+  assert.match(prompt, /Shot 1: a The small orange fox cub with a red scarf \(reference picture 1\), in the voice of reference audio 1, says aloud: "Fort time!"\. Shot 2: b The small/);
+  assert.match(prompt, /Shot 4: d The round blue penguin chick with a green bobble hat \(reference picture 2\), in the voice of reference audio 2, says aloud: "Build behind the rock\."\. Shot 5: e/);
+  assert.match(prompt, /Only the lines written in the shots are spoken, each by its own speaker/); assert.doesNotMatch(prompt, /Dialogue, spoken aloud/);
+  // the voices may come in another order: each line names its own speaker's audio
+  assert.match(videoPrompt(input, plan, { voices: [2, 1] }), /chick with a green bobble hat \(reference picture 2\), in the voice of reference audio 1,/);
+  // a plan written before (no shots on its lines) is filmed as before
+  const old = { ...plan, lines: plan.lines!.map(({ who, text }) => ({ who, text })) };
+  assert.match(videoPrompt(input, old, { voices: [1, 2] }), /Dialogue, spoken aloud with exact lip sync/);
+});
+
+test("the pitch room: five ideas pitched, repeats and the last scene's technique dropped, three kept on different techniques; the memory is the show's last scenes", async () => {
+  assert.ok(overlap("Finn builds a snow tower that leans", "Finn's snow tower leans over") >= 0.6);
+  const picked = pickIdeas([
+    { idea: "Finn builds a snow tower that leans toward Pip", technique: "escalation" },
+    { idea: "Finn uses a sled as a shovel and digs himself in", technique: "object_misuse" },
+    { idea: "Pip naps while Finn races the wind", technique: "take" },
+    { idea: "Finn tries to carry three snowballs at once", technique: "escalation" },
+    { idea: "Pip hides a snowman behind Finn who keeps missing it", technique: "irony" },
+  ], ["The Tower: Finn's snow tower leans over"], [{ title: "t", technique: "take" }]);
+  assert.deepEqual(picked.map((p) => p.technique), ["object_misuse", "escalation", "irony"]);
+  assert.ok(!picked.some((p) => /tower/.test(p.idea)));
+  const s1 = scene("j1", EP1, 1, "2026-12-10T01:00:00Z"), s2 = scene("j2", EP1, 2, "2026-12-10T02:00:00Z");
+  (s2.progress.plan as any).joke = { technique: "take", gag: "Pip stares", laugh_shot: 4 }; (s2.progress.plan as any).spine = { want: "w", obstacle: "o", plant: "p", ending: "button", last_beat: "Finn under snow" };
+  const mem = memoryOf(episodesOf([s1, s2]));
+  assert.deepEqual(mem[1], { title: "Title j2", technique: "take", gag: "Pip stares", ending: "Finn under snow" });
+  const s = await storyOf(db({ studio_jobs: [s1, s2] }).sb, U, { id: SHOW, name: "Snow Pals", episode: EP2, scene: 1 });
+  assert.equal(s.memory.length, 2);
+  // the ideas are asked for five, with techniques, and told the memory
+  forgetIdeas();
+  const d = db({ studio_shows: [show()], studio_jobs: [s1, s2] });
+  const a = ask([{ ideas: ["one idea here", "two idea here", "three idea here", "four idea here", "five idea here"].map((idea, i) => ({ idea, technique: TECHNIQUES[i + 1], from: "Finn" })) }]);
+  const out = await nextIdeas(d.sb, { env: ENV, log: () => undefined, fetch: a.fetch } as any, U, await readShow(d.sb, U, SHOW), {});
+  assert.equal(out.ideas.length, 3); assert.equal(out.techniques!.length, 3);
+  assert.match(a.asked[0].messages[0].content, /must not repeat[\s\S]*technique take, gag: Pip stares/);
+  assert.match(a.asked[0].system, /pitch five ideas[\s\S]*different comedy technique/i);
+});

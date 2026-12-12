@@ -25,7 +25,7 @@ import { creditValueFloor, creditsForCost, type PlanLike } from "./studio-pricin
 import { RecastError } from "./studio-recast.js";
 import { formatOf } from "./shorts-formats.js";
 import { command } from "./video-render.js";
-import { CHARACTER_ENDPOINT, CHARACTER_USD, ENGINES, ShortsError, askModel, characterBody, characterPrompt, screenIdea, shortsCredits, type ShortsAspect, type ShortsDeps, type ShortsInput } from "./studio-shorts.js";
+import { CHARACTER_ENDPOINT, CHARACTER_USD, ENGINES, ShortsError, TECHNIQUES, TECHNIQUE_LINES, askModel, characterBody, characterPrompt, memoryText, screenIdea, shortsCredits, type BibleCharacter, type SceneMemory, type ShortsAspect, type ShortsDeps, type ShortsInput, type ShowBible } from "./studio-shorts.js";
 import { ownReferences, ownRows, type OwnDeps } from "./studio-shorts-own.js";
 
 type Env = Record<string, string | undefined>;
@@ -56,7 +56,7 @@ export type CastMember = { id: string; name: string; /** the character alone, in
    *  until written */ personality?: string | null };
 /** A character's voice: the full sample to listen to, and the first few seconds that go to the engine as reference audio. */
 export type CastVoice = { key: string; ref_key: string; seconds: number; /** what it was made from */ describe: string; made_at: string };
-export type Show = { id: string; user_id: string; name: string; look: CartoonLook; cast: CastMember[]; created_at: string; updated_at: string };
+export type Show = { id: string; user_id: string; name: string; look: CartoonLook; cast: CastMember[]; created_at: string; updated_at: string; /** the show bible (absent until written, and on a database without the column) */ bible?: ShowBible | null };
 /** What a scene's job carries about its cast: enough to write it, film it and check it without reading the show again. */
 export type SceneCast = Pick<CastMember, "id" | "name" | "describe" | "asset_id"> & { /** its voice's reference audio (storage key), when it has one */ voice?: string; /** how it acts */ personality?: string };
 export type SceneShow = { id: string; name: string; /** the episode this scene belongs to */ episode: string; /** its number in the episode when it was asked for */ scene: number;
@@ -64,7 +64,18 @@ export type SceneShow = { id: string; name: string; /** the episode this scene b
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const words = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
-const COLS = "id,user_id,name,look,cast,created_at,updated_at";
+const BASE_COLS = "id,user_id,name,look,cast,created_at,updated_at";
+// the bible column came with the full story pipeline (Dec 11 2026); until it exists a show is read without it, so this
+// code may go live before or after its migration
+let bibleColumn = true;
+const COLS = () => (bibleColumn ? `${BASE_COLS},bible` : BASE_COLS);
+/** One read of studio_shows, without the bible when the column is not there yet (Postgres 42703). */
+async function showsRead<T>(run: (cols: string) => PromiseLike<{ data: T; error: any }>): Promise<{ data: T; error: any }> {
+  const r = await run(COLS());
+  if (r.error && bibleColumn && (r.error.code === "42703" || /bible/.test(String(r.error.message ?? "")))) { bibleColumn = false; return run(COLS()); }
+  return r;
+}
+export function forgetBibleColumn() { bibleColumn = true; }
 
 // ---------------------------------------------------------------------------------------------------
 // What the person types, cleaned. Every refusal says what to do instead.
@@ -98,13 +109,13 @@ const room = (cast: CastMember[]) => { if (cast.length >= CARTOON_LIMITS.cast_ma
 // ---------------------------------------------------------------------------------------------------
 export async function readShow(sb: SupabaseClient, u: string, id: unknown): Promise<Show> {
   if (!UUID.test(String(id ?? ""))) throw new ShortsError("show_unknown", "That show could not be found", 404);
-  const r = await sb.from("studio_shows").select(COLS).eq("id", String(id)).eq("user_id", u).eq("state", "live").maybeSingle();
+  const r = await showsRead((cols) => sb.from("studio_shows").select(cols).eq("id", String(id)).eq("user_id", u).eq("state", "live").maybeSingle());
   if (r.error) throw r.error;
   if (!r.data) throw new ShortsError("show_unknown", "That show could not be found", 404);
   return { ...(r.data as any), cast: Array.isArray((r.data as any).cast) ? (r.data as any).cast : [] } as Show;
 }
 async function writeCast(sb: SupabaseClient, show: Show, cast: CastMember[]): Promise<Show> {
-  const r = await sb.from("studio_shows").update({ cast, updated_at: new Date().toISOString() }).eq("id", show.id).eq("user_id", show.user_id).select(COLS).maybeSingle();
+  const r = await showsRead((cols) => sb.from("studio_shows").update({ cast, updated_at: new Date().toISOString() }).eq("id", show.id).eq("user_id", show.user_id).select(cols).maybeSingle());
   if (r.error) throw r.error;
   return { ...show, ...((r.data as any) ?? {}), cast };
 }
@@ -114,7 +125,8 @@ async function writeCast(sb: SupabaseClient, show: Show, cast: CastMember[]): Pr
 // ---------------------------------------------------------------------------------------------------
 export type Scene = { job_id: string; status: string; scene: number; /** its place in the episode */ at: number; title: string | null; caption: string | null; /** what happens in it, shot by shot (the writer's own words) */ shots: string[];
   key: string | null; poster_key: string | null; seconds: number | null; asset_id: string | null; cast: string[]; note: string | null; created_at: string;
-  /** the question it ended on, when it was written to end on one (a cliffhanger inside its episode) */ left_open?: string | null };
+  /** the question it ended on, when it was written to end on one (a cliffhanger inside its episode) */ left_open?: string | null;
+  /** its joke and how it ended, for the series memory (absent on scenes written before the full pipeline) */ technique?: string | null; gag?: string | null; ending?: string | null };
 export type Episode = { id: string; number: number; title: string; summary: string | null; /** the shape of its first scene, which every later scene keeps */ aspect: ShortsAspect; scenes: Scene[]; seconds: number; made: number; making: number; started_at: string };
 const GONE = new Set(["failed", "canceled", "cancelled", "refunded", "deleted"]);
 const showOf = (j: any): SceneShow | null => (j?.options?.shorts?.show?.id ? j.options.shorts.show : null);
@@ -135,7 +147,8 @@ export function episodesOf(jobs: any[]): Episode[] {
       const out = j.status === "done" ? ((j.outputs ?? []) as any[]).find((o) => o?.kind === "video") ?? null : null, plan = j.progress?.plan ?? null;
       return { job_id: j.id, status: String(j.status), scene: k + 1, at, title: out?.title ?? plan?.title ?? null, caption: out?.caption ?? plan?.caption ?? null, shots: Array.isArray(plan?.shots) ? plan.shots.map(String) : [], key: out?.key ?? null, poster_key: out?.poster_key ?? null,
         seconds: out ? Number(out.duration) || null : Number(j.options?.shorts?.seconds) || null, asset_id: out?.asset_id ?? null, cast: ((j.options?.shorts?.cast ?? []) as SceneCast[]).map((c) => c.id), note: j.status === "done" ? null : j.progress?.note ?? null, created_at: String(j.created_at),
-        left_open: plan?.spine?.ending === "cliffhanger" && plan.spine.last_beat ? String(plan.spine.last_beat) : null };
+        left_open: plan?.spine?.ending === "cliffhanger" && plan.spine.last_beat ? String(plan.spine.last_beat) : null,
+        technique: plan?.joke?.technique ? String(plan.joke.technique) : null, gag: plan?.joke?.gag ? String(plan.joke.gag) : null, ending: plan?.spine?.last_beat ? String(plan.spine.last_beat) : null };
     });
     const made = scenes.filter((s) => s.status === "done");
     return { id, number: i + 1, title: made[0]?.title ?? `Episode ${i + 1}`, summary: made[0]?.caption ?? null, aspect: js[0].options?.shorts?.aspect === "16:9" ? "16:9" : "9:16", scenes,
@@ -155,7 +168,12 @@ export async function showJobs(sb: SupabaseClient, u: string, showIds: string[])
  *  that stand before this one (the last of them with how it ends, so this scene can pick up from there); and, for a
  *  scene put before or between others, what comes right after it. `not` is the job being written (a restart must not
  *  read itself). */
-export async function storyOf(sb: SupabaseClient, u: string, show: SceneShow, not: string | null = null): Promise<{ before: string[]; scene: string[]; after: string[] }> {
+/** The series memory: the show's most recent finished scenes, oldest first, with the joke and the ending each used. */
+export function memoryOf(eps: Episode[]): SceneMemory[] {
+  return eps.flatMap((e) => e.scenes.filter((s) => s.status === "done")).sort((a, b) => a.created_at.localeCompare(b.created_at)).slice(-6)
+    .map((s) => ({ title: s.title ?? "a scene", technique: s.technique ?? null, gag: s.gag ?? null, ending: s.ending ?? null }));
+}
+export async function storyOf(sb: SupabaseClient, u: string, show: SceneShow, not: string | null = null): Promise<{ before: string[]; scene: string[]; after: string[]; memory: SceneMemory[] }> {
   const eps = episodesOf((await showJobs(sb, u, [show.id])).filter((j) => j.id !== not));
   // the scene just before keeps how it ends, the scene just after how it opens: the new scene is written to meet both (owner,
   // Dec 10 2026: "when a scene is added it has to blend seamlessly to the scene after it - to look clean and smooth")
@@ -164,7 +182,7 @@ export async function storyOf(sb: SupabaseClient, u: string, show: SceneShow, no
   const mine = (eps.find((e) => e.id === show.episode)?.scenes ?? []).filter((s) => s.status === "done");
   const at = Number.isFinite(Number(show.at)) ? Number(show.at) : Infinity;
   const prior = mine.filter((s) => s.at < at), later = mine.filter((s) => s.at > at);
-  return { before: before.slice(-12), scene: prior.map((s, i) => line(s, i === prior.length - 1)).slice(-6), after: later.slice(0, 2).map((s, i) => line(s, false, i === 0)) };
+  return { before: before.slice(-12), scene: prior.map((s, i) => line(s, i === prior.length - 1)).slice(-6), after: later.slice(0, 2).map((s, i) => line(s, false, i === 0)), memory: memoryOf(eps) };
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -290,11 +308,12 @@ export async function joinOf(sb: SupabaseClient, u: string, show: SceneShow, cas
  *  "start" for before the first; without it the scene goes at the end. A new episode takes the shape asked for; a
  *  scene of an episode takes its episode's (owner: "locked to the original dimensions of the first scene to promote
  *  consistency"). Every picture is read from the library again (one may have been deleted since it joined the cast). */
-export async function sceneOf(sb: SupabaseClient, u: string, raw: any, o: { admin: boolean; env?: Env; /** given: characters without a personality get one first (free; one small ask for the cast) */ d?: ShortsDeps }): Promise<{ format: CartoonLook; cast: SceneCast[]; show: SceneShow; aspect: ShortsAspect; lengths: number[] }> {
+export async function sceneOf(sb: SupabaseClient, u: string, raw: any, o: { admin: boolean; env?: Env; /** given: characters without a personality get one first (free; one small ask for the cast), then the bible's missing parts */ d?: ShortsDeps }): Promise<{ format: CartoonLook; cast: SceneCast[]; show: SceneShow; aspect: ShortsAspect; lengths: number[]; bible: ShowBible | null }> {
   const env = o.env ?? process.env;
   if (!cartoonEnabled(env) || (!cartoonOpen(env) && !o.admin)) throw new ShortsError("cartoon_unknown", "Cartoon Channel Studio is not open yet", 404);
   let show = await readShow(sb, u, raw?.show?.id);
   if (o.d) show = await writePersonalities(sb, { ...o.d, env }, u, show);
+  if (o.d && formatOf(show.look)?.shots === "story") show = await writeBible(sb, { ...o.d, env }, u, show);
   const ids: string[] = [...new Set((Array.isArray(raw?.cast) ? raw.cast : []).map((x: any) => String(typeof x === "string" ? x : x?.id ?? "")).filter(Boolean) as string[])];
   if (!ids.length) throw new ShortsError("scene_cast_empty", show.cast.length ? "Pick who is in this scene" : "Add a character to your show first", 400);
   if (ids.length > CARTOON_LIMITS.scene_cast_max) throw new ShortsError("scene_cast_many", `Up to ${CARTOON_LIMITS.scene_cast_max} characters in one scene for now. Give the others their own scene.`, 400);
@@ -317,28 +336,45 @@ export async function sceneOf(sb: SupabaseClient, u: string, raw: any, o: { admi
       at = next ? (ep.scenes[k].at + next.at) / 2 : ep.scenes[k].at + 1; scene = k + 2;
     } else { at = last.at + 1; scene = ep.scenes.length + 1; }
   } else episode = randomUUID();
-  return { format: show.look, cast: cast.map(({ id, name, describe, asset_id, voice, personality }) => ({ id, name, describe, asset_id, ...(voice?.ref_key ? { voice: voice.ref_key } : {}), ...(personality ? { personality } : {}) })), show: { id: show.id, name: show.name, episode, scene, at }, aspect, lengths: CARTOON_LENGTHS };
+  return { format: show.look, cast: cast.map(({ id, name, describe, asset_id, voice, personality }) => ({ id, name, describe, asset_id, ...(voice?.ref_key ? { voice: voice.ref_key } : {}), ...(personality ? { personality } : {}) })), show: { id: show.id, name: show.name, episode, scene, at }, aspect, lengths: CARTOON_LENGTHS, bible: sceneBible(show, ids) };
 }
 
 // ---------------------------------------------------------------------------------------------------
 // "Magic next": what could happen next, from what already happened
 // ---------------------------------------------------------------------------------------------------
 export const IDEAS_SYSTEM = [
-  "You help someone write their own cartoon show. You are given the show's characters (how each looks and how each acts), what happened in its earlier episodes, and, when a scene is being added, what has happened in that episode so far. You answer with three ideas for what happens next.",
+  "You are the pitch room of someone's own cartoon show. You are given the show's characters (how each looks and how each acts, and the show bible when there is one), what happened in its earlier episodes, what jokes recent scenes used, and, when a scene is being added, what has happened in that episode so far. You pitch five ideas for what happens next; the person is shown the best three.",
   "Each idea is ONE line of at most 150 characters, in plain words, said the way a person would type it, with the characters' names, shaped as a want and what goes wrong: who wants what, BUT what stands in the way (for example \"Finn wants the tallest snow tower ever, but it keeps leaning toward Pip\"). No numbering, no quotes, no camera words.",
   "The trouble comes from who the characters are: the show-off overdoes it, the worrier panics, the calm one is right at the worst moment. The want and the BUT are plain, real-world things a five-year-old understands (no magic unless the show is about magic). Small enough to tell in 15 to 30 seconds: one want, one problem.",
-  "The three ideas go in three different directions, so the person has a real choice.",
+  `Each idea is built on a different comedy technique (or, for an action look, a different kind of big moment), named in \`technique\`: ${TECHNIQUES.map((t) => `${t} (${TECHNIQUE_LINES[t]})`).join("; ")}. \`from\` is whose flaw or want the trouble comes from, by name. Never the technique, the gag or the ending a recent scene used.`,
+  "The five ideas go in five different directions, so the person has a real choice.",
   "For the next SCENE: a NEW problem caused by how the last scene ended (THEREFORE or BUT), not the same problem again and nothing already shown. When the last scene left a question open, the ideas answer it in different ways. If something comes after it, it must lead into that.",
   "For the next EPISODE: a new little story that the earlier episodes have not told, with the same characters; bring back something that worked before (a running gag, a catchphrase) where it fits.",
   "Fit the show's look: a comedy look gets gentle comedy where characters get embarrassed or messy, never hurt; an action look gets drama and action. Always fit for a children's cartoon: nothing frightening, cruel or violent. Only the show's own characters: never a character, name or place from a film, show, book, game or brand.",
 ].join("\n");
-export const IDEAS_SCHEMA = { type: "object", additionalProperties: false, required: ["ideas"], properties: { ideas: { type: "array", items: { type: "string" } } } } as const;
-const ideasKept = new Map<string, { at: number; ideas: string[] }>(), ideasAsked = new Map<string, number[]>();
+export const IDEAS_SCHEMA = { type: "object", additionalProperties: false, required: ["ideas"], properties: { ideas: { type: "array", items: { type: "object", additionalProperties: false, required: ["idea", "technique", "from"],
+  properties: { idea: { type: "string" }, technique: { type: "string", enum: [...TECHNIQUES] }, from: { type: "string" } } } } } } as const;
+const STOP = new Set("the a an and but to of in on at it its is with for his her their they he she wants want gets get up out into from that this so".split(" "));
+const content = (t: string) => new Set(t.toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter((w) => w.length > 2 && !STOP.has(w)));
+/** How alike two lines are, by the words that carry meaning (0 to 1). */
+export function overlap(a: string, b: string): number { const x = content(a), y = content(b); if (!x.size || !y.size) return 0; let k = 0; for (const w of x) if (y.has(w)) k++; return k / Math.min(x.size, y.size); }
+/** The pitch room's cut (STORY_PIPELINE_PLAN step 1): drop an idea that repeats an earlier scene's premise or another
+ *  idea, or uses the technique the last scene used, then keep three, different techniques first. */
+export function pickIdeas(pitched: Array<{ idea: string; technique: string | null }>, earlier: string[], memory: SceneMemory[], n = 3): Array<{ idea: string; technique: string | null }> {
+  const last = memory[memory.length - 1]?.technique ?? null, kept: Array<{ idea: string; technique: string | null }> = [];
+  const fresh = pitched.filter((p) => !earlier.some((e) => overlap(p.idea, e) >= 0.6));
+  const pool = fresh.length >= n ? fresh : pitched;
+  const rank = [...pool].sort((a, b) => Number(!!last && a.technique === last) - Number(!!last && b.technique === last));
+  for (const p of rank) if (kept.length < n && !kept.some((k) => overlap(k.idea, p.idea) >= 0.6) && !kept.some((k) => k.technique && k.technique === p.technique)) kept.push(p);
+  for (const p of rank) if (kept.length < n && !kept.includes(p)) kept.push(p);
+  return kept;
+}
+const ideasKept = new Map<string, { at: number; ideas: string[]; techniques?: Array<string | null> }>(), ideasAsked = new Map<string, number[]>();
 export function forgetIdeas() { ideasKept.clear(); ideasAsked.clear(); }
 /** Three ideas for the next scene of an episode (at the place asked for) or for the next episode. Free for the person;
  *  one small ask of the text model each (kept ten minutes for the same question; `more` asks again). A person may
  *  ask 40 times an hour. */
-export async function nextIdeas(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show, raw: { episode?: unknown; after?: unknown; more?: unknown }, now = Date.now()): Promise<{ ideas: string[]; for: "scene" | "episode" }> {
+export async function nextIdeas(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show, raw: { episode?: unknown; after?: unknown; more?: unknown }, now = Date.now()): Promise<{ ideas: string[]; for: "scene" | "episode"; techniques?: Array<string | null> }> {
   const eps = episodesOf(await showJobs(sb, u, [show.id]));
   const ep = raw?.episode ? eps.find((e) => e.id === String(raw.episode)) ?? null : null;
   if (raw?.episode && !ep) throw new ShortsError("episode_unknown", "That episode could not be found", 404);
@@ -348,7 +384,7 @@ export async function nextIdeas(sb: SupabaseClient, d: ShortsDeps, u: string, sh
   const prior = made.slice(0, k + 1), later = made.slice(k + 1);
   const key = `${u}|${show.id}|${ep?.id ?? "new"}|${after ?? ""}|${made.length}|${eps.length}|${show.cast.map((c) => c.id).join(",")}`;
   const kept = ideasKept.get(key);
-  if (kept && !raw?.more && now - kept.at < 10 * 60_000) return { ideas: kept.ideas, for: ep ? "scene" : "episode" };
+  if (kept && !raw?.more && now - kept.at < 10 * 60_000) return { ideas: kept.ideas, for: ep ? "scene" : "episode", ...(kept.techniques ? { techniques: kept.techniques } : {}) };
   const asked = (ideasAsked.get(u) ?? []).filter((t) => now - t < 3600_000);
   if (asked.length >= 40) throw new ShortsError("ideas_many", "That is a lot of ideas for one hour. Type your own, or ask again later.", 429);
   ideasAsked.set(u, [...asked, now]);
@@ -360,14 +396,20 @@ export async function nextIdeas(sb: SupabaseClient, d: ShortsDeps, u: string, sh
     eps.filter((e) => e.id !== ep?.id && e.made).length ? `Earlier episodes: ${eps.filter((e) => e.id !== ep?.id && e.made).slice(-10).map((e) => `Episode ${e.number}, ${e.scenes.filter((s) => s.status === "done").map(line).join(" Then: ")}`).join(" | ")}` : "No earlier episodes.",
     ep ? (prior.length ? `This episode so far: ${prior.map(line).join(" Then: ")}.${prior[prior.length - 1].shots.length ? ` The last scene's shots: ${prior[prior.length - 1].shots.join(" / ")}` : ""}${prior[prior.length - 1].left_open ? ` It left this open: ${prior[prior.length - 1].left_open}` : ""}` : "This scene will be the first of its episode.") : null,
     ep && later.length ? `What comes right after the new scene: ${later.slice(0, 2).map(line).join(" Then: ")}.` : null,
-    ep ? "Give three ideas for the next SCENE of this episode." : "Give three ideas for the next EPISODE.",
+    show.bible?.logline ? `The show bible: ${show.bible.logline} Tone: ${show.bible.tone} ${show.bible.characters.map((b) => { const c = show.cast.find((m) => m.id === b.id); return c ? `${c.name} wants ${b.want}; flaw: ${b.flaw}; sees the world as ${b.filter}.` : ""; }).join(" ")}${show.bible.banned.length ? ` Never in this show: ${show.bible.banned.join("; ")}.` : ""}` : null,
+    memoryText(memoryOf(eps)),
+    ep ? "Pitch five ideas for the next SCENE of this episode." : "Pitch five ideas for the next EPISODE.",
   ].filter(Boolean).join("\n\n");
   const env = d.env ?? process.env;
-  const out = await askModel(d, { model: env.STUDIO_CARTOON_IDEAS_MODEL || "claude-haiku-5-5", max_tokens: 500, system: IDEAS_SYSTEM, output_config: { format: { type: "json_schema", schema: IDEAS_SCHEMA } }, messages: [{ role: "user", content: message }] }, "cartoon_ideas", u, { attempt_ms: 30_000 });
-  const ideas = (Array.isArray(out?.ideas) ? out.ideas : []).map((x: unknown) => words(String(x ?? "").replace(/^[\s\d.)\-"“”]+|["“”]+$/g, ""), 200)).filter((x: string) => x.length >= 8).slice(0, 3);
+  const out = await askModel(d, { model: env.STUDIO_CARTOON_IDEAS_MODEL || "claude-haiku-5-5", max_tokens: 1500, system: IDEAS_SYSTEM, output_config: { format: { type: "json_schema", schema: IDEAS_SCHEMA } }, messages: [{ role: "user", content: message }] }, "cartoon_ideas", u, { attempt_ms: 45_000 });
+  const clean = (x: unknown) => words(String(x ?? "").replace(/^[\s\d.)\-"“”]+|["“”]+$/g, ""), 200);
+  const pitched = (Array.isArray(out?.ideas) ? out.ideas : []).map((x: any) => (typeof x === "string" ? { idea: clean(x), technique: null } : { idea: clean(x?.idea), technique: (TECHNIQUES as readonly string[]).includes(String(x?.technique)) ? String(x.technique) : null })).filter((x: any) => x.idea.length >= 8);
+  const earlier = eps.flatMap((e) => e.scenes.filter((s) => s.status === "done").map(line)).filter(Boolean);
+  const picked = pickIdeas(pitched, earlier, memoryOf(eps));
+  const ideas = picked.map((p) => p.idea), techniques = picked.map((p) => p.technique);
   if (!ideas.length) throw new ShortsError("ideas_none", "No ideas came back just now. Type your own, or ask again.", 503, true);
-  ideasKept.set(key, { at: now, ideas });
-  return { ideas, for: ep ? "scene" : "episode" };
+  ideasKept.set(key, { at: now, ideas, techniques });
+  return { ideas, for: ep ? "scene" : "episode", techniques };
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -412,6 +454,92 @@ export async function setPersonality(sb: SupabaseClient, show: Show, memberId: s
   if (t.length > PERSONALITY_LIMITS.max) throw new ShortsError("personality_long", `Keep it under ${PERSONALITY_LIMITS.max} characters.`, 400);
   return writeCast(sb, show, show.cast.map((c) => (c.id === m.id ? { ...c, personality: t || null } : c)));
 }
+
+// ---------------------------------------------------------------------------------------------------
+// The show bible (STORY_PIPELINE_PLAN step 0): written once for the person from what they already gave (the show's name,
+// look, cast and personalities), kept on the show, changed by them under "About this show". Characters added later get
+// their part when the next scene is asked for; what the person changed is never written over.
+// ---------------------------------------------------------------------------------------------------
+export const BIBLE_LIMITS = { per_hour: 10, text_max: 400, item_max: 160, list_max: 6 };
+export const BIBLE_WRITER = [
+  "You are the head writer of an original animated show and you write its show bible: the page every episode keeps to. You are given the show's name, its look and its characters (how each looks and, when given, how each acts). Write only what the show needs; plain words a parent would understand.",
+  "For the show: `logline` (one sentence: who the show is about and what keeps happening to them); `world` (where it happens, one or two sentences); `rules` (three to five short rules of how this world works, so stories stay believable, for example \"animals talk, but nothing magic happens\"); `tone` (one sentence: how funny, how gentle, how fast); `relationships` (one or two sentences: how the characters get on, where the friction comes from); `places` (three to five places stories happen); `running_gags` (two or three gags that can come back, each with how often, for example \"at most once an episode\"); `banned` (three to six things that never happen in this show).",
+  "For each character you are asked about (by name): `want` (what it wants most, simply), `flaw` (the flaw that makes trouble, said as behaviour), `fear` (one small thing it is afraid of), `filter` (how it sees the world, its comic point of view, in a few words), `voice` (three short rules for how it talks, for example \"short sentences\", \"asks a lot of questions\"), `samples` (two lines it might say, each seven words or fewer, with no names), `poses` (three poses or faces it is known for, that an animator can draw), `never` (two or three things it never does).",
+  "The characters are opposites: their filters, flaws and ways of talking must clearly contrast, so every scene has friction. Keep each given personality: the bible grows from it, never against it.",
+  "Fit the look: a comedy look gets gentle comedy where characters get embarrassed or messy, never hurt; an action look gets drama and action. Always fit for a children's cartoon: kind at heart, nothing frightening, cruel or violent. Never a real person or any existing character, show, place or brand.",
+].join("\n");
+const S = { type: "string" } as const, L = { type: "array", items: { type: "string" } } as const;
+export const BIBLE_CHARACTER_SCHEMA = { type: "object", additionalProperties: false, required: ["name", "want", "flaw", "fear", "filter", "voice", "samples", "poses", "never"],
+  properties: { name: S, want: S, flaw: S, fear: S, filter: S, voice: L, samples: L, poses: L, never: L } } as const;
+export const BIBLE_SCHEMA = { type: "object", additionalProperties: false, required: ["logline", "world", "rules", "tone", "relationships", "places", "running_gags", "banned", "characters"],
+  properties: { logline: S, world: S, rules: L, tone: S, relationships: S, places: L, running_gags: { type: "array", items: { type: "object", additionalProperties: false, required: ["gag", "every"], properties: { gag: S, every: S } } }, banned: L,
+    characters: { type: "array", items: BIBLE_CHARACTER_SCHEMA } } } as const;
+const bw = (v: unknown, max = BIBLE_LIMITS.text_max) => words(v, max);
+const bl = (v: unknown, n = BIBLE_LIMITS.list_max) => (Array.isArray(v) ? v : []).map((x) => bw(x, BIBLE_LIMITS.item_max)).filter(Boolean).slice(0, n);
+/** One character's part, cleaned; null when a field the writer needs is missing (code check, STORY_PIPELINE_PLAN step 0). */
+export function bibleCharacter(id: string, x: any): BibleCharacter | null {
+  const c: BibleCharacter = { id, want: bw(x?.want), flaw: bw(x?.flaw), fear: bw(x?.fear), filter: bw(x?.filter), voice: bl(x?.voice, 4), samples: bl(x?.samples, 3), poses: bl(x?.poses, 4), never: bl(x?.never, 4) };
+  return c.want && c.flaw && c.filter && c.voice.length ? c : null;
+}
+/** The show's part of a bible, cleaned; `had` fills what is missing. */
+export function bibleShow(x: any, had: ShowBible | null = null): Omit<ShowBible, "characters"> {
+  return { logline: bw(x?.logline) || had?.logline || "", world: bw(x?.world) || had?.world || "", rules: bl(x?.rules).length ? bl(x?.rules) : had?.rules ?? [], tone: bw(x?.tone) || had?.tone || "", relationships: bw(x?.relationships) || had?.relationships || "",
+    places: bl(x?.places).length ? bl(x?.places) : had?.places ?? [], running_gags: (Array.isArray(x?.running_gags) ? x.running_gags : []).map((g: any) => ({ gag: bw(g?.gag, BIBLE_LIMITS.item_max), every: bw(g?.every, 60) || "now and then" })).filter((g: any) => g.gag).slice(0, 4),
+    banned: bl(x?.banned).length ? bl(x?.banned) : had?.banned ?? [] };
+}
+const biblesAsked = new Map<string, number[]>();
+export function forgetBibles() { biblesAsked.clear(); }
+/** The cast members a show's bible has no part for yet. */
+export const bibleMissing = (show: Show) => show.cast.filter((c) => !show.bible?.characters?.some((b) => b.id === c.id));
+/** Writes what the bible is missing: the whole of it the first time, then the part of each character added since. Free
+ *  for the person; a failed ask leaves the show as it was (scenes are written without a bible, as before). */
+export async function writeBible(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show, now = Date.now()): Promise<Show> {
+  const missing = bibleMissing(show), had = show.bible ?? null;
+  if (!show.cast.length || (had?.logline && !missing.length) || !bibleColumn) return show;
+  const asked = (biblesAsked.get(u) ?? []).filter((t) => now - t < 3600_000);
+  if (asked.length >= BIBLE_LIMITS.per_hour) return show;
+  biblesAsked.set(u, [...asked, now]);
+  const env = d.env ?? process.env, f = formatOf(show.look)!;
+  try {
+    const out = await askModel(d, { model: env.STUDIO_CARTOON_BIBLE_MODEL || "claude-sonnet-5-5", max_tokens: 8000, system: BIBLE_WRITER, output_config: { format: { type: "json_schema", schema: BIBLE_SCHEMA } },
+      messages: [{ role: "user", content: [`The show: "${show.name}", in the look "${f.name}" (${f.line})`,
+        `The characters: ${show.cast.map((c) => `${c.name}: ${c.describe}${c.personality ? ` (how ${c.name} acts: ${c.personality})` : ""}`).join("; ")}.`,
+        had?.logline ? `The show's part is written already (keep to it): ${had.logline} ${had.world} Tone: ${had.tone}` : null,
+        had?.characters?.length ? `Characters already in the bible, which the new ones must contrast with: ${had.characters.map((b) => `${show.cast.find((c) => c.id === b.id)?.name ?? "a character"} sees the world as ${b.filter}, flaw: ${b.flaw}`).join("; ")}.` : null,
+        `Write the parts of: ${missing.map((c) => c.name).join(", ")}.`].filter(Boolean).join("\n\n") }] }, "cartoon_bible", u, { attempt_ms: 120_000 });
+    const chars: BibleCharacter[] = [];
+    for (const m of missing) { const x = (Array.isArray(out?.characters) ? out.characters : []).find((y: any) => String(y?.name ?? "").trim().toLowerCase() === m.name.toLowerCase()); const c = x ? bibleCharacter(m.id, x) : null; if (c) chars.push(c); }
+    // the show's part, once written, is kept (the person may have changed it); only the new characters' parts are added
+    const top = had?.logline ? bibleShow(had, had) : bibleShow(out, null);
+    if (!top.logline || !top.world || (missing.length && !chars.length)) throw new Error("the bible came back incomplete");
+    // the person's own words win: the show's part is only filled where it was empty
+    const bible: ShowBible = { ...top, characters: [...(had?.characters ?? []).filter((b) => show.cast.some((c) => c.id === b.id)), ...chars], written_at: new Date(now).toISOString(), ...(had?.edited_at ? { edited_at: had.edited_at } : {}) };
+    return await writeBibleRow(sb, show, bible);
+  } catch (e: any) { (d.log ?? (() => undefined))(`[cartoon] bible not written ${JSON.stringify({ show: show.id, error: String(e?.message ?? e).slice(0, 120) })}`); return show; }
+}
+async function writeBibleRow(sb: SupabaseClient, show: Show, bible: ShowBible): Promise<Show> {
+  const r = await sb.from("studio_shows").update({ bible, updated_at: new Date().toISOString() }).eq("id", show.id).eq("user_id", show.user_id);
+  if (r.error) throw r.error;
+  return { ...show, bible };
+}
+/** The person's changes to the bible: `{ show?: {...}, characters?: [{ id, ...fields }] }`. A field left out is kept; a
+ *  character's part must keep its want, flaw, filter and voice. */
+export async function setBible(sb: SupabaseClient, show: Show, raw: any): Promise<Show> {
+  if (!bibleColumn) throw new ShortsError("bible_off", "About this show cannot be changed just yet. Try again in a moment.", 503, true);
+  const had = show.bible ?? null;
+  if (!had) throw new ShortsError("bible_none", "This show's bible is not written yet. Open the show again in a moment.", 409, true);
+  const top = raw?.show && typeof raw.show === "object" ? bibleShow({ ...had, ...raw.show }, had) : bibleShow(had, had);
+  const characters = had.characters.filter((b) => show.cast.some((c) => c.id === b.id)).map((b) => {
+    const x = (Array.isArray(raw?.characters) ? raw.characters : []).find((y: any) => y?.id === b.id);
+    if (!x) return b;
+    const c = bibleCharacter(b.id, { ...b, ...x });
+    if (!c) throw new ShortsError("bible_character_short", `${show.cast.find((m) => m.id === b.id)?.name ?? "This character"} needs a want, a flaw, how they see the world and how they talk.`, 400);
+    return c;
+  });
+  return writeBibleRow(sb, show, { ...top, characters, written_at: had.written_at, edited_at: new Date().toISOString() });
+}
+/** The bible for one scene: only the characters in it. */
+export const sceneBible = (show: Show, ids: string[]): ShowBible | null => (show.bible?.logline ? { ...show.bible, characters: (show.bible.characters ?? []).filter((b) => ids.includes(b.id)) } : null);
 
 // ---------------------------------------------------------------------------------------------------
 // The cast
@@ -657,7 +785,7 @@ async function viewShow(sb: SupabaseClient, show: Show, jobs: any[]) {
     const { voice: _v, voice_options: _o, ...rest } = c;
     return { ...rest, picture: s?.data?.signedUrl ?? null, gone: !ok, voice, voice_options };
   }));
-  return { id: show.id, name: show.name, look: show.look, cast, episodes: episodesOf(jobs.filter((j) => showOf(j)?.id === show.id)), created_at: show.created_at, updated_at: show.updated_at };
+  return { id: show.id, name: show.name, look: show.look, cast, bible: show.bible ?? null, episodes: episodesOf(jobs.filter((j) => showOf(j)?.id === show.id)), created_at: show.created_at, updated_at: show.updated_at };
 }
 
 export function registerCartoon(app: Express, sbFn: () => SupabaseClient, deps: OwnDeps = {}) {
@@ -680,7 +808,7 @@ export function registerCartoon(app: Express, sbFn: () => SupabaseClient, deps: 
     const u = await gate(req, res); if (!u) return;
     try {
       const sb = sbFn();
-      const r = await sb.from("studio_shows").select(COLS).eq("user_id", u).eq("state", "live").order("updated_at", { ascending: false }).limit(CARTOON_LIMITS.shows_max);
+      const r = await showsRead((cols) => sb.from("studio_shows").select(cols).eq("user_id", u).eq("state", "live").order("updated_at", { ascending: false }).limit(CARTOON_LIMITS.shows_max));
       if (r.error) throw r.error;
       const shows = ((r.data ?? []) as any[]).map((s) => ({ ...s, cast: Array.isArray(s.cast) ? s.cast : [] })) as Show[];
       const jobs = await showJobs(sb, u, shows.map((s) => s.id));
@@ -694,7 +822,7 @@ export function registerCartoon(app: Express, sbFn: () => SupabaseClient, deps: 
       const sb = sbFn(), name = showName(req.body?.name), look = showLook(req.body?.look);
       const n = await sb.from("studio_shows").select("id").eq("user_id", u).eq("state", "live").limit(CARTOON_LIMITS.shows_max + 1);
       if ((n.data ?? []).length >= CARTOON_LIMITS.shows_max) throw new ShortsError("shows_full", `You can keep up to ${CARTOON_LIMITS.shows_max} shows. Delete one to start another.`, 400);
-      const ins = await sb.from("studio_shows").insert({ user_id: u, name, look, cast: [] }).select(COLS).maybeSingle();
+      const ins = await showsRead((cols) => sb.from("studio_shows").insert({ user_id: u, name, look, cast: [] }).select(cols).maybeSingle());
       if (ins.error || !ins.data) throw ins.error ?? new Error("show not made");
       res.status(201).json({ show: await viewShow(sb, { ...(ins.data as any), cast: [] }, []) });
     } catch (e) { fail(res, e, "make"); }
@@ -756,6 +884,17 @@ export function registerCartoon(app: Express, sbFn: () => SupabaseClient, deps: 
     const u = await gate(req, res); if (!u) return;
     try { const sb = sbFn(), show = await makeVoice(sb, { ...deps, env, log }, u, await readShow(sb, u, req.params.id), String(req.params.member), req.body ?? {}); res.json({ show: await viewShow(sb, show, await showJobs(sb, u, [show.id])) }); }
     catch (e) { fail(res, e, "voice"); }
+  });
+  // the show bible: what is missing written (free), or the person's own changes
+  app.post("/api/studio/cartoon/shows/:id/bible", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try { const sb = sbFn(), d = { ...deps, env, log }; let show = await readShow(sb, u, req.params.id); show = await writePersonalities(sb, d, u, show); show = await writeBible(sb, d, u, show); res.json({ show: await viewShow(sb, show, await showJobs(sb, u, [show.id])) }); }
+    catch (e) { fail(res, e, "bible"); }
+  });
+  app.patch("/api/studio/cartoon/shows/:id/bible", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try { const sb = sbFn(), show = await setBible(sb, await readShow(sb, u, req.params.id), req.body ?? {}); res.json({ show: await viewShow(sb, show, await showJobs(sb, u, [show.id])) }); }
+    catch (e) { fail(res, e, "bible"); }
   });
   // how each character acts: written for those without one (free), or the person's own words
   app.post("/api/studio/cartoon/shows/:id/personalities", async (req: any, res: any) => {

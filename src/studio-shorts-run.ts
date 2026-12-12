@@ -30,7 +30,7 @@ import { creditValueFloor, creditsForCost, type PlanLike } from "./studio-pricin
 import { RecastError, billedUsdOf } from "./studio-recast.js";
 import { command } from "./video-render.js";
 import { LABEL_NOTE, formatOf } from "./shorts-formats.js";
-import { CHARACTER_ENDPOINT, CHARACTER_USD, ENGINES, ShortsError, castOf, storyScene, linesVerdict, talking, cameraClockStart, cameraOverlayAss, characterBody, characterPrompt, checkFrames, checkInput, engineRequest, referencesOf, screenIdea, shortsConfig, shortsUsd, speechVerdict, videoPrompt, writePlan,
+import { CHARACTER_ENDPOINT, CHARACTER_USD, ENGINES, ShortsError, castOf, storyScene, linesVerdict, talking, cameraClockStart, cameraOverlayAss, characterBody, characterPrompt, checkFrames, checkInput, engineRequest, referencesOf, screenIdea, shortsConfig, shortsUsd, speechVerdict, videoPrompt, writePlan, type SceneMemory,
   type ShortsCharacter, type ShortsDeps, type ShortsInput, type ShortsPlan, type ShortsVerdict } from "./studio-shorts.js";
 import { ownOpen, ownReferences, signOwn, smallJpeg, type OwnDeps } from "./studio-shorts-own.js";
 import { joinOf, sceneOf, storyOf, warmScene, type SceneJoin } from "./studio-cartoon.js";
@@ -92,7 +92,7 @@ export async function quoteShorts(sb: SupabaseClient, u: string, raw: any, plans
     previous = pj.id; inherited = pj.options.shorts.character;
   }
   const input = checkInput(raw, inherited, scene ? { lengths: scene.lengths } : {});
-  if (scene) { input.cast = scene.cast; input.show = scene.show; if (scene.aspect === "16:9") input.aspect = "16:9"; input.references = scene.cast.map((c) => ({ asset_id: c.asset_id, shows: c.describe })); }
+  if (scene) { input.cast = scene.cast; input.show = scene.show; if (scene.aspect === "16:9") input.aspect = "16:9"; if (scene.bible && storyScene(input)) input.bible = scene.bible; input.references = scene.cast.map((c) => ({ asset_id: c.asset_id, shows: c.describe })); }
   if (input.talk && !scene) { delete input.talk; delete input.lines; } // lines are a show's: an AI Short is made as before
   if (scene && input.talk) {
     if ((input.lines ?? []).some((l) => !scene.cast.some((c) => c.id === l.who))) throw new ShortsError("lines_who", "A line is said by a character who is not in this scene. Add them to the scene, or give the line to someone who is.", 400);
@@ -149,9 +149,9 @@ export async function runShortsJob(sb: SupabaseClient, deps: Deps, job: any, h: 
     }
     let series: string[] = p.series ?? (prev ? [...(prev.progress.series ?? []), prev.progress.plan?.title].filter(Boolean) : []);
     // a show's scene: the earlier episodes, and what this episode's earlier scenes already showed (studio-cartoon.ts)
-    let sceneBefore: string[] = p.scene_before ?? [], sceneAfter: string[] = p.scene_after ?? [];
+    let sceneBefore: string[] = p.scene_before ?? [], sceneAfter: string[] = p.scene_after ?? [], memory: SceneMemory[] = p.memory ?? [];
     if (input.show && !p.plan && !p.series) {
-      try { const s = await storyOf(sb, job.user_id, input.show, job.id); series = s.before; sceneBefore = s.scene; sceneAfter = s.after; }
+      try { const s = await storyOf(sb, job.user_id, input.show, job.id); series = s.before; sceneBefore = s.scene; sceneAfter = s.after; memory = s.memory ?? []; }
       catch (e: any) { log(`[shorts] story so far left out ${JSON.stringify({ job: job.id, show: input.show.id, error: String(e?.message ?? e).slice(0, 160) })}`); }
     }
 
@@ -159,8 +159,8 @@ export async function runShortsJob(sb: SupabaseClient, deps: Deps, job: any, h: 
     let plan: ShortsPlan | null = p.plan ?? null;
     if (!plan) {
       await h.renew({ stage: "write", note: "Writing your Short" });
-      plan = await (deps.write ?? writePlan)(d, input, job.user_id ?? null, series, sceneBefore, sceneAfter);
-      await h.renew({ plan, series, scene_before: sceneBefore, scene_after: sceneAfter });
+      plan = await (deps.write ?? writePlan)(d, input, job.user_id ?? null, series, sceneBefore, sceneAfter, { memory });
+      await h.renew({ plan, series, scene_before: sceneBefore, scene_after: sceneAfter, memory });
     }
 
     // 2. the character picture: an earlier episode's, or drawn once now; its request is kept so a restart does not pay twice

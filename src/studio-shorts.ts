@@ -66,7 +66,16 @@ export type ShortsReference = { asset_id: string; shows: string };
  *  priced (the engine may bill the clip's seconds too), and the library holds no sound files. */
 export const OWN_LIMITS = { max: 6, kinds: ["image"] as const, max_bytes: 25 * 1024 * 1024 };
 export type ShortsInput = { /** a show's scene: its cast and where it belongs */ cast?: ShortsCast[]; show?: ShortsShow; /** absent: upright */ aspect?: ShortsAspect; format: ShortsFormatId; idea: string; seconds: number; speed: ShortsSpeed; character: ShortsCharacter | null; /** the person's own pictures; absent on Shorts made before Dec 10 2026 */ references?: ShortsReference[];
-  /** a show's scene that talks (absent: nobody speaks, as before) */ talk?: "own" | "write"; /** the person's own lines, with talk "own" */ lines?: ShortsLine[] };
+  /** a show's scene that talks (absent: nobody speaks, as before) */ talk?: "own" | "write"; /** the person's own lines, with talk "own" */ lines?: ShortsLine[];
+  /** a show's scene: the show bible, with only this scene's characters (absent on scenes asked for before Dec 11 2026) */ bible?: ShowBible };
+/** The show bible (docs/shorts-studio/STORY_PIPELINE_PLAN.md, step 0; owner, Dec 11 2026: "make sure our cartoon channel
+ *  studio thing has the full pipeline of what makes for solid story telling"). What a writers' room writes once and every
+ *  episode keeps to: the world and its rules, the tone, and per character a want, a flaw, a fear, how it sees the world,
+ *  how it talks and what it never does. Written for the person from what they already gave; they may change any of it. */
+export type BibleCharacter = { /** the cast member's id */ id: string; want: string; flaw: string; fear: string; /** how it sees the world (its comic filter) */ filter: string;
+  /** how it talks: three short rules */ voice: string[]; /** two lines it might say */ samples: string[]; /** poses and faces it is known for */ poses: string[]; /** what it never does */ never: string[] };
+export type ShowBible = { logline: string; world: string; /** how the world works (what can and cannot happen) */ rules: string[]; tone: string; relationships: string; places: string[];
+  /** gags that come back, and how often */ running_gags: Array<{ gag: string; every: string }>; /** never in this show */ banned: string[]; characters: BibleCharacter[]; written_at?: string; edited_at?: string };
 export const referencesOf = (i: Pick<ShortsInput, "references">): ShortsReference[] => i.references ?? [];
 /** A line a show's character says (Cartoon Channel Studio, Dec 11 2026): `who` is the cast member's id. */
 export type ShortsLine = { who: string; text: string };
@@ -220,7 +229,27 @@ export async function screenIdea(d: ShortsDeps, input: ShortsInput, user: string
 // ---------------------------------------------------------------------------------------------------
 /** A show's story scene, planned before its shots (STORY_RULES): what it is about and how it ends. */
 export type ShortsSpine = { want: string; obstacle: string; /** the thing shown early that pays off at the end */ plant: string; ending: "button" | "cliffhanger"; /** the last beat in words: the button, or the question left open */ last_beat: string };
-export type ShortsPlan = { /** a show's story scene: its plan (absent on scenes written before Dec 11 2026 and on AI Shorts) */ spine?: ShortsSpine; /** a show's story scene: what the cold reader made of it */ read?: { clear: boolean; problems: string[]; retell: string }; /** written again after the cold read */ rewrites?: number; /** a show's scene that talks: who says what, in order (`who` is the cast's picture number) */ lines?: Array<{ who: number; text: string }>; title: string; /** a posting caption */ caption: string; shots: string[]; sound: string; /** the sung words (Sing-along) */ lyrics: string; /** camera formats: night or day, and the place shown on our overlay */ night: boolean; place: string;
+/** The comedy toolkit (STORY_PIPELINE_PLAN section 3), best first for three-second shots. */
+export const TECHNIQUES = ["take", "object_misuse", "flaw_gag", "escalation", "misdirection", "reversal", "irony", "rule_of_three", "callback", "understatement"] as const;
+export type Technique = (typeof TECHNIQUES)[number];
+export const TECHNIQUE_LINES: Record<Technique, string> = {
+  take: "the take: a character's big frozen reaction (jaw drops, eyes go wide, stares at the camera) held on its own shot",
+  object_misuse: "object misuse: something used for what it was never meant for, and it goes wrong the way you would expect",
+  flaw_gag: "the flaw gag: a character's own flaw causes exactly the trouble it was trying to avoid",
+  escalation: "escalation: each try bigger than the last, until the biggest goes wrong",
+  misdirection: "misdirection on a cut: one shot makes us expect one thing, the cut shows another",
+  reversal: "reversal: the plan works, on the wrong thing or for the wrong one",
+  irony: "dramatic irony staged big: we see what the character cannot (it is right behind them), and they find out",
+  rule_of_three: "the rule of three: the same thing twice, then the third time it breaks the pattern",
+  callback: "the callback: something from earlier in the scene (or the show) comes back as the punchline",
+  understatement: "understatement: a calm, tiny reaction to something enormous",
+};
+export type ShortsJoke = { technique: Technique; /** the joke in a few words */ gag: string; /** the shot where the laugh lands (the first moment after a cut) */ laugh_shot: number };
+/** Something shown early that the scene uses later. */
+export type ShortsSetup = { setup: string; setup_shot: number; payoff: string; payoff_shot: number };
+export type ShortsPlan = { /** a show's story scene: its plan (absent on scenes written before Dec 11 2026 and on AI Shorts) */ spine?: ShortsSpine; /** a show's story scene: what the cold reader made of it */ read?: ColdRead; /** written again after the cold read */ rewrites?: number;
+  /** a show's story scene: what it sets up and pays off, and its joke (absent before the full pipeline, Dec 11 2026) */ setups?: ShortsSetup[]; joke?: ShortsJoke; /** the second writing was a punch-up of a clear scene, not a clarity fix */ punched?: boolean;
+  /** a show's scene that talks: who says what, in order (`who` is the cast's picture number, `shot` the shot it is said in; absent on scenes written before Dec 11 2026) */ lines?: Array<{ who: number; text: string; shot?: number }>; title: string; /** a posting caption */ caption: string; shots: string[]; sound: string; /** the sung words (Sing-along) */ lyrics: string; /** camera formats: night or day, and the place shown on our overlay */ night: boolean; place: string;
   /** with no format: the look, as one sentence for the engine; absent on plans written before Dec 10 2026 */ look?: string };
 
 export const WRITER_SYSTEM = [
@@ -232,11 +261,11 @@ export const WRITER_SYSTEM = [
   "The person's idea is the story: keep what they asked for, and add only what the format needs to make it work. Every video is its own story; never reuse a storyline.",
   "When the person gives their own pictures, you are told what each one shows. The video model gets the pictures themselves. In every shot call each pictured thing by those same few words, and change nothing about how it looks: it is the person's own pet, product, character or place.",
   "`title` is a short name for the video (no quotes). `caption` is one friendly line for posting it, with no hashtags and no claims. `sound` is what is heard, in a few words. `lyrics` is the sung words when the format has a song, else empty. `night` and `place` are for camera formats: whether it is night, and the camera's place in one or two capital words (BACKYARD, FRONT DOOR, GARAGE); elsewhere false and empty. `look` is asked for only when no format was chosen: one sentence that says how the video looks; with a format leave it empty.",
-  "`lines` is empty unless you are told the characters speak; then it is who says what, in order: `who` is the speaker's picture number, `text` the words they say aloud (never a name of anyone in the words).",
+  "`lines` is empty unless you are told the characters speak; then it is who says what, in order: `who` is the speaker's picture number, `shot` the number of the shot it is said in (the speaker is on screen in that shot), `text` the words they say aloud (never a name of anyone in the words).",
 ].join("\n");
 export const PLAN_SCHEMA = { type: "object", additionalProperties: false, required: ["title", "caption", "shots", "sound", "lyrics", "night", "place", "look", "lines"],
   properties: { title: { type: "string" }, caption: { type: "string" }, shots: { type: "array", items: { type: "string" } }, sound: { type: "string" }, lyrics: { type: "string" }, night: { type: "boolean" }, place: { type: "string" }, look: { type: "string" },
-    lines: { type: "array", items: { type: "object", additionalProperties: false, required: ["who", "text"], properties: { who: { type: "integer" }, text: { type: "string" } } } } } } as const;
+    lines: { type: "array", items: { type: "object", additionalProperties: false, required: ["who", "shot", "text"], properties: { who: { type: "integer" }, shot: { type: "integer" }, text: { type: "string" } } } } } } as const;
 
 // ---------------------------------------------------------------------------------------------------
 // A show's story (owner, Dec 11 2026: "telling the story the right way ... open and closed loops ... addressing a problem,
@@ -262,6 +291,26 @@ export const STORY_RULES = [
   "- Nothing happens off screen: if something gets built, moved, fixed or found, we see it happen; a character who is stuck is seen getting free before it does anything else; no jump to a finished result.",
   "- Characters may be embarrassed, squashed or covered in snow, never hurt, never mean, never sad at the end. End on a laugh or a win.",
 ].join("\n");
+/** What a writers' room adds once a scene is clear: one chosen joke, set up and paid off on screen, landing on a cut
+ *  (STORY_PIPELINE_PLAN section 3; research/STORY_PIPELINE_RESEARCH.md). Only a story look that is a comedy. */
+export const COMEDY_RULES = [
+  "How this scene gets its laugh, after it is clear:",
+  `- Pick ONE joke technique for the laugh and put it in \`joke\`. Best for three-second shots: ${TECHNIQUES.slice(0, 6).map((t) => TECHNIQUE_LINES[t]).join("; ")}. Also possible: ${TECHNIQUES.slice(6).map((t) => TECHNIQUE_LINES[t]).join("; ")}.`,
+  "- The joke comes from who the characters are: a character's flaw or way of seeing the world causes the trouble, the other character's opposite trait makes it worse or points it out.",
+  "- The laugh lands on a cut: `joke.laugh_shot` is the shot whose first moment IS the laugh (the result, the reaction), and the shot before it sets it up. Never a laugh that needs timing inside one long shot.",
+  "- Setups and payoffs: whatever the laugh or the ending uses (a thing, a trait, an earlier mistake) is shown big and clear in an earlier shot. List each in `setups` with the shot that shows it and the shot that uses it.",
+  "- Show the laugh with the body and the face: write poses and faces the video model can draw (freezes mid-step, ears droop, eyes go wide, stares straight at the camera), never a feeling it cannot (\"feels silly\").",
+  "- Not as the main joke: puns, wordplay, a double take, a joke that only works with sound, anything small in the background.",
+].join("\n");
+/** A show bible for the writer, the cast told apart by picture number. */
+export function bibleText(b: ShowBible | undefined, cast: ShortsCast[]): string | null {
+  if (!b) return null;
+  const pic = (id: string) => cast.findIndex((c) => c.id === id) + 1;
+  const chars = b.characters.filter((c) => pic(c.id) > 0).map((c) => `Picture ${pic(c.id)} ("${cast[pic(c.id) - 1].name}"): wants ${c.want}; flaw: ${c.flaw}; fears ${c.fear}; sees the world as ${c.filter}; talks: ${c.voice.join("; ")}${c.samples.length ? ` (for example: ${c.samples.map((s) => `"${s}"`).join(", ")})` : ""}; known poses: ${c.poses.join(", ")}; never: ${c.never.join("; ")}.`);
+  return [`The show bible, which every scene keeps to. ${b.logline}`, `The world: ${b.world}${b.rules.length ? ` How it works: ${b.rules.join("; ")}.` : ""}`, `Tone: ${b.tone}`, b.relationships ? `Together: ${b.relationships}` : null,
+    b.places.length ? `Its places: ${b.places.join("; ")}.` : null, b.running_gags.length ? `Running gags (use one only where it truly fits, and not more often than it says): ${b.running_gags.map((g) => `${g.gag} (${g.every})`).join("; ")}.` : null,
+    b.banned.length ? `Never in this show: ${b.banned.join("; ")}.` : null, chars.length ? `The characters. Each one speaks by its own talk rules and never does what its \"never\" says; its want drives it and its flaw makes the trouble. ${chars.join(" ")}` : null].filter(Boolean).join("\n");
+}
 /** About two-thirds of what could be said: the story must read on mute (research, rule 8). */
 export const storyWords = (seconds: number) => Math.round(seconds * 1.4);
 /** The beats for a story scene of this length, and how it ends: a scene with another after it in its episode cuts on its
@@ -279,11 +328,14 @@ export function beatPlan(seconds: number, cliff: boolean): string {
       : "The ending: the punchline follows from what we saw, then a short reaction hold. No calm afterglow, no goodbye. `spine.ending` is \"button\"."].join(" ");
 }
 /** The writer's form for a show's story scene: the spine first, so the shots are written from it. */
-export const SHOW_PLAN_SCHEMA = { type: "object", additionalProperties: false, required: ["spine", ...PLAN_SCHEMA.required],
+/** In the order a room works: the spine, what is set up and paid off, the joke, then the shots and the lines. */
+export const SHOW_PLAN_SCHEMA = { type: "object", additionalProperties: false, required: ["spine", "setups", "joke", ...PLAN_SCHEMA.required],
   properties: { spine: { type: "object", additionalProperties: false, required: ["want", "obstacle", "plant", "ending", "last_beat"],
     properties: { want: { type: "string" }, obstacle: { type: "string" }, plant: { type: "string" }, ending: { type: "string", enum: ["button", "cliffhanger"] }, last_beat: { type: "string" } } },
+    setups: { type: "array", items: { type: "object", additionalProperties: false, required: ["setup", "setup_shot", "payoff", "payoff_shot"], properties: { setup: { type: "string" }, setup_shot: { type: "integer" }, payoff: { type: "string" }, payoff_shot: { type: "integer" } } } },
+    joke: { type: "object", additionalProperties: false, required: ["technique", "gag", "laugh_shot"], properties: { technique: { type: "string", enum: [...TECHNIQUES] }, gag: { type: "string" }, laugh_shot: { type: "integer" } } },
     ...PLAN_SCHEMA.properties } } as const;
-const SPINE_LINE = "First fill `spine`: `want` (who wants what, as the idea says), `obstacle` (what stands in the way, as the idea says), `plant` (what we see early that the ending comes from), `ending`, and `last_beat` (the last moment in a few words). Then write the shots from it, shot by shot, each caused by the one before.";
+const SPINE_LINE = "Work in this order. First `spine`: `want` (who wants what, as the idea says), `obstacle` (what stands in the way, as the idea says), `plant` (what we see early that the ending comes from), `ending`, and `last_beat` (the last moment in a few words). Then `setups` (each thing shown early and where it is used) and `joke` (the technique, the gag in a few words, and the shot where the laugh lands). Then write the shots from them, shot by shot, each caused by the one before, and last the lines, each in its shot.";
 
 /** What the writer is told for one Short. `before` are the titles of the earlier episodes of this series. */
 /** A scene among others of one episode is one continuous film with them: it is cut straight onto the scene before and the
@@ -298,11 +350,27 @@ export function talkLine(input: ShortsInput): string {
   const cast = castOf(input), pic = (id: string) => cast.findIndex((c) => c.id === id) + 1;
   const where = "Each line is said in a shot where its speaker is on screen and facing the one they talk to; write that shot so it can be said in time. Only the cast speak: no narrator, no one else.";
   if (input.talk === "own") return `The characters speak. Use exactly these lines, word for word and in this order, as \`lines\` (never change, add or drop a word): ${(input.lines ?? []).map((l) => `picture ${pic(l.who)} says "${l.text}"`).join("; ")}. ${where}`;
-  if (storyScene(input)) return `The characters speak: write their \`lines\`, about ${storyWords(input.seconds)} words in all and never more than ${wordBudget(input.seconds)}, most lines seven words or fewer. The lines carry the story for a child: the first line says the goal, a line says the plan before it is tried, and the last line can be the punchline. Every line is in character and fits what the picture shows; no empty exclamation on its own ("Oh no!", "Hooray!"). ${where}`;
+  if (storyScene(input)) return `The characters speak: write their \`lines\`, about ${storyWords(input.seconds)} words in all and never more than ${wordBudget(input.seconds)}, most lines seven words or fewer. The lines carry the story for a child: the first line says the goal, a line says the plan before it is tried, and the last line can be the punchline. Every line is in character (its talk rules, when the bible gives them) and fits what the picture shows; no empty exclamation on its own ("Oh no!", "Hooray!"). Each line's \`shot\` is the shot it is said in, at most two lines in one shot. ${where}`;
   return `The characters speak: write their \`lines\`, at most ${wordBudget(input.seconds)} words in all, in short natural lines a small child can follow, said by the characters of this scene. ${where}`;
 }
-export function writerMessage(input: ShortsInput, before: string[] = [], scene: string[] = [], after: string[] = [], fix: string[] = []): string {
+/** A second writing: what the cold reader could not follow and what the code checks found (a clarity fix), or, for a
+ *  scene that was already clear, the table read's notes on its lines and ending (a punch-up, with the laugh and the ending
+ *  kept as they are). A plain list is a clarity fix (the first writer took one). */
+export type Rewrite = { problems: string[]; notes?: string[]; lock?: { laugh: string; last_beat: string } | null };
+/** What recent scenes of the show used, for the writer and the ideas: jokes and endings not to repeat. */
+export type SceneMemory = { title: string; technique?: string | null; gag?: string | null; ending?: string | null };
+export const memoryText = (m: SceneMemory[]): string | null => (m.length ? `What the show's most recent scenes already used, which this one must not repeat (a different joke technique, a different gag, a different kind of ending): ${m.slice(-6).map((x) => `"${x.title}": ${[x.technique ? `technique ${x.technique.replace(/_/g, " ")}` : null, x.gag ? `gag: ${x.gag}` : null, x.ending ? `ending: ${x.ending}` : null].filter(Boolean).join(", ") || "no notes"}`).join("; ")}.` : null);
+/** Whether a show's look is a comedy (the drama look gets a big moment instead of a laugh). */
+const comedy = (input: Pick<ShortsInput, "format">) => input.format !== "anime";
+export const DRAMA_RULES = [
+  "How this scene lands its big moment, after it is clear:",
+  "- Pick ONE technique for the big moment and put it in `joke` (the gag is the moment in a few words): escalation, reversal, misdirection on a cut, dramatic irony staged big, or the take (a frozen, striking reaction).",
+  "- The big moment lands on a cut (`joke.laugh_shot` is the shot whose first moment it is), set up by the shot before it; whatever it uses is shown big and clear in an earlier shot, listed in `setups`.",
+  "- Show it with the body and the face: poses and faces the video model can draw, never a feeling it cannot.",
+].join("\n");
+export function writerMessage(input: ShortsInput, before: string[] = [], scene: string[] = [], after: string[] = [], again: string[] | Rewrite = [], memory: SceneMemory[] = []): string {
   const f = formatOf(input.format)!, [lo, hi] = shotRange(f, input.seconds);
+  const rw: Rewrite = Array.isArray(again) ? { problems: again } : again;
   // a show's cast are its pictures: the writer is told who they are by name, the person's-own-pictures line is not used
   const cast = castOf(input), own = cast.length ? [] : referencesOf(input), story = storyScene(input);
   return [
@@ -320,8 +388,12 @@ export function writerMessage(input: ShortsInput, before: string[] = [], scene: 
     story ? STORY_RULES : null,
     story && scene.length ? "This scene carries the episode on: its problem is a NEW one caused by how the scene before ended (THEREFORE or BUT), never the same problem again. The hook is that new trouble arriving in the moment the scene before ends." : null,
     story ? beatPlan(input.seconds, after.length > 0) : null,
+    story ? bibleText(input.bible, cast) : null,
+    story ? memoryText(memory) : null,
+    story ? (comedy(input) ? COMEDY_RULES : DRAMA_RULES) : null,
     story ? SPINE_LINE : null,
-    fix.length ? `A first version of this scene was read by a viewer who could not follow it: ${fix.join(" ")} Write it again so every moment has a cause the viewer sees, and the idea's own problem stays the problem.` : null,
+    rw.problems.length ? `A first version of this scene was read by a viewer who could not follow it, or broke a rule: ${rw.problems.join(" ")} Write it again so every moment has a cause the viewer sees, and the idea's own problem stays the problem.` : null,
+    !rw.problems.length && rw.notes?.length ? `A first version of this scene was clear. A table read marked these lines and moments to cut or sharpen: ${rw.notes.join(" ")} Write it again: cut what is not funny, sharpen what is flat, keep everything that already works and keep it just as easy to follow.${rw.lock ? ` Keep the joke (${rw.lock.laugh}) and the ending (${rw.lock.last_beat}) exactly as they are.` : ""}` : null,
     `The person's idea: ${input.idea}`,
   ].filter(Boolean).join("\n\n");
 }
@@ -336,63 +408,112 @@ export function checkPlan(raw: any, input: ShortsInput): ShortsPlan {
   const lyrics = f.speech === "sung" ? words(raw?.lyrics, 400) : "";
   if (f.speech === "sung" && lyrics.split(" ").length < 4) throw new ShortsError("shorts_plan_songless", "The video came back without its song", 502, true);
   // a scene that talks: the person's lines exactly as they wrote them; the writer's within the words that fit
-  let lines: Array<{ who: number; text: string }> = [];
+  let lines: Array<{ who: number; text: string; shot?: number }> = [];
   if (talking(input)) {
-    const cast = castOf(input);
-    if (input.talk === "own") lines = (input.lines ?? []).map((l) => ({ who: cast.findIndex((c) => c.id === l.who) + 1, text: l.text })).filter((l) => l.who > 0);
-    else lines = (Array.isArray(raw?.lines) ? raw.lines : []).map((l: any) => ({ who: Number(l?.who), text: words(l?.text, LINE_LIMITS.line_max) })).filter((l: any) => Number.isInteger(l.who) && l.who >= 1 && l.who <= cast.length && l.text).slice(0, LINE_LIMITS.lines_max);
+    const cast = castOf(input), rawLines: any[] = Array.isArray(raw?.lines) ? raw.lines : [];
+    // the shot each line is said in (the voice fix, STORY_PIPELINE_PLAN section 1): kept only when it is one of the shots
+    const shotOf = (v: unknown) => { const n = Number(v); return Number.isInteger(n) && n >= 1 && n <= shots.length ? { shot: n } : {}; };
+    // the person's own lines are said as written; the writer only says which shot each one is in, in the same order
+    if (input.talk === "own") lines = (input.lines ?? []).map((l, i) => ({ who: cast.findIndex((c) => c.id === l.who) + 1, text: l.text, ...shotOf(rawLines[i]?.shot) })).filter((l) => l.who > 0);
+    else lines = rawLines.map((l: any) => ({ who: Number(l?.who), text: words(l?.text, LINE_LIMITS.line_max), ...shotOf(l?.shot) })).filter((l: any) => Number.isInteger(l.who) && l.who >= 1 && l.who <= cast.length && l.text).slice(0, LINE_LIMITS.lines_max);
     if (!lines.length) throw new ShortsError("shorts_plan_silent", "The scene came back without its lines", 502, true);
     if (input.talk === "write" && lines.reduce((n, l) => n + countWords(l.text), 0) > Math.ceil(wordBudget(input.seconds) * 1.2)) throw new ShortsError("shorts_plan_wordy", "The scene came back with more words than fit", 502, true);
   }
   const sp = storyScene(input) ? raw?.spine : null;
   const spine: ShortsSpine | null = sp && typeof sp === "object" ? { want: words(sp.want, 200), obstacle: words(sp.obstacle, 200), plant: words(sp.plant, 200), ending: sp.ending === "cliffhanger" ? "cliffhanger" : "button", last_beat: words(sp.last_beat, 200) } : null;
-  return { ...(spine ? { spine } : {}), ...(lines.length ? { lines } : {}), title: words(raw?.title, 80).replace(/["“”]/g, "") || (f.kind === "free" ? "Your Short" : f.name), caption: words(raw?.caption, 220), shots, sound: words(raw?.sound, 200) || f.sound, lyrics,
+  // what it sets up and pays off, and its joke: kept as written; whether they hold is storyProblems' to say
+  const n = (v: unknown) => (Number.isInteger(Number(v)) ? Number(v) : 0);
+  const setups: ShortsSetup[] = spine && Array.isArray(raw?.setups) ? raw.setups.slice(0, 6).map((x: any) => ({ setup: words(x?.setup, 200), setup_shot: n(x?.setup_shot), payoff: words(x?.payoff, 200), payoff_shot: n(x?.payoff_shot) })).filter((x: ShortsSetup) => x.setup && x.payoff) : [];
+  const jk = spine ? raw?.joke : null;
+  const joke: ShortsJoke | null = jk && (TECHNIQUES as readonly string[]).includes(String(jk.technique)) ? { technique: jk.technique as Technique, gag: words(jk.gag, 200), laugh_shot: n(jk.laugh_shot) } : null;
+  return { ...(spine ? { spine } : {}), ...(spine ? { setups } : {}), ...(joke ? { joke } : {}), ...(lines.length ? { lines } : {}), title: words(raw?.title, 80).replace(/["“”]/g, "") || (f.kind === "free" ? "Your Short" : f.name), caption: words(raw?.caption, 220), shots, sound: words(raw?.sound, 200) || f.sound, lyrics,
     ...(f.kind === "free" ? { look: words(raw?.look, 240) } : {}),
     night: f.kind === "camera" && raw?.night === true, place: f.overlay ? (words(raw?.place, 24).toUpperCase().replace(/[^A-Z0-9 ]/g, "") || (f.overlay === "doorbell" ? "FRONT DOOR" : "CAM 01")) : "" };
 }
 
-/** The one writer call. */
-export async function writePlan(d: ShortsDeps, input: ShortsInput, user: string | null, before: string[] = [], scene: string[] = [], after: string[] = []): Promise<ShortsPlan> {
-  const env = d.env ?? process.env, log = d.log ?? (() => undefined);
-  // room to think: the writer thinks before it answers and the thinking counts against max_tokens (Dec 11 2026: a story
-  // scene's answer was cut off at 2,000 tokens, all of them thinking; the plain writer was already using 1,699 of 2,000)
-  const write = async (fix: string[] = []) => checkPlan(await askModel(d, { model: env.STUDIO_SHORTS_WRITER_MODEL || "claude-sonnet-5-5", max_tokens: 8000, system: WRITER_SYSTEM,
-    output_config: { format: { type: "json_schema", schema: storyScene(input) ? SHOW_PLAN_SCHEMA : PLAN_SCHEMA } }, messages: [{ role: "user", content: writerMessage(input, before, scene, after, fix) }] }, "shorts_writer", user, { attempt_ms: 90_000 }), input);
-  const plan = await write();
-  if (!storyScene(input)) return plan;
-  // a show's story scene is read cold before it is filmed: when the reader cannot follow it, it is written once more with
-  // what the reader could not follow (a reader that fails leaves the scene as written)
-  const read = await readCold(d, input, plan, user).catch((e: any) => { log(`[shorts] cold read skipped ${JSON.stringify({ error: String(e?.message ?? e).slice(0, 120) })}`); return null; });
-  if (!read || read.clear) return { ...plan, ...(read ? { read } : {}) };
-  log(`[shorts] cold read: not clear, written again ${JSON.stringify({ problems: read.problems.slice(0, 4) })}`);
-  const again = await write(read.problems);
-  const second = await readCold(d, input, again, user).catch(() => null);
-  if (second && !second.clear) log(`[shorts] cold read: still not clear ${JSON.stringify({ problems: second.problems.slice(0, 4) })}`);
-  return { ...again, ...(second ? { read: second } : {}), rewrites: 1 };
+/** The checks a room's script supervisor does, by code (STORY_PIPELINE_PLAN step 2): every payoff set up earlier, the
+ *  laugh on a cut, every line in a shot, no crowded shot, no repeat of the last scene's joke, nothing the bible bans.
+ *  Each problem is one sentence for the second writing. */
+export function storyProblems(plan: ShortsPlan, input: ShortsInput, memory: SceneMemory[] = []): string[] {
+  if (!plan.spine) return [];
+  const n = plan.shots.length, out: string[] = [];
+  for (const x of plan.setups ?? []) {
+    if (x.setup_shot < 1 || x.setup_shot > n || x.payoff_shot < 1 || x.payoff_shot > n) out.push(`The setup "${x.setup}" or its payoff is not in one of the shots.`);
+    else if (x.payoff_shot <= x.setup_shot) out.push(`"${x.payoff}" (shot ${x.payoff_shot}) uses "${x.setup}", which must be shown in an earlier shot.`);
+  }
+  if (!plan.joke) out.push("The scene has no chosen joke: pick one technique and the shot where the laugh lands.");
+  else if (plan.joke.laugh_shot < 2 || plan.joke.laugh_shot > n) out.push(`The laugh must land on a cut, at the start of shot 2 to ${n}, after a shot that sets it up.`);
+  if (talking(input) && input.talk !== "own") {
+    if ((plan.lines ?? []).some((l) => !l.shot)) out.push("Every line must say which shot it is said in.");
+    const per = new Map<number, number>(); for (const l of plan.lines ?? []) if (l.shot) per.set(l.shot, (per.get(l.shot) ?? 0) + 1);
+    for (const [shot, k] of per) if (k > 2) out.push(`Shot ${shot} has ${k} lines: at most two lines in one shot.`);
+  }
+  plan.shots.forEach((x, i) => { if (countWords(x) > 60) out.push(`Shot ${i + 1} has too much in it for three seconds: one clear action, under 60 words.`); });
+  const last = memory[memory.length - 1];
+  if (plan.joke && last?.technique && last.technique === plan.joke.technique) out.push(`The scene before used the same joke technique (${plan.joke.technique.replace(/_/g, " ")}): pick a different one.`);
+  const text = `${plan.shots.join(" ")} ${(plan.lines ?? []).map((l) => l.text).join(" ")}`.toLowerCase();
+  for (const b of input.bible?.banned ?? []) { const w = b.toLowerCase().replace(/[^a-z0-9 ]/g, "").trim(); if (w.length >= 4 && w.split(" ").length <= 3 && text.includes(w)) out.push(`The show bible says never: ${b}.`); }
+  return out.slice(0, 8);
 }
 
-/** The cold reader: someone who sees only the shots and hears only the lines, as a viewer does, retells the scene and
- *  names every moment they could not explain. Then, told the idea, they say whether its problem stayed the problem. */
+/** The one writer call; for a show's story scene, the whole room (STORY_PIPELINE_PLAN section 3): the writer (spine,
+ *  setups, joke, shots, lines), the code checks, the table read, and at most one second writing: a clarity fix when the
+ *  reader could not follow it or a check failed, else a punch-up when the table read marked lines or the ending. A
+ *  punch-up that the second read cannot follow is thrown away (the clear first version is kept). */
+export async function writePlan(d: ShortsDeps, input: ShortsInput, user: string | null, before: string[] = [], scene: string[] = [], after: string[] = [], o: { memory?: SceneMemory[] } = {}): Promise<ShortsPlan> {
+  const env = d.env ?? process.env, log = d.log ?? (() => undefined), memory = o.memory ?? [];
+  // room to think: the writer thinks before it answers and the thinking counts against max_tokens (Dec 11 2026: a story
+  // scene's answer was cut off at 2,000 tokens, all of them thinking; the plain writer was already using 1,699 of 2,000)
+  const write = async (again: Rewrite = { problems: [] }) => checkPlan(await askModel(d, { model: env.STUDIO_SHORTS_WRITER_MODEL || "claude-sonnet-5-5", max_tokens: 10000, system: WRITER_SYSTEM,
+    output_config: { format: { type: "json_schema", schema: storyScene(input) ? SHOW_PLAN_SCHEMA : PLAN_SCHEMA } }, messages: [{ role: "user", content: writerMessage(input, before, scene, after, again, memory) }] }, "shorts_writer", user, { attempt_ms: 120_000 }), input);
+  const plan = await write();
+  if (!storyScene(input)) return plan;
+  const checks = storyProblems(plan, input, memory);
+  // a reader that fails leaves the scene as written (with one clarity fix if a check failed)
+  const read = await readCold(d, input, plan, user).catch((e: any) => { log(`[shorts] cold read skipped ${JSON.stringify({ error: String(e?.message ?? e).slice(0, 120) })}`); return null; });
+  const punch = !!read && read.clear && !checks.length && (read.notes.length > 0 || !read.lands);
+  if (read && read.clear && !checks.length && !punch) return { ...plan, read };
+  if (!read && !checks.length) return plan;
+  const fix = !read || !read.clear || checks.length > 0;
+  log(`[shorts] table read: ${fix ? "fix" : "punch-up"} ${JSON.stringify({ problems: [...(read?.problems ?? []), ...checks].slice(0, 4), notes: (read?.notes ?? []).slice(0, 4) })}`);
+  const again = await write(fix ? { problems: [...(read?.problems ?? []), ...checks], notes: read?.notes ?? [] }
+    : { problems: [], notes: [...read!.notes, ...(read!.lands ? [] : ["The last shot does not land: make the ending a clear, visible punchline."])], lock: plan.joke && plan.spine && read!.lands ? { laugh: `${plan.joke.technique.replace(/_/g, " ")}: ${plan.joke.gag}`, last_beat: plan.spine.last_beat } : null });
+  const second = await readCold(d, input, again, user).catch(() => null);
+  if (!fix && (!second || !second.clear)) { log(`[shorts] punch-up not kept: the second read could not follow it ${JSON.stringify({ problems: second?.problems.slice(0, 4) ?? [] })}`); return { ...plan, read: read!, rewrites: 1, punched: false }; }
+  if (second && !second.clear) log(`[shorts] cold read: still not clear ${JSON.stringify({ problems: second.problems.slice(0, 4) })}`);
+  return { ...again, ...(second ? { read: second } : {}), rewrites: 1, punched: !fix };
+}
+
+/** The table read: someone who sees only the shots and hears only the lines, as a viewer does, retells the scene and
+ *  names every moment they could not explain; then, as a room does, marks each line keep, cut or sharpen and says
+ *  whether the last shot lands. Told the idea, they say whether its problem stayed the problem. */
 export const COLD_READER = [
   "You watch a short cartoon scene for small children. You are given only what a viewer gets: the shots in order (what the picture shows) and the lines the characters say. Nothing else.",
   "First retell it plainly, as you would to a five-year-old: what the main character wants, and for each shot what happens and WHY it happens, naming what on screen or in the lines caused it.",
   "Then list in `problems` every moment a viewer could not explain from what came before it: something that happens for no visible reason, a goal that changes, magic or a coincidence that was never set up, an action whose purpose is not shown or said, a result that appears without being shown happening (a thing finished, moved or fixed off screen), an ending that does not come from what we saw, a setup too small to notice. Write each problem as one short sentence naming the shot. An empty list means it is easy to follow.",
   "Jokes a child gets are not problems: a silly excuse or boast that the picture shows is untrue, an exaggeration, a slapstick fall, a lucky bounce played for a laugh. Ordinary things a child accepts without being shown are not problems either (snow is deep, a drift is there, wind blows). Flag only what would leave a small viewer asking \"what happened?\" or \"why did that happen?\".",
+  "Then the table read, as a comedy writers' room reads a script aloud: for each line (numbered in order) say `keep`, `cut` (it adds nothing, explains what the picture already shows, or slows the laugh) or `sharpen` (right idea, flat words), with a short note for cut and sharpen. Most lines in a good scene are `keep`; do not mark a line just to mark something. `lands` is true when the last shot is a clear payoff a child would laugh or cheer at; `laugh` is where you would laugh, in a few words, or \"nowhere\".",
   "Last, you are told the idea it was written from: `idea_kept` is false if the scene changed or reversed the idea's own problem.",
-  "`clear` is true only when `problems` is empty and `idea_kept` is true.",
+  "`clear` is true only when `problems` is empty and `idea_kept` is true (the table read's marks do not make it unclear).",
 ].join("\n");
-export const COLD_SCHEMA = { type: "object", additionalProperties: false, required: ["retell", "problems", "idea_kept", "clear"],
-  properties: { retell: { type: "string" }, problems: { type: "array", items: { type: "string" } }, idea_kept: { type: "boolean" }, clear: { type: "boolean" } } } as const;
-export type ColdRead = { clear: boolean; problems: string[]; retell: string };
+export const COLD_SCHEMA = { type: "object", additionalProperties: false, required: ["retell", "problems", "lines", "lands", "laugh", "idea_kept", "clear"],
+  properties: { retell: { type: "string" }, problems: { type: "array", items: { type: "string" } },
+    lines: { type: "array", items: { type: "object", additionalProperties: false, required: ["n", "verdict", "note"], properties: { n: { type: "integer" }, verdict: { type: "string", enum: ["keep", "cut", "sharpen"] }, note: { type: "string" } } } },
+    lands: { type: "boolean" }, laugh: { type: "string" }, idea_kept: { type: "boolean" }, clear: { type: "boolean" } } } as const;
+export type ColdRead = { clear: boolean; problems: string[]; retell: string; /** the table read's cut and sharpen marks, one sentence each (absent before Dec 11 2026) */ notes: string[]; /** the last shot lands */ lands: boolean; /** where the reader would laugh */ laugh?: string };
 export async function readCold(d: ShortsDeps, input: ShortsInput, plan: ShortsPlan, user: string | null): Promise<ColdRead> {
   const env = d.env ?? process.env, cast = castOf(input);
-  const who = (n: number) => cast[n - 1] ? `the ${cast[n - 1].describe.split(/\s+/).slice(0, 6).join(" ")}` : "a character";
-  const out = await askModel(d, { model: env.STUDIO_CARTOON_READER_MODEL || "claude-sonnet-5-5", max_tokens: 6000, system: COLD_READER, output_config: { format: { type: "json_schema", schema: COLD_SCHEMA } },
+  // what the character is, as the prompt says it (its description's first clause, without "a")
+  const who = (n: number) => cast[n - 1] ? `the ${cast[n - 1].describe.split(/[,.;]/)[0].trim().replace(/^(a|an|the)\s+/i, "").split(/\s+/).slice(0, 10).join(" ")}` : "a character";
+  const out = await askModel(d, { model: env.STUDIO_CARTOON_READER_MODEL || "claude-sonnet-5-5", max_tokens: 8000, system: COLD_READER, output_config: { format: { type: "json_schema", schema: COLD_SCHEMA } },
     messages: [{ role: "user", content: [`The shots:\n${plan.shots.map((x, i) => `${i + 1}. ${x}`).join("\n")}`,
-      plan.lines?.length ? `The lines, in order: ${plan.lines.map((l) => `${who(l.who)} says "${l.text}"`).join("; ")}` : "Nobody speaks.",
-      `The idea it was written from: ${input.idea}`].join("\n\n") }] }, "shorts_cold_read", user, { attempt_ms: 60_000 });
+      plan.lines?.length ? `The lines, in order:\n${plan.lines.map((l, i) => `${i + 1}. ${who(l.who)}${l.shot ? ` (shot ${l.shot})` : ""} says "${l.text}"`).join("\n")}` : "Nobody speaks.",
+      `The idea it was written from: ${input.idea}`].join("\n\n") }] }, "shorts_cold_read", user, { attempt_ms: 90_000 });
   const problems = (Array.isArray(out?.problems) ? out.problems : []).map((x: unknown) => words(String(x ?? ""), 240)).filter(Boolean).slice(0, 8);
-  return { clear: out?.clear === true && out?.idea_kept === true && problems.length === 0, problems, retell: words(String(out?.retell ?? ""), 1200) };
+  // only the lines that exist, the person's own lines are never marked (they are said as written)
+  const notes = input.talk === "own" ? [] : (Array.isArray(out?.lines) ? out.lines : []).filter((x: any) => (x?.verdict === "cut" || x?.verdict === "sharpen") && plan.lines?.[Number(x?.n) - 1])
+    .map((x: any) => `Line ${x.n} ("${plan.lines![Number(x.n) - 1].text}"): ${x.verdict}${x.note ? `, ${words(x.note, 200)}` : ""}.`).slice(0, 6);
+  return { clear: out?.clear === true && out?.idea_kept === true && problems.length === 0, problems, retell: words(String(out?.retell ?? ""), 1200), notes, lands: out?.lands !== false, ...(out?.laugh ? { laugh: words(String(out.laugh), 200) } : {}) };
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -440,13 +561,21 @@ export function videoPrompt(input: ShortsInput, plan: ShortsPlan, o: { reference
   const who = input.character ? (o.reference
     ? `The main character is exactly the one in the reference picture: ${input.character.describe}. It looks exactly the same in every shot: same face, same clothes, same colours.`
     : `The main character: ${input.character.describe}. It looks exactly the same in every shot: same clothes, same colours.`) : "";
-  const film = many ? `One short story told in ${plan.shots.length} shots with hard cuts between them. ${plan.shots.map((s, i) => `Shot ${i + 1}: ${s}`).join(" ")}`
-    : `One continuous take${f.kind === "camera" && f.overlay ? " and the camera never moves" : ", no cuts"}. ${plan.shots[0]}`;
-  const light = f.kind === "camera" && f.overlay ? (plan.night ? "Night: black-and-white infrared night vision." : "Daytime: slightly washed-out colour.") : "";
+  // the voice fix (STORY_PIPELINE_PLAN section 1): each line inside the shot it is said in, with its speaker's picture and
+  // voice named there. With every line in one block after the shots, the engine guessed whose line was whose, and gave
+  // Pip's only line to Finn's voice when Finn had spoken twice before it (episode 8, Dec 11 2026)
   const talks = !!plan.lines?.length && castOf(input).length > 0;
   const speaker = (n: number) => `the ${(castOf(input)[n - 1]?.describe.split(/[,.;]/)[0] ?? "character").trim().replace(/^(a|an|the)\s+/i, "")} (reference picture ${n})`;
+  const inShots = talks && plan.lines!.every((l) => !!l.shot && l.shot >= 1 && l.shot <= plan.shots.length);
+  const audioOf = (n: number) => (o.voices?.length ? o.voices.indexOf(n) + 1 : 0);
+  const say = (l: { who: number; text: string }) => `${speaker(l.who).replace(/^the/, "The")}${audioOf(l.who) > 0 ? `, in the voice of reference audio ${audioOf(l.who)},` : ""} says aloud: "${l.text}"`;
+  const said = (i: number) => (inShots ? plan.lines!.filter((l) => l.shot === i + 1).map(say).map((x) => ` ${x}.`).join(" Then") : "");
+  const film = many ? `One short story told in ${plan.shots.length} shots with hard cuts between them. ${plan.shots.map((s, i) => `Shot ${i + 1}: ${s}${said(i)}`).join(" ")}`
+    : `One continuous take${f.kind === "camera" && f.overlay ? " and the camera never moves" : ", no cuts"}. ${plan.shots[0]}${said(0)}`;
+  const light = f.kind === "camera" && f.overlay ? (plan.night ? "Night: black-and-white infrared night vision." : "Daytime: slightly washed-out colour.") : "";
   const voices = talks && o.voices?.length ? `Their voices are the reference audio: ${o.voices.map((n, k) => `reference audio ${k + 1} is the voice of reference picture ${n}`).join("; ")}. Each one speaks in exactly that voice, every line.` : "";
-  const dialogue = talks ? `Dialogue, spoken aloud with exact lip sync; only these lines, and nobody else speaks: ${plan.lines!.map((l) => `${speaker(l.who)} says "${l.text}"`).join(" Then ")}.` : "";
+  const dialogue = !talks ? "" : inShots ? "Only the lines written in the shots are spoken, each by its own speaker in that speaker's own voice, with exact lip sync; nobody else speaks."
+    : `Dialogue, spoken aloud with exact lip sync; only these lines, and nobody else speaks: ${plan.lines!.map((l) => `${speaker(l.who)} says "${l.text}"`).join(" Then ")}.`;
   const sound = talks ? `Sound: ${plan.sound}, kept low under the voices.` : f.speech === "sung" ? `Sound: ${plan.sound}, sung by a warm, friendly voice: "${plan.lyrics}"`
     : f.speech === "reaction" ? `Sound: ${plan.sound}. Nobody in the frame speaks.` : f.speech === "free" ? `Sound: ${plan.sound}.` : `Sound: ${plan.sound}. Nobody speaks.`;
   // with no format the look is the writer's sentence, from the person's own words
