@@ -78,7 +78,7 @@ export async function quoteShorts(sb: SupabaseClient, u: string, raw: any, plans
   if (!shortsEnabled(env) || (!shortsOpen(env) && !o.admin)) throw new ShortsError("shorts_unknown", "AI Shorts is not open yet", 404);
   // a scene of a Cartoon Channel Studio show (studio-cartoon.ts): the show gives the look and the cast's pictures, which
   // were looked at when they joined the cast; nothing else of the request's format, character or pictures is used
-  const scene = raw?.show != null ? await sceneOf(sb, u, raw, { admin: o.admin, env }) : null;
+  const scene = raw?.show != null ? await sceneOf(sb, u, raw, { admin: o.admin, env, d: deps }) : null;
   // (the scene's lines go with it: live Dec 11 2026, 01:03 PT, a talking scene's request was rebuilt without them and
   // would have been made silent)
   if (scene) raw = { idea: raw.idea, seconds: raw.seconds, format: scene.format, references: scene.cast.map((c) => c.asset_id), ...(raw.talk != null ? { talk: raw.talk, lines: raw.lines } : {}) };

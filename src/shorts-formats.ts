@@ -30,6 +30,8 @@ export type ShortsFormat = {
    *  person's words ask for (no format: speech is not judged) */ speech: "none" | "sung" | "reaction" | "free";
   /** how the video prompt opens */ look: string;
   /** what the writer is told about this format */ recipe: string;
+  /** what the writer is told instead for a Cartoon Channel show's scene, whose story follows the story rules
+   *  (studio-shorts.ts, STORY_RULES; owner, Dec 11 2026). Absent: the format's own recipe. */ showRecipe?: string;
   /** what the sound should be when the writer gives none */ sound: string;
   /** ideas typed into the empty box, and what "Give me an idea" starts from */ ideas: string[];
 };
@@ -39,6 +41,7 @@ export const SHORTS_FORMATS: ShortsFormat[] = [
     kind: "animated", lengths: [15, 10], shots: "story", characters: true, fast: false, label: "none", overlay: null, speech: "none",
     look: "Feature-film quality 3D animation for young children: glossy, rounded shapes, big expressive eyes, soft warm light, saturated colours.",
     recipe: "A complete tiny story a small child can follow with the sound off: one hero, one helper with a single odd trait, one big harmless threat or problem. The threat is on screen, large, in the very first frame with the hero small. Then the helper arrives, then the rescue or the fix, then a sweet payoff; the last shot answers the first (the same place, the problem turned into something lovely). Calm pace: every shot at least two seconds. Nobody is hurt and nothing is scary for long.",
+    showRecipe: "A gentle comedy scene for all ages in feature-film 3D, with the show's own characters: it must make a child laugh and an adult smile. Big readable faces and bodies, physical comedy, slapstick where nobody is hurt. Every shot at least a second and a half, so each action reads.",
     sound: "playful orchestral music, soft sound effects that match the action, happy giggles",
     ideas: ["A fox cub is building a snowman when a giant snowball rolls down the hill", "A little turtle is late for the beach party and a hermit crab offers a ride", "A baby dragon who can only blow bubbles saves the picnic from the rain"] },
   { id: "sing_along", name: "Sing-along", line: "A bright nursery-style clip with a short original song, every move on the beat.",
@@ -51,6 +54,7 @@ export const SHORTS_FORMATS: ShortsFormat[] = [
     kind: "animated", lengths: [10, 15], shots: "story", characters: true, fast: false, label: "none", overlay: null, speech: "none",
     look: "Hand-drawn 2D Japanese anime: cel shading, bold line work, dramatic lighting, timed key poses.",
     recipe: "One decisive moment, not a whole plot: a wide shot that sets two sides against each other, a close-up of the eyes or the hand, one burst of action with speed lines and a single impact, then the still aftermath that shows who won. Adults or creatures only; no blood, no gore. The hero keeps one unmistakable look (hair, coat, colour) in every shot.",
+    showRecipe: "Drama and action in hand-drawn anime, with the show's own characters: stares, dashes and strikes, tension that tightens with every beat, and a single striking image to end on. Adults or creatures only; no blood, no gore. Each character keeps its unmistakable look (hair, coat, colour) in every shot.",
     sound: "weather or wind, one deep drum hit on the impact, a clean ring of metal",
     ideas: ["A swordswoman with a white braid faces a shadow beast on a rainy rooftop", "A courier on a hoverboard outruns a storm to deliver one letter", "An old chef catches a falling tower of plates without looking up"] },
   { id: "security_camera", name: "Security camera", line: "A fixed camera, an ordinary place, and something that should not be on tape.",

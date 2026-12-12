@@ -50,12 +50,15 @@ export type CastMember = { id: string; name: string; /** the character alone, in
   /** drawn by us from the description (false: the person's own picture) */ drawn: boolean; /** the job that drew it */ job_id?: string | null; added_at: string;
   /** how it sounds: a voice designed from its description, kept so it is the same in every scene (owner, Dec 11 2026:
    *  "consistent voice with each character"); absent until it is made */ voice?: CastVoice | null;
-  /** the other voices made with it, to pick from instead */ voice_options?: CastVoice[] };
+  /** the other voices made with it, to pick from instead */ voice_options?: CastVoice[];
+  /** how it acts: one trait shown by what it does, its running gag, maybe a catchphrase. Written for the whole cast at
+   *  once so the characters are opposites (owner, Dec 11 2026, the story design), or the person's own words; absent
+   *  until written */ personality?: string | null };
 /** A character's voice: the full sample to listen to, and the first few seconds that go to the engine as reference audio. */
 export type CastVoice = { key: string; ref_key: string; seconds: number; /** what it was made from */ describe: string; made_at: string };
 export type Show = { id: string; user_id: string; name: string; look: CartoonLook; cast: CastMember[]; created_at: string; updated_at: string };
 /** What a scene's job carries about its cast: enough to write it, film it and check it without reading the show again. */
-export type SceneCast = Pick<CastMember, "id" | "name" | "describe" | "asset_id"> & { /** its voice's reference audio (storage key), when it has one */ voice?: string };
+export type SceneCast = Pick<CastMember, "id" | "name" | "describe" | "asset_id"> & { /** its voice's reference audio (storage key), when it has one */ voice?: string; /** how it acts */ personality?: string };
 export type SceneShow = { id: string; name: string; /** the episode this scene belongs to */ episode: string; /** its number in the episode when it was asked for */ scene: number;
   /** where it stands in its episode: scenes are read in this order, so one can be put before or between others (absent on the first scenes ever made: their number) */ at?: number };
 
@@ -110,7 +113,8 @@ async function writeCast(sb: SupabaseClient, show: Show, cast: CastMember[]): Pr
 // Episodes, read from the show's jobs
 // ---------------------------------------------------------------------------------------------------
 export type Scene = { job_id: string; status: string; scene: number; /** its place in the episode */ at: number; title: string | null; caption: string | null; /** what happens in it, shot by shot (the writer's own words) */ shots: string[];
-  key: string | null; poster_key: string | null; seconds: number | null; asset_id: string | null; cast: string[]; note: string | null; created_at: string };
+  key: string | null; poster_key: string | null; seconds: number | null; asset_id: string | null; cast: string[]; note: string | null; created_at: string;
+  /** the question it ended on, when it was written to end on one (a cliffhanger inside its episode) */ left_open?: string | null };
 export type Episode = { id: string; number: number; title: string; summary: string | null; /** the shape of its first scene, which every later scene keeps */ aspect: ShortsAspect; scenes: Scene[]; seconds: number; made: number; making: number; started_at: string };
 const GONE = new Set(["failed", "canceled", "cancelled", "refunded", "deleted"]);
 const showOf = (j: any): SceneShow | null => (j?.options?.shorts?.show?.id ? j.options.shorts.show : null);
@@ -130,7 +134,8 @@ export function episodesOf(jobs: any[]): Episode[] {
     const scenes: Scene[] = placed.map(({ j, at }, k) => {
       const out = j.status === "done" ? ((j.outputs ?? []) as any[]).find((o) => o?.kind === "video") ?? null : null, plan = j.progress?.plan ?? null;
       return { job_id: j.id, status: String(j.status), scene: k + 1, at, title: out?.title ?? plan?.title ?? null, caption: out?.caption ?? plan?.caption ?? null, shots: Array.isArray(plan?.shots) ? plan.shots.map(String) : [], key: out?.key ?? null, poster_key: out?.poster_key ?? null,
-        seconds: out ? Number(out.duration) || null : Number(j.options?.shorts?.seconds) || null, asset_id: out?.asset_id ?? null, cast: ((j.options?.shorts?.cast ?? []) as SceneCast[]).map((c) => c.id), note: j.status === "done" ? null : j.progress?.note ?? null, created_at: String(j.created_at) };
+        seconds: out ? Number(out.duration) || null : Number(j.options?.shorts?.seconds) || null, asset_id: out?.asset_id ?? null, cast: ((j.options?.shorts?.cast ?? []) as SceneCast[]).map((c) => c.id), note: j.status === "done" ? null : j.progress?.note ?? null, created_at: String(j.created_at),
+        left_open: plan?.spine?.ending === "cliffhanger" && plan.spine.last_beat ? String(plan.spine.last_beat) : null };
     });
     const made = scenes.filter((s) => s.status === "done");
     return { id, number: i + 1, title: made[0]?.title ?? `Episode ${i + 1}`, summary: made[0]?.caption ?? null, aspect: js[0].options?.shorts?.aspect === "16:9" ? "16:9" : "9:16", scenes,
@@ -154,7 +159,7 @@ export async function storyOf(sb: SupabaseClient, u: string, show: SceneShow, no
   const eps = episodesOf((await showJobs(sb, u, [show.id])).filter((j) => j.id !== not));
   // the scene just before keeps how it ends, the scene just after how it opens: the new scene is written to meet both (owner,
   // Dec 10 2026: "when a scene is added it has to blend seamlessly to the scene after it - to look clean and smooth")
-  const line = (s: Scene, end = false, open = false) => [s.title, s.caption].filter(Boolean).join(": ") + (end && s.shots.length ? ` (It ends: ${s.shots[s.shots.length - 1]})` : "") + (open && s.shots.length ? ` (It opens: ${s.shots[0]})` : "");
+  const line = (s: Scene, end = false, open = false) => [s.title, s.caption].filter(Boolean).join(": ") + (end && s.shots.length ? ` (It ends: ${s.shots[s.shots.length - 1]})` : "") + (end && s.left_open ? ` (It left this open, for this scene to answer: ${s.left_open})` : "") + (open && s.shots.length ? ` (It opens: ${s.shots[0]})` : "");
   const before = eps.filter((e) => e.id !== show.episode && e.made).map((e) => `Episode ${e.number}, ${e.scenes.filter((s) => s.status === "done").map((s) => line(s)).join(" Then: ")}`);
   const mine = (eps.find((e) => e.id === show.episode)?.scenes ?? []).filter((s) => s.status === "done");
   const at = Number.isFinite(Number(show.at)) ? Number(show.at) : Infinity;
@@ -227,7 +232,7 @@ export async function makeVoice(sb: SupabaseClient, d: VoiceDeps, u: string, sho
   const others = show.cast.filter((c) => c.id !== m.id && c.voice?.describe).map((c) => `${c.name}: ${c.voice!.describe}`);
   try {
     const out = await askModel(d, { model: env.STUDIO_CARTOON_IDEAS_MODEL || "claude-haiku-5-5", max_tokens: 600, system: VOICE_WRITER, output_config: { format: { type: "json_schema", schema: VOICE_SCHEMA } },
-      messages: [{ role: "user", content: `The character: ${m.describe}${sounds ? `\nHow the person says it should sound: ${sounds}` : ""}${others.length ? `\nThe voices the show already has, which this one must not sound like: ${others.join(" | ")}` : ""}` }] }, "cartoon_voice", u, { attempt_ms: 30_000 });
+      messages: [{ role: "user", content: `The character: ${m.describe}${m.personality ? `\nHow it acts: ${m.personality}` : ""}${sounds ? `\nHow the person says it should sound: ${sounds}` : ""}${others.length ? `\nThe voices the show already has, which this one must not sound like: ${others.join(" | ")}` : ""}` }] }, "cartoon_voice", u, { attempt_ms: 30_000 });
     const v = String(out?.voice ?? "").replace(/\s+/g, " ").trim(); if (v.length >= 12) written = v.slice(0, 300);
   } catch (e: any) { (d.log ?? (() => undefined))(`[cartoon] voice description not written ${JSON.stringify({ member: m.id, error: String(e?.message ?? e).slice(0, 120) })}`); }
   let made: Array<{ audio: Buffer; seconds: number }> = [], description = "";
@@ -285,10 +290,11 @@ export async function joinOf(sb: SupabaseClient, u: string, show: SceneShow, cas
  *  "start" for before the first; without it the scene goes at the end. A new episode takes the shape asked for; a
  *  scene of an episode takes its episode's (owner: "locked to the original dimensions of the first scene to promote
  *  consistency"). Every picture is read from the library again (one may have been deleted since it joined the cast). */
-export async function sceneOf(sb: SupabaseClient, u: string, raw: any, o: { admin: boolean; env?: Env }): Promise<{ format: CartoonLook; cast: SceneCast[]; show: SceneShow; aspect: ShortsAspect; lengths: number[] }> {
+export async function sceneOf(sb: SupabaseClient, u: string, raw: any, o: { admin: boolean; env?: Env; /** given: characters without a personality get one first (free; one small ask for the cast) */ d?: ShortsDeps }): Promise<{ format: CartoonLook; cast: SceneCast[]; show: SceneShow; aspect: ShortsAspect; lengths: number[] }> {
   const env = o.env ?? process.env;
   if (!cartoonEnabled(env) || (!cartoonOpen(env) && !o.admin)) throw new ShortsError("cartoon_unknown", "Cartoon Channel Studio is not open yet", 404);
-  const show = await readShow(sb, u, raw?.show?.id);
+  let show = await readShow(sb, u, raw?.show?.id);
+  if (o.d) show = await writePersonalities(sb, { ...o.d, env }, u, show);
   const ids: string[] = [...new Set((Array.isArray(raw?.cast) ? raw.cast : []).map((x: any) => String(typeof x === "string" ? x : x?.id ?? "")).filter(Boolean) as string[])];
   if (!ids.length) throw new ShortsError("scene_cast_empty", show.cast.length ? "Pick who is in this scene" : "Add a character to your show first", 400);
   if (ids.length > CARTOON_LIMITS.scene_cast_max) throw new ShortsError("scene_cast_many", `Up to ${CARTOON_LIMITS.scene_cast_max} characters in one scene for now. Give the others their own scene.`, 400);
@@ -311,19 +317,20 @@ export async function sceneOf(sb: SupabaseClient, u: string, raw: any, o: { admi
       at = next ? (ep.scenes[k].at + next.at) / 2 : ep.scenes[k].at + 1; scene = k + 2;
     } else { at = last.at + 1; scene = ep.scenes.length + 1; }
   } else episode = randomUUID();
-  return { format: show.look, cast: cast.map(({ id, name, describe, asset_id, voice }) => ({ id, name, describe, asset_id, ...(voice?.ref_key ? { voice: voice.ref_key } : {}) })), show: { id: show.id, name: show.name, episode, scene, at }, aspect, lengths: CARTOON_LENGTHS };
+  return { format: show.look, cast: cast.map(({ id, name, describe, asset_id, voice, personality }) => ({ id, name, describe, asset_id, ...(voice?.ref_key ? { voice: voice.ref_key } : {}), ...(personality ? { personality } : {}) })), show: { id: show.id, name: show.name, episode, scene, at }, aspect, lengths: CARTOON_LENGTHS };
 }
 
 // ---------------------------------------------------------------------------------------------------
 // "Magic next": what could happen next, from what already happened
 // ---------------------------------------------------------------------------------------------------
 export const IDEAS_SYSTEM = [
-  "You help someone write their own cartoon show. You are given the show's characters, what happened in its earlier episodes, and, when a scene is being added, what has happened in that episode so far. You answer with three ideas for what happens next.",
-  "Each idea is ONE line of at most 150 characters, in plain words, said the way a person would type it: what happens, with the characters' names. No numbering, no quotes, no camera words.",
-  "The three ideas go in three different directions (for example a problem, a surprise, a funny turn), so the person has a real choice.",
-  "For the next SCENE: it carries on directly from where the last scene ended and does not repeat anything already shown. If something comes after it, it must lead into that.",
-  "For the next EPISODE: a new little story that the earlier episodes have not told, with the same characters.",
-  "Gentle and fit for a children's cartoon: nothing frightening, cruel or violent. Only the show's own characters: never a character, name or place from a film, show, book, game or brand.",
+  "You help someone write their own cartoon show. You are given the show's characters (how each looks and how each acts), what happened in its earlier episodes, and, when a scene is being added, what has happened in that episode so far. You answer with three ideas for what happens next.",
+  "Each idea is ONE line of at most 150 characters, in plain words, said the way a person would type it, with the characters' names, shaped as a want and what goes wrong: who wants what, BUT what stands in the way (for example \"Finn wants the tallest snow tower ever, but it keeps leaning toward Pip\"). No numbering, no quotes, no camera words.",
+  "The trouble comes from who the characters are: the show-off overdoes it, the worrier panics, the calm one is right at the worst moment. Small enough to tell in 15 to 30 seconds.",
+  "The three ideas go in three different directions, so the person has a real choice.",
+  "For the next SCENE: a NEW problem caused by how the last scene ended (THEREFORE or BUT), not the same problem again and nothing already shown. When the last scene left a question open, the ideas answer it in different ways. If something comes after it, it must lead into that.",
+  "For the next EPISODE: a new little story that the earlier episodes have not told, with the same characters; bring back something that worked before (a running gag, a catchphrase) where it fits.",
+  "Fit the show's look: a comedy look gets gentle comedy where characters get embarrassed or messy, never hurt; an action look gets drama and action. Always fit for a children's cartoon: nothing frightening, cruel or violent. Only the show's own characters: never a character, name or place from a film, show, book, game or brand.",
 ].join("\n");
 export const IDEAS_SCHEMA = { type: "object", additionalProperties: false, required: ["ideas"], properties: { ideas: { type: "array", items: { type: "string" } } } } as const;
 const ideasKept = new Map<string, { at: number; ideas: string[] }>(), ideasAsked = new Map<string, number[]>();
@@ -349,9 +356,9 @@ export async function nextIdeas(sb: SupabaseClient, d: ShortsDeps, u: string, sh
   const f = formatOf(show.look)!;
   const message = [
     `The show: "${show.name}", in the look "${f.name}" (${f.line})`,
-    `Its characters: ${show.cast.map((c) => `${c.name}, ${c.describe}`).join("; ") || "none yet"}.`,
+    `Its characters: ${show.cast.map((c) => `${c.name}, ${c.describe}${c.personality ? ` (how ${c.name} acts: ${c.personality})` : ""}`).join("; ") || "none yet"}.`,
     eps.filter((e) => e.id !== ep?.id && e.made).length ? `Earlier episodes: ${eps.filter((e) => e.id !== ep?.id && e.made).slice(-10).map((e) => `Episode ${e.number}, ${e.scenes.filter((s) => s.status === "done").map(line).join(" Then: ")}`).join(" | ")}` : "No earlier episodes.",
-    ep ? (prior.length ? `This episode so far: ${prior.map(line).join(" Then: ")}.${prior[prior.length - 1].shots.length ? ` The last scene's shots: ${prior[prior.length - 1].shots.join(" / ")}` : ""}` : "This scene will be the first of its episode.") : null,
+    ep ? (prior.length ? `This episode so far: ${prior.map(line).join(" Then: ")}.${prior[prior.length - 1].shots.length ? ` The last scene's shots: ${prior[prior.length - 1].shots.join(" / ")}` : ""}${prior[prior.length - 1].left_open ? ` It left this open: ${prior[prior.length - 1].left_open}` : ""}` : "This scene will be the first of its episode.") : null,
     ep && later.length ? `What comes right after the new scene: ${later.slice(0, 2).map(line).join(" Then: ")}.` : null,
     ep ? "Give three ideas for the next SCENE of this episode." : "Give three ideas for the next EPISODE.",
   ].filter(Boolean).join("\n\n");
@@ -361,6 +368,48 @@ export async function nextIdeas(sb: SupabaseClient, d: ShortsDeps, u: string, sh
   if (!ideas.length) throw new ShortsError("ideas_none", "No ideas came back just now. Type your own, or ask again.", 503, true);
   ideasKept.set(key, { at: now, ideas });
   return { ideas, for: ep ? "scene" : "episode" };
+}
+
+// ---------------------------------------------------------------------------------------------------
+// How each character acts (owner, Dec 11 2026, the story design: one trait each, the two opposites, a running gag).
+// Written for the whole cast in one small ask, the ones already written kept as they are; free for the person.
+// ---------------------------------------------------------------------------------------------------
+export const PERSONALITY_LIMITS = { min: 8, max: 200, per_hour: 30 };
+export const PERSONALITY_WRITER = [
+  "You give the characters of an original animated show their personalities. For each character you are asked about, write ONE sentence of at most 25 words: its one main trait shown by what it does, the thing it always does (its running gag), and, only if it fits, a catchphrase of at most four words in quotes.",
+  "The characters must be clear opposites of each other, so every scene has friction: the show-off and the deadpan, the worrier and the daredevil, the planner and the one who just jumps in. When some personalities are already given, keep them and make the new ones contrast with them.",
+  "Fit the show's look: a comedy look gets comic traits; an action look (anime) gets dramatic ones. Kind at heart: never mean, cruel or frightening. Never a real person or any existing character, show or brand. Use the character's name.",
+].join("\n");
+export const PERSONALITY_SCHEMA = { type: "object", additionalProperties: false, required: ["characters"], properties: { characters: { type: "array", items: { type: "object", additionalProperties: false, required: ["name", "personality"], properties: { name: { type: "string" }, personality: { type: "string" } } } } } } as const;
+const personalitiesAsked = new Map<string, number[]>();
+export function forgetPersonalities() { personalitiesAsked.clear(); }
+/** Every character without a personality gets one; a failed ask leaves them without (the scene is written as before). */
+export async function writePersonalities(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show, now = Date.now()): Promise<Show> {
+  const missing = show.cast.filter((c) => !c.personality);
+  if (!missing.length) return show;
+  const asked = (personalitiesAsked.get(u) ?? []).filter((t) => now - t < 3600_000);
+  if (asked.length >= PERSONALITY_LIMITS.per_hour) return show;
+  personalitiesAsked.set(u, [...asked, now]);
+  const env = d.env ?? process.env, f = formatOf(show.look)!;
+  try {
+    const out = await askModel(d, { model: env.STUDIO_CARTOON_IDEAS_MODEL || "claude-haiku-5-5", max_tokens: 800, system: PERSONALITY_WRITER, output_config: { format: { type: "json_schema", schema: PERSONALITY_SCHEMA } },
+      messages: [{ role: "user", content: [`The show: "${show.name}", in the look "${f.name}" (${f.line})`,
+        `The characters: ${show.cast.map((c) => `${c.name}: ${c.describe}${c.personality ? ` (personality, keep it: ${c.personality})` : ""}`).join("; ")}.`,
+        `Write the personality of: ${missing.map((c) => c.name).join(", ")}.`].join("\n\n") }] }, "cartoon_personality", u, { attempt_ms: 30_000 });
+    const got = new Map<string, string>();
+    for (const x of Array.isArray(out?.characters) ? out.characters : []) { const t = String(x?.personality ?? "").replace(/\s+/g, " ").trim(); if (t.length >= PERSONALITY_LIMITS.min) got.set(String(x?.name ?? "").trim().toLowerCase(), t.slice(0, PERSONALITY_LIMITS.max)); }
+    if (!missing.some((c) => got.has(c.name.toLowerCase()))) throw new Error("no personality came back");
+    return await writeCast(sb, show, show.cast.map((c) => (!c.personality && got.has(c.name.toLowerCase()) ? { ...c, personality: got.get(c.name.toLowerCase())! } : c)));
+  } catch (e: any) { (d.log ?? (() => undefined))(`[cartoon] personality not written ${JSON.stringify({ show: show.id, error: String(e?.message ?? e).slice(0, 120) })}`); return show; }
+}
+/** The person's own words for how a character acts; empty clears it (it is written again before the next scene). */
+export async function setPersonality(sb: SupabaseClient, show: Show, memberId: string, raw: unknown): Promise<Show> {
+  const m = show.cast.find((c) => c.id === memberId);
+  if (!m) throw new ShortsError("member_unknown", "That character is no longer in your show", 404);
+  const t = String(raw ?? "").replace(/\s+/g, " ").trim();
+  if (t && t.length < PERSONALITY_LIMITS.min) throw new ShortsError("personality_short", "Say a little more about how this character acts.", 400);
+  if (t.length > PERSONALITY_LIMITS.max) throw new ShortsError("personality_long", `Keep it under ${PERSONALITY_LIMITS.max} characters.`, 400);
+  return writeCast(sb, show, show.cast.map((c) => (c.id === m.id ? { ...c, personality: t || null } : c)));
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -703,6 +752,17 @@ export function registerCartoon(app: Express, sbFn: () => SupabaseClient, deps: 
     const u = await gate(req, res); if (!u) return;
     try { const sb = sbFn(), show = await makeVoice(sb, { ...deps, env, log }, u, await readShow(sb, u, req.params.id), String(req.params.member), req.body ?? {}); res.json({ show: await viewShow(sb, show, await showJobs(sb, u, [show.id])) }); }
     catch (e) { fail(res, e, "voice"); }
+  });
+  // how each character acts: written for those without one (free), or the person's own words
+  app.post("/api/studio/cartoon/shows/:id/personalities", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try { const sb = sbFn(), show = await writePersonalities(sb, { ...deps, env, log }, u, await readShow(sb, u, req.params.id)); res.json({ show: await viewShow(sb, show, await showJobs(sb, u, [show.id])) }); }
+    catch (e) { fail(res, e, "personality"); }
+  });
+  app.post("/api/studio/cartoon/shows/:id/cast/:member/personality", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try { const sb = sbFn(), show = await setPersonality(sb, await readShow(sb, u, req.params.id), String(req.params.member), req.body?.text); res.json({ show: await viewShow(sb, show, await showJobs(sb, u, [show.id])) }); }
+    catch (e) { fail(res, e, "personality"); }
   });
   app.post("/api/studio/cartoon/shows/:id/cast/:member/voice/pick", async (req: any, res: any) => {
     const u = await gate(req, res); if (!u) return;

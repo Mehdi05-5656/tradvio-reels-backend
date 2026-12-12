@@ -614,3 +614,78 @@ test("a voice is written to be told apart from the voices the show already has",
   assert.doesNotMatch(asked[0].messages[0].content, /Pip: /, "not told about its own voice");
 });
 
+
+import { forgetPersonalities, setPersonality, writePersonalities } from "../src/studio-cartoon.js";
+import { SHOW_PLAN_SCHEMA, STORY_RULES, beatPlan, storyScene, writePlan } from "../src/studio-shorts.js";
+
+const storyInput = (o: any = {}): ShortsInput => ({ format: "animated_story", idea: "Finn stacks a tall snowball tower to show off", seconds: 15, speed: "standard", character: null,
+  cast: [{ id: "m-fox", name: "Finn", describe: CAST[0].describe, asset_id: FOX, personality: "A show-off who is sure every plan works; always says \"Watch this!\"" }, { id: "m-pip", name: "Pip", describe: CAST[1].describe, asset_id: PIP, personality: "Calm and deadpan, always right at the worst moment." }],
+  show: { id: SHOW, name: "Snow Pals", episode: EP1, scene: 1 }, references: [{ asset_id: FOX, shows: CAST[0].describe }, { asset_id: PIP, shows: CAST[1].describe }], ...o });
+
+test("a show's story scene is written to hold viewers: hook, but/therefore, stacked problems, a planted twist, an ending by its place", () => {
+  const alone = writerMessage(storyInput());
+  assert.ok(storyScene(storyInput()));
+  assert.ok(alone.includes(STORY_RULES));
+  assert.match(alone, /The first frame is the hook[\s\S]*BUT or THEREFORE, never "and then"[\s\S]*Stack the problems[\s\S]*Plant the twist/);
+  assert.match(alone, /0-2 s the hook[\s\S]*13-15 s the button[\s\S]*end on a button[\s\S]*`spine\.ending` is "button"/);
+  assert.match(alone, /First fill `spine`/);
+  // the show's comedy recipe, not the AI Short's calm one
+  assert.match(alone, /A gentle comedy scene for all ages/); assert.doesNotMatch(alone, /Calm pace|sweet payoff/);
+  // how each character acts goes with how it looks
+  assert.match(alone, /Picture 1, "Finn": a small orange fox cub with a red scarf \(how it acts: A show-off/);
+  // a scene with another after it ends on the open question; one that carries on starts a NEW problem
+  const between = writerMessage(storyInput(), [], ["The Tower: Finn builds."], ["The Fall: it falls."]);
+  assert.match(between, /does NOT finish the story[\s\S]*`spine\.ending` is "cliffhanger"/);
+  assert.match(between, /a NEW one caused by how the scene before ended/);
+  assert.match(beatPlan(30, false), /6-12 s the first try, YES BUT; 12-18 s the second try, NO AND/);
+  // lines aim at about two-thirds of what fits, in character, never announcing the plot
+  assert.match(talkLine(storyInput({ talk: "write" })), /about 21 words in all and never more than 33[\s\S]*in character[\s\S]*at least one is a joke[\s\S]*"It works!"/);
+  // AI Shorts and a sing-along show are written as before
+  const plain = writerMessage({ ...storyInput(), cast: undefined, show: undefined } as any);
+  assert.doesNotMatch(plain, /The first frame is the hook|spine/); assert.match(plain, /Calm pace/);
+  assert.equal(storyScene(storyInput({ format: "sing_along" })), false);
+});
+
+test("the story scene's plan is asked for with its spine first, and the spine is kept", async () => {
+  let asked: any = null;
+  const answer = { spine: { want: "the tallest tower", obstacle: "it leans", plant: "Pip sniffles", ending: "button", last_beat: "Pip: Tallest pile ever." }, title: "Tallest Pile", caption: "x", shots: ["a", "b", "c", "d", "e"], sound: "s", lyrics: "", night: false, place: "", look: "", lines: [] };
+  const d: any = { env: ENV, log: () => undefined, fetch: async (_u: string, init: any) => { asked = JSON.parse(init.body); return new Response(JSON.stringify({ content: [{ type: "text", text: JSON.stringify(answer) }], usage: {} }), { status: 200 }); } };
+  const plan = await writePlan(d, storyInput(), U);
+  assert.deepEqual(asked.output_config.format.schema, SHOW_PLAN_SCHEMA); assert.equal(Object.keys(asked.output_config.format.schema.properties)[0], "spine");
+  assert.deepEqual(plan.spine, answer.spine);
+  assert.equal(checkPlan(answer, { ...storyInput(), cast: undefined, show: undefined } as any).spine, undefined, "an AI Short keeps no spine");
+});
+
+test("a scene that ended on an open question hands it to the next scene and to the ideas", async () => {
+  const s1 = scene("j1", EP1, 1, "2026-12-10T01:00:00Z");
+  s1.progress.plan = { ...s1.progress.plan, shots: ["opens", "ends here"], spine: { want: "w", obstacle: "o", plant: "p", ending: "cliffhanger", last_beat: "the tower tips toward Pip" } } as any;
+  const d = db({ studio_jobs: [s1] });
+  const s = await storyOf(d.sb, U, { id: SHOW, name: "Snow Pals", episode: EP1, scene: 2 });
+  assert.match(s.scene[0], /It left this open, for this scene to answer: the tower tips toward Pip/);
+  assert.equal(episodesOf([s1])[0].scenes[0].left_open, "the tower tips toward Pip");
+});
+
+test("each character gets a personality, written for the cast at once and opposite to the ones it has; the person's own words win", async () => {
+  forgetPersonalities();
+  const withPip = CAST.map((m) => (m.id === "m-pip" ? { ...m, personality: "Calm and deadpan, always right at the worst moment." } : m));
+  const d = db({ studio_shows: [show({ cast: withPip })] });
+  const asked: any[] = [];
+  const deps: any = { env: ENV, log: () => undefined, fetch: async (_u: string, init: any) => { asked.push(JSON.parse(init.body)); return new Response(JSON.stringify({ content: [{ type: "text", text: JSON.stringify({ characters: [{ name: "Finn", personality: "A show-off sure every plan works; always says \"Watch this!\"" }, { name: "Pip", personality: "must not replace" }] }) }], usage: {} }), { status: 200 }); } };
+  const s = await writePersonalities(d.sb, deps, U, await readShow(d.sb, U, SHOW));
+  assert.match(asked[0].messages[0].content, /Pip: a round blue penguin chick with a green bobble hat \(personality, keep it: Calm and deadpan/);
+  assert.match(asked[0].messages[0].content, /Write the personality of: Finn\./);
+  assert.match(asked[0].system, /clear opposites/);
+  assert.equal(s.cast[0].personality, "A show-off sure every plan works; always says \"Watch this!\"");
+  assert.equal(s.cast[1].personality, "Calm and deadpan, always right at the worst moment.", "a written one is kept");
+  // nothing more to write: no ask
+  await writePersonalities(d.sb, deps, U, await readShow(d.sb, U, SHOW)); assert.equal(asked.length, 1);
+  // the person's own words; empty clears it; too short is refused with words
+  const own = await setPersonality(d.sb, await readShow(d.sb, U, SHOW), "m-fox", "  Grumpy   but secretly kind ");
+  assert.equal(own.cast[0].personality, "Grumpy but secretly kind");
+  await assert.rejects(setPersonality(d.sb, own, "m-fox", "odd"), (e: any) => e.code === "personality_short");
+  assert.equal((await setPersonality(d.sb, own, "m-fox", "")).cast[0].personality, null);
+  // a failed ask leaves the show as it was, and the scene is written without
+  const bad: any = { env: ENV, log: () => undefined, fetch: async () => new Response("no", { status: 500 }) };
+  const same = await writePersonalities(d.sb, bad, U, await readShow(d.sb, U, SHOW));
+  assert.equal(same.cast[0].personality, null);
+});
