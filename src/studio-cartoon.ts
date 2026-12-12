@@ -476,7 +476,9 @@ export const BIBLE_SCHEMA = { type: "object", additionalProperties: false, requi
   properties: { logline: S, world: S, rules: L, tone: S, relationships: S, places: L, running_gags: { type: "array", items: { type: "object", additionalProperties: false, required: ["gag", "every"], properties: { gag: S, every: S } } }, banned: L,
     characters: { type: "array", items: BIBLE_CHARACTER_SCHEMA } } } as const;
 const bw = (v: unknown, max = BIBLE_LIMITS.text_max) => words(v, max);
-const bl = (v: unknown, n = BIBLE_LIMITS.list_max) => (Array.isArray(v) ? v : []).map((x) => bw(x, BIBLE_LIMITS.item_max)).filter(Boolean).slice(0, n);
+// a list item is a phrase: its closing full stop is taken off, so lists read "a; b." and not "a.; b.." (seen on live,
+// Dec 12 2026: the rules read "Animals talk.. Every story...")
+const bl = (v: unknown, n = BIBLE_LIMITS.list_max) => (Array.isArray(v) ? v : []).map((x) => bw(x, BIBLE_LIMITS.item_max).replace(/[.\s]+$/, "")).filter(Boolean).slice(0, n);
 /** One character's part, cleaned; null when a field the writer needs is missing (code check, STORY_PIPELINE_PLAN step 0). */
 export function bibleCharacter(id: string, x: any): BibleCharacter | null {
   const c: BibleCharacter = { id, want: bw(x?.want), flaw: bw(x?.flaw), fear: bw(x?.fear), filter: bw(x?.filter), voice: bl(x?.voice, 4), samples: bl(x?.samples, 3), poses: bl(x?.poses, 4), never: bl(x?.never, 4) };
