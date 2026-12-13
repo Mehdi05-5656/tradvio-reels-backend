@@ -17,7 +17,7 @@ export const FEATURES: { open: string; name: string; what: string; tools: string
   { open: "live_clips", name: "Live Clips", what: "clips from a Twitch or Kick stream", tools: ["clone8_live_lookup", "clone8_make_live_clips"] },
   { open: "captions", name: "Captions", what: "word-timed captions on a video", tools: ["clone8_make_captions"] },
   { open: "clip_hooks", name: "Viral Hook", what: "an impossible event in the first seconds of a clip", tools: ["clone8_viral_hook_ideas", "clone8_make_viral_hook"] },
-  { open: "splitscreen", name: "Split screen", what: "a clip over a gameplay loop", tools: ["clone8_make_split_screen"] },
+  { open: "splitscreen", name: "Split screen", what: "a clip over a gameplay loop", tools: ["clone8_split_screen_options", "clone8_make_split_screen"] },
   { open: "tiktok_shop", name: "TikTok Shop", what: "shoppable videos from a product link", tools: ["clone8_shop_find", "clone8_make_shop_videos"] },
   { open: "product_ads", name: "Product Ads", what: "a short 'caught on camera' story ad for a product", tools: ["clone8_product_ad_plan", "clone8_make_product_ad"] },
   { open: "clone", name: "Remake", what: "a video that works, remade with the person's own people, products and places", tools: ["clone8_make_remake"] },
