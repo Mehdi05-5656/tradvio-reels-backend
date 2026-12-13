@@ -8,3 +8,4 @@ scripts/__pycache__/
 .venv-learning/
 .lean-build/
 .env.proxy
+.test-build-*/
