@@ -215,7 +215,10 @@ export function toolsEnabled(env: Record<string, string | undefined> = process.e
     product_ads: env.STUDIO_PRODUCT_ADS_OPEN === "true" && shopStudioEnabled(env),
     // Cartoon Channel Studio (studio-cartoon.ts): admins use it while only STUDIO_CARTOON_ENABLED; everyone once STUDIO_CARTOON_OPEN too
     cartoon_on: /^(1|true|yes|on)$/i.test(String(env.STUDIO_CARTOON_ENABLED ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_SHORTS_ENABLED ?? "")),
-    cartoon: /^(1|true|yes|on)$/i.test(String(env.STUDIO_CARTOON_ENABLED ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_SHORTS_ENABLED ?? "")) && /^(1|true|yes|on|open)$/i.test(String(env.STUDIO_CARTOON_OPEN ?? "")) };
+    cartoon: /^(1|true|yes|on)$/i.test(String(env.STUDIO_CARTOON_ENABLED ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_SHORTS_ENABLED ?? "")) && /^(1|true|yes|on|open)$/i.test(String(env.STUDIO_CARTOON_OPEN ?? "")) ,
+    // the Integrations page (app #studio/integrations; docs/api/INTEGRATIONS_PLAN.md section 5): everyone once
+    // STUDIO_INTEGRATIONS_OPEN, and only while the connector's feature tools are open too, since the page promises them
+    integrations: /^(1|true|yes|on)$/i.test(String(env.STUDIO_INTEGRATIONS_OPEN ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_MCP_V2 ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_MCP_V2_OPEN ?? "")) };
 }
 
 // ---------------------------------------------------------------------------------------------------

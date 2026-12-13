@@ -13,7 +13,7 @@ import { SOCIAL_TOOLS } from "../src/studio-mcp-social.js";
 import { chatgptSafe, clientOf, groupsOf, listV2, modelToolsShown, V2_TOOLS } from "../src/studio-mcp-v2.ts";
 import { priceOrStart, refusal } from "../src/mcp-v2/common.ts";
 import { MAKE_TOOLS } from "../src/mcp-v2/make.ts";
-import { connectorStamp } from "../src/studio.ts";
+import { connectorStamp, toolsEnabled } from "../src/studio.ts";
 
 const ON = { STUDIO_MCP_ENABLED: "true", STUDIO_MCP_OPEN: "true", SUPABASE_URL: "https://proj.supabase.co" };
 const TODAY = [...MCP_TOOLS, ...MODEL_TOOLS, ...SKILL_TOOLS, ...SOCIAL_TOOLS].map((t) => t.name);
@@ -163,4 +163,11 @@ test("v2: connector jobs carry the OAuth app and the v2 tool; website jobs carry
   assert.deepEqual(connectorStamp(req({ user_id: "u" }, { "x-clone8-feature": "clone8_make_clips" })), {}, "a website run: the header is ignored");
   assert.deepEqual(connectorStamp(req({ user_id: "u", client_id: "c1" }, { "x-clone8-feature": "clone8_make_clips" })), { via_client: "c1", mcp_feature: "clone8_make_clips" });
   assert.deepEqual(connectorStamp(req({ user_id: "u", client_id: "c1" }, { "x-clone8-feature": "drop table" })), { via_client: "c1" });
+});
+
+test("v2: the Integrations page opens only with its own switch and the feature tools both open", () => {
+  assert.equal(toolsEnabled({}).integrations, false);
+  assert.equal(toolsEnabled({ STUDIO_INTEGRATIONS_OPEN: "true" }).integrations, false, "the page promises tools that are not open");
+  assert.equal(toolsEnabled({ STUDIO_INTEGRATIONS_OPEN: "true", STUDIO_MCP_V2: "true" }).integrations, false);
+  assert.equal(toolsEnabled({ STUDIO_INTEGRATIONS_OPEN: "true", STUDIO_MCP_V2: "true", STUDIO_MCP_V2_OPEN: "true" }).integrations, true);
 });
