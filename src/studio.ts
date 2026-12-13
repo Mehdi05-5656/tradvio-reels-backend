@@ -224,7 +224,11 @@ export function toolsEnabled(env: Record<string, string | undefined> = process.e
     anime: /^(1|true|yes|on)$/i.test(String(env.STUDIO_ANIME_ENABLED ?? "")) && /^(1|true|yes|on|open)$/i.test(String(env.STUDIO_ANIME_OPEN ?? "")),
     // the Integrations page (app #studio/integrations; docs/api/INTEGRATIONS_PLAN.md section 5): everyone once
     // STUDIO_INTEGRATIONS_OPEN, and only while the connector's feature tools are open too, since the page promises them
-    integrations: /^(1|true|yes|on)$/i.test(String(env.STUDIO_INTEGRATIONS_OPEN ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_MCP_V2 ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_MCP_V2_OPEN ?? "")) };
+    integrations: /^(1|true|yes|on)$/i.test(String(env.STUDIO_INTEGRATIONS_OPEN ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_MCP_V2 ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_MCP_V2_OPEN ?? "")),
+    // Clipping Academy (docs/clipping-academy/START_HERE.md): admins see it while only STUDIO_ACADEMY_ENABLED; everyone once _OPEN too.
+    // Text and links only (phase 2): nothing is charged, nothing is sent to a clipping platform.
+    academy_on: /^(1|true|yes|on)$/i.test(String(env.STUDIO_ACADEMY_ENABLED ?? "")),
+    academy: /^(1|true|yes|on)$/i.test(String(env.STUDIO_ACADEMY_ENABLED ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_ACADEMY_OPEN ?? "")) };
 }
 
 // ---------------------------------------------------------------------------------------------------

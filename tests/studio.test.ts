@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import express from "express";
 import { accountAccess, selfAuthenticatedPost } from "../src/account-access.js";
-import { registerStudio, quote, lightCredits, planForPrice, priceIdFor, subscriptionSnapshot, cancelChange, invoiceSubscriptionId, applyStripeEvent, downloadBase, billableSeconds, studioOverview, PLANS, COSTS } from "../src/studio.js";
+import { registerStudio, toolsEnabled, quote, lightCredits, planForPrice, priceIdFor, subscriptionSnapshot, cancelChange, invoiceSubscriptionId, applyStripeEvent, downloadBase, billableSeconds, studioOverview, PLANS, COSTS } from "../src/studio.js";
 
 const ANN = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const ASSET = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
@@ -293,7 +293,7 @@ test("routes: gate, plans, checkout, webhook idempotency, jobs and assets", asyn
   assert.equal((await s.call("POST", "/api/studio/promo", { code: "launch50" }, { "x-test-user": ANN })).body.credits, 50);
   assert.equal((await s.call("POST", "/api/studio/promo", { code: "x" }, { "x-test-user": ANN })).body.error, "invalid_code");
   assert.equal((await s.call("POST", "/api/studio/jobs", { tool: "blueprint_plus", asset_id: ASSET, options: { copies: 2 } }, { "x-test-user": ANN })).body.error, "tool_not_open", "a tool without a worker refuses jobs");
-  assert.deepEqual((await s.call("GET", "/api/studio/plans")).body.tools, { blueprint: true, blueprint_plus: false, recast: true, recast_full: false, swap: true, restyle: true, trend: true, character: true, trendjack: false, instrument: false, assistant: false, clips: false, import: false, captions: false, kage: false, kage_motion: false, story: false, longform: false, story_explainer: false, community: false, motivation: false, stunts: false, story_premium: false, story_styles: false, splitscreen: false, reshoot: false, blueprint_versions: false, live_clips: false, editor: false, editing_studios_on: false, editing_studios: false, tiktok_shop_on: false, tiktok_shop: false, image: false, clone: false, drama: false, clip_hooks_on: false, clip_hooks: false, ugc_on: false, ugc_video: false, shorts_on: false, shorts: false, product_ads_on: false, product_ads: false, cartoon_on: false, cartoon: false, anime_on: false, anime: false, integrations: false });
+  assert.deepEqual((await s.call("GET", "/api/studio/plans")).body.tools, { blueprint: true, blueprint_plus: false, recast: true, recast_full: false, swap: true, restyle: true, trend: true, character: true, trendjack: false, instrument: false, assistant: false, clips: false, import: false, captions: false, kage: false, kage_motion: false, story: false, longform: false, story_explainer: false, community: false, motivation: false, stunts: false, story_premium: false, story_styles: false, splitscreen: false, reshoot: false, blueprint_versions: false, live_clips: false, editor: false, editing_studios_on: false, editing_studios: false, tiktok_shop_on: false, tiktok_shop: false, image: false, clone: false, drama: false, clip_hooks_on: false, clip_hooks: false, ugc_on: false, ugc_video: false, shorts_on: false, shorts: false, product_ads_on: false, product_ads: false, cartoon_on: false, cartoon: false, anime_on: false, anime: false, integrations: false, academy_on: false, academy: false });
   assert.equal((await s.call("POST", "/api/studio/jobs", { tool: "recast", asset_id: ASSET, options: { character: "noah", model: "full" } }, { "x-test-user": ANN })).body.error, "model_not_open", "the full model is closed until measured");
 });
 
@@ -581,4 +581,15 @@ test("a referral code saved on the account at sign-up is applied once, before an
   assert.equal(await applySignupReferral(mk("PP7AFYM6"), "u-ref", { status: "none", referred_by: "x" }), false, "never twice");
   assert.equal(await applySignupReferral(mk("bad code!"), "u-new-2", { status: "none" }), false);
   assert.equal(calls.length, 1);
+});
+
+test("Clipping Academy switches: off by default, admins with _ENABLED, everyone only with both", async () => {
+  const off = toolsEnabled({});
+  assert.equal(off.academy_on, false); assert.equal(off.academy, false);
+  const on = toolsEnabled({ STUDIO_ACADEMY_ENABLED: "true" });
+  assert.equal(on.academy_on, true); assert.equal(on.academy, false);
+  const openOnly = toolsEnabled({ STUDIO_ACADEMY_OPEN: "true" });
+  assert.equal(openOnly.academy_on, false); assert.equal(openOnly.academy, false);
+  const both = toolsEnabled({ STUDIO_ACADEMY_ENABLED: "true", STUDIO_ACADEMY_OPEN: "true" });
+  assert.equal(both.academy_on, true); assert.equal(both.academy, true);
 });
