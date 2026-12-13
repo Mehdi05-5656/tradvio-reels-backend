@@ -134,6 +134,15 @@ export function stripeConfigured(env: Record<string, string | undefined> = proce
 // Which tools accept jobs. A tool opens when its worker is deployed (and, for Recast, when the Higgsfield
 // platform key exists); until then the page is visible but Generate is disabled, so no credits can be
 // reserved for work nothing would run.
+/** Connector runs only (a token issued to an OAuth app): which app (its client id, named by auth.oauth_clients) and which
+ *  connector v2 tool started it, for the admin's counts (docs/api/INTEGRATIONS_PLAN.md §9). Nothing for website runs. */
+export function connectorStamp(req: { auth?: unknown; header(name: string): string | undefined }): { via_client?: string; mcp_feature?: string } {
+  const client = (req.auth as any)?.client_id;
+  if (typeof client !== "string" || !client) return {};
+  const feature = String(req.header("x-clone8-feature") ?? "").trim();
+  return { via_client: client.slice(0, 80), ...(/^clone8_[a-z0-9_]{2,60}$/.test(feature) ? { mcp_feature: feature } : {}) };
+}
+
 export function toolsEnabled(env: Record<string, string | undefined> = process.env) {
   const recast = !!env.HIGGSFIELD_API_KEY && env.STUDIO_RECAST_ENABLED !== "false";
   // The full Genjutsu model stays closed until a paid run has measured what Higgsfield bills for it.
@@ -1512,7 +1521,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       }
       // Blueprint versions: every version's edit plan is written first; the job carries its key (studio-blueprints-routes.ts)
       if (q.tool === "blueprint_versions" && asset) q.options.plan_key = await writePlan(sb, { env, log }, u, asset, q.options as any);
-      const create = () => sb.rpc("studio_create_job", { p_user: u, p_tool: q.tool, p_asset: asset?.id ?? null, p_options: { ...q.options, via: (req.auth as any)?.via === "text" ? "text" : (req.auth as any)?.client_id ? "connector" : "tool" }, p_credits: q.credits });
+      const create = () => sb.rpc("studio_create_job", { p_user: u, p_tool: q.tool, p_asset: asset?.id ?? null, p_options: { ...q.options, via: (req.auth as any)?.via === "text" ? "text" : (req.auth as any)?.client_id ? "connector" : "tool", ...connectorStamp(req) }, p_credits: q.credits });
       const dropCollection = async () => { if (madeCollection && collectionId) await sb.from("studio_collections").delete().eq("id", collectionId).eq("user_id", u); };
       let r = await create();
       // short of credits with auto top-up on: top up, then start the job (once)

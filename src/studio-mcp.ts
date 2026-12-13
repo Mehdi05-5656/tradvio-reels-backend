@@ -22,6 +22,8 @@ import { SOCIAL_TOOLS, runSocialTool } from "./studio-mcp-social.js";
 import { UGC_TOOLS, runUgcTool } from "./studio-mcp-ugc.js";
 import { ugcEnabled, ugcOpen } from "./studio-ugc.js";
 import { skillsSharedWith } from "./studio-ugc-skills.js";
+import { chatgptSafe, clientOf, groupsOf, listV2, modelToolsShown, runV2, v2Enabled, v2Open } from "./studio-mcp-v2.js";
+import type { Ctx, Group } from "./mcp-v2/common.js";
 
 type Env = Record<string, string | undefined>;
 export const mcpEnabled = (env: Env = process.env) => env.STUDIO_MCP_ENABLED === "true";
@@ -35,7 +37,7 @@ export const MCP_PATH = "/api/studio/mcp";
 const APP_URL = "https://app.clone8.io";
 
 /** A call to one of the Studio's own routes, as the person. */
-export type StudioCall = (method: "GET" | "POST", path: string, body?: unknown, o?: { timeoutMs?: number }) => Promise<{ status: number; json: any }>;
+export type StudioCall = (method: "GET" | "POST", path: string, body?: unknown, o?: { timeoutMs?: number; headers?: Record<string, string> }) => Promise<{ status: number; json: any }>;
 
 const STORY_SECONDS = [30, 50] as const;
 // Block Town (the blocky story style, studio-stories.ts): its own lengths; always Signature
@@ -49,6 +51,9 @@ const MOTIVATION_SECONDS = [30, 45, 60, 90] as const;
 const FILM_MINUTES = [2, 5, 10] as const;
 const FILM_KINDS = { auto: "auto", "true story": "true", "what if": "speculative", fiction: "fiction" } as const;
 const FILM_FEELS = ["auto", "true-crime", "horror", "mystery", "wonder", "history", "comedy", "thriller", "drama"] as const;
+
+/** The raw-model tools (plan §0 finding 1): hidden from customers when STUDIO_MCP_MODEL_TOOLS=admins. Presets stay. */
+const RAW_MODEL_TOOLS = new Set(["clone8_models", "clone8_model", "clone8_generate"]);
 
 /** What the chat's AI sees: names, what each does, what it costs, and that starting one spends credits. */
 export const MCP_TOOLS = [
@@ -243,11 +248,20 @@ export async function runTool(name: string, a: any, call: StudioCall): Promise<R
 /** The MCP server for one request, acting as one person. */
 /** `base`: the connector's own public address (where its logo is served). */
 /** `ugc`: this person can use UGC Skills (admins until it opens), so its tools are listed and run for them. */
-export function mcpServer(call: StudioCall, o: { base: string; byo?: boolean; ugc?: boolean } = { base: "https://mcp.clone8.io" }) {
+/** `models`: the raw-model tools are listed and run (STUDIO_MCP_MODEL_TOOLS; default yes). `v2`: the feature tools
+ *  (studio-mcp-v2.ts), with `admin` (lists features before they open), `groups` (?tools=) and `client` (?client=). */
+export function mcpServer(call: StudioCall, o: { base: string; byo?: boolean; ugc?: boolean; models?: boolean; v2?: boolean; admin?: boolean; groups?: Set<Group>; client?: Ctx["client"] } = { base: "https://mcp.clone8.io" }) {
+  const models = o.models !== false, ctx: Ctx = { client: o.client ?? "claude" };
   const server = new Server({ name: "clone8", title: "Clone8", version: "1.0.0", websiteUrl: "https://clone8.io", icons: [{ src: `${o.base}/icon.png`, mimeType: "image/png", sizes: ["512x512"] }, { src: `${o.base}/favicon-64.png`, mimeType: "image/png", sizes: ["64x64"] }] } as any, { capabilities: { tools: {} }, instructions: "Clone8 makes short videos and long films from an idea, and runs every top video, picture and sound model (clone8_models, clone8_generate) and ready-made presets (clone8_presets, clone8_run_preset); media comes from the person's library (clone8_library) or a public link (clone8_add_media). Skills are ready-made recipes run by their command, e.g. /product-ad (clone8_skills, clone8_skill); when the person names one, read it with clone8_skill and follow its steps; save a recipe as their own skill only when they ask (clone8_save_skill). Finished videos can be posted to the person's linked accounts (clone8_accounts, clone8_post): show them exactly what will be posted where and when, and post only after their yes. Always give the person the price (clone8_quote, or a make tool without confirm) and wait for their agreement before calling a make tool with confirm: true. Then follow the job with clone8_job and give them the link." });
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...MCP_TOOLS, ...MODEL_TOOLS, ...SKILL_TOOLS, ...SOCIAL_TOOLS, ...(o.byo ? BYO_MCP_TOOLS : []), ...(o.ugc ? UGC_TOOLS : [])] as any }));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...MCP_TOOLS, ...(models ? MODEL_TOOLS : MODEL_TOOLS.filter((t) => !RAW_MODEL_TOOLS.has(t.name))), ...SKILL_TOOLS, ...SOCIAL_TOOLS, ...(o.byo ? BYO_MCP_TOOLS : []), ...(o.ugc ? UGC_TOOLS : []), ...(o.v2 && o.groups ? await listV2(call, { admin: !!o.admin, groups: o.groups }) : [])] as any }));
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
-    try { const args = req.params.arguments ?? {}; return ((await runModelTool(req.params.name, args, call)) ?? (await runSkillTool(req.params.name, args, call)) ?? (await runSocialTool(req.params.name, args, call)) ?? (o.ugc ? await runUgcTool(req.params.name, args, call) : null) ?? (await runTool(req.params.name, args, call))) as any; }
+    try {
+      const args = req.params.arguments ?? {};
+      if (!models && RAW_MODEL_TOOLS.has(req.params.name)) return err(`No tool called ${req.params.name}`) as any;
+      const v2 = o.v2 && o.groups ? await runV2(req.params.name, args, call, ctx, o.groups) : null;
+      const out = v2 ?? ((await runModelTool(req.params.name, args, call)) ?? (await runSkillTool(req.params.name, args, call)) ?? (await runSocialTool(req.params.name, args, call)) ?? (o.ugc ? await runUgcTool(req.params.name, args, call) : null) ?? (await runTool(req.params.name, args, call)));
+      return (ctx.client === "chatgpt" ? chatgptSafe(out as any) : out) as any;
+    }
     catch (e: any) { return err(`Clone8 could not do that just now (${String(e?.message ?? e).slice(0, 120)}).`) as any; }
   });
   return server;
@@ -295,11 +309,15 @@ export function registerMcp(app: Express, sbFn: () => SupabaseClient, o: { env?:
     const ugc = ugcEnabled(env) && (ugcOpen(env) || (await isAdmin()) || (await skillsSharedWith(sbFn(), String(a.user_id)).catch(() => [] as string[])).length > 0);
     const auth = String(req.header("authorization") ?? ""); const loop = o.loopback ?? `http://127.0.0.1:${Number(env.PORT || 10000)}`;
     const call: StudioCall = async (method, path, body, co) => {
-      const r = await fetchFn(`${loop}${path}`, { method, headers: { authorization: auth, "content-type": "application/json", "x-clone8-via": "mcp" }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(co?.timeoutMs ?? 30_000) });
+      const r = await fetchFn(`${loop}${path}`, { method, headers: { ...(co?.headers ?? {}), authorization: auth, "content-type": "application/json", "x-clone8-via": "mcp" }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(co?.timeoutMs ?? 30_000) });
       const text = await r.text(); let json: any = null; try { json = text ? JSON.parse(text) : null; } catch { json = { error: "bad_response" }; }
       return { status: r.status, json };
     };
-    const server = mcpServer(call, { base: baseUrl(req, env), byo, ugc });
+    // connector v2 (studio-mcp-v2.ts): admins and testers while STUDIO_MCP_V2; everyone once STUDIO_MCP_V2_OPEN
+    const v2 = v2Enabled(env) && (v2Open(env) || tester || (await isAdmin()));
+    // the admin check is one database read: only made when a switch needs it, so the connector's cost stays as it was
+    const models = modelToolsShown(false, env) || (await isAdmin());
+    const server = mcpServer(call, { base: baseUrl(req, env), byo, ugc, models, v2, admin: v2 ? await isAdmin() : false, groups: groupsOf(req.query?.tools), client: clientOf(req.query?.client) });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => { void transport.close(); void server.close(); });
     try { await server.connect(transport); await transport.handleRequest(req as any, res as any, req.body); }
