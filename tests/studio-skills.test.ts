@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import express from "express";
 import type { AddressInfo } from "node:net";
 import { canSee, fromSkillMd, matches, parseSkillInput, registerSkills, skillForChat, slugify, SkillError, REPORTS_TO_HOLD } from "../src/studio-skills.ts";
-import { CLONE8_SKILLS } from "../src/studio-skills-clone8.ts";
+import { CLONE8_SKILLS, MODEL_SKILLS, NAMES_A_MODEL } from "../src/studio-skills-clone8.ts";
 import { PRESETS } from "../src/studio-presets.ts";
 import { MCP_TOOLS } from "../src/studio-mcp.ts";
 import { MODEL_TOOLS } from "../src/studio-mcp-models.ts";
@@ -229,4 +229,25 @@ test("Studio Chat: a message starting with a skill's command brings its steps, f
   assert.equal(await skillForChat(sb, "other", "/sneaker-drop-teaser", {}), null, "a member's skill waits until skills open");
   assert.equal(await skillForChat(sb, "owner", "make /product-ad later", {}), null, "only at the start");
   assert.equal(await skillForChat(sb, "owner", "/product-adx", {}), null, "an unknown command is just words");
+});
+
+test("model skills: the list matches the steps, and a connector without model tools hides them (owner, Dec 13 2026: \"Hide them in Claude\")", async () => {
+  // every skill whose numbered steps (other than an optional "offer") name a model is on the list, and nothing else is
+  for (const k of CLONE8_SKILLS) {
+    const core = k.instructions.split("\n").filter((l) => NAMES_A_MODEL.test(l) && !/\boffer\b/i.test(l));
+    assert.equal(MODEL_SKILLS.has(k.slug), core.length > 0, `${k.slug}: ${core[0] ?? "no model step"}`);
+  }
+  for (const slug of MODEL_SKILLS) assert.ok(CLONE8_SKILLS.some((k) => k.slug === slug), `${slug} is a real skill`);
+  const list = { skills: [{ slug: "ad-hooks", by: "clone8", title: "Ad hooks", line: "x" }, { slug: "thumbnail-set", by: "clone8", title: "Thumbnail set", line: "y" }, { slug: "ad-hooks", by: "community", author: "Sam", title: "Sam's hooks", line: "z" }] };
+  const one = (slug: string, by = "clone8") => ({ skill: { slug, by, author: "Sam", title: slug, line: "l", instructions: "1. step", example: "" } });
+  const call: any = async (_m: string, path: string) => (path.startsWith("/api/studio/skills?") ? { status: 200, json: list } : { status: 200, json: one(path.includes("ad-hooks") ? "ad-hooks" : "product-ad", path.includes("community") ? "community" : "clone8") });
+  const shown = async (o: any) => (await runSkillTool("clone8_skills", {}, call, o))!.content[0].text;
+  assert.match(await shown({}), /\/ad-hooks: Ad hooks/, "models shown (default): unchanged");
+  const hiddenList = await shown({ models: false });
+  assert.doesNotMatch(hiddenList, /\/ad-hooks: Ad hooks/); assert.match(hiddenList, /\/thumbnail-set/); assert.match(hiddenList, /Sam's hooks/, "a member's skill is not Clone8's to hide");
+  const refused = await runSkillTool("clone8_skill", { skill: "/ad-hooks" }, call, { models: false });
+  assert.equal(refused!.structuredContent?.available, false); assert.match(refused!.content[0].text, /app\.clone8\.io\/#studio\/skill\?id=ad-hooks/);
+  const kept = await runSkillTool("clone8_skill", { skill: "product-ad" }, call, { models: false });
+  assert.match(kept!.content[0].text, /skip any step that needs them/); assert.match(kept!.content[0].text, /<steps>/);
+  assert.doesNotMatch((await runSkillTool("clone8_skill", { skill: "product-ad" }, call, {}))!.content[0].text, /skip any step/);
 });

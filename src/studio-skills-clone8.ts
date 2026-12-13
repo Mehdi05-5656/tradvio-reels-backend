@@ -9,6 +9,14 @@ export const SKILL_CATEGORIES: Array<{ id: SkillCategory; label: string }> = [
   { id: "ads", label: "Ads" }, { id: "ugc", label: "UGC" }, { id: "explainers", label: "Explainers" }, { id: "social", label: "Social" },
   { id: "characters", label: "Characters" }, { id: "video", label: "Video" }, { id: "other", label: "Other" },
 ];
+/** The skills by Clone8 whose main result is made with a model directly (clone8_models / clone8_generate): recipes on
+ *  raw models. Where the connector hides those tools from a person (STUDIO_MCP_MODEL_TOOLS=admins; supplier terms,
+ *  docs/api/INTEGRATIONS_PLAN.md section 8), it hides these skills from them too. They still run in the app. Owner,
+ *  Dec 13 2026: "Hide them in Claude". tests/studio-skills.test.ts checks this list against every skill's steps. */
+export const MODEL_SKILLS = new Set<string>(["ad-hooks", "shot-list", "food-menu-reel", "fashion-drop", "beauty-launch", "before-after-ad", "marketplace-set", "try-on-haul", "product-reaction", "ugc-hook-test", "thumbnail-ab", "podcast-cover", "quote-cards", "brand-mascot", "product-teaser", "music-video-look"]);
+/** Steps that name a model or the raw-model tools (used by the test above to keep MODEL_SKILLS honest). */
+export const NAMES_A_MODEL = /clone8_(models|model|generate)\b|Kling|Seedance|Seedream|Soul 2|picture model/;
+
 export type SkillCover = { poster: string; clip?: string; aspect?: string };
 export type OfficialSkill = {
   slug: string; title: string; line: string; category: SkillCategory;

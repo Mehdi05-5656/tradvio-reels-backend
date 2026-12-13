@@ -259,7 +259,7 @@ export function mcpServer(call: StudioCall, o: { base: string; byo?: boolean; ug
       const args = req.params.arguments ?? {};
       if (!models && RAW_MODEL_TOOLS.has(req.params.name)) return err(`No tool called ${req.params.name}`) as any;
       const v2 = o.v2 && o.groups ? await runV2(req.params.name, args, call, ctx, o.groups) : null;
-      const out = v2 ?? ((await runModelTool(req.params.name, args, call)) ?? (await runSkillTool(req.params.name, args, call)) ?? (await runSocialTool(req.params.name, args, call)) ?? (o.ugc ? await runUgcTool(req.params.name, args, call) : null) ?? (await runTool(req.params.name, args, call)));
+      const out = v2 ?? ((await runModelTool(req.params.name, args, call)) ?? (await runSkillTool(req.params.name, args, call, { models })) ?? (await runSocialTool(req.params.name, args, call)) ?? (o.ugc ? await runUgcTool(req.params.name, args, call) : null) ?? (await runTool(req.params.name, args, call)));
       return (ctx.client === "chatgpt" ? chatgptSafe(out as any) : out) as any;
     }
     catch (e: any) { return err(`Clone8 could not do that just now (${String(e?.message ?? e).slice(0, 120)}).`) as any; }
