@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import express from "express";
-import { isDue, pullContent, summarize, rangeFor, rangeBetween, sanitizeAccountInput, parseProfileLink, median, thinSnapshots, HOUR, DAY, type AccountRow, type VideoRow, type SnapshotRow, type SignupRow } from "../src/studio-content-perf.js";
+import { readVideos, isDue, pullContent, summarize, rangeFor, rangeBetween, sanitizeAccountInput, parseProfileLink, median, thinSnapshots, HOUR, DAY, type AccountRow, type VideoRow, type SnapshotRow, type SignupRow } from "../src/studio-content-perf.js";
 import { registerContentPerf } from "../src/studio-content-perf-routes.js";
 import { sanitizeAnswers } from "../src/studio-onboarding.js";
 import { clearAdminCacheForTests } from "../src/studio-admin-auth.js";
@@ -341,4 +341,33 @@ test("routes: page reads that arrive together share one load (Dec 10 2026: three
     assert.equal(loads, 1, "and the next read within a minute uses it");
     assert.ok(lines.some((l) => /^\[content\] read \d+\.\d s \(load \d+\.\d s\)$/.test(l)), lines.join(" / "));
   } finally { srv.close(); }
+});
+
+test("TikTok video lists are asked as from the US (the reader drops most videos otherwise); profile import too", async () => {
+  const urls: string[] = [];
+  const f = (async (u: any) => { urls.push(String(u)); return new Response(JSON.stringify({ aweme_list: [{ aweme_id: "7718551542839708958", create_time: 1797115339, statistics: { play_count: 113 }, video: {} }], has_more: true, max_cursor: 99 })); }) as typeof fetch;
+  const posts = await readVideos({ env: { SCRAPECREATORS_API_KEY: "k" }, fetch: f }, "tiktok", "@justine.tryz", 2);
+  assert.equal(posts.length, 2);
+  assert.equal(urls.length, 2);
+  assert.ok(urls.every((u) => u.includes("/v3/tiktok/profile/videos?handle=justine.tryz&region=US")), urls.join(" "));
+  assert.ok(urls[1].endsWith("&max_cursor=99"));
+  const { tiktokVideosPath } = await import("../src/studio-performance.js");
+  assert.equal(tiktokVideosPath("x", null, "&sort_by=popular"), "/v3/tiktok/profile/videos?handle=x&region=US&sort_by=popular");
+});
+
+test("an empty first page is asked once more for an account that has videos, never for one that has none", async () => {
+  const reel = { media: { code: "DgbefhYvrjj", product_type: "clips", taken_at: 1797115339, play_count: 50 } };
+  let calls = 0;
+  const flaky = (async () => { calls++; return new Response(JSON.stringify(calls === 1 ? { items: [] } : { items: [reel] })); }) as typeof fetch;
+  const env = { SCRAPECREATORS_API_KEY: "k" };
+  const got = await readVideos({ env, fetch: flaky }, "instagram", "justinetryz", 2, { retryEmpty: true, retryMs: 0 });
+  assert.equal(calls, 2);
+  assert.deepEqual(got.map((p) => p.platform_post_id), ["DgbefhYvrjj"]);
+  calls = 0;
+  const empty = (async () => { calls++; return new Response(JSON.stringify({ items: [] })); }) as typeof fetch;
+  assert.equal((await readVideos({ env, fetch: empty }, "instagram", "nanoc1ips", 2, { retryEmpty: false })).length, 0);
+  assert.equal(calls, 1, "no videos yet: one call an hour, not two");
+  calls = 0;
+  assert.equal((await readVideos({ env, fetch: empty }, "instagram", "alexwilltry_", 2, { retryEmpty: true, retryMs: 0 })).length, 0);
+  assert.equal(calls, 2, "still empty after the second ask: counted as empty, no third");
 });

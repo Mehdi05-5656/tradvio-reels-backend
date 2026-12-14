@@ -17,7 +17,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { OVERHEAD } from "./studio-pricing.js";
 import { recordEvent } from "./studio-events.js";
 import { noteScrapeCreators } from "./vendor-alerts.js";
-import { parseInstagramPosts, parseTikTokPosts, parseYouTubeShorts, type PerfPost } from "./studio-performance.js";
+import { parseInstagramPosts, parseTikTokPosts, parseYouTubeShorts, tiktokVideosPath, type PerfPost } from "./studio-performance.js";
 import { accountThemes, summarizeSales, type BuyerInfo, type CreatorPayRow, type SaleRow, type SalesSummary } from "./studio-content-sales.js";
 
 export const PLATFORMS = ["tiktok", "instagram", "youtube"] as const;
@@ -37,7 +37,7 @@ const SC = "https://api.scrapecreators.com";
 const COUNTS = ["views", "likes", "comments", "shares", "saves"] as const;
 type Counts = Record<(typeof COUNTS)[number], number | null>;
 
-export type Deps = { env?: Record<string, string | undefined>; fetch?: typeof fetch; log?: (s: string) => void; now?: () => number };
+export type Deps = { env?: Record<string, string | undefined>; fetch?: typeof fetch; log?: (s: string) => void; now?: () => number; retryMs?: number };
 export type AccountRow = {
   id: string; platform: Platform; handle: string; url: string | null; display_name: string | null; owner_kind: "ours" | "creator";
   cost_usd_per_video: number | null; cost_usd_per_month: number | null; default_feature: string | null; enabled: boolean;
@@ -83,25 +83,33 @@ async function scGet(deps: Deps, path: string): Promise<any> {
   return body;
 }
 
-/** The newest page of an account's videos. */
-export async function readVideos(deps: Deps, platform: Platform, handle: string, pages = 1): Promise<PerfPost[]> {
+/** The newest page of an account's videos. The reader now and then answers an account that has videos with an empty page
+ *  (Dec 14 2026: one of six Instagram reads); with `retryEmpty` (the account has videos already) an empty first page is asked
+ *  once more before it counts. */
+export async function readVideos(deps: Deps, platform: Platform, handle: string, pages = 1, opts: { retryEmpty?: boolean; retryMs?: number } = {}): Promise<PerfPost[]> {
   const h = encodeURIComponent(handle.replace(/^@/, ""));
+  const page = async (cursor: string | null): Promise<{ posts: PerfPost[]; next: string | null }> => {
+    if (platform === "tiktok") {
+      const r = await scGet(deps, tiktokVideosPath(h, cursor));
+      return { posts: parseTikTokPosts(r, handle.replace(/^@/, "")), next: r?.has_more && r?.max_cursor ? String(r.max_cursor) : null };
+    }
+    if (platform === "instagram") {
+      const r = await scGet(deps, `/v1/instagram/user/reels?handle=${h}${cursor ? `&max_id=${encodeURIComponent(cursor)}` : ""}`);
+      return { posts: parseInstagramPosts(r), next: r?.paging_info?.more_available && r?.paging_info?.max_id ? String(r.paging_info.max_id) : r?.more_available && r?.next_max_id ? String(r.next_max_id) : null };
+    }
+    const r = await scGet(deps, `/v1/youtube/channel/shorts?handle=${h}&sort=newest${cursor ? `&continuationToken=${encodeURIComponent(cursor)}` : ""}`);
+    return { posts: parseYouTubeShorts(r), next: r?.continuationToken ? String(r.continuationToken) : null };
+  };
   const posts: PerfPost[] = [];
   let cursor: string | null = null;
   for (let i = 0; i < pages; i++) {
-    if (platform === "tiktok") {
-      const r = await scGet(deps, `/v3/tiktok/profile/videos?handle=${h}${cursor ? `&max_cursor=${encodeURIComponent(cursor)}` : ""}`);
-      posts.push(...parseTikTokPosts(r, handle.replace(/^@/, "")));
-      cursor = r?.has_more && r?.max_cursor ? String(r.max_cursor) : null;
-    } else if (platform === "instagram") {
-      const r = await scGet(deps, `/v1/instagram/user/reels?handle=${h}${cursor ? `&max_id=${encodeURIComponent(cursor)}` : ""}`);
-      posts.push(...parseInstagramPosts(r));
-      cursor = r?.paging_info?.more_available && r?.paging_info?.max_id ? String(r.paging_info.max_id) : r?.more_available && r?.next_max_id ? String(r.next_max_id) : null;
-    } else {
-      const r = await scGet(deps, `/v1/youtube/channel/shorts?handle=${h}&sort=newest${cursor ? `&continuationToken=${encodeURIComponent(cursor)}` : ""}`);
-      posts.push(...parseYouTubeShorts(r));
-      cursor = r?.continuationToken ? String(r.continuationToken) : null;
+    let got = await page(cursor);
+    if (i === 0 && !got.posts.length && opts.retryEmpty) {
+      await new Promise((r) => setTimeout(r, opts.retryMs ?? 1500));
+      got = await page(null);
     }
+    posts.push(...got.posts);
+    cursor = got.next;
     if (!cursor) break;
     await new Promise((r) => setTimeout(r, 250));
   }
@@ -157,7 +165,7 @@ export async function pullContent(sb: SupabaseClient, deps: Deps = {}, opts: { f
   for (const a of due) {
     try {
       const deep = !a.last_deep_at || now - Date.parse(a.last_deep_at) >= DEEP_INTERVAL_MS;
-      const posts = await readVideos(deps, a.platform, a.handle, deep ? DEEP_PAGES : HOT_PAGES);
+      const posts = await readVideos(deps, a.platform, a.handle, deep ? DEEP_PAGES : HOT_PAGES, { retryEmpty: !!a.latest_posted_at, retryMs: deps.retryMs });
       const tracking = a.tracking_since ?? new Date(now).toISOString();
       const have = await sb.from("content_videos").select("id,platform_post_id,views,likes,comments,shares,saves,thumb_key").eq("account_id", a.id);
       if (have.error) throw have.error;

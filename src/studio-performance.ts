@@ -30,6 +30,11 @@ const isoSec = (s: any) => (Number(s) > 0 ? new Date(Number(s) * 1000).toISOStri
 // ---------------------------------------------------------------------------------------------------
 // Reading the platforms (public data, by handle)
 // ---------------------------------------------------------------------------------------------------
+/** The reader's TikTok video list leaves out most public videos unless it is asked as from the US (Dec 14 2026: @justine.tryz
+ *  3 of 8, @jclipsai 1 of 10, @bt.y232 1 of 10). Every TikTok video list goes through this path. */
+export const TIKTOK_REGION = "US";
+export const tiktokVideosPath = (handle: string, cursor: string | null, extra = "") =>
+  `/v3/tiktok/profile/videos?handle=${handle}&region=${TIKTOK_REGION}${extra}${cursor ? `&max_cursor=${encodeURIComponent(cursor)}` : ""}`;
 export function parseTikTokPosts(resp: any, handle: string): PerfPost[] {
   return ((resp?.aweme_list ?? []) as any[]).filter((a) => /^\d{5,30}$/.test(String(a?.aweme_id ?? ""))).map((a) => {
     const s = a.statistics ?? {}, v = a.video ?? {};
@@ -80,7 +85,7 @@ export async function readAccount(deps: PerfDeps, platform: PerfPlatform, handle
     profile = { followers: num(p?.stats?.followerCount ?? p?.statsV2?.followerCount ?? p?.user?.followerCount), avatar_url: p?.user?.avatarMedium ?? p?.user?.avatarThumb ?? null };
     let cursor: string | null = null;
     for (let i = 0; i < pages; i++) {
-      const r = await scGet(deps, `/v3/tiktok/profile/videos?handle=${h}${cursor ? `&max_cursor=${encodeURIComponent(cursor)}` : ""}`);
+      const r = await scGet(deps, tiktokVideosPath(h, cursor));
       posts.push(...parseTikTokPosts(r, handle.replace(/^@/, "")));
       cursor = r?.has_more && r?.max_cursor ? String(r.max_cursor) : null;
       if (!cursor) break;

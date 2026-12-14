@@ -43,7 +43,7 @@ test("listing a page: the right endpoint per platform, counted per day, a privat
   const deps = { env: { SCRAPECREATORS_API_KEY: "k" }, fetch: f };
   const page = await listProfilePage(sb, deps, "u1", { url: "https://www.tiktok.com/@core_live" });
   assert.equal(page.profile.handle, "core_live"); assert.equal(page.posts.length, 1); assert.equal(page.next, null);
-  assert.match(calls[0], /\/v3\/tiktok\/profile\/videos\?handle=core_live&sort_by=popular$/, "TikTok is read most viewed first");
+  assert.match(calls[0], /\/v3\/tiktok\/profile\/videos\?handle=core_live&region=US&sort_by=popular$/, "TikTok is read most viewed first, as from the US");
   await listProfilePage(sb, deps, "u1", { url: "https://www.tiktok.com/@core_live", cursor: "171" }).catch(() => undefined);
   assert.match(calls[1], /max_cursor=171$/);
   await assert.rejects(listProfilePage(sb, deps, "u1", { url: "https://instagram.com/someone" }), (e: any) => e.code === "profile_private");
