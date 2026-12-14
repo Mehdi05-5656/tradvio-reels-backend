@@ -144,6 +144,14 @@ export function connectorStamp(req: { auth?: unknown; header(name: string): stri
   return { via_client: client.slice(0, 80), ...(/^clone8_[a-z0-9_]{2,60}$/.test(feature) ? { mcp_feature: feature } : {}) };
 }
 
+/** Clone8 Academy (docs/clipping-academy/START_HERE.md §A8): which academies are offered and in what order, from
+ *  STUDIO_ACADEMY_LIST (comma separated ids). The app shows only the ones it has written; an unknown id is ignored there. */
+export const ACADEMY_DEFAULT_LIST = ["clipping", "tiktok-shop", "ai-shorts", "faceless", "films", "cartoon", "motivation"];
+export function academyList(env: Record<string, string | undefined> = process.env): string[] {
+  const raw = String(env.STUDIO_ACADEMY_LIST ?? "").split(",").map((x) => x.trim().toLowerCase()).filter((x) => /^[a-z0-9-]{1,40}$/.test(x));
+  return raw.length ? [...new Set(raw)] : ACADEMY_DEFAULT_LIST;
+}
+
 export function toolsEnabled(env: Record<string, string | undefined> = process.env) {
   const recast = !!env.HIGGSFIELD_API_KEY && env.STUDIO_RECAST_ENABLED !== "false";
   // The full Genjutsu model stays closed until a paid run has measured what Higgsfield bills for it.
@@ -225,8 +233,8 @@ export function toolsEnabled(env: Record<string, string | undefined> = process.e
     // the Integrations page (app #studio/integrations; docs/api/INTEGRATIONS_PLAN.md section 5): everyone once
     // STUDIO_INTEGRATIONS_OPEN, and only while the connector's feature tools are open too, since the page promises them
     integrations: /^(1|true|yes|on)$/i.test(String(env.STUDIO_INTEGRATIONS_OPEN ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_MCP_V2 ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_MCP_V2_OPEN ?? "")),
-    // Clipping Academy (docs/clipping-academy/START_HERE.md): admins see it while only STUDIO_ACADEMY_ENABLED; everyone once _OPEN too.
-    // Text and links only (phase 2): nothing is charged, nothing is sent to a clipping platform.
+    // Clone8 Academy (docs/clipping-academy/START_HERE.md): admins see it while only STUDIO_ACADEMY_ENABLED; everyone, signed out
+    // too, once _OPEN as well. Text and links only: nothing is charged, nothing is sent to an outside platform.
     academy_on: /^(1|true|yes|on)$/i.test(String(env.STUDIO_ACADEMY_ENABLED ?? "")),
     academy: /^(1|true|yes|on)$/i.test(String(env.STUDIO_ACADEMY_ENABLED ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_ACADEMY_OPEN ?? "")) };
 }
@@ -778,7 +786,9 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
     const gate = businessGate(env), business = gate === "open" || (gate === "owner" && (await isStudioAdmin(req, sbFn(), env).catch(() => false)));
     // per plan, the numbers the comparison shows: social accounts, the top-up rate, what an extra account costs
     const plans = plansWithFeatures(costs).map((p: any) => ({ ...p, social_accounts: SOCIAL_ACCOUNTS[p.id] ?? 1, topup_rate_usd: topupRate(p.id) }));
-    res.json({ plans, costs, billing_ready: stripeConfigured(env), tools: toolsEnabled(env), packs: PACKS.map((p) => ({ ...p, available: !!packPriceIdFor(p.id, env) })), extra_account_usd: SOCIAL_SEAT_USD, topup_min_usd: TOPUP_MIN_USD, ...(business ? { business: { ...businessCatalog(), teams: teamsOn(env) } } : {}) });
+    const tools = toolsEnabled(env);
+    // the academies and their order ride along only while the Academy is switched on (a list in `tools` would read as an open tool)
+    res.json({ plans, costs, billing_ready: stripeConfigured(env), tools, ...(tools.academy_on ? { academies: academyList(env) } : {}), packs: PACKS.map((p) => ({ ...p, available: !!packPriceIdFor(p.id, env) })), extra_account_usd: SOCIAL_SEAT_USD, topup_min_usd: TOPUP_MIN_USD, ...(business ? { business: { ...businessCatalog(), teams: teamsOn(env) } } : {}) });
   });
 
   // The Trends catalog: our driving clips, served by the dashboard host next to the preset portraits.

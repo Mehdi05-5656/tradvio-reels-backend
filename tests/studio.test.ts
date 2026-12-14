@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import express from "express";
 import { accountAccess, selfAuthenticatedPost } from "../src/account-access.js";
-import { registerStudio, toolsEnabled, quote, lightCredits, planForPrice, priceIdFor, subscriptionSnapshot, cancelChange, invoiceSubscriptionId, applyStripeEvent, downloadBase, billableSeconds, studioOverview, PLANS, COSTS } from "../src/studio.js";
+import { registerStudio, toolsEnabled, academyList, quote, lightCredits, planForPrice, priceIdFor, subscriptionSnapshot, cancelChange, invoiceSubscriptionId, applyStripeEvent, downloadBase, billableSeconds, studioOverview, PLANS, COSTS } from "../src/studio.js";
 
 const ANN = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const ASSET = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
@@ -56,12 +56,12 @@ function fakeStripe(subs: Record<string, any> = {}) {
     subscriptions: { retrieve: async (id: string) => subs[id] ?? Promise.reject(new Error("no such subscription")) },
     webhooks: { constructEvent: (raw: string, sig: string) => { if (sig !== "good") throw new Error("No signatures found"); return JSON.parse(raw); } } };
 }
-async function serve(sb: any, stripe: any) {
+async function serve(sb: any, stripe: any, env: Record<string, string | undefined> = ENV) {
   const app = express();
   app.use(express.json({ verify: (req: any, _res, buf) => { req.rawBody = buf.toString("utf8"); } }));
   app.use((req: any, _res, next) => { const u = req.headers["x-test-user"]; if (u) { req.auth = { user_id: u, email: "ann@synthetic.invalid" }; req.profile = { role: "user", user_id: u }; } next(); });
   app.use(accountAccess(() => sb));
-  registerStudio(app, () => sb, { stripe, env: ENV, log: () => {} });
+  registerStudio(app, () => sb, { stripe, env, log: () => {} });
   const server = app.listen(0); await new Promise((r) => server.once("listening", r));
   const base = `http://127.0.0.1:${(server.address() as any).port}`;
   const call = async (method: string, path: string, body?: any, headers: Record<string, string> = {}) => {
@@ -592,4 +592,20 @@ test("Clipping Academy switches: off by default, admins with _ENABLED, everyone 
   assert.equal(openOnly.academy_on, false); assert.equal(openOnly.academy, false);
   const both = toolsEnabled({ STUDIO_ACADEMY_ENABLED: "true", STUDIO_ACADEMY_OPEN: "true" });
   assert.equal(both.academy_on, true); assert.equal(both.academy, true);
+});
+
+test("Academy list: the default order, STUDIO_ACADEMY_LIST overrides it, junk ids dropped", () => {
+  assert.deepEqual(academyList({}), ["clipping", "tiktok-shop", "ai-shorts", "faceless", "films", "cartoon", "motivation"]);
+  assert.deepEqual(academyList({ STUDIO_ACADEMY_LIST: " Films, clipping ,films,,<x>" }), ["films", "clipping"]);
+  assert.deepEqual(academyList({ STUDIO_ACADEMY_LIST: " , " }), academyList({}));
+});
+
+test("Academy list rides on GET /plans only while the Academy is on", async (t) => {
+  const a = await serve(fakeSb({ studio_customers: [] }, () => ({ data: {}, error: null })), fakeStripe()); t.after(a.close);
+  const off = await a.call("GET", "/api/studio/plans");
+  assert.equal(off.status, 200); assert.equal(off.body.academies, undefined);
+  const b = await serve(fakeSb({ studio_customers: [] }, () => ({ data: {}, error: null })), fakeStripe(), { ...ENV, STUDIO_ACADEMY_ENABLED: "true", STUDIO_ACADEMY_LIST: "tiktok-shop,clipping" }); t.after(b.close);
+  const on = await b.call("GET", "/api/studio/plans");
+  assert.deepEqual(on.body.academies, ["tiktok-shop", "clipping"]);
+  assert.equal(Array.isArray(on.body.tools.academy_list), false);
 });
