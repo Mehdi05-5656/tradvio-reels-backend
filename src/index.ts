@@ -77,6 +77,7 @@ import { registerHooks } from "./studio-hooks.js";
 import { registerPeople } from "./studio-people.js";
 import { registerCharacters } from "./studio-character-library.js";
 import { registerCreators, startCreatorLoop } from "./studio-creators.js";
+import { registerAcademy } from "./studio-academy.js";
 import { registerVoices } from "./studio-eleven.js";
 import { startNoticesLoop } from "./studio-notices.js";
 import { startPushLoop } from "./studio-push.js";
@@ -202,6 +203,7 @@ async function main() {
   registerCharacters(app, getSb); // the pictures a person uses as characters, most used first
   registerCreators(app, getSb); // the Creator Program: paid views on creators' own TikTok / Instagram; off until STUDIO_CREATORS_ENABLED=true
   startCreatorLoop(getSb); // reads enrolled accounts' videos and views every few hours (off with the program)
+  registerAcademy(app, getSb); // Clone8 Academy steps and saved progress; behind STUDIO_ACADEMY_ENABLED / _OPEN
   registerVoices(app); // the voice library for the picker and the chat's voice card; empty without ELEVENLABS_API_KEY
   startRecastLoop(getSb); // Clone8 Studio Recast: only runs when HIGGSFIELD_API_KEY is set
   startCharacterLoop(getSb); // Studio characters (Soul portraits); off without HIGGSFIELD_API_KEY
