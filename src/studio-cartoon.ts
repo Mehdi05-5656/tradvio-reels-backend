@@ -68,14 +68,22 @@ const BASE_COLS = "id,user_id,name,look,cast,created_at,updated_at";
 // the bible column came with the full story pipeline (Dec 11 2026); until it exists a show is read without it, so this
 // code may go live before or after its migration
 let bibleColumn = true;
-const COLS = () => (bibleColumn ? `${BASE_COLS},bible` : BASE_COLS);
+// the studio column came with Anime Studio (docs/anime/PLAN.md, Dec 15 2026): which studio a show belongs to, so Anime
+// shows never appear in Cartoon. Until it exists every show is a Cartoon show.
+let studioColumn = true;
+const COLS = () => `${BASE_COLS}${bibleColumn ? ",bible" : ""}${studioColumn ? ",studio" : ""}`;
+export type ShowStudio = "cartoon" | "anime";
+/** The studio a show row belongs to (no column yet, or no value: Cartoon). */
+export const studioOf = (row: any): ShowStudio => (row?.studio === "anime" ? "anime" : "cartoon");
 /** One read of studio_shows, without the bible when the column is not there yet (Postgres 42703). */
 async function showsRead<T>(run: (cols: string) => PromiseLike<{ data: T; error: any }>): Promise<{ data: T; error: any }> {
   const r = await run(COLS());
-  if (r.error && bibleColumn && (r.error.code === "42703" || /bible/.test(String(r.error.message ?? "")))) { bibleColumn = false; return run(COLS()); }
+  const msg = String(r.error?.message ?? "");
+  if (r.error && studioColumn && (r.error.code === "42703" || /does not exist|schema cache/.test(msg)) && /studio_shows\.studio\b|['"]studio['"]/.test(msg)) { studioColumn = false; return showsRead(run); }
+  if (r.error && bibleColumn && (r.error.code === "42703" || /bible/.test(msg))) { bibleColumn = false; return showsRead(run); }
   return r;
 }
-export function forgetBibleColumn() { bibleColumn = true; }
+export function forgetBibleColumn() { bibleColumn = true; studioColumn = true; }
 
 // ---------------------------------------------------------------------------------------------------
 // What the person types, cleaned. Every refusal says what to do instead.
@@ -107,11 +115,11 @@ const room = (cast: CastMember[]) => { if (cast.length >= CARTOON_LIMITS.cast_ma
 // ---------------------------------------------------------------------------------------------------
 // Shows
 // ---------------------------------------------------------------------------------------------------
-export async function readShow(sb: SupabaseClient, u: string, id: unknown): Promise<Show> {
+export async function readShow(sb: SupabaseClient, u: string, id: unknown, studio: ShowStudio = "cartoon"): Promise<Show> {
   if (!UUID.test(String(id ?? ""))) throw new ShortsError("show_unknown", "That show could not be found", 404);
   const r = await showsRead((cols) => sb.from("studio_shows").select(cols).eq("id", String(id)).eq("user_id", u).eq("state", "live").maybeSingle());
   if (r.error) throw r.error;
-  if (!r.data) throw new ShortsError("show_unknown", "That show could not be found", 404);
+  if (!r.data || studioOf(r.data) !== studio) throw new ShortsError("show_unknown", "That show could not be found", 404);
   return { ...(r.data as any), cast: Array.isArray((r.data as any).cast) ? (r.data as any).cast : [] } as Show;
 }
 async function writeCast(sb: SupabaseClient, show: Show, cast: CastMember[]): Promise<Show> {
@@ -815,7 +823,7 @@ export function registerCartoon(app: Express, sbFn: () => SupabaseClient, deps: 
       const sb = sbFn();
       const r = await showsRead((cols) => sb.from("studio_shows").select(cols).eq("user_id", u).eq("state", "live").order("updated_at", { ascending: false }).limit(CARTOON_LIMITS.shows_max));
       if (r.error) throw r.error;
-      const shows = ((r.data ?? []) as any[]).map((s) => ({ ...s, cast: Array.isArray(s.cast) ? s.cast : [] })) as Show[];
+      const shows = ((r.data ?? []) as any[]).filter((s) => studioOf(s) === "cartoon").map((s) => ({ ...s, cast: Array.isArray(s.cast) ? s.cast : [] })) as Show[];
       const jobs = await showJobs(sb, u, shows.map((s) => s.id));
       res.json({ ...cartoonConfig(await floor()), open: cartoonOpen(env), shows: await Promise.all(shows.map((s) => viewShow(sb, s, jobs))) });
     } catch (e) { fail(res, e, "list"); }
