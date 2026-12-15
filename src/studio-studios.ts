@@ -11,7 +11,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { isStudioAdmin } from "./studio-admin-auth.js";
 import { applyAll, duration, fromClipDoc, mergeTakes, problems, serverOwned, type CompositionDoc, type GenOp, type Op } from "./composition.js";
 import { applyJobs, startGen, waitingJobs } from "./studios-gen-run.js";
-import { addLibraryMedia, openForAsset, OpenError } from "./studios-open.js";
+import { addLibraryMedia, editorLimits, openForAsset, OpenError } from "./studios-open.js";
 import { quoteGen, GenError, type Res, type Speed } from "./studios-gen.js";
 import { PLANS } from "./studio.js";
 import { clipWordsInRecording, exportProject, resumeExports, EXPORTS_PER_DAY } from "./studios-export.js";
@@ -49,7 +49,7 @@ export function compositionOf(p: { composition: CompositionDoc | null; doc: any 
 
 /** A whole doc sent after an undo past the last save: it must be a composition over exactly the stored media (a person
  *  can rearrange, never point at a file the project did not already have), and it must still render. */
-export function checkWhole(current: CompositionDoc, raw: unknown): CompositionDoc {
+export function checkWhole(current: CompositionDoc, raw: unknown, limits = editorLimits()): CompositionDoc {
   const d = raw as CompositionDoc;
   if (!d || typeof d !== "object" || d.v !== 2 || d.kind !== "composition" || !Array.isArray(d.tracks)) throw new StudiosError("bad_doc", "That is not a video project");
   const own = (m: CompositionDoc["media"]) => JSON.stringify(Object.fromEntries(Object.entries(m ?? {}).filter(([k]) => !serverOwned(k))));
@@ -58,19 +58,19 @@ export function checkWhole(current: CompositionDoc, raw: unknown): CompositionDo
   if (JSON.stringify(d).length > 400_000) throw new StudiosError("too_big", "That project is too big to save", 413);
   // AI takes are the server's: their files and progress always come from what is stored
   const merged = mergeTakes({ ...d, media: Object.fromEntries(Object.entries(d.media).filter(([k]) => !serverOwned(k))) }, current);
-  return applySave(merged, []);
+  return applySave(merged, [], limits);
 }
 
 /** Apply a save's ops to the stored composition; the result must still render (composition.ts problems). */
-export function applySave(current: CompositionDoc, ops: Op[]): CompositionDoc {
+export function applySave(current: CompositionDoc, ops: Op[], limits = editorLimits()): CompositionDoc {
   const next = applyAll(current, ops);
   const bad = problems(next);
   if (bad.length) throw new StudiosError("bad_result", `That change would break the video: ${bad[0]}`, 422);
-  if (duration(next) > 600) throw new StudiosError("too_long", "A video can be at most 10 minutes", 422);
+  if (duration(next) > limits.seconds) throw new StudiosError("too_long", `A video can be at most ${limits.seconds / 60} minutes`, 422);
   return next;
 }
 
-const COLS = "id,user_id,asset_id,job_id,tool,source_key,preview_state,doc,ai_doc,composition,composition_rev,preview_key,updated_at,export_state,export_error,exported_at,exported_rev,export_asset_id,export_day,export_count";
+const COLS = "id,user_id,asset_id,job_id,tool,auto_edit,source_key,preview_state,doc,ai_doc,composition,composition_rev,preview_key,updated_at,export_state,export_error,exported_at,exported_rev,export_asset_id,export_day,export_count";
 
 export function registerStudios(app: Express, sbFn: () => SupabaseClient, deps: { env?: Record<string, string | undefined>; log?: (l: string) => void } = {}) {
   const env = deps.env ?? process.env;
@@ -139,7 +139,7 @@ export function registerStudios(app: Express, sbFn: () => SupabaseClient, deps: 
     try {
       const sb = sbFn();
       const p = await load(sb, u, req.params.id);
-      const { comp, media_id } = await addLibraryMedia(sb, u, compositionOf(p), String(req.body?.asset_id ?? ""));
+      const { comp, media_id } = await addLibraryMedia(sb, u, compositionOf(p), String(req.body?.asset_id ?? ""), editorLimits((p as any).auto_edit));
       let up = await sb.from("studio_projects").update({ composition: comp }).eq("id", p.id).eq("composition_rev", p.composition_rev).select(COLS).maybeSingle();
       if (!up.data) { const fresh = await load(sb, u, p.id); up = await sb.from("studio_projects").update({ composition: mergeTakes(compositionOf(fresh), comp) }).eq("id", p.id).select(COLS).maybeSingle(); }
       if (up.error) throw up.error;
@@ -159,7 +159,7 @@ export function registerStudios(app: Express, sbFn: () => SupabaseClient, deps: 
       const p = await load(sb, u, req.params.id);
       if (Number(body.rev) !== p.composition_rev) return res.status(409).json({ error: "stale_revision", detail: "This video was changed somewhere else", project: await view(sb, p) });
       const ops = checkOps(body.ops ?? []);
-      const next = body.composition != null ? checkWhole(compositionOf(p), body.composition) : applySave(compositionOf(p), ops);
+      const limits = editorLimits((p as any).auto_edit), next = body.composition != null ? checkWhole(compositionOf(p), body.composition, limits) : applySave(compositionOf(p), ops, limits);
       const rev = p.composition_rev + 1;
       const up = await sb.from("studio_projects").update({ composition: next, composition_rev: rev, updated_at: new Date().toISOString() })
         .eq("id", p.id).eq("user_id", u).eq("composition_rev", p.composition_rev).select(COLS).maybeSingle();

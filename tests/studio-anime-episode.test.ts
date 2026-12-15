@@ -1,0 +1,68 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { EPISODE_WRITER, forgetEpisodes, outlineFrom, writeEpisode } from "../src/studio-anime-episode.js";
+import { applySave } from "../src/studio-studios.js";
+import { editorLimits, ANIME_EDIT } from "../src/studios-open.js";
+import { exportTimeoutMs } from "../src/studios-export.js";
+import { fromUpload, applyAll } from "../src/composition.js";
+
+const SHOW = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const ENV = { STUDIO_ANIME_ENABLED: "true", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a" };
+const show: any = { id: SHOW, user_id: "u1", name: "Lantern Courier", look: "anime", cast: [{ id: "m1", name: "Sora Ito", describe: "courier", asset_id: "x" }, { id: "m2", name: "Mika Tan", describe: "cook", asset_id: "y" }],
+  bible: { logline: "A courier fights lantern spirits.", world: "A harbour city.", rules: ["Spirits fear running water"], tone: "", relationships: "", places: [], running_gags: [], banned: [], characters: [],
+    anime: { genre: "shonen_action", idea: "i", arc: ["He loses a package", "He wins it back"], places: [{ id: "p1", name: "Mika's ramen street", describe: "wet street", layout: "x" }, { id: "p2", name: "The harbour gate", describe: "stone arch", layout: "y" }], proposed: [] } } };
+const shot = (seconds: number, kind = "motion", extra: any = {}) => ({ seconds, kind, camera: "mid", cast: ["Sora Ito"], action: "Sora runs through the rain", narration: "I was late again.", line: null, impact: false, ...extra });
+// 182 s (a 10 s still is cut to 8): 140 s motion (77 %), 42 s still
+const OUT = { title: "The Stolen Lantern", logline: "Sora loses a package to a spirit.", previously: "", cliffhanger: "The harbour goes dark.",
+  scenes: [{ place: "Mika's ramen street", summary: "Ramen, then the theft", shots: [shot(10, "still", { camera: "wide" }), ...Array.from({ length: 9 }, () => shot(8)), shot(6, "still"), shot(3, "motion", { line: { who: "Mika Tan", text: "Run, Sora!" } })] },
+    { place: "the harbour gate", summary: "The chase", shots: [...Array.from({ length: 9 }, () => shot(7)), shot(2, "motion", { impact: true }), shot(7, "still"), shot(7, "still"), shot(7, "still"), shot(7, "still")] }] };
+
+test("outline: places and people become their ids; the total matches the length; 80 % filmed", () => {
+  const o = outlineFrom(OUT, show, 3);
+  assert.equal(o.seconds, 182);
+  assert.equal(o.motion_seconds, 140);
+  assert.equal(o.scenes[0].shots[0].seconds, 8, "a still is at most 8 s");
+  assert.deepEqual(o.scenes.map((s) => s.place_id), ["p1", "p2"]);
+  assert.deepEqual(o.scenes[0].shots[0].cast, ["m1"]);
+  assert.deepEqual(o.scenes[0].shots.at(-1)!.line, { who: "m2", text: "Run, Sora!" });
+  assert.equal(o.scenes[1].shots[9].impact, true);
+  assert.throws(() => outlineFrom({ ...OUT, scenes: [{ ...OUT.scenes[0], place: "the moon" }] }, show, 3), /unknown place/);
+  assert.throws(() => outlineFrom({ ...OUT, scenes: OUT.scenes.slice(0, 1) }, show, 3), /add up to/);
+  assert.throws(() => outlineFrom({ ...OUT, title: "Goku returns" }, show, 3), /rating/);
+});
+
+test("episode writer: refuses Starter before any model call; asks again once when the table does not add up; keeps the row", async () => {
+  forgetEpisodes();
+  const calls: any[] = [], inserted: any[] = [];
+  let n = 0;
+  const fetch = async (_u: string, init: any) => { calls.push(JSON.parse(init.body)); const body = n++ === 0 ? { ...OUT, scenes: OUT.scenes.slice(0, 1) } : OUT; return new Response(JSON.stringify({ model: "m", stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify(body) }], usage: {} }), { status: 200 }); };
+  const sb: any = { from: () => { const q: any = { select: () => q, eq: () => q, neq: () => q, order: async () => ({ data: [], error: null }), insert: (v: any) => { inserted.push(v); return { select: () => ({ maybeSingle: async () => ({ data: { id: "e1", ...v }, error: null }) }) }; } }; return q; } };
+  await assert.rejects(writeEpisode(sb, { env: ENV, fetch: fetch as any }, "u1", show, "starter", { mode: "narrated", minutes: 3 }, 0.01609), /Starter makes shorts/);
+  await assert.rejects(writeEpisode(sb, { env: ENV, fetch: fetch as any }, "u1", show, "creator", { mode: "narrated", minutes: 4 }, 0.01609), /3, 5, 10 minutes/);
+  assert.equal(calls.length, 0);
+  const ep = await writeEpisode(sb, { env: ENV, fetch: fetch as any }, "u1", show, "creator", { mode: "narrated", minutes: 3 }, 0.01609);
+  assert.equal(calls.length, 2, "one ask again after a table that did not add up");
+  assert.match(calls[1].messages[0].content, /not usable: the shots add up to/);
+  assert.match(calls[0].system, /about 80 % of the seconds are `motion`/);
+  assert.match(calls[0].system, /NARRATED/);
+  assert.match(calls[0].messages[0].content, /This is episode 1/);
+  assert.deepEqual([ep.number, ep.state, ep.credits_quoted, inserted[0].outline.seconds], [1, "outline", 1572, 182]);
+  assert.match(EPISODE_WRITER("Isekai", "acted", 5), /ACTED.*300 seconds|300 seconds[\s\S]*ACTED/);
+});
+
+test("editing room: Anime projects take 15 minutes and 200 files; every other project keeps 10 and 40", () => {
+  assert.deepEqual(editorLimits(ANIME_EDIT), { seconds: 900, files: 200 });
+  assert.deepEqual(editorLimits("studios-1"), { seconds: 600, files: 40 });
+  assert.deepEqual(editorLimits(null), { seconds: 600, files: 40 });
+  let d = fromUpload({ key: "k", seconds: 300, width: 1920, height: 1080, fps: 24, has_audio: true });
+  for (let i = 2; i <= 3; i++) d = { ...d, media: { ...d.media, [`m${i}`]: { key: `k${i}`, seconds: 300, width: 1920, height: 1080, fps: 24, has_audio: true } as any } };
+  const twelve = [{ op: "add_video", media: "m2" }, { op: "add_video", media: "m3", out: 120 }] as any;
+  assert.throws(() => applySave(d, twelve), /at most 10 minutes/);
+  assert.equal(Math.round(applyAll(applySave(d, twelve, editorLimits(ANIME_EDIT)), []).tracks.length > 0 ? 1 : 0), 1, "a 12-minute Anime episode saves");
+});
+
+test("export: the time limit grows with the video (a 15-minute episode is not stopped at 15 minutes)", () => {
+  assert.equal(exportTimeoutMs(30), 15 * 60_000);
+  assert.equal(exportTimeoutMs(600), 25 * 60_000);
+  assert.equal(exportTimeoutMs(900), 37.5 * 60_000);
+});

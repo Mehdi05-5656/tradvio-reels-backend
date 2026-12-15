@@ -43,7 +43,12 @@ export function uploadDoc(a: Asset): EditDoc {
   } as EditDoc;
 }
 
-async function readAsset(sb: SupabaseClient, u: string, assetId: string): Promise<Asset> {
+/** How long a project may be and how many files it may use. Anime Studio projects (auto_edit "anime-1") get about 15
+ *  minutes and 200 files (owner, Dec 14 2026: "Yes, about 15 minutes"; docs/anime/PLAN.md section 5), so a 10-minute
+ *  episode fits with its opening and ending; every other project keeps 10 minutes and 40 files. */
+export const ANIME_EDIT = "anime-1";
+export const editorLimits = (autoEdit?: string | null): { seconds: number; files: number } => (autoEdit === ANIME_EDIT ? { seconds: 900, files: 200 } : { seconds: 600, files: 40 });
+async function readAsset(sb: SupabaseClient, u: string, assetId: string, limits = editorLimits()): Promise<Asset> {
   if (!UUID.test(assetId)) throw new OpenError("asset_not_found", "That file is not in your library", 404);
   const r = await sb.from("studio_assets").select("id,user_id,kind,status,object_key,name,probe").eq("id", assetId).eq("user_id", u).maybeSingle();
   if (r.error) throw r.error;
@@ -52,19 +57,20 @@ async function readAsset(sb: SupabaseClient, u: string, assetId: string): Promis
   if (a.kind !== "video") throw new OpenError("not_a_video", "Only videos open in Editing Studios");
   if (a.status !== "ready" || !a.object_key) throw new OpenError("asset_not_ready", "That video is still being prepared");
   if (!(Number(a.probe?.duration) > 0)) throw new OpenError("asset_not_ready", "That video could not be read");
-  if (Number(a.probe.duration) > 600) throw new OpenError("too_long", "Videos up to 10 minutes open in Editing Studios");
+  if (Number(a.probe.duration) > limits.seconds) throw new OpenError("too_long", `Videos up to ${limits.seconds / 60} minutes open in Editing Studios`);
   return a;
 }
 
 /** The project for a library video: the one it has, or a new one. Returns the project id. */
-export async function openForAsset(sb: SupabaseClient, u: string, assetId: string): Promise<string> {
+export async function openForAsset(sb: SupabaseClient, u: string, assetId: string, o: { anime?: boolean } = {}): Promise<string> {
   const have = await sb.from("studio_projects").select("id").eq("asset_id", assetId).eq("user_id", u).maybeSingle();
   if (have.data?.id) return have.data.id;
-  const a = await readAsset(sb, u, assetId);
+  const autoEdit = o.anime ? ANIME_EDIT : "studios-1";
+  const a = await readAsset(sb, u, assetId, editorLimits(autoEdit));
   const m = mediaOf(a);
   const comp = fromUpload(m, formatFor(m.width, m.height));
   const doc = uploadDoc(a);
-  const ins = await sb.from("studio_projects").insert({ user_id: u, asset_id: a.id, tool: "editor", auto_edit: "studios-1", ai_doc: doc, doc, rev: 1, rendered_rev: 1,
+  const ins = await sb.from("studio_projects").insert({ user_id: u, asset_id: a.id, tool: "editor", auto_edit: autoEdit, ai_doc: doc, doc, rev: 1, rendered_rev: 1,
     source_key: a.object_key, composition: comp, composition_rev: 0 }).select("id").maybeSingle();
   if (ins.error) {
     // opened twice at once: the other request made it
@@ -77,10 +83,10 @@ export async function openForAsset(sb: SupabaseClient, u: string, assetId: strin
 
 /** A library file added to a project: its media entry (server-owned), returned with its id. The person's next op
  *  places it (add_video on the main track, add_audio for its sound). */
-export async function addLibraryMedia(sb: SupabaseClient, u: string, comp: CompositionDoc, assetId: string): Promise<{ comp: CompositionDoc; media_id: string }> {
-  const a = await readAsset(sb, u, assetId);
+export async function addLibraryMedia(sb: SupabaseClient, u: string, comp: CompositionDoc, assetId: string, limits = editorLimits()): Promise<{ comp: CompositionDoc; media_id: string }> {
+  const a = await readAsset(sb, u, assetId, limits);
   const id = libMedia(a.id);
   if (comp.media[id]) return { comp, media_id: id };
-  if (Object.keys(comp.media).length >= 40) throw new OpenError("too_many_files", "A project can use up to 40 files");
+  if (Object.keys(comp.media).length >= limits.files) throw new OpenError("too_many_files", `A project can use up to ${limits.files} files`);
   return { comp: { ...comp, media: { ...comp.media, [id]: mediaOf(a) } }, media_id: id };
 }

@@ -282,6 +282,26 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
     catch (e) { fail(res, e, "art"); }
   });
 
+  // D1: episodes. The director writes the next episode's timed shot table (free); its price is shown with it.
+  app.get("/api/studio/anime/shows/:id/episodes", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try { const sb = sbFn(), show = await readShow(sb, u, req.params.id, "anime"); const r = await sb.from("studio_episodes").select("*").eq("show_id", show.id).eq("user_id", u).neq("state", "removed").order("number", { ascending: true }); if (r.error) throw r.error; res.json({ episodes: r.data ?? [] }); }
+    catch (e) { fail(res, e, "episodes"); }
+  });
+  app.post("/api/studio/anime/shows/:id/episodes", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try { const sb = sbFn(), show = fillParts(await readShow(sb, u, req.params.id, "anime")); const ep = await (await import("./studio-anime-episode.js")).writeEpisode(sb, d(), u, show, await planOf(sb, u), req.body ?? {}, await floor()); res.status(201).json({ episode: ep }); }
+    catch (e) { fail(res, e, "episode"); }
+  });
+  app.delete("/api/studio/anime/shows/:id/episodes/:episode", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try {
+      const sb = sbFn(), show = await readShow(sb, u, req.params.id, "anime");
+      const up = await sb.from("studio_episodes").update({ state: "removed", updated_at: new Date().toISOString() }).eq("id", String(req.params.episode)).eq("show_id", show.id).eq("user_id", u).eq("state", "outline");
+      if (up.error) throw up.error; res.json({ ok: true });
+    } catch (e) { fail(res, e, "episode out"); }
+  });
+
   app.post("/api/studio/anime/shows/:id/cast/:member/voice/pick", async (req: any, res: any) => {
     const u = await gate(req, res); if (!u) return;
     try { const sb = sbFn(); res.json({ show: await viewAnime(sb, await pickVoice(sb, u, await readShow(sb, u, req.params.id, "anime"), String(req.params.member), req.body?.n)) }); }

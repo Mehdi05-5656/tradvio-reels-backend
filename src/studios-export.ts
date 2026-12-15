@@ -108,7 +108,12 @@ export const hasAudio = (file: string) => new Promise<boolean>((resolve) => {
   let o = ""; c.stdout.on("data", (b) => { o += b.toString(); }); c.on("error", () => resolve(false)); c.on("close", () => resolve(o.trim().length > 0));
 });
 
-export type ExportDeps = { env?: Record<string, string | undefined>; log?: (l: string) => void; run?: (args: string[]) => Promise<unknown>;
+/** How long one export render may take: 15 minutes, or 2.5 s for every second of video when that is longer. Timed Dec 15
+ *  2026 (Anime Studio): a 10-minute 1080p timeline of 40 clips took 66 s with ffmpeg 5.1 on a 12-core Mac; the web
+ *  service has 2 CPUs (plan 2c-4g), so expect several times that, more on detailed anime frames. A 15-minute Anime
+ *  episode gets 37.5 minutes before it is stopped. */
+export const exportTimeoutMs = (seconds: number) => Math.max(15 * 60_000, Math.ceil(seconds * 2500));
+export type ExportDeps = { env?: Record<string, string | undefined>; log?: (l: string) => void; run?: (args: string[], timeoutMs?: number) => Promise<unknown>;
   /** "split": Final and Before together in one video (a restart picks a queued split up again as a plain final) */
   mode?: "final" | "split" };
 const running = new Set<string>();
@@ -139,7 +144,7 @@ export async function exportProject(sb: SupabaseClient, id: string, deps: Export
   if (running.has(id)) return null;
   running.add(id);
   const env = deps.env ?? process.env, log = deps.log ?? ((l: string) => console.log(l));
-  const run = deps.run ?? ((args: string[]) => ffmpeg(args, { timeoutMs: 15 * 60_000 }));
+  const run = deps.run ?? ((args: string[], timeoutMs = 15 * 60_000) => ffmpeg(args, { timeoutMs }));
   let dir: string | null = null;
   try {
     return await cutGate(env).run(async () => {
@@ -202,12 +207,12 @@ export async function exportProject(sb: SupabaseClient, id: string, deps: Export
       // the cuts in the footage (cached when the editor opened it): an AI edit's edge on one switches cleanly
       const cuts = cutsOnTimeline(comp, await projectShots(sb, p, comp, { cachedOnly: true }).catch(() => ({})));
       const plan = compositionArgs(comp, media, out, { speech: speechFrom(tw), assFilter: filters.length ? filters.join(",") : null, cuts });
-      await run(plan.args);
+      await run(plan.args, exportTimeoutMs(plan.seconds));
       const split = deps.mode === "split";
       let shipped = out;
       if (split) {
         const beforeOut = join(dir!, "before.mp4"), pair = join(dir!, "split.mp4");
-        await run(compositionArgs(beforeDoc(comp), media, beforeOut, { speech: speechFrom(tw), assFilter: null, cuts }).args);
+        await run(compositionArgs(beforeDoc(comp), media, beforeOut, { speech: speechFrom(tw), assFilter: null, cuts }).args, exportTimeoutMs(plan.seconds));
         await run(splitArgs(out, beforeOut, pair, frame));
         shipped = pair;
       }
