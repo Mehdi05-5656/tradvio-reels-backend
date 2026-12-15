@@ -269,6 +269,19 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
     catch (e) { fail(res, e, "voice"); }
   });
 
+  // B2: the director lays out a place as a 3D set (free; the render is a priced job, options.anime_set)
+  app.post("/api/studio/anime/shows/:id/places/:place/set", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try { const sb = sbFn(), art = await import("./studio-anime-art.js"); res.json({ show: await viewAnime(sb, await art.writeSet(sb, d(), u, await readShow(sb, u, req.params.id, "anime"), req.params.place, req.body ?? {})) }); }
+    catch (e) { fail(res, e, "set"); }
+  });
+  // the show's set renders and paintings (B2, B3), by place
+  app.get("/api/studio/anime/shows/:id/art", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try { const sb = sbFn(), show = await readShow(sb, u, req.params.id, "anime"); res.json(await (await import("./studio-anime-art.js")).artOf(sb, u, show.id)); }
+    catch (e) { fail(res, e, "art"); }
+  });
+
   app.post("/api/studio/anime/shows/:id/cast/:member/voice/pick", async (req: any, res: any) => {
     const u = await gate(req, res); if (!u) return;
     try { const sb = sbFn(); res.json({ show: await viewAnime(sb, await pickVoice(sb, u, await readShow(sb, u, req.params.id, "anime"), String(req.params.member), req.body?.n)) }); }
