@@ -79,9 +79,8 @@ test("anime config: every episode option is shown with its price; Starter sees w
   assert.deepEqual(c.genres.map((g) => g.id), ["shonen_action", "isekai", "slice_of_life", "romance_comedy"]);
   assert.equal(c.episodes.length, 12);
   const n3 = c.episodes.find((e) => e.mode === "narrated" && e.minutes === 3 && e.tier === "standard")!;
-  assert.deepEqual([n3.credits, n3.ok], [931, true]);
-  const a3 = c.episodes.find((e) => e.mode === "acted" && e.minutes === 3 && e.tier === "standard")!;
-  assert.deepEqual([a3.ok, a3.needs], [false, "creator"]);
+  assert.deepEqual([n3.credits, n3.ok, n3.needs], [1572, false, "creator"]);
+  assert.ok(c.episodes.every((e) => !e.ok), "Starter sees every episode with the plan it needs, and makes shorts");
   assert.ok(animeConfig("studio", 0.01609).episodes.every((e) => e.ok));
 });
 

@@ -95,17 +95,18 @@ export const ANIME_SHORT_SECONDS = [15, 30, 60] as const;
 export type AnimeMode = "narrated" | "acted";
 /** standard = 480p drafts upscaled to 1080p size; best = Kling 4.5 finalize at 1080p (BAKEOFF.md 3b). */
 export type AnimeTier = "standard" | "best";
-/** Seconds of engine motion in each finished minute (the rest is stills with camera moves). */
-export const ANIME_MOTION_PER_MIN: Record<AnimeMode, number> = { narrated: 21, acted: 36 };
+/** Seconds of engine motion in each finished minute; the rest is stills with camera moves, used only for establishing
+ *  shots, impact frames and reaction holds. Owner, Dec 15 2026: "Mostly animated" (read as about 80 %), after seeing a
+ *  still-only cut and a mixed sample; the price round's 21 s / 36 s mixes are no longer offered. */
+export const ANIME_MOTION_PER_MIN: Record<AnimeMode, number> = { narrated: 48, acted: 48 };
 
-/** The owner's rule (Dec 15 2026, "Starter: 3-min narrated only"): Starter makes shorts and 3-minute narrated episodes;
- *  acted episodes and 5/10-minute episodes need Creator or Studio. Shown to everyone with the plan they need
- *  (memory inform-dont-block), never hidden. */
+/** The owner's rule (Dec 15 2026, "Shorts only on Starter", once episodes became mostly animated and the cheapest one
+ *  passed Starter's 1,000 credits): Starter makes shorts; every episode needs Creator or Studio. Shown to everyone with
+ *  the plan it needs (memory inform-dont-block), never hidden. */
 export function animeEpisodeAllowed(plan: PlanId | null | undefined, mode: AnimeMode, minutes: number): { ok: true } | { ok: false; needs: PlanId; why: string } {
   if (!plan) return { ok: false, needs: "starter", why: "Episodes need a plan." };
   if (plan !== "starter") return { ok: true };
-  if (mode === "narrated" && minutes <= 3) return { ok: true };
-  return { ok: false, needs: "creator", why: mode === "acted" ? "Acted episodes come with Creator or Studio." : `${minutes}-minute episodes come with Creator or Studio.` };
+  return { ok: false, needs: "creator", why: "Episodes come with Creator or Studio. Starter makes shorts." };
 }
 
 /** Our list prices per unit, measured Dec 15 2026 (docs/anime/BAKEOFF.md 3b; anime-rnd/price2.py). */

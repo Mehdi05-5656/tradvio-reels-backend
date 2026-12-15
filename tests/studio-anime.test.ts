@@ -40,23 +40,24 @@ test("anime rating: fights and drawn blood pass; gore, sexual content and other 
   assert.match(ANIME_RATING, /Never a real person/);
 });
 
-test("anime plan rule: Starter makes 3-minute narrated episodes only (owner, Dec 15)", () => {
-  assert.deepEqual(animeEpisodeAllowed("starter", "narrated", 3), { ok: true });
-  assert.deepEqual(animeEpisodeAllowed("starter", "narrated", 5), { ok: false, needs: "creator", why: "5-minute episodes come with Creator or Studio." });
-  assert.equal((animeEpisodeAllowed("starter", "acted", 3) as any).needs, "creator");
+test("anime plan rule: Starter makes shorts only; every episode needs Creator or Studio (owner, Dec 15)", () => {
+  assert.deepEqual(animeEpisodeAllowed("starter", "narrated", 3), { ok: false, needs: "creator", why: "Episodes come with Creator or Studio. Starter makes shorts." });
+  assert.equal((animeEpisodeAllowed("starter", "acted", 10) as any).needs, "creator");
   for (const p of ["creator", "studio", "business"] as const) assert.deepEqual(animeEpisodeAllowed(p, "acted", 10), { ok: true });
   assert.equal(animeEpisodeAllowed(null, "narrated", 3).ok, false);
 });
 
-test("anime price: matches the price round (BAKEOFF.md 3b) at the Studio-annual floor", () => {
-  assert.equal(Number(animeMinuteUsd("narrated", "standard").toFixed(2)), 2.5);
-  assert.equal(Number(animeMinuteUsd("acted", "best").toFixed(2)), 10.63);
-  assert.equal(animeEpisodeCredits("narrated", "standard", 3, FLOOR), 931);
-  assert.equal(animeEpisodeCredits("narrated", "standard", 5, FLOOR), 1551);
-  assert.equal(animeEpisodeCredits("narrated", "best", 3, FLOOR), 2417);
-  assert.equal(animeEpisodeCredits("acted", "standard", 3, FLOOR), 1418);
-  assert.equal(animeEpisodeCredits("acted", "best", 10, FLOOR), 13217);
-  assert.ok(animeEpisodeCredits("narrated", "standard", 3, FLOOR) <= 1000, "a 3-minute narrated episode fits Starter's 1,000 credits");
+test("anime price: the price round's rates, mostly animated (48 s a minute), at the Studio-annual floor", () => {
+  // the price round's mixes still price the same with their motion given (BAKEOFF.md 3b)
+  assert.equal(Number(animeMinuteUsd("narrated", "standard", 21).toFixed(2)), 2.5);
+  assert.equal(Number(animeMinuteUsd("acted", "best", 36).toFixed(2)), 10.63);
+  // mostly animated (owner, Dec 15)
+  assert.equal(animeEpisodeCredits("narrated", "standard", 3, FLOOR), 1572);
+  assert.equal(animeEpisodeCredits("narrated", "standard", 5, FLOOR), 2620);
+  assert.equal(animeEpisodeCredits("narrated", "standard", 10, FLOOR), 5239);
+  assert.equal(animeEpisodeCredits("acted", "standard", 3, FLOOR), 1702);
+  assert.equal(animeEpisodeCredits("narrated", "best", 3, FLOOR), 4969);
+  assert.ok(animeEpisodeCredits("narrated", "standard", 3, FLOOR) > 1000, "no episode fits Starter's 1,000 credits: Starter makes shorts");
 });
 
 // Cartoon keeps out Anime shows, and still works on a database without the studio column.
