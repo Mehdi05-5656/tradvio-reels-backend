@@ -333,7 +333,7 @@ function readingAtH(v: VideoRow, snaps: SnapshotRow[], t: number, history: boole
   return readingAt(v, snaps, t);
 }
 /** Gains between two instants, never below zero (a platform that revises a count down is flagged, not subtracted). */
-function gainBetween(v: VideoRow, snaps: SnapshotRow[], from: number, to: number, history = false): Gain {
+function gainBetween(v: VideoRow, snaps: SnapshotRow[], from: number, to: number, history = false, raw: SnapshotRow[] = snaps): Gain {
   const a = readingAtH(v, snaps, from, history), b = readingAtH(v, snaps, to, history);
   const g = zeroGain();
   if (!b) return g;
@@ -343,7 +343,7 @@ function gainBetween(v: VideoRow, snaps: SnapshotRow[], from: number, to: number
     (g as any)[k] = Math.max(0, d);
   }
   // a reading inside the window lower than the one before it: the platform revised the count (flagged, never subtracted)
-  const inside = snaps.filter((s) => { const t = Date.parse(s.captured_at); return t > from && t <= to; });
+  const inside = raw.filter((s) => { const t = Date.parse(s.captured_at); return t > from && t <= to; });
   let prev: Counts | null = a;
   for (const s of inside) { if (prev && COUNTS.some((k) => s[k] != null && prev![k] != null && s[k]! < prev![k]!)) g.revised = true; prev = s; }
   return g;
@@ -353,12 +353,29 @@ const localHour = (t: number, off: number) => new Date(t + off * 60_000).getUTCH
 const localWeekday = (t: number, off: number) => new Date(t + off * 60_000).getUTCDay();
 const startOfLocalDay = (t: number, off: number) => { const d = new Date(t + off * 60_000); d.setUTCHours(0, 0, 0, 0); return d.getTime() - off * 60_000; };
 
+/** Readings as the highest count so far (from the video's first reading on), so a bad low read is never a later gain. */
+export function highWater(v: Pick<VideoRow, "base_views" | "base_likes" | "base_comments" | "base_shares" | "base_saves"> | undefined, snaps: SnapshotRow[]): SnapshotRow[] {
+  const hi: Record<string, number | null> = {};
+  for (const k of COUNTS) hi[k] = (v as any)?.[`base_${k}`] ?? null;
+  return snaps.map((s) => {
+    const o: any = { ...s };
+    for (const k of COUNTS) { const x = s[k]; if (x != null) hi[k] = hi[k] == null ? x : Math.max(hi[k]!, x); o[k] = x == null ? x : hi[k]; }
+    return o as SnapshotRow;
+  });
+}
+const hiOf = (a: number | null | undefined, b: number | null | undefined): number | null => (a == null ? b ?? null : b == null ? a : Math.max(a, b));
 export function summarize(input: { accounts: AccountRow[]; videos: VideoRow[]; snapshots: SnapshotRow[]; account_snapshots: AccountSnapshotRow[]; signups: SignupRow[]; pulls?: Array<{ at: string; usd: number }>; range: Range; hide_pre?: boolean; include_internal?: boolean; sales?: SalesInput | null }): Summary {
   const { range } = input, off = range.tz_offset_min, until = range.until, since = range.since, prevSince = since - (until - since);
   const accounts = input.accounts, byAccount = new Map(accounts.map((a) => [a.id, a])), videoById = new Map(input.videos.map((v) => [v.id, v]));
   const snapsBy = new Map<string, SnapshotRow[]>();
   for (const s of input.snapshots) { const l = snapsBy.get(s.video_id) ?? []; l.push(s); snapsBy.set(s.video_id, l); }
   for (const l of snapsBy.values()) l.sort((x, y) => Date.parse(x.captured_at) - Date.parse(y.captured_at));
+  // A count never really falls, but the reader sometimes answers far too low: Dec 13 2026 20:20-22:20 PT every Instagram
+  // account read at about a third of its views (likes unchanged), Dec 15 12:58 PT @alextryz's TikToks read 0. The next
+  // normal reading then looked like a gain (3.2M "views" on one video). So every count is read as the highest so far;
+  // the raw readings stay in the table and still flag "revised".
+  const rawSnapsBy = new Map(snapsBy);
+  for (const [id, l] of rawSnapsBy) snapsBy.set(id, highWater(videoById.get(id), l));
   // every video counts from its first reading, the ones posted before tracking too (the owner's rule); hide_pre leaves those out
   const videos = input.videos.filter((v) => byAccount.has(v.account_id) && !v.hidden && !(input.hide_pre && v.pre_tracking));
   const signups = input.signups.filter((s) => input.include_internal || !s.internal);
@@ -387,13 +404,14 @@ export function summarize(input: { accounts: AccountRow[]; videos: VideoRow[]; s
   const videoOut = (v: VideoRow): VideoOut => {
     const snaps = snapsBy.get(v.id) ?? [];
     const a = byAccount.get(v.account_id)!, hist = !!a.count_history;
-    const gain = gainBetween(v, snaps, since, until, hist), total = gainBetween(v, snaps, 0, until, hist);
+    const raw = rawSnapsBy.get(v.id) ?? [], top = snaps[snaps.length - 1];
+    const gain = gainBetween(v, snaps, since, until, hist, raw), total = gainBetween(v, snaps, 0, until, hist, raw);
     const eng = gain.likes + gain.comments + gain.shares + gain.saves;
     const cost = v.cost_usd ?? (a.cost_usd_per_video ?? null);
     return {
       id: v.id, account_id: v.account_id, platform: v.platform, handle: a.handle, url: v.url, caption: v.caption, posted_at: v.posted_at, duration_s: v.duration_s, thumb_key: v.thumb_key,
       first_seen_at: v.first_seen_at, pre_tracking: v.pre_tracking, hidden: v.hidden, feature: v.tags?.feature ?? null, tag_source: v.tag_source, tags: v.tags ?? {},
-      gain, total_gain: total, latest: { views: v.views, likes: v.likes, comments: v.comments, shares: v.shares, saves: v.saves },
+      gain, total_gain: total, latest: { views: hiOf(v.views, top?.views), likes: hiOf(v.likes, top?.likes), comments: hiOf(v.comments, top?.comments), shares: hiOf(v.shares, top?.shares), saves: hiOf(v.saves, top?.saves) },
       velocity_1h: gainBetween(v, snaps, until - HOUR, until, hist).views, velocity_6h: gainBetween(v, snaps, until - 6 * HOUR, until, hist).views, velocity_24h: gainBetween(v, snaps, until - DAY, until, hist).views,
       engagement: rate(eng, gain.views), signups_stated: 0, signups_link: 0, paid: 0, net_usd: 0, cost_usd: cost, cpm_usd: cost != null && gain.views > 0 ? (cost / gain.views) * 1000 : null,
     };

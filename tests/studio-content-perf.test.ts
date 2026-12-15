@@ -41,19 +41,19 @@ test("summarize: gains are latest minus the baseline (never lifetime); pre-track
   const snapshots = [snap("1", NOW - 2 * DAY, 100), snap("1", NOW - DAY, 1500, 120), snap("1", NOW - 2 * HOUR, 4200, 300), snap("1", NOW - 30 * 60_000, 5000, 400), snap("2", NOW - 2 * DAY, 100), snap("2", NOW - DAY, 400), snap("2", NOW - HOUR, 300), snap("3", NOW - DAY, 950000)];
   const base = { accounts: [account()], videos: [v1, v2, pre], snapshots, account_snapshots: [], signups: [] as SignupRow[] };
   const s = summarize({ ...base, range: rangeFor(7, PT, NOW), hide_pre: true });
-  assert.equal(s.kpis.views, 4900 + 200, "v1 gained 4,900 since its first reading; v2 is at 300 against a baseline of 100, its drop from 400 is never subtracted");
+  assert.equal(s.kpis.views, 4900 + 300, "v1 gained 4,900 since its first reading; v2 reached 400 from a baseline of 100, its later 300 is read as the 400 it had (a count never falls)");
   const o1 = s.videos.find((v) => v.id === "1")!;
   assert.equal(o1.gain.views, 4900); assert.equal(o1.velocity_1h, 800, "the last hour: 4,200 to 5,000"); assert.equal(o1.velocity_24h, 3500);
   assert.equal(o1.engagement, (390 + 0 + 0 + 0) / 4900);
   const o2 = s.videos.find((v) => v.id === "2")!;
-  assert.equal(o2.gain.views, 200); assert.equal(o2.gain.revised, true);
+  assert.equal(o2.gain.views, 300); assert.equal(o2.gain.revised, true); assert.equal(o2.latest.views, 400);
   assert.ok(s.notes.some((n) => /revised a count downward/.test(n)));
   assert.equal(s.videos.length, 2, "hide_pre leaves the video posted before tracking out");
   assert.equal(s.accounts[0].videos_pre, 1);
   const withPre = summarize({ ...base, range: rangeFor(7, PT, NOW) });
   assert.equal(withPre.videos.length, 3, "by default every video counts, the ones posted before tracking too");
   assert.equal(withPre.videos.find((v) => v.id === "3")!.gain.views, 50000, "only the gain since its first reading counts, never the 950,000");
-  assert.equal(withPre.kpis.views, 5100 + 50000);
+  assert.equal(withPre.kpis.views, 5200 + 50000);
   assert.equal(s.now[0].id, "1", "pulling views now: the biggest 24-hour gain first");
   assert.equal(s.daily.length, 7);
   assert.ok(s.daily.reduce((a, d) => a + d.views, 0) >= s.kpis.views, "the days add up to at least the total (a day never goes below zero, so a revision can make them add up to more)");
@@ -370,4 +370,22 @@ test("an empty first page is asked once more for an account that has videos, nev
   calls = 0;
   assert.equal((await readVideos({ env, fetch: empty }, "instagram", "alexwilltry_", 2, { retryEmpty: true, retryMs: 0 })).length, 0);
   assert.equal(calls, 2, "still empty after the second ask: counted as empty, no third");
+});
+
+test("a bad low reading is never a gain: Instagram at a third for two hours, a TikTok read of 0 (Dec 13 and 15 2026)", () => {
+  const v = video("9", { platform: "instagram", base_views: 4_000_000, views: 4_246_600, likes: 158_114 });
+  const z = video("8", { base_views: 1600, views: 1693 });
+  const snapshots = [
+    snap("9", NOW - 30 * HOUR, 4_246_600, 158_115), snap("9", NOW - 20 * HOUR, 1_080_341, 158_114), snap("9", NOW - 10 * HOUR, 4_246_600, 158_114),
+    snap("8", NOW - 2 * HOUR, 1675, 94), snap("8", NOW - 61 * 60_000, 0, 0), snap("8", NOW - 10 * 60_000, 1693, 96),
+  ];
+  const s = summarize({ accounts: [account()], videos: [v, z], snapshots, account_snapshots: [], signups: [], range: rangeFor(1, PT, NOW) });
+  const o = s.videos.find((x) => x.id === "9")!, p = s.videos.find((x) => x.id === "8")!;
+  assert.equal(o.velocity_24h, 0, "back to 4,246,600 after the bad read: nothing gained, not 3.2M");
+  assert.equal(o.total_gain.views, 246_600);
+  assert.equal(p.velocity_24h, 93, "1,600 to 1,693: the 0 in between counts for nothing");
+  assert.equal(p.velocity_1h, 18, "the hour starts on the bad 0 reading: 1,675 to 1,693, not 0 to 1,693");
+  assert.ok(!s.now.some((x) => x.id === "9"), "and it is not 'moving now'");
+  assert.equal(s.kpis.views, p.gain.views + o.gain.views);
+  assert.equal(o.gain.views, 0); assert.equal(p.gain.views, 93);
 });
