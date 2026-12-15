@@ -18,6 +18,7 @@
 // NOT yet proven: no job has run through this file against the real database or the real engine (Dec 6 2026).
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { firstOpeningCut, openingCuts } from "./opening-cut.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Express } from "express";
@@ -91,7 +92,7 @@ export type HookDeps = {
   /** rooms: who is in each frame of the clip's opening (clip-hook-finish.ts People). Default: the server's own model (clip-hook-people.ts). */ people?: People;
   env?: Env; fetch?: typeof fetch; log?: (l: string) => void; sleep?: (ms: number) => Promise<void>;
   run?: (args: string[], timeoutMs?: number) => Promise<unknown>; finish?: typeof finishHook; /** the camera's speed through the opening (clip-hook-finish.ts cameraOf) */ camera?: typeof cameraOf; sound?: (p: { text: string; seconds: number }) => Promise<Buffer | null>;
-  ask?: (body: Record<string, any>, feature: string, user: string) => Promise<any>; cuts?: typeof sceneCuts; probe?: typeof probeLocal; audio?: typeof hasAudio; gate?: <T>(work: () => Promise<T>, onWait: () => void) => Promise<T>;
+  ask?: (body: Record<string, any>, feature: string, user: string) => Promise<any>; cuts?: typeof sceneCuts; /** the camera cuts in a clip file's opening (opening-cut.ts) */ opening?: typeof openingCuts; probe?: typeof probeLocal; audio?: typeof hasAudio; gate?: <T>(work: () => Promise<T>, onWait: () => void) => Promise<T>;
 };
 const peopleOf = (d: HookDeps) => d.people ?? peopleOutline({ env: d.env });
 /** Can room hooks be made here, right now? Never without the switch (STUDIO_CLIP_HOOK_ROOMS); with it, the server is
@@ -238,8 +239,46 @@ export function clipCant(a: any, p: any, now: number = Date.now()): { code: stri
   if (seconds < HOOK_LIMITS.min_clip_seconds) return { code: "hook_too_short", message: `A hook needs a clip of at least ${HOOK_LIMITS.min_clip_seconds} seconds` };
   const firstCut = (Array.isArray(a.probe?.cuts) ? a.probe.cuts : []).map(Number).filter((t: number) => t > 0.2).sort((x: number, y: number) => x - y)[0];
   // a split-screen clip's stored cuts are mostly the game's: the look and the job find the camera part's own instead
-  if (firstCut != null && firstCut < need + 0.2 && !facePart(layoutOf(p), { w: a.probe?.width, h: a.probe?.height })) return { code: "hook_cut", message: `This clip changes shot at ${firstCut.toFixed(1)} s. A hook needs the first ${need} seconds in one shot.` };
+  const split = !!facePart(layoutOf(p), { w: a.probe?.width, h: a.probe?.height });
+  if (firstCut != null && firstCut < need + 0.2 && !split) return { code: "hook_cut", message: cutWhy(firstCut, need) };
+  // the camera cut measured on the clip's own file (checkOpening): stored cuts are the framing's and can miss one
+  // (only while it is still the file it was measured on: the editor replaces a clip's file and keeps its probe)
+  const open = a.probe?.opening_cut_key === a.object_key ? a.probe?.opening_cut : undefined;
+  if (typeof open === "number" && open < need + 0.2 && !split) return { code: "hook_cut", message: cutWhy(open, need) };
   return null;
+}
+const cutWhy = (t: number, need: number) => `This clip changes shot at ${t.toFixed(1)} s. A hook needs the first ${need} seconds in one shot.`;
+/** Is the clip's opening one shot, measured on its own file? Asked before any price and before the free look.
+ *  A clip's stored `probe.cuts` are where Clips' framing changes, not where the camera cuts, and they fold a shot under
+ *  0.8 s into its neighbour: a clip that opened on a 0.4 s sliver of the shot before passed every check, was paid for,
+ *  and only the job's own measurement refused it (Dec 15 2026, job 0c8221c9). Measured once per clip (a download and
+ *  ffmpeg over three seconds) and kept on the asset as `probe.opening_cut` (the first cut, or null for none), which
+ *  clipCant then reads for the page's tiles. A split-screen clip is skipped (its camera part is measured by the look).
+ *  Anything failing here lets the clip through as before: the job still measures the opening before spending. */
+export async function checkOpening(sb: SupabaseClient, deps: HookDeps, u: string, clip: Clip): Promise<void> {
+  const need = routeFor("hook").seconds, probe: Record<string, any> = clip.asset.probe ?? {};
+  if (facePart(layoutOf(clip.project), { w: probe.width, h: probe.height })) return;
+  // kept with the file it was measured on: a clip saved again from the editor is a new file and is measured again
+  let cut: number | null | undefined = probe.opening_cut_key === clip.asset.object_key && (probe.opening_cut === null || typeof probe.opening_cut === "number") ? probe.opening_cut : undefined;
+  if (cut === undefined) {
+    const dir = await mkdtemp(join(tmpdir(), "studio-clip-hook-open-"));
+    try {
+      const dl = await sb.storage.from("studio-uploads").download(clip.asset.object_key);
+      if (dl.error || !dl.data) return;
+      const file = join(dir, "clip.mp4"); await writeFile(file, Buffer.from(await dl.data.arrayBuffer()));
+      const cuts = await (deps.opening ?? openingCuts)(file, need + 0.2);
+      cut = firstOpeningCut(cuts);
+      const next = { ...probe, opening_cut: cut, opening_cut_key: clip.asset.object_key, opening_cut_at: new Date().toISOString() };
+      const up = await sb.from("studio_assets").update({ probe: next }).eq("id", clip.asset.id).eq("user_id", u);
+      if ((up as any)?.error) (deps.log ?? console.log)(`[clip-hook] opening cut not kept ${JSON.stringify({ clip: clip.asset.id, detail: String((up as any).error?.message ?? (up as any).error).slice(0, 160) })}`);
+      clip.asset.probe = next;
+      (deps.log ?? console.log)(`[clip-hook] opening ${JSON.stringify({ clip: clip.asset.id, first_cut: cut, stored_first: Array.isArray(probe.cuts) ? probe.cuts[0] ?? null : null })}`);
+    } catch (e: any) {
+      (deps.log ?? console.log)(`[clip-hook] opening not measured ${JSON.stringify({ clip: clip.asset.id, detail: String(e?.message ?? e).slice(0, 160) })}`);
+      return;
+    } finally { await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
+  }
+  if (typeof cut === "number" && cut < need + 0.2) throw new ClipHookError("hook_cut", cutWhy(cut, need));
 }
 /** Said in the hook's outcome when both takes failed at the engine and it gave no reason either time. It says what
  *  happened and no more: on Dec 8 2026 such a pair was read as "the engine will not work on this clip" and the clip
@@ -330,6 +369,7 @@ const asked = new Map<string, { day: string; n: number }>(); // per person per d
 export async function clipIdeas(sb: SupabaseClient, deps: HookDeps, u: string, assetId: string, o: { fresh?: boolean; /** a run choosing its clips: not counted against the person's ideas for the day */ run?: boolean; /** the hooks the writer may choose from (a person's picks); none = every hook that can be made */ kinds?: readonly HookKind[] } = {}): Promise<Ideas> {
   const env0 = deps.env ?? process.env, scenes = clipHookScenes(env0, await roomsReady(deps, env0));
   const clip = await loadClip(sb, u, assetId);
+  await checkOpening(sb, deps, u, clip);   // (a cut in the opening: said on the tile, before the look is paid for)
   // a split-screen clip is judged on its camera part alone (when this server can finish rooms: a hook there is a room
   // hook); a clip that shows its whole picture as a band is judged on the band
   const { face: stacked, part: face } = partOf(clip.project, clip.comp, { rooms: scenes.includes("room"), seconds: HOOK_LOOK_SECONDS }), partName = face ? (stacked ? "face" : "band") : null;
@@ -431,6 +471,7 @@ export async function quoteClipHook(sb: SupabaseClient, u: string, raw: any, pla
   const env = o.env ?? process.env, deps: HookDeps = { env, ...(o.deps ?? {}) };
   if (!clipHooksEnabled(env) || (!clipHooksOpen(env) && !o.admin)) throw new ClipHookError("hook_unknown", "That is not available yet", 404);
   const clip = await loadClip(sb, u, raw?.asset_id);
+  await checkOpening(sb, deps, u, clip);
   if (!o.admin) { const n = (await clipFails(sb, u)).get(clip.asset.id) ?? 0; if (n >= HOOK_LIMITS.clip_fails_per_day) throw new ClipHookError("hook_clip_tried", clipTriedWhy(n), 429); }
   // one of our own ideas for this clip is already inside the rules and is sent as written; anything else is screened
   let kept: Ideas | null = null;

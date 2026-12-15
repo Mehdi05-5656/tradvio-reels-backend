@@ -38,6 +38,7 @@ import { noteScrapeCreators } from "./vendor-alerts.js";
 import { checkUpload } from "./studio-limits.js";
 import { claimJob } from "./studio-leases.js";
 import { LONG, LongError, longClipsOn, isLongRun, longSound, longClipSound, dropLongSound, sweepLongSound, longCaptions, longLoudness, longTranscribe, sampleCands, wordsFromSegments, regionsFrom, hearRegions, keptRegionSound, type Cand, type Piece, type LongCtx } from "./studio-clips-long.js";
+import { OPENING_CUT, firstOpeningCut, openingCuts } from "./opening-cut.js";
 
 // ---------------------------------------------------------------------------------------------------
 // Rules and prices
@@ -1239,10 +1240,13 @@ export async function cutClip(ctx: CutCtx, m: Moment): Promise<CutResult> {
   if (up.error) throw new ClipsError("clip_store_failed", String(up.error.message ?? up.error), 502, true);
   const pu = await sb.storage.from("studio-outputs").upload(posterKey, await readFile(still), { contentType: "image/jpeg", upsert: true });
   const cuts = segs.length > 1 ? segs.slice(1).filter((g, k) => g.mode !== segs[k].mode || Math.abs(g.x0 - segs[k].x1) > 1e-6).map((g) => round2(g.start)) : [];
+  // the camera cuts in the finished clip's opening (opening-cut.ts): `cuts` above are the framing's changes and fold a
+  // short first shot away, so a Viral Hook could be sold on a clip that opens on a sliver of another shot (Dec 15 2026)
+  const openCut = await openingCuts(out, OPENING_CUT.within).then(firstOpeningCut).catch(() => undefined);
   const name = `${m.title.replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 100) || `Clip ${m.rank}`}.mp4`;
   const ins = await sb.from("studio_assets").insert({
     id, user_id: u, kind: "video", name, object_key: key, bytes, status: "ready", collection_id: ctx.collectionId,
-    probe: { duration: round2(final.seconds || dur), width: final.w, height: final.h, poster_key: pu.error ? undefined : posterKey, cuts, cuts_at: new Date().toISOString(),
+    probe: { duration: round2(final.seconds || dur), width: final.w, height: final.h, poster_key: pu.error ? undefined : posterKey, cuts, cuts_at: new Date().toISOString(), ...(openCut !== undefined ? { opening_cut: openCut, opening_cut_key: key, opening_cut_at: new Date().toISOString() } : {}),
       source: "clips", title: m.title, hook: m.hook, why: m.why, score: m.score, tags: m.tags, transcript: m.transcript, ...(m.hook_line ? { hook_line: m.hook_line } : {}), ...(m.caption ? { caption: m.caption } : {}), ...(m.grades ? { grades: m.grades } : {}),
       clip: { start: m.start, end: m.end, rank: m.rank, source_title: ctx.sourceTitle, job_id: ctx.jobId, length: ctx.length ?? null },
       // captions burned in by the switch: marked like a Captions copy, so the library, Publish and the run page know

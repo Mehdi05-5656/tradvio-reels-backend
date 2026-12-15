@@ -23,7 +23,7 @@ import { cleanKinds, isTouch, isWide, kindFits, sceneOf, type HookKind, type Hoo
 import { costUsd, credits as hookCredits, routeFor } from "./clip-studio-engines.js";
 import { RecastError } from "./studio-recast.js";
 import { creditValueFloor, type PlanLike } from "./studio-pricing.js";
-import { ClipHookError, HOOK_LIMITS, HOOK_NAME, HOOK_TRIED_CODES, clipCant, clipFails, clipTriedWhy, clipTitle, clipHookScenes, clipHooksEnabled, clipHooksOpen, clipIdeas, hookRoutes, keptIdeas, loadClip, makeHook, roomsReady, screenEvent, type HookDeps, type HookInput, type Ideas } from "./studio-clip-hook.js";
+import { ClipHookError, checkOpening, HOOK_LIMITS, HOOK_NAME, HOOK_TRIED_CODES, clipCant, clipFails, clipTriedWhy, clipTitle, clipHookScenes, clipHooksEnabled, clipHooksOpen, clipIdeas, hookRoutes, keptIdeas, loadClip, makeHook, roomsReady, screenEvent, type HookDeps, type HookInput, type Ideas } from "./studio-clip-hook.js";
 
 type Env = Record<string, string | undefined>;
 export const PACK_ENDPOINT = "clone8/clip-hook-pack";
@@ -111,6 +111,7 @@ export async function quoteClipHookPack(sb: SupabaseClient, u: string, raw: any,
   const fails = o.admin ? new Map<string, number>() : await clipFails(sb, u);
   for (const it of list) {
     const clip = await loadClip(sb, u, it?.asset_id);   // (its own clip, ready, its recording kept, long enough, one shot at the start: or the plain reason)
+    await checkOpening(sb, deps, u, clip);              // (one shot at the start, measured on the clip itself: stored cuts can miss a short first shot)
     { const n = fails.get(clip.asset.id) ?? 0; if (n >= HOOK_LIMITS.clip_fails_per_day) throw new ClipHookError("hook_clip_tried", clipTriedWhy(n), 429); }
     if (clips.includes(clip.asset.id)) continue;       // (the same clip twice is one hook)
     if (clips.length >= PACK_MAX) throw new ClipHookError("hook_bad_request", `Up to ${PACK_MAX} clips at a time`);

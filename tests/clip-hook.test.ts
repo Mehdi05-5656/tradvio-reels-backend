@@ -141,7 +141,7 @@ test("ideas: no zone or no usable idea means the clip is not a candidate; ideas 
 // ---- the gate, the screen, the quote and the run, with a fake database ---------------------------------
 const UID = "11111111-1111-4111-8111-111111111111", AID = "22222222-2222-4222-8222-222222222222", PID = "33333333-3333-4333-8333-333333333333";
 function fakeSb(o: { asset?: any; project?: any; ideas?: any } = {}) {
-  const asset = o.asset === null ? null : { id: AID, user_id: UID, kind: "video", status: "ready", object_key: `${UID}/${AID}.mp4`, name: "Clip.mp4", collection_id: "c1", probe: { duration: 30, title: "Speed on the roof", cuts: [12.5] }, ...(o.asset ?? {}) };
+  const asset = o.asset === null ? null : { id: AID, user_id: UID, kind: "video", status: "ready", object_key: `${UID}/${AID}.mp4`, name: "Clip.mp4", collection_id: "c1", probe: { duration: 30, title: "Speed on the roof", cuts: [12.5], /* opening already measured: one shot (opening-cut.test.ts tests the measuring) */ opening_cut: null, opening_cut_key: `${UID}/${AID}.mp4` }, ...(o.asset ?? {}) };
   const project = o.project === null ? null : { id: PID, user_id: UID, asset_id: AID, source_key: `${UID}/edit/${PID}/source.mp4`, source_expires_at: new Date(Date.now() + 864e5).toISOString(), doc: { source: { bucket: "studio-outputs" } }, ai_doc: null, composition: { ...COMP, media: { m1: { ...COMP.media.m1, key: `${UID}/edit/${PID}/source.mp4` } } }, composition_rev: 4, ...(o.project ?? {}) };
   const log: any = { uploads: [] as string[], inserts: [] as any[], updates: [] as any[], rpc: [] as any[] };
   const table = (name: string) => { const q: any = { select: () => q, eq: () => q, gte: () => q, in: () => q, order: () => q, limit: () => q,
