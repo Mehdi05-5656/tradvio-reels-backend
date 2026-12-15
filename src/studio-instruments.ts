@@ -549,6 +549,7 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
     if (o.clip_hook) return await runClipHookJob(sb, deps as any, job, { renew: (p) => renew(sb, job, p), fail, hf: (path, init) => hf(deps, path, init) }); // clip hooks (studio-clip-hook.ts)
     if (o.clip_hook_pack) return await (await import("./studio-clip-hook-run.js")).runClipHookPack(sb, deps as any, job, { renew: (p) => renew(sb, job, p), fail, hf: (path, init) => hf(deps, path, init) }); // a run's hooks (studio-clip-hook-run.ts)
     if (o.cartoon_cast) return await runCastJob(sb, deps as any, job, { renew: (p) => renew(sb, job, p), fail }); // a drawn cast member (studio-cartoon.ts)
+    if (o.anime_take) return await (await import("./studio-anime-take.js")).runAnimeTakeJob(sb, deps as any, job, { renew: (p) => renew(sb, job, p), fail, hf: (path, init) => hf(deps, path, init) }); // an Anime Studio take (studio-anime-take.ts)
     if (o.anime_paint) return await (await import("./studio-anime-art.js")).runAnimePaintJob(sb, deps as any, job, { renew: (p) => renew(sb, job, p), fail }); // an Anime Studio painting (studio-anime-art.ts)
     if (o.shorts) return await runShortsJob(sb, deps as any, job, { renew: (p) => renew(sb, job, p), fail, hf: (path, init) => hf(deps, path, init) }); // a Short (studio-shorts-run.ts)
     const inst = allInstruments().find((m) => m.id === o.endpoint || apiPath(m) === o.endpoint) ?? null;
