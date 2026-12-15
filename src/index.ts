@@ -98,6 +98,7 @@ import { registerContentPerf, startContentPerfLoop } from "./studio-content-perf
 import { stopGracefully, watchSuccessor } from "./studio-leases.js";
 import { flushPosthog } from "./posthog.js";
 import { registerStoryExam } from "./studio-story-exam.js";
+import { registerAnime } from "./studio-anime-show.js";
 import compression from "compression";
 import { startStallWatch } from "./stall-watch.js";
 import WebSocket from "ws";
@@ -240,6 +241,7 @@ async function main() {
   registerReelsScheduleRoutes(app, getSb);
   registerOnboardingRoutes(app, getSb);
   registerAuthEmail(app); // sign-in emails with a code, sent by us through Resend (Supabase Send Email Hook; off until AUTH_EMAIL_HOOK_SECRET)
+  registerAnime(app, getSb); // Anime Studio: shows, the series the director writes, cast and voices (off unless STUDIO_ANIME_ENABLED; admins only unless _OPEN)
 
   // Sprint 3.3: background ingestion worker (setInterval poller).
   // Disabled by setting INGESTION_WORKER_DISABLED=1 (e.g. in tests).

@@ -122,7 +122,7 @@ export async function readShow(sb: SupabaseClient, u: string, id: unknown, studi
   if (!r.data || studioOf(r.data) !== studio) throw new ShortsError("show_unknown", "That show could not be found", 404);
   return { ...(r.data as any), cast: Array.isArray((r.data as any).cast) ? (r.data as any).cast : [] } as Show;
 }
-async function writeCast(sb: SupabaseClient, show: Show, cast: CastMember[]): Promise<Show> {
+export async function writeCast(sb: SupabaseClient, show: Show, cast: CastMember[]): Promise<Show> {
   const r = await showsRead((cols) => sb.from("studio_shows").update({ cast, updated_at: new Date().toISOString() }).eq("id", show.id).eq("user_id", show.user_id).select(cols).maybeSingle());
   if (r.error) throw r.error;
   return { ...show, ...((r.data as any) ?? {}), cast };
@@ -211,7 +211,7 @@ const VOICE_WRITER = [
 export const VOICE_SCHEMA = { type: "object", additionalProperties: false, required: ["voice"], properties: { voice: { type: "string" } } } as const;
 const voicesAsked = new Map<string, number[]>();
 export function forgetVoices() { voicesAsked.clear(); }
-type VoiceDeps = ShortsDeps & { /** the voice service; tests give their own */ design?: (description: string) => Promise<Array<{ audio: Buffer; seconds: number }>>; trim?: (mp3: Buffer, seconds: number) => Promise<Buffer> };
+export type VoiceDeps = ShortsDeps & { /** the voice writer's instructions (Anime Studio gives its genre's); default Cartoon's */ voiceWriter?: string; /** the voice service; tests give their own */ design?: (description: string) => Promise<Array<{ audio: Buffer; seconds: number }>>; trim?: (mp3: Buffer, seconds: number) => Promise<Buffer> };
 
 /** Distinct voices for when no description can be written or the written one is refused (live Dec 11 2026: the writer's
  *  answer was cut off and a plain template naming "fox cub" and "penguin chick" was refused, so both characters were
@@ -257,7 +257,7 @@ export async function makeVoice(sb: SupabaseClient, d: VoiceDeps, u: string, sho
   // Finn's and Pip's first written voices were both "high, bright, bubbly, squeaky")
   const others = show.cast.filter((c) => c.id !== m.id && c.voice?.describe).map((c) => `${c.name}: ${c.voice!.describe}`);
   try {
-    const out = await askModel(d, { model: env.STUDIO_CARTOON_IDEAS_MODEL || "claude-haiku-5-5", max_tokens: 600, system: VOICE_WRITER, output_config: { format: { type: "json_schema", schema: VOICE_SCHEMA } },
+    const out = await askModel(d, { model: env.STUDIO_CARTOON_IDEAS_MODEL || "claude-haiku-5-5", max_tokens: 600, system: d.voiceWriter ?? VOICE_WRITER, output_config: { format: { type: "json_schema", schema: VOICE_SCHEMA } },
       messages: [{ role: "user", content: `The character: ${m.describe}${m.personality ? `\nHow it acts: ${m.personality}` : ""}${sounds ? `\nHow the person says it should sound: ${sounds}` : ""}${others.length ? `\nThe voices the show already has, which this one must not sound like: ${others.join(" | ")}` : ""}` }] }, "cartoon_voice", u, { attempt_ms: 30_000 });
     const v = String(out?.voice ?? "").replace(/\s+/g, " ").trim(); if (v.length >= 12) written = v.slice(0, 300);
   } catch (e: any) { (d.log ?? (() => undefined))(`[cartoon] voice description not written ${JSON.stringify({ member: m.id, error: String(e?.message ?? e).slice(0, 120) })}`); }
@@ -572,6 +572,7 @@ export async function addOwnMember(sb: SupabaseClient, d: OwnDeps, u: string, sh
 /** The price and the request of a drawn cast member: `{ show_id, name, describe }`. Screened before the price. */
 export async function quoteCast(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env; deps?: ShortsDeps }) {
   const env = o.env ?? process.env, deps: ShortsDeps = { env, ...(o.deps ?? {}) };
+  if (raw?.studio === "anime") return (await import("./studio-anime-show.js")).quoteAnimeCast(sb, u, raw, plans, o);
   if (!cartoonEnabled(env) || (!cartoonOpen(env) && !o.admin)) throw new ShortsError("cartoon_unknown", "Cartoon Channel Studio is not open yet", 404);
   const show = await readShow(sb, u, raw?.show_id);
   room(show.cast);
@@ -629,7 +630,7 @@ export async function runCastJob(sb: SupabaseClient, deps: CastDeps, job: any, h
     const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: job.credits_reserved });
     if (done.error) return "completion_unconfirmed";
     // into the cast. A miss here loses nothing: the page adds a finished drawing itself (POST .../cast { job_id })
-    try { await (deps.join ?? addDrawnMember)(sb, job.user_id, await readShow(sb, job.user_id, c.show_id), { ...job, status: "done", outputs }, { env, log }); }
+    try { await (deps.join ?? addDrawnMember)(sb, job.user_id, await readShow(sb, job.user_id, c.show_id, c.studio === "anime" ? "anime" : "cartoon"), { ...job, status: "done", outputs }, { env, log }); }
     catch (e: any) { log(`[cartoon] drawing not joined ${JSON.stringify({ job: job.id, show: c.show_id, error: String(e?.message ?? e).slice(0, 160) })}`); }
     log(`[cartoon] cast drawn ${JSON.stringify({ job: job.id, show: c.show_id })}`);
     return "done";
@@ -786,7 +787,7 @@ export function cartoonConfig(floor: number) {
 }
 
 /** A show as the page gets it: its cast with a picture address each, and its episodes. */
-async function viewShow(sb: SupabaseClient, show: Show, jobs: any[]) {
+export async function viewShow(sb: SupabaseClient, show: Show, jobs: any[]) {
   const ids = show.cast.map((c) => c.asset_id);
   const rows = ids.length ? ((await sb.from("studio_assets").select("id,object_key,status").eq("user_id", show.user_id).in("id", ids)).data ?? []) as any[] : [];
   const cast = await Promise.all(show.cast.map(async (c) => {

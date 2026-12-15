@@ -1,0 +1,279 @@
+// Anime Studio, phase B1 (docs/anime/PLAN.md, approved Dec 15 2026): the show, the series the director writes, the
+// cast and their voices. Built on Cartoon Channel Studio's shows (studio_shows, studio = 'anime'), cast jobs and voices.
+//
+//   POST /api/studio/anime/shows            { genre, idea, name? }  a new show; the director writes the series
+//   GET  /api/studio/anime                  the person's Anime shows, genres, lengths and episode prices for their plan
+//   POST /api/studio/anime/shows/:id/series { note? }  the director writes the series again (the cast already drawn is kept)
+//   PATCH/DELETE /api/studio/anime/shows/:id
+//   POST /api/studio/anime/shows/:id/cast   { job_id } a finished drawing, or { asset_id, name, describe? } the person's own
+//   DELETE /api/studio/anime/shows/:id/cast/:member
+//   POST /api/studio/anime/shows/:id/cast/:member/voice { sounds? }, .../voice/pick { n }
+// A drawn cast member is priced and run as Cartoon's (POST /api/studio/jobs with options.cartoon_cast { studio: "anime" }).
+//
+// The director: one Claude call writes the series as the planner in the owner's references does (world, rules, places,
+// the season arc and the proposed cast with their parts). Nothing it writes costs the person credits; drawing a
+// character, a voice and everything filmed are priced and charged on their own.
+// Off until STUDIO_ANIME_ENABLED; admins only until STUDIO_ANIME_OPEN. NOT yet proven live (Dec 15 2026).
+import { randomUUID } from "node:crypto";
+import type { Express } from "express";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { CAST_ENDPOINT, CARTOON_LIMITS, addDrawnMember, addOwnMember, episodesOf, makeVoice, memberDescribe, memberName, pickVoice, readShow, showJobs, showName, studioOf, viewShow, writeCast, type Show } from "./studio-cartoon.js";
+import { ANIME_EPISODE_MINUTES, ANIME_GENRES, ANIME_RATING, ANIME_SHORT_SECONDS, animeEnabled, animeEpisodeAllowed, animeEpisodeCredits, animeGenre, animeOpen, screenAnimeText, type AnimeGenre, type AnimeMode, type AnimeTier } from "./studio-anime.js";
+import { CHARACTER_USD, ShortsError, askModel, type BibleCharacter, type ShortsDeps, type ShowBible } from "./studio-shorts.js";
+import { creditValueFloor, creditsForCost, type PlanLike } from "./studio-pricing.js";
+import type { PlanId } from "./studio.js";
+
+type Env = Record<string, string | undefined>;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const words = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+const phrase = (v: unknown, max: number) => words(v, max).replace(/[.\s]+$/, "");
+const list = (v: unknown, n: number, max = 160) => (Array.isArray(v) ? v : []).map((x) => phrase(x, max)).filter(Boolean).slice(0, n);
+
+export const ANIME_LIMITS = { idea_min: 12, idea_max: 600, note_max: 300, series_per_hour: 8, places_max: 6, arc_max: 8, cast_proposed_max: 6 };
+
+/** A place of the show. In phase B2 each gets its 3D set (a greybox the director lays out) and painted views. */
+export type AnimePlace = { id: string; name: string; /** how it looks, for the painter */ describe: string; /** the layout, for the set builder: what stands where */ layout: string };
+/** A character the director proposes: drawn only when the person asks (it costs credits). */
+export type AnimeProposed = { name: string; /** the look, in words a picture model can draw */ describe: string; personality: string; role: string; part: Omit<BibleCharacter, "id"> };
+/** What Anime keeps in the show bible beside Cartoon's fields. */
+export type AnimeSeries = { genre: AnimeGenre["id"]; idea: string; arc: string[]; places: AnimePlace[]; proposed: AnimeProposed[]; written_at?: string };
+export type AnimeBible = ShowBible & { anime?: AnimeSeries };
+export const seriesOf = (show: Pick<Show, "bible">): AnimeSeries | null => ((show.bible as AnimeBible | null | undefined)?.anime ?? null);
+
+// ---------------------------------------------------------------------------------------------------
+// The director writes the series
+// ---------------------------------------------------------------------------------------------------
+export const SERIES_WRITER = (g: AnimeGenre) => [
+  "You are the director and head writer of an original anime series. From the person's idea you write the series: the page every episode keeps to, the places it happens in, the season's arc and the main cast. Plain, vivid words; nothing the person did not ask for that changes their idea.",
+  `The genre: ${g.name}. ${g.recipe}`,
+  "For the show: `title` (2 to 40 characters, original); `logline` (one sentence: who it is about and what keeps happening); `world` (one or two sentences); `rules` (three to five short rules of how this world works, so stories stay believable); `tone` (one sentence); `relationships` (one or two sentences); `banned` (two to four things this show never does).",
+  "`arc`: the season in four to eight beats, one short sentence each, from the first episode's hook to the finale. Each beat changes something for the hero.",
+  "`places`: three to five places the series keeps returning to. For each: `name`; `describe` (how it looks and feels in anime: light, colours, two or three details a painter needs, at most 40 words); `layout` (what stands where, for building it as a simple 3D set: the ground, the main buildings or objects with rough sizes in metres and where they are, where people stand; at most 60 words).",
+  "`cast`: three to five characters who clearly contrast. For each: `name` (original); `describe` (the look only, for a character sheet: build, hair, eyes, clothes, colours, one signature item; at most 45 words; never an age under 18 for anyone in a romance); `personality` (one trait shown by what they do); `role` (hero, rival, mentor, friend, enemy, love interest...); `want`; `flaw` (as behaviour); `fear`; `filter` (how they see the world, in a few words); `voice` (three short rules for how they talk); `samples` (two lines they might say); `poses` (two or three poses or faces they are known for); `never` (two things they never do).",
+  ANIME_RATING,
+].join("\n");
+const S = { type: "string" } as const, L = { type: "array", items: { type: "string" } } as const;
+export const SERIES_SCHEMA = { type: "object", additionalProperties: false, required: ["title", "logline", "world", "rules", "tone", "relationships", "banned", "arc", "places", "cast"],
+  properties: { title: S, logline: S, world: S, rules: L, tone: S, relationships: S, banned: L, arc: L,
+    places: { type: "array", items: { type: "object", additionalProperties: false, required: ["name", "describe", "layout"], properties: { name: S, describe: S, layout: S } } },
+    cast: { type: "array", items: { type: "object", additionalProperties: false, required: ["name", "describe", "personality", "role", "want", "flaw", "fear", "filter", "voice", "samples", "poses", "never"],
+      properties: { name: S, describe: S, personality: S, role: S, want: S, flaw: S, fear: S, filter: S, voice: L, samples: L, poses: L, never: L } } } } } as const;
+
+/** The director's answer, cleaned into the bible. Null when a part the episodes need is missing. */
+export function seriesFrom(out: any, genre: AnimeGenre, idea: string, keep: ShowBible | null = null, now = Date.now()): { title: string; bible: AnimeBible } | null {
+  const places: AnimePlace[] = (Array.isArray(out?.places) ? out.places : []).map((p: any) => ({ id: randomUUID(), name: phrase(p?.name, 40), describe: words(p?.describe, 320), layout: words(p?.layout, 480) }))
+    .filter((p: AnimePlace) => p.name && p.describe && p.layout).slice(0, ANIME_LIMITS.places_max);
+  const proposed: AnimeProposed[] = (Array.isArray(out?.cast) ? out.cast : []).map((c: any) => ({ name: phrase(c?.name, CARTOON_LIMITS.member_name_max), describe: words(c?.describe, CARTOON_LIMITS.describe_max), personality: words(c?.personality, 200), role: phrase(c?.role, 40),
+    part: { want: words(c?.want, 400), flaw: words(c?.flaw, 400), fear: words(c?.fear, 400), filter: words(c?.filter, 400), voice: list(c?.voice, 4), samples: list(c?.samples, 3), poses: list(c?.poses, 4), never: list(c?.never, 4) } }))
+    .filter((c: AnimeProposed) => c.name.length >= CARTOON_LIMITS.name_min && c.describe.length >= CARTOON_LIMITS.describe_min && c.part.want && c.part.flaw && c.part.voice.length)
+    // a proposal that names someone else's character, or breaks the rating, is dropped (the screen runs on every word)
+    .filter((c: AnimeProposed) => !screenAnimeText(`${c.name} ${c.describe} ${c.personality}`)).slice(0, ANIME_LIMITS.cast_proposed_max);
+  const title = phrase(out?.title, CARTOON_LIMITS.name_max);
+  const top = { logline: words(out?.logline, 400), world: words(out?.world, 400), rules: list(out?.rules, 6), tone: words(out?.tone, 400), relationships: words(out?.relationships, 400),
+    places: places.map((p) => `${p.name}: ${p.describe}`), running_gags: [] as ShowBible["running_gags"], banned: list(out?.banned, 6) };
+  if (!top.logline || !top.world || places.length < 2 || proposed.length < 2 || screenAnimeText(`${title} ${top.logline} ${top.world}`)) return null;
+  return { title, bible: { ...top, characters: keep?.characters ?? [], written_at: new Date(now).toISOString(),
+    anime: { genre: genre.id, idea, arc: list(out?.arc, ANIME_LIMITS.arc_max, 240), places, proposed, written_at: new Date(now).toISOString() } } };
+}
+
+const seriesAsked = new Map<string, number[]>();
+export function forgetSeries() { seriesAsked.clear(); }
+/** The director writes (or rewrites) the series of a show. The cast already drawn keeps its parts. */
+export async function writeSeries(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show, raw: { genre?: unknown; idea?: unknown; note?: unknown } = {}, now = Date.now()): Promise<Show> {
+  const had = seriesOf(show), genre = animeGenre(raw.genre ?? had?.genre);
+  if (!genre) throw new ShortsError("anime_genre", `Pick a genre: ${ANIME_GENRES.map((g) => g.name).join(", ")}.`, 400);
+  const idea = words(raw.idea ?? had?.idea, ANIME_LIMITS.idea_max), note = words(raw.note, ANIME_LIMITS.note_max);
+  if (idea.length < ANIME_LIMITS.idea_min) throw new ShortsError("anime_idea_short", "Tell us your idea in a sentence or two: who it is about and what happens to them.", 400);
+  const refused = screenAnimeText(`${idea} ${note}`); if (refused) throw new ShortsError("anime_refused", refused, 422);
+  const asked = (seriesAsked.get(u) ?? []).filter((t) => now - t < 3600_000);
+  if (asked.length >= ANIME_LIMITS.series_per_hour) throw new ShortsError("anime_series_many", "That is a lot of rewrites for one hour. Try again a little later.", 429);
+  seriesAsked.set(u, [...asked, now]);
+  const env = d.env ?? process.env;
+  const drawn = show.cast.map((c) => `${c.name}: ${c.describe}`);
+  const out = await askModel(d, { model: env.STUDIO_ANIME_DIRECTOR_MODEL || "claude-sonnet-5-5", max_tokens: 8000, system: SERIES_WRITER(genre), output_config: { format: { type: "json_schema", schema: SERIES_SCHEMA } },
+    messages: [{ role: "user", content: [`The person's idea: ${idea}`, show.name && !/^New show/i.test(show.name) ? `The show is called "${show.name}" (keep the name).` : null,
+      drawn.length ? `These characters are already drawn and must stay in the cast exactly as they are: ${drawn.join("; ")}.` : null,
+      note ? `What the person wants changed this time: ${note}` : null].filter(Boolean).join("\n\n") }] }, "anime_series", u, { attempt_ms: 150_000 });
+  const made = seriesFrom(out, genre, idea, show.bible ?? null, now);
+  if (!made) throw new ShortsError("anime_series_failed", "The series did not come out right. Try again, or say a little more about your idea.", 502, true);
+  const name = show.name && !/^New show/i.test(show.name) ? show.name : showName(made.title);
+  const r = await sb.from("studio_shows").update({ name, bible: made.bible, updated_at: new Date(now).toISOString() }).eq("id", show.id).eq("user_id", u);
+  if (r.error) throw r.error;
+  return fillParts({ ...show, name, bible: made.bible });
+}
+
+/** Writes what fillParts added (the drawn character's part and personality), once. */
+export async function saveParts(sb: SupabaseClient, show: Show): Promise<Show> {
+  const f = fillParts(show); if (f === show) return show;
+  const r = await sb.from("studio_shows").update({ cast: f.cast, bible: f.bible, updated_at: new Date().toISOString() }).eq("id", show.id).eq("user_id", show.user_id);
+  if (r.error) throw r.error;
+  return f;
+}
+/** A drawn character takes the part the director wrote for it (matched by name), so the writer knows how it acts. */
+export function fillParts(show: Show): Show {
+  const s = seriesOf(show); if (!s || !show.bible) return show;
+  const have = new Set((show.bible.characters ?? []).map((b) => b.id));
+  const add: BibleCharacter[] = show.cast.filter((c) => !have.has(c.id)).flatMap((c) => { const p = s.proposed.find((x) => x.name.toLowerCase() === c.name.toLowerCase()); return p ? [{ id: c.id, ...p.part }] : []; });
+  const cast = show.cast.map((c) => { const p = s.proposed.find((x) => x.name.toLowerCase() === c.name.toLowerCase()); return p && !c.personality ? { ...c, personality: p.personality } : c; });
+  return add.length || cast.some((c, i) => c !== show.cast[i]) ? { ...show, cast, bible: { ...show.bible, characters: [...(show.bible.characters ?? []), ...add] } } : show;
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Cast and voices
+// ---------------------------------------------------------------------------------------------------
+/** The price and request of a drawn Anime character: `{ studio: "anime", show_id, name, describe }`. Rated by Anime's
+ *  rules (fights and drawn blood allowed), not Cartoon's. Runs as Cartoon's cast job (studio-instruments.ts). */
+export async function quoteAnimeCast(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env }) {
+  const env = o.env ?? process.env;
+  if (!animeEnabled(env) || (!animeOpen(env) && !o.admin)) throw new ShortsError("anime_unknown", "Anime Studio is not open yet", 404);
+  const show = await readShow(sb, u, raw?.show_id, "anime");
+  if (show.cast.length >= CARTOON_LIMITS.cast_max) throw new ShortsError("cast_full", `A show can have up to ${CARTOON_LIMITS.cast_max} characters. Take one out to add another.`, 400);
+  const name = memberName(raw?.name, show.cast), describe = memberDescribe(raw?.describe);
+  const refused = screenAnimeText(`${name} ${describe}`); if (refused) throw new ShortsError("anime_refused", refused, 422);
+  const usd = CHARACTER_USD, floor = creditValueFloor(plans), credits = creditsForCost(usd, floor);
+  return { tool: "instrument" as const, credits,
+    options: { endpoint: CAST_ENDPOINT, cartoon_cast: { studio: "anime", show_id: show.id, look: "anime", name, describe }, look_title: `${name} · ${show.name}`, usd, cost_usd: usd, priced_by: "table" as const, units: 1, output: "image" as const, params: {}, inputs: {} },
+    summary: `${name}, drawn for ${show.name} · about a minute · not charged if it cannot be drawn`, floor };
+}
+
+/** The voice writer for an Anime show: its genre's wording, never "an animated comedy". */
+export const animeVoiceWriter = (g: AnimeGenre) => [
+  "You write the description ElevenLabs voice design gets, for one character of an original anime series. Answer with one short sentence only.",
+  `Describe only how the voice sounds: pitch, energy, texture, pace and accent, in at most 30 words. Start with "A" and call it ${g.voice}, naming the character's role (a hero, a rival, a mentor, a shopkeeper).`,
+  "Never mention children, kids, a young age, school, or any real person, voice actor or existing character: the service refuses those.",
+  "Each character must be told apart by ear: when you are given the voices the show already has, make this one clearly different from every one of them in at least two of pitch (high, middle, low), pace (quick, steady, slow) and texture (raspy, smooth, breathy, booming).",
+  "When the person says how it should sound, follow that.",
+].join("\n");
+
+// ---------------------------------------------------------------------------------------------------
+// What the page is given
+// ---------------------------------------------------------------------------------------------------
+/** Episode prices and what the person's plan allows, shown for every option (memory inform-dont-block). */
+export function animeEpisodeOptions(plan: PlanId | null, floor: number) {
+  const out: Array<{ mode: AnimeMode; minutes: number; tier: AnimeTier; credits: number; ok: boolean; needs?: PlanId; why?: string }> = [];
+  for (const mode of ["narrated", "acted"] as AnimeMode[]) for (const minutes of ANIME_EPISODE_MINUTES) for (const tier of ["standard", "best"] as AnimeTier[]) {
+    const a = animeEpisodeAllowed(plan, mode, minutes);
+    out.push({ mode, minutes, tier, credits: animeEpisodeCredits(mode, tier, minutes, floor), ok: a.ok, ...("needs" in a ? { needs: a.needs, why: a.why } : {}) });
+  }
+  return out;
+}
+export function animeConfig(plan: PlanId | null, floor: number) {
+  return { genres: ANIME_GENRES.map(({ id, name, line }) => ({ id, name, line })), episode_minutes: ANIME_EPISODE_MINUTES, short_seconds: ANIME_SHORT_SECONDS,
+    episodes: animeEpisodeOptions(plan, floor), limits: { idea_min: ANIME_LIMITS.idea_min, idea_max: ANIME_LIMITS.idea_max, cast_max: CARTOON_LIMITS.cast_max, shows_max: CARTOON_LIMITS.shows_max } };
+}
+async function viewAnime(sb: SupabaseClient, show: Show) {
+  const v = await viewShow(sb, show, await showJobs(sb, show.user_id, [show.id]));
+  const s = seriesOf(show);
+  return { ...v, series: s ? { genre: s.genre, idea: s.idea, arc: s.arc, places: s.places, proposed: s.proposed.map(({ part: _p, ...p }) => ({ ...p, drawn: show.cast.some((c) => c.name.toLowerCase() === p.name.toLowerCase()) })) } : null };
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Routes
+// ---------------------------------------------------------------------------------------------------
+export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: ShortsDeps & { planOf?: (sb: SupabaseClient, u: string) => Promise<PlanId | null> } = {}) {
+  const env = deps.env ?? process.env, log = deps.log ?? ((s: string) => console.log(s));
+  const floor = async () => creditValueFloor((await import("./studio.js")).PLANS);
+  const planOf = deps.planOf ?? (async (sb: SupabaseClient, u: string) => { const r = await sb.from("studio_customers").select("plan_id,status").eq("user_id", u).maybeSingle(); const c = r.data as any; return (c && ["active", "trialing"].includes(String(c.status)) ? c.plan_id ?? null : null) as PlanId | null; });
+  const gate = async (req: any, res: any): Promise<string | null> => {
+    const u = req.auth && "user_id" in req.auth ? req.auth.user_id : null;
+    if (!u) { res.status(401).json({ error: "unauthorized" }); return null; }
+    if (!animeEnabled(env)) { res.status(503).json({ error: "tool_not_open", detail: "Anime Studio is not switched on yet" }); return null; }
+    if (!animeOpen(env) && !(await (await import("./studio-admin-auth.js")).isStudioAdmin(req, sbFn(), env))) { res.status(503).json({ error: "tool_not_open", detail: "Anime Studio opens soon" }); return null; }
+    return u;
+  };
+  const fail = (res: any, e: any, where: string) => {
+    if (e instanceof ShortsError) return res.status(e.status).json({ error: e.code, detail: e.message });
+    log(`[anime] ${where} ${String(e?.message ?? e).slice(0, 200)}`); res.status(500).json({ error: "internal_error", detail: "That did not work just now. Try again in a moment." });
+  };
+  const d = (): ShortsDeps => ({ ...deps, env, log });
+  const voiceDeps = (show: Show) => ({ ...d(), voiceWriter: animeVoiceWriter(animeGenre(seriesOf(show)?.genre) ?? ANIME_GENRES[0]) });
+  const live = async (sb: SupabaseClient, u: string) => {
+    const r = await sb.from("studio_shows").select("id,user_id,name,look,cast,created_at,updated_at,bible,studio").eq("user_id", u).eq("state", "live").eq("studio", "anime").order("updated_at", { ascending: false }).limit(CARTOON_LIMITS.shows_max);
+    if (r.error) throw r.error;
+    return ((r.data ?? []) as any[]).filter((s) => studioOf(s) === "anime").map((s) => ({ ...s, cast: Array.isArray(s.cast) ? s.cast : [] })) as Show[];
+  };
+
+  app.get("/api/studio/anime", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try { const sb = sbFn(), shows = await live(sb, u); res.json({ ...animeConfig(await planOf(sb, u), await floor()), open: animeOpen(env), shows: await Promise.all(shows.map((s) => viewAnime(sb, fillParts(s)))) }); }
+    catch (e) { fail(res, e, "list"); }
+  });
+
+  app.post("/api/studio/anime/shows", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try {
+      const sb = sbFn(), genre = animeGenre(req.body?.genre), idea = words(req.body?.idea, ANIME_LIMITS.idea_max);
+      if (!genre) throw new ShortsError("anime_genre", `Pick a genre: ${ANIME_GENRES.map((g) => g.name).join(", ")}.`, 400);
+      if (idea.length < ANIME_LIMITS.idea_min) throw new ShortsError("anime_idea_short", "Tell us your idea in a sentence or two: who it is about and what happens to them.", 400);
+      const typed = words(req.body?.name, CARTOON_LIMITS.name_max), refused = screenAnimeText(`${typed} ${idea}`); if (refused) throw new ShortsError("anime_refused", refused, 422);
+      if ((await live(sb, u)).length >= CARTOON_LIMITS.shows_max) throw new ShortsError("shows_full", `You can keep up to ${CARTOON_LIMITS.shows_max} shows. Delete one to start another.`, 400);
+      const name = typed.length >= CARTOON_LIMITS.name_min ? showName(typed) : `New show ${new Date().toISOString().slice(0, 10)}`;
+      const ins = await sb.from("studio_shows").insert({ user_id: u, name, look: "anime", studio: "anime", cast: [], bible: null }).select("id,user_id,name,look,cast,created_at,updated_at,bible,studio").maybeSingle();
+      if (ins.error || !ins.data) throw ins.error ?? new Error("show not made");
+      const show = await writeSeries(sb, d(), u, { ...(ins.data as any), cast: [] }, { genre: genre.id, idea });
+      res.status(201).json({ show: await viewAnime(sb, show) });
+    } catch (e) { fail(res, e, "make"); }
+  });
+
+  app.post("/api/studio/anime/shows/:id/series", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try { const sb = sbFn(), show = await writeSeries(sb, d(), u, await readShow(sb, u, req.params.id, "anime"), req.body ?? {}); res.json({ show: await viewAnime(sb, show) }); }
+    catch (e) { fail(res, e, "series"); }
+  });
+
+  app.patch("/api/studio/anime/shows/:id", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try {
+      const sb = sbFn(), show = await readShow(sb, u, req.params.id, "anime"), name = showName(req.body?.name);
+      const refused = screenAnimeText(name); if (refused) throw new ShortsError("anime_refused", refused, 422);
+      const up = await sb.from("studio_shows").update({ name, updated_at: new Date().toISOString() }).eq("id", show.id).eq("user_id", u); if (up.error) throw up.error;
+      res.json({ show: await viewAnime(sb, { ...show, name }) });
+    } catch (e) { fail(res, e, "rename"); }
+  });
+
+  app.delete("/api/studio/anime/shows/:id", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try {
+      const sb = sbFn(), show = await readShow(sb, u, req.params.id, "anime");
+      const up = await sb.from("studio_shows").update({ state: "removed", updated_at: new Date().toISOString() }).eq("id", show.id).eq("user_id", u); if (up.error) throw up.error;
+      res.json({ ok: true });
+    } catch (e) { fail(res, e, "remove"); }
+  });
+
+  app.post("/api/studio/anime/shows/:id/cast", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try {
+      const sb = sbFn(), show = await readShow(sb, u, req.params.id, "anime");
+      if (req.body?.job_id != null) {
+        const j = UUID.test(String(req.body.job_id)) ? await sb.from("studio_jobs").select("id,user_id,tool,status,options,progress,outputs").eq("id", String(req.body.job_id)).eq("user_id", u).maybeSingle() : { data: null, error: null };
+        if (j.error) throw j.error;
+        return res.json({ show: await viewAnime(sb, await saveParts(sb, await addDrawnMember(sb, u, show, j.data, { env, log }))) });
+      }
+      const refused = screenAnimeText(`${words(req.body?.name, 60)} ${words(req.body?.describe, 300)}`); if (refused) throw new ShortsError("anime_refused", refused, 422);
+      res.json({ show: await viewAnime(sb, await saveParts(sb, await addOwnMember(sb, { ...d() } as any, u, show, req.body))) });
+    } catch (e) { fail(res, e, "cast"); }
+  });
+
+  app.delete("/api/studio/anime/shows/:id/cast/:member", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try {
+      const sb = sbFn(), show = await readShow(sb, u, req.params.id, "anime");
+      if (!show.cast.some((c) => c.id === req.params.member)) throw new ShortsError("cast_unknown", "That character is not in this show", 404);
+      res.json({ show: await viewAnime(sb, await writeCast(sb, show, show.cast.filter((c) => c.id !== req.params.member))) });
+    } catch (e) { fail(res, e, "cast out"); }
+  });
+
+  app.post("/api/studio/anime/shows/:id/cast/:member/voice", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try { const sb = sbFn(), had = fillParts(await readShow(sb, u, req.params.id, "anime")); res.json({ show: await viewAnime(sb, await makeVoice(sb, voiceDeps(had), u, had, String(req.params.member), req.body ?? {})) }); }
+    catch (e) { fail(res, e, "voice"); }
+  });
+
+  app.post("/api/studio/anime/shows/:id/cast/:member/voice/pick", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try { const sb = sbFn(); res.json({ show: await viewAnime(sb, await pickVoice(sb, u, await readShow(sb, u, req.params.id, "anime"), String(req.params.member), req.body?.n)) }); }
+    catch (e) { fail(res, e, "voice pick"); }
+  });
+}
+// kept for the episode phases (C, D): the scenes of a show, by episode
+export { episodesOf };
