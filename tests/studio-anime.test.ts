@@ -47,16 +47,16 @@ test("anime plan rule: Starter makes shorts only; every episode needs Creator or
   assert.equal(animeEpisodeAllowed(null, "narrated", 3).ok, false);
 });
 
-test("anime price: the price round's rates, mostly animated (48 s a minute), at the Studio-annual floor", () => {
+test("anime price: the price round's rates, fully animated (60 s a minute), at the Studio-annual floor", () => {
   // the price round's mixes still price the same with their motion given (BAKEOFF.md 3b)
   assert.equal(Number(animeMinuteUsd("narrated", "standard", 21).toFixed(2)), 2.5);
   assert.equal(Number(animeMinuteUsd("acted", "best", 36).toFixed(2)), 10.63);
-  // mostly animated (owner, Dec 15)
-  assert.equal(animeEpisodeCredits("narrated", "standard", 3, FLOOR), 1572);
-  assert.equal(animeEpisodeCredits("narrated", "standard", 5, FLOOR), 2620);
-  assert.equal(animeEpisodeCredits("narrated", "standard", 10, FLOOR), 5239);
-  assert.equal(animeEpisodeCredits("acted", "standard", 3, FLOOR), 1702);
-  assert.equal(animeEpisodeCredits("narrated", "best", 3, FLOOR), 4969);
+  // fully animated (owner, Dec 15: "no stillness ever")
+  assert.equal(animeEpisodeCredits("narrated", "standard", 3, FLOOR), 1857);
+  assert.equal(animeEpisodeCredits("narrated", "standard", 5, FLOOR), 3094);
+  assert.equal(animeEpisodeCredits("narrated", "standard", 10, FLOOR), 6188);
+  assert.equal(animeEpisodeCredits("acted", "standard", 3, FLOOR), 1987);
+  assert.equal(animeEpisodeCredits("narrated", "best", 3, FLOOR), 6103);
   assert.ok(animeEpisodeCredits("narrated", "standard", 3, FLOOR) > 1000, "no episode fits Starter's 1,000 credits: Starter makes shorts");
 });
 

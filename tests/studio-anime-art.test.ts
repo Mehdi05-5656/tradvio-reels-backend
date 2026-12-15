@@ -95,7 +95,7 @@ test("paint job: render first then sheets, one request kept across a restart, th
   assert.equal(out, "done");
   const submit = calls.find((c) => c[0].includes("bytedance/seedream/v5.5/edit"))![1];
   assert.deepEqual(submit.image_urls, ["https://signed/u1/r/t/view-2.png", "https://signed/u1/sheet.jpg"], "the render first, then the sheet; never another painting");
-  assert.deepEqual(submit.image_size, { width: 2560, height: 1440 });
+  assert.deepEqual(submit.image_size, { width: 1920, height: 1080 }, "2.07 MP: the $0.03 tier (2560x1440 would be billed $0.0525)");
   assert.ok(renews.some((p) => p.request?.request_id === "r1"), "the request is kept for a restart");
   const done = updates.find((u) => u[0] === "studio_complete")![1];
   assert.equal(done.p_outputs[0].paint, "keyframe");

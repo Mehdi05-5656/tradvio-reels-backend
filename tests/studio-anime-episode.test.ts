@@ -17,11 +17,11 @@ const OUT = { title: "The Stolen Lantern", logline: "Sora loses a package to a s
   scenes: [{ place: "Mika's ramen street", summary: "Ramen, then the theft", shots: [shot(10, "still", { camera: "wide" }), ...Array.from({ length: 9 }, () => shot(8)), shot(6, "still"), shot(3, "motion", { line: { who: "Mika Tan", text: "Run, Sora!" } })] },
     { place: "the harbour gate", summary: "The chase", shots: [...Array.from({ length: 9 }, () => shot(7)), shot(2, "motion", { impact: true }), shot(7, "still"), shot(7, "still"), shot(7, "still"), shot(7, "still")] }] };
 
-test("outline: places and people become their ids; the total matches the length; 80 % filmed", () => {
+test("outline: places and people become their ids; the total matches the length; every shot filmed", () => {
   const o = outlineFrom(OUT, show, 3);
-  assert.equal(o.seconds, 182);
-  assert.equal(o.motion_seconds, 140);
-  assert.equal(o.scenes[0].shots[0].seconds, 8, "a still is at most 8 s");
+  assert.equal(o.seconds, 184);
+  assert.equal(o.seconds, o.motion_seconds, "fully animated: a shot written as a still is filmed anyway");
+  assert.ok(o.scenes.flatMap((s) => s.shots).every((x) => x.kind === "motion"));
   assert.deepEqual(o.scenes.map((s) => s.place_id), ["p1", "p2"]);
   assert.deepEqual(o.scenes[0].shots[0].cast, ["m1"]);
   assert.deepEqual(o.scenes[0].shots.at(-1)!.line, { who: "m2", text: "Run, Sora!" });
@@ -43,10 +43,11 @@ test("episode writer: refuses Starter before any model call; asks again once whe
   const ep = await writeEpisode(sb, { env: ENV, fetch: fetch as any }, "u1", show, "creator", { mode: "narrated", minutes: 3 }, 0.01609);
   assert.equal(calls.length, 2, "one ask again after a table that did not add up");
   assert.match(calls[1].messages[0].content, /not usable: the shots add up to/);
-  assert.match(calls[0].system, /about 80 % of the seconds are `motion`/);
+  assert.match(calls[0].system, /FULLY ANIMATED/);
+  assert.match(calls[0].system, /Never a still/);
   assert.match(calls[0].system, /NARRATED/);
   assert.match(calls[0].messages[0].content, /This is episode 1/);
-  assert.deepEqual([ep.number, ep.state, ep.credits_quoted, inserted[0].outline.seconds], [1, "outline", 1572, 182]);
+  assert.deepEqual([ep.number, ep.state, ep.credits_quoted, inserted[0].outline.seconds], [1, "outline", 1857, 184]);
   assert.match(EPISODE_WRITER("Isekai", "acted", 5), /ACTED.*300 seconds|300 seconds[\s\S]*ACTED/);
 });
 

@@ -1,8 +1,8 @@
 // Anime Studio, phase D1 (docs/anime/PLAN.md, approved Dec 15 2026): the episode outline.
 // The director writes an episode as a timed shot table before anything is filmed (reference 3: "edit your story in a
 // table ($0) before touching 3D or video credits"): title, logline, "previously on", the cliffhanger, and scenes of
-// shots, each with its place and camera, who is in it, what happens, its seconds, whether it is filmed (Kling) or a
-// still with a camera move, and its narration or line. Episodes are mostly animated (owner, Dec 15: about 80 %).
+// shots, each with its place and camera, who is in it, what happens, its seconds, and its narration or line. Episodes are
+// fully animated (owner, Dec 15: "no stillness ever"): every shot is filmed.
 // Kept in studio_episodes (migration 20261223000000_studio_anime.sql, not applied yet). Writing it is free; the episode
 // is priced before it is made (studio-anime.ts animeEpisodeCredits) and Starter makes shorts only.
 // Off until STUDIO_ANIME_ENABLED; admins only until STUDIO_ANIME_OPEN. NOT yet proven live (Dec 15 2026).
@@ -26,7 +26,7 @@ export const EPISODE_LIMITS = { per_hour: 10, note_max: 400, shot_min: 1, shot_m
 export const EPISODE_WRITER = (genre: string, mode: AnimeMode, minutes: number) => [
   "You are the director of an original anime series and you write the next episode as a timed shot table, before anything is drawn or filmed. Every row is cheap to change now and expensive to fix later.",
   `The genre: ${genre}. The episode runs ${minutes} minutes (${minutes * 60} seconds). Add up the shots exactly to that, within a few seconds.`,
-  `It is mostly animated: about ${Math.round((ANIME_MOTION_PER_MIN[mode] / 60) * 100)} % of the seconds are \`motion\` shots (filmed: action, acting, reveals, anything that moves) and the rest are \`still\` shots (a held drawing with a camera move: an establishing shot of a place, a reaction hold, the beat after a hit). A motion shot is 2 to ${EPISODE_LIMITS.shot_motion_max} seconds; a still 1 to ${EPISODE_LIMITS.shot_still_max}. Fights cut fast (1 to 3 seconds a shot); calm scenes hold longer.`,
+  `It is FULLY ANIMATED: every shot is \`motion\` (filmed: something always moves: people, hair, cloth, rain, light, the camera). Never a still or a held drawing. A shot is 1 to ${EPISODE_LIMITS.shot_motion_max} seconds. Fights cut fast (1 to 3 seconds a shot); calm scenes hold longer, but even a quiet moment moves. Mark \`impact\` on the frame of a hit: the engine draws its own impact frame there.`,
   mode === "narrated"
     ? "It is NARRATED: a first-person narrator (the hero) carries the story in `narration` on most shots, about 2.6 words a second of the shot's length at most; characters speak a `line` only at the big moments."
     : "It is ACTED: the characters speak to each other in `line` (who says it, and the words: about 2.2 words a second of the shot's length at most); `narration` stays empty except for a line or two at the start.",
@@ -52,7 +52,8 @@ export function outlineFrom(out: any, show: Show, minutes: number): AnimeOutline
   for (const sc of (Array.isArray(out?.scenes) ? out.scenes : []).slice(0, EPISODE_LIMITS.scenes_max)) {
     const place_id = placeId(String(sc?.place ?? "")); if (!place_id) throw new Error(`unknown place "${String(sc?.place).slice(0, 40)}"`);
     const shots: AnimeShot[] = (Array.isArray(sc?.shots) ? sc.shots : []).map((x: any) => {
-      const kind = x?.kind === "still" ? "still" : "motion", max = kind === "still" ? EPISODE_LIMITS.shot_still_max : EPISODE_LIMITS.shot_motion_max;
+      // fully animated (owner, Dec 15): a shot the writer marks still is filmed anyway
+      const kind = "motion" as const, max = EPISODE_LIMITS.shot_motion_max;
       const who = x?.line?.who ? memberId(String(x.line.who)) : null;
       return { id: randomUUID(), seconds: Math.round(Math.min(max, Math.max(EPISODE_LIMITS.shot_min, Number(x?.seconds) || 0)) * 10) / 10, kind,
         camera: (SHOT_CAMERAS as readonly string[]).includes(x?.camera) ? x.camera : "mid", cast: (Array.isArray(x?.cast) ? x.cast : []).map((n: any) => memberId(String(n))).filter(Boolean).slice(0, 3) as string[],

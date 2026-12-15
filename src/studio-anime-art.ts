@@ -183,7 +183,7 @@ export async function runAnimePaintJob(sb: SupabaseClient, deps: ShortsDeps & { 
       }
       if (!urls.length) throw new ShortsError("paint_inputs", "There is nothing to paint from: the render or the character sheets are gone.", 400);
       const body = kind === "keyframe"
-        ? { prompt: a.prompt, image_urls: urls, image_size: a.shape === "9:16" ? { width: 1440, height: 2560 } : { width: 2560, height: 1440 }, num_images: 1, output_format: "jpeg", enable_safety_checker: true, sync_mode: false }
+        ? { prompt: a.prompt, image_urls: urls, image_size: a.shape === "9:16" ? { width: 1080, height: 1920 } : { width: 1920, height: 1080 }, num_images: 1, output_format: "jpeg", enable_safety_checker: true, sync_mode: false }
         : { prompt: a.prompt, image_urls: urls, aspect_ratio: kind === "page" ? "3:4" : a.shape, quality: kind === "page" ? "high" : "medium", num_images: 1 };
       q = await falSubmit(fx, env, PAINT_ENDPOINT[kind], body); await h.renew({ request: q });
     }

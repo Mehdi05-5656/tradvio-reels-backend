@@ -95,10 +95,10 @@ export const ANIME_SHORT_SECONDS = [15, 30, 60] as const;
 export type AnimeMode = "narrated" | "acted";
 /** standard = 480p drafts upscaled to 1080p size; best = Kling 4.5 finalize at 1080p (BAKEOFF.md 3b). */
 export type AnimeTier = "standard" | "best";
-/** Seconds of engine motion in each finished minute; the rest is stills with camera moves, used only for establishing
- *  shots, impact frames and reaction holds. Owner, Dec 15 2026: "Mostly animated" (read as about 80 %), after seeing a
- *  still-only cut and a mixed sample; the price round's 21 s / 36 s mixes are no longer offered. */
-export const ANIME_MOTION_PER_MIN: Record<AnimeMode, number> = { narrated: 48, acted: 48 };
+/** Seconds of engine motion in each finished minute: all of it. Owner, Dec 15 2026: "it should be fully animated, no
+ *  stillness ever" (after "Mostly animated" earlier the same day). Episodes have no still shots and no still-picture
+ *  cut; impact frames come from the engine itself (it draws them, engine test Dec 15). */
+export const ANIME_MOTION_PER_MIN: Record<AnimeMode, number> = { narrated: 60, acted: 60 };
 
 /** The owner's rule (Dec 15 2026, "Shorts only on Starter", once episodes became mostly animated and the cheapest one
  *  passed Starter's 1,000 credits): Starter makes shorts; every episode needs Creator or Studio. Shown to everyone with
