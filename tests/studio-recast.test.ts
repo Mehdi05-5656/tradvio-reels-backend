@@ -4,7 +4,7 @@ import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { higgsfieldAuth, submitRecast, pollRecast, runRecastJob, muxAudio, probeSeconds, makePoster, prescaleSource, probeDimensions, probeStream, inputScaleFilter, INPUT_MIN_PIXELS, sceneCuts, openingShot, planPieces, chooseEngine, shotPieces, planLongPath, refineJoins, JOIN_OVERLAP, isGenericFailure, ANCHOR_PROMPT, LONG_ENDPOINT, concatVideos, castPrompt, MODELS, MAX_SECONDS, HF_BASE, endpointFor, SWAP_DEFAULT_PROMPT, isTransientFailure, retryCeilingUsd, estimateRequestUsd, billedUsdOf } from "../src/studio-recast.js";
+import { higgsfieldAuth, submitRecast, pollRecast, runRecastJob, muxAudio, probeSeconds, fitClip, FIT_TOLERANCE, makePoster, prescaleSource, probeDimensions, probeStream, inputScaleFilter, INPUT_MIN_PIXELS, sceneCuts, openingShot, planPieces, chooseEngine, shotPieces, planLongPath, refineJoins, JOIN_OVERLAP, isGenericFailure, ANCHOR_PROMPT, LONG_ENDPOINT, concatVideos, castPrompt, MODELS, MAX_SECONDS, HF_BASE, endpointFor, SWAP_DEFAULT_PROMPT, isTransientFailure, retryCeilingUsd, estimateRequestUsd, billedUsdOf } from "../src/studio-recast.js";
 import { quote } from "../src/studio.js";
 import { lightPieceMax, planAnchor } from "../src/studio-longpath.js";
 
@@ -49,7 +49,7 @@ function fakeSb(job: any, opts: { renew?: boolean; completeError?: any; failErro
 }
 
 const job = (over: any = {}) => ({ id: JOB, user_id: ANN, lease_token: TOKEN, asset_id: ASSET, options: { model: "full", seconds: 20, character: "noah", character_asset_id: null }, credits_reserved: 240, progress: {}, attempts: 1, ...over });
-const deps = (fetchFn: any, over: any = {}) => ({ fetch: fetchFn, env: ENV, log: () => undefined, estimateUsd: async () => null, sleep: async () => undefined, prescale: async (_s: string, t: string, max?: number) => { (globalThis as any).__lastPrescaleMax = max; await (await import("node:fs/promises")).writeFile(t, "scaled"); }, mux: async (_r: string, _s: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "muxed"); }, probeSeconds: async () => 19.4, poster: async (_v: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "jpg"); }, motion: async () => [], frame: async (_v: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "still"); }, ...over });
+const deps = (fetchFn: any, over: any = {}) => ({ fetch: fetchFn, env: ENV, log: () => undefined, estimateUsd: async () => null, sleep: async () => undefined, prescale: async (_s: string, t: string, max?: number) => { (globalThis as any).__lastPrescaleMax = max; await (await import("node:fs/promises")).writeFile(t, "scaled"); }, mux: async (_r: string, _s: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "muxed"); }, probeSeconds: async () => 19.4, fit: async (_s: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "fit"); }, poster: async (_v: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "jpg"); }, motion: async () => [], frame: async (_v: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "still"); }, ...over });
 
 test("auth header follows the key shape; quotes stop at Higgsfield's limits", () => {
   assert.equal(higgsfieldAuth("id:secret"), "Key id:secret");
@@ -292,13 +292,13 @@ test("the long path by cost: a 44 s multi-shot Light swap renders shot by shot o
     throw new Error(`unexpected fetch ${url}`);
   };
   const { writeFile: wf } = await import("node:fs/promises");
-  const prescales: any[] = [], joined: any[] = [], muxed: any[] = [], padded: number[] = [], trimmed: number[] = [];
+  const prescales: any[] = [], joined: any[] = [], muxed: any[] = [], padded: number[] = [], fitted: number[] = [];
   const sb = fakeSb(job(), { assets: [{ id: ASSET, user_id: ANN, kind: "video", status: "ready", object_key: `${ANN}/${ASSET}.mp4`, probe: { duration: 43.5 }, name: "podcast.mp4" }] });
   const d = deps(fetchFn, {
     sceneCuts: async () => [6.9, 7.37, 9.7, 22.1],
     prescale: async (_s: string, t: string, max?: number, start?: number) => { prescales.push([start ?? 0, max]); await wf(t, "piece"); },
     pad: async (_s: string, t: string, secs: number) => { padded.push(secs); await wf(t, "padded"); },
-    trim: async (_s: string, t: string, secs: number) => { trimmed.push(secs); await wf(t, "trimmed"); },
+    fit: async (_s: string, t: string, secs: number) => { fitted.push(secs); await wf(t, "fitted"); },
     join: async (files: string[], blends: number[], t: string) => { joined.push([files.length, blends]); await wf(t, "joined"); },
     mux: async (r: string, s: string, t: string) => { muxed.push([r.split("/").pop(), s.split("/").pop()]); await wf(t, "final"); },
     probeSeconds: async () => 43.4,
@@ -307,7 +307,8 @@ test("the long path by cost: a 44 s multi-shot Light swap renders shot by shot o
   assert.equal(out, "done");
   { const p = sb.calls.filter((c: any) => c.name === "studio_renew").at(-1).args.p_progress; assert.deepEqual(p.pending_spend, {}, "every piece that finished is booked, the anchor too"); assert.ok(p.spend_usd > 10 && p.spend_usd < 12.5, `booked about $11 (${p.spend_usd}): 51 billed seconds plus the 4 s anchor`); }
   assert.deepEqual(prescales, [[13.9, 4], [0, 6.9], [6.9, 0.47], [7.37, 2.33], [9.7, 12.4], [22.1, 10.7], [32.3, 11.2]], "a 4 s anchor from the middle of the longest shot renders first (the character reference), then every shot at once; the 21.4 s shot split in two, the second half starting 0.5 s early to fade over");
-  assert.deepEqual(padded, [4, 4], "the two shots under 4 s are held to 4 s"); assert.deepEqual(trimmed, [0.47, 2.33], "and cut back after");
+  assert.deepEqual(padded, [4, 4], "the two shots under 4 s are held to 4 s");
+  assert.deepEqual(fitted, [6.9, 0.47, 2.33, 12.4, 10.7, 11.2], "every piece is cut back to its own stretch (Light pads renders up to a whole second; until Dec 15 2026 only the short ones were, and later pieces played late against the sound)");
   const submits = calls.filter((c) => c.method === "POST");
   assert.ok(submits.every((c) => c.url === LIGHT), "every piece goes to Light, the anchor too");
   assert.match(submits[0].body.prompt, /Replace the person/); assert.equal(submits[0].body.resolution, "720p");
@@ -729,3 +730,50 @@ test("one person in a group: Recast and Trends keep who changes, like Swap; a ca
   assert.equal(each.options.targets, undefined);
   assert.equal(quote("recast", { model: "light", character: "noah" }, video).options.targets, undefined, "nobody picked: everyone");
 });
+
+// Dec 15 2026 (docs/trendjack/REMAKE_DRIFT.md): renders come back a different length from what was sent. Light pads up to a
+// whole second (silent, moving frames); the full model returns the clip a little short, playing faster. Laid under the
+// person's own sound as they came, later pieces played up to ~1 s late. Every render is now brought back to what was sent.
+test("a full render that comes back short has its picture stretched back before the person's sound goes under it", async () => {
+  const h = fakeHiggsfield([{ status: "completed", video: { url: "https://cdn.example/out.mp4" } }]);
+  const sb = fakeSb(job());
+  const fits: any[] = [], mux: any[] = [];
+  const { writeFile: wf } = await import("node:fs/promises");
+  const d = deps(h.fetchFn, {
+    probeSeconds: async (p: string) => (p.endsWith("raw.mp4") ? 19.7 : 20),
+    fit: async (s: string, t: string, secs: number, keep?: boolean) => { fits.push([s.split("/").pop(), secs, !!keep]); await wf(t, "fit"); },
+    mux: async (r: string, _s: string, t: string) => { mux.push(r.split("/").pop()); await wf(t, "muxed"); },
+  });
+  assert.equal(await runRecastJob(sb, d, job()), "done");
+  assert.deepEqual(fits, [["raw.mp4", 20, false]], "the 19.7 s picture is brought to the 20 s that was sent, without sound");
+  assert.deepEqual(mux, ["raw-fit.mp4"], "and it is the fitted picture that gets the person's sound");
+});
+
+test("a Light render padded past what was sent is cut back, keeping its own sound; one of the right length is left alone", async () => {
+  for (const [rendered, expect] of [[16.0, [["raw.mp4", 15, true]]], [15.02, []]] as const) {
+    const h = fakeHiggsfield([]);
+    const options = { model: "light", seconds: 15, max_seconds: 15, character: null, character_asset_id: PHOTO };
+    const sb = fakeSb(job({ options, credits_reserved: 45 }));
+    const fits: any[] = [];
+    const d = deps(h.fetchFn, { probeSeconds: async () => rendered, sceneCuts: async () => [], fit: async (s: string, t: string, secs: number, keep?: boolean) => { fits.push([s.split("/").pop(), secs, !!keep]); await (await import("node:fs/promises")).writeFile(t, "fit"); } });
+    assert.equal(await runRecastJob(sb, d, job({ options, credits_reserved: 45 })), "done");
+    assert.deepEqual(fits, expect, `rendered ${rendered} s for a 15 s window (tolerance ${FIT_TOLERANCE} s)`);
+  }
+});
+
+test("fitClip: a long render is cut back with its sound, a slightly short one stretched, a much shorter one held (real ffmpeg)", async () => {
+  const { mkdtemp } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp(join(tmpdir(), "fitclip-"));
+  const make = (secs: number, f: string) => execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", `testsrc=size=160x284:rate=30:duration=${secs}`, "-f", "lavfi", "-i", `sine=frequency=440:duration=${secs}`, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", f]);
+  const streams = (f: string) => execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", f]).toString().trim().split("\n").sort();
+  const long = join(dir, "long.mp4"), short = join(dir, "short.mp4"), tiny = join(dir, "tiny.mp4");
+  make(6, long); make(4.85, short); make(3, tiny);
+  const a = join(dir, "a.mp4"), b = join(dir, "b.mp4"), c = join(dir, "c.mp4");
+  await fitClip(long, a, 5, true); await fitClip(short, b, 5); await fitClip(tiny, c, 5);
+  for (const f of [a, b, c]) { const d = await probeSeconds(f); assert.ok(Math.abs(d - 5) < 0.08, `${f.split("/").pop()} is 5 s, got ${d}`); }
+  assert.deepEqual(streams(a), ["audio", "video"], "cut back with its own sound kept");
+  assert.deepEqual(streams(b), ["video"], "stretched picture only (the person's sound goes under it later)");
+});
+

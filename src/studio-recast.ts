@@ -69,6 +69,8 @@ export type RecastDeps = {
   frame?: (video: string, target: string, at: number) => Promise<void>;
   /** Joins pieces into one picture track, blending over `blends[i]` seconds into piece i (0 = a hard cut). */
   join?: (pieces: string[], blends: number[], target: string) => Promise<void>;
+  /** Brings a render to exactly `seconds` (cut back when long, picture stretched when a little short); see fitClip. */
+  fit?: (source: string, target: string, seconds: number, keepAudio?: boolean) => Promise<void>;
 };
 
 /** The platform console issues "id:secret" keys (sent as `Key id:secret`); the newer SDK keys are bearer tokens. */
@@ -296,6 +298,27 @@ export async function padClip(source: string, target: string, seconds: number) {
 /** A rendered piece cut back to the length of the shot it stands for. */
 export async function trimClip(source: string, target: string, seconds: number) {
   await command("ffmpeg", ["-v", "error", "-nostdin", "-y", "-i", source, "-t", seconds.toFixed(3), "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", target], undefined, 120_000);
+}
+/** How far a render's length may differ from what was sent before it is brought back to it (seconds). */
+export const FIT_TOLERANCE = 0.05;
+/** Brings a render to exactly `seconds`, so the sound laid under it (or the next piece) starts where it should.
+ *  Measured Dec 15 2026 (docs/trendjack/REMAKE_DRIFT.md): Genjutsu Light rounds every render UP to a whole second (an
+ *  8.01 s input came back 9.00 s, a 4.03 s piece 5.00 s: extra moving frames over silence), and Genjutsu full / object
+ *  swap returns the clip 0.6-3.5 % SHORT, playing faster. So: longer -> cut back to `seconds`; a little shorter (>= 90 %)
+ *  -> the picture stretched back to `seconds` (never the sound); much shorter -> the last frame held. With keepAudio (a
+ *  render that carries its own sound) it is only ever cut back, never stretched. */
+export async function fitClip(source: string, target: string, seconds: number, keepAudio = false) {
+  const got = await probeSeconds(source);
+  const t = seconds.toFixed(3);
+  const video = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"];
+  if (got > seconds || keepAudio) {
+    const audio = keepAudio ? ["-c:a", "aac", "-b:a", "128k"] : ["-an"];
+    await command("ffmpeg", ["-v", "error", "-nostdin", "-y", "-i", source, "-t", t, ...video, ...audio, "-movflags", "+faststart", target], undefined, 120_000);
+  } else if (got >= seconds * 0.9) {
+    await command("ffmpeg", ["-v", "error", "-nostdin", "-y", "-i", source, "-vf", `setpts=PTS*${(seconds / got).toFixed(6)}`, "-an", "-t", t, ...video, "-movflags", "+faststart", target], undefined, 120_000);
+  } else {
+    await command("ffmpeg", ["-v", "error", "-nostdin", "-y", "-i", source, "-vf", `tpad=stop_mode=clone:stop_duration=${seconds}`, "-an", "-t", t, ...video, "-movflags", "+faststart", target], undefined, 120_000);
+  }
 }
 /** The words sent with a Genjutsu request: the swap prompt (or the cast / targets), the restyle note, or the cast. */
 /** Clone's words for the renderer: what each reference picture is, what to keep and what is new (Everygen's modes:
@@ -682,7 +705,11 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
         if (!bytes.length || bytes.length > OUTPUT_LIMIT) throw new RecastError("output_too_large");
         const f = join(dir, `out-${i + 1}.mp4`); await writeFile(f, bytes);
         const p = pieces[i], len = Math.round((p.end - p.start) * 100) / 100;
-        if (p.engine === "light" && len < MIN_SECONDS) { const cut = join(dir, `out-${i + 1}-cut.mp4`); await (deps.trim ?? trimClip)(f, cut, len); files.push(cut); }
+        // Every piece is brought to the length of the stretch it stands for, or each later piece starts late against the
+        // person's sound (Light pads every render up to a whole second; a short shot was also held to 4 s before it left).
+        // Until Dec 15 2026 only pieces under 4 s were cut back: later pieces played up to ~1 s late (REMAKE_DRIFT.md).
+        const got = await (deps.probeSeconds ?? probeSeconds)(f);
+        if (Math.abs(got - len) > FIT_TOLERANCE) { const fitted = join(dir, `out-${i + 1}-fit.mp4`); await (deps.fit ?? fitClip)(f, fitted, len); files.push(fitted); }
         else files.push(f);
       }
       const joined = join(dir, "joined.mp4"), out = join(dir, "out.mp4");
@@ -779,6 +806,18 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
       if (!bytes.length || bytes.length > OUTPUT_LIMIT) throw new RecastError("output_too_large");
       await writeFile(raw, bytes);
       final = raw;
+      // What was sent: the source cut to the model's window (or to the first shot change), never longer than the source.
+      const cutAtSent = Number(job.progress?.cut_at) || null;
+      const capSent = cutAtSent ? Math.min(cutAtSent, windowSeconds(job.options, MAX_SECONDS[model])) : windowSeconds(job.options, MAX_SECONDS[model]);
+      if (model === "light") {
+        // Light carries the person's own sound but pads the render up to a whole second with silent, moving frames:
+        // cut it back to what was sent (REMAKE_DRIFT.md, Dec 15 2026). Unknown source length: leave it as it came.
+        const sent = Math.min(capSent, sourceSeconds > 0 ? sourceSeconds : Infinity);
+        if (Number.isFinite(sent) && sent > 0) {
+          const got = await (deps.probeSeconds ?? probeSeconds)(raw);
+          if (got > sent + FIT_TOLERANCE) { const fitted = join(dir, "raw-fit.mp4"); await (deps.fit ?? fitClip)(raw, fitted, sent, true); final = fitted; }
+        }
+      }
       if (model === "full") {
         await renew(sb, job, { note: drivingUrl ? "Putting the sound back" : "Putting your sound back" });
         if (drivingUrl) {
@@ -791,7 +830,13 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
           if (src.error || !src.data) throw src.error ?? new RecastError("source_missing");
           await writeFile(source, Buffer.from(await src.data.arrayBuffer()));
         }
-        await (deps.mux ?? muxAudio)(raw, source, out);
+        // The full model returns the clip a little short (it plays faster): bring the picture back to the length that was
+        // sent before the person's sound goes under it, or the sound drifts behind (up to ~0.25 s by the end).
+        let picture = raw;
+        const sent = Math.min(capSent, await (deps.probeSeconds ?? probeSeconds)(source));
+        const got = await (deps.probeSeconds ?? probeSeconds)(raw);
+        if (sent > 0 && Math.abs(got - sent) > FIT_TOLERANCE) { picture = join(dir, "raw-fit.mp4"); await (deps.fit ?? fitClip)(raw, picture, sent); }
+        await (deps.mux ?? muxAudio)(picture, source, out);
         final = out;
       }
     }
