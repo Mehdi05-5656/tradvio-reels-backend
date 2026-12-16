@@ -24,7 +24,7 @@ export const SHOT_KINDS = ["motion", "still"] as const;
 export const SHOT_CAMERAS = ["wide", "mid", "reverse"] as const;
 export const EFFORT_KINDS = ["cry", "effort", "breath", "reaction"] as const;
 export type AnimeEffort = { who: string; kind: (typeof EFFORT_KINDS)[number]; text: string };
-export type AnimeLine = { who: string; text: string; text_ja?: string };
+export type AnimeLine = { who: string; text: string; text_ja?: string; /** how it is said: an acting note the voice performs */ how?: string };
 export type AnimeShot = { id: string; seconds: number; kind: "motion" | "still"; camera: (typeof SHOT_CAMERAS)[number]; cast: string[]; action: string; narration: string; narration_ja?: string;
   line: AnimeLine | null; impact: boolean; effort?: AnimeEffort | null };
 export type AnimeScene = { id: string; place_id: string; summary: string; shots: AnimeShot[] };
@@ -95,6 +95,8 @@ const CONTINUITY = [
   "CONTINUITY: once something changes (a lamp goes dark, someone falls, lies down, gets wet, picks something up, a door opens, a coat tears), every later shot that shows it says so again in plain words (\"the dark handlamp\", \"still lying flat on the boards\"): the engine forgets anything a shot does not say.",
   "Start each shot where the last one left everyone: their position and pose follow from the shot before unless this shot shows them moving.",
   "SCREEN DIRECTION: keep the 180-degree line within a scene; say travel as screen-left or screen-right, and a character moving one way keeps moving that way across cuts unless a shot shows them turn. Use the `reverse` camera for the other side of a face-to-face moment or a reaction, never in the middle of a chase.",
+  "Every `line` has `how`: a short acting note in English for how it is said, matching the face in the shot (\"panicked shout\", \"dry, deadpan\", \"breathless, laughing\"); a scream is played as a scream.",
+  "Characters keep their whole outfit for the whole film (no coat taken off, no hat lost, no change of clothes): the engine redraws them from their sheet. A garment used as an object is a prop of its own instead.",
   "Never put anything ON a face or body that is not part of the character: no reflections, glowing marks, symbols, writing or patterns on skin; light on a face is only the colour of the light.",
 ].join(" ");
 /** What every storyboard must be, so a stranger follows it on screen (live re-test Dec 16 2026: "Five Marks Left"
@@ -110,7 +112,7 @@ const PLAIN_STORY = [
 const S = { type: "string" } as const;
 const plotSchema = { type: "object", additionalProperties: false, required: ["setup", "development", "turn", "payoff"], properties: { setup: S, development: S, turn: S, payoff: S } } as const;
 const propsSchema = { type: "array", items: { type: "object", additionalProperties: false, required: ["name", "look"], properties: { name: S, look: S } } } as const;
-const lineSchema = (ja: boolean) => ({ anyOf: [{ type: "null" }, { type: "object", additionalProperties: false, required: ja ? ["who", "text", "text_ja"] : ["who", "text"], properties: { who: S, text: S, ...(ja ? { text_ja: S } : {}) } }] });
+const lineSchema = (ja: boolean) => ({ anyOf: [{ type: "null" }, { type: "object", additionalProperties: false, required: ja ? ["who", "text", "text_ja", "how"] : ["who", "text", "how"], properties: { who: S, text: S, how: S, ...(ja ? { text_ja: S } : {}) } }] });
 const effortSchema = { anyOf: [{ type: "null" }, { type: "object", additionalProperties: false, required: ["who", "kind", "text"], properties: { who: S, kind: { type: "string", enum: [...EFFORT_KINDS] }, text: S } }] };
 export const episodeSchema = (ja = false) => ({ type: "object", additionalProperties: false, required: ["title", "logline", "previously", "cliffhanger", "hook", "plot", "props", "scenes"], properties: {
   title: S, logline: S, previously: S, cliffhanger: S, hook: S, plot: plotSchema, props: propsSchema,
@@ -140,7 +142,7 @@ export function outlineFrom(out: any, show: Show, minutes: number, o: { kind?: A
       return { id: randomUUID(), seconds: Math.round(Math.min(max, Math.max(EPISODE_LIMITS.shot_min, Number(x?.seconds) || 0)) * 10) / 10, kind: kindOf,
         camera: (SHOT_CAMERAS as readonly string[]).includes(x?.camera) ? x.camera : "mid", cast: who && !cast.includes(who) ? [...cast, who].slice(-3) : cast,
         action: words(x?.action, 400), narration: words(x?.narration, 300), ...(ja && words(x?.narration_ja, 300) ? { narration_ja: words(x.narration_ja, 300) } : {}),
-        line: who && words(x?.line?.text, 200) ? { who, text: words(x.line.text, 200), ...(ja && words(x?.line?.text_ja, 200) ? { text_ja: words(x.line.text_ja, 200) } : {}) } : null,
+        line: who && words(x?.line?.text, 200) ? { who, text: words(x.line.text, 200), ...(ja && words(x?.line?.text_ja, 200) ? { text_ja: words(x.line.text_ja, 200) } : {}), ...(words(x?.line?.how, 60) ? { how: words(x.line.how, 60).replace(/[[\]]/g, "") } : {}) } : null,
         impact: x?.impact === true, effort };
     }).filter((x: AnimeShot) => x.action);
     if (shots.length) scenes.push({ id: randomUUID(), place_id, summary: words(sc?.summary, 300), shots });
@@ -286,7 +288,7 @@ export function editOutline(outline: AnimeOutline, raw: any): AnimeOutline {
     if (e.narration != null) { next.narration = words(e.narration, 300); delete next.narration_ja; if (!fits(next.narration, x.seconds)) throw new ShortsError("shot_long", `That narration is too long for a ${x.seconds} s shot. Shorten it.`, 400); }
     if (e.line !== undefined) {
       if (e.line === null || !words(e.line?.text, 200)) next.line = null;
-      else { if (!x.line) throw new ShortsError("shot_no_speaker", "Nobody speaks in this shot.", 400); next.line = { who: x.line.who, text: words(e.line.text, 200) }; if (!fits(next.line.text, x.seconds)) throw new ShortsError("shot_long", `That line is too long for a ${x.seconds} s shot. Shorten it.`, 400); }
+      else { if (!x.line) throw new ShortsError("shot_no_speaker", "Nobody speaks in this shot.", 400); next.line = { who: x.line.who, text: words(e.line.text, 200), ...(x.line.how ? { how: x.line.how } : {}) }; if (!fits(next.line.text, x.seconds)) throw new ShortsError("shot_long", `That line is too long for a ${x.seconds} s shot. Shorten it.`, 400); }
     }
     const refused = screenAnimeText(`${next.action} ${next.narration} ${next.line?.text ?? ""}`); if (refused) throw new ShortsError("anime_refused", refused, 422);
     return next;

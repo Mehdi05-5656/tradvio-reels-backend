@@ -14,7 +14,7 @@ const show: any = { id: SHOW, user_id: "u1", name: "Lantern Courier", look: "ani
 const shot = (seconds: number, kind = "motion", extra: any = {}) => ({ seconds, kind, camera: "mid", cast: ["Sora Ito"], action: "Sora runs through the rain", narration: "I was late again.", line: null, impact: false, ...extra });
 // 182 s (a 10 s still is cut to 8): 140 s motion (77 %), 42 s still
 const OUT = { title: "The Stolen Lantern", logline: "Sora loses a package to a spirit.", previously: "", cliffhanger: "The harbour goes dark.",
-  scenes: [{ place: "Mika's ramen street", summary: "Ramen, then the theft", shots: [shot(10, "still", { camera: "wide" }), ...Array.from({ length: 9 }, () => shot(8)), shot(6, "still"), shot(3, "motion", { line: { who: "Mika Tan", text: "Run, Sora!" } })] },
+  scenes: [{ place: "Mika's ramen street", summary: "Ramen, then the theft", shots: [shot(10, "still", { camera: "wide" }), ...Array.from({ length: 9 }, () => shot(8)), shot(6, "still"), shot(3, "motion", { line: { who: "Mika Tan", text: "Run, Sora!", how: "urgent shout" } })] },
     { place: "the harbour gate", summary: "The chase", shots: [...Array.from({ length: 9 }, () => shot(7)), shot(2, "motion", { impact: true }), shot(7, "still"), shot(7, "still"), shot(7, "still"), shot(7, "still")] }] };
 
 test("outline: places and people become their ids; the total matches the length; every shot filmed", () => {
@@ -24,7 +24,7 @@ test("outline: places and people become their ids; the total matches the length;
   assert.ok(o.scenes.flatMap((s) => s.shots).every((x) => x.kind === "motion"));
   assert.deepEqual(o.scenes.map((s) => s.place_id), ["p1", "p2"]);
   assert.deepEqual(o.scenes[0].shots[0].cast, ["m1"]);
-  assert.deepEqual(o.scenes[0].shots.at(-1)!.line, { who: "m2", text: "Run, Sora!" });
+  assert.deepEqual(o.scenes[0].shots.at(-1)!.line, { who: "m2", text: "Run, Sora!", how: "urgent shout" }, "the delivery note is kept");
   assert.equal(o.scenes[1].shots[9].impact, true);
   assert.throws(() => outlineFrom({ ...OUT, scenes: [{ ...OUT.scenes[0], place: "the moon" }] }, show, 3), /unknown place/);
   assert.throws(() => outlineFrom({ ...OUT, scenes: OUT.scenes.slice(0, 1) }, show, 3), /add up to/);
@@ -51,7 +51,7 @@ test("episode writer: refuses Starter before any model call; asks again once whe
   assert.match(calls[0].system, /SAY-SEE CONTRACT/);
   assert.match(calls[0].system, /VOICES ON THE ACTION/);
   assert.deepEqual([ep.number, ep.state, ep.credits_quoted, inserted[0].outline.seconds, inserted[0].kind, inserted[0].aspect, inserted[0].language], [1, "outline", 2189, 184, "episode", "16:9", "ja"]);
-  assert.match(calls[0].system, /SIZE MEASURED AGAINST A PERSON/); assert.match(calls[0].system, /never give it another size/); assert.match(calls[0].system, /THE PLOT FIRST/); assert.match(calls[0].system, /avant-title cold open/); assert.match(calls[0].system, /PLAIN STORY/); assert.match(calls[0].system, /FILMABLE/);
+  assert.match(calls[0].system, /has `how`: a short acting note/); assert.match(calls[0].system, /keep their whole outfit/); assert.match(calls[0].system, /SIZE MEASURED AGAINST A PERSON/); assert.match(calls[0].system, /never give it another size/); assert.match(calls[0].system, /THE PLOT FIRST/); assert.match(calls[0].system, /avant-title cold open/); assert.match(calls[0].system, /PLAIN STORY/); assert.match(calls[0].system, /FILMABLE/);
   assert.equal(reads.length, 1, "one cold read; it passed, so no rewrite");
   assert.doesNotMatch(reads[0].messages[0].content, /logline|Wraith courier/i, "the reader gets the screen and the subtitles only");
   assert.match(reads[0].messages[0].content, /^Shot 1 \(\d+ s\): /);
