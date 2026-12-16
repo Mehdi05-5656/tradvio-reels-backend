@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import express from "express";
-import { readVideos, isDue, pullContent, summarize, pace1h, rangeFor, rangeBetween, sanitizeAccountInput, parseProfileLink, median, thinSnapshots, HOUR, DAY, type AccountRow, type VideoRow, type SnapshotRow, type SignupRow } from "../src/studio-content-perf.js";
+import { readVideos, isDue, pullContent, pullMovers, resetLastRead, parseSingle, summarize, pace1h, rangeFor, rangeBetween, sanitizeAccountInput, parseProfileLink, median, thinSnapshots, HOUR, DAY, type AccountRow, type VideoRow, type SnapshotRow, type SignupRow } from "../src/studio-content-perf.js";
 import { registerContentPerf } from "../src/studio-content-perf-routes.js";
 import { sanitizeAnswers } from "../src/studio-onboarding.js";
 import { clearAdminCacheForTests } from "../src/studio-admin-auth.js";
@@ -485,4 +485,72 @@ test("pace1h: a single reading has no pace; a reading between the full read and 
   const past = NOW - DAY;
   assert.equal(pace1h([snap("x", past - 2 * HOUR, 100), snap("x", past - HOUR, 700), snap("x", NOW - 10 * 60_000, 900)], past, a).views, 600, "a range ending a day ago: its own last readings");
   assert.equal(pace1h([snap("x", past - 5 * HOUR, 100), snap("x", past - 4 * HOUR, 700)], past, a).views, 0);
+});
+
+test("movers: the 10 biggest 24-hour gains are read on their own every 15 minutes; an account read in that time counts; Instagram keeps its stored shares and saves", async () => {
+  resetLastRead();
+  const vids = Array.from({ length: 12 }, (_, i) => ({ ...video(`m${i}`), id: `m${i}`, platform: i === 0 ? "instagram" : "tiktok", url: i === 0 ? "https://www.instagram.com/reel/IGM0/" : `https://www.tiktok.com/@bty.clips/video/70000000000000000${10 + i}`, views: 1000 + i * 100, shares: 7, saves: 3 }));
+  const hidden = { ...video("hid"), id: "hid", hidden: true, views: 99_999 };
+  const tables: Record<string, any[]> = {
+    content_accounts: [{ ...account(), id: A1 }],
+    content_videos: [...vids, hidden],
+    // gains of the last day: m11 most (1,100), m0 least among the movers... hidden has the biggest but is left out
+    content_snapshots: [...vids.flatMap((v, i) => [snap(v.id, NOW - 20 * HOUR, 0), snap(v.id, NOW - HOUR, v.views)]), snap("hid", NOW - 2 * HOUR, 0), snap("hid", NOW - HOUR, 99_999), snap("m0", NOW - 2 * DAY, 0)],
+  };
+  // m0 is the Instagram one; make it a mover by a big gain
+  tables.content_snapshots.push(snap("m0", NOW - 30 * 60_000, 50_000)); vids[0].views = 50_000;
+  const calls: string[] = [];
+  const f: any = async (url: string) => {
+    calls.push(url);
+    if (url.includes("/v1/instagram/post")) return new Response(JSON.stringify({ success: true, xdt_shortcode_media: { video_play_count: 51_200, edge_media_preview_like: { count: 40 }, edge_media_to_comment: { count: 4 } } }));
+    if (url.includes("/v2/tiktok/video")) { const id = decodeURIComponent(url).match(/video\/(\d+)/)![1]; return new Response(JSON.stringify({ aweme_detail: { statistics: { play_count: 5000 + Number(id.slice(-2)), digg_count: 9, comment_count: 2, share_count: 8, collect_count: 4 } } })); }
+    return new Response("{}", { status: 404 });
+  };
+  const sb = fakeSb(tables), logs: string[] = [];
+  const r1 = await pullMovers(sb, { env: ENV, fetch: f, log: (l) => logs.push(l), now: () => NOW });
+  assert.equal(r1.read, 10, "the top 10 by gain");
+  assert.ok(!calls.some((c) => c.includes("hid")), "a hidden video is never read");
+  assert.equal(calls.filter((c) => c.includes("/v2/tiktok/video")).length, 9);
+  const m0 = tables.content_videos.find((v) => v.id === "m0");
+  assert.deepEqual([m0.views, m0.likes, m0.comments, m0.shares, m0.saves], [51_200, 40, 4, 7, 3], "Instagram's own page gives views, likes, comments; shares and saves stay as stored");
+  assert.equal(r1.snapshots, 10);
+  assert.match(logs[0], /movers: read 10 of 10/);
+  // 10 minutes later: nothing is due; 15 minutes after the first: all again
+  calls.length = 0;
+  const r2 = await pullMovers(sb, { env: ENV, fetch: f, log: () => {}, now: () => NOW + 10 * 60_000 });
+  assert.deepEqual([r2.read, r2.skipped, calls.length], [0, 10, 0]);
+  const r3 = await pullMovers(sb, { env: ENV, fetch: f, log: () => {}, now: () => NOW + 15 * 60_000 });
+  assert.equal(r3.read, 10); assert.equal(r3.snapshots, 0, "unchanged counts write nothing");
+  // off with CONTENT_MOVERS=0
+  calls.length = 0;
+  const r4 = await pullMovers(sb, { env: { ...ENV, CONTENT_MOVERS: "0" }, fetch: f, log: () => {}, now: () => NOW + HOUR });
+  assert.deepEqual([r4.read, calls.length], [0, 0]);
+});
+
+test("movers: an account read marks its videos as read, so they are not read again on their own", async () => {
+  resetLastRead();
+  const tables: Record<string, any[]> = { content_accounts: [{ ...account({ last_deep_at: iso(NOW) }), id: A1 }] };
+  const sb = fakeSb(tables);
+  const net = fakeNet({ "7000000000000000001": 1000 });
+  await pullContent(sb, { env: ENV, fetch: net.f, log: () => {}, now: () => NOW }, { force: true });
+  const v = tables.content_videos[0];
+  tables.content_snapshots.push(snap(v.id, NOW - 5 * HOUR, 10));
+  net.calls.length = 0;
+  const r = await pullMovers(sb, { env: ENV, fetch: net.f, log: () => {}, now: () => NOW + 5 * 60_000 });
+  assert.deepEqual([r.read, r.skipped], [0, 1]);
+});
+
+test("parseSingle: TikTok and Instagram answers; a missing count is null, not 0", () => {
+  assert.deepEqual(parseSingle("tiktok", { aweme_detail: { statistics: { play_count: 7075, digg_count: 72, comment_count: 2, share_count: 6, collect_count: 58 } } }), { views: 7075, likes: 72, comments: 2, shares: 6, saves: 58 });
+  assert.deepEqual(parseSingle("instagram", { xdt_shortcode_media: { video_play_count: 89_900, edge_media_preview_like: { count: 3000 }, edge_media_to_parent_comment: { count: 12 } } }), { views: 89_900, likes: 3000, comments: 12 });
+  assert.equal(parseSingle("instagram", { xdt_shortcode_media: {} }), null);
+  assert.equal(parseSingle("tiktok", {}), null);
+});
+
+test("last hour with movers: the gain from the reading about an hour back, not just the last 15 minutes", () => {
+  const a = { last_pulled_at: iso(NOW - 40 * 60_000), last_deep_at: iso(NOW - 3 * HOUR) };
+  const s = [snap("x", NOW - 80 * 60_000, 1000), snap("x", NOW - 65 * 60_000, 1300), snap("x", NOW - 50 * 60_000, 1500), snap("x", NOW - 35 * 60_000, 1800), snap("x", NOW - 20 * 60_000, 2000), snap("x", NOW - 5 * 60_000, 2400)];
+  assert.equal(pace1h(s, NOW, a).views, 1100, "1,300 an hour before (65 min ago) to 2,400 now");
+  assert.equal(pace1h(s, NOW, a).at, iso(NOW - 5 * 60_000));
+  assert.equal(pace1h([snap("x", NOW - 30 * 60_000, 100), snap("x", NOW - 10 * 60_000, 400)], NOW, a).views, 900, "read for 20 minutes: its pace so far");
 });

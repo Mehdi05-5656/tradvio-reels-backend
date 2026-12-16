@@ -239,6 +239,7 @@ export async function pullContent(sb: SupabaseClient, deps: Deps = {}, opts: { f
       for (const p of uniq) {
         if (p.published_at) latestPosted = Math.max(latestPosted, Date.parse(p.published_at));
         const c = counts(p), seen = byId.get(p.platform_post_id);
+        if (seen) lastRead.set(seen.id, now);
         if (!seen) {
           const thumb_key = p.thumb_url ? await keepImage(sb, f, p.thumb_url, `content/${a.platform}/${safe(p.platform_post_id)}.jpg`) : null;
           const pre = !!p.published_at && Date.parse(p.published_at) < Date.parse(tracking);
@@ -251,6 +252,7 @@ export async function pullContent(sb: SupabaseClient, deps: Deps = {}, opts: { f
           if (ins.error) throw ins.error;
           const snap = await sb.from("content_snapshots").insert({ video_id: ins.data.id, captured_at: new Date(now).toISOString(), ...c });
           if (snap.error) throw snap.error;
+          lastRead.set(ins.data.id, now);
           out.videos_new++; out.snapshots++;
         } else {
           // a video first read without its date, caption, length or picture (Dec 15 2026: the trimmed Instagram answer) gets them from a later read
@@ -297,6 +299,85 @@ export async function pullContent(sb: SupabaseClient, deps: Deps = {}, opts: { f
       if (/content_unconfigured|content_http_402|content_http_401/.test(msg)) break;
     }
   }
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The movers: the videos gaining most, read one by one every 15 minutes
+// ---------------------------------------------------------------------------------------------------
+/** The owner's ask (Dec 15 2026): "Last hour" live, not an hour or six old. The account reads give the newest pages
+ *  hourly and older videos every 6 hours; the MOVERS videos with the biggest gains of the last 24 hours (CONTENT_MOVERS,
+ *  default 10, 0 = off) are read on their own every MOVER_INTERVAL_MS, skipped when an account read already saw them in
+ *  that time. One ScrapeCreators credit each (about 960 a day at most). */
+export const MOVER_INTERVAL_MS = 15 * 60_000, MOVERS_DEFAULT = 10;
+/** When each video was last read (by an account read or on its own), this server's memory: a restart reads the movers at once. */
+const lastRead = new Map<string, number>();
+export const resetLastRead = () => lastRead.clear();
+export const moversCount = (env: Record<string, string | undefined>) => { const n = Number(env.CONTENT_MOVERS ?? MOVERS_DEFAULT); return Number.isFinite(n) && n > 0 ? Math.min(25, Math.floor(n)) : 0; };
+
+/** One video's counts from its own address. Instagram answers no shares or saves there: the caller keeps the stored ones. */
+export function parseSingle(platform: string, body: any): Partial<Counts> | null {
+  if (platform === "tiktok") {
+    const st = body?.aweme_detail?.statistics ?? body?.data?.aweme_detail?.statistics;
+    if (!st) return null;
+    return { views: num(st.play_count), likes: num(st.digg_count), comments: num(st.comment_count), shares: num(st.share_count), saves: num(st.collect_count) };
+  }
+  const m = body?.xdt_shortcode_media ?? body?.data?.xdt_shortcode_media;
+  if (!m) return null;
+  const views = num(m.video_play_count ?? m.ig_play_count ?? m.play_count ?? m.video_view_count);
+  if (views == null) return null;
+  return { views, likes: num(m.edge_media_preview_like?.count ?? m.like_count), comments: num(m.edge_media_to_comment?.count ?? m.edge_media_to_parent_comment?.count ?? m.comment_count) };
+}
+
+/** The videos gaining most over the last 24 hours (highest reading minus lowest in that time), on enabled accounts, not hidden. */
+export async function pickMovers(sb: SupabaseClient, now: number, n: number): Promise<any[]> {
+  const since = new Date(now - DAY).toISOString();
+  const rows = await readAll<any>((a, b) => sb.from("content_snapshots").select("video_id,views").gte("captured_at", since).order("captured_at", { ascending: true }).order("video_id").range(a, b), 50_000);
+  const lo = new Map<string, number>(), hi = new Map<string, number>();
+  for (const r of rows) { if (r.views == null) continue; lo.set(r.video_id, Math.min(lo.get(r.video_id) ?? Infinity, r.views)); hi.set(r.video_id, Math.max(hi.get(r.video_id) ?? -Infinity, r.views)); }
+  const ranked = [...hi.keys()].map((id) => ({ id, gain: hi.get(id)! - lo.get(id)! })).filter((x) => x.gain > 0).sort((x, y) => y.gain - x.gain).slice(0, n * 3);
+  if (!ranked.length) return [];
+  const q = await sb.from("content_videos").select("id,account_id,platform,url,hidden,views,likes,comments,shares,saves").in("id", ranked.map((x) => x.id));
+  if (q.error) throw q.error;
+  const acc = await sb.from("content_accounts").select("id,enabled").in("id", [...new Set((q.data ?? []).map((v: any) => v.account_id))]);
+  if (acc.error) throw acc.error;
+  const on = new Set((acc.data ?? []).filter((a: any) => a.enabled).map((a: any) => a.id));
+  const byId = new Map((q.data ?? []).map((v: any) => [v.id, v]));
+  return ranked.map((x) => byId.get(x.id)).filter((v: any) => v && !v.hidden && on.has(v.account_id)).slice(0, n);
+}
+
+export type MoverResult = { read: number; skipped: number; snapshots: number; errors: string[] };
+/** Read the movers that no read has seen for MOVER_INTERVAL_MS; a changed count writes one reading, like an account read. */
+export async function pullMovers(sb: SupabaseClient, deps: Deps = {}): Promise<MoverResult> {
+  const env = deps.env ?? process.env, now = deps.now?.() ?? Date.now(), log = deps.log ?? ((s: string) => console.log(s));
+  const out: MoverResult = { read: 0, skipped: 0, snapshots: 0, errors: [] };
+  const n = moversCount(env);
+  if (!n || !env.SCRAPECREATORS_API_KEY) return out;
+  const movers = await pickMovers(sb, now, n);
+  for (const v of movers) {
+    // a minute of slack: the 5-minute tick lands a little after the 15 minutes
+    if (now - (lastRead.get(v.id) ?? 0) < MOVER_INTERVAL_MS - 60_000) { out.skipped++; continue; }
+    lastRead.set(v.id, now);
+    try {
+      const path = v.platform === "tiktok" ? `/v2/tiktok/video?url=${encodeURIComponent(v.url)}&trim=true` : `/v1/instagram/post?url=${encodeURIComponent(v.url)}&trim=true`;
+      const got = parseSingle(v.platform, await scGet(deps, path));
+      out.read++;
+      if (!got || got.views == null) { out.errors.push(`${v.id}: no counts`); continue; }
+      const c: Counts = { views: got.views ?? null, likes: got.likes ?? num(v.likes), comments: got.comments ?? num(v.comments), shares: got.shares !== undefined ? got.shares : num(v.shares), saves: got.saves !== undefined ? got.saves : num(v.saves) };
+      if (sameCounts(v, c)) continue;
+      const at = new Date(now).toISOString();
+      const snap = await sb.from("content_snapshots").insert({ video_id: v.id, captured_at: at, ...c });
+      if (snap.error) throw snap.error;
+      const up = await sb.from("content_videos").update({ ...c, latest_at: at, updated_at: at }).eq("id", v.id);
+      if (up.error) throw up.error;
+      out.snapshots++;
+    } catch (e: any) {
+      const msg = String(e?.message ?? e).slice(0, 120);
+      out.errors.push(`${v.id}: ${msg}`);
+      if (/content_unconfigured|content_http_402|content_http_401/.test(msg)) break;
+    }
+  }
+  if (out.read || out.errors.length) log(`[content] movers: read ${out.read} of ${movers.length} (${out.skipped} seen by an account read), ${out.snapshots} readings${out.errors.length ? `; errors: ${out.errors.join("; ")}` : ""}`);
   return out;
 }
 
@@ -455,7 +536,8 @@ export function highWater(v: Pick<VideoRow, "base_views" | "base_likes" | "base_
     return o as SnapshotRow;
   });
 }
-/** A video's views an hour now: the gain at its latest reading over the hours since the reading before it (at least 1).
+/** A video's views an hour now: the gain from the reading about an hour before its latest one (the latest at or before
+ *  55 minutes earlier) to the latest, over the time between them; for a mover read every 15 minutes, its last hour.
  *  Only a gap of 6 h 15 min or less is a pace "now": a full read every 6 hours is the longest planned gap, and a longer
  *  one is a catch-up after missed reads (Dec 15 2026: the 88K @berghustles reel went 55,466 to 88,391 across 3 days of
  *  short full reads; spread over 6 hours that read 5.5K an hour, its real average was 460). Readings are written only when a count changes, so the latest
@@ -466,7 +548,12 @@ export function pace1h(snaps: SnapshotRow[], until: number, a: Pick<AccountRow, 
   let i = snaps.length - 1;
   while (i >= 0 && Date.parse(snaps[i].captured_at) > until) i--;
   if (i < 1) return { views: 0, at: null };
-  const L = snaps[i], P = snaps[i - 1], tl = Date.parse(L.captured_at), slack = 10 * 60_000;
+  const L = snaps[i], tl = Date.parse(L.captured_at), slack = 10 * 60_000;
+  // the reading about an hour before the latest: the latest one at or before 55 minutes earlier (the movers are read every
+  // 15 minutes, so that is about an hour back; an hourly account read gives the reading before)
+  let j = i - 1;
+  while (j > 0 && Date.parse(snaps[j].captured_at) > tl - 55 * 60_000) j--;
+  const P = snaps[j];
   const pulled = a.last_pulled_at ? Date.parse(a.last_pulled_at) : null, deep = a.last_deep_at ? Date.parse(a.last_deep_at) : null;
   const live = pulled != null && pulled <= until + slack;
   const fresh = live
@@ -474,7 +561,7 @@ export function pace1h(snaps: SnapshotRow[], until: number, a: Pick<AccountRow, 
     : until - tl <= 2 * HOUR;
   const gap = tl - Date.parse(P.captured_at);
   if (!fresh || gap > 6 * HOUR + 15 * 60_000 || L.views == null || P.views == null) return { views: 0, at: L.captured_at };
-  const hours = Math.max(1, gap / HOUR);
+  const hours = Math.max(0.25, gap / HOUR); // a video read for under an hour: its pace so far
   return { views: Math.max(0, Math.round((L.views - P.views) / hours)), at: L.captured_at };
 }
 const hiOf = (a: number | null | undefined, b: number | null | undefined): number | null => (a == null ? b ?? null : b == null ? a : Math.max(a, b));

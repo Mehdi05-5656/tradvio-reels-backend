@@ -5,7 +5,7 @@ import type { Express, Request, Response } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isInternalEmail, isStudioAdmin } from "./studio-admin-auth.js";
 import { loadCreatorPay, loadSales, loadTools, sanitizeCreatorPay } from "./studio-content-sales.js";
-import { accountForSignup, loadContent, parseProfileLink, pullContent, rangeBetween, rangeFor, sanitizeAccountInput, summarize, thinSnapshots, FEATURE_IDS, FEATURES, DAY, type Deps, type Loaded, type SalesInput } from "./studio-content-perf.js";
+import { accountForSignup, loadContent, parseProfileLink, pullContent, pullMovers, rangeBetween, rangeFor, sanitizeAccountInput, summarize, thinSnapshots, FEATURE_IDS, FEATURES, DAY, type Deps, type Loaded, type SalesInput } from "./studio-content-perf.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PULL_GAP_MS = 10 * 60_000, SIGN_TTL_S = 3600, MAX_VIDEOS = 600;
@@ -228,6 +228,8 @@ export function startContentPerfLoop(sbFn: () => SupabaseClient, deps: Deps = {}
   const tick = async () => {
     const r = await pullContent(sbFn(), deps);
     if (r.accounts || r.errors.length) (deps.log ?? console.log)(`[content] pulled ${r.accounts} accounts, ${r.videos_new} new videos, ${r.snapshots} readings${r.errors.length ? `; errors: ${r.errors.join("; ")}` : ""}`);
+    // then the videos gaining most, read on their own every 15 minutes (studio-content-perf.ts, pullMovers)
+    await pullMovers(sbFn(), deps).catch((e) => (deps.log ?? console.log)(`[content] movers: ${String(e?.message ?? e).slice(0, 160)}`));
     // once a day: readings older than a week keep one per video per day
     const now = deps.now?.() ?? Date.now();
     if (now - lastThin >= DAY) { lastThin = now; const n = await thinSnapshots(sbFn(), now).catch((e) => { console.log(`[content] thin: ${String(e?.message ?? e).slice(0, 160)}`); return 0; }); if (n) (deps.log ?? console.log)(`[content] thinned ${n} old readings`); }
