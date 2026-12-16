@@ -34,6 +34,12 @@ export type TrendjackTemplate = {
    *  several people Genjutsu Light replaces one of them, so exactly one is named and everyone else stays as filmed
    *  (incident 2026-12-16-trendjack-who-gets-swapped). Shown on the page as "<who> becomes your character". */
   who: string;
+  /** everyone in it changes: the people never share a shot, and Genjutsu Light swaps the one person in each shot whatever
+   *  the words say (live test Dec 16 2026, elf 1610f2df), so the page says so and the words ask for it */
+  everyone?: boolean;
+  /** taken off the list (no new uses); still known, so copies already made keep their words (owner, Dec 16 2026: mom
+   *  6ae5b7a1 swapped both people, which lost the template's joke) */
+  hidden?: boolean;
 };
 
 /** The launch set: the 19 whose teal-mannequin preview passed (UI.md, Dec 15 2026), most viral first. */
@@ -45,7 +51,7 @@ export const TRENDJACK_TEMPLATES: TrendjackTemplate[] = [
   { id: "poolcats", name: "Cheetah vs Panther pool", creator: "@elgordotelevision", link: "https://www.instagram.com/reel/DepLwIRCs6O/", views: 4300000, seconds: 20.66, people: 2, tags: ["funny", "music", "two"], who: "the cheetah-headed player in the yellow tracksuit" },
   { id: "couchdog", name: "Couch pickup helper", creator: "@aojomonk", link: "https://www.instagram.com/reel/DeiloB1RZXR/", views: 11900000, seconds: 29.9, people: 1, tags: ["talking", "funny"], who: "the white long-haired dog standing on its hind legs like a person" },
   { id: "sink", name: "Why doesn't this work?", creator: "@s.nemz", link: "https://www.tiktok.com/@s.nemz/video/7704702908847131934", views: 71600000, seconds: 12.89, people: 1, tags: ["funny"], who: "the man in the white shirt and white trousers at the concrete sink" },
-  { id: "mom", name: "Turning my mom into me", creator: "@nadinebloch1", link: "https://www.tiktok.com/@nadinebloch1/video/7179807391809146158", views: 42400000, seconds: 8.67, people: 2, tags: ["funny", "two"], who: "the young woman in the black outfit and fluffy white boots who walks in after the cut" },
+  { id: "mom", name: "Turning my mom into me", creator: "@nadinebloch1", link: "https://www.tiktok.com/@nadinebloch1/video/7179807391809146158", views: 42400000, seconds: 8.67, people: 2, tags: ["funny", "two"], who: "the young woman in the black outfit and fluffy white boots who walks in after the cut", hidden: true },
   { id: "piratesong", name: "I'm With You (pirate ship)", creator: "@boymarinho", link: "https://www.tiktok.com/@boymarinho/video/7692909348703456520", views: 39300000, seconds: 29.85, people: 1, tags: ["music"], who: "the bearded man in the red and white shirt singing on the pirate ship ride" },
   { id: "dogfood", name: "Can I help you, miss?", creator: "@reyesdelbarriobarbershop", link: "https://www.tiktok.com/@reyesdelbarriobarbershop/video/7691477264592047380", views: 35000000, seconds: 16.18, people: 1, tags: ["funny"], who: "the young woman in the white t-shirt and jeans in the pet store aisle" },
   { id: "villain", name: "Well, well, well", creator: "@mattfletcher14", link: "https://www.tiktok.com/@mattfletcher14/video/7706318596535799054", views: 20200000, seconds: 6.47, people: 1, tags: ["funny", "music"], who: "the man in the black hoodie in the armchair with his fingers steepled" },
@@ -60,7 +66,7 @@ export const TRENDJACK_TEMPLATES: TrendjackTemplate[] = [
   { id: "abra", name: "Abra Kadabra", creator: "@kellyisdancing", link: "https://www.tiktok.com/@kellyisdancing/video/7680577979398819104", views: 4900000, seconds: 11.9, people: 2, tags: ["dance", "two"], who: "the woman in the black top and white baggy trousers" },
   { id: "careless", name: "Careless Whisper (car)", creator: "@maxallaismusic", link: "https://www.tiktok.com/@maxallaismusic/video/7026583169595936002", views: 4800000, seconds: 22.73, people: 1, tags: ["music", "funny"], who: "the young man in the pale green sweatshirt singing in the back seat" },
   { id: "nohands", name: "No Hands", creator: "@thewildwendy", link: "https://www.tiktok.com/@thewildwendy/video/7702792653250809110", views: 4400000, seconds: 13.51, people: 1, tags: ["dance"], who: "the older woman in the patterned shirt and sunglasses dancing" },
-  { id: "elf", name: "Elf shower scene", creator: "@matt_and_abby_howard", link: "https://www.tiktok.com/@matt_and_abby_howard/video/6845077318893931781", views: 1200000, seconds: 29.88, people: 2, tags: ["funny", "two"], who: "the man in the orange t-shirt sitting on the bathroom counter" },
+  { id: "elf", name: "Elf shower scene", creator: "@matt_and_abby_howard", link: "https://www.tiktok.com/@matt_and_abby_howard/video/6845077318893931781", views: 1200000, seconds: 29.88, people: 2, tags: ["funny", "two"], who: "both people: the woman in the shower and the man in the orange t-shirt on the bathroom counter", everyone: true },
 ];
 
 export const templateById = (id: unknown): TrendjackTemplate | null => TRENDJACK_TEMPLATES.find((t) => t.id === id) ?? null;
@@ -69,6 +75,7 @@ export const templateById = (id: unknown): TrendjackTemplate | null => TRENDJACK
  *  as filmed. (The generic Swap prompt says "the person", which picked one person of the engine's choosing on templates
  *  with several people and never the dog in couchdog: incident 2026-12-16-trendjack-who-gets-swapped.) */
 export function trendjackSwapPrompt(t: TrendjackTemplate): string {
+  if (t.everyone) return `Replace ${t.who} with the character from the reference image, each of them in every shot where they appear, keeping their exact poses, movements, gestures, lip movements and timing. Keep the place, camera movement, framing, camera cuts, lighting, on-screen text and everything else exactly as they are.`;
   return `Replace ${t.who} with the character from the reference image, in every shot where they appear, keeping their exact pose, movements, gestures, lip movements and timing.${t.people > 1 ? " Only they change: every other person stays exactly as filmed." : ""} Keep the place, camera movement, framing, camera cuts, lighting, on-screen text and everything else exactly as they are.`;
 }
 
@@ -90,7 +97,7 @@ export const templateKey = (id: string) => `trendjack/${id}.mp4`;
 /** What the page lists: each template with its media addresses (null when no media base is set). */
 export function templateList(env: Record<string, string | undefined> = process.env) {
   const base = mediaBase(env);
-  return TRENDJACK_TEMPLATES.map((t) => ({
+  return TRENDJACK_TEMPLATES.filter((t) => !t.hidden).map((t) => ({
     ...t,
     original_url: base ? `${base}/${t.id}.mp4` : null,
     mannequin_url: base ? `${base}/${t.id}-mannequin.mp4` : null,
@@ -103,7 +110,7 @@ export class TrendjackError extends Error { constructor(public code: string, mes
 /** Puts a template in the person's library as an ordinary video, ready for a Swap. */
 export async function useTemplate(sb: SupabaseClient, userId: string, templateId: unknown, deps: { log?: (l: string) => void; detectCuts?: (sb: SupabaseClient, u: string, id: string) => Promise<unknown> } = {}) {
   const t = templateById(templateId);
-  if (!t) throw new TrendjackError("template_not_found", "That template is not in the library", 404);
+  if (!t || t.hidden) throw new TrendjackError("template_not_found", "That template is not in the library", 404);
   const id = randomUUID(), objectKey = `${userId}/${id}.mp4`;
   // studio_assets.bytes is required (NOT NULL): the template's size, read from storage (Dec 15 2026, the first live use
   // was refused "Failing row contains ... null" because the row had none)

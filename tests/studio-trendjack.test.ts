@@ -87,9 +87,9 @@ test("the owner's hand-picks lead: the $100 Tip first, then You F'd the Transmis
   assert.equal(car.people, 2);
 });
 
-test("who changes: every template names one person (or the dog), so a swap never picks one at random", () => {
+test("who changes: every template names one person (or the dog), or says both when everyone changes", () => {
   for (const t of TRENDJACK_TEMPLATES) {
-    assert.ok(t.who && t.who.split(" ").length >= 4 && /^the /.test(t.who), `${t.id} names who changes: "${t.who}"`);
+    assert.ok(t.who && t.who.split(" ").length >= 4 && (t.everyone ? /^both /.test(t.who) : /^the /.test(t.who)), `${t.id} names who changes: "${t.who}"`);
   }
   assert.match(templateById("couchdog")!.who, /dog/, "the couch pickup's subject is the dog, not the camera holder");
   assert.match(templateById("carrepair")!.who, /lavender/, "the one the card's preview shows");
@@ -115,4 +115,17 @@ test("a Trendjack copy's swap gets its template's words; anything with words of 
   const plain = { model: "light", prompt: "" };
   assert.equal(trendjackSwapOptions(plain, { duration: 9 }), plain, "not a Trendjack copy");
   assert.equal(trendjackSwapOptions(plain, { trendjack: "gone" }), plain, "a template no longer listed");
+});
+
+test("Elf changes both people and says so; mom is off the list and cannot be used again (owner, Dec 16 2026)", async () => {
+  const elf = templateById("elf")!;
+  assert.equal(elf.everyone, true);
+  const words = trendjackSwapPrompt(elf);
+  assert.match(words, /^Replace both people: the woman in the shower and the man/);
+  assert.doesNotMatch(words, /every other person stays/, "no promise that the other one stays");
+  const listed = templateList({}).map((t) => t.id);
+  assert.ok(!listed.includes("mom"), "mom is off the list");
+  assert.ok(listed.includes("elf") && listed.length === TRENDJACK_TEMPLATES.length - 1);
+  assert.ok(templateById("mom"), "still known, so copies already made keep their words");
+  await assert.rejects(() => useTemplate({} as any, "u1", "mom"), { code: "template_not_found" });
 });
