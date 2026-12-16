@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { EPISODE_WRITER, forgetEpisodes, outlineFrom, readPasses, writeEpisode } from "../src/studio-anime-episode.js";
+import { EPISODE_WRITER, forgetEpisodes, outlineFrom, readPasses, readRank, screenOnly, writeEpisode } from "../src/studio-anime-episode.js";
 import { applySave } from "../src/studio-studios.js";
 import { editorLimits, ANIME_EDIT } from "../src/studios-open.js";
 import { exportTimeoutMs } from "../src/studios-export.js";
@@ -104,4 +104,19 @@ test("cold read: a storyboard a stranger cannot follow is written again once wit
   assert.equal(readPasses({ ...GOOD_READ, continuity: ["Shot 9: the lamp", "Shot 12: he stands"] }), true, "continuity notes alone do not fail a read (the reader is noisy); they go with a rewrite");
   assert.match(writes[0].system, /CONTINUITY: once something changes/); assert.match(writes[0].system, /SCREEN DIRECTION/); assert.match(writes[0].system, /Never put anything ON a face/);
   assert.match(writes[0].system, /THE PAYOFF SHOT/);
+  // story facts (live re-test 7, Dec 17 2026: the film pushed Tavi out of the circle the story kept him in)
+  assert.match(writes[0].system, /STORY FACTS: every shot lists in `holds`/); assert.match(writes[0].system, /SPACE BUDGET/);
+  assert.match(reads[0].system, /`fact_breaks`/);
+  assert.equal(readPasses({ ...GOOD_READ, fact_breaks: ["Shots 3-6: a full stride, a skid and a long step add up past the circle"] }), false, "a story fact the shots break is written again");
+  assert.ok(readRank({ ...GOOD_READ, score: 7, fact_breaks: [] }) > readRank({ ...GOOD_READ, score: 8.5, fact_breaks: ["Shot 4: out of the circle"] }), "a read with no broken fact beats a higher score with one");
+  assert.ok(readRank(GOOD_READ) > readRank({ ...BAD_READ, fact_breaks: [] } as any), "a passing read beats a failing one");
+});
+
+test("story facts: kept on each shot (at most three) and shown to the reader beside the action", () => {
+  const out = { ...SHORT_OUT, plot: { setup: "a", development: "b", turn: "c", payoff: "d" }, props: [],
+    scenes: [{ ...SHORT_OUT.scenes[0], shots: [{ ...shot(3), holds: ["Sora is inside the circle", " ", "the lantern is lit", "x", "y"] }, ...SHORT_OUT.scenes[0].shots.slice(1)] }] };
+  const o = outlineFrom(out, show, 0, { kind: "short", seconds: 15 });
+  assert.deepEqual(o.scenes[0].shots[0].holds, ["Sora is inside the circle", "the lantern is lit", "x"]);
+  assert.deepEqual(o.scenes[0].shots[1].holds, [], "a shot without facts");
+  assert.match(screenOnly(o, show), /^Shot 1 \(3 s\): .*\[stays true: Sora is inside the circle; the lantern is lit; x\]/);
 });

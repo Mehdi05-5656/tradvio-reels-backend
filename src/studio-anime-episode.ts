@@ -26,7 +26,10 @@ export const EFFORT_KINDS = ["cry", "effort", "breath", "reaction"] as const;
 export type AnimeEffort = { who: string; kind: (typeof EFFORT_KINDS)[number]; text: string };
 export type AnimeLine = { who: string; text: string; text_ja?: string; /** how it is said: an acting note the voice performs */ how?: string };
 export type AnimeShot = { id: string; seconds: number; kind: "motion" | "still"; camera: (typeof SHOT_CAMERAS)[number]; cast: string[]; action: string; narration: string; narration_ja?: string;
-  line: AnimeLine | null; impact: boolean; effort?: AnimeEffort | null };
+  line: AnimeLine | null; impact: boolean; effort?: AnimeEffort | null;
+  /** STORY FACTS: what the story needs true and visible for this whole shot; the worker tells the engine and checks the
+   *  frames against them (live re-test 7, Dec 17 2026: the film pushed Tavi out of the circle the story kept him in) */
+  holds?: string[] };
 export type AnimeScene = { id: string; place_id: string; summary: string; shots: AnimeShot[] };
 /** An object the story keeps coming back to, with the look that must not change from shot to shot (live test Dec 16
  *  2026: the parcel's bell changed shape between takes). */
@@ -35,7 +38,7 @@ export type AnimeProp = { name: string; look: string };
  *  needs to be a PLOT that can start and end within it, following the classic anime formula"). */
 export type AnimePlot = { setup: string; development: string; turn: string; payoff: string };
 /** What a first-time viewer understood from the shots alone (the cold read), kept with the storyboard. */
-export type AnimeRead = { score: number; complete: boolean; /** something put on a face or body (the engine paints it there) */ on_face?: boolean; /** positions, states, direction that jump between shots */ continuity?: string[]; /** the ending is its own big shot, not a detail */ payoff_shown?: boolean; who_and_want: string; how_it_ends: string; unexplained: string[]; confusing: string[]; unfilmable: string[]; rewritten: boolean };
+export type AnimeRead = { score: number; complete: boolean; /** something put on a face or body (the engine paints it there) */ on_face?: boolean; /** positions, states, direction that jump between shots */ continuity?: string[]; /** shots whose action breaks a story fact or moves someone out of a space they must stay in */ fact_breaks?: string[]; /** the ending is its own big shot, not a detail */ payoff_shown?: boolean; who_and_want: string; how_it_ends: string; unexplained: string[]; confusing: string[]; unfilmable: string[]; rewritten: boolean };
 export type AnimeOutline = { title: string; logline: string; previously: string; cliffhanger: string; hook?: string; plot?: AnimePlot; props?: AnimeProp[]; scenes: AnimeScene[]; seconds: number; motion_seconds: number; read?: AnimeRead };
 export type EpisodeRow = { id: string; user_id: string; show_id: string; number: number; title: string; logline: string; mode: AnimeMode; minutes: number | null; tier: AnimeTier; outline: AnimeOutline; state: string; credits_quoted: number | null; credits_charged: number; project_id: string | null; created_at: string; updated_at: string;
   /** episode (16:9) or short (9:16) */ kind?: AnimeKind; /** its length in seconds */ seconds?: number | null; aspect?: "16:9" | "9:16"; language?: AnimeLanguage };
@@ -88,6 +91,14 @@ const EPISODE_PLOT = (total: number) => `THE PLOT FIRST: before any shot, write 
 /** The payoff is a picture, not a detail (live re-test 3, Dec 16 2026: "Half a Step" ended on Tavi standing on Iro's
  *  foot; the engine put his boot beside hers and the joke was lost, though the line was said). */
 const PAYOFF_SHOT = "THE PAYOFF SHOT: the turn and the payoff each get their own shot that SHOWS them as one big image filling the frame, held 2 to 3 seconds, with no line over it: the thing that happened is the subject of the shot, framed so nobody can miss it (the whole body, both faces, or a close-up where the key object fills the frame). Then a separate face shot for the reaction or the punchline line. Never a payoff that depends on two small things touching (a boot on a boot, a finger on a button) or on where something sits by a few centimetres: choose a payoff that is big on screen (a pratfall, a splash, a face, a crowd, an object as large as a person).";
+/** The story's facts, written down so the engine is told them and every frame is checked against them; and the room a
+ *  space leaves (live re-test 7, Dec 17 2026, "One Instructor Over the Line": the story keeps Tavi inside the circle
+ *  until his sidestep, but its shots moved him "a full stride", then "boots skid farther", then "another long step":
+ *  about 2.3 m inside a circle 1.7 m from centre to line. The engine did what the words said and pushed him out.) */
+const STORY_FACTS = [
+  "STORY FACTS: every shot lists in `holds` up to 3 facts the story needs TRUE AND VISIBLE for that WHOLE shot, each one plain sentence a picture can be checked against: where someone is against a fixed thing (\"Tavi's boots are inside the white circle\"), who holds what, what is lit, broken or open, who is down. Repeat a fact in every shot where it still matters, close-ups included. The shot in which a fact changes leaves it out and shows the change in its action; the shots after it hold the new fact. A shot's action never contradicts its own holds. An empty list when nothing is at stake.",
+  "SPACE BUDGET: when the story keeps someone inside a space (a ring, a circle, a ledge, a roof, a narrow bridge) until a set moment, add up every step, stride, skid, slide and shove over all the shots before that moment: the total must fit inside the space with room to spare. Push without travel (leaning, bracing, knees bending, boots sliding a hand's width, the back foot reaching the line) until the shot where they are meant to leave it.",
+].join(" ");
 /** Continuity from shot to shot (live re-test 5, Dec 16 2026, "The Seventh Dodge": the lantern was "reflected in the
  *  rainwater on his cheeks" and the engine painted two red dots on his face; the lamp went dark in shot 9 and was
  *  drawn lit again after; the chase flipped direction across a reverse cut). */
@@ -100,6 +111,7 @@ const CONTINUITY = [
   "EARTH PHYSICS, always: anything unheld falls or rolls DOWN (downhill on slopes and stairs), never floats or rises by itself; water flows down, never up and never out of a wall; people land after a jump; a thrown or falling thing keeps its direction across a cut. The camera never travels at the speed of a falling or thrown object (it would hang in the air): it holds, or the object crosses the frame.",
   "STAGING: write each shot's FIRST instant first (\"Tavi, still sliding headfirst on the bag, ...\"), then what happens; the first frame is painted from it. After a close-up of hands, feet or an object, the next shot shows the people whole and where they are (uphill or downhill, in front or behind); a person entering is shown with the others so we see where they stand. Never start a shot with what happens at its end.",
   "Never put anything ON a face or body that is not part of the character: no reflections, glowing marks, symbols, writing or patterns on skin; light on a face is only the colour of the light.",
+  STORY_FACTS,
 ].join(" ");
 /** What every storyboard must be, so a stranger follows it on screen (live re-test Dec 16 2026: "Five Marks Left"
  *  hung on "marks", "Wickstep" and "the harbor route", never shown, and on lamp windows too small to film). */
@@ -119,9 +131,9 @@ const effortSchema = { anyOf: [{ type: "null" }, { type: "object", additionalPro
 export const episodeSchema = (ja = false) => ({ type: "object", additionalProperties: false, required: ["title", "logline", "previously", "cliffhanger", "hook", "plot", "props", "scenes"], properties: {
   title: S, logline: S, previously: S, cliffhanger: S, hook: S, plot: plotSchema, props: propsSchema,
   scenes: { type: "array", items: { type: "object", additionalProperties: false, required: ["place", "summary", "shots"], properties: { place: S, summary: S,
-    shots: { type: "array", items: { type: "object", additionalProperties: false, required: ["seconds", "kind", "camera", "cast", "action", "narration", "line", "impact", "effort", ...(ja ? ["narration_ja"] : [])], properties: {
+    shots: { type: "array", items: { type: "object", additionalProperties: false, required: ["seconds", "kind", "camera", "cast", "action", "narration", "line", "impact", "effort", "holds", ...(ja ? ["narration_ja"] : [])], properties: {
       seconds: { type: "number" }, kind: { type: "string", enum: [...SHOT_KINDS] }, camera: { type: "string", enum: [...SHOT_CAMERAS] }, cast: { type: "array", items: S }, action: S, narration: S,
-      ...(ja ? { narration_ja: S } : {}), line: lineSchema(ja), impact: { type: "boolean" }, effort: effortSchema } } } } } } } } as const);
+      ...(ja ? { narration_ja: S } : {}), line: lineSchema(ja), impact: { type: "boolean" }, effort: effortSchema, holds: { type: "array", items: S } } } } } } } } } as const);
 export const EPISODE_SCHEMA = episodeSchema(false);
 
 /** The director's answer, checked and cleaned against the show: places and people by their real ids, every shot within
@@ -145,7 +157,8 @@ export function outlineFrom(out: any, show: Show, minutes: number, o: { kind?: A
         camera: (SHOT_CAMERAS as readonly string[]).includes(x?.camera) ? x.camera : "mid", cast: who && !cast.includes(who) ? [...cast, who].slice(-3) : cast,
         action: words(x?.action, 400), narration: words(x?.narration, 300), ...(ja && words(x?.narration_ja, 300) ? { narration_ja: words(x.narration_ja, 300) } : {}),
         line: who && words(x?.line?.text, 200) ? { who, text: words(x.line.text, 200), ...(ja && words(x?.line?.text_ja, 200) ? { text_ja: words(x.line.text_ja, 200) } : {}), ...(words(x?.line?.how, 60) ? { how: words(x.line.how, 60).replace(/[[\]]/g, "") } : {}) } : null,
-        impact: x?.impact === true, effort };
+        impact: x?.impact === true, effort,
+        holds: (Array.isArray(x?.holds) ? x.holds : []).map((h: any) => words(h, 160)).filter(Boolean).slice(0, 3) };
     }).filter((x: AnimeShot) => x.action);
     if (shots.length) scenes.push({ id: randomUUID(), place_id, summary: words(sc?.summary, 300), shots });
   }
@@ -176,19 +189,20 @@ export const COLD_READER = (kind: AnimeKind) => [
   `You are a first-time viewer of a ${kind === "short" ? "short anime clip on your phone" : "TV anime episode"}. You have never seen this show and know nothing about its world. You get its storyboard: shot by shot, what you will SEE and what is SAID (as subtitles), and for how long. Nothing else exists for you.`,
   "Answer as that viewer, strictly and honestly. `who_and_want`: who it is about and what they want, as you understood it. `how_it_ends`: what happened in the end. `unexplained`: each word, power, rule or object THE PLOT DEPENDS ON that the screen never shows or explains (not background detail: wet hair, why a place looks as it does, who someone is beyond what they do). `confusing`: every moment where you would not know what is happening or why (start each with \"Shot N:\"). `unfilmable`: beats that hinge on a tiny detail, an object changing shape, or something hidden, that an animator could not make readable. " + (kind === "short" ? "`complete`: true only if it has a clear beginning, a turn and an ending you can feel, and does not end on an open question." : "`complete`: true only if this episode's own problem is settled on screen (a last sting toward the next episode is fine)."),
   "`continuity`: only real CONTRADICTIONS a viewer would notice: a shot that shows someone's position or pose, a prop's state (lit or dark, held or dropped, whole or broken) or the direction of travel differently from what an earlier shot established, with no shot showing the change; and anything put ON a face or body that is not part of the person (a reflection, a glow, a mark). Not a movement the cut leaves out, not a camera move, and never a thing you checked and found consistent. Start each with \"Shot N:\"; an empty list when there are none.",
+  "`fact_breaks`: each shot (start with \"Shot N:\") whose action, as written, breaks a fact its own `stays true` list or an earlier shot's list still holds; and each place where the steps, strides, skids and shoves written over several shots add up to more room than the space someone must stay inside (a circle, a ring, a ledge): name the shots and the distance. Only real breaks an animator following the words would film: a fact left out of a later shot's list is NOT a break, and never list a thing you checked and found fine. An empty list when there are none.",
   "`on_face`: true if any shot puts something ON a face or body that is not part of the person (a reflection, a glow, a mark, writing, a pattern on skin).",
   "`payoff_shown`: true only if the ending (the payoff or punchline) is SHOWN by its own big, unmistakable shot that an animator could not get wrong; false if it depends on a small detail (two small things touching, a precise position) or is only said.",
   "`score`: 1-10, how well a stranger follows and enjoys it. 8 means a stranger follows every beat.",
 ].join("\n");
 const S2 = { type: "string" } as const, L2 = { type: "array", items: { type: "string" } } as const;
-export const COLD_READ_SCHEMA = { type: "object", additionalProperties: false, required: ["who_and_want", "how_it_ends", "unexplained", "confusing", "unfilmable", "continuity", "on_face", "complete", "payoff_shown", "score"],
-  properties: { who_and_want: S2, how_it_ends: S2, unexplained: L2, confusing: L2, unfilmable: L2, continuity: L2, on_face: { type: "boolean" }, complete: { type: "boolean" }, payoff_shown: { type: "boolean" }, score: { type: "number" } } } as const;
+export const COLD_READ_SCHEMA = { type: "object", additionalProperties: false, required: ["who_and_want", "how_it_ends", "unexplained", "confusing", "unfilmable", "continuity", "fact_breaks", "on_face", "complete", "payoff_shown", "score"],
+  properties: { who_and_want: S2, how_it_ends: S2, unexplained: L2, confusing: L2, unfilmable: L2, continuity: L2, fact_breaks: L2, on_face: { type: "boolean" }, complete: { type: "boolean" }, payoff_shown: { type: "boolean" }, score: { type: "number" } } } as const;
 /** The storyboard as the viewer gets it: the screen and the subtitles, nothing the director meant. */
 export function screenOnly(o: AnimeOutline, show: Show): string {
   const who = (id: string) => show.cast.find((c) => c.id === id)?.name ?? "someone";
   let n = 0;
   return o.scenes.flatMap((sc) => sc.shots.map((x) => { n++; const said = x.line ? ` | ${who(x.line.who)} says: "${x.line.text}"` : x.narration ? ` | narrator: "${x.narration}"` : "";
-    return `Shot ${n} (${x.seconds} s): ${x.action}${said}${x.effort ? ` | sound: ${x.effort.text}` : ""}`; })).join("\n");
+    return `Shot ${n} (${x.seconds} s): ${x.action}${x.holds?.length ? ` [stays true: ${x.holds.join("; ")}]` : ""}${said}${x.effort ? ` | sound: ${x.effort.text}` : ""}`; })).join("\n");
 }
 /** (The continuity notes are not counted: the reader lists things it checked and found fine as often as real breaks,
  *  live calibration Dec 16 2026. They go to the director with any rewrite. Something put on a face fails the read:
@@ -196,19 +210,24 @@ export function screenOnly(o: AnimeOutline, show: Show): string {
 /** Passes when a stranger follows it and it is a whole story: a score of 7 or more, complete. Calibrated on the live
  *  re-test (Dec 16 2026): the short that did not make sense read 4, not complete, 10 things unexplained; two shorts
  *  written with the plot first read 7 and 7.5, complete, though the reader still listed small things it wondered about. */
-export const readPasses = (r: Omit<AnimeRead, "rewritten">) => r.score >= 7 && r.complete && r.payoff_shown !== false && !r.on_face;
+export const readPasses = (r: Omit<AnimeRead, "rewritten">) => r.score >= 7 && r.complete && r.payoff_shown !== false && !r.on_face && !r.fact_breaks?.length;
+/** Which of two reads to keep: one that passes, then one with no broken story facts, then the higher score. Story facts
+ *  were measured on re-test 7's own script (anime-rnd/facts, Dec 17 2026): the reader named the real break (2.3 m of
+ *  pushing inside a 1.7 m circle) on 2 of 2 runs, and on a corrected copy listed nothing on 2 of 3 runs (one vague
+ *  note), so a false alarm costs one rewrite at most. */
+export const readRank = (r: Omit<AnimeRead, "rewritten">) => (readPasses(r) ? 1000 : 0) + (r.fact_breaks?.length ? 0 : 100) + r.score;
 export async function coldRead(d: ShortsDeps, o: AnimeOutline, show: Show, kind: AnimeKind, u: string): Promise<Omit<AnimeRead, "rewritten"> | null> {
   try {
     const env = d.env ?? process.env;
-    const out: any = await askModel(d, { model: env.STUDIO_ANIME_READER_MODEL || "claude-sonnet-5-5", max_tokens: 1500, system: COLD_READER(kind), output_config: { format: { type: "json_schema", schema: COLD_READ_SCHEMA } },
+    const out: any = await askModel(d, { model: env.STUDIO_ANIME_READER_MODEL || "claude-sonnet-5-5", max_tokens: 2500, system: COLD_READER(kind), output_config: { format: { type: "json_schema", schema: COLD_READ_SCHEMA } },
       messages: [{ role: "user", content: screenOnly(o, show) }] }, "anime_cold_read", u, { attempt_ms: 90_000 });
     const list = (x: any) => (Array.isArray(x) ? x : []).map((t: any) => words(t, 240)).filter(Boolean).slice(0, 8);
     return { score: Math.max(1, Math.min(10, Number(out?.score) || 1)), complete: !!out?.complete, on_face: out?.on_face === true, payoff_shown: out?.payoff_shown !== false, who_and_want: words(out?.who_and_want, 300), how_it_ends: words(out?.how_it_ends, 300),
-      unexplained: list(out?.unexplained), confusing: list(out?.confusing), unfilmable: list(out?.unfilmable), continuity: list(out?.continuity).filter((x: string) => !NOT_A_BREAK.test(x)) };
+      unexplained: list(out?.unexplained), confusing: list(out?.confusing), unfilmable: list(out?.unfilmable), continuity: list(out?.continuity).filter((x: string) => !NOT_A_BREAK.test(x)), fact_breaks: list(out?.fact_breaks).filter((x: string) => !NOT_A_BREAK.test(x)) };
   } catch (e: any) { (d.log ?? console.log)(`[anime] cold read skipped: ${String(e?.message ?? e).slice(0, 120)}`); return null; }
 }
 /** A reader's continuity note that says there is no break after all (it sometimes lists what it checked; Dec 16 2026). */
-const NOT_A_BREAK = /\bno contradiction\b|\bis consistent\b|\bthis is consistent\b|\bwhich matches\b|\bmatches shot \d+\s*$/i;
+const NOT_A_BREAK = /\bno contradiction\b|\bno break\b|\bnot a break\b|\bare consistent\b|\bthe facts match\b|\bis consistent\b|\bthis is consistent\b|\bwhich matches\b|\bmatches shot \d+\s*$/i;
 /** The notes the director gets when a stranger could not follow the first storyboard. */
 export const readNotes = (r: Omit<AnimeRead, "rewritten">) => [
   `A first-time viewer read only the screen and the subtitles of your storyboard (score ${r.score}/10${r.complete ? "" : ", NOT a complete story"}${r.payoff_shown === false ? ", the ending NOT shown" : ""}).`,
@@ -218,6 +237,7 @@ export const readNotes = (r: Omit<AnimeRead, "rewritten">) => [
   r.unfilmable.length ? `Cannot be filmed readably: ${r.unfilmable.join("; ")}.` : "",
   r.on_face ? "A shot puts something ON a face (a reflection, a glow, a mark): the engine paints it on the skin. Take it off; light on a face is only its colour." : "",
   r.continuity?.length ? `Continuity breaks: ${r.continuity.join("; ")}. Carry every changed state and position into the shots after it, keep the screen direction, and put nothing on faces.` : "",
+  r.fact_breaks?.length ? `Story facts broken by the shots as written: ${r.fact_breaks.join("; ")}. Rewrite those actions so every fact holds until the shot meant to change it (push without travel; keep strides inside the space).` : "",
   r.payoff_shown === false ? "The ending is not SHOWN by its own big shot: give the payoff a shot of its own where it fills the frame (or choose a payoff that is big on screen), then the reaction line." : "",
   "Write it again so a stranger follows every beat: keep what worked, show what the plot depends on, cut what they could not follow, and keep the four plot beats.",
 ].filter(Boolean).join("\n");
@@ -264,10 +284,10 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
           user: `${user}\n\nYour storyboard was:\n${screenOnly(outline, show)}\n\n${readNotes(first)}` }, kind === "short" ? "anime_short" : "anime_episode", u);
         const again = outlineFrom(out, show, Number(minutes ?? 0), { kind, seconds: seconds ?? undefined, language });
         const second = await coldRead(d, again, show, kind, u);
-        if (!second || second.score >= first.score) { again.read = second ? { ...second, rewritten: true } : { ...first, rewritten: true }; outline = again; }
+        if (!second || readRank(second) >= readRank(first)) { again.read = second ? { ...second, rewritten: true } : { ...first, rewritten: true }; outline = again; }
       } catch (e: any) { (d.log ?? console.log)(`[anime] rewrite after the cold read not used: ${String(e?.message ?? e).slice(0, 120)}`); }
     }
-    (d.log ?? console.log)(`[anime] cold read ${JSON.stringify({ kind, score: outline.read?.score, complete: outline.read?.complete, rewritten: outline.read?.rewritten, first: first.score })}`);
+    (d.log ?? console.log)(`[anime] cold read ${JSON.stringify({ kind, score: outline.read?.score, complete: outline.read?.complete, rewritten: outline.read?.rewritten, first: first.score, fact_breaks: outline.read?.fact_breaks?.length ?? 0, first_fact_breaks: first.fact_breaks?.length ?? 0 })}`);
   }
   const row = { user_id: u, show_id: show.id, number, title: outline.title, logline: outline.logline, mode, minutes, tier, outline, state: "outline", kind, seconds: kind === "short" ? seconds : Number(minutes) * 60, aspect: ANIME_SHAPE[kind], language,
     credits_quoted: filmCredits(kind, mode, tier, minutes, seconds, floor) };
