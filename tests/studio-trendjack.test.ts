@@ -22,9 +22,9 @@ function fakeSb(opts: { copyError?: any; missing?: boolean; insertError?: any } 
   } as any;
 }
 
-test("the set: 20 real templates, each credited to its creator with a link, a length and its people", () => {
-  assert.equal(TRENDJACK_TEMPLATES.length, 20);
-  assert.equal(new Set(TRENDJACK_TEMPLATES.map((t) => t.id)).size, 20, "ids are unique");
+test("the set: 22 real templates, each credited to its creator with a link, a length and its people", () => {
+  assert.equal(TRENDJACK_TEMPLATES.length, 22);
+  assert.equal(new Set(TRENDJACK_TEMPLATES.map((t) => t.id)).size, 22, "ids are unique");
   for (const t of TRENDJACK_TEMPLATES) {
     assert.ok(t.creator && /^https:\/\/(www\.)?(tiktok|instagram)\.com\//.test(t.link), `${t.id} credits its creator with a link`);
     assert.ok(t.seconds > 3 && t.seconds <= 30, `${t.id} is ${t.seconds} s`);
@@ -80,8 +80,8 @@ test("use a template: not in storage yet is refused before any copy; a refused l
   assert.deepEqual(sb.removed, [sb.copies[0].to], "the copy is removed when the row cannot be written");
 });
 
-test("the owner's hand-picks lead: the $100 Tip first, then You F'd the Transmission, then You Talking Bout Me", () => {
-  assert.deepEqual(TRENDJACK_TEMPLATES.slice(0, 3).map((t) => t.id), ["tip", "carrepair", "talking"]);
+test("the owner's hand-picks lead: the $100 Tip first, then You F'd the Transmission, You Talking Bout Me, the pool game, the couch pickup", () => {
+  assert.deepEqual(TRENDJACK_TEMPLATES.slice(0, 5).map((t) => t.id), ["tip", "carrepair", "talking", "poolcats", "couchdog"]);
   const car = TRENDJACK_TEMPLATES[1];
   assert.equal(car.explicit, true, "strong language: marked Explicit, never on a Home loop");
   assert.equal(car.people, 2);

@@ -38,6 +38,8 @@ export const TRENDJACK_TEMPLATES: TrendjackTemplate[] = [
   { id: "tip", name: "The $100 Tip", creator: "Ed Bassmaster", link: "https://www.instagram.com/reel/Df5Rchnvc49/", likes: 2000000, seconds: 28.3, people: 1, tags: ["talking", "funny"] },
   { id: "carrepair", name: "You F'd the Transmission", creator: "@80ktwins", link: "https://www.tiktok.com/@80ktwins/video/7644776557344591135", views: 22200000, seconds: 16.6, people: 2, tags: ["talking", "funny", "two"], explicit: true },
   { id: "talking", name: "You Talking Bout Me", creator: "@kobilol0", link: "https://www.tiktok.com/@kobilol0/video/7567582753701645590", views: 1100000, seconds: 17.8, people: 3, tags: ["talking", "funny"], explicit: true },
+  { id: "poolcats", name: "Cheetah vs Panther pool", creator: "@elgordotelevision", link: "https://www.instagram.com/reel/DepLwIRCs6O/", views: 4300000, seconds: 20.66, people: 2, tags: ["funny", "music", "two"] },
+  { id: "couchdog", name: "Couch pickup helper", creator: "@aojomonk", link: "https://www.instagram.com/reel/DeiloB1RZXR/", views: 11900000, seconds: 29.9, people: 1, tags: ["talking", "funny"] },
   { id: "sink", name: "Why doesn't this work?", creator: "@s.nemz", link: "https://www.tiktok.com/@s.nemz/video/7704702908847131934", views: 71600000, seconds: 12.89, people: 1, tags: ["funny"] },
   { id: "mom", name: "Turning my mom into me", creator: "@nadinebloch1", link: "https://www.tiktok.com/@nadinebloch1/video/7179807391809146158", views: 42400000, seconds: 8.67, people: 2, tags: ["funny", "two"] },
   { id: "piratesong", name: "I'm With You (pirate ship)", creator: "@boymarinho", link: "https://www.tiktok.com/@boymarinho/video/7692909348703456520", views: 39300000, seconds: 29.85, people: 1, tags: ["music"] },
