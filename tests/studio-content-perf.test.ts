@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import express from "express";
-import { readVideos, isDue, pullContent, summarize, rangeFor, rangeBetween, sanitizeAccountInput, parseProfileLink, median, thinSnapshots, HOUR, DAY, type AccountRow, type VideoRow, type SnapshotRow, type SignupRow } from "../src/studio-content-perf.js";
+import { readVideos, isDue, pullContent, summarize, pace1h, rangeFor, rangeBetween, sanitizeAccountInput, parseProfileLink, median, thinSnapshots, HOUR, DAY, type AccountRow, type VideoRow, type SnapshotRow, type SignupRow } from "../src/studio-content-perf.js";
 import { registerContentPerf } from "../src/studio-content-perf-routes.js";
 import { sanitizeAnswers } from "../src/studio-onboarding.js";
 import { clearAdminCacheForTests } from "../src/studio-admin-auth.js";
@@ -448,4 +448,39 @@ test("a catch-up after a missed day is spread over the gap, not put on the last 
   assert.equal(o.gain.views, 32_690, "all of it counts in the week");
   const per = 32_690 / (3 * DAY - HOUR);
   assert.equal(o.velocity_24h, 88_156 - Math.round(55_466 + per * (2 * DAY)), "about a third in the last day, not all 32,690");
+});
+
+test("trending windows: the last hour is views an hour at the latest reading; 7 days is the week's gain; each list has its own order", () => {
+  const pulled = NOW - 20 * 60_000;
+  const a = account({ last_pulled_at: iso(pulled), last_deep_at: iso(NOW - 3 * HOUR) });
+  // h: pumping now (read hourly, +3,000 at the latest read); w: big all week, slow today; q: a 4-hour gap; s: stale (no change at the latest reads)
+  const vids = [video("h", { first_seen_at: iso(NOW - 3 * HOUR), posted_at: iso(NOW - 3 * HOUR) }), video("w", { first_seen_at: iso(NOW - 6 * DAY), posted_at: iso(NOW - 6 * DAY) }), video("q"), video("s")];
+  const snapshots = [
+    snap("h", NOW - 3 * HOUR, 100), snap("h", NOW - 2 * HOUR - 20 * 60_000, 900), snap("h", NOW - HOUR - 20 * 60_000, 2000), snap("h", pulled, 5000),
+    snap("w", NOW - 6 * DAY, 100), snap("w", NOW - 5 * DAY, 80_100), snap("w", NOW - 2 * DAY, 90_100), snap("w", pulled, 90_400),
+    snap("q", NOW - 2 * DAY, 100), snap("q", pulled - 4 * HOUR, 1100), snap("q", pulled, 5100),
+    snap("s", NOW - 2 * DAY, 100), snap("s", NOW - 5 * HOUR, 200), snap("s", NOW - 4 * HOUR, 9200),
+  ];
+  const s = summarize({ accounts: [a], videos: vids, snapshots, account_snapshots: [], signups: [], range: rangeFor(1, PT, NOW) });
+  const by = (id: string) => s.videos.find((v) => v.id === id)!;
+  assert.equal(by("h").pace_1h, 3000, "2,000 to 5,000 in the hour between the last two reads");
+  assert.equal(by("h").pace_at, iso(pulled));
+  assert.equal(by("q").pace_1h, 1000, "4,000 over a 4-hour gap is 1,000 an hour, not 4,000");
+  assert.equal(by("s").pace_1h, 0, "its latest reading is older than the account's latest read and latest full read: not moving now");
+  assert.equal(by("w").pace_1h, 300 / 6, "a gain after a gap of days is spread over 6 hours at most");
+  assert.equal(by("w").velocity_7d, 90_300);
+  assert.deepEqual(s.now_1h.map((v) => v.id), ["h", "q", "w"]);
+  assert.deepEqual(s.now_7d.map((v) => v.id), ["w", "s", "q", "h"].filter((id) => by(id).velocity_7d > 0).sort((x, y) => by(y).velocity_7d - by(x).velocity_7d));
+  assert.equal(s.now_7d[0].id, "w", "the week's biggest gain leads the 7-day list");
+  assert.equal(s.now[0].id, "s", "the 24-hour list is unchanged: s gained 9,000 in the day");
+});
+
+test("pace1h: a single reading has no pace; a reading between the full read and the latest read is stale; a past moment takes readings within 2 hours of it", () => {
+  const a = { last_pulled_at: iso(NOW - 10 * 60_000), last_deep_at: iso(NOW - 2 * HOUR) };
+  assert.deepEqual(pace1h([snap("x", NOW - 10 * 60_000, 500)], NOW, a), { views: 0, at: null });
+  assert.equal(pace1h([snap("x", NOW - 3 * HOUR, 100), snap("x", NOW - 2 * HOUR, 700)], NOW, a).views, 600, "written at the latest full read: an older video, read every 6 hours");
+  assert.equal(pace1h([snap("x", NOW - 2 * HOUR, 100), snap("x", NOW - HOUR, 700)], NOW, a).views, 0, "read at a later hourly pull, unchanged at the latest one: not moving now");
+  const past = NOW - DAY;
+  assert.equal(pace1h([snap("x", past - 2 * HOUR, 100), snap("x", past - HOUR, 700), snap("x", NOW - 10 * 60_000, 900)], past, a).views, 600, "a range ending a day ago: its own last readings");
+  assert.equal(pace1h([snap("x", past - 5 * HOUR, 100), snap("x", past - 4 * HOUR, 700)], past, a).views, 0);
 });

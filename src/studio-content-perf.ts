@@ -309,6 +309,11 @@ export type VideoOut = {
   id: string; account_id: string; platform: string; handle: string; url: string; caption: string | null; posted_at: string | null; duration_s: number | null; thumb_key: string | null; thumb_url?: string | null;
   first_seen_at: string; pre_tracking: boolean; hidden: boolean; feature: string | null; tag_source: string | null; tags: Record<string, any>;
   gain: Gain; total_gain: Gain; latest: Counts; velocity_1h: number; velocity_6h: number; velocity_24h: number; engagement: number | null;
+  /** views gained in the last 7 days */
+  velocity_7d: number;
+  /** views an hour at its latest reading (the gain since the reading before it, over the hours between them, 1 to 6);
+   *  0 when the latest reading is stale (see pace1h); pace_at: when that reading was taken */
+  pace_1h: number; pace_at: string | null;
   signups_stated: number; signups_link: number; paid: number; net_usd: number; cost_usd: number | null; cpm_usd: number | null;
   /** the share of new buyers this video most likely brought, and their money (studio-content-sales.ts) */
   likely_sales?: number; likely_usd?: number;
@@ -339,6 +344,8 @@ export type Summary = {
   };
   daily: Array<{ day: string; views: number; signups: number; signups_stated: number; paid: number; by_account: Record<string, number>; revenue_usd?: number; new_customers?: number }>;
   now: VideoOut[];
+  /** the same list for the last hour (by pace_1h) and the last 7 days (by velocity_7d); the app picks one */
+  now_1h: VideoOut[]; now_7d: VideoOut[];
   accounts: AccountOut[];
   videos: VideoOut[];
   stated: Array<{ at: string; handle: string | null; platform: string | null; video: string | null; country: string | null; paid: boolean }>;
@@ -448,6 +455,25 @@ export function highWater(v: Pick<VideoRow, "base_views" | "base_likes" | "base_
     return o as SnapshotRow;
   });
 }
+/** A video's views an hour now: the gain at its latest reading over the hours since the reading before it (at least 1,
+ *  at most 6, the longest an account goes between reads). Readings are written only when a count changes, so the latest
+ *  reading must be recent: written by the account's latest read, or at its latest full read (a video on the newest pages
+ *  is read every pull; older videos only on full reads, every 6 hours), and within 6 h 15 min of the moment asked. A past moment
+ *  (a range that ends before the latest read) takes readings within 2 hours of it. */
+export function pace1h(snaps: SnapshotRow[], until: number, a: Pick<AccountRow, "last_pulled_at" | "last_deep_at">): { views: number; at: string | null } {
+  let i = snaps.length - 1;
+  while (i >= 0 && Date.parse(snaps[i].captured_at) > until) i--;
+  if (i < 1) return { views: 0, at: null };
+  const L = snaps[i], P = snaps[i - 1], tl = Date.parse(L.captured_at), slack = 10 * 60_000;
+  const pulled = a.last_pulled_at ? Date.parse(a.last_pulled_at) : null, deep = a.last_deep_at ? Date.parse(a.last_deep_at) : null;
+  const live = pulled != null && pulled <= until + slack;
+  const fresh = live
+    ? until - tl <= 6 * HOUR + 15 * 60_000 && (tl >= pulled! - slack || (deep != null && Math.abs(tl - deep) <= slack))
+    : until - tl <= 2 * HOUR;
+  if (!fresh || L.views == null || P.views == null) return { views: 0, at: L.captured_at };
+  const hours = Math.min(6, Math.max(1, (tl - Date.parse(P.captured_at)) / HOUR));
+  return { views: Math.max(0, Math.round((L.views - P.views) / hours)), at: L.captured_at };
+}
 const hiOf = (a: number | null | undefined, b: number | null | undefined): number | null => (a == null ? b ?? null : b == null ? a : Math.max(a, b));
 export function summarize(input: { accounts: AccountRow[]; videos: VideoRow[]; snapshots: SnapshotRow[]; account_snapshots: AccountSnapshotRow[]; signups: SignupRow[]; pulls?: Array<{ at: string; usd: number }>; range: Range; hide_pre?: boolean; include_internal?: boolean; sales?: SalesInput | null }): Summary {
   const { range } = input, off = range.tz_offset_min, until = range.until, since = range.since, prevSince = since - (until - since);
@@ -498,6 +524,7 @@ export function summarize(input: { accounts: AccountRow[]; videos: VideoRow[]; s
       first_seen_at: v.first_seen_at, pre_tracking: v.pre_tracking, hidden: v.hidden, feature: v.tags?.feature ?? null, tag_source: v.tag_source, tags: v.tags ?? {},
       gain, total_gain: total, latest: { views: hiOf(v.views, top?.views), likes: hiOf(v.likes, top?.likes), comments: hiOf(v.comments, top?.comments), shares: hiOf(v.shares, top?.shares), saves: hiOf(v.saves, top?.saves) },
       velocity_1h: gainBetween(v, snaps, until - HOUR, until, hist).views, velocity_6h: gainBetween(v, snaps, until - 6 * HOUR, until, hist).views, velocity_24h: gainBetween(v, snaps, until - DAY, until, hist).views,
+      velocity_7d: gainBetween(v, snaps, until - 7 * DAY, until, hist).views, ...(() => { const p = pace1h(snaps, until, a); return { pace_1h: p.views, pace_at: p.at }; })(),
       engagement: rate(eng, gain.views), signups_stated: 0, signups_link: 0, paid: 0, net_usd: 0, cost_usd: cost, cpm_usd: cost != null && gain.views > 0 ? (cost / gain.views) * 1000 : null,
     };
   };
@@ -583,7 +610,10 @@ export function summarize(input: { accounts: AccountRow[]; videos: VideoRow[]; s
     ...(input.pulls ? (() => { const xs = input.pulls.filter((p) => inRange(p.at, since, until)); return { pull_calls: xs.length, pull_usd: Math.round(xs.reduce((s, p) => s + p.usd, 0) * 1e4) / 1e4 }; })() : {}),
   };
   // what is pulling views now: the biggest gains of the last 24 hours, with their pace
-  const now = [...vids].filter((v) => v.velocity_24h > 0).sort((x, y) => y.velocity_24h - x.velocity_24h).slice(0, 8);
+  // (30 each: the app narrows them by account and feature, then shows 6)
+  const now = [...vids].filter((v) => v.velocity_24h > 0).sort((x, y) => y.velocity_24h - x.velocity_24h).slice(0, 30);
+  const now_1h = [...vids].filter((v) => v.pace_1h > 0).sort((x, y) => y.pace_1h - x.pace_1h || y.velocity_24h - x.velocity_24h).slice(0, 30);
+  const now_7d = [...vids].filter((v) => v.velocity_7d > 0).sort((x, y) => y.velocity_7d - x.velocity_7d).slice(0, 30);
   // groups: a feature, an hour, a weekday, a length; each needs MIN_VIDEOS before it says anything
   const postedVids = vids.filter((v) => v.posted_at && inRange(v.posted_at, since, until));
   const by_feature = FEATURES.map(([feature, label]) => {
@@ -609,7 +639,7 @@ export function summarize(input: { accounts: AccountRow[]; videos: VideoRow[]; s
     const byDay = new Map(sales.daily.map((x) => [x.day, x]));
     for (const d of daily) { const x = byDay.get(d.day); d.revenue_usd = x?.usd ?? 0; d.new_customers = x?.new_customers ?? 0; }
   }
-  return { range: { days: range.days, since: new Date(since).toISOString(), until: new Date(until).toISOString(), tracking_since: tracking }, kpis, daily, now, accounts: accs, videos: vids.sort((x, y) => y.gain.views - x.gain.views || (y.posted_at ?? "").localeCompare(x.posted_at ?? "")), stated: statedList, by_feature, by_hour, by_weekday, by_length, notes, sales, countries };
+  return { range: { days: range.days, since: new Date(since).toISOString(), until: new Date(until).toISOString(), tracking_since: tracking }, kpis, daily, now, now_1h, now_7d, accounts: accs, videos: vids.sort((x, y) => y.gain.views - x.gain.views || (y.posted_at ?? "").localeCompare(x.posted_at ?? "")), stated: statedList, by_feature, by_hour, by_weekday, by_length, notes, sales, countries };
 
   function salesOf(si: SalesInput): SalesSummary {
     // every video counts toward a buyer, the ones the range hides too (a sale can come from any video moving at the time)
