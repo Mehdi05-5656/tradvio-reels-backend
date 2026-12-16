@@ -1,0 +1,185 @@
+// Brand Studio (docs/ad-studio/BUILD.md): switches, prices from the proofs' measured costs, the screen, the director's
+// rules and the checks on its answer for both formats, the cold read and its one rewrite, storyboard edits, the order
+// that makes a film (the worker's contract), and a film's state read from its job. No model, engine or database is called.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { adFilmCredits, adFilmUsd, adOutlineFrom, adPrices, adReadPasses, adSchema, adScreenOnly, adstudioEnabled, adstudioOpen, AD_WRITER, claimNotes, editAdOutline, forgetAdBriefs, screenAdText, writeAdFilm,
+  type AdBrief } from "../src/studio-adstudio.js";
+import { adTierAllowed, adstudioConfig, brandFilmInput, brandFilmsOf, factsLine, narratorOf, quoteBrandFilm } from "../src/studio-adstudio-routes.js";
+import { CAST } from "../src/studio-cast.js";
+import { creditValueFloor } from "../src/studio-pricing.js";
+import { PLANS } from "../src/studio.js";
+
+const BRAND = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", FILM = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", PROD = "cccccccc-cccc-4ccc-8ccc-cccccccccccc", LOGO = "dddddddd-dddd-4ddd-8ddd-dddddddddddd", FACE = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+const ENV = { STUDIO_ADSTUDIO_ENABLED: "true", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a", STUDIO_ANIME_DIRECTOR: "claude" };
+const floor = creditValueFloor(PLANS as any), presenter = CAST[0];
+const brief = (o: Partial<AdBrief> = {}): AdBrief => ({ format: "launch_film", seconds: 30, shape: "9:16", look: "handheld", voice_over: true, brand: { name: "Northside", line: "Warm till the last mile." }, idea: "A dawn run to the lake with the bottle",
+  people: [{ id: presenter.id, name: presenter.name, describe: presenter.look }], products: [{ id: PROD, name: "the green bottle", facts: "drinkware; colour: forest green; label reads: an orange circle" }], ...o });
+const shot = (seconds: number, extra: any = {}) => ({ seconds, camera: "mid", cast: [presenter.id], products: [PROD], action: "She runs the trail with the green bottle", narration: "", ...extra });
+const LOOK = "a matte forest-green steel bottle, a straight cylinder with a flat cream lid and a small cream label with one orange circle; the length of her forearm";
+const LAUNCH = { title: "First Light", logline: "A dawn run ends with hot coffee.", plot: { hook: "Coffee pours at dawn", build: "She runs", turn: "The sun clears the hills", payoff: "The bottle on the post" }, products: [{ id: PROD, look: LOOK }, { id: "other", look: "ignored: not in the brief" }],
+  places: [{ id: "porch", name: "the porch", describe: "a cabin porch before sunrise" }, { id: "pier", name: "the pier", describe: "a wooden pier on a lake at sunrise" }, { id: "unused", name: "unused", describe: "dropped: no scene is here" }],
+  scenes: [{ place_id: "porch", summary: "she fills it", shots: [shot(3, { camera: "close", cast: [], action: "Coffee pours into the green bottle on the rail", narration: "Some mornings start before the sun." }), shot(5), shot(4, { products: [], cast: [presenter.id, "nobody"] })] },
+    { place_id: "pier", summary: "the payoff", shots: [shot(6), shot(4, { products: [] }), shot(3), shot(5, { camera: "close", cast: [], action: "The green bottle stands on the post, label to the camera", narration: "We'll keep the coffee hot." })] }],
+  titles: { open: "First light", end_line: "" } };
+const SET = { ground: { size: [60, 60] }, light: "day", parts: [{ kind: "block", label: "pier", at: [0, 0, -7], size: [2.2, 0.6, 14] }, { kind: "pole", label: "end post", at: [1, 0, -13.6], size: [0.15, 1.5, 0.15] }, { kind: "cylinder", label: "product", at: [1, 1.5, -13.6], size: [0.08, 0.26, 0.08], color: "#2f6b4f" }, { kind: "water", label: "lake", at: [0, 0, -30], size: [200, 0.05, 200] }],
+  people: [{ id: presenter.id, name: presenter.name, color: "#f08a24", at: [0, -1] }], cameras: [{ id: "start", name: "Low over the water", pos: [-7, 0.5, -36], look: [1, 1.6, -13.6], fov: 50 }, { id: "end", name: "Medium on her", pos: [3, 1.7, -12.4], look: [0.7, 1.8, -13.4], fov: 50 }] };
+const ONE = { title: "The Catch", logline: "One move to the bottle.", plot: { hook: "low over the water", build: "the pier", turn: "the label", payoff: "she lifts it" }, products: [{ id: PROD, look: LOOK }], places: [{ id: "pier", name: "the pier", describe: "a wooden pier on a lake at sunrise", set: SET }],
+  scenes: [{ place_id: "pier", summary: "the shot", shots: [shot(2.4, { camera: "wide", cast: [], action: "fast low flight over the lake toward the green bottle on the end post" }), shot(4.2, { camera: "close", cast: [], action: "the camera rises to the lid and circles the green bottle at label height" }), shot(3.4, { action: "the camera swings wide as she jogs up and lifts the green bottle" })] }],
+  titles: { open: "", end_line: "Warm till the last mile." }, one_take: { end_people: [{ id: presenter.id, at: [0.55, -13.4], yaw: 1.2 }, { id: "ghost", at: [0, 0] }] } };
+
+test("switches: off by default, admins while only ENABLED, everyone with OPEN; needs the engine and the writer keys", () => {
+  assert.equal(adstudioEnabled({}), false); assert.equal(adstudioEnabled({ STUDIO_ADSTUDIO_ENABLED: "true" }), false, "no keys: not on");
+  assert.equal(adstudioEnabled(ENV), true); assert.equal(adstudioOpen(ENV), false); assert.equal(adstudioOpen({ ...ENV, STUDIO_ADSTUDIO_OPEN: "open" }), true);
+});
+
+test("prices: from the proofs' measured rates, at the 50 % floor; Best is the same take finished at 1080p", () => {
+  const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 0.006, `${a} vs ${b}`);
+  near(adFilmUsd("one_take", "standard", 10), 1.208); near(adFilmUsd("one_take", "best", 10), 3.106); near(adFilmUsd("launch_film", "standard", 30), 3.316); near(adFilmUsd("launch_film", "best", 45), 13.345);
+  // proof B measured $2.43 for this film without the director: the price must cover it with room
+  assert.ok(adFilmUsd("launch_film", "standard", 30) > 2.43 + 0.25);
+  for (const [f, t, s] of [["one_take", "standard", 10], ["one_take", "best", 15], ["launch_film", "standard", 30], ["launch_film", "best", 45]] as const) {
+    const credits = adFilmCredits(f, t, s, floor), margin = 1 - adFilmUsd(f, t, s) / (credits * floor);
+    assert.ok(margin >= 0.5 && margin < 0.51, `${f} ${t} ${s}: margin ${margin}`);
+  }
+  const p: any = adPrices(floor);
+  assert.deepEqual(Object.keys(p), ["one_take", "launch_film"]); assert.deepEqual(Object.keys(p.one_take), ["10", "15"]); assert.deepEqual(Object.keys(p.launch_film), ["30", "45"]);
+  assert.ok(p.one_take[10].standard < 1000 / 5, "a Starter plan (1,000 credits) makes at least five 10 s one-takes");
+  assert.deepEqual(adTierAllowed("starter" as any, "standard"), { ok: true }); assert.ok("needs" in adTierAllowed("starter" as any, "best")); assert.deepEqual(adTierAllowed("creator" as any, "best"), { ok: true });
+});
+
+test("screen: only this brand, made-up adults, nothing harmful; claims are noted beside the storyboard, never a block", () => {
+  assert.equal(screenAdText("A dawn run to the lake with our bottle", "Northside"), null);
+  assert.match(screenAdText("Just like the Nike ads", "Northside")!, /your own brand only/);
+  assert.equal(screenAdText("A Stanley of our own", "Stanley"), null, "the person's own brand name is theirs");
+  assert.equal(screenAdText("pineapple juice in the sun", "Sunjar"), null, "a brand name inside another word is not that brand");
+  assert.match(screenAdText("a kid opens the box", "Northside")!, /children/); assert.match(screenAdText("a celebrity holds it", "Northside")!, /made-up presenters/); assert.match(screenAdText("he pulls a gun", "Northside")!, /not something/);
+  assert.equal(claimNotes("She runs to the lake.").length, 0);
+  assert.equal(claimNotes("Before and after: guaranteed results. I tried it and it changed my life.").length, 3);
+});
+
+test("the director's rules: one shot or a four-beat story, the product by the second shot and last, nothing written in the picture", () => {
+  const one = AD_WRITER(brief({ format: "one_take", seconds: 10, shape: "16:9", look: "fpv", voice_over: false })), film = AD_WRITER(brief());
+  assert.match(one, /ONE continuous shot with no cuts/); assert.match(one, /add up to exactly 10/); assert.match(one, /"start" and "end"/); assert.match(one, /labelled exactly "product"/); assert.match(one, /NO VOICE/); assert.match(one, /wide 16:9/);
+  assert.match(film, /PLOT first/); assert.match(film, /adding up to exactly 30/); assert.match(film, /upright 9:16/); assert.match(film, /VOICE-OVER/); assert.match(film, /6 to 9 shots/);
+  for (const w of [one, film]) { assert.match(w, /NO WORDS IN THE PICTURE/); assert.match(w, /SIZE against a person/); assert.match(w, /never say they bought it/); assert.match(w, /first 2 seconds/); assert.doesNotMatch(w, /anime|hand-drawn/i); }
+  const s1: any = adSchema("one_take"), s2: any = adSchema("launch_film");
+  assert.ok(s1.required.includes("one_take")); assert.ok(s1.properties.places.items.required.includes("set")); assert.ok(!s2.required.includes("one_take")); assert.equal(s2.properties.places.items.properties.set, undefined);
+});
+
+test("launch film: the answer is checked against the brief (who, what, how long, the product early and last, what a voice can say)", () => {
+  const o = adOutlineFrom(LAUNCH, brief());
+  assert.equal(o.seconds, 30); assert.equal(o.scenes.length, 2); assert.deepEqual(o.places.map((p) => p.id), ["porch", "pier"], "a place no scene uses is dropped");
+  assert.deepEqual(o.scenes[0].shots[2].cast, [presenter.id], "someone who is not in the brief is not in the film"); assert.deepEqual(o.products, [{ id: PROD, look: LOOK }]);
+  assert.equal(o.titles.end_line, "Warm till the last mile.", "no closing line written: the brand's own line"); assert.equal(o.one_take, undefined); assert.deepEqual(o.scenes.flatMap((s) => s.shots.map((x) => x.id)), ["s1", "s2", "s3", "s4", "s5", "s6", "s7"]);
+  const bad = (change: (x: any) => void, re: RegExp) => { const x = JSON.parse(JSON.stringify(LAUNCH)); change(x); assert.throws(() => adOutlineFrom(x, brief()), re); };
+  bad((x) => { x.scenes[1].shots[0].seconds = 14; }, /add up to 38 s, not 30 s/);
+  bad((x) => { x.scenes[0].shots[0].products = []; x.scenes[0].shots[1].products = []; }, /by the second shot/);
+  bad((x) => { x.scenes[1].shots[3].products = []; }, /last shot must be the product's payoff/);
+  bad((x) => { x.scenes[0].shots[0].narration = "This is far too many words for a narrator to say in three short seconds of film."; }, /too long for its 3 s shot/);
+  bad((x) => { x.products = [{ id: PROD, look: "green" }]; }, /`look` a painter can paint/);
+  bad((x) => { x.scenes[0].place_id = "moon"; }, /not in `places`/);
+  bad((x) => { x.scenes[1].shots[1].action = "A child hands her a Nike bag"; }, /broke a rule/);
+  const quiet = adOutlineFrom(LAUNCH, brief({ voice_over: false })); assert.ok(quiet.scenes.every((s) => s.shots.every((x) => x.narration === "")), "no voice-over: nothing is said");
+  const off = JSON.parse(JSON.stringify(LAUNCH)); off.scenes[1].shots[3].seconds = 4.6; // 29.6 s: inside the tolerance, the last shot takes the difference
+  assert.equal(adOutlineFrom(off, brief()).scenes[1].shots[3].seconds, 5);
+});
+
+test("one-take: one scene of 3 to 5 beats, a 3D layout with a start and an end camera and the product in it, where people end up", () => {
+  const b = brief({ format: "one_take", seconds: 10, shape: "16:9", look: "fpv", voice_over: false }), o = adOutlineFrom(ONE, b);
+  assert.equal(o.seconds, 10); assert.equal(o.scenes.length, 1); assert.equal(o.scenes[0].shots.length, 3);
+  assert.deepEqual(o.one_take, { place_id: "pier", start_camera: "start", end_camera: "end", end_people: [{ id: presenter.id, at: [0.55, -13.4], yaw: 1.2 }] });
+  assert.equal(o.places[0].set.cameras.length, 2);
+  const bad = (change: (x: any) => void, re: RegExp) => { const x = JSON.parse(JSON.stringify(ONE)); change(x); assert.throws(() => adOutlineFrom(x, b), re); };
+  bad((x) => { delete x.places[0].set; }, /3D layout is not usable/);
+  bad((x) => { x.places[0].set.cameras[1].id = "side"; }, /"start" and "end"/);
+  bad((x) => { x.places[0].set.parts[2].label = "flask"; }, /labelled "product"/);
+  bad((x) => { x.places.push({ id: "shore", name: "shore", describe: "the shore" }); x.scenes.push({ place_id: "shore", summary: "x", shots: [shot(1)] }); x.scenes[0].shots[2].seconds = 2.4; }, /one scene in one place/);
+});
+
+test("the cold read: a stranger reads only the screen; a storyboard they cannot follow is written again once and the better kept", async () => {
+  forgetAdBriefs();
+  assert.match(adScreenOnly(adOutlineFrom(LAUNCH, brief())), /^Shot 1 \(3 s\): Coffee pours into the green bottle on the rail \| narrator: "Some mornings start before the sun\."/);
+  assert.equal(adReadPasses({ score: 8, clear: true, product_shown: true, payoff_shown: true, sells: "", confusing: [] }), true); assert.equal(adReadPasses({ score: 9, clear: true, product_shown: false, payoff_shown: true, sells: "", confusing: [] }), false);
+  const claude = (o: unknown) => new Response(JSON.stringify({ model: "m", stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify(o) }], usage: {} }), { status: 200 });
+  const second = JSON.parse(JSON.stringify(LAUNCH)); second.title = "First Light, again";
+  const answers = [LAUNCH, { sells: "unclear", clear: false, product_shown: true, payoff_shown: true, confusing: ["Shot 3: why is she running"], score: 5 }, second, { sells: "a bottle that keeps coffee hot", clear: true, product_shown: true, payoff_shown: true, confusing: [], score: 8 }];
+  const asked: string[] = [];
+  const fetch = async (_u: string, init: any) => { asked.push(JSON.parse(init.body).messages.at(-1).content); return claude(answers.shift()); };
+  const o = await writeAdFilm({ env: ENV, fetch: fetch as any, log: () => undefined }, "u1", brief());
+  assert.equal(o.title, "First Light, again"); assert.deepEqual(o.read, { score: 8, clear: true, product_shown: true, payoff_shown: true, sells: "a bottle that keeps coffee hot", confusing: [], rewritten: true });
+  assert.equal(asked.length, 4); assert.match(asked[0], /The brand: Northside\. Its line: "Warm till the last mile\."/); assert.match(asked[0], new RegExp(`id "${PROD}", the green bottle`)); assert.match(asked[2], /could not tell what the product is/); assert.match(asked[1], /^Shot 1/);
+  await assert.rejects(writeAdFilm({ env: ENV, fetch: (async () => claude({})) as any, log: () => undefined }, "u1", brief({ idea: "make it like the Nike ad" })), (e: any) => e.code === "brand_refused" && e.status === 422, "refused before any model is asked");
+  // an answer that is not usable twice: the person is told, nothing is kept
+  forgetAdBriefs();
+  await assert.rejects(writeAdFilm({ env: ENV, fetch: (async () => claude({ title: "x" })) as any, log: () => undefined }, "u2", brief()), (e: any) => e.code === "brand_film_failed" && e.status === 502);
+});
+
+test("storyboard edits are free: a shot's action or line, the titles; lengths and people stay; a line too long to say is refused", () => {
+  const o = adOutlineFrom(LAUNCH, brief());
+  const e = editAdOutline(o, { title: "Dawn", shots: [{ id: "s2", action: "She laces her shoes on the porch steps" }, { id: "s7", narration: "Still hot." }, { id: "nope", action: "ignored" }], titles: { end_line: "Hot till you get there." } }, "Northside");
+  assert.equal(e.title, "Dawn"); assert.equal(e.scenes[0].shots[1].action, "She laces her shoes on the porch steps"); assert.equal(e.scenes[1].shots[3].narration, "Still hot."); assert.equal(e.titles.end_line, "Hot till you get there."); assert.equal(e.titles.open, "First light");
+  assert.equal(e.scenes[0].shots[1].seconds, 5); assert.equal(e.seconds, 30);
+  assert.throws(() => editAdOutline(o, { shots: [{ id: "s1", narration: "one two three four five six seven eight nine ten eleven twelve" }] }), (x: any) => x.code === "brand_edit" && /fewer words/.test(x.message));
+  assert.throws(() => editAdOutline(o, { titles: { end_line: "Better than Yeti" } }, "Northside"), (x: any) => x.code === "brand_refused");
+  assert.deepEqual(editAdOutline(o, { titles: { end_line: "Guaranteed hot." } }, "Northside").notes, ["Guarantees, rankings and earnings claims need proof you can show."]);
+});
+
+// ---------------------------------------------------------------------------------------------------
+function db(o: { film?: any; jobs?: any[]; brand?: any } = {}) {
+  const updates: any[] = [];
+  const tables: Record<string, any[]> = { studio_brands: [o.brand ?? brandRow()], studio_brand_films: [o.film].filter(Boolean), studio_jobs: o.jobs ?? [], studio_customers: [{ plan_id: "creator", status: "active" }],
+    studio_assets: [{ id: PROD, object_key: "u1/bottle.png", status: "ready", kind: "image" }, { id: LOGO, object_key: "u1/logo.png", status: "ready", kind: "image" }, { id: FACE, object_key: "u1/face.png", status: "ready", kind: "image" }] };
+  const sb: any = { storage: { from: (b: string) => ({ createSignedUrl: async (k: string) => ({ data: { signedUrl: `https://s/${b}/${k}` } }) }) },
+    from: (t: string) => { let rows = [...(tables[t] ?? [])]; const q: any = {
+      select: () => q, eq: (c: string, v: any) => { if (c.includes("->")) { const [, a, b] = c.split(/->>?/); rows = rows.filter((r) => r.options?.[a]?.[b] === v); } else if (c !== "user_id") rows = rows.filter((r) => r[c] === undefined || r[c] === v); return q; },
+      neq: () => q, in: (c: string, v: any[]) => { rows = rows.filter((r) => r[c] === undefined || v.includes(r[c])); return q; }, order: () => q, limit: () => q,
+      maybeSingle: async () => ({ data: rows[0] ?? null, error: null }), then: (res: any) => res({ data: rows, error: null }),
+      update: (v: any) => { updates.push({ t, v }); const w: any = { eq: () => w, in: () => w, then: (res: any) => res({ error: null }) }; return w; } }; return q; } };
+  return { sb, updates };
+}
+const brandRow = (extra: any = {}) => ({ id: BRAND, user_id: "u1", name: "Northside", line: "Warm till the last mile.", colors: ["#2f6b4f", "nope"], logo_asset_id: LOGO, products: [{ asset_id: PROD, name: "the green bottle" }],
+  presenters: [{ id: presenter.id, asset_id: FACE, name: presenter.name, cast_id: presenter.id }], voice_id: null, state: "live", created_at: "c", updated_at: "u", ...extra });
+const filmRow = (extra: any = {}) => ({ id: FILM, brand_id: BRAND, user_id: "u1", format: "one_take", title: "The Catch", brief: "b", seconds: 10, aspect: "16:9", tier: "standard", look: "fpv", voice_over: false, music: true, ai_label: true,
+  outline: adOutlineFrom(ONE, brief({ format: "one_take", seconds: 10, shape: "16:9", look: "fpv", voice_over: false })), state: "outline", credits_quoted: 151, credits_charged: null, created_at: "c", updated_at: "u", ...extra });
+
+test("order: the worker gets the contract (photos, the storyboard, the layout as it stands at the end, the titles); tool kage_motion; priced", async () => {
+  const { sb } = db({ film: filmRow() });
+  const q = await quoteBrandFilm(sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: ENV, plan: "starter" as any });
+  assert.equal(q.tool, "kage_motion"); assert.equal(q.credits, adFilmCredits("one_take", "standard", 10, floor)); assert.equal(q.options.usd, 1.21); assert.match(q.summary, /Northside: One-take product shot, 10 s · standard · not charged if it cannot be made/);
+  const f: any = q.options.brand_film;
+  assert.equal(f.format, "one_take"); assert.equal(f.shape, "16:9"); assert.equal(f.look, "fpv"); assert.deepEqual(f.brand, { name: "Northside", line: "Warm till the last mile.", colors: ["#2f6b4f"], logo_key: "u1/logo.png" });
+  assert.deepEqual(f.products, [{ id: PROD, name: "the green bottle", look: LOOK, photo_key: "u1/bottle.png" }]); assert.deepEqual(f.cast, [{ id: presenter.id, name: presenter.name, describe: presenter.look, photo_key: "u1/face.png" }]);
+  assert.equal(f.one_take.start_camera, "start"); assert.equal(f.one_take.end_camera, "end"); assert.deepEqual(f.one_take.end_set.people[0].at, [0.55, -13.4], "at the end she stands at the post"); assert.deepEqual(f.places[0].set.people[0].at, [0, -1], "at the start she is at the shore");
+  assert.deepEqual(f.titles, { end_line: "Warm till the last mile.", logo: true, ai_label: true }); assert.deepEqual(f.voice, { narrator: null }, "no voice-over was asked"); assert.equal(f.music, true);
+  assert.deepEqual(f.scenes[0].shots[0].products, [PROD]); assert.equal(f.scenes[0].shots.reduce((a: number, x: any) => a + x.seconds, 0), 10);
+});
+
+test("order: refused before any charge when closed, made, being made, a tier the plan does not make, or a picture is gone", async () => {
+  const refuse = async (p: Promise<any>, code: string, status: number) => assert.rejects(p, (e: any) => e.code === code && e.status === status, code);
+  await refuse(quoteBrandFilm(db({ film: filmRow() }).sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: false, env: ENV, plan: "creator" as any }), "brand_unknown", 404);
+  await refuse(quoteBrandFilm(db({ film: filmRow() }).sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: {}, plan: "creator" as any }), "brand_unknown", 404);
+  await refuse(quoteBrandFilm(db({ film: filmRow({ state: "ready" }) }).sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: ENV, plan: "creator" as any }), "film_made", 409);
+  await refuse(quoteBrandFilm(db({ film: filmRow(), jobs: [{ id: "j1", status: "running", options: { brand_film: { brand_id: BRAND, film_id: FILM } } }] }).sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: ENV, plan: "creator" as any }), "film_making", 409);
+  await refuse(quoteBrandFilm(db({ film: filmRow({ tier: "best" }) }).sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: ENV, plan: "starter" as any }), "film_plan", 403);
+  await refuse(quoteBrandFilm(db({ film: filmRow(), brand: brandRow({ products: [] }) }).sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: ENV, plan: "creator" as any }), "brand_picture_gone", 400);
+  await refuse(quoteBrandFilm(db({ film: filmRow() }).sb, "u1", { brand_id: "nope", film_id: FILM }, PLANS as any, { admin: true, env: ENV, plan: "creator" as any }), "brand_unknown", 404);
+  const open = await quoteBrandFilm(db({ film: filmRow({ tier: "best" }) }).sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: false, env: { ...ENV, STUDIO_ADSTUDIO_OPEN: "true" }, plan: "creator" as any });
+  assert.equal(open.credits, adFilmCredits("one_take", "best", 10, floor));
+});
+
+test("a film's state is read from its job; the narrator is the presenter's own voice; the page never gets the layout's numbers", async () => {
+  const out = [{ kind: "video", key: "u1/j/1.mp4", poster_key: "u1/j/1.jpg", duration: 10, width: 1920, height: 1080 }];
+  const made = await brandFilmsOf(db({ film: filmRow(), jobs: [{ id: "j1", status: "done", credits_charged: 151, outputs: out, options: { brand_film: { brand_id: BRAND, film_id: FILM } } }] }).sb, "u1", brandRow() as any);
+  assert.equal(made[0].state, "ready"); assert.equal(made[0].film!.url, "https://s/studio-outputs/u1/j/1.mp4"); assert.equal(made[0].subtitles, null); assert.equal((made[0].outline.places[0] as any).set, undefined); assert.equal((made[0].outline.places[0] as any).layout, true);
+  const making = await brandFilmsOf(db({ film: filmRow(), jobs: [{ id: "j2", status: "running", progress: { note: "Filming 1 of 1" }, options: { brand_film: { brand_id: BRAND, film_id: FILM } } }] }).sb, "u1", brandRow() as any);
+  assert.equal(making[0].state, "making"); assert.equal(making[0].job!.note, "Filming 1 of 1");
+  const failed = await brandFilmsOf(db({ film: filmRow(), jobs: [{ id: "j3", status: "failed", options: { brand_film: { brand_id: BRAND, film_id: FILM } } }] }).sb, "u1", brandRow() as any);
+  assert.equal(failed[0].state, "failed"); assert.match(failed[0].job!.error!, /Nothing was charged/);
+  assert.equal(narratorOf(brandRow() as any, {}), presenter.voice.id); assert.equal(narratorOf(brandRow({ presenters: [], voice_id: "own" }) as any, { STUDIO_ADSTUDIO_VOICE_ID: "house" }), "own"); assert.equal(narratorOf(brandRow({ presenters: [] }) as any, { STUDIO_ADSTUDIO_VOICE_ID: "house" }), "house"); assert.equal(narratorOf(brandRow({ presenters: [] }) as any, {}), null);
+  const { sb } = db({ film: filmRow({ voice_over: true }) });
+  assert.deepEqual((await brandFilmInput(sb, "u1", brandRow() as any, filmRow({ voice_over: true }) as any, {})).voice, { narrator: presenter.voice.id });
+  assert.match(factsLine({ id: PROD, name: "bottle", probe: { product: { name: "the green bottle", category: "drinkware", colour: "forest green", label_text: "an orange circle" } } }), /colour: forest green; label reads: an orange circle/);
+  const c: any = adstudioConfig(floor, { admin: false, env: {} });
+  assert.deepEqual(c.formats.map((f: any) => f.id), ["one_take", "launch_film"]); assert.deepEqual(c.shapes, ["9:16", "16:9"]); assert.equal(c.voice, false); assert.ok(c.cast.every((x: any) => x.image), "only presenters with a picture are offered"); assert.ok(!JSON.stringify(c).includes(presenter.look), "the look recipe never reaches the page");
+});

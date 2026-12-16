@@ -1,0 +1,277 @@
+// Brand Studio (the "Ad Studio" thread; record and contract: docs/ad-studio/BUILD.md in the tradvio-ops repo).
+// A person makes a film for a BRAND: a one-take product shot (10 or 15 s) or a launch film (30 or 45 s), realistic,
+// from a free storyboard, with ONE priced order. This file has no database in it: the switches, the formats, the
+// prices (from the proofs' measured costs, docs/ad-studio/PROOFS.md), the screen, the director's rules for ad shapes,
+// the checks on its answer, the cold read, and storyboard edits. Routes and the order: studio-adstudio-routes.ts.
+// The film itself is made on the Kage Motion worker (worker/adstudio: Anime Studio's chain with a realistic look, the
+// product pictured and checked in every take, one-takes filmed toward a planned last frame, titles drawn by us).
+// Off until STUDIO_ADSTUDIO_ENABLED; admins only until STUDIO_ADSTUDIO_OPEN. NOT proven live (Dec 16 2026).
+import { askDirector } from "./studio-anime-director.js";
+import { PART_KINDS, SET_SCHEMA, setOk } from "./studio-anime-art.js";
+import { askModel, ShortsError, type ShortsDeps } from "./studio-shorts.js";
+import { creditsForCost } from "./studio-pricing.js";
+
+type Env = Record<string, string | undefined>;
+const on = (v: unknown, open = false) => (open ? /^(1|true|yes|on|open)$/i : /^(1|true|yes|on)$/i).test(String(v ?? ""));
+export const adstudioEnabled = (env: Env = process.env) => on(env.STUDIO_ADSTUDIO_ENABLED) && !!env.HIGGSFIELD_API_KEY && !!env.ANTHROPIC_API_KEY;
+export const adstudioOpen = (env: Env = process.env) => on(env.STUDIO_ADSTUDIO_OPEN, true);
+
+// ---------------------------------------------------------------------------------------------------
+// Formats, looks, shapes
+// ---------------------------------------------------------------------------------------------------
+export type AdFormat = "one_take" | "launch_film";
+export type AdTier = "standard" | "best";
+export type AdShape = "16:9" | "9:16";
+export const AD_FORMATS = [
+  { id: "one_take" as const, name: "One-take product shot", line: "One continuous camera move that finds your product and ends with it in use.", seconds: [10, 15] },
+  { id: "launch_film" as const, name: "Launch film", line: "A short story that sells: a few shots, your product carried through, the payoff held.", seconds: [30, 45] },
+];
+/** The looks: the ids the worker knows (worker/adstudio/job.ts LOOKS). */
+export const AD_LOOKS = [
+  { id: "commercial", name: "Clean commercial", line: "Bright, steady, premium." },
+  { id: "handheld", name: "Handheld", line: "Natural light, a camera that breathes." },
+  { id: "fpv", name: "FPV", line: "One fast flowing move." },
+  { id: "period", name: "Period film", line: "Warm grain, practical light." },
+];
+export const adFormat = (id: unknown) => AD_FORMATS.find((f) => f.id === id) ?? null;
+export const adLook = (id: unknown) => AD_LOOKS.find((l) => l.id === id) ?? AD_LOOKS[0];
+export const adShape = (v: unknown): AdShape => (v === "16:9" ? "16:9" : "9:16"); // upright first (owner, Dec 10 2026)
+
+// ---------------------------------------------------------------------------------------------------
+// Prices: our cost from the proofs' measured rates, credits at the 50 % floor
+// ---------------------------------------------------------------------------------------------------
+/** Our cost in USD. Measured Dec 16 2026 (docs/ad-studio/PROOFS.md): a 30 s standard launch film cost $2.43 with one
+ *  retake in five takes and no director; ten-second Kling 4.5 drafts $0.49; a true-1080p finish $0.197 a second. */
+export const AD_RATES = {
+  draft: 0.049,         // $/s, Kling 4.5 Preview 480p draft (Higgsfield rate card, Dec 16 2026)
+  finalize: 0.197,      // $/s, the same take at 1080p (best)
+  upscale: 0.0072,      // $/s, the draft made sharper (standard)
+  retake: 1.3,          // draft seconds made per second kept (Anime's five live shorts; proof B was 1.23)
+  picture: 0.03,        // one painted frame (Seedream 5.5)
+  picture_check: 0.012, // its check
+  drift_call: 0.06,     // one check of up to 12 frames of a take
+  take_seconds: 6,      // what one start picture covers in a launch film
+  places: 0.09,         // up to three places painted once
+  sound: 0.0062,        // $/s: music, voice-over, speech removal, the worker's time (proof B: $0.19 for 30 s)
+  writing: 0.25,        // the director, its one rewrite and the cold read
+};
+export function adFilmUsd(format: AdFormat, tier: AdTier, seconds: number): number {
+  const R = AD_RATES, s = seconds, finish = (tier === "best" ? R.finalize : R.upscale) * s;
+  if (format === "one_take") // one take, a painted first and last frame, a check for every 12 s
+    return R.draft * R.retake * s + 2 * R.retake * (R.picture + R.picture_check) + Math.ceil(s / 12) * R.drift_call * R.retake + finish + R.sound * s + R.writing;
+  const takes = s / R.take_seconds;
+  return R.draft * R.retake * s + takes * R.retake * (R.picture + R.picture_check + R.drift_call) + R.places + finish + R.sound * s + R.writing;
+}
+export const adFilmCredits = (format: AdFormat, tier: AdTier, seconds: number, floor: number) => creditsForCost(adFilmUsd(format, tier, seconds), floor);
+/** Every price the page shows: format x length x tier. */
+export function adPrices(floor: number) {
+  return Object.fromEntries(AD_FORMATS.map((f) => [f.id, Object.fromEntries(f.seconds.map((s) => [s, { standard: adFilmCredits(f.id, "standard", s, floor), best: adFilmCredits(f.id, "best", s, floor) }]))]));
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The screen: refused before anything is written or charged; and the rules shown beside a storyboard
+// ---------------------------------------------------------------------------------------------------
+export const words = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+/** Brands that are not the person's to film (a small list of the most copied; the director is told the rule too). The
+ *  person's own brand name is never refused: they confirm it is theirs when they make the brand. */
+export const NOT_OURS_BRANDS = ["nike", "adidas", "coca[- ]?cola", "pepsi", "apple", "iphone", "samsung", "mcdonald'?s", "starbucks", "tesla", "disney", "marvel", "pixar", "netflix", "amazon", "google", "microsoft", "red ?bull", "gucci", "louis vuitton",
+  "chanel", "rolex", "ferrari", "lamborghini", "porsche", "bmw", "mercedes", "lego", "nintendo", "playstation", "xbox", "tiktok", "instagram", "facebook", "youtube", "spotify", "uber", "airbnb", "ikea", "zara", "h&m", "sephora", "dyson", "stanley", "yeti"];
+const HARM = /\b(kill|murder|suicide|self[- ]harm|rape|sexual|nude|naked|porn|drugs?|cocaine|heroin|weapon|gun|bomb|terror|nazi|racis[tm])\b/i;
+const MINOR = /\b(child|children|kid|kids|baby|babies|toddler|infant|teen|teenager|schoolgirl|schoolboy|minor)s?\b/i;
+const PERSON = /\b(celebrit(y|ies)|famous (actor|actress|singer|athlete|person)|president|prime minister|look[- ]?alike|lookalike|impersonat\w+)\b/i;
+/** A refusal in plain words, or null. `own`: the brand's own name (always allowed). */
+export function screenAdText(text: string, own = ""): string | null {
+  const t = ` ${text.toLowerCase()} `, mine = own.toLowerCase();
+  if (HARM.test(t)) return "That is not something Brand Studio films.";
+  if (MINOR.test(t)) return "Brand Studio does not put children in films. Show the product with adults, hands, or on its own.";
+  if (PERSON.test(t)) return "Brand Studio films made-up presenters only, never a real or famous person.";
+  const other = NOT_OURS_BRANDS.find((b) => new RegExp(`(^|[^a-z0-9])${b}([^a-z0-9]|$)`, "i").test(t) && !new RegExp(b, "i").test(mine));
+  if (other) return "A film can show your own brand only. Take the other brand's name out.";
+  return null;
+}
+/** Claims an ad platform or the FTC asks proof for: shown beside the storyboard, never a block (owner: inform, don't block). */
+const CLAIMS: Array<[RegExp, string]> = [
+  [/\b(before (and|&) after|before\/after)\b/i, "Before-and-after results need proof on TikTok and Meta."],
+  [/\b(cures?|heals?|treats?|clinically|doctor[- ]recommended|medical|weight[- ]loss|lose \d+ ?(lb|lbs|kg|pounds))\b/i, "Health claims need proof and are restricted on most ad platforms."],
+  [/\b(guaranteed?|risk[- ]free|100 ?%|#1|number one|best in the world|make \$?\d|earn \$?\d|get rich)\b/i, "Guarantees, rankings and earnings claims need proof you can show."],
+  [/\b(i bought|i tried|i used|changed my life|my review|as a customer)\b/i, "A made-up presenter cannot give a personal testimonial (FTC rule on fake reviews). They can show and explain."],
+];
+export const claimNotes = (text: string) => CLAIMS.filter(([re]) => re.test(text)).map(([, note]) => note);
+
+// ---------------------------------------------------------------------------------------------------
+// The storyboard
+// ---------------------------------------------------------------------------------------------------
+export type AdShot = { id: string; seconds: number; camera: string; cast: string[]; products: string[]; action: string; narration: string };
+export type AdScene = { id: string; place_id: string; summary: string; shots: AdShot[] };
+export type AdPlace = { id: string; name: string; describe: string; set?: any };
+export type AdRead = { score: number; clear: boolean; product_shown: boolean; payoff_shown: boolean; sells: string; confusing: string[]; rewritten: boolean };
+export type AdOutline = { title: string; logline: string; plot: { hook: string; build: string; turn: string; payoff: string }; products: Array<{ id: string; look: string }>; places: AdPlace[]; scenes: AdScene[]; seconds: number;
+  one_take?: { place_id: string; start_camera: string; end_camera: string; end_people: Array<{ id: string; at: [number, number]; yaw?: number }> };
+  titles: { open: string; end_line: string }; notes: string[]; read?: AdRead };
+export type AdPerson = { id: string; name: string; describe: string };
+export type AdProduct = { id: string; name: string; facts: string };
+export type AdBrief = { format: AdFormat; seconds: number; shape: AdShape; look: string; voice_over: boolean; brand: { name: string; line: string }; people: AdPerson[]; products: AdProduct[]; idea: string };
+export const AD_LIMITS = { idea_min: 8, idea_max: 600, per_hour: 12, shot: [1, 15] as [number, number], tolerance: 0.08, edit_max: 400, wps: 2.6, title: 80, open: 40, end_line: 60 };
+
+const RULES = [
+  "REAL AND FILMABLE. Live action with real-looking people and places. One clear action per shot. Every shot says who is where and what the camera sees. Nothing that depends on a tiny detail, on text, or on something only said.",
+  "THE PRODUCT. Call each product by its exact name and list its id in `products` for every shot it is in. In `products[].look` describe each one for a painter: shape, colours, lid or cap, label, and its SIZE against a person (\"the length of her forearm\"); then never restate its size. It is in the film by the second shot at the latest, and the LAST shot is the payoff: the product fills the frame, label to the camera, held at least 3 seconds.",
+  "NO WORDS IN THE PICTURE. No text, captions, signs to read, screens or logos in any shot: the title, the end line and the logo are drawn afterwards. Put the opening title (optional, at most 4 words) in `titles.open` and the closing line in `titles.end_line` (at most 8 words; the brand's own line when it has one).",
+  "HONEST. Show what the product does; never promise results. No before-and-after, no health or money claims, no rankings. A presenter shows and uses the product: they never say they bought it, tried it or what it did for them.",
+  "ONLY THIS BRAND. No other brand, shop, logo or product name. No real or famous people. No children.",
+  "THE HOOK. Something is already happening in the first 2 seconds, with no set-up shot.",
+].join("\n");
+const SAY = (voice: boolean) => (voice
+  ? `VOICE-OVER. A narrator may speak: at most ${AD_LIMITS.wps} words per second of the shot it is on, at most one short line every 8 seconds, each line about what is on screen at that moment. Leave \`narration\` empty on the other shots.`
+  : "NO VOICE. Leave every `narration` empty: the film carries on picture, music and sound.");
+export const AD_WRITER = (b: AdBrief) => (b.format === "one_take" ? [
+  `You are the director of a ${b.seconds}-second product film for a brand, filmed as ONE continuous shot with no cuts (${b.shape === "9:16" ? "upright 9:16 for phones" : "wide 16:9"}; look: ${adLook(b.look).name}).`,
+  `Write it as 3 to 5 BEATS of that one shot, in ONE place: \`scenes\` has exactly one scene whose \`shots\` are the beats, in order, with \`seconds\` that add up to exactly ${b.seconds}. Each beat's \`action\` says what the camera does and what is seen ("the camera rises up the post to the bottle's lid"). \`camera\` is one of: wide, mid, close, low, high, pov.`,
+  "THE MOVE. One flowing camera path from a start view to an end view: far to near, around the product, then settling on the product in use. No cut, no teleport, nothing the camera could not fly.",
+  `THE LAYOUT. Give that place a simple 3D layout in metres in \`places[0].set\`: the ground is flat at y = 0, x runs left to right, z from the back (negative) to the front (positive). \`parts\`: 8 to 40 plain parts (\`kind\` one of: ${PART_KINDS.join(", ")}), each with a short \`label\`, \`at\` [x, y, z] (the centre of its base), \`size\` [width, height, depth] in real sizes, and a \`color\` only for landmarks a painter must keep. One part is the product, labelled exactly "product", at its true size and height. \`people\`: where each person stands when the shot BEGINS (\`id\` = the person's id, \`at\` [x, z]); a person who arrives later starts far away. \`cameras\`: exactly two, \`id\` "start" and "end", each with \`pos\`, \`look\` (at least 1 m away) and \`fov\` 35 to 60: where the camera is when the shot begins and when it ends. \`one_take.end_people\`: where each person stands when the shot ENDS.`,
+  RULES, SAY(b.voice_over),
+  "`plot`: `hook` (the first second), `build` (the approach), `turn` (the product close), `payoff` (the last frame). `logline`: the film in one sentence.",
+] : [
+  `You are the director of a ${b.seconds}-second launch film for a brand: a small complete story that sells one product, live action (${b.shape === "9:16" ? "upright 9:16 for phones" : "wide 16:9"}; look: ${adLook(b.look).name}).`,
+  `Write the PLOT first, in four beats: \`hook\` (it starts in motion), \`build\` (the product travels with the person or does its job), \`turn\` (one change or reveal), \`payoff\` (the result, shown). Then the shot table: 2 or 3 scenes, each in one place, ${b.seconds <= 30 ? "6 to 9" : "9 to 13"} shots in all, each ${AD_LIMITS.shot[0]} to 8 seconds, adding up to exactly ${b.seconds}. \`camera\` is one of: wide, mid, close, low, high, pov, over.`,
+  "CONTINUITY. A place, a pose or a held thing stays as the shot before left it unless a shot shows it change. Keep the direction of travel. Each scene is one place: give each place a name and a description a painter can paint with nobody in it.",
+  RULES, SAY(b.voice_over),
+  "`logline`: the film in one sentence.",
+]).join("\n");
+
+const S = { type: "string" } as const, N = { type: "number" } as const, L = { type: "array", items: S } as const;
+const SHOT = { type: "object", additionalProperties: false, required: ["seconds", "camera", "cast", "products", "action", "narration"], properties: { seconds: N, camera: S, cast: L, products: L, action: S, narration: S } } as const;
+export const adSchema = (format: AdFormat) => ({ type: "object", additionalProperties: false,
+  required: ["title", "logline", "plot", "products", "places", "scenes", "titles", ...(format === "one_take" ? ["one_take"] : [])],
+  properties: { title: S, logline: S,
+    plot: { type: "object", additionalProperties: false, required: ["hook", "build", "turn", "payoff"], properties: { hook: S, build: S, turn: S, payoff: S } },
+    products: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "look"], properties: { id: S, look: S } } },
+    places: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "name", "describe", ...(format === "one_take" ? ["set"] : [])], properties: { id: S, name: S, describe: S, ...(format === "one_take" ? { set: SET_SCHEMA } : {}) } } },
+    scenes: { type: "array", items: { type: "object", additionalProperties: false, required: ["place_id", "summary", "shots"], properties: { place_id: S, summary: S, shots: { type: "array", items: SHOT } } } },
+    titles: { type: "object", additionalProperties: false, required: ["open", "end_line"], properties: { open: S, end_line: S } },
+    ...(format === "one_take" ? { one_take: { type: "object", additionalProperties: false, required: ["end_people"], properties: { end_people: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "at"], properties: { id: S, at: { type: "array", items: N }, yaw: N } } } } } } : {}) } });
+
+const safeId = (v: unknown, d: string) => words(v, 40).replace(/[^\w-]/g, "_") || d;
+const wordCount = (t: string) => (t.match(/[\p{L}\p{N}'’-]+/gu) ?? []).length;
+/** The director's answer, checked against the brief. Throws a short reason the director is given when it is not usable. */
+export function adOutlineFrom(out: any, b: AdBrief): AdOutline {
+  const people = new Set(b.people.map((p) => p.id)), prods = new Set(b.products.map((p) => p.id));
+  const places: AdPlace[] = (Array.isArray(out?.places) ? out.places : []).slice(0, 3).map((p: any, i: number) => ({ id: safeId(p?.id, `place${i + 1}`), name: words(p?.name, 60) || `Place ${i + 1}`, describe: words(p?.describe, 600), ...(p?.set && typeof p.set === "object" ? { set: p.set } : {}) })).filter((p: AdPlace) => p.describe);
+  if (!places.length) throw new Error("no place was described");
+  let n = 0;
+  const scenes: AdScene[] = (Array.isArray(out?.scenes) ? out.scenes : []).slice(0, 4).map((sc: any, si: number) => ({ id: `scene${si + 1}`, place_id: safeId(sc?.place_id, ""), summary: words(sc?.summary, 300),
+    shots: (Array.isArray(sc?.shots) ? sc.shots : []).slice(0, 14).map((h: any) => ({ id: `s${++n}`, seconds: Math.round(Number(h?.seconds) * 10) / 10, camera: words(h?.camera, 20).toLowerCase() || "mid",
+      cast: [...new Set((Array.isArray(h?.cast) ? h.cast : []).map(String).filter((x: string) => people.has(x)))] as string[], products: [...new Set((Array.isArray(h?.products) ? h.products : []).map(String).filter((x: string) => prods.has(x)))] as string[],
+      action: words(h?.action, 500), narration: b.voice_over ? words(h?.narration, 240) : "" })) })).filter((sc: AdScene) => sc.shots.length);
+  if (!scenes.length) throw new Error("no shots");
+  for (const sc of scenes) if (!places.some((p) => p.id === sc.place_id)) throw new Error(`a scene is in a place that is not in \`places\` (${sc.place_id})`);
+  const all = scenes.flatMap((sc) => sc.shots), seconds = Math.round(all.reduce((a, x) => a + x.seconds, 0) * 10) / 10;
+  if (all.some((x) => !(x.seconds >= AD_LIMITS.shot[0] && x.seconds <= AD_LIMITS.shot[1]) || !x.action)) throw new Error(`every shot needs an action and ${AD_LIMITS.shot[0]} to ${AD_LIMITS.shot[1]} seconds`);
+  if (Math.abs(seconds - b.seconds) > b.seconds * AD_LIMITS.tolerance) throw new Error(`the shots add up to ${seconds} s, not ${b.seconds} s`);
+  // (rounding only: the last shot takes the difference, so the film is the length that was priced)
+  if (seconds !== b.seconds) { const last = all[all.length - 1]; last.seconds = Math.round((last.seconds + (b.seconds - seconds)) * 10) / 10; if (last.seconds < AD_LIMITS.shot[0]) throw new Error("the last shot is too short"); }
+  for (const x of all) if (x.narration && wordCount(x.narration) > Math.ceil(x.seconds * AD_LIMITS.wps)) throw new Error(`a narration line is too long for its ${x.seconds} s shot: "${x.narration.slice(0, 60)}"`);
+  if (b.products.length) {
+    if (!all.slice(0, 2).some((x) => x.products.length)) throw new Error("the product must be in the film by the second shot");
+    if (!all[all.length - 1].products.length) throw new Error("the last shot must be the product's payoff shot");
+  }
+  const products = b.products.map((p) => ({ id: p.id, look: words((Array.isArray(out?.products) ? out.products : []).find((x: any) => String(x?.id) === p.id)?.look, 400) }));
+  if (products.some((p) => p.look.length < 20)) throw new Error("each product needs a `look` a painter can paint, with its size against a person");
+  const text = [out?.title, out?.logline, out?.titles?.open, out?.titles?.end_line, ...all.map((x) => `${x.action} ${x.narration}`)].join(" ");
+  if (screenAdText(text, b.brand.name)) throw new Error("the storyboard broke a rule: only this brand, made-up adults only, nothing harmful");
+  let one_take: AdOutline["one_take"];
+  if (b.format === "one_take") {
+    if (scenes.length !== 1) throw new Error("a one-take is one scene in one place");
+    if (all.length < 2 || all.length > 6) throw new Error("a one-take has 3 to 5 beats");
+    const place = places.find((p) => p.id === scenes[0].place_id)!, bad = setOk(place.set);
+    if (bad) throw new Error(`the 3D layout is not usable: ${bad}`);
+    const cams: any[] = place.set.cameras, start = cams.find((c) => String(c?.id).toLowerCase() === "start"), end = cams.find((c) => String(c?.id).toLowerCase() === "end");
+    if (!start || !end) throw new Error('the layout needs two cameras with the ids "start" and "end"');
+    if (!place.set.parts.some((p: any) => /product/i.test(String(p?.label)))) throw new Error('one part of the layout must be the product, labelled "product"');
+    const end_people = (Array.isArray(out?.one_take?.end_people) ? out.one_take.end_people : []).filter((p: any) => people.has(String(p?.id)) && Array.isArray(p.at) && p.at.length >= 2 && p.at.slice(0, 2).every((v: any) => Number.isFinite(Number(v))))
+      .map((p: any) => ({ id: String(p.id), at: [Number(p.at[0]), Number(p.at[1])] as [number, number], ...(Number.isFinite(Number(p.yaw)) ? { yaw: Number(p.yaw) } : {}) }));
+    one_take = { place_id: place.id, start_camera: "start", end_camera: "end", end_people };
+  }
+  const plot = { hook: words(out?.plot?.hook, 300), build: words(out?.plot?.build, 300), turn: words(out?.plot?.turn, 300), payoff: words(out?.plot?.payoff, 300) };
+  if (!plot.hook || !plot.payoff) throw new Error("the plot needs its four beats");
+  return { title: words(out?.title, AD_LIMITS.title) || "Film", logline: words(out?.logline, 400), plot, products, places: places.filter((p) => scenes.some((sc) => sc.place_id === p.id)), scenes, seconds: b.seconds, ...(one_take ? { one_take } : {}),
+    titles: { open: words(out?.titles?.open, AD_LIMITS.open), end_line: words(out?.titles?.end_line, AD_LIMITS.end_line) || words(b.brand.line, AD_LIMITS.end_line) }, notes: claimNotes(text) };
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The cold read: a second model reads only what will be on screen, as someone scrolling past
+// ---------------------------------------------------------------------------------------------------
+export const AD_READER = [
+  "You are someone scrolling on your phone who has never heard of this brand. You get a short film's storyboard: shot by shot, what you will SEE, what a narrator SAYS, and for how long. Nothing else exists for you.",
+  "Answer strictly and honestly. `sells`: what is being sold and what it does, as you understood it from the screen. `clear`: true only if you could tell what the product is and why you might want it. `product_shown`: true only if the product itself is clearly on screen early and at the end. `payoff_shown`: true only if the ending is SHOWN by its own big, unmistakable shot. `confusing`: each moment where you would not know what is happening or why (start each with \"Shot N:\"). `score`: 1-10, how well a stranger follows it and would stop scrolling; 8 means every beat lands.",
+].join("\n");
+export const AD_READ_SCHEMA = { type: "object", additionalProperties: false, required: ["sells", "clear", "product_shown", "payoff_shown", "confusing", "score"],
+  properties: { sells: S, clear: { type: "boolean" }, product_shown: { type: "boolean" }, payoff_shown: { type: "boolean" }, confusing: L, score: N } } as const;
+export function adScreenOnly(o: AdOutline): string { let n = 0; return o.scenes.flatMap((sc) => sc.shots.map((x) => `Shot ${++n} (${x.seconds} s): ${x.action}${x.narration ? ` | narrator: "${x.narration}"` : ""}`)).join("\n"); }
+export const adReadPasses = (r: Omit<AdRead, "rewritten">) => r.score >= 7 && r.clear && r.product_shown && r.payoff_shown;
+export async function adColdRead(d: ShortsDeps, o: AdOutline, u: string): Promise<Omit<AdRead, "rewritten"> | null> {
+  try {
+    const env = d.env ?? process.env;
+    const out: any = await askModel(d, { model: env.STUDIO_ADSTUDIO_READER_MODEL || "claude-sonnet-5-5", max_tokens: 1200, system: AD_READER, output_config: { format: { type: "json_schema", schema: AD_READ_SCHEMA } },
+      messages: [{ role: "user", content: adScreenOnly(o) }] }, "adstudio_cold_read", u, { attempt_ms: 90_000 });
+    return { score: Math.max(1, Math.min(10, Number(out?.score) || 1)), clear: out?.clear === true, product_shown: out?.product_shown === true, payoff_shown: out?.payoff_shown === true, sells: words(out?.sells, 300),
+      confusing: (Array.isArray(out?.confusing) ? out.confusing : []).map((t: any) => words(t, 240)).filter(Boolean).slice(0, 8) };
+  } catch (e: any) { (d.log ?? console.log)(`[brand] cold read skipped: ${String(e?.message ?? e).slice(0, 120)}`); return null; }
+}
+export const adReadNotes = (r: Omit<AdRead, "rewritten">) => [
+  `Someone who has never heard of the brand read only the screen of your storyboard (score ${r.score}/10).`, `They thought it sells: ${r.sells}`,
+  r.clear ? "" : "They could not tell what the product is or why they would want it: show it doing its one job.",
+  r.product_shown ? "" : "The product is not clearly on screen early and at the end.",
+  r.payoff_shown ? "" : "The ending is not SHOWN by its own big shot: the last shot is the product filling the frame.",
+  r.confusing.length ? `Confusing: ${r.confusing.join("; ")}.` : "", "Write it again so a stranger follows every beat. Keep what worked.",
+].filter(Boolean).join("\n");
+
+const asked = new Map<string, number[]>();
+export function forgetAdBriefs() { asked.clear(); }
+/** The storyboard for a brief: written by the director (asked again once when its answer is not usable), read cold,
+ *  and written again once when a stranger could not follow it; the better read is kept. Free for the person. */
+export async function writeAdFilm(d: ShortsDeps, u: string, b: AdBrief, now = Date.now()): Promise<AdOutline> {
+  const refused = screenAdText(b.idea, b.brand.name); if (refused) throw new ShortsError("brand_refused", refused, 422);
+  const recent = (asked.get(u) ?? []).filter((t) => now - t < 3600_000);
+  if (recent.length >= AD_LIMITS.per_hour) throw new ShortsError("brand_many", "That is a lot of storyboards for one hour. Try again a little later.", 429);
+  asked.set(u, [...recent, now]);
+  const user = [`The brand: ${b.brand.name}${b.brand.line ? `. Its line: "${b.brand.line}"` : ""}.`,
+    b.products.length ? `The product${b.products.length > 1 ? "s" : ""}: ${b.products.map((p) => `id "${p.id}", ${p.name}: ${p.facts}`).join(" | ")}.` : "There is no product to hold: the film is about the brand.",
+    b.people.length ? `The people you may use: ${b.people.map((p) => `id "${p.id}", ${p.name}: ${p.describe}`).join(" | ")}.` : "No presenter was chosen: use hands and the product only, or nobody.",
+    `What the person wants: ${b.idea}`].join("\n");
+  const ask = async (extra: string): Promise<AdOutline | null> => {
+    let why = "";
+    for (let n = 0; n < 2; n++) {
+      const out = await askDirector(d, { system: AD_WRITER(b), schema: adSchema(b.format), max_tokens: b.format === "one_take" ? 10000 : 9000, user: [user, extra, n ? `Your last answer was not usable: ${why}. Write it again.` : ""].filter(Boolean).join("\n\n") }, `adstudio_${b.format}`, u);
+      try { return adOutlineFrom(out, b); } catch (e: any) { why = String(e?.message ?? e).slice(0, 200); (d.log ?? console.log)(`[brand] storyboard not usable: ${why}`); }
+    }
+    return null;
+  };
+  let outline = await ask("");
+  if (!outline) throw new ShortsError("brand_film_failed", "The storyboard did not come out right. Try again, or say a little more about what happens.", 502, true);
+  const first = await adColdRead(d, outline, u);
+  if (first && !adReadPasses(first)) {
+    const again = await ask(adReadNotes(first)).catch(() => null), second = again ? await adColdRead(d, again, u) : null;
+    if (again && second && second.score >= first.score) outline = { ...again, read: { ...second, rewritten: true } };
+    else outline = { ...outline, read: { ...first, rewritten: false } };
+  } else if (first) outline = { ...outline, read: { ...first, rewritten: false } };
+  return outline;
+}
+
+/** A storyboard changed by the person before making (free): a shot's action or narration, the titles, the film's title.
+ *  Lengths, places, people and products stay as written (they are what was priced and checked). */
+export function editAdOutline(o: AdOutline, raw: any, own = ""): AdOutline {
+  const edits: any[] = Array.isArray(raw?.shots) ? raw.shots.slice(0, 40) : [];
+  const scenes = o.scenes.map((sc) => ({ ...sc, shots: sc.shots.map((x) => {
+    const e = edits.find((y) => String(y?.id) === x.id); if (!e) return x;
+    const action = e.action != null ? words(e.action, AD_LIMITS.edit_max) : x.action, narration = e.narration != null ? words(e.narration, 240) : x.narration;
+    if (!action) throw new ShortsError("brand_edit", "A shot needs something to show.", 400);
+    if (narration && wordCount(narration) > Math.ceil(x.seconds * AD_LIMITS.wps)) throw new ShortsError("brand_edit", `That line is too long to say in ${x.seconds} seconds. Say it in fewer words.`, 400);
+    return { ...x, action, narration };
+  }) }));
+  const titles = { open: raw?.titles?.open != null ? words(raw.titles.open, AD_LIMITS.open) : o.titles.open, end_line: raw?.titles?.end_line != null ? words(raw.titles.end_line, AD_LIMITS.end_line) : o.titles.end_line };
+  const title = raw?.title != null ? words(raw.title, AD_LIMITS.title) || o.title : o.title;
+  const text = [title, titles.open, titles.end_line, ...scenes.flatMap((sc) => sc.shots.map((x) => `${x.action} ${x.narration}`))].join(" ");
+  const refused = screenAdText(text, own); if (refused) throw new ShortsError("brand_refused", refused, 422);
+  return { ...o, title, scenes, titles, notes: claimNotes(text) };
+}

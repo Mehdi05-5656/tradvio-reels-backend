@@ -230,6 +230,9 @@ export function toolsEnabled(env: Record<string, string | undefined> = process.e
     // Anime Studio (studio-anime*.ts, docs/anime/BUILD.md): admins use it while only STUDIO_ANIME_ENABLED; everyone once STUDIO_ANIME_OPEN too
     anime_on: /^(1|true|yes|on)$/i.test(String(env.STUDIO_ANIME_ENABLED ?? "")),
     anime: /^(1|true|yes|on)$/i.test(String(env.STUDIO_ANIME_ENABLED ?? "")) && /^(1|true|yes|on|open)$/i.test(String(env.STUDIO_ANIME_OPEN ?? "")),
+    // Brand Studio (studio-adstudio*.ts, docs/ad-studio/BUILD.md): admins use it while only STUDIO_ADSTUDIO_ENABLED; everyone once STUDIO_ADSTUDIO_OPEN too
+    brand_on: /^(1|true|yes|on)$/i.test(String(env.STUDIO_ADSTUDIO_ENABLED ?? "")),
+    brand: /^(1|true|yes|on)$/i.test(String(env.STUDIO_ADSTUDIO_ENABLED ?? "")) && /^(1|true|yes|on|open)$/i.test(String(env.STUDIO_ADSTUDIO_OPEN ?? "")),
     // the Integrations page (app #studio/integrations; docs/api/INTEGRATIONS_PLAN.md section 5): everyone once
     // STUDIO_INTEGRATIONS_OPEN, and only while the connector's feature tools are open too, since the page promises them
     integrations: /^(1|true|yes|on)$/i.test(String(env.STUDIO_INTEGRATIONS_OPEN ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_MCP_V2 ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_MCP_V2_OPEN ?? "")),
@@ -1414,6 +1417,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       if (body?.options?.anime_take != null) return (await (await import("./studio-anime-take.js")).quoteAnimeTake(sb, u, body.options.anime_take, PLANS, { admin: !!o.owner, env })) as any; // an Anime Studio take on Kling 4.5: draft, pickup, 1080p or upscale (studio-anime-take.ts)
       if (body?.options?.anime_episode != null) return (await (await import("./studio-anime-order.js")).quoteAnimeEpisode(sb, u, body.options.anime_episode, PLANS, { admin: !!o.owner, env })) as any; // an Anime Studio film, made whole on the Kage Motion worker (studio-anime-order.ts)
       if (body?.options?.anime_paint != null) return (await (await import("./studio-anime-art.js")).quoteAnimePaint(sb, u, body.options.anime_paint, PLANS, { admin: !!o.owner, env })) as any; // an Anime Studio painting: a view, a keyframe or a manga page (studio-anime-art.ts)
+      if (body?.options?.brand_film != null) return (await (await import("./studio-adstudio-routes.js")).quoteBrandFilm(sb, u, body.options.brand_film, PLANS, { admin: !!o.owner, env })) as any; // a Brand Studio film, made whole on the Kage Motion worker
       if (body?.options?.shorts != null) return (await (await import("./studio-shorts-run.js")).quoteShorts(sb, u, body.options.shorts, PLANS, { admin: !!o.owner, env, deps: { log } })) as any; // a Short (studio-shorts-run.ts): screened, then priced; admins only until STUDIO_SHORTS_OPEN
       // a product look (studio-product-looks.ts) or a hook (studio-hooks.ts): the same path, the recipe joins at run time
       // a TikTok Shop video (studio-tiktok-shop.ts): the plan's variant becomes our prompt on the server
