@@ -75,7 +75,7 @@ export async function filmInput(sb: SupabaseClient, u: string, show: Show, ep: E
   const kind = kindOf(ep);
   return { show_id: show.id, episode_id: ep.id, number: ep.number, title: ep.title, genre: genre.name, genre_id: genre.id, mode: ep.mode, tier: ep.tier,
     shape: (ep.aspect ?? (kind === "short" ? "9:16" : "16:9")) as "16:9" | "9:16", language: ep.language === "en" ? "en" : "ja", kind, seconds: Number(ep.seconds ?? outline.seconds),
-    cast, places, scenes: outline.scenes, narrator };
+    cast, places, scenes: outline.scenes, narrator, props: outline.props ?? [] };
 }
 
 /** The price and request of making a film: `{ show_id, episode_id }`. Refused before any charge when the plan does not

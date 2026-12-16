@@ -125,13 +125,14 @@ export const ANIME_RATES = {
    *  speech taken out (demucs) */ narration: 0.25, acted_voice: 0.6,
   /** the director (Astra) and the translation, per minute */ writing: 0.15,
   /** a first voice for each character in a new language, once per show, spread over the episode */ voice_design: 0.05,
+  /** one score cue per film, ElevenLabs Music at $0.15 a minute (live test Dec 16 2026: the short had no music) */ music: 0.15,
 };
 /** Our cost of one finished minute. */
 export function animeMinuteUsd(mode: AnimeMode, tier: AnimeTier, motion = ANIME_MOTION_PER_MIN[mode]): number {
   const r = ANIME_RATES;
   const takes = motion / r.take_seconds;
   const base = r.draft * r.retake * motion + takes * r.retake * (r.picture + r.picture_check) + r.drift_check * motion * r.retake
-    + (mode === "acted" ? r.acted_voice : r.narration) + r.writing + r.voice_design;
+    + (mode === "acted" ? r.acted_voice : r.narration) + r.writing + r.voice_design + r.music;
   return base + (tier === "best" ? r.finalize : r.upscale) * motion;
 }
 /** The episode price in credits at the 50 % floor, quoted before anything is charged. */

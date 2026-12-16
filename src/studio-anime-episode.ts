@@ -28,7 +28,10 @@ export type AnimeLine = { who: string; text: string; text_ja?: string };
 export type AnimeShot = { id: string; seconds: number; kind: "motion" | "still"; camera: (typeof SHOT_CAMERAS)[number]; cast: string[]; action: string; narration: string; narration_ja?: string;
   line: AnimeLine | null; impact: boolean; effort?: AnimeEffort | null };
 export type AnimeScene = { id: string; place_id: string; summary: string; shots: AnimeShot[] };
-export type AnimeOutline = { title: string; logline: string; previously: string; cliffhanger: string; hook?: string; scenes: AnimeScene[]; seconds: number; motion_seconds: number };
+/** An object the story keeps coming back to, with the look that must not change from shot to shot (live test Dec 16
+ *  2026: the parcel's bell changed shape between takes). */
+export type AnimeProp = { name: string; look: string };
+export type AnimeOutline = { title: string; logline: string; previously: string; cliffhanger: string; hook?: string; props?: AnimeProp[]; scenes: AnimeScene[]; seconds: number; motion_seconds: number };
 export type EpisodeRow = { id: string; user_id: string; show_id: string; number: number; title: string; logline: string; mode: AnimeMode; minutes: number | null; tier: AnimeTier; outline: AnimeOutline; state: string; credits_quoted: number | null; credits_charged: number; project_id: string | null; created_at: string; updated_at: string;
   /** episode (16:9) or short (9:16) */ kind?: AnimeKind; /** its length in seconds */ seconds?: number | null; aspect?: "16:9" | "9:16"; language?: AnimeLanguage };
 export const EPISODE_LIMITS = { per_hour: 10, note_max: 400, shot_min: 1, shot_motion_max: 15, shot_still_max: 8, scenes_max: 24, tolerance: 0.06, short_tolerance: 0.12, edit_max: 400 };
@@ -47,7 +50,8 @@ export const EPISODE_WRITER = (genre: string, mode: AnimeMode, minutes: number, 
     mode === "narrated"
       ? "It is NARRATED: a first-person narrator (the hero) carries the story in `narration` on most shots, about 2.6 words a second of the shot's length at most; characters speak a `line` only at the big moments."
       : "It is ACTED: the characters speak to each other in `line` (who says it, and the words: about 2.2 words a second of the shot's length at most); `narration` stays empty except for a line or two at the start.",
-    "THE SAY-SEE CONTRACT (what is said must match what is seen; viewers notice every break): 1. every shot's `action` says who is in the picture and where they are; 2. one main action per shot; 3. a line or narration talks only about what is on screen or was already shown; 4. a warning or a scream only when the danger is on screen in that shot or the one before, and a later shot shows what happened; 5. each cut connects: the next shot continues the action or answers it (the blow lands, the face reacts); 6. whoever speaks a line is in that shot, face visible, so the mouth moves; a thought is narration, never a line; 7. objects stay where they were last seen and with whoever holds them; 8. nothing that matters happens off screen.",
+    "THE SAY-SEE CONTRACT (what is said must match what is seen; viewers notice every break): 1. every shot's `action` says who is in the picture and where they are; 2. one main action per shot; 3. a line or narration talks only about what is on screen or was already shown; 4. a warning or a scream only when the danger is on screen in that shot or the one before, and a later shot shows what happened; 5. each cut connects: the next shot continues the action or answers it (the blow lands, the face reacts); 6. a shot with a `line` is a medium shot or close-up of the SPEAKER'S FACE, mouth visible; never a line over a close-up of hands, feet, an object or someone else; a thought is narration, never a line; 7. objects stay where they were last seen and with whoever holds them; doors, signs and buildings stay where they are in a place; 8. nothing that matters happens off screen.",
+    "`props`: zero to six objects the story keeps coming back to (a parcel, a lantern, a sword), each with a `look` precise enough that it is drawn the same in every shot: shape, colour, material, size and how many parts (e.g. \"a small brown paper parcel tied with red string, one brass bell on the string\"). Use their names in the shots.",
     "VOICES ON THE ACTION: real anime characters are never silent in a fight. On hits, throws, falls, dodges, surprises and strain, give the shot an `effort`: { who (in the shot), kind (cry: a battle cry or a cry of pain; effort: a grunt; breath: a gasp or panting; reaction: a short scared, surprised or happy sound from someone watching), text (a short acting note and the sound, e.g. \"[one single battle cry, full power] Haaah!\") }, or null. In a fight about one voice event every one or two seconds.",
     `Each scene happens in ONE of the show's places (by its exact name) and has ${kind === "short" ? "3 to 12" : "3 to 20"} shots. Each shot: \`seconds\`, \`kind\`, \`camera\` (wide, mid or reverse: the place's three set cameras), \`cast\` (the exact names of who is in the picture, at most 3), \`action\` (what we see, one or two sentences, concrete and drawable), \`narration\`, \`line\` ({ who, text${o.language === "ja" ? ", text_ja" : ""} } or null), \`impact\`, \`effort\`${o.language === "ja" ? ", `narration_ja`" : ""}.`,
     o.language === "ja" ? "The film is voiced in JAPANESE with English subtitles: write every line and narration in English (for the subtitles) AND in natural spoken anime Japanese in `text_ja` / `narration_ja`, the same meaning and about the same length, so it fits the same seconds. Empty narration stays empty in both." : "",
@@ -56,10 +60,11 @@ export const EPISODE_WRITER = (genre: string, mode: AnimeMode, minutes: number, 
   ].filter(Boolean).join("\n");
 };
 const S = { type: "string" } as const;
+const propsSchema = { type: "array", items: { type: "object", additionalProperties: false, required: ["name", "look"], properties: { name: S, look: S } } } as const;
 const lineSchema = (ja: boolean) => ({ anyOf: [{ type: "null" }, { type: "object", additionalProperties: false, required: ja ? ["who", "text", "text_ja"] : ["who", "text"], properties: { who: S, text: S, ...(ja ? { text_ja: S } : {}) } }] });
 const effortSchema = { anyOf: [{ type: "null" }, { type: "object", additionalProperties: false, required: ["who", "kind", "text"], properties: { who: S, kind: { type: "string", enum: [...EFFORT_KINDS] }, text: S } }] };
-export const episodeSchema = (ja = false) => ({ type: "object", additionalProperties: false, required: ["title", "logline", "previously", "cliffhanger", "hook", "scenes"], properties: {
-  title: S, logline: S, previously: S, cliffhanger: S, hook: S,
+export const episodeSchema = (ja = false) => ({ type: "object", additionalProperties: false, required: ["title", "logline", "previously", "cliffhanger", "hook", "props", "scenes"], properties: {
+  title: S, logline: S, previously: S, cliffhanger: S, hook: S, props: propsSchema,
   scenes: { type: "array", items: { type: "object", additionalProperties: false, required: ["place", "summary", "shots"], properties: { place: S, summary: S,
     shots: { type: "array", items: { type: "object", additionalProperties: false, required: ["seconds", "kind", "camera", "cast", "action", "narration", "line", "impact", "effort", ...(ja ? ["narration_ja"] : [])], properties: {
       seconds: { type: "number" }, kind: { type: "string", enum: [...SHOT_KINDS] }, camera: { type: "string", enum: [...SHOT_CAMERAS] }, cast: { type: "array", items: S }, action: S, narration: S,
@@ -97,7 +102,8 @@ export function outlineFrom(out: any, show: Show, minutes: number, o: { kind?: A
   if (Math.abs(seconds - total) > total * tol) throw new Error(`the shots add up to ${seconds} s, not ${total} s`);
   const text = [out?.title, out?.logline, ...all.map((x) => `${x.action} ${x.narration} ${x.line?.text ?? ""} ${x.effort?.text ?? ""}`)].join(" ");
   const refused = screenAnimeText(text); if (refused) throw new Error("the outline broke the rating");
-  return { title: words(out?.title, 120), logline: words(out?.logline, 600), previously: kind === "short" ? "" : words(out?.previously, 600), cliffhanger: words(out?.cliffhanger, 400), hook: words(out?.hook, 300), scenes, seconds,
+  const props: AnimeProp[] = (Array.isArray(out?.props) ? out.props : []).map((x: any) => ({ name: words(x?.name, 60), look: words(x?.look, 300) })).filter((x: AnimeProp) => x.name && x.look && !screenAnimeText(`${x.name} ${x.look}`)).slice(0, 6);
+  return { title: words(out?.title, 120), logline: words(out?.logline, 600), previously: kind === "short" ? "" : words(out?.previously, 600), cliffhanger: words(out?.cliffhanger, 400), hook: words(out?.hook, 300), props, scenes, seconds,
     motion_seconds: Math.round(all.filter((x) => x.kind === "motion").reduce((a, x) => a + x.seconds, 0) * 10) / 10 };
 }
 

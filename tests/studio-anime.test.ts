@@ -49,14 +49,14 @@ test("anime plan rule: Starter makes shorts only; every episode needs Creator or
 
 test("anime price: the measured method (takes of 4-8 s, checks, voices per language) at the Studio-annual floor", () => {
   // Dec 16 2026 (docs/anime/RND_REFILM2.md): about $17 a finished minute at 1080p best, about $6 standard
-  assert.equal(Number(animeMinuteUsd("narrated", "standard").toFixed(2)), 5.72);
-  assert.equal(Number(animeMinuteUsd("acted", "best").toFixed(2)), 17.46);
-  assert.equal(animeEpisodeCredits("narrated", "standard", 3, FLOOR), 2133);
-  assert.equal(animeEpisodeCredits("narrated", "standard", 5, FLOOR), 3554);
-  assert.equal(animeEpisodeCredits("narrated", "standard", 10, FLOOR), 7108);
-  assert.equal(animeEpisodeCredits("acted", "standard", 3, FLOOR), 2263);
-  assert.equal(animeEpisodeCredits("narrated", "best", 3, FLOOR), 6379);
-  assert.deepEqual([15, 30, 60].map((x) => animeShortCredits("acted", "standard", x, FLOOR)), [203, 391, 768]);
+  assert.equal(Number(animeMinuteUsd("narrated", "standard").toFixed(2)), 5.87);
+  assert.equal(Number(animeMinuteUsd("acted", "best").toFixed(2)), 17.61);
+  assert.equal(animeEpisodeCredits("narrated", "standard", 3, FLOOR), 2189);
+  assert.equal(animeEpisodeCredits("narrated", "standard", 5, FLOOR), 3647);
+  assert.equal(animeEpisodeCredits("narrated", "standard", 10, FLOOR), 7294);
+  assert.equal(animeEpisodeCredits("acted", "standard", 3, FLOOR), 2319);
+  assert.equal(animeEpisodeCredits("narrated", "best", 3, FLOOR), 6435);
+  assert.deepEqual([15, 30, 60].map((x) => animeShortCredits("acted", "standard", x, FLOOR)), [207, 401, 787]);
   assert.ok(animeEpisodeCredits("narrated", "standard", 3, FLOOR) > 1000, "no episode fits Starter's 1,000 credits: Starter makes shorts");
   assert.ok(animeShortCredits("acted", "standard", 30, FLOOR) < 1000, "a 30 s short fits Starter");
   // at the 50 % floor: the price covers twice our cost

@@ -49,7 +49,7 @@ test("episode writer: refuses Starter before any model call; asks again once whe
   assert.match(calls[0].messages[0].content, /This is the show's first film/);
   assert.match(calls[0].system, /SAY-SEE CONTRACT/);
   assert.match(calls[0].system, /VOICES ON THE ACTION/);
-  assert.deepEqual([ep.number, ep.state, ep.credits_quoted, inserted[0].outline.seconds, inserted[0].kind, inserted[0].aspect, inserted[0].language], [1, "outline", 2133, 184, "episode", "16:9", "ja"]);
+  assert.deepEqual([ep.number, ep.state, ep.credits_quoted, inserted[0].outline.seconds, inserted[0].kind, inserted[0].aspect, inserted[0].language], [1, "outline", 2189, 184, "episode", "16:9", "ja"]);
   assert.match(EPISODE_WRITER("Isekai", "acted", 5), /ACTED.*300 seconds|300 seconds[\s\S]*ACTED/);
 });
 

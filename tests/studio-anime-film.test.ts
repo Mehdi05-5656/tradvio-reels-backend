@@ -19,6 +19,7 @@ const show: any = { id: SHOW, user_id: "u1", name: "Lantern Courier", look: "ani
       proposed: [{ name: "Sora Ito", describe: "d", personality: "p", role: "hero", part: {} }] } } };
 const shot = (seconds: number, extra: any = {}) => ({ seconds, kind: "motion", camera: "mid", cast: ["Sora Ito"], action: "Sora braces in the rain", narration: "", narration_ja: "", line: null, impact: false, effort: null, ...extra });
 const SHORT = { title: "Take Back the Light", logline: "Sora rips the lantern back.", previously: "ignored for a short", cliffhanger: "The eye opens again.", hook: "A chain snaps taut",
+  props: [{ name: "the red lantern", look: "a red paper lantern with a brass ring on top" }, { name: "Goku's staff", look: "red" }, { name: "", look: "no name" }],
   scenes: [{ place: "Mika's ramen street", summary: "the snap", shots: [shot(4, { impact: true, effort: { who: "Sora Ito", kind: "cry", text: "[one single battle cry] Haaah!" } }), shot(5, { line: { who: "Mika Tan", text: "Sora, now!", text_ja: "ソラ、今だ！" }, cast: ["Sora Ito"] }), shot(6)] },
     { place: "The harbour gate", summary: "dropped: a short is one scene", shots: [shot(10)] }] };
 
@@ -58,6 +59,8 @@ test("short: one scene, 9:16 wording, a hook; Japanese lines kept beside the Eng
   assert.equal(o.seconds, 15);
   assert.equal(o.previously, "");
   assert.equal(o.hook, "A chain snaps taut");
+  assert.deepEqual(o.props, [{ name: "the red lantern", look: "a red paper lantern with a brass ring on top" }], "props kept with their look; someone else's or nameless dropped");
+  assert.match(w, /SPEAKER'S FACE/); assert.match(w, /`props`/);
   const [a, b] = o.scenes[0].shots;
   assert.deepEqual(a.effort, { who: "m1", kind: "cry", text: "[one single battle cry] Haaah!" });
   assert.deepEqual(b.line, { who: "m2", text: "Sora, now!", text_ja: "ソラ、今だ！" });
@@ -80,7 +83,7 @@ test("writer: a short is allowed on Starter; an episode is not; nothing is asked
   const ep = await writeEpisode(sb, d, "u1", show, "starter", { kind: "short", seconds: 15, mode: "acted", language: "ja" }, 0.01609);
   assert.equal(calls[0].model, "openai/gpt-6.3-astra", "the director is Astra");
   assert.match(calls[0].messages[1].content, /Write a short/);
-  assert.deepEqual([inserted[0].kind, inserted[0].seconds, inserted[0].aspect, inserted[0].language, inserted[0].minutes, ep.credits_quoted], ["short", 15, "9:16", "ja", null, 203]);
+  assert.deepEqual([inserted[0].kind, inserted[0].seconds, inserted[0].aspect, inserted[0].language, inserted[0].minutes, ep.credits_quoted], ["short", 15, "9:16", "ja", null, 207]);
 });
 
 test("storyboard: change a shot's action, narration or line, take shots out; screened; what is said must fit the shot", () => {
@@ -129,6 +132,7 @@ test("order: the worker gets the contract (sheets, voices per language, places w
   assert.ok(a.places[0].set, "a built set goes to the worker");
   assert.equal(a.scenes[0].shots.length, 3);
   assert.equal(a.narrator, null, "acted: no narrator");
+  assert.deepEqual(a.props, [{ name: "the red lantern", look: "a red paper lantern with a brass ring on top" }], "the worker gets the props");
   assert.match(q.summary, /Japanese, English subtitles/);
 });
 

@@ -79,7 +79,7 @@ test("anime config: every episode option is shown with its price; Starter sees w
   assert.deepEqual(c.genres.map((g) => g.id), ["shonen_action", "isekai", "slice_of_life", "romance_comedy"]);
   assert.equal(c.episodes.length, 12);
   const n3 = c.episodes.find((e) => e.mode === "narrated" && e.minutes === 3 && e.tier === "standard")!;
-  assert.deepEqual([n3.credits, n3.ok, n3.needs], [2133, false, "creator"]);
+  assert.deepEqual([n3.credits, n3.ok, n3.needs], [2189, false, "creator"]);
   assert.equal(c.shorts.length, 12, "every short option is priced too");
   assert.deepEqual(c.languages.map((l) => l.id), ["ja", "en"]);
   assert.equal(c.default_language, "ja");
