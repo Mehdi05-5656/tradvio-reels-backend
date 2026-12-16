@@ -34,7 +34,10 @@ export type TrendjackTemplate = {
 
 /** The launch set: the 19 whose teal-mannequin preview passed (UI.md, Dec 15 2026), most viral first. */
 export const TRENDJACK_TEMPLATES: TrendjackTemplate[] = [
+  // The owner's hand-picks come first, right after the $100 Tip (Dec 15 2026: "put them at the top"; docs/trendjack/SOURCES.md 1b).
   { id: "tip", name: "The $100 Tip", creator: "Ed Bassmaster", link: "https://www.instagram.com/reel/Df5Rchnvc49/", likes: 2000000, seconds: 28.3, people: 1, tags: ["talking", "funny"] },
+  { id: "carrepair", name: "You F'd the Transmission", creator: "@80ktwins", link: "https://www.tiktok.com/@80ktwins/video/7644776557344591135", views: 22200000, seconds: 16.6, people: 2, tags: ["talking", "funny", "two"], explicit: true },
+  { id: "talking", name: "You Talking Bout Me", creator: "@kobilol0", link: "https://www.tiktok.com/@kobilol0/video/7567582753701645590", views: 1100000, seconds: 17.8, people: 3, tags: ["talking", "funny"], explicit: true },
   { id: "sink", name: "Why doesn't this work?", creator: "@s.nemz", link: "https://www.tiktok.com/@s.nemz/video/7704702908847131934", views: 71600000, seconds: 12.89, people: 1, tags: ["funny"] },
   { id: "mom", name: "Turning my mom into me", creator: "@nadinebloch1", link: "https://www.tiktok.com/@nadinebloch1/video/7179807391809146158", views: 42400000, seconds: 8.67, people: 2, tags: ["funny", "two"] },
   { id: "piratesong", name: "I'm With You (pirate ship)", creator: "@boymarinho", link: "https://www.tiktok.com/@boymarinho/video/7692909348703456520", views: 39300000, seconds: 29.85, people: 1, tags: ["music"] },
@@ -51,7 +54,6 @@ export const TRENDJACK_TEMPLATES: TrendjackTemplate[] = [
   { id: "abra", name: "Abra Kadabra", creator: "@kellyisdancing", link: "https://www.tiktok.com/@kellyisdancing/video/7680577979398819104", views: 4900000, seconds: 11.9, people: 2, tags: ["dance", "two"] },
   { id: "careless", name: "Careless Whisper (car)", creator: "@maxallaismusic", link: "https://www.tiktok.com/@maxallaismusic/video/7026583169595936002", views: 4800000, seconds: 22.73, people: 1, tags: ["music", "funny"] },
   { id: "nohands", name: "No Hands", creator: "@thewildwendy", link: "https://www.tiktok.com/@thewildwendy/video/7702792653250809110", views: 4400000, seconds: 13.51, people: 1, tags: ["dance"] },
-  { id: "talking", name: "You Talking Bout Me", creator: "@kobilol0", link: "https://www.tiktok.com/@kobilol0/video/7567582753701645590", views: 1100000, seconds: 17.8, people: 3, tags: ["talking", "funny"], explicit: true },
   { id: "elf", name: "Elf shower scene", creator: "@matt_and_abby_howard", link: "https://www.tiktok.com/@matt_and_abby_howard/video/6845077318893931781", views: 1200000, seconds: 29.88, people: 2, tags: ["funny", "two"] },
 ];
 
