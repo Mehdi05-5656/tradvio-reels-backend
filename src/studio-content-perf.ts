@@ -32,7 +32,14 @@ export const FRESH_MS = 48 * HOUR, HOT_INTERVAL_MS = HOUR, QUIET_INTERVAL_MS = 4
 /** Every video the account ever posted is read on the first pull and once a day after (the deep read, up to DEEP_PAGES
  *  pages); the hourly pulls read the newest HOT_PAGES pages, where the moving videos are. The owner's rule (Nov 18 2026):
  *  every video is tracked from day one, old ones included; only the views they had before our first reading are unused. */
-export const DEEP_INTERVAL_MS = 24 * HOUR, DEEP_PAGES = 25, HOT_PAGES = 2;
+// Dec 15 2026: every 6 hours, not once a day. Accounts posting 9 a day push a moving reel out of the newest pages within a
+// day (@berghustles' 88K reel was last read Dec 12 at 55K), so its views were only caught by this read.
+export const DEEP_INTERVAL_MS = 6 * HOUR, DEEP_PAGES = 25, HOT_PAGES = 2;
+/** A full read that brings back under this share of the videos already stored stopped early (an empty page mid-way):
+ *  it is asked again the next hour instead of counting as done. */
+export const DEEP_SHORT_SHARE = 0.8;
+/** Two readings further apart than this: the gain between them is spread over the gap, not put on the later reading's hour. */
+export const SPREAD_GAP_MS = 6 * HOUR;
 const SC = "https://api.scrapecreators.com";
 const COUNTS = ["views", "likes", "comments", "shares", "saves"] as const;
 type Counts = Record<(typeof COUNTS)[number], number | null>;
@@ -104,9 +111,11 @@ export async function readVideos(deps: Deps, platform: Platform, handle: string,
   let cursor: string | null = null;
   for (let i = 0; i < pages; i++) {
     let got = await page(cursor);
-    if (i === 0 && !got.posts.length && opts.retryEmpty) {
+    // an empty page is asked once more: the first page when the account has videos, any later page always (Dec 15 2026:
+    // @berghustles' second page came back empty with "no more", so the full read stopped at 12 of 122 reels)
+    if (!got.posts.length && (i > 0 || opts.retryEmpty)) {
       await new Promise((r) => setTimeout(r, opts.retryMs ?? 1500));
-      got = await page(null);
+      got = await page(cursor);
     }
     posts.push(...got.posts);
     cursor = got.next;
@@ -206,7 +215,9 @@ export async function pullContent(sb: SupabaseClient, deps: Deps = {}, opts: { f
         }
       }
       // the profile once a day: followers, the name and the avatar; the daily account row even when the profile call failed
-      const patch: Record<string, any> = { tracking_since: tracking, last_pulled_at: new Date(now).toISOString(), last_status: `ok: ${uniq.length} videos read${deep ? " (every page)" : ""}`, last_error: null, ...(deep ? { last_deep_at: new Date(now).toISOString() } : {}), latest_posted_at: latestPosted ? new Date(latestPosted).toISOString() : a.latest_posted_at, updated_at: new Date(now).toISOString() };
+      const stored = byId.size, short = deep && stored >= 30 && uniq.length < DEEP_SHORT_SHARE * stored;
+      if (short) log(`[content] ${a.platform} @${a.handle} full read stopped early: ${uniq.length} of ${stored} videos; asked again next hour`);
+      const patch: Record<string, any> = { tracking_since: tracking, last_pulled_at: new Date(now).toISOString(), last_status: `ok: ${uniq.length} videos read${deep ? (short ? ` (full read stopped at ${uniq.length} of ${stored}; again next hour)` : " (every page)") : ""}`, last_error: null, ...(deep && !short ? { last_deep_at: new Date(now).toISOString() } : {}), latest_posted_at: latestPosted ? new Date(latestPosted).toISOString() : a.latest_posted_at, updated_at: new Date(now).toISOString() };
       let followers = a.followers;
       if (!a.last_profile_at || now - Date.parse(a.last_profile_at) >= PROFILE_INTERVAL_MS) {
         const prof = await readProfile(deps, a.platform, a.handle);
@@ -329,7 +340,17 @@ function readingAt(v: VideoRow, snaps: SnapshotRow[], t: number): Counts | null 
   // snaps are sorted by captured_at (summarize sorts them once per video): the last one at or before t
   let lo = 0, hi = snaps.length - 1, best = -1;
   while (lo <= hi) { const mid = (lo + hi) >> 1; if (Date.parse(snaps[mid].captured_at) <= t) { best = mid; lo = mid + 1; } else hi = mid - 1; }
-  if (best >= 0) { const b = snaps[best]; return { views: b.views, likes: b.likes, comments: b.comments, shares: b.shares, saves: b.saves }; }
+  if (best >= 0) {
+    const b = snaps[best], n = snaps[best + 1];
+    const tb = Date.parse(b.captured_at), tn = n ? Date.parse(n.captured_at) : 0;
+    if (n && tn - tb > SPREAD_GAP_MS && t > tb) {
+      // a long gap between readings (a missed read, then a catch-up): the gain is spread over the gap, so the catch-up
+      // hour does not get days of views
+      const f = (t - tb) / (tn - tb), mix = (x: number | null, y: number | null) => (x == null || y == null ? x : Math.round(x + (y - x) * f));
+      return { views: mix(b.views, n.views), likes: mix(b.likes, n.likes), comments: mix(b.comments, n.comments), shares: mix(b.shares, n.shares), saves: mix(b.saves, n.saves) };
+    }
+    return { views: b.views, likes: b.likes, comments: b.comments, shares: b.shares, saves: b.saves };
+  }
   return { views: v.base_views, likes: v.base_likes, comments: v.base_comments, shares: v.base_shares, saves: v.base_saves };
 }
 /** A video's counts at an instant, when the account counts its history: nothing before the post, the first reading's

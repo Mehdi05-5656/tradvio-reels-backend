@@ -419,3 +419,33 @@ test("a video without a post date never puts its earlier views on the day it was
   assert.equal(o.velocity_24h, 8, "1,327 to 1,335, not 1,335");
   assert.equal(o.gain.views, 8);
 });
+
+test("a full read that stops early is asked again next hour; an empty page mid-way is asked once more (Dec 15 2026)", async () => {
+  const many = Array.from({ length: 40 }, (_, i) => ({ ...video(`s${i}`, { platform: "instagram", platform_post_id: `OLD${String(i).padStart(3, "0")}` }), account_id: A2 }));
+  const tables: Record<string, any[]> = { content_accounts: [{ ...account({ platform: "instagram", handle: "berghustles", last_deep_at: iso(NOW - 7 * HOUR), last_profile_at: iso(NOW), latest_posted_at: iso(NOW - HOUR) }), id: A2 }], content_videos: many };
+  const sb = fakeSb(tables);
+  let n = 0;
+  const reel = (code: string) => ({ media: { code, taken_at: Math.floor((NOW - DAY) / 1000), product_type: "clips", play_count: 50, like_count: 1, comment_count: 0 } });
+  const f: any = async (url: string) => {
+    if (!url.includes("/user/reels")) return new Response(new Uint8Array([1]), { headers: { "content-type": "image/jpeg" } });
+    n++;
+    if (!url.includes("max_id")) return new Response(JSON.stringify({ items: [reel("NEWREEL1")], paging_info: { more_available: true, max_id: "P2" } }));
+    return new Response(JSON.stringify({ items: [], paging_info: { more_available: false } })); // the second page always empty
+  };
+  const lines: string[] = [];
+  await pullContent(sb, { env: ENV, fetch: f, log: (l) => lines.push(l), now: () => NOW, retryMs: 0 } as any, { force: true });
+  assert.equal(n, 3, "page 1, page 2, page 2 again");
+  const a = tables.content_accounts[0];
+  assert.equal(a.last_deep_at, iso(NOW - 7 * HOUR), "1 of 40 videos: not counted as a full read");
+  assert.match(a.last_status, /full read stopped at 1 of 40/);
+  assert.ok(lines.some((l) => /full read stopped early: 1 of 40/.test(l)));
+});
+
+test("a catch-up after a missed day is spread over the gap, not put on the last 24 hours (@berghustles' 88K reel)", () => {
+  const v = video("b", { platform: "instagram", posted_at: iso(NOW - 9 * DAY), first_seen_at: iso(NOW - 3 * DAY), base_views: 55_466, views: 88_156 });
+  const s = summarize({ accounts: [account()], videos: [v], snapshots: [snap("b", NOW - 3 * DAY, 55_466), snap("b", NOW - HOUR, 88_156)], account_snapshots: [], signups: [], range: rangeFor(7, PT, NOW) });
+  const o = s.videos[0];
+  assert.equal(o.gain.views, 32_690, "all of it counts in the week");
+  const per = 32_690 / (3 * DAY - HOUR);
+  assert.equal(o.velocity_24h, 88_156 - Math.round(55_466 + per * (2 * DAY)), "about a third in the last day, not all 32,690");
+});

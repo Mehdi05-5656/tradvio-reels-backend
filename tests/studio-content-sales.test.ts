@@ -162,7 +162,9 @@ test("summarize carries the sales: each video and account gets its likely sales,
   assert.equal(out.videos[0].likely_usd, 29);
   assert.equal(out.accounts[0].likely_usd, 29);
   assert.equal(out.daily[0].revenue_usd, 29);
-  assert.equal(out.sales!.rpm_usd, (29 / 5000) * 1000);
+  // 0 at T0-2d, 3,000 at T0+8h: a 56-hour gap, so its gain is spread over the gap and 48/56 of it falls before the day
+  assert.equal(out.kpis.views, 5000 - Math.round(3000 * 48 / 56));
+  assert.equal(out.sales!.rpm_usd, (29 / out.kpis.views) * 1000);
   assert.deepEqual(out.sales!.buyers[0].tools, [["clips", 3]]);
   assert.equal(out.sales!.creator_pay.ready, false);
   // without sales the summary says so
