@@ -17,6 +17,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { OVERHEAD } from "./studio-pricing.js";
 import { recordEvent } from "./studio-events.js";
 import { noteScrapeCreators } from "./vendor-alerts.js";
+import { MonidError, monidInstagramReels } from "./monid.js";
 import { parseInstagramPosts, parseTikTokPosts, parseYouTubeShorts, tiktokVideosPath, instagramReelsPath, type PerfPost } from "./studio-performance.js";
 import { accountThemes, summarizeSales, type BuyerInfo, type CreatorPayRow, type SaleRow, type SalesSummary } from "./studio-content-sales.js";
 
@@ -93,8 +94,21 @@ async function scGet(deps: Deps, path: string): Promise<any> {
 /** The newest page of an account's videos. The reader now and then answers an account that has videos with an empty page
  *  (Dec 14 2026: one of six Instagram reads); with `retryEmpty` (the account has videos already) an empty first page is asked
  *  once more before it counts. */
+/** Where Instagram reel lists come from (CONTENT_IG_SOURCE): "scrapecreators" (default), "monid" (Monid's AnyAPI list,
+ *  ScrapeCreators if Monid fails), or "compare" (ScrapeCreators stored; each full read also asks Monid and logs both). */
+export function igSource(env: Record<string, string | undefined>): "scrapecreators" | "monid" | "compare" {
+  const v = String(env.CONTENT_IG_SOURCE ?? "").trim().toLowerCase();
+  return v === "monid" || v === "compare" ? (env.MONID_API_KEY ? v : "scrapecreators") : "scrapecreators";
+}
 export async function readVideos(deps: Deps, platform: Platform, handle: string, pages = 1, opts: { retryEmpty?: boolean; retryMs?: number } = {}): Promise<PerfPost[]> {
   const h = encodeURIComponent(handle.replace(/^@/, ""));
+  if (platform === "instagram" && igSource(deps.env ?? process.env) === "monid") {
+    try { return await monidInstagramReels({ env: deps.env, fetch: deps.fetch, sleep: opts.retryMs != null ? (ms) => new Promise((r) => setTimeout(r, Math.min(ms, opts.retryMs!))) : undefined }, handle, pages); }
+    catch (e: any) {
+      if (e instanceof MonidError && e.code === "account_not_found") throw new Error("account_not_found");
+      (deps.log ?? console.log)(`[content] instagram @${handle.replace(/^@/, "")} monid failed (${String(e?.code ?? e?.message ?? e).slice(0, 80)}); read from scrapecreators`);
+    }
+  }
   const page = async (cursor: string | null): Promise<{ posts: PerfPost[]; next: string | null }> => {
     if (platform === "tiktok") {
       const r = await scGet(deps, tiktokVideosPath(h, cursor));
@@ -162,6 +176,23 @@ export function isDue(a: Pick<AccountRow, "enabled" | "last_pulled_at" | "latest
   return now - Date.parse(a.last_pulled_at) >= (hot ? HOT_INTERVAL_MS : QUIET_INTERVAL_MS);
 }
 
+/** Side by side (CONTENT_IG_SOURCE=compare): what Monid reads for the same full read, logged, never stored. */
+export async function compareMonid(deps: Deps, handle: string, sc: PerfPost[], log: (s: string) => void): Promise<string | null> {
+  try {
+    const m = await monidInstagramReels({ env: deps.env, fetch: deps.fetch, sleep: deps.retryMs != null ? async () => {} : undefined }, handle, DEEP_PAGES);
+    const a = new Map(sc.map((p) => [p.platform_post_id, p])), b = new Map(m.map((p) => [p.platform_post_id, p]));
+    const both = [...a.keys()].filter((k) => b.has(k));
+    const close = both.filter((k) => { const x = a.get(k)!.views ?? 0, y = b.get(k)!.views ?? 0; return Math.abs(x - y) <= Math.max(20, 0.05 * Math.max(x, y)); }).length;
+    const line = `[content] compare instagram @${handle.replace(/^@/, "")}: scrapecreators ${a.size}, monid ${b.size} (monid only ${[...b.keys()].filter((k) => !a.has(k)).length}, scrapecreators only ${[...a.keys()].filter((k) => !b.has(k)).length}); views within 5% on ${close} of ${both.length}`;
+    log(line);
+    return line;
+  } catch (e: any) {
+    const line = `[content] compare instagram @${handle.replace(/^@/, "")}: monid failed (${String(e?.code ?? e?.message ?? e).slice(0, 80)})`;
+    log(line);
+    return line;
+  }
+}
+
 export type PullResult = { accounts: number; videos_new: number; snapshots: number; errors: string[] };
 
 /** Pull every due account (or the ones named), write new videos, changed readings and the daily follower row. */
@@ -175,6 +206,7 @@ export async function pullContent(sb: SupabaseClient, deps: Deps = {}, opts: { f
     try {
       const deep = !a.last_deep_at || now - Date.parse(a.last_deep_at) >= DEEP_INTERVAL_MS;
       const posts = await readVideos(deps, a.platform, a.handle, deep ? DEEP_PAGES : HOT_PAGES, { retryEmpty: !!a.latest_posted_at, retryMs: deps.retryMs });
+      if (deep && a.platform === "instagram" && igSource(deps.env ?? process.env) === "compare") await compareMonid(deps, a.handle, posts, log);
       const tracking = a.tracking_since ?? new Date(now).toISOString();
       const have = await sb.from("content_videos").select("id,platform_post_id,views,likes,comments,shares,saves,thumb_key,posted_at,caption,duration_s").eq("account_id", a.id);
       if (have.error) throw have.error;
@@ -629,7 +661,7 @@ export async function loadContent(sb: SupabaseClient, opts: { since: number; isI
       goals: list(ob.goals), wants: list(ob.wants), role: typeof ob.role === "string" ? ob.role : null, plan: c.plan_id ?? null, stripe_customer_id: c.stripe_customer_id ?? null, billing_source: c.billing_source ?? null };
   });
   // what this page's readings cost (every ScrapeCreators call made for it is booked in studio_events with use=content)
-  const ev2 = await readAll<any>((a, b) => sb.from("studio_events").select("created_at,usd").eq("kind", "vendor").eq("name", "scrapecreators").eq("props->>use", "content").gte("created_at", new Date(opts.since).toISOString()).order("created_at", { ascending: false }).order("id").range(a, b), 100_000);
+  const ev2 = await readAll<any>((a, b) => sb.from("studio_events").select("created_at,usd").eq("kind", "vendor").in("name", ["scrapecreators", "monid"]).eq("props->>use", "content").gte("created_at", new Date(opts.since).toISOString()).order("created_at", { ascending: false }).order("id").range(a, b), 100_000);
   const pulls = ev2.map((e) => ({ at: e.created_at, usd: Number(e.usd) || 0 }));
   return { accounts: (acc.data ?? []) as AccountRow[], videos: vids, snapshots: snaps, account_snapshots: asnaps, signups, pulls };
 }
