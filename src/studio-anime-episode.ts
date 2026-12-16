@@ -306,7 +306,10 @@ export function editOutline(outline: AnimeOutline, raw: any): AnimeOutline {
   const scenes = outline.scenes.map((sc) => ({ ...sc, shots: sc.shots.filter((x) => !out.has(x.id)).map((x) => {
     const e = edits.get(x.id); if (!e) return x;
     const next: AnimeShot = { ...x };
-    if (e.action != null) { const a = words(e.action, 400); if (a.length < 4) throw new ShortsError("shot_empty", "Say what we see in the shot.", 400); next.action = a; }
+    if (e.action != null) { const a = words(e.action, 400); if (a.length < 4) throw new ShortsError("shot_empty", "Say what we see in the shot.", 400);
+      // the person's words win: the director's facts for this shot may no longer be true, so they are not checked
+      if (a !== next.action) next.holds = [];
+      next.action = a; }
     if (e.narration != null) { next.narration = words(e.narration, 300); delete next.narration_ja; if (!fits(next.narration, x.seconds)) throw new ShortsError("shot_long", `That narration is too long for a ${x.seconds} s shot. Shorten it.`, 400); }
     if (e.line !== undefined) {
       if (e.line === null || !words(e.line?.text, 200)) next.line = null;

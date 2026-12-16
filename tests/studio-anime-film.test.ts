@@ -88,10 +88,11 @@ test("writer: a short is allowed on Starter; an episode is not; nothing is asked
 
 test("storyboard: change a shot's action, narration or line, take shots out; screened; what is said must fit the shot", () => {
   const o = outlineFrom(SHORT, show, 0, { kind: "short", seconds: 15, language: "ja" });
-  const [a, b, c] = o.scenes[0].shots;
+  const [a, b, c] = o.scenes[0].shots; a.holds = ["Sora is inside the circle"]; b.holds = ["the lantern is lit"];
   const e = editOutline(o, { shots: [{ id: a.id, action: "Sora plants his feet and pulls" }, { id: b.id, line: { text: "Pull, Sora!" } }], remove: [c.id] });
   assert.equal(e.scenes[0].shots.length, 2);
   assert.equal(e.scenes[0].shots[0].action, "Sora plants his feet and pulls");
+  assert.deepEqual([e.scenes[0].shots[0].holds, e.scenes[0].shots[1].holds], [[], ["the lantern is lit"]], "a shot whose action the person changed loses the director's facts (live re-test 7 follow-up); the others keep theirs");
   assert.deepEqual(e.scenes[0].shots[1].line, { who: "m2", text: "Pull, Sora!" }, "a changed line loses its old Japanese: the worker translates the new one");
   assert.equal(e.seconds, 9);
   assert.throws(() => editOutline(o, { shots: [{ id: a.id, action: "Goku appears" }] }), /belongs to someone else/);
