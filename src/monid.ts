@@ -77,3 +77,45 @@ export async function monidInstagramReels(deps: MonidDeps, handle: string, pages
   }
   return [...seen.values()];
 }
+
+// ---------------------------------------------------------------------------------------------------
+// TikTok, side by side only (CONTENT_TT_COMPARE): Monid's TikTok lists, read next to ScrapeCreators and logged, never
+// stored. Dec 15 2026: AnyAPI's default route returned 3 to 5 videos per account (the region gap ScrapeCreators has
+// without region=US); Litescrape ($0.00015 a call, "alpha") was not yet tried.
+// ---------------------------------------------------------------------------------------------------
+export const TT_SOURCES: Record<string, { provider: string; endpoint: string; body: (handle: string, cursor: string | null) => Record<string, unknown> }> = {
+  anyapi: { provider: "anyapi", endpoint: "/tiktok.profile_videos", body: (handle, cursor) => ({ handle, max_cost_usd: MONID_MAX_COST_USD, ...(cursor ? { cursor } : {}) }) },
+  litescrape: { provider: "litescrape", endpoint: "/tiktok/profile-videos", body: (handle, cursor) => ({ handle, count: 30, ...(cursor ? { cursor } : {}) }) },
+};
+export const ttSources = (env: Record<string, string | undefined>) => env.MONID_API_KEY ? String(env.CONTENT_TT_COMPARE ?? "").split(",").map((s) => s.trim().toLowerCase()).filter((s) => s in TT_SOURCES) : [];
+
+/** The video list in any of these answers: the first array (a few levels down) whose items carry a numeric id. */
+export function tiktokItems(output: any): Array<{ id: string; views: number | null }> {
+  const looks = (a: any) => Array.isArray(a) && a.some((x) => x && /^\d{5,30}$/.test(String(x.id ?? x.aweme_id ?? x.video_id ?? x.videoId ?? "")));
+  const find = (o: any, depth: number): any[] | null => {
+    if (!o || typeof o !== "object" || depth > 3) return null;
+    if (looks(o)) return o;
+    for (const k of ["data", "items", "videos", "itemList", "aweme_list", "posts", "result"]) { const r = find(o[k], depth + 1); if (r) return r; }
+    for (const v of Object.values(o)) { const r = Array.isArray(v) || (v && typeof v === "object") ? find(v, depth + 1) : null; if (r) return r; }
+    return null;
+  };
+  return (find(output, 0) ?? []).map((x: any) => ({ id: String(x.id ?? x.aweme_id ?? x.video_id ?? x.videoId), views: num(x.views ?? x.playCount ?? x.stats?.playCount ?? x.statsV2?.playCount ?? x.statistics?.play_count) })).filter((x) => /^\d{5,30}$/.test(x.id));
+}
+const ttCursor = (o: any): string | null => {
+  const more = o?.hasMore ?? o?.has_more ?? o?.data?.hasMore ?? o?.data?.has_more;
+  const c = o?.data?.nextCursor ?? o?.nextCursor ?? o?.cursor ?? o?.data?.cursor ?? o?.max_cursor ?? o?.data?.max_cursor ?? null;
+  return more === false || c == null || c === "" || c === 0 || c === "0" ? null : String(c);
+};
+
+/** Up to `pages` pages of one TikTok source; stops when a page adds nothing. */
+export async function monidTikTokIds(deps: MonidDeps, source: string, handle: string, pages = 3): Promise<Map<string, number | null>> {
+  const s = TT_SOURCES[source]; if (!s) throw new MonidError("unknown_source");
+  const seen = new Map<string, number | null>(); let cursor: string | null = null;
+  for (let i = 0; i < pages; i++) {
+    const out = await monidRun(deps, s.provider, s.endpoint, s.body(handle.replace(/^@/, ""), cursor), "content_compare");
+    let added = 0; for (const x of tiktokItems(out)) if (!seen.has(x.id)) { seen.set(x.id, x.views); added++; }
+    cursor = ttCursor(out);
+    if (!cursor || added === 0) break;
+  }
+  return seen;
+}

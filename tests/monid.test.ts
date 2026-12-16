@@ -76,3 +76,25 @@ test("compare: logs what each reader found, stores nothing from Monid, and says 
   const bad = await compareMonid({ env: ENV, fetch: (async () => json({ message: "x" }, 500)) as any, retryMs: 0 } as any, "x", sc, () => {});
   assert.match(bad!, /monid failed \(monid_http_500\)/);
 });
+
+test("TikTok side by side: off without CONTENT_TT_COMPARE; each source's list read from its own shape; missing counted within its window", async () => {
+  const { ttSources, tiktokItems } = await import("../src/monid.js");
+  const { compareTikTok } = await import("../src/studio-content-perf.js");
+  assert.deepEqual(ttSources({ MONID_API_KEY: "k" }), []);
+  assert.deepEqual(ttSources({ CONTENT_TT_COMPARE: "anyapi, litescrape, nope" }), [], "no key: nothing");
+  assert.deepEqual(ttSources({ MONID_API_KEY: "k", CONTENT_TT_COMPARE: "anyapi, litescrape, nope" }), ["anyapi", "litescrape"]);
+  assert.deepEqual(tiktokItems({ data: { videos: [{ id: "7718551542839708958", views: 113 }] } }), [{ id: "7718551542839708958", views: 113 }]);
+  assert.deepEqual(tiktokItems({ itemList: [{ id: "7715164204805672222", stats: { playCount: 641 } }], hasMore: false }), [{ id: "7715164204805672222", views: 641 }]);
+  const sc = ["7718999986372873503", "7718551542839708958", "7717531955738283277", "7715164204805672222", "7700000000000000001"].map((id, i) => ({ platform: "tiktok" as const, platform_post_id: id, url: "", caption: null, published_at: null, duration_s: null, thumb_url: null, views: 100 * (i + 1), likes: null, comments: null, shares: null, saves: null }));
+  const f: any = async (_u: string, init: any) => {
+    const b = JSON.parse(init.body);
+    const items = b.provider === "anyapi" ? { data: { videos: [{ id: "7718551542839708958", views: 200 }, { id: "7715164204805672222", views: 400 }], nextCursor: null } }
+      : { itemList: [{ id: "7718999986372873503", stats: { playCount: 100 } }, { id: "7718551542839708958", stats: { playCount: 205 } }, { id: "7717531955738283277", stats: { playCount: 300 } }, { id: "7715164204805672222", stats: { playCount: 400 } }], hasMore: false };
+    return new Response(JSON.stringify({ runId: "r", status: "COMPLETED", providerResponse: { httpStatus: 200 }, output: items }));
+  };
+  const lines = await compareTikTok({ env: { MONID_API_KEY: "k", CONTENT_TT_COMPARE: "anyapi,litescrape" }, fetch: f, retryMs: 0 } as any, "@justine.tryz", sc, () => {});
+  assert.deepEqual(lines, [
+    "[content] compare tiktok @justine.tryz anyapi: 2 videos, scrapecreators has 4 as new (anyapi missing 2, only in anyapi 0); views within 5% on 2 of 2",
+    "[content] compare tiktok @justine.tryz litescrape: 4 videos, scrapecreators has 4 as new (litescrape missing 0, only in litescrape 0); views within 5% on 4 of 4",
+  ]);
+});

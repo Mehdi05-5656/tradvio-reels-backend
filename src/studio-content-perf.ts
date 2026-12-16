@@ -17,7 +17,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { OVERHEAD } from "./studio-pricing.js";
 import { recordEvent } from "./studio-events.js";
 import { noteScrapeCreators } from "./vendor-alerts.js";
-import { MonidError, monidInstagramReels } from "./monid.js";
+import { MonidError, monidInstagramReels, monidTikTokIds, ttSources } from "./monid.js";
 import { parseInstagramPosts, parseTikTokPosts, parseYouTubeShorts, tiktokVideosPath, instagramReelsPath, type PerfPost } from "./studio-performance.js";
 import { accountThemes, summarizeSales, type BuyerInfo, type CreatorPayRow, type SaleRow, type SalesSummary } from "./studio-content-sales.js";
 
@@ -193,6 +193,28 @@ export async function compareMonid(deps: Deps, handle: string, sc: PerfPost[], l
   }
 }
 
+/** TikTok side by side (CONTENT_TT_COMPARE=anyapi,litescrape): what each Monid source finds next to ScrapeCreators' full
+ *  read, logged once per source, never stored. Only the latest 3 pages are asked, so "missing" counts the videos
+ *  ScrapeCreators has among those as new as the oldest one the source returned. */
+export async function compareTikTok(deps: Deps, handle: string, sc: PerfPost[], log: (s: string) => void): Promise<string[]> {
+  const lines: string[] = [], h = handle.replace(/^@/, "");
+  for (const src of ttSources(deps.env ?? process.env)) {
+    try {
+      const m = await monidTikTokIds({ env: deps.env, fetch: deps.fetch, sleep: deps.retryMs != null ? async () => {} : undefined }, src, h, 3);
+      const a = new Map(sc.map((p) => [p.platform_post_id, p]));
+      // ids are time-ordered: compare within the window the source covered
+      const oldest = [...m.keys()].reduce((lo, k) => (lo == null || BigInt(k) < BigInt(lo) ? k : lo), null as string | null);
+      const window = oldest == null ? [] : [...a.keys()].filter((k) => /^\d+$/.test(k) && BigInt(k) >= BigInt(oldest));
+      const missing = window.filter((k) => !m.has(k)).length, extra = [...m.keys()].filter((k) => !a.has(k)).length;
+      const both = [...m.keys()].filter((k) => a.has(k));
+      const close = both.filter((k) => { const x = a.get(k)!.views ?? 0, y = m.get(k) ?? 0; return Math.abs(x - y) <= Math.max(20, 0.05 * Math.max(x, y)); }).length;
+      lines.push(`[content] compare tiktok @${h} ${src}: ${m.size} videos, scrapecreators has ${window.length} as new (${src} missing ${missing}, only in ${src} ${extra}); views within 5% on ${close} of ${both.length}`);
+    } catch (e: any) { lines.push(`[content] compare tiktok @${h} ${src}: failed (${String(e?.code ?? e?.message ?? e).slice(0, 80)})`); }
+  }
+  for (const l of lines) log(l);
+  return lines;
+}
+
 export type PullResult = { accounts: number; videos_new: number; snapshots: number; errors: string[] };
 
 /** Pull every due account (or the ones named), write new videos, changed readings and the daily follower row. */
@@ -207,6 +229,7 @@ export async function pullContent(sb: SupabaseClient, deps: Deps = {}, opts: { f
       const deep = !a.last_deep_at || now - Date.parse(a.last_deep_at) >= DEEP_INTERVAL_MS;
       const posts = await readVideos(deps, a.platform, a.handle, deep ? DEEP_PAGES : HOT_PAGES, { retryEmpty: !!a.latest_posted_at, retryMs: deps.retryMs });
       if (deep && a.platform === "instagram" && igSource(deps.env ?? process.env) === "compare") await compareMonid(deps, a.handle, posts, log);
+      if (deep && a.platform === "tiktok" && ttSources(deps.env ?? process.env).length) await compareTikTok(deps, a.handle, posts, log);
       const tracking = a.tracking_since ?? new Date(now).toISOString();
       const have = await sb.from("content_videos").select("id,platform_post_id,views,likes,comments,shares,saves,thumb_key,posted_at,caption,duration_s").eq("account_id", a.id);
       if (have.error) throw have.error;
