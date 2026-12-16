@@ -51,7 +51,7 @@ test("episode writer: refuses Starter before any model call; asks again once whe
   assert.match(calls[0].system, /SAY-SEE CONTRACT/);
   assert.match(calls[0].system, /VOICES ON THE ACTION/);
   assert.deepEqual([ep.number, ep.state, ep.credits_quoted, inserted[0].outline.seconds, inserted[0].kind, inserted[0].aspect, inserted[0].language], [1, "outline", 2189, 184, "episode", "16:9", "ja"]);
-  assert.match(calls[0].system, /has `how`: a short acting note/); assert.match(calls[0].system, /keep their whole outfit/); assert.match(calls[0].system, /SIZE MEASURED AGAINST A PERSON/); assert.match(calls[0].system, /never give it another size/); assert.match(calls[0].system, /THE PLOT FIRST/); assert.match(calls[0].system, /avant-title cold open/); assert.match(calls[0].system, /PLAIN STORY/); assert.match(calls[0].system, /FILMABLE/);
+  assert.match(calls[0].system, /EARTH PHYSICS, always/); assert.match(calls[0].system, /STAGING: write each shot's FIRST instant first/); assert.match(calls[0].system, /has `how`: a short acting note/); assert.match(calls[0].system, /keep their whole outfit/); assert.match(calls[0].system, /SIZE MEASURED AGAINST A PERSON/); assert.match(calls[0].system, /never give it another size/); assert.match(calls[0].system, /THE PLOT FIRST/); assert.match(calls[0].system, /avant-title cold open/); assert.match(calls[0].system, /PLAIN STORY/); assert.match(calls[0].system, /FILMABLE/);
   assert.equal(reads.length, 1, "one cold read; it passed, so no rewrite");
   assert.doesNotMatch(reads[0].messages[0].content, /logline|Wraith courier/i, "the reader gets the screen and the subtitles only");
   assert.match(reads[0].messages[0].content, /^Shot 1 \(\d+ s\): /);
