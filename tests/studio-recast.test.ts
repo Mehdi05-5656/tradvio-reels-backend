@@ -4,7 +4,7 @@ import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { higgsfieldAuth, submitRecast, pollRecast, runRecastJob, muxAudio, probeSeconds, fitClip, FIT_TOLERANCE, makePoster, prescaleSource, probeDimensions, probeStream, inputScaleFilter, INPUT_MIN_PIXELS, sceneCuts, openingShot, planPieces, chooseEngine, shotPieces, planLongPath, refineJoins, JOIN_OVERLAP, isGenericFailure, ANCHOR_PROMPT, LONG_ENDPOINT, concatVideos, castPrompt, MODELS, MAX_SECONDS, HF_BASE, endpointFor, SWAP_DEFAULT_PROMPT, isTransientFailure, retryCeilingUsd, estimateRequestUsd, billedUsdOf } from "../src/studio-recast.js";
+import { higgsfieldAuth, submitRecast, pollRecast, runRecastJob, muxAudio, probeSeconds, fitClip, FIT_TOLERANCE, needsFit, makePoster, prescaleSource, probeDimensions, probeStream, inputScaleFilter, INPUT_MIN_PIXELS, sceneCuts, openingShot, planPieces, chooseEngine, shotPieces, planLongPath, refineJoins, JOIN_OVERLAP, isGenericFailure, ANCHOR_PROMPT, LONG_ENDPOINT, concatVideos, castPrompt, MODELS, MAX_SECONDS, HF_BASE, endpointFor, SWAP_DEFAULT_PROMPT, isTransientFailure, retryCeilingUsd, estimateRequestUsd, billedUsdOf } from "../src/studio-recast.js";
 import { quote } from "../src/studio.js";
 import { lightPieceMax, planAnchor } from "../src/studio-longpath.js";
 
@@ -783,5 +783,18 @@ test("fitClip: a long render is cut back with its sound, a slightly short one st
   for (const f of [a, b, c]) { const d = await probeSeconds(f); assert.ok(Math.abs(d - 5) < 0.08, `${f.split("/").pop()} is 5 s, got ${d}`); }
   assert.deepEqual(streams(a), ["audio", "video"], "cut back with its own sound kept");
   assert.deepEqual(streams(b), ["video"], "stretched picture only (the person's sound goes under it later)");
+});
+
+test("a render is fitted on its picture's length: the server's ffprobe reports Light's padded files at their sound's length", () => {
+  // job 1e38712f, Dec 15 2026: piece 1 planned 8.11 s; the server's ffprobe 5.1 read the file as 8.11 s (its sound) while
+  // its picture held 270 frames, 9.00 s. Decided on the file's length the piece was left alone, and joined end to end
+  // (a video with camera cuts) it played the extra 0.89 s, putting every later piece late (job fafb722c, 0.97 s).
+  assert.equal(needsFit(8.11, 8.11, 9), true, "the file says 8.11 but the picture is 9.00: cut back");
+  assert.equal(needsFit(4.03, 4.03, 5), true, "the HydroJug piece: 4.03 planned, a whole 5 s of picture");
+  assert.equal(needsFit(8.11, 8.11, 8.11), false, "picture and file both right: left alone");
+  assert.equal(needsFit(8.11, 8.11, null), false, "no picture length read: the file's length decides, as before");
+  assert.equal(needsFit(4.03, 5, null), true, "the file itself long");
+  assert.equal(needsFit(20, 19.7, 19.7), true, "the full model's short picture is stretched back");
+  assert.equal(needsFit(8.11, 8.11, 8.11 + FIT_TOLERANCE / 2), false, "inside the tolerance");
 });
 
