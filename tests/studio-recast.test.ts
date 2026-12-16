@@ -810,3 +810,31 @@ test("Trendjack: a swap on a template copy sends the template's words (who chang
   assert.match(tj, /^Replace the white long-haired dog standing on its hind legs like a person with the character/);
   assert.equal(await run({ duration: 4.4 }), SWAP_DEFAULT_PROMPT, "an ordinary video keeps the default words");
 });
+
+test("Trendjack: a template with kept shots gets them back from the template after the swap; others, and a failure, deliver the swap", async () => {
+  const fs = await import("node:fs/promises");
+  const run = async (probe: any, keepShots?: any) => {
+    const h = fakeHiggsfield([]);
+    const lines: string[] = [];
+    const sb = fakeSb(job(), { assets: [{ id: ASSET, user_id: ANN, kind: "video", status: "ready", object_key: `${ANN}/${ASSET}.mp4`, probe, name: "Trendjack · Closer dance.mp4" }] });
+    const calls: any[] = [];
+    const status = await runRecastJob(sb, deps(h.fetchFn, { log: (l: string) => lines.push(l), sceneCuts: async () => [], probeSeconds: async () => 15, keepShots: async (swap: string, tpl: string, ranges: any, target: string) => { calls.push({ swap, tpl: await fs.readFile(tpl, "utf8"), ranges }); if (keepShots) return keepShots(); await fs.writeFile(target, "kept-picture-with-the-swap-sound"); return [{ from: "template", start: 79, end: 168, frames: 90 }]; } }), job({ tool: "swap", options: { model: "light", prompt: "", seconds: 15, character: "santa", character_asset_id: null }, credits_reserved: 400 }));
+    const stored = sb.uploads.find((u: any) => u.key.endsWith("/1.mp4"));
+    return { status, calls, lines, storedBytes: stored?.bytes };
+  };
+  const closer = await run({ duration: 15.04, trendjack: "closer" });
+  assert.equal(closer.status, "done");
+  assert.equal(closer.calls.length, 1);
+  assert.deepEqual(closer.calls[0].ranges, [[2.633, 5.6], [9.133, 9.7], [12.1, 13.267]]);
+  assert.equal(closer.calls[0].tpl, `source:${ANN}/${ASSET}.mp4`, "the template is the job's own source (the person's copy of it)");
+  assert.equal(closer.storedBytes, "kept-picture-with-the-swap-sound".length, "the kept file is what is delivered");
+  assert.ok(closer.lines.some((l) => l.startsWith("[trendjack] kept shots ") && l.includes('"template":"closer"')));
+  const couch = await run({ duration: 4.4, trendjack: "couchdog" });
+  assert.equal(couch.calls.length, 0, "no kept shots listed: nothing done");
+  const plain = await run({ duration: 15 });
+  assert.equal(plain.calls.length, 0, "an ordinary video is never touched");
+  const broken = await run({ duration: 15.04, trendjack: "closer" }, async () => { throw new Error("media_process_failed"); });
+  assert.equal(broken.status, "done", "a failed keep never fails the swap");
+  assert.notEqual(broken.storedBytes, "kept-picture-with-the-swap-sound".length);
+  assert.ok(broken.lines.some((l) => l.startsWith("[trendjack] keep shots failed ")));
+});

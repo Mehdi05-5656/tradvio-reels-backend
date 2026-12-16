@@ -15,7 +15,8 @@ import { targetsPrompt } from "./studio-people.js";
 import { PLANS, WINDOW, billableSeconds, quote, windowSeconds } from "./studio.js";
 import { PREMIUM_MARGIN, RECAST_RESOLUTION, creditsForCost, higgsfieldCostPerSecond, higgsfieldListPerSecond, seedanceEditCostPerSecond, seedanceListPerSecond, studioCosts } from "./studio-pricing.js";
 import { trendById, trendClipUrl } from "./studio-trends.js";
-import { trendjackSwapOptions } from "./studio-trendjack.js";
+import { trendjackKeep, trendjackSwapOptions } from "./studio-trendjack.js";
+import { keepOriginalShots, type KeepRange, type KeepSegment } from "./studio-keep-shots.js";
 import { MAX_SECONDS, PIECE_SECONDS, MIN_SECONDS, JOIN_OVERLAP, MAX_SHOT_PIECES, ANCHOR_SECONDS, planPieces, refineJoins, shotPieces, planLongPath, planAnchor, anchorMode, lightPieceMax } from "./studio-longpath.js";
 import { claimJob } from "./studio-leases.js";
 export { MAX_SECONDS, PIECE_SECONDS, MIN_SECONDS, JOIN_OVERLAP, MAX_SHOT_PIECES, ANCHOR_SECONDS, planPieces, refineJoins, shotPieces, planLongPath, planAnchor, anchorMode, lightPieceMax };
@@ -72,6 +73,8 @@ export type RecastDeps = {
   join?: (pieces: string[], blends: number[], target: string) => Promise<void>;
   /** Brings a render to exactly `seconds` (cut back when long, picture stretched when a little short); see fitClip. */
   fit?: (source: string, target: string, seconds: number, keepAudio?: boolean) => Promise<void>;
+  /** Puts a Trendjack template's kept shots back from the template after the swap (studio-keep-shots.ts). */
+  keepShots?: (swap: string, template: string, ranges: KeepRange[], target: string) => Promise<KeepSegment[]>;
   probeTracks?: (path: string) => Promise<{ v_start: number | null; v_seconds: number | null; v_frames: number | null; a_seconds: number | null } | null>;
 };
 
@@ -874,6 +877,22 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
         if (fitFull) { picture = join(dir, "raw-fit.mp4"); await (deps.fit ?? fitClip)(raw, picture, sent); }
         await (deps.mux ?? muxAudio)(picture, source, out);
         final = out;
+      }
+    }
+    // Trendjack: the shots the swapped person is not in go back exactly as filmed (the template's `keep`; Closer, job
+    // ae1230f4, Dec 16 2026: Light invented one of them and put the character into another). Best effort: when it cannot
+    // be done the swap is delivered as it came, and the log says so.
+    if (tool === "swap" && assetRow?.probe?.trendjack) {
+      const keep = trendjackKeep(assetRow.probe);
+      if (keep.length) {
+        try {
+          dir = dir ?? await mkdtemp(join(tmpdir(), "studio-recast-"));
+          if (!original) { original = join(dir, "original.mp4"); const src = await sb.storage.from("studio-uploads").download(sourceKey!); if (src.error || !src.data) throw src.error ?? new Error("source_missing"); await writeFile(original, Buffer.from(await src.data.arrayBuffer())); }
+          const kept = join(dir, "kept.mp4");
+          const plan = await (deps.keepShots ?? keepOriginalShots)(final, original, keep, kept);
+          final = kept;
+          log(`[trendjack] kept shots ${JSON.stringify({ job: job.id, template: assetRow.probe.trendjack, plan })}`);
+        } catch (e: any) { log(`[trendjack] keep shots failed ${JSON.stringify({ job: job.id, template: assetRow.probe.trendjack, detail: String(e?.message ?? e).slice(0, 200) })}`); }
       }
     }
     const still = join(dir!, "out.jpg");
