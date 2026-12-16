@@ -329,13 +329,41 @@ export function parseSingle(platform: string, body: any): Partial<Counts> | null
   return { views, likes: num(m.edge_media_preview_like?.count ?? m.like_count), comments: num(m.edge_media_to_comment?.count ?? m.edge_media_to_parent_comment?.count ?? m.comment_count) };
 }
 
-/** The videos gaining most over the last 24 hours (highest reading minus lowest in that time), on enabled accounts, not hidden. */
+/** Each video's gain over the last day, counted as the 24-hour list counts it: its highest reading minus its count at
+ *  the start of the day; a start that falls in a gap of over 6 hours between readings is read between them, so a
+ *  catch-up after days without a reading (the 88K @berghustles reel, Dec 12 to Dec 15 2026) counts its share of the
+ *  day, not 0 and not all of it. Rows sorted by time; rows older than the day are only needed for the start. */
+export function dayGains(rows: Array<{ video_id: string; captured_at: string; views: number | null }>, since: number): Map<string, number> {
+  const by = new Map<string, Array<{ t: number; v: number }>>();
+  for (const r of rows) { if (r.views == null) continue; const l = by.get(r.video_id) ?? []; l.push({ t: Date.parse(r.captured_at), v: r.views }); by.set(r.video_id, l); }
+  const out = new Map<string, number>();
+  for (const [id, l] of by) {
+    l.sort((a, b) => a.t - b.t);
+    if (!l.some((x) => x.t > since)) continue;
+    let hi = -Infinity; for (const x of l) hi = Math.max(hi, x.v);
+    let k = -1; for (let i = 0; i < l.length; i++) if (l[i].t <= since) k = i;
+    let start: number;
+    if (k < 0) start = l[0].v; // first read inside the day: counts from its first reading
+    else {
+      let b = -Infinity; for (let i = 0; i <= k; i++) b = Math.max(b, l[i].v); // high-water up to the start
+      const n = l[k + 1];
+      start = n && n.t - l[k].t > SPREAD_GAP_MS ? b + (Math.max(b, n.v) - b) * ((since - l[k].t) / (n.t - l[k].t)) : b;
+    }
+    const g = Math.round(hi - start);
+    if (g > 0) out.set(id, g);
+  }
+  return out;
+}
+
+let picked: { at: number; n: number; videos: any[] } | null = null;
+export const resetPicked = () => { picked = null; };
+/** The videos gaining most over the last 24 hours (dayGains), on enabled accounts, not hidden; worked out once per
+ *  MOVER_INTERVAL_MS (a week of readings, about 9 pages). */
 export async function pickMovers(sb: SupabaseClient, now: number, n: number): Promise<any[]> {
-  const since = new Date(now - DAY).toISOString();
-  const rows = await readAll<any>((a, b) => sb.from("content_snapshots").select("video_id,views").gte("captured_at", since).order("captured_at", { ascending: true }).order("video_id").range(a, b), 50_000);
-  const lo = new Map<string, number>(), hi = new Map<string, number>();
-  for (const r of rows) { if (r.views == null) continue; lo.set(r.video_id, Math.min(lo.get(r.video_id) ?? Infinity, r.views)); hi.set(r.video_id, Math.max(hi.get(r.video_id) ?? -Infinity, r.views)); }
-  const ranked = [...hi.keys()].map((id) => ({ id, gain: hi.get(id)! - lo.get(id)! })).filter((x) => x.gain > 0).sort((x, y) => y.gain - x.gain).slice(0, n * 3);
+  if (picked && picked.n === n && now - picked.at < MOVER_INTERVAL_MS - 60_000) return picked.videos;
+  const rows = await readAll<any>((a, b) => sb.from("content_snapshots").select("video_id,captured_at,views").gte("captured_at", new Date(now - 7 * DAY).toISOString()).order("captured_at", { ascending: true }).order("video_id").range(a, b), 100_000);
+  const gains = dayGains(rows, now - DAY);
+  const ranked = [...gains.entries()].map(([id, gain]) => ({ id, gain })).sort((x, y) => y.gain - x.gain).slice(0, n * 3);
   if (!ranked.length) return [];
   const q = await sb.from("content_videos").select("id,account_id,platform,url,hidden,views,likes,comments,shares,saves").in("id", ranked.map((x) => x.id));
   if (q.error) throw q.error;
@@ -343,7 +371,9 @@ export async function pickMovers(sb: SupabaseClient, now: number, n: number): Pr
   if (acc.error) throw acc.error;
   const on = new Set((acc.data ?? []).filter((a: any) => a.enabled).map((a: any) => a.id));
   const byId = new Map((q.data ?? []).map((v: any) => [v.id, v]));
-  return ranked.map((x) => byId.get(x.id)).filter((v: any) => v && !v.hidden && on.has(v.account_id)).slice(0, n);
+  const videos = ranked.map((x) => byId.get(x.id)).filter((v: any) => v && !v.hidden && on.has(v.account_id)).slice(0, n);
+  picked = { at: now, n, videos };
+  return videos;
 }
 
 export type MoverResult = { read: number; skipped: number; snapshots: number; errors: string[] };

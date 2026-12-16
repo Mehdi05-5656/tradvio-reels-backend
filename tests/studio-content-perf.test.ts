@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import express from "express";
-import { readVideos, isDue, pullContent, pullMovers, resetLastRead, parseSingle, summarize, pace1h, rangeFor, rangeBetween, sanitizeAccountInput, parseProfileLink, median, thinSnapshots, HOUR, DAY, type AccountRow, type VideoRow, type SnapshotRow, type SignupRow } from "../src/studio-content-perf.js";
+import { readVideos, isDue, pullContent, pullMovers, resetLastRead, resetPicked, dayGains, parseSingle, summarize, pace1h, rangeFor, rangeBetween, sanitizeAccountInput, parseProfileLink, median, thinSnapshots, HOUR, DAY, type AccountRow, type VideoRow, type SnapshotRow, type SignupRow } from "../src/studio-content-perf.js";
 import { registerContentPerf } from "../src/studio-content-perf-routes.js";
 import { sanitizeAnswers } from "../src/studio-onboarding.js";
 import { clearAdminCacheForTests } from "../src/studio-admin-auth.js";
@@ -488,7 +488,7 @@ test("pace1h: a single reading has no pace; a reading between the full read and 
 });
 
 test("movers: the 10 biggest 24-hour gains are read on their own every 15 minutes; an account read in that time counts; Instagram keeps its stored shares and saves", async () => {
-  resetLastRead();
+  resetLastRead(); resetPicked();
   const vids = Array.from({ length: 12 }, (_, i) => ({ ...video(`m${i}`), id: `m${i}`, platform: i === 0 ? "instagram" : "tiktok", url: i === 0 ? "https://www.instagram.com/reel/IGM0/" : `https://www.tiktok.com/@bty.clips/video/70000000000000000${10 + i}`, views: 1000 + i * 100, shares: 7, saves: 3 }));
   const hidden = { ...video("hid"), id: "hid", hidden: true, views: 99_999 };
   const tables: Record<string, any[]> = {
@@ -528,7 +528,7 @@ test("movers: the 10 biggest 24-hour gains are read on their own every 15 minute
 });
 
 test("movers: an account read marks its videos as read, so they are not read again on their own", async () => {
-  resetLastRead();
+  resetLastRead(); resetPicked();
   const tables: Record<string, any[]> = { content_accounts: [{ ...account({ last_deep_at: iso(NOW) }), id: A1 }] };
   const sb = fakeSb(tables);
   const net = fakeNet({ "7000000000000000001": 1000 });
@@ -553,4 +553,18 @@ test("last hour with movers: the gain from the reading about an hour back, not j
   assert.equal(pace1h(s, NOW, a).views, 1100, "1,300 an hour before (65 min ago) to 2,400 now");
   assert.equal(pace1h(s, NOW, a).at, iso(NOW - 5 * 60_000));
   assert.equal(pace1h([snap("x", NOW - 30 * 60_000, 100), snap("x", NOW - 10 * 60_000, 400)], NOW, a).views, 900, "read for 20 minutes: its pace so far");
+});
+
+test("dayGains: a catch-up after days counts its share of the day; a video first read today counts from its first reading; readings only before the day are out", () => {
+  const since = NOW - DAY, r = (id: string, t: number, v: number) => ({ video_id: id, captured_at: iso(t), views: v });
+  const g = dayGains([
+    r("reel", NOW - 72 * HOUR, 55_466), r("reel", NOW - 4 * HOUR, 88_391), // 32,925 over 68 hours: the day holds 20 of them
+    r("new", NOW - 5 * HOUR, 100), r("new", NOW - HOUR, 900),
+    r("hourly", NOW - 25 * HOUR, 1000), r("hourly", NOW - 23 * HOUR, 1200), r("hourly", NOW - HOUR, 3000),
+    r("old", NOW - 3 * DAY, 10), r("old", NOW - 2 * DAY, 20),
+  ], since);
+  assert.equal(g.get("reel"), Math.round(88_391 - (55_466 + 32_925 * (48 / 68))));
+  assert.equal(g.get("new"), 800);
+  assert.equal(g.get("hourly"), 2000, "from 1,000 at the start of the day (the gap of 2 hours is not spread) to 3,000");
+  assert.equal(g.has("old"), false);
 });
