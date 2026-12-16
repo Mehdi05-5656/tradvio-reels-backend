@@ -1,5 +1,5 @@
 -- Anime Studio (docs/anime/PLAN.md section 4, approved by the owner Dec 15 2026; shorts and language added Dec 16,
--- docs/anime/BUILD.md). NOT APPLIED: runs only after the
+-- docs/anime/BUILD.md). APPLIED Dec 16 2026 on the owner's yes ("Yes, deploy and test"); before that it ran only after the
 -- owner's yes on this exact SQL.
 -- Additive only: one new column with a default (every existing show stays a Cartoon show) and one new table. Nothing
 -- that exists is read differently by today's code; no function is touched. The backend reads shows without the
@@ -48,3 +48,4 @@ CREATE INDEX IF NOT EXISTS studio_episodes_user ON public.studio_episodes (user_
 ALTER TABLE public.studio_episodes ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS studio_episodes_service_only ON public.studio_episodes;
 CREATE POLICY studio_episodes_service_only ON public.studio_episodes FOR ALL TO service_role USING (true) WITH CHECK (true);
+REVOKE ALL ON public.studio_episodes FROM anon, authenticated;
