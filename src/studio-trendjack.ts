@@ -1,0 +1,119 @@
+// Trendjack ("Trending templates"; docs/trendjack/PLAN.md, UI.md, SOURCES.md). A library of real viral videos used as
+// templates: the person picks one, puts in a character, a pet, a product or themselves, and gets the same video back with
+// only the person replaced: the original sound, moves, camera, timing and place stay as they went viral.
+//
+// No new engine. "Use this template" copies the template's clip into the person's library as an ordinary video (named
+// after the template), and the page then starts an ordinary Swap on it: people found, the long path, the sync fit and the
+// original sound laid back all come from studio-recast.ts unchanged.
+//
+// Owner's decisions (PLAN.md): real footage only; any language, marked Explicit, and an explicit template never plays on
+// a Home loop; the cards loop original -> the teal "clone8" mannequin; no "MADE WITH clone8" corner tag on anything here.
+// Switches: STUDIO_TRENDJACK_ENABLED (the routes answer at all) and STUDIO_TRENDJACK_OPEN (everyone sees it; without it,
+// admins only). Both off unless set. Media: STUDIO_TRENDJACK_BASE serves <id>.mp4 (the original), <id>-mannequin.mp4 and
+// <id>.jpg publicly for the cards; the clip a Swap renders from is copied from studio-uploads/trendjack/<id>.mp4.
+import { randomUUID } from "node:crypto";
+import type { Express, Request, Response } from "express";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { isStudioAdmin } from "./studio-admin-auth.js";
+
+export type TrendjackTemplate = {
+  id: string; name: string;
+  /** the original creator's handle (or name) and the original post: credited on every template */
+  creator: string; link: string;
+  /** how viral it is: views where the platform shows them, else likes */
+  views?: number; likes?: number;
+  /** the template's length as used (the clean cut), in seconds */
+  seconds: number;
+  /** people in frame who can be replaced */
+  people: number;
+  /** filters on the page: talking, funny, dance, music, two (two people or more) */
+  tags: string[];
+  /** the sound swears: marked on the card, and never on a Home loop */
+  explicit?: boolean;
+};
+
+/** The launch set: the 19 whose teal-mannequin preview passed (UI.md, Dec 15 2026), most viral first. */
+export const TRENDJACK_TEMPLATES: TrendjackTemplate[] = [
+  { id: "tip", name: "The $100 Tip", creator: "Ed Bassmaster", link: "https://www.instagram.com/reel/Df5Rchnvc49/", likes: 2000000, seconds: 28.3, people: 1, tags: ["talking", "funny"] },
+  { id: "sink", name: "Why doesn't this work?", creator: "@s.nemz", link: "https://www.tiktok.com/@s.nemz/video/7704702908847131934", views: 71600000, seconds: 12.89, people: 1, tags: ["funny"] },
+  { id: "mom", name: "Turning my mom into me", creator: "@nadinebloch1", link: "https://www.tiktok.com/@nadinebloch1/video/7179807391809146158", views: 42400000, seconds: 8.67, people: 2, tags: ["funny", "two"] },
+  { id: "piratesong", name: "I'm With You (pirate ship)", creator: "@boymarinho", link: "https://www.tiktok.com/@boymarinho/video/7692909348703456520", views: 39300000, seconds: 29.85, people: 1, tags: ["music"] },
+  { id: "dogfood", name: "Can I help you, miss?", creator: "@reyesdelbarriobarbershop", link: "https://www.tiktok.com/@reyesdelbarriobarbershop/video/7691477264592047380", views: 35000000, seconds: 16.18, people: 1, tags: ["funny"] },
+  { id: "villain", name: "Well, well, well", creator: "@mattfletcher14", link: "https://www.tiktok.com/@mattfletcher14/video/7706318596535799054", views: 20200000, seconds: 6.47, people: 1, tags: ["funny", "music"] },
+  { id: "vodka", name: "Two shots of vodka", creator: "@letopho", link: "https://www.tiktok.com/@letopho/video/7399091182413810987", views: 15400000, seconds: 19.02, people: 1, tags: ["talking", "funny"] },
+  { id: "shadowbox", name: "Knocked out shadow boxing", creator: "@will_omahen", link: "https://www.tiktok.com/@will_omahen/video/7671428063518854431", views: 15100000, seconds: 5.53, people: 1, tags: ["funny"] },
+  { id: "closer", name: "Closer dance", creator: "@gnomeboys", link: "https://www.tiktok.com/@gnomeboys/video/7073343955202477313", views: 14900000, seconds: 15.04, people: 2, tags: ["dance", "two"] },
+  { id: "parissuit", name: "Paris suit dance", creator: "@1bisouuuh", link: "https://www.tiktok.com/@1bisouuuh/video/7704456749679430945", views: 10000000, seconds: 8.54, people: 1, tags: ["dance"] },
+  { id: "quesadilla", name: "More like a quesadilla", creator: "@danieltoads", link: "https://www.tiktok.com/@danieltoads/video/7705945569432325406", views: 8400000, seconds: 5.87, people: 1, tags: ["talking", "funny"] },
+  { id: "boomclap", name: "Boom Clap confetti", creator: "@cadelandmia", link: "https://www.tiktok.com/@cadelandmia/video/7709175641949687058", views: 7400000, seconds: 12.22, people: 1, tags: ["dance", "music"] },
+  { id: "laisse", name: "Laisse tomber les filles", creator: "@christiecharm", link: "https://www.tiktok.com/@christiecharm/video/7688714670282231060", views: 7100000, seconds: 14.37, people: 1, tags: ["dance", "music"] },
+  { id: "handstand", name: "Love handstand", creator: "@zara.silver", link: "https://www.tiktok.com/@zara.silver/video/7707325223858670878", views: 5000000, seconds: 14.24, people: 1, tags: ["funny"] },
+  { id: "abra", name: "Abra Kadabra", creator: "@kellyisdancing", link: "https://www.tiktok.com/@kellyisdancing/video/7680577979398819104", views: 4900000, seconds: 11.9, people: 2, tags: ["dance", "two"] },
+  { id: "careless", name: "Careless Whisper (car)", creator: "@maxallaismusic", link: "https://www.tiktok.com/@maxallaismusic/video/7026583169595936002", views: 4800000, seconds: 22.73, people: 1, tags: ["music", "funny"] },
+  { id: "nohands", name: "No Hands", creator: "@thewildwendy", link: "https://www.tiktok.com/@thewildwendy/video/7702792653250809110", views: 4400000, seconds: 13.51, people: 1, tags: ["dance"] },
+  { id: "talking", name: "You Talking Bout Me", creator: "@kobilol0", link: "https://www.tiktok.com/@kobilol0/video/7567582753701645590", views: 1100000, seconds: 17.8, people: 3, tags: ["talking", "funny"], explicit: true },
+  { id: "elf", name: "Elf shower scene", creator: "@matt_and_abby_howard", link: "https://www.tiktok.com/@matt_and_abby_howard/video/6845077318893931781", views: 1200000, seconds: 29.88, people: 2, tags: ["funny", "two"] },
+];
+
+export const templateById = (id: unknown): TrendjackTemplate | null => TRENDJACK_TEMPLATES.find((t) => t.id === id) ?? null;
+export const trendjackOn = (env: Record<string, string | undefined> = process.env) => env.STUDIO_TRENDJACK_ENABLED === "true";
+export const trendjackOpen = (env: Record<string, string | undefined> = process.env) => trendjackOn(env) && env.STUDIO_TRENDJACK_OPEN === "true";
+/** Where the cards' media is served from (public), or null when not set (the page then shows posters it cannot play). */
+export const mediaBase = (env: Record<string, string | undefined> = process.env) => (env.STUDIO_TRENDJACK_BASE || "").trim().replace(/\/+$/, "") || null;
+/** The clip a Swap renders from, in studio-uploads. */
+export const templateKey = (id: string) => `trendjack/${id}.mp4`;
+
+/** What the page lists: each template with its media addresses (null when no media base is set). */
+export function templateList(env: Record<string, string | undefined> = process.env) {
+  const base = mediaBase(env);
+  return TRENDJACK_TEMPLATES.map((t) => ({
+    ...t,
+    original_url: base ? `${base}/${t.id}.mp4` : null,
+    mannequin_url: base ? `${base}/${t.id}-mannequin.mp4` : null,
+    poster_url: base ? `${base}/${t.id}.jpg` : null,
+  }));
+}
+
+export class TrendjackError extends Error { constructor(public code: string, message: string, public status = 400) { super(message); } }
+
+/** Puts a template in the person's library as an ordinary video, ready for a Swap. */
+export async function useTemplate(sb: SupabaseClient, userId: string, templateId: unknown, deps: { log?: (l: string) => void; detectCuts?: (sb: SupabaseClient, u: string, id: string) => Promise<unknown> } = {}) {
+  const t = templateById(templateId);
+  if (!t) throw new TrendjackError("template_not_found", "That template is not in the library", 404);
+  const id = randomUUID(), objectKey = `${userId}/${id}.mp4`;
+  const cp = await sb.storage.from("studio-uploads").copy(templateKey(t.id), objectKey);
+  if (cp.error) throw new TrendjackError("template_unavailable", "This template is not ready yet. Try another one.", 503);
+  const name = `Trendjack · ${t.name}.mp4`.slice(0, 80);
+  const ins = await sb.from("studio_assets").insert({ id, user_id: userId, kind: "video", name, object_key: objectKey, status: "ready", probe: { duration: t.seconds, trendjack: t.id } });
+  if (ins.error) throw ins.error;
+  // the camera cuts price a long swap from its plan, as for an upload
+  void (deps.detectCuts ?? (async (s: SupabaseClient, u: string, a: string) => (await import("./studio-recast.js")).detectCuts(s, u, a, { log: deps.log })))(sb, userId, id).catch(() => undefined);
+  (deps.log ?? console.log)(`[trendjack] use ${JSON.stringify({ user: userId, template: t.id, asset: id })}`);
+  return { asset_id: id, name, seconds: t.seconds, people: t.people, template: t.id };
+}
+
+export function registerTrendjack(app: Express, sbFn: () => SupabaseClient, deps: { env?: Record<string, string | undefined>; log?: (l: string) => void; detectCuts?: (sb: SupabaseClient, u: string, id: string) => Promise<unknown> } = {}) {
+  const env = deps.env ?? process.env;
+  const userOf = (req: Request): string | null => (req.auth && "user_id" in req.auth ? (req.auth as any).user_id : null);
+  /** Seen by everyone once open (owner: open means seen by everyone); before that, admins only. Making is a Swap, which
+   *  asks for credits and a plan as every Swap does. */
+  const gate = async (req: Request, res: Response): Promise<string | null> => {
+    const u = userOf(req); if (!u) { res.status(401).json({ error: "unauthorized" }); return null; }
+    if (!trendjackOn(env)) { res.status(503).json({ error: "tool_not_open", detail: "Trendjack is not switched on yet" }); return null; }
+    if (!trendjackOpen(env) && !(await isStudioAdmin(req, sbFn(), env).catch(() => false))) { res.status(503).json({ error: "tool_not_open", detail: "Trendjack opens soon" }); return null; }
+    return u;
+  };
+  app.get("/api/studio/trendjack", async (req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    if (!(await gate(req, res))) return;
+    res.json({ open: trendjackOpen(env), templates: templateList(env) });
+  });
+  app.post("/api/studio/trendjack/use", async (req, res) => {
+    const u = await gate(req, res); if (!u) return;
+    try { res.json(await useTemplate(sbFn(), u, (req.body ?? {}).template_id, { log: deps.log, detectCuts: deps.detectCuts })); }
+    catch (err: any) {
+      if (err instanceof TrendjackError) return res.status(err.status).json({ error: err.code, detail: err.message });
+      console.error("[trendjack]", err); return res.status(500).json({ error: "trendjack_failed", detail: "Something went wrong on our side. Try again in a moment." });
+    }
+  });
+}
