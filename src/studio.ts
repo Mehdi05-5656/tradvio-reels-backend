@@ -21,6 +21,7 @@ import { isAdmin } from "./auth.js";
 import { communityEnabled } from "./studio-community.js";
 import { checkUpload, checkJobRate, hasPlanAccess } from "./studio-limits.js";
 import { STUDIO_TRENDS, trendById, trendClipUrl, trendPosterUrl } from "./studio-trends.js";
+import { trendjackOpen } from "./studio-trendjack.js";
 import { instrumentsEnabled, presetFromCredits, publicInstrument, quoteInstrument, InstrumentError, type InstrumentQuote } from "./studio-instruments.js";
 import { imageStudioOn } from "./studio-image.js";
 import { registerMediaLink } from "./studio-media-link.js";
@@ -150,6 +151,8 @@ export function toolsEnabled(env: Record<string, string | undefined> = process.e
   return { blueprint: env.STUDIO_BLUEPRINT_ENABLED === "true", blueprint_plus: env.STUDIO_BLUEPRINT_PLUS_ENABLED === "true", recast, recast_full: recast && env.STUDIO_RECAST_FULL_ENABLED === "true",
     swap: recast && env.STUDIO_SWAP_ENABLED !== "false", restyle: recast && env.STUDIO_RESTYLE_ENABLED !== "false", trend: recast && env.STUDIO_TREND_ENABLED !== "false" && STUDIO_TRENDS.length > 0,
     character: recast && env.STUDIO_CHARACTER_ENABLED !== "false",
+    // Trendjack: real viral videos as templates, made as an ordinary Swap (studio-trendjack.ts); shown to everyone once open
+    trendjack: recast && env.STUDIO_SWAP_ENABLED !== "false" && trendjackOpen(env),
     // Instruments: every other platform model through one generic tool; opened by flag, narrowed by allow/hidden lists.
     instrument: instrumentsEnabled(env).length > 0,
     // The assistant: a Claude key and not switched off.
