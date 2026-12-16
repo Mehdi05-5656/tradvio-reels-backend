@@ -1,0 +1,165 @@
+// Anime Studio, Dec 16 2026 (docs/anime/BUILD.md): the Astra director, shorts, Japanese lines, storyboard edits, the
+// order that makes a film and the film's state read from its job.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { askDirector, astraAnswer, astraBody, ASTRA_URL } from "../src/studio-anime-director.js";
+import { EPISODE_WRITER, editOutline, episodeSchema, forgetEpisodes, outlineFrom, writeEpisode } from "../src/studio-anime-episode.js";
+import { filmInput, filmsOf, quoteAnimeEpisode } from "../src/studio-anime-order.js";
+import { forgetBibleColumn } from "../src/studio-cartoon.js";
+import { PLANS } from "../src/studio.js";
+
+const SHOW = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", EP = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const ENV = { STUDIO_ANIME_ENABLED: "true", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a", FAL_KEY: "f" };
+const show: any = { id: SHOW, user_id: "u1", name: "Lantern Courier", look: "anime", studio: "anime", state: "live",
+  cast: [{ id: "m1", name: "Sora Ito", describe: "white hair, one black lock, yellow jacket", asset_id: "a1", drawn: true, voice: { key: "v/sora.mp3", ref_key: "v/sora6.mp3", seconds: 9, describe: "a bright, determined young hero voice", made_at: "x" } },
+    { id: "m2", name: "Mika Tan", describe: "short dark hair, glasses, apron", asset_id: "a2", drawn: true, anime_voices: { ja: "VJA2" } }],
+  bible: { logline: "A courier fights lantern spirits.", world: "A harbour city.", rules: ["Spirits fear running water"], tone: "", relationships: "", places: [], running_gags: [], banned: [],
+    characters: [{ id: "m2", want: "w", flaw: "f", fear: "x", filter: "y", voice: ["quick", "warm"], samples: [], poses: [], never: [] }],
+    anime: { genre: "shonen_action", idea: "i", arc: ["He loses a package", "He wins it back"], places: [{ id: "p1", name: "Mika's ramen street", describe: "wet street", layout: "x", set: { parts: [] } }, { id: "p2", name: "The harbour gate", describe: "stone arch", layout: "y" }],
+      proposed: [{ name: "Sora Ito", describe: "d", personality: "p", role: "hero", part: {} }] } } };
+const shot = (seconds: number, extra: any = {}) => ({ seconds, kind: "motion", camera: "mid", cast: ["Sora Ito"], action: "Sora braces in the rain", narration: "", narration_ja: "", line: null, impact: false, effort: null, ...extra });
+const SHORT = { title: "Take Back the Light", logline: "Sora rips the lantern back.", previously: "ignored for a short", cliffhanger: "The eye opens again.", hook: "A chain snaps taut",
+  scenes: [{ place: "Mika's ramen street", summary: "the snap", shots: [shot(4, { impact: true, effort: { who: "Sora Ito", kind: "cry", text: "[one single battle cry] Haaah!" } }), shot(5, { line: { who: "Mika Tan", text: "Sora, now!", text_ja: "ソラ、今だ！" }, cast: ["Sora Ito"] }), shot(6)] },
+    { place: "The harbour gate", summary: "dropped: a short is one scene", shots: [shot(10)] }] };
+
+test("director: Astra through fal's OpenRouter route, held to the schema; an empty answer is no answer", () => {
+  const b = astraBody({ system: "S", user: "U", schema: { type: "object" }, max_tokens: 100 });
+  assert.equal(b.model, "openai/gpt-6.3-astra");
+  assert.deepEqual(b.messages.map((m) => m.role), ["system", "user"]);
+  assert.equal(b.response_format.type, "json_schema");
+  assert.deepEqual(astraAnswer({ choices: [{ message: { content: '{"a":1}' } }] }), { a: 1 });
+  assert.deepEqual(astraAnswer({ choices: [{ message: { content: '```json\n{"a":2}\n```' } }] }), { a: 2 });
+  assert.equal(astraAnswer({ choices: [{ message: { content: null } }] }), null, "content None never counts as an answer (R&D, Dec 16)");
+  assert.equal(astraAnswer({ choices: [{ message: { content: "{cut off" } }] }), null);
+});
+
+test("director: asks Astra twice, then falls back to Claude; never asks Astra without a fal key or when switched to Claude", async () => {
+  const urls: string[] = [];
+  const answers = [new Response("{}", { status: 503 }), new Response(JSON.stringify({ choices: [{ message: { content: "" } }] }), { status: 200 }),
+    new Response(JSON.stringify({ model: "claude-sonnet-5-5", stop_reason: "end_turn", content: [{ type: "text", text: '{"ok":true}' }], usage: {} }), { status: 200 })];
+  const fetch = async (u: string) => { urls.push(u); return answers.shift()!; };
+  const out = await askDirector({ env: ENV, fetch: fetch as any, log: () => undefined }, { system: "S", user: "U", schema: {}, max_tokens: 10 }, "anime_test", "u1");
+  assert.deepEqual(out, { ok: true });
+  assert.deepEqual(urls, [ASTRA_URL, ASTRA_URL, "https://api.anthropic.com/v1/messages"]);
+  const only: string[] = [];
+  const claude = async (u: string) => { only.push(u); return new Response(JSON.stringify({ model: "m", stop_reason: "end_turn", content: [{ type: "text", text: '{"x":1}' }], usage: {} }), { status: 200 }); };
+  await askDirector({ env: { ...ENV, STUDIO_ANIME_DIRECTOR: "claude" }, fetch: claude as any, log: () => undefined }, { system: "S", user: "U", schema: {}, max_tokens: 10 }, "t", null);
+  await askDirector({ env: { ...ENV, FAL_KEY: "" }, fetch: claude as any, log: () => undefined }, { system: "S", user: "U", schema: {}, max_tokens: 10 }, "t", null);
+  assert.deepEqual(only, ["https://api.anthropic.com/v1/messages", "https://api.anthropic.com/v1/messages"]);
+});
+
+test("short: one scene, 9:16 wording, a hook; Japanese lines kept beside the English; the speaker is in the shot; efforts by id", () => {
+  const w = EPISODE_WRITER("Shonen action", "acted", 0, { kind: "short", seconds: 15, language: "ja" });
+  assert.match(w, /ONE scene/); assert.match(w, /HOOK/); assert.match(w, /9:16/); assert.match(w, /text_ja/); assert.match(w, /SAY-SEE/);
+  const sch: any = episodeSchema(true);
+  assert.ok(sch.properties.scenes.items.properties.shots.items.required.includes("narration_ja"));
+  const o = outlineFrom(SHORT, show, 0, { kind: "short", seconds: 15, language: "ja" });
+  assert.equal(o.scenes.length, 1, "a short is one scene");
+  assert.equal(o.seconds, 15);
+  assert.equal(o.previously, "");
+  assert.equal(o.hook, "A chain snaps taut");
+  const [a, b] = o.scenes[0].shots;
+  assert.deepEqual(a.effort, { who: "m1", kind: "cry", text: "[one single battle cry] Haaah!" });
+  assert.deepEqual(b.line, { who: "m2", text: "Sora, now!", text_ja: "ソラ、今だ！" });
+  assert.ok(b.cast.includes("m2"), "whoever speaks is in the shot, so the mouth moves (say-see rule 6)");
+  assert.throws(() => outlineFrom({ ...SHORT, scenes: [{ ...SHORT.scenes[0], shots: [shot(4)] }] }, show, 0, { kind: "short", seconds: 30 }), /add up to 4 s, not 30 s/);
+  // English films drop the Japanese
+  assert.equal(outlineFrom(SHORT, show, 0, { kind: "short", seconds: 15, language: "en" }).scenes[0].shots[1].line?.text_ja, undefined);
+});
+
+test("writer: a short is allowed on Starter; an episode is not; nothing is asked without a plan", async () => {
+  forgetEpisodes();
+  const calls: any[] = [], inserted: any[] = [];
+  const fetch = async (_u: string, init: any) => { calls.push(JSON.parse(init.body)); return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(SHORT) } }], usage: { cost: 0.07 } }), { status: 200 }); };
+  const sb: any = { from: () => { const q: any = { select: () => q, eq: () => q, neq: () => q, order: async () => ({ data: [], error: null }), insert: (v: any) => { inserted.push(v); return { select: () => ({ maybeSingle: async () => ({ data: { id: "e1", ...v }, error: null }) }) }; } }; return q; } };
+  const d = { env: ENV, fetch: fetch as any, log: () => undefined };
+  await assert.rejects(writeEpisode(sb, d, "u1", show, null, { kind: "short", seconds: 15 }, 0.01609), /needs a plan/);
+  await assert.rejects(writeEpisode(sb, d, "u1", show, "starter", { kind: "short", seconds: 20 }, 0.01609), /15, 30, 60 seconds/);
+  await assert.rejects(writeEpisode(sb, d, "u1", show, "starter", { kind: "episode", minutes: 3 }, 0.01609), /Starter makes shorts/);
+  assert.equal(calls.length, 0);
+  const ep = await writeEpisode(sb, d, "u1", show, "starter", { kind: "short", seconds: 15, mode: "acted", language: "ja" }, 0.01609);
+  assert.equal(calls[0].model, "openai/gpt-6.3-astra", "the director is Astra");
+  assert.match(calls[0].messages[1].content, /Write a short/);
+  assert.deepEqual([inserted[0].kind, inserted[0].seconds, inserted[0].aspect, inserted[0].language, inserted[0].minutes, ep.credits_quoted], ["short", 15, "9:16", "ja", null, 203]);
+});
+
+test("storyboard: change a shot's action, narration or line, take shots out; screened; what is said must fit the shot", () => {
+  const o = outlineFrom(SHORT, show, 0, { kind: "short", seconds: 15, language: "ja" });
+  const [a, b, c] = o.scenes[0].shots;
+  const e = editOutline(o, { shots: [{ id: a.id, action: "Sora plants his feet and pulls" }, { id: b.id, line: { text: "Pull, Sora!" } }], remove: [c.id] });
+  assert.equal(e.scenes[0].shots.length, 2);
+  assert.equal(e.scenes[0].shots[0].action, "Sora plants his feet and pulls");
+  assert.deepEqual(e.scenes[0].shots[1].line, { who: "m2", text: "Pull, Sora!" }, "a changed line loses its old Japanese: the worker translates the new one");
+  assert.equal(e.seconds, 9);
+  assert.throws(() => editOutline(o, { shots: [{ id: a.id, action: "Goku appears" }] }), /belongs to someone else/);
+  assert.throws(() => editOutline(o, { shots: [{ id: a.id, narration: "word ".repeat(40) }] }), /too long for a 4 s shot/);
+  assert.throws(() => editOutline(o, { shots: [{ id: c.id, line: { text: "Hi" } }] }), /Nobody speaks/);
+  assert.throws(() => editOutline(o, { remove: [a.id, b.id, c.id] }), /at least one shot/);
+});
+
+/** A database with the show, its film row, cast pictures and jobs. */
+function db(o: { episode?: any; jobs?: any[]; customer?: any } = {}) {
+  const updates: any[] = [];
+  const tables: Record<string, any[]> = { studio_shows: [show], studio_episodes: [o.episode].filter(Boolean), studio_jobs: o.jobs ?? [],
+    studio_assets: [{ id: "a1", object_key: "u1/sora.png", status: "ready" }, { id: "a2", object_key: "u1/mika.png", status: "ready" }], studio_customers: [o.customer ?? { plan_id: "creator", status: "active" }] };
+  const sb: any = { storage: { from: () => ({ createSignedUrl: async (k: string) => ({ data: { signedUrl: `https://s/${k}` } }) }) },
+    from: (t: string) => { let rows = [...(tables[t] ?? [])]; const q: any = {
+      select: () => q, eq: (c: string, v: any) => { if (c.includes("->")) { const [, a, b] = c.split(/->>?/); rows = rows.filter((r) => r.options?.[a]?.[b] === v); } else if (!["user_id"].includes(c)) rows = rows.filter((r) => r[c] === undefined || r[c] === v); return q; },
+      neq: () => q, in: (c: string, v: any[]) => { rows = rows.filter((r) => r[c] === undefined || v.includes(r[c])); return q; }, order: () => q, limit: () => q,
+      maybeSingle: async () => ({ data: rows[0] ?? null, error: null }), then: (res: any) => res({ data: rows, error: null }),
+      update: (v: any) => { updates.push({ t, v }); const w: any = { eq: () => w, in: () => w, then: (res: any) => res({ error: null }) }; return w; } }; return q; } };
+  return { sb, updates };
+}
+const row = (extra: any = {}) => ({ id: EP, user_id: "u1", show_id: SHOW, number: 2, title: "Take Back the Light", logline: "l", mode: "acted", minutes: null, tier: "standard", kind: "short", seconds: 15, aspect: "9:16", language: "ja", state: "outline",
+  outline: outlineFrom(SHORT, show, 0, { kind: "short", seconds: 15, language: "ja" }), credits_quoted: 203, credits_charged: 0, project_id: null, created_at: "c", updated_at: "u", ...extra });
+
+test("order: the worker gets the contract (sheets, voices per language, places with set or look, the storyboard); tool kage_motion; priced", async () => {
+  forgetBibleColumn();
+  const { sb } = db({ episode: row(), jobs: [{ id: "j0", status: "done", options: { anime_episode: { show_id: SHOW, episode_id: "older" } }, outputs: [{ kind: "image", look: true, place_id: "p2", key: "looks/p2.jpg" }] }] });
+  const q = await quoteAnimeEpisode(sb, "u1", { show_id: SHOW, episode_id: EP }, PLANS as any, { admin: true, env: ENV, plan: "starter" });
+  assert.equal(q.tool, "kage_motion");
+  assert.ok(q.credits > 0);
+  const a = q.options.anime_episode;
+  assert.deepEqual([a.kind, a.shape, a.language, a.seconds, a.mode], ["short", "9:16", "ja", 15, "acted"]);
+  assert.deepEqual(a.cast.map((c: any) => [c.id, c.sheet_key]), [["m1", "u1/sora.png"], ["m2", "u1/mika.png"]]);
+  assert.deepEqual(a.cast[0].voice, { describe: "a bright, determined young hero voice", sample_key: "v/sora.mp3" });
+  assert.equal(a.cast[1].voice.ja, "VJA2", "a voice made for an earlier film is reused");
+  assert.match(a.cast[1].voice.describe, /quick; warm/, "no voice yet: described from the genre and the part");
+  assert.deepEqual(a.places.map((p: any) => p.id), ["p1"], "only the places the film uses");
+  assert.ok(a.places[0].set, "a built set goes to the worker");
+  assert.equal(a.scenes[0].shots.length, 3);
+  assert.equal(a.narrator, null, "acted: no narrator");
+  assert.match(q.summary, /Japanese, English subtitles/);
+});
+
+test("order: refused while it is being made, once it is made, and for an episode on Starter", async () => {
+  const making = db({ episode: row(), jobs: [{ id: "j1", status: "running", options: { anime_episode: { show_id: SHOW, episode_id: EP } } }] });
+  await assert.rejects(quoteAnimeEpisode(making.sb, "u1", { show_id: SHOW, episode_id: EP }, [], { admin: true, env: ENV }), /being made already/);
+  const made = db({ episode: row({ state: "ready" }) });
+  await assert.rejects(quoteAnimeEpisode(made.sb, "u1", { show_id: SHOW, episode_id: EP }, [], { admin: true, env: ENV }), /already made/);
+  const ep = db({ episode: row({ kind: "episode", minutes: 3, seconds: 180, aspect: "16:9" }) });
+  await assert.rejects(quoteAnimeEpisode(ep.sb, "u1", { show_id: SHOW, episode_id: EP }, [], { admin: true, env: ENV, plan: "starter" }), /Starter makes shorts/);
+  await assert.rejects(quoteAnimeEpisode(ep.sb, "u1", { show_id: SHOW, episode_id: EP }, [], { admin: false, env: ENV }), /not open yet/, "admins only until STUDIO_ANIME_OPEN");
+});
+
+test("narrated: the hero narrates", async () => {
+  const { sb } = db({ episode: row({ mode: "narrated" }) });
+  const a = await filmInput(sb, "u1", show, row({ mode: "narrated" }) as any);
+  assert.equal(a.narrator, "m1");
+});
+
+test("films: state read from the job; the film's address when made; a failed film says nothing was charged", async () => {
+  const jobs = [{ id: "j2", status: "done", progress: {}, credits_charged: 203, options: { anime_episode: { show_id: SHOW, episode_id: EP } }, outputs: [{ index: 1, kind: "video", key: "f/ep.mp4", poster_key: "f/ep.jpg", duration: 15, width: 1080, height: 1920 }, { index: 2, kind: "file", key: "f/ep.srt" }] }];
+  const ok = db({ episode: row({ state: "making" }), jobs });
+  const [f] = await filmsOf(ok.sb, "u1", show);
+  assert.equal(f.state, "ready");
+  assert.deepEqual(f.film, { url: "https://s/f/ep.mp4", poster: "https://s/f/ep.jpg", seconds: 15, width: 1080, height: 1920 });
+  assert.equal(f.subtitles, "https://s/f/ep.srt");
+  assert.ok(ok.updates.some((x) => x.t === "studio_episodes" && x.v.state === "ready" && x.v.credits_charged === 203), "the row is brought up to date");
+  const running = db({ episode: row(), jobs: [{ ...jobs[0], status: "running", progress: { note: "Filming 3 of 5" }, outputs: [] }] });
+  const [g] = await filmsOf(running.sb, "u1", show);
+  assert.deepEqual([g.state, g.job?.note, g.film], ["making", "Filming 3 of 5", null]);
+  const failed = db({ episode: row({ state: "making" }), jobs: [{ ...jobs[0], status: "failed", outputs: [] }] });
+  const [h] = await filmsOf(failed.sb, "u1", show);
+  assert.deepEqual([h.state, h.job?.error], ["failed", "It could not be made. Nothing was charged."]);
+});

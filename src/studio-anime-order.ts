@@ -1,0 +1,122 @@
+// Anime Studio: the order that makes a film (docs/anime/BUILD.md section 3, Dec 16 2026).
+// "Make the episode" (or the short) is ONE priced order: POST /api/studio/jobs with options.anime_episode
+// { show_id, episode_id }. The price is the film's (studio-anime.ts) at today's floor, shown before anything is charged;
+// the job is tool kage_motion, so the Kage Motion worker makes the whole film (worker/anime-episode.ts): start pictures,
+// Kling 4.5 takes with a drift check each, voices in the film's language, efforts, the mix, subtitles. A film that
+// cannot be made is refunded by the usual job path. The person can leave the page: the film's state is read back from
+// its job (queued/running = making, with the job's progress note; done = ready; failed = failed and refunded).
+// Off until STUDIO_ANIME_ENABLED; admins only until STUDIO_ANIME_OPEN. NOT yet proven live (Dec 16 2026).
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { readShow, type Show } from "./studio-cartoon.js";
+import { ANIME_GENRES, animeEnabled, animeEpisodeAllowed, animeGenre, animeMinuteUsd, animeOpen, type AnimeKind } from "./studio-anime.js";
+import { fillParts, seriesOf } from "./studio-anime-show.js";
+import { filmCredits, type AnimeOutline, type EpisodeRow } from "./studio-anime-episode.js";
+import { ShortsError } from "./studio-shorts.js";
+import { creditValueFloor, type PlanLike } from "./studio-pricing.js";
+import type { PlanId } from "./studio.js";
+
+type Env = Record<string, string | undefined>;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const LIVE = ["queued", "running"];
+
+/** The person's plan, for the plan rule (Starter makes shorts only). */
+async function planOf(sb: SupabaseClient, u: string): Promise<PlanId | null> {
+  const r = await sb.from("studio_customers").select("plan_id,status").eq("user_id", u).maybeSingle();
+  const c = r.data as any; return (c && ["active", "trialing"].includes(String(c.status)) ? c.plan_id ?? null : null) as PlanId | null;
+}
+export async function readEpisode(sb: SupabaseClient, u: string, show: Show, id: unknown): Promise<EpisodeRow> {
+  if (!UUID.test(String(id ?? ""))) throw new ShortsError("episode_unknown", "That film could not be found", 404);
+  const r = await sb.from("studio_episodes").select("*").eq("id", String(id)).eq("show_id", show.id).eq("user_id", u).neq("state", "removed").maybeSingle();
+  if (r.error) throw r.error;
+  if (!r.data) throw new ShortsError("episode_unknown", "That film could not be found", 404);
+  return r.data as EpisodeRow;
+}
+/** The jobs that made (or are making) a show's films, newest first. */
+export async function filmJobs(sb: SupabaseClient, u: string, showId: string): Promise<any[]> {
+  const r = await sb.from("studio_jobs").select("id,status,progress,outputs,credits_reserved,credits_charged,created_at,updated_at,error,options").eq("user_id", u).eq("options->anime_episode->>show_id", showId).order("created_at", { ascending: false }).limit(120);
+  if (r.error) throw r.error;
+  return (r.data ?? []) as any[];
+}
+const kindOf = (e: Pick<EpisodeRow, "kind">): AnimeKind => (e.kind === "short" ? "short" : "episode");
+
+/** The worker's input for one film (BUILD.md section 3): who is in it with their sheets and voices, the places with
+ *  their sets and looks, the storyboard. Only the characters and places the film uses are sent. */
+export async function filmInput(sb: SupabaseClient, u: string, show: Show, ep: EpisodeRow, jobs: any[] = []) {
+  const s = seriesOf(show); if (!s) throw new ShortsError("episode_series", "Write the series first.", 400);
+  const genre = animeGenre(s.genre) ?? ANIME_GENRES[0];
+  const outline: AnimeOutline = ep.outline;
+  const shots = outline.scenes.flatMap((x) => x.shots);
+  const used = new Set(shots.flatMap((x) => [...x.cast, x.line?.who, x.effort?.who].filter(Boolean) as string[]));
+  // the narrator is the hero: the first proposed hero who is drawn, else the first of the cast
+  const hero = s.proposed.find((p) => /hero|lead|protagonist/i.test(p.role) && show.cast.some((c) => c.name.toLowerCase() === p.name.toLowerCase()));
+  const narrator = ep.mode === "narrated" ? (show.cast.find((c) => c.name.toLowerCase() === hero?.name.toLowerCase()) ?? show.cast[0])?.id ?? null : null;
+  if (narrator) used.add(narrator);
+  const members = show.cast.filter((c) => used.has(c.id) && !(c as any).gone);
+  if (!members.length) throw new ShortsError("episode_cast", "The storyboard has nobody from the cast in it. Write it again.", 400);
+  const assets = ((await sb.from("studio_assets").select("id,object_key,status").eq("user_id", u).in("id", members.map((c) => c.asset_id))).data ?? []) as any[];
+  const cast = members.map((c) => {
+    const a = assets.find((x) => x.id === c.asset_id);
+    if (!a?.object_key) throw new ShortsError("cast_picture_gone", `${c.name}'s picture is missing. Draw ${c.name} again or take them out of the show.`, 400);
+    const part = show.bible?.characters?.find((b) => b.id === c.id);
+    const own = (c as any).anime_voices ?? {};
+    return { id: c.id, name: c.name, describe: c.describe, personality: c.personality ?? "", sheet_key: a.object_key,
+      voice: { describe: c.voice?.describe ?? `${genre.voice}${part?.voice?.length ? `; ${part.voice.join("; ")}` : ""}`, ...(c.voice?.key ? { sample_key: c.voice.key } : {}), ...(own.en ? { en: own.en } : {}), ...(own.ja ? { ja: own.ja } : {}) } };
+  });
+  const placeIds = new Set(outline.scenes.map((x) => x.place_id));
+  // a place's look: the newest painted view of it, else the newest look a film painted of it
+  const views = ((await sb.from("studio_jobs").select("id,status,options,outputs,created_at").eq("user_id", u).eq("options->anime_paint->>show_id", show.id).eq("status", "done").order("created_at", { ascending: false }).limit(60)).data ?? []) as any[];
+  const lookOf = (pid: string): string | null => {
+    const v = views.find((j) => j.options?.anime_paint?.kind === "view" && j.options?.anime_paint?.place_id === pid)?.outputs?.[0]?.key;
+    if (v) return v;
+    for (const j of jobs) if (j.status === "done") { const o = (j.outputs ?? []).find((x: any) => x?.look && x?.place_id === pid && x?.key); if (o) return o.key; }
+    return null;
+  };
+  const places = s.places.filter((p) => placeIds.has(p.id)).map((p) => { const look = lookOf(p.id); return { id: p.id, name: p.name, describe: p.describe, layout: p.layout, ...((p as any).set ? { set: (p as any).set } : {}), ...(look ? { look_key: look } : {}) }; });
+  const kind = kindOf(ep);
+  return { show_id: show.id, episode_id: ep.id, number: ep.number, title: ep.title, genre: genre.name, genre_id: genre.id, mode: ep.mode, tier: ep.tier,
+    shape: (ep.aspect ?? (kind === "short" ? "9:16" : "16:9")) as "16:9" | "9:16", language: ep.language === "en" ? "en" : "ja", kind, seconds: Number(ep.seconds ?? outline.seconds),
+    cast, places, scenes: outline.scenes, narrator };
+}
+
+/** The price and request of making a film: `{ show_id, episode_id }`. Refused before any charge when the plan does not
+ *  make it, the film is already being made or made, or its pictures are missing. */
+export async function quoteAnimeEpisode(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env; plan?: PlanId | null }) {
+  const env = o.env ?? process.env;
+  if (!animeEnabled(env) || (!animeOpen(env) && !o.admin)) throw new ShortsError("anime_unknown", "Anime Studio is not open yet", 404);
+  const show = fillParts(await readShow(sb, u, raw?.show_id, "anime")), ep = await readEpisode(sb, u, show, raw?.episode_id);
+  if (!["outline", "failed"].includes(ep.state)) throw new ShortsError("episode_made", "This film is already made. Open it to watch it.", 409);
+  const jobs = await filmJobs(sb, u, show.id);
+  if (jobs.some((j) => LIVE.includes(j.status) && j.options?.anime_episode?.episode_id === ep.id)) throw new ShortsError("episode_making", "This film is being made already. You can leave the page; it carries on.", 409);
+  const kind = kindOf(ep), plan = o.plan !== undefined ? o.plan : await planOf(sb, u);
+  if (kind === "episode" && plan) { const ok = animeEpisodeAllowed(plan, ep.mode, Number(ep.minutes)); if ("needs" in ok) throw new ShortsError("episode_plan", ok.why, 403); }
+  const input = await filmInput(sb, u, show, ep, jobs);
+  const floor = creditValueFloor(plans), credits = filmCredits(kind, ep.mode, ep.tier, ep.minutes, ep.seconds ?? null, floor);
+  const usd = Math.round(animeMinuteUsd(ep.mode, ep.tier) * (input.seconds / 60) * 100) / 100;
+  const what = kind === "short" ? `a ${input.seconds} s short` : `episode ${ep.number}, ${ep.minutes} min`;
+  return { tool: "kage_motion" as const, credits,
+    options: { anime_episode: input, look_title: `${ep.title} · ${show.name}`, usd, cost_usd: usd, priced_by: "table" as const },
+    summary: `${show.name}: ${what} · ${input.language === "ja" ? "Japanese, English subtitles" : "English dub"} · ${ep.tier === "best" ? "1080p best" : "standard"} · not charged if it cannot be made` };
+}
+
+/** A film as the page gets it: the row, and its state read from its newest job. A state that changed is written back
+ *  once (best effort), so the row stays right for lists and ordering. */
+export async function filmsOf(sb: SupabaseClient, u: string, show: Show) {
+  const [rows, jobs] = await Promise.all([
+    sb.from("studio_episodes").select("*").eq("show_id", show.id).eq("user_id", u).neq("state", "removed").order("number", { ascending: true }),
+    filmJobs(sb, u, show.id)]);
+  if (rows.error) throw rows.error;
+  const sign = async (k?: string | null) => (k ? (await sb.storage.from("studio-outputs").createSignedUrl(k, 7200)).data?.signedUrl ?? null : null);
+  return Promise.all(((rows.data ?? []) as EpisodeRow[]).map(async (e) => {
+    const job = jobs.find((j) => j.options?.anime_episode?.episode_id === e.id) ?? null;
+    const state = !job ? (e.state === "making" ? "outline" : e.state) : LIVE.includes(job.status) ? "making" : job.status === "done" ? "ready" : e.state === "ready" ? "ready" : "failed";
+    if (state !== e.state && ["outline", "making", "ready", "failed"].includes(state)) void sb.from("studio_episodes").update({ state, ...(state === "ready" && job ? { credits_charged: Number(job.credits_charged ?? 0) } : {}), updated_at: new Date().toISOString() }).eq("id", e.id).eq("user_id", u).then(() => undefined, () => undefined);
+    const outs = (job?.status === "done" ? job.outputs ?? [] : []) as any[];
+    const film = outs.find((x) => x?.kind === "video"), subs = outs.find((x) => x?.kind === "file");
+    return { id: e.id, number: e.number, kind: kindOf(e), title: e.title, logline: e.logline, mode: e.mode, minutes: e.minutes, seconds: e.seconds ?? e.outline?.seconds ?? null,
+      aspect: e.aspect ?? (kindOf(e) === "short" ? "9:16" : "16:9"), language: e.language === "en" ? "en" : "ja", tier: e.tier, state, credits_quoted: e.credits_quoted,
+      outline: e.outline, created_at: e.created_at,
+      job: job ? { id: job.id, status: job.status, note: job.progress?.note ?? null, error: job.status === "failed" ? "It could not be made. Nothing was charged." : null } : null,
+      film: film ? { url: await sign(film.key), poster: await sign(film.poster_key), seconds: film.duration ?? null, width: film.width ?? null, height: film.height ?? null } : null,
+      subtitles: subs ? await sign(subs.key) : null };
+  }));
+}

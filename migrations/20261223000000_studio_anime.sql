@@ -1,4 +1,5 @@
--- Anime Studio (docs/anime/PLAN.md section 4, approved by the owner Dec 15 2026). NOT APPLIED: runs only after the
+-- Anime Studio (docs/anime/PLAN.md section 4, approved by the owner Dec 15 2026; shorts and language added Dec 16,
+-- docs/anime/BUILD.md). NOT APPLIED: runs only after the
 -- owner's yes on this exact SQL.
 -- Additive only: one new column with a default (every existing show stays a Cartoon show) and one new table. Nothing
 -- that exists is read differently by today's code; no function is touched. The backend reads shows without the
@@ -21,7 +22,13 @@ CREATE TABLE IF NOT EXISTS public.studio_episodes (
   title text NOT NULL DEFAULT '' CHECK (char_length(title) <= 120),
   logline text NOT NULL DEFAULT '' CHECK (char_length(logline) <= 600),
   mode text NOT NULL CHECK (mode IN ('narrated', 'acted')),
-  minutes integer NOT NULL CHECK (minutes IN (3, 5, 10)),
+  -- an episode (16:9, 3/5/10 minutes) or a short (9:16, 15/30/60 seconds), added Dec 16 2026 (docs/anime/BUILD.md)
+  kind text NOT NULL DEFAULT 'episode' CHECK (kind IN ('episode', 'short')),
+  minutes integer CHECK (minutes IN (3, 5, 10)),
+  seconds integer CHECK (seconds > 0 AND seconds <= 900),
+  aspect text NOT NULL DEFAULT '16:9' CHECK (aspect IN ('16:9', '9:16')),
+  -- Japanese voices with English subtitles, or the English dub (owner, Dec 16 2026: both offered)
+  language text NOT NULL DEFAULT 'ja' CHECK (language IN ('ja', 'en')),
   tier text NOT NULL DEFAULT 'standard' CHECK (tier IN ('standard', 'best')),
   -- the outline the writer made: beats, cliffhanger, "previously on", the scenes and their shots
   outline jsonb NOT NULL DEFAULT '{}'::jsonb,
@@ -32,7 +39,8 @@ CREATE TABLE IF NOT EXISTS public.studio_episodes (
   project_id uuid,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (show_id, number)
+  UNIQUE (show_id, number),
+  CHECK ((kind = 'episode' AND minutes IS NOT NULL) OR (kind = 'short' AND seconds IS NOT NULL))
 );
 CREATE INDEX IF NOT EXISTS studio_episodes_show ON public.studio_episodes (show_id, number) WHERE state <> 'removed';
 CREATE INDEX IF NOT EXISTS studio_episodes_user ON public.studio_episodes (user_id, updated_at DESC);

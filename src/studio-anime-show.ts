@@ -18,7 +18,7 @@ import { randomUUID } from "node:crypto";
 import type { Express } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { CAST_ENDPOINT, CARTOON_LIMITS, addDrawnMember, addOwnMember, episodesOf, makeVoice, memberDescribe, memberName, pickVoice, readShow, showJobs, showName, studioOf, viewShow, writeCast, type Show } from "./studio-cartoon.js";
-import { ANIME_EPISODE_MINUTES, ANIME_GENRES, ANIME_RATING, ANIME_SHORT_SECONDS, animeEnabled, animeEpisodeAllowed, animeEpisodeCredits, animeGenre, animeOpen, screenAnimeText, type AnimeGenre, type AnimeMode, type AnimeTier } from "./studio-anime.js";
+import { ANIME_EPISODE_MINUTES, ANIME_GENRES, ANIME_LANGUAGES, ANIME_RATING, ANIME_SHORT_SECONDS, animeEnabled, animeEpisodeAllowed, animeEpisodeCredits, animeGenre, animeOpen, animeShortCredits, screenAnimeText, type AnimeGenre, type AnimeMode, type AnimeTier } from "./studio-anime.js";
 import { CHARACTER_USD, ShortsError, askModel, type BibleCharacter, type ShortsDeps, type ShowBible } from "./studio-shorts.js";
 import { creditValueFloor, creditsForCost, type PlanLike } from "./studio-pricing.js";
 import type { PlanId } from "./studio.js";
@@ -88,12 +88,12 @@ export async function writeSeries(sb: SupabaseClient, d: ShortsDeps, u: string, 
   const asked = (seriesAsked.get(u) ?? []).filter((t) => now - t < 3600_000);
   if (asked.length >= ANIME_LIMITS.series_per_hour) throw new ShortsError("anime_series_many", "That is a lot of rewrites for one hour. Try again a little later.", 429);
   seriesAsked.set(u, [...asked, now]);
-  const env = d.env ?? process.env;
   const drawn = show.cast.map((c) => `${c.name}: ${c.describe}`);
-  const out = await askModel(d, { model: env.STUDIO_ANIME_DIRECTOR_MODEL || "claude-sonnet-5-5", max_tokens: 8000, system: SERIES_WRITER(genre), output_config: { format: { type: "json_schema", schema: SERIES_SCHEMA } },
-    messages: [{ role: "user", content: [`The person's idea: ${idea}`, show.name && !/^New show/i.test(show.name) ? `The show is called "${show.name}" (keep the name).` : null,
+  // the director: GPT-6.3 Astra (owner, Dec 15 2026), Claude when Astra does not answer (studio-anime-director.ts)
+  const out = await (await import("./studio-anime-director.js")).askDirector(d, { system: SERIES_WRITER(genre), schema: SERIES_SCHEMA as any, max_tokens: 8000, attempt_ms: 150_000,
+    user: [`The person's idea: ${idea}`, show.name && !/^New show/i.test(show.name) ? `The show is called "${show.name}" (keep the name).` : null,
       drawn.length ? `These characters are already drawn and must stay in the cast exactly as they are: ${drawn.join("; ")}.` : null,
-      note ? `What the person wants changed this time: ${note}` : null].filter(Boolean).join("\n\n") }] }, "anime_series", u, { attempt_ms: 150_000 });
+      note ? `What the person wants changed this time: ${note}` : null].filter(Boolean).join("\n\n") }, "anime_series", u);
   const made = seriesFrom(out, genre, idea, show.bible ?? null, now);
   if (!made) throw new ShortsError("anime_series_failed", "The series did not come out right. Try again, or say a little more about your idea.", 502, true);
   const name = show.name && !/^New show/i.test(show.name) ? show.name : showName(made.title);
@@ -157,14 +157,23 @@ export function animeEpisodeOptions(plan: PlanId | null, floor: number) {
   }
   return out;
 }
+/** Short prices (every plan makes shorts; a person without a plan gets the usual subscribe prompt when making). */
+export function animeShortOptions(floor: number) {
+  const out: Array<{ mode: AnimeMode; seconds: number; tier: AnimeTier; credits: number }> = [];
+  for (const mode of ["narrated", "acted"] as AnimeMode[]) for (const seconds of ANIME_SHORT_SECONDS) for (const tier of ["standard", "best"] as AnimeTier[]) out.push({ mode, seconds, tier, credits: animeShortCredits(mode, tier, seconds, floor) });
+  return out;
+}
 export function animeConfig(plan: PlanId | null, floor: number) {
-  return { genres: ANIME_GENRES.map(({ id, name, line }) => ({ id, name, line })), episode_minutes: ANIME_EPISODE_MINUTES, short_seconds: ANIME_SHORT_SECONDS,
-    episodes: animeEpisodeOptions(plan, floor), limits: { idea_min: ANIME_LIMITS.idea_min, idea_max: ANIME_LIMITS.idea_max, cast_max: CARTOON_LIMITS.cast_max, shows_max: CARTOON_LIMITS.shows_max } };
+  return { genres: ANIME_GENRES.map(({ id, name, jp, line }) => ({ id, name, jp, line })), episode_minutes: ANIME_EPISODE_MINUTES, short_seconds: ANIME_SHORT_SECONDS,
+    episodes: animeEpisodeOptions(plan, floor), shorts: animeShortOptions(floor), languages: ANIME_LANGUAGES, default_language: "ja" as const, plan,
+    limits: { idea_min: ANIME_LIMITS.idea_min, idea_max: ANIME_LIMITS.idea_max, cast_max: CARTOON_LIMITS.cast_max, shows_max: CARTOON_LIMITS.shows_max, note_max: 400 } };
 }
 async function viewAnime(sb: SupabaseClient, show: Show) {
-  const v = await viewShow(sb, show, await showJobs(sb, show.user_id, [show.id]));
+  const [v, films] = await Promise.all([viewShow(sb, show, await showJobs(sb, show.user_id, [show.id])), (await import("./studio-anime-order.js")).filmsOf(sb, show.user_id, show).catch(() => [])]);
   const s = seriesOf(show);
-  return { ...v, series: s ? { genre: s.genre, idea: s.idea, arc: s.arc, places: s.places, proposed: s.proposed.map(({ part: _p, ...p }) => ({ ...p, drawn: show.cast.some((c) => c.name.toLowerCase() === p.name.toLowerCase()) })) } : null };
+  return { ...v, bible: show.bible ? { logline: show.bible.logline, world: show.bible.world, rules: show.bible.rules, tone: show.bible.tone } : null,
+    series: s ? { genre: s.genre, idea: s.idea, arc: s.arc, places: s.places.map(({ set, ...p }: any) => ({ ...p, built: !!set })), proposed: s.proposed.map(({ part: _p, ...p }) => ({ ...p, drawn: show.cast.some((c) => c.name.toLowerCase() === p.name.toLowerCase()) })) } : null,
+    films };
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -290,16 +299,30 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
   });
   app.post("/api/studio/anime/shows/:id/episodes", async (req: any, res: any) => {
     const u = await gate(req, res); if (!u) return;
-    try { const sb = sbFn(), show = fillParts(await readShow(sb, u, req.params.id, "anime")); const ep = await (await import("./studio-anime-episode.js")).writeEpisode(sb, d(), u, show, await planOf(sb, u), req.body ?? {}, await floor()); res.status(201).json({ episode: ep }); }
+    try { const sb = sbFn(), show = fillParts(await readShow(sb, u, req.params.id, "anime")); const ep = await (await import("./studio-anime-episode.js")).writeEpisode(sb, d(), u, show, await planOf(sb, u), req.body ?? {}, await floor()); res.status(201).json({ episode: ep, show: await viewAnime(sb, show) }); }
     catch (e) { fail(res, e, "episode"); }
   });
   app.delete("/api/studio/anime/shows/:id/episodes/:episode", async (req: any, res: any) => {
     const u = await gate(req, res); if (!u) return;
     try {
       const sb = sbFn(), show = await readShow(sb, u, req.params.id, "anime");
-      const up = await sb.from("studio_episodes").update({ state: "removed", updated_at: new Date().toISOString() }).eq("id", String(req.params.episode)).eq("show_id", show.id).eq("user_id", u).eq("state", "outline");
+      // a storyboard not made yet, or a film that failed (refunded), can be thrown away; a made film stays
+      const up = await sb.from("studio_episodes").update({ state: "removed", updated_at: new Date().toISOString() }).eq("id", String(req.params.episode)).eq("show_id", show.id).eq("user_id", u).in("state", ["outline", "failed"]);
       if (up.error) throw up.error; res.json({ ok: true });
     } catch (e) { fail(res, e, "episode out"); }
+  });
+  // the storyboard changed before making (free): a shot's action, narration or line, or shots taken out
+  app.patch("/api/studio/anime/shows/:id/episodes/:episode", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try {
+      const sb = sbFn(), show = await readShow(sb, u, req.params.id, "anime"), order = await import("./studio-anime-order.js"), ep = await order.readEpisode(sb, u, show, req.params.episode);
+      if (!["outline", "failed"].includes(ep.state)) throw new ShortsError("episode_made", "This film is made or being made; its storyboard can no longer change.", 409);
+      const outline = (await import("./studio-anime-episode.js")).editOutline(ep.outline, req.body ?? {});
+      const title = req.body?.title != null ? words(req.body.title, 120) : ep.title;
+      const refused = screenAnimeText(title); if (refused) throw new ShortsError("anime_refused", refused, 422);
+      const up = await sb.from("studio_episodes").update({ outline: { ...outline, title }, title, updated_at: new Date().toISOString() }).eq("id", ep.id).eq("user_id", u); if (up.error) throw up.error;
+      res.json({ show: await viewAnime(sb, show) });
+    } catch (e) { fail(res, e, "storyboard"); }
   });
 
   app.post("/api/studio/anime/shows/:id/cast/:member/voice/pick", async (req: any, res: any) => {

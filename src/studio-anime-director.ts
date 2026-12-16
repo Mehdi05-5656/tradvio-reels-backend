@@ -1,0 +1,59 @@
+// Anime Studio's director: GPT-6.3 Astra (owner, Dec 15 2026: "we will go with astra ... yes we will stick with astra
+// for this"), reached through our fal account's OpenRouter route, as in the R&D (anime-rnd/ears/hear.py,
+// energy1/director.py). It writes the series and every episode's shot table. Claude Sonnet is the fallback when Astra
+// does not answer or answers something unreadable, so a person never waits on one supplier.
+//   STUDIO_ANIME_DIRECTOR = "astra" (default) | "claude"
+//   STUDIO_ANIME_DIRECTOR_MODEL = the Claude fallback (default claude-sonnet-5-5)
+// Each Astra answer's cost is logged the way Claude's are ([cost] lines read by the cost ledger).
+import { ShortsError, askModel, type ShortsDeps } from "./studio-shorts.js";
+import { recordCost } from "./studio-costs.js";
+
+export const ASTRA_MODEL = "openai/gpt-6.3-astra";
+export const ASTRA_URL = "https://fal.run/openrouter/router/openai/v1/chat/completions";
+export type DirectorAsk = { system: string; user: string; schema: Record<string, any>; max_tokens: number; attempt_ms?: number };
+
+/** Astra's request body: the system and the person's part, the answer held to the schema. */
+export function astraBody(a: DirectorAsk) {
+  return { model: ASTRA_MODEL, max_tokens: a.max_tokens, temperature: 0.7,
+    messages: [{ role: "system", content: a.system }, { role: "user", content: a.user }],
+    response_format: { type: "json_schema", json_schema: { name: "answer", strict: true, schema: a.schema } } };
+}
+/** The answer's JSON, or null when there is none (an empty or cut-off answer counts as no answer: R&D, Dec 16 2026, a
+ *  check call returned content None and must never count as a pass). */
+export function astraAnswer(body: any): any | null {
+  const text = body?.choices?.[0]?.message?.content;
+  if (typeof text !== "string" || !text.trim()) return null;
+  try { return JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, "")); } catch { return null; }
+}
+
+/** The director's answer, from Astra, else from Claude. `feature` names it in the cost log. */
+export async function askDirector(d: ShortsDeps, a: DirectorAsk, feature: string, user: string | null): Promise<any> {
+  const env = d.env ?? process.env, log = d.log ?? ((s: string) => console.log(s));
+  const useAstra = String(env.STUDIO_ANIME_DIRECTOR ?? "astra").toLowerCase() !== "claude" && !!env.FAL_KEY;
+  if (useAstra) {
+    for (let n = 1; n <= 2; n++) {
+      try {
+        const r = await (d.fetch ?? fetch)(ASTRA_URL, { method: "POST", redirect: "error", signal: AbortSignal.timeout(a.attempt_ms ?? 240_000),
+          headers: { authorization: `Key ${String(env.FAL_KEY).trim()}`, "content-type": "application/json" }, body: JSON.stringify(astraBody(a)) });
+        const body: any = r.ok ? await r.json() : null;
+        const usd = Number(body?.usage?.cost);
+        if (body) {
+          const cost = Number.isFinite(usd) ? usd : 0, props = { model: ASTRA_MODEL, input: body?.usage?.prompt_tokens ?? null, output: body?.usage?.completion_tokens ?? null, reported: Number.isFinite(usd) };
+          log(`[cost] astra ${JSON.stringify({ feature, ...props, usd: Math.round(cost * 10000) / 10000 })}`);
+          recordCost({ user_id: user ?? null, tool: "anime", provider: "fal", product: "openrouter/openai/gpt-6.3-astra", source: feature, units: { input_tokens: Number(props.input) || 0, output_tokens: Number(props.output) || 0, calls: 1 }, usd: cost, basis: props.reported ? "metered" : "estimated", note: props.reported ? null : "the route reported no cost" });
+        }
+        const out = astraAnswer(body);
+        if (out) return out;
+        log(`[anime] director answer lost ${JSON.stringify({ feature, attempt: n, status: r.status })}`);
+      } catch (e: any) { log(`[anime] director answer lost ${JSON.stringify({ feature, attempt: n, error: String(e?.message ?? e).slice(0, 120) })}`); }
+    }
+    log(`[anime] director falls back to Claude ${JSON.stringify({ feature })}`);
+  }
+  try {
+    return await askModel(d, { model: env.STUDIO_ANIME_DIRECTOR_MODEL || "claude-sonnet-5-5", max_tokens: a.max_tokens, system: a.system, output_config: { format: { type: "json_schema", schema: a.schema } },
+      messages: [{ role: "user", content: a.user }] }, feature, user, { attempt_ms: a.attempt_ms ?? 240_000 });
+  } catch (e) {
+    if (e instanceof ShortsError) throw e;
+    throw new ShortsError("anime_director_busy", "The director is busy right now. Try again in a minute; nothing was charged.", 503, true);
+  }
+}

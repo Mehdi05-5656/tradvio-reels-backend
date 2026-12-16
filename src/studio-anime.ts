@@ -17,27 +17,27 @@ import type { PlanId } from "./studio.js";
 type Env = Record<string, string | undefined>;
 const on = (v: unknown) => /^(1|true|yes|on|open)$/i.test(String(v ?? ""));
 export const animeEnabled = (env: Env = process.env) => on(env.STUDIO_ANIME_ENABLED) && !!env.HIGGSFIELD_API_KEY && !!env.ANTHROPIC_API_KEY;
-/** Open to everyone with a plan. Until then only Studio admins. */
+/** Open to everyone (making needs a plan: the usual subscribe prompt). Until then only Studio admins. */
 export const animeOpen = (env: Env = process.env) => animeEnabled(env) && on(env.STUDIO_ANIME_OPEN);
 
 // ---------------------------------------------------------------------------------------------------
 // Genres (owner, Dec 14 2026: shonen action, isekai, slice-of-life, romance-comedy)
 // ---------------------------------------------------------------------------------------------------
 export type AnimeGenreId = "shonen_action" | "isekai" | "slice_of_life" | "romance_comedy";
-export type AnimeGenre = { id: AnimeGenreId; name: string; /** one line for the page */ line: string;
+export type AnimeGenre = { id: AnimeGenreId; name: string; /** its name in Japanese, shown beside the English (owner, Dec 16: "give it a Japanese vibe") */ jp: string; /** one line for the page */ line: string;
   /** what the writer is told the show is */ recipe: string; /** how a character's voice is described to the voice designer */ voice: string;
   /** romance-comedy also takes the comedy rules (docs/anime/STATE.md section 3) */ comedy: boolean };
 export const ANIME_GENRES: AnimeGenre[] = [
-  { id: "shonen_action", name: "Shonen action", line: "A hero who will not quit, a rival, a power that grows, a fight that matters.",
+  { id: "shonen_action", name: "Shonen action", jp: "少年バトル", line: "A hero who will not quit, a rival, a power that grows, a fight that matters.",
     recipe: "Shonen action in hand-drawn TV anime: a determined hero with a clear goal, a rival or enemy who is stronger at first, a power or technique with a name and a cost, training and setbacks, and fights where the hero wins by growing, not by luck. Stare-downs, dashes, clashes, impact frames. Every episode ends on a hook: a new enemy, a secret, a promise.",
     voice: "an anime hero, rival or mentor voice: young, clear and determined, with real force when shouting a technique", comedy: false },
-  { id: "isekai", name: "Isekai", line: "Someone ordinary wakes up in another world, with rules to learn and one strange advantage.",
+  { id: "isekai", name: "Isekai", jp: "異世界", line: "Someone ordinary wakes up in another world, with rules to learn and one strange advantage.",
     recipe: "Isekai in hand-drawn TV anime: an ordinary person arrives in another world with its own rules (magic, levels, guilds or kingdoms), one unusual advantage and one real weakness. Each episode reveals a rule of the world, tests the advantage and raises the stakes. The narrator is often the hero, speaking to us in the first person.",
     voice: "an anime isekai voice: an ordinary person speaking to us in the first person, curious and a little sarcastic, steady when it matters", comedy: false },
-  { id: "slice_of_life", name: "Slice of life", line: "Small days that matter: a shop, a school, a friendship, a change.",
+  { id: "slice_of_life", name: "Slice of life", jp: "日常", line: "Small days that matter: a shop, a school, a friendship, a change.",
     recipe: "Slice of life in hand-drawn TV anime: everyday places (a shop, a school, a station, a rooftop), small goals and quiet feelings, the seasons and food drawn with care. Conflict is gentle and personal; every episode changes one relationship a little and ends on a warm or bittersweet image.",
     voice: "a warm slice-of-life anime voice: natural, unhurried and kind", comedy: false },
-  { id: "romance_comedy", name: "Romance comedy", line: "Two people who should not get along, and everything that goes wrong on the way.",
+  { id: "romance_comedy", name: "Romance comedy", jp: "ラブコメ", line: "Two people who should not get along, and everything that goes wrong on the way.",
     recipe: "Romance comedy in hand-drawn TV anime: two leads with opposite characters thrown together by a situation, misunderstandings, rivals in love and friends who meddle, quick reactions and comic chibi moments, and one honest beat each episode that moves them closer. Nothing sexual; affection is shown by blushes, near-misses and what is left unsaid.",
     voice: "a lively romance-comedy anime voice: quick, expressive and easily flustered", comedy: true },
 ];
@@ -109,26 +109,52 @@ export function animeEpisodeAllowed(plan: PlanId | null | undefined, mode: Anime
   return { ok: false, needs: "creator", why: "Episodes come with Creator or Studio. Starter makes shorts." };
 }
 
-/** Our list prices per unit, measured Dec 15 2026 (docs/anime/BAKEOFF.md 3b; anime-rnd/price2.py). */
+/** Our list prices per unit. Engine prices measured Dec 15 2026 (docs/anime/BAKEOFF.md 3b); the method and its checks
+ *  measured Dec 16 2026 (docs/anime/RND_REFILM2.md: takes of 4-8 s from checked start pictures, a drift check on every
+ *  take, voices per language, efforts). */
 export const ANIME_RATES = {
   /** Kling 4.5 Preview 480p draft, per second (Higgsfield) */ draft: 0.049,
   /** Kling 4.5 Preview finalize-draft at 1080p, per second */ finalize: 0.197,
   /** ByteDance video upscaler, per second (fal) */ upscale: 0.0072,
-  /** drafts made per take kept (assumed; the biggest lever on price) */ retake: 1.3,
-  /** Seedream 5.5 picture: keyframes and stills (fal, flat) */ picture: 0.03,
-  /** GPT Image 2.6 manga page, one per minute (token-billed; estimate) */ page: 0.2,
-  /** seconds of still screen one picture covers (two crops or moves) */ still_seconds: 3.5,
-  /** narration per minute; character lines plus re-voice per minute when acted */ narration: 0.19, acted_voice: 0.54,
-  /** writing per minute */ writing: 0.1,
+  /** draft seconds made per second kept: one retake when the drift check fails (re-film 2: 1.16 without the test take) */ retake: 1.3,
+  /** Seedream 5.5 picture (fal, flat): start pictures and place looks */ picture: 0.03,
+  /** seconds of film one start picture covers (a take is 4-8 s) */ take_seconds: 6,
+  /** the vision check of a start picture (gemini-4-hydrogen, measured ~$0.01) */ picture_check: 0.012,
+  /** the drift check of a take's frames, per second of film (measured ~$0.06 a call of 12 frames at 1 a second) */ drift_check: 0.006,
+  /** voices per minute: narration, or the characters' lines, efforts and cries in their own voices, the engine's
+   *  speech taken out (demucs) */ narration: 0.25, acted_voice: 0.6,
+  /** the director (Astra) and the translation, per minute */ writing: 0.15,
+  /** a first voice for each character in a new language, once per show, spread over the episode */ voice_design: 0.05,
 };
 /** Our cost of one finished minute. */
 export function animeMinuteUsd(mode: AnimeMode, tier: AnimeTier, motion = ANIME_MOTION_PER_MIN[mode]): number {
-  const r = ANIME_RATES, still = 60 - motion;
-  const base = r.draft * r.retake * motion + (motion / 10) * r.retake * r.picture + (still / r.still_seconds) * r.retake * r.picture
-    + r.page + (mode === "acted" ? r.acted_voice : r.narration) + r.writing;
+  const r = ANIME_RATES;
+  const takes = motion / r.take_seconds;
+  const base = r.draft * r.retake * motion + takes * r.retake * (r.picture + r.picture_check) + r.drift_check * motion * r.retake
+    + (mode === "acted" ? r.acted_voice : r.narration) + r.writing + r.voice_design;
   return base + (tier === "best" ? r.finalize : r.upscale) * motion;
 }
 /** The episode price in credits at the 50 % floor, quoted before anything is charged. */
 export function animeEpisodeCredits(mode: AnimeMode, tier: AnimeTier, minutes: number, floor: number): number {
   return creditsForCost(animeMinuteUsd(mode, tier) * minutes, floor, 0.5);
 }
+/** A short (9:16, 15/30/60 s): the same method for its seconds, plus its own writing and a minimum of one look and one
+ *  voice design (a short is often a show's first film). */
+export function animeShortCredits(mode: AnimeMode, tier: AnimeTier, seconds: number, floor: number): number {
+  return creditsForCost(animeMinuteUsd(mode, tier) * (seconds / 60) + ANIME_RATES.picture * 2 + 0.05, floor, 0.5);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Languages (owner, Dec 16 2026: "they both feel right, and we should offer both ... users will be able to choose
+// between the two"). Japanese voices with subtitles is classic anime (docs/anime/RND_VOICES_TEST.md: the "accent" is
+// the Japanese language); the English dub has its own voices and noises. Chosen per film.
+// ---------------------------------------------------------------------------------------------------
+export type AnimeLanguage = "ja" | "en";
+export const ANIME_LANGUAGES: Array<{ id: AnimeLanguage; name: string; native: string; line: string }> = [
+  { id: "ja", name: "Japanese", native: "日本語", line: "Japanese voices, English subtitles. Classic anime." },
+  { id: "en", name: "English dub", native: "英語吹替", line: "English voices, no subtitles." },
+];
+export const animeLanguage = (v: unknown): AnimeLanguage => (v === "en" ? "en" : "ja");
+/** The two shapes: episodes are wide for YouTube; shorts are upright for TikTok, Reels and YouTube Shorts. */
+export type AnimeKind = "episode" | "short";
+export const ANIME_SHAPE: Record<AnimeKind, "16:9" | "9:16"> = { episode: "16:9", short: "9:16" };

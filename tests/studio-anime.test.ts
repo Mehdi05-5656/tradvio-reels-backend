@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ANIME_GENRES, ANIME_RATING, animeEnabled, animeEpisodeAllowed, animeEpisodeCredits, animeGenre, animeMinuteUsd, animeOpen, screenAnimeText } from "../src/studio-anime.js";
+import { ANIME_GENRES, ANIME_RATING, animeEnabled, animeEpisodeAllowed, animeEpisodeCredits, animeGenre, animeMinuteUsd, animeOpen, screenAnimeText, animeShortCredits } from "../src/studio-anime.js";
 import { forgetBibleColumn, readShow, studioOf } from "../src/studio-cartoon.js";
 
 const KEYS = { HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a" };
@@ -47,17 +47,20 @@ test("anime plan rule: Starter makes shorts only; every episode needs Creator or
   assert.equal(animeEpisodeAllowed(null, "narrated", 3).ok, false);
 });
 
-test("anime price: the price round's rates, fully animated (60 s a minute), at the Studio-annual floor", () => {
-  // the price round's mixes still price the same with their motion given (BAKEOFF.md 3b)
-  assert.equal(Number(animeMinuteUsd("narrated", "standard", 21).toFixed(2)), 2.5);
-  assert.equal(Number(animeMinuteUsd("acted", "best", 36).toFixed(2)), 10.63);
-  // fully animated (owner, Dec 15: "no stillness ever")
-  assert.equal(animeEpisodeCredits("narrated", "standard", 3, FLOOR), 1857);
-  assert.equal(animeEpisodeCredits("narrated", "standard", 5, FLOOR), 3094);
-  assert.equal(animeEpisodeCredits("narrated", "standard", 10, FLOOR), 6188);
-  assert.equal(animeEpisodeCredits("acted", "standard", 3, FLOOR), 1987);
-  assert.equal(animeEpisodeCredits("narrated", "best", 3, FLOOR), 6103);
+test("anime price: the measured method (takes of 4-8 s, checks, voices per language) at the Studio-annual floor", () => {
+  // Dec 16 2026 (docs/anime/RND_REFILM2.md): about $17 a finished minute at 1080p best, about $6 standard
+  assert.equal(Number(animeMinuteUsd("narrated", "standard").toFixed(2)), 5.72);
+  assert.equal(Number(animeMinuteUsd("acted", "best").toFixed(2)), 17.46);
+  assert.equal(animeEpisodeCredits("narrated", "standard", 3, FLOOR), 2133);
+  assert.equal(animeEpisodeCredits("narrated", "standard", 5, FLOOR), 3554);
+  assert.equal(animeEpisodeCredits("narrated", "standard", 10, FLOOR), 7108);
+  assert.equal(animeEpisodeCredits("acted", "standard", 3, FLOOR), 2263);
+  assert.equal(animeEpisodeCredits("narrated", "best", 3, FLOOR), 6379);
+  assert.deepEqual([15, 30, 60].map((x) => animeShortCredits("acted", "standard", x, FLOOR)), [203, 391, 768]);
   assert.ok(animeEpisodeCredits("narrated", "standard", 3, FLOOR) > 1000, "no episode fits Starter's 1,000 credits: Starter makes shorts");
+  assert.ok(animeShortCredits("acted", "standard", 30, FLOOR) < 1000, "a 30 s short fits Starter");
+  // at the 50 % floor: the price covers twice our cost
+  assert.ok(animeEpisodeCredits("acted", "best", 10, FLOOR) * FLOOR >= animeMinuteUsd("acted", "best") * 10 * 2 - 0.05);
 });
 
 // Cartoon keeps out Anime shows, and still works on a database without the studio column.
