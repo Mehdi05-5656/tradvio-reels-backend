@@ -47,10 +47,10 @@ test("listing a page: the right endpoint per platform, counted per day, a privat
   await listProfilePage(sb, deps, "u1", { url: "https://www.tiktok.com/@core_live", cursor: "171" }).catch(() => undefined);
   assert.match(calls[1], /max_cursor=171$/);
   await assert.rejects(listProfilePage(sb, deps, "u1", { url: "https://instagram.com/someone" }), (e: any) => e.code === "profile_private");
-  assert.match(calls[2], /\/v1\/instagram\/user\/reels\?handle=someone$/, "Instagram is read from its Reels list");
+  assert.match(calls[2], /\/v1\/instagram\/user\/reels\?handle=someone&trim=false$/, "Instagram is read from its Reels list, untrimmed");
   assert.match(calls[3], /\/v2\/instagram\/user\/posts\?handle=someone$/, "an empty Reels list looks at the profile once, to tell a private account apart");
   await listProfilePage(sb, deps, "u1", { url: "https://instagram.com/someone", cursor: "QVFE+abc/x==" }).catch(() => undefined);
-  assert.match(calls[4], /\/v1\/instagram\/user\/reels\?handle=someone&max_id=QVFE%2Babc%2Fx%3D%3D$/, "the Reels cursor (base64) is passed on, encoded");
+  assert.match(calls[4], /\/v1\/instagram\/user\/reels\?handle=someone&trim=false&max_id=QVFE%2Babc%2Fx%3D%3D$/, "the Reels cursor (base64) is passed on, encoded");
   count = PROFILE_LIMITS.pages_per_day;
   await assert.rejects(listProfilePage(sb, deps, "u1", { url: "https://www.tiktok.com/@core_live" }), (e: any) => e.code === "profile_rate_limited");
   await assert.rejects(listProfilePage(sb, { env: {}, fetch: f }, "u1", { url: "https://www.tiktok.com/@core_live" }), (e: any) => e.code === "import_unavailable");

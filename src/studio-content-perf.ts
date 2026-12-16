@@ -17,7 +17,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { OVERHEAD } from "./studio-pricing.js";
 import { recordEvent } from "./studio-events.js";
 import { noteScrapeCreators } from "./vendor-alerts.js";
-import { parseInstagramPosts, parseTikTokPosts, parseYouTubeShorts, tiktokVideosPath, type PerfPost } from "./studio-performance.js";
+import { parseInstagramPosts, parseTikTokPosts, parseYouTubeShorts, tiktokVideosPath, instagramReelsPath, type PerfPost } from "./studio-performance.js";
 import { accountThemes, summarizeSales, type BuyerInfo, type CreatorPayRow, type SaleRow, type SalesSummary } from "./studio-content-sales.js";
 
 export const PLATFORMS = ["tiktok", "instagram", "youtube"] as const;
@@ -94,7 +94,7 @@ export async function readVideos(deps: Deps, platform: Platform, handle: string,
       return { posts: parseTikTokPosts(r, handle.replace(/^@/, "")), next: r?.has_more && r?.max_cursor ? String(r.max_cursor) : null };
     }
     if (platform === "instagram") {
-      const r = await scGet(deps, `/v1/instagram/user/reels?handle=${h}${cursor ? `&max_id=${encodeURIComponent(cursor)}` : ""}`);
+      const r = await scGet(deps, instagramReelsPath(h, cursor));
       return { posts: parseInstagramPosts(r), next: r?.paging_info?.more_available && r?.paging_info?.max_id ? String(r.paging_info.max_id) : r?.more_available && r?.next_max_id ? String(r.next_max_id) : null };
     }
     const r = await scGet(deps, `/v1/youtube/channel/shorts?handle=${h}&sort=newest${cursor ? `&continuationToken=${encodeURIComponent(cursor)}` : ""}`);
@@ -167,7 +167,7 @@ export async function pullContent(sb: SupabaseClient, deps: Deps = {}, opts: { f
       const deep = !a.last_deep_at || now - Date.parse(a.last_deep_at) >= DEEP_INTERVAL_MS;
       const posts = await readVideos(deps, a.platform, a.handle, deep ? DEEP_PAGES : HOT_PAGES, { retryEmpty: !!a.latest_posted_at, retryMs: deps.retryMs });
       const tracking = a.tracking_since ?? new Date(now).toISOString();
-      const have = await sb.from("content_videos").select("id,platform_post_id,views,likes,comments,shares,saves,thumb_key").eq("account_id", a.id);
+      const have = await sb.from("content_videos").select("id,platform_post_id,views,likes,comments,shares,saves,thumb_key,posted_at,caption,duration_s").eq("account_id", a.id);
       if (have.error) throw have.error;
       const byId = new Map(((have.data ?? []) as any[]).map((v) => [v.platform_post_id, v]));
       const uniq = [...new Map(posts.map((p) => [p.platform_post_id, p])).values()];
@@ -188,7 +188,16 @@ export async function pullContent(sb: SupabaseClient, deps: Deps = {}, opts: { f
           const snap = await sb.from("content_snapshots").insert({ video_id: ins.data.id, captured_at: new Date(now).toISOString(), ...c });
           if (snap.error) throw snap.error;
           out.videos_new++; out.snapshots++;
-        } else if (!sameCounts(seen, c)) {
+        } else {
+          // a video first read without its date, caption, length or picture (Dec 15 2026: the trimmed Instagram answer) gets them from a later read
+          const fill: Record<string, any> = {};
+          if (!seen.posted_at && p.published_at) fill.posted_at = p.published_at;
+          if (seen.caption == null && p.caption) fill.caption = p.caption.slice(0, 2200);
+          if (seen.duration_s == null && p.duration_s != null) fill.duration_s = p.duration_s;
+          if (!seen.thumb_key && p.thumb_url) { const k = await keepImage(sb, f, p.thumb_url, `content/${a.platform}/${safe(p.platform_post_id)}.jpg`); if (k) fill.thumb_key = k; }
+          if (Object.keys(fill).length) { const up = await sb.from("content_videos").update({ ...fill, updated_at: new Date(now).toISOString() }).eq("id", seen.id); if (up.error) throw up.error; }
+        }
+        if (seen && !sameCounts(seen, c)) {
           const snap = await sb.from("content_snapshots").insert({ video_id: seen.id, captured_at: new Date(now).toISOString(), ...c });
           if (snap.error) throw snap.error;
           const up = await sb.from("content_videos").update({ ...c, latest_at: new Date(now).toISOString(), updated_at: new Date(now).toISOString() }).eq("id", seen.id);
@@ -243,7 +252,7 @@ export type AccountOut = {
   tracking_since: string | null; last_pulled_at: string | null; last_status: string | null; last_error: string | null; followers: number | null; followers_delta: number | null;
   cost_usd_per_video: number | null; cost_usd_per_month: number | null; default_feature: string | null;
   videos: number; videos_pre: number; gain: Gain; median_views: number | null; best_video_id: string | null; engagement: number | null;
-  /** what one of this account's videos gains in a typical day (median over videos tracked 12 h or more, since their first reading); null under 3 such videos */
+  /** what one of this account's new videos gains a day over its first 3 days (median; videos read from within 12 h of posting); null under 3 such videos */
   usual_daily: number | null;
   /** the views its videos had before tracking count (on the day each was posted) */
   count_history: boolean;
@@ -326,7 +335,7 @@ function readingAt(v: VideoRow, snaps: SnapshotRow[], t: number): Counts | null 
 /** A video's counts at an instant, when the account counts its history: nothing before the post, the first reading's
  *  counts from the post until that reading (those views sit on the posting day), the readings after. */
 function readingAtH(v: VideoRow, snaps: SnapshotRow[], t: number, history: boolean): Counts | null {
-  if (!history) return readingAt(v, snaps, t);
+  if (!history || !v.posted_at) return readingAt(v, snaps, t); // no post date: its earlier views have no day to sit on
   const posted = v.posted_at ? Date.parse(v.posted_at) : Date.parse(v.first_seen_at);
   if (t < Math.min(posted, Date.parse(v.first_seen_at))) return { views: 0, likes: 0, comments: 0, shares: 0, saves: 0 };
   if (t < Date.parse(v.first_seen_at)) return { views: v.base_views, likes: v.base_likes, comments: v.base_comments, shares: v.base_shares, saves: v.base_saves };
@@ -450,7 +459,15 @@ export function summarize(input: { accounts: AccountRow[]; videos: VideoRow[]; s
       cost_usd_per_video: a.cost_usd_per_video, cost_usd_per_month: a.cost_usd_per_month, default_feature: a.default_feature,
       videos: own.length, videos_pre: input.videos.filter((v) => v.account_id === a.id && v.pre_tracking && !v.hidden).length, gain,
       median_views: median(own.filter((v) => Date.parse(v.first_seen_at) <= until).map((v) => v.gain.views)), best_video_id: best && best.gain.views > 0 ? best.id : null, engagement: rate(eng, gain.views),
-      usual_daily: (() => { const xs = own.filter((v) => until - Date.parse(v.first_seen_at) >= 12 * HOUR).map((v) => Math.max(0, (v.latest.views ?? 0) - (videoById.get(v.id)?.base_views ?? 0)) / Math.max(0.5, (until - Date.parse(v.first_seen_at)) / DAY)); return xs.length >= 3 ? median(xs) : null; })(),
+      usual_daily: (() => {
+        // what one of its new videos gains a day over its first 3 days (videos read from within 12 h of posting, 24 h or more ago);
+        // the old median over every video tracked was near 0 (old videos barely move), so badges read 600x
+        const xs = own.filter((v) => !v.pre_tracking && v.posted_at && until - Date.parse(v.posted_at) <= 30 * DAY && Date.parse(v.first_seen_at) - Date.parse(v.posted_at) <= 12 * HOUR && until - Date.parse(v.first_seen_at) >= DAY).map((v) => {
+          const src = videoById.get(v.id)!, from = Date.parse(src.first_seen_at), to = Math.min(until, Date.parse(v.posted_at!) + 3 * DAY);
+          return gainBetween(src, snapsBy.get(v.id) ?? [], from, to).views / Math.max(0.5, (to - from) / DAY);
+        });
+        return xs.length >= 3 ? median(xs) : null;
+      })(),
       count_history: !!a.count_history,
       signups_stated: stated.length, signups_link: link.length, paid: payers.length, net_usd: net, conversion: n >= MIN_SIGNUPS ? payers.length / n : null,
       cost_usd: cost, cpm_usd: cost != null && gain.views > 0 ? (cost / gain.views) * 1000 : null, cost_per_signup: cost != null && n > 0 ? cost / n : null, cost_per_paid: cost != null && payers.length > 0 ? cost / payers.length : null,

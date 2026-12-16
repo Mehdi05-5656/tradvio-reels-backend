@@ -258,12 +258,19 @@ test("routes: with the gate off every route answers as if absent, and the sign-u
   } finally { srv.close(); }
 });
 
-test("the account's usual day: median daily gain over videos tracked 12 h or more, the same whatever the range; readings in any order", () => {
-  const vids = [video("1", { first_seen_at: iso(NOW - 4 * DAY), base_views: 0, views: 4000 }), video("2", { first_seen_at: iso(NOW - 2 * DAY), base_views: 0, views: 200 }), video("3", { first_seen_at: iso(NOW - 2 * DAY), base_views: 0, views: 600 }), video("4", { first_seen_at: iso(NOW - HOUR), base_views: 0, views: 9000 })];
-  const snaps = [snap("1", NOW - HOUR, 4000), snap("1", NOW - 4 * DAY, 0), snap("2", NOW - 2 * DAY, 0), snap("2", NOW - HOUR, 200), snap("3", NOW - HOUR, 600), snap("3", NOW - 2 * DAY, 0), snap("4", NOW - HOUR, 0), snap("4", NOW - 10 * 60_000, 9000)];
+test("the account's usual day: what one of its new videos gains a day over its first 3 days, the same whatever the range; readings in any order", () => {
+  const vids = [
+    video("1", { posted_at: iso(NOW - 4 * DAY), first_seen_at: iso(NOW - 4 * DAY), base_views: 0, views: 4000 }),
+    video("2", { posted_at: iso(NOW - 2 * DAY), first_seen_at: iso(NOW - 2 * DAY), base_views: 0, views: 200 }),
+    video("3", { posted_at: iso(NOW - 2 * DAY), first_seen_at: iso(NOW - 2 * DAY), base_views: 0, views: 600 }),
+    video("4", { posted_at: iso(NOW - HOUR), first_seen_at: iso(NOW - HOUR), base_views: 0, views: 9000 }),
+    video("5", { posted_at: iso(NOW - 20 * DAY), first_seen_at: iso(NOW - 4 * DAY), base_views: 5000, views: 5000 }),
+    video("6", { posted_at: iso(NOW - 20 * DAY), first_seen_at: iso(NOW - 4 * DAY), base_views: 7000, views: 7000 }),
+  ];
+  const snaps = [snap("1", NOW - HOUR, 4000), snap("1", NOW - DAY, 3000), snap("1", NOW - 4 * DAY, 0), snap("2", NOW - 2 * DAY, 0), snap("2", NOW - HOUR, 200), snap("3", NOW - HOUR, 600), snap("3", NOW - 2 * DAY, 0), snap("4", NOW - HOUR, 0), snap("4", NOW - 10 * 60_000, 9000)];
   for (const days of [1, 7, null]) {
     const s = summarize({ accounts: [account()], videos: vids, snapshots: snaps, account_snapshots: [], signups: [], range: rangeFor(days, PT, NOW) });
-    assert.equal(s.accounts[0].usual_daily, 300, `days=${days}: videos 1-3 gain 1000, 100 and 300 a day; the hour-old video is left out`);
+    assert.equal(s.accounts[0].usual_daily, 300, `days=${days}: videos 1-3 gain 1000 (3,000 in its first 3 days), 100 and 300 a day; the hour-old video and the two read long after posting (which never move) are left out`);
   }
   const few = summarize({ accounts: [account()], videos: vids.slice(0, 2), snapshots: snaps, account_snapshots: [], signups: [], range: rangeFor(7, PT, NOW) });
   assert.equal(few.accounts[0].usual_daily, null, "under 3 videos there is no usual");
@@ -388,4 +395,27 @@ test("a bad low reading is never a gain: Instagram at a third for two hours, a T
   assert.ok(!s.now.some((x) => x.id === "9"), "and it is not 'moving now'");
   assert.equal(s.kpis.views, p.gain.views + o.gain.views);
   assert.equal(o.gain.views, 0); assert.equal(p.gain.views, 93);
+});
+
+test("Instagram reels are asked untrimmed (Dec 15 2026: the trimmed answer has no date, caption or picture); a later read fills what the first one lacked", async () => {
+  const { instagramReelsPath } = await import("../src/studio-performance.js");
+  assert.equal(instagramReelsPath("alic1ips", null), "/v1/instagram/user/reels?handle=alic1ips&trim=false");
+  assert.equal(instagramReelsPath("x", "QVFE+/="), "/v1/instagram/user/reels?handle=x&trim=false&max_id=QVFE%2B%2F%3D");
+  const tables: Record<string, any[]> = {
+    content_accounts: [{ ...account({ platform: "instagram", handle: "raycrado", last_deep_at: iso(NOW), last_profile_at: iso(NOW) }), id: A2 }],
+    content_videos: [{ ...video("v1", { platform: "instagram", platform_post_id: "IGCODE1", posted_at: null, caption: null, duration_s: null, thumb_key: null, views: 10, base_views: 10 }), account_id: A2 }],
+  };
+  const sb = fakeSb(tables); const net = fakeNet({ IGCODE1: 10 });
+  await pullContent(sb, { env: ENV, fetch: net.f, log: () => {}, now: () => NOW }, { force: true });
+  assert.ok(net.calls.some((c) => c.includes("/v1/instagram/user/reels?handle=raycrado&trim=false")), net.calls.join(" "));
+  const v = tables.content_videos[0];
+  assert.equal(v.posted_at, iso(NOW - DAY)); assert.equal(v.duration_s, 12);
+});
+
+test("a video without a post date never puts its earlier views on the day it was first read, even for an all-time account", () => {
+  const v = video("n", { platform: "instagram", posted_at: null, first_seen_at: iso(NOW - 6 * HOUR), base_views: 1327, views: 1335 });
+  const s = summarize({ accounts: [account({ count_history: true } as any)], videos: [v], snapshots: [snap("n", NOW - 6 * HOUR, 1327), snap("n", NOW - HOUR, 1335)], account_snapshots: [], signups: [], range: rangeFor(1, PT, NOW) });
+  const o = s.videos[0];
+  assert.equal(o.velocity_24h, 8, "1,327 to 1,335, not 1,335");
+  assert.equal(o.gain.views, 8);
 });

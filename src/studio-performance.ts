@@ -35,6 +35,10 @@ const isoSec = (s: any) => (Number(s) > 0 ? new Date(Number(s) * 1000).toISOStri
 export const TIKTOK_REGION = "US";
 export const tiktokVideosPath = (handle: string, cursor: string | null, extra = "") =>
   `/v3/tiktok/profile/videos?handle=${handle}&region=${TIKTOK_REGION}${extra}${cursor ? `&max_cursor=${encodeURIComponent(cursor)}` : ""}`;
+/** The reader's Instagram reels list, since about 09:20 PT Dec 15 2026, answers a trimmed item (no date, no caption, no
+ *  thumbnail) unless asked with trim=false; same credit. Every Instagram reels list goes through this path. */
+export const instagramReelsPath = (handle: string, cursor: string | null) =>
+  `/v1/instagram/user/reels?handle=${handle}&trim=false${cursor ? `&max_id=${encodeURIComponent(cursor)}` : ""}`;
 export function parseTikTokPosts(resp: any, handle: string): PerfPost[] {
   return ((resp?.aweme_list ?? []) as any[]).filter((a) => /^\d{5,30}$/.test(String(a?.aweme_id ?? ""))).map((a) => {
     const s = a.statistics ?? {}, v = a.video ?? {};
@@ -51,7 +55,7 @@ export function parseInstagramPosts(resp: any): PerfPost[] {
   return ((resp?.items ?? []) as any[]).map((x) => x?.media ?? x).filter((it) => /^[A-Za-z0-9_-]{5,64}$/.test(String(it?.code ?? "")) && (it.product_type === "clips" || it.media_type === 2)).map((it) => ({
     platform: "instagram" as const, platform_post_id: String(it.code), url: `https://www.instagram.com/reel/${it.code}/`,
     caption: typeof it.caption === "object" && it.caption ? it.caption.text ?? null : it.caption ?? null, published_at: isoSec(it.taken_at),
-    duration_s: num(it.video_duration), thumb_url: it.image_versions2?.candidates?.[0]?.url ?? it.thumbnail_url ?? null,
+    duration_s: num(it.video_duration), thumb_url: it.image_versions2?.candidates?.[0]?.url ?? it.thumbnail_url ?? it.display_uri ?? null,
     views: num(it.ig_play_count ?? it.play_count ?? it.view_count), likes: it.like_and_view_counts_disabled ? null : num(it.like_count),
     comments: num(it.comment_count), shares: num(it.reshare_count), saves: num(it.save_count),
   }));
@@ -95,7 +99,7 @@ export async function readAccount(deps: PerfDeps, platform: PerfPlatform, handle
     profile = { followers: num(p?.data?.user?.edge_followed_by?.count), avatar_url: p?.data?.user?.profile_pic_url ?? null };
     let cursor: string | null = null;
     for (let i = 0; i < pages; i++) {
-      const r = await scGet(deps, `/v1/instagram/user/reels?handle=${h}${cursor ? `&max_id=${encodeURIComponent(cursor)}` : ""}`);
+      const r = await scGet(deps, instagramReelsPath(h, cursor));
       posts.push(...parseInstagramPosts(r));
       cursor = r?.paging_info?.more_available && r?.paging_info?.max_id ? String(r.paging_info.max_id) : r?.more_available && r?.next_max_id ? String(r.next_max_id) : null;
       if (!cursor) break;

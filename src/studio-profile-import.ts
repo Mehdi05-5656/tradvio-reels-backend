@@ -9,7 +9,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { ClipsError } from "./studio-clips.js";
 import { recordEvent } from "./studio-events.js";
 import { OVERHEAD } from "./studio-pricing.js";
-import { tiktokVideosPath } from "./studio-performance.js";
+import { instagramReelsPath, tiktokVideosPath } from "./studio-performance.js";
 
 export type ProfilePlatform = "tiktok" | "instagram";
 export type ProfileRef = { platform: ProfilePlatform; handle: string; url: string };
@@ -117,7 +117,7 @@ export async function listProfilePage(sb: SupabaseClient, deps: ProfileDeps, u: 
   if ((used.count ?? 0) >= PROFILE_LIMITS.pages_per_day) throw new ClipsError("profile_rate_limited", "That is a lot of account pages for one day; try again tomorrow", 429);
   const h = encodeURIComponent(profile.handle);
   const path = profile.platform === "instagram"
-    ? `/v1/instagram/user/reels?handle=${h}${cursor ? `&max_id=${encodeURIComponent(cursor)}` : ""}`
+    ? instagramReelsPath(h, cursor)
     : tiktokVideosPath(h, cursor, "&sort_by=popular");
   const r = await (deps.fetch ?? fetch)(`${SC}${path}`, { headers: { "x-api-key": key, accept: "application/json" }, signal: AbortSignal.timeout(45_000) });
   recordEvent({ user_id: u, kind: "vendor", name: "scrapecreators", usd: OVERHEAD.scrapecreators_usd_per_call, props: { path: path.split("?")[0], status: r.status, use: "profile_import" } });
