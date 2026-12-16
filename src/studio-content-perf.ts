@@ -311,8 +311,8 @@ export type VideoOut = {
   gain: Gain; total_gain: Gain; latest: Counts; velocity_1h: number; velocity_6h: number; velocity_24h: number; engagement: number | null;
   /** views gained in the last 7 days */
   velocity_7d: number;
-  /** views an hour at its latest reading (the gain since the reading before it, over the hours between them, 1 to 6);
-   *  0 when the latest reading is stale (see pace1h); pace_at: when that reading was taken */
+  /** views an hour at its latest reading (the gain since the reading before it, over the hours between them, at least 1);
+   *  0 when the latest reading is stale or follows a gap over 6 h 15 min (see pace1h); pace_at: when that reading was taken */
   pace_1h: number; pace_at: string | null;
   signups_stated: number; signups_link: number; paid: number; net_usd: number; cost_usd: number | null; cpm_usd: number | null;
   /** the share of new buyers this video most likely brought, and their money (studio-content-sales.ts) */
@@ -455,8 +455,10 @@ export function highWater(v: Pick<VideoRow, "base_views" | "base_likes" | "base_
     return o as SnapshotRow;
   });
 }
-/** A video's views an hour now: the gain at its latest reading over the hours since the reading before it (at least 1,
- *  at most 6, the longest an account goes between reads). Readings are written only when a count changes, so the latest
+/** A video's views an hour now: the gain at its latest reading over the hours since the reading before it (at least 1).
+ *  Only a gap of 6 h 15 min or less is a pace "now": a full read every 6 hours is the longest planned gap, and a longer
+ *  one is a catch-up after missed reads (Dec 15 2026: the 88K @berghustles reel went 55,466 to 88,391 across 3 days of
+ *  short full reads; spread over 6 hours that read 5.5K an hour, its real average was 460). Readings are written only when a count changes, so the latest
  *  reading must be recent: written by the account's latest read, or at its latest full read (a video on the newest pages
  *  is read every pull; older videos only on full reads, every 6 hours), and within 6 h 15 min of the moment asked. A past moment
  *  (a range that ends before the latest read) takes readings within 2 hours of it. */
@@ -470,8 +472,9 @@ export function pace1h(snaps: SnapshotRow[], until: number, a: Pick<AccountRow, 
   const fresh = live
     ? until - tl <= 6 * HOUR + 15 * 60_000 && (tl >= pulled! - slack || (deep != null && Math.abs(tl - deep) <= slack))
     : until - tl <= 2 * HOUR;
-  if (!fresh || L.views == null || P.views == null) return { views: 0, at: L.captured_at };
-  const hours = Math.min(6, Math.max(1, (tl - Date.parse(P.captured_at)) / HOUR));
+  const gap = tl - Date.parse(P.captured_at);
+  if (!fresh || gap > 6 * HOUR + 15 * 60_000 || L.views == null || P.views == null) return { views: 0, at: L.captured_at };
+  const hours = Math.max(1, gap / HOUR);
   return { views: Math.max(0, Math.round((L.views - P.views) / hours)), at: L.captured_at };
 }
 const hiOf = (a: number | null | undefined, b: number | null | undefined): number | null => (a == null ? b ?? null : b == null ? a : Math.max(a, b));

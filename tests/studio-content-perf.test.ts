@@ -467,9 +467,9 @@ test("trending windows: the last hour is views an hour at the latest reading; 7 
   assert.equal(by("h").pace_at, iso(pulled));
   assert.equal(by("q").pace_1h, 1000, "4,000 over a 4-hour gap is 1,000 an hour, not 4,000");
   assert.equal(by("s").pace_1h, 0, "its latest reading is older than the account's latest read and latest full read: not moving now");
-  assert.equal(by("w").pace_1h, 300 / 6, "a gain after a gap of days is spread over 6 hours at most");
+  assert.equal(by("w").pace_1h, 0, "a gain after a gap of days is a catch-up, not a pace now (the 88K reel: 3 days read as 5.5K an hour)");
   assert.equal(by("w").velocity_7d, 90_300);
-  assert.deepEqual(s.now_1h.map((v) => v.id), ["h", "q", "w"]);
+  assert.deepEqual(s.now_1h.map((v) => v.id), ["h", "q"]);
   assert.deepEqual(s.now_7d.map((v) => v.id), ["w", "s", "q", "h"].filter((id) => by(id).velocity_7d > 0).sort((x, y) => by(y).velocity_7d - by(x).velocity_7d));
   assert.equal(s.now_7d[0].id, "w", "the week's biggest gain leads the 7-day list");
   assert.equal(s.now[0].id, "s", "the 24-hour list is unchanged: s gained 9,000 in the day");
@@ -480,6 +480,8 @@ test("pace1h: a single reading has no pace; a reading between the full read and 
   assert.deepEqual(pace1h([snap("x", NOW - 10 * 60_000, 500)], NOW, a), { views: 0, at: null });
   assert.equal(pace1h([snap("x", NOW - 3 * HOUR, 100), snap("x", NOW - 2 * HOUR, 700)], NOW, a).views, 600, "written at the latest full read: an older video, read every 6 hours");
   assert.equal(pace1h([snap("x", NOW - 2 * HOUR, 100), snap("x", NOW - HOUR, 700)], NOW, a).views, 0, "read at a later hourly pull, unchanged at the latest one: not moving now");
+  assert.equal(pace1h([snap("x", NOW - 8 * HOUR, 100), snap("x", NOW - 2 * HOUR, 700)], NOW, a).views, 100, "a 6-hour gap: 600 over 6 hours");
+  assert.equal(pace1h([snap("x", NOW - 74 * HOUR, 55_466), snap("x", NOW - 2 * HOUR, 88_391)], NOW, a).views, 0, "3 days between readings: no pace now");
   const past = NOW - DAY;
   assert.equal(pace1h([snap("x", past - 2 * HOUR, 100), snap("x", past - HOUR, 700), snap("x", NOW - 10 * 60_000, 900)], past, a).views, 600, "a range ending a day ago: its own last readings");
   assert.equal(pace1h([snap("x", past - 5 * HOUR, 100), snap("x", past - 4 * HOUR, 700)], past, a).views, 0);
