@@ -3,12 +3,22 @@ import assert from "node:assert/strict";
 import { TRENDJACK_TEMPLATES, templateById, templateList, templateKey, trendjackOn, trendjackOpen, useTemplate, TrendjackError } from "../src/studio-trendjack.js";
 
 const U = "11111111-1111-4111-8111-111111111111";
-function fakeSb(opts: { copyError?: any } = {}) {
-  const copies: any[] = [], inserts: any[] = [];
+/** A stand-in for Supabase that keeps the real table's rule: studio_assets.bytes is NOT NULL (information_schema, Dec 15
+ *  2026; a stand-in that accepted any row let the first live use fail). */
+function fakeSb(opts: { copyError?: any; missing?: boolean; insertError?: any } = {}) {
+  const copies: any[] = [], inserts: any[] = [], removed: string[] = [];
   return {
-    copies, inserts,
-    storage: { from: (bucket: string) => ({ copy: async (from: string, to: string) => { copies.push({ bucket, from, to }); return opts.copyError ? { data: null, error: opts.copyError } : { data: { path: to }, error: null }; } }) },
-    from: (table: string) => ({ insert: async (row: any) => { inserts.push({ table, row }); return { data: null, error: null }; } }),
+    copies, inserts, removed,
+    storage: { from: (bucket: string) => ({
+      list: async (_dir: string, o: any) => ({ data: opts.missing ? [] : [{ name: o.search, metadata: { size: 10029065 } }], error: null }),
+      copy: async (from: string, to: string) => { copies.push({ bucket, from, to }); return opts.copyError ? { data: null, error: opts.copyError } : { data: { path: to }, error: null }; },
+      remove: async (keys: string[]) => { removed.push(...keys); return { data: null, error: null }; },
+    }) },
+    from: (table: string) => ({ insert: async (row: any) => {
+      if (opts.insertError) return { data: null, error: opts.insertError };
+      for (const c of ["id", "user_id", "kind", "name", "object_key", "bytes"]) if (row[c] == null) return { data: null, error: { code: "23502", message: `null value in column "${c}" violates not-null constraint` } };
+      inserts.push({ table, row }); return { data: null, error: null };
+    } }),
   } as any;
 }
 
@@ -49,6 +59,7 @@ test("use a template: its clip is copied into the person's library as an ordinar
   assert.equal(sb.inserts[0].table, "studio_assets");
   assert.deepEqual([row.user_id, row.kind, row.status, row.object_key, row.name], [U, "video", "ready", `${U}/${r.asset_id}.mp4`, "Trendjack · Two shots of vodka.mp4"]);
   assert.deepEqual(row.probe, { duration: 19.02, trendjack: "vodka" });
+  assert.equal(row.bytes, 10029065, "the size, which the table requires");
   await new Promise((ok) => setImmediate(ok));
   assert.deepEqual(cuts, [r.asset_id], "the camera cuts are read, as for an upload");
 });
@@ -59,3 +70,13 @@ test("use a template: an unknown one is refused, and one not uploaded yet says s
   await assert.rejects(useTemplate(sb, U, "vodka", { log: () => undefined }), (e: any) => e instanceof TrendjackError && e.code === "template_unavailable" && e.status === 503);
   assert.equal(sb.inserts.length, 0);
 });
+
+test("use a template: not in storage yet is refused before any copy; a refused library row leaves no copy behind", async () => {
+  const none = fakeSb({ missing: true });
+  await assert.rejects(useTemplate(none, U, "vodka", { log: () => undefined }), (e: any) => e.code === "template_unavailable");
+  assert.equal(none.copies.length, 0);
+  const sb = fakeSb({ insertError: { message: "boom" } });
+  await assert.rejects(useTemplate(sb, U, "vodka", { log: () => undefined }));
+  assert.deepEqual(sb.removed, [sb.copies[0].to], "the copy is removed when the row cannot be written");
+});
+

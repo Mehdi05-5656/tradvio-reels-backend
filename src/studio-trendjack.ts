@@ -81,11 +81,17 @@ export async function useTemplate(sb: SupabaseClient, userId: string, templateId
   const t = templateById(templateId);
   if (!t) throw new TrendjackError("template_not_found", "That template is not in the library", 404);
   const id = randomUUID(), objectKey = `${userId}/${id}.mp4`;
+  // studio_assets.bytes is required (NOT NULL): the template's size, read from storage (Dec 15 2026, the first live use
+  // was refused "Failing row contains ... null" because the row had none)
+  const listed = await sb.storage.from("studio-uploads").list("trendjack", { search: `${t.id}.mp4`, limit: 10 });
+  const bytes = Number((listed.data ?? []).find((o: any) => o.name === `${t.id}.mp4`)?.metadata?.size ?? 0);
+  if (listed.error || !(bytes > 0)) throw new TrendjackError("template_unavailable", "This template is not ready yet. Try another one.", 503);
   const cp = await sb.storage.from("studio-uploads").copy(templateKey(t.id), objectKey);
   if (cp.error) throw new TrendjackError("template_unavailable", "This template is not ready yet. Try another one.", 503);
   const name = `Trendjack · ${t.name}.mp4`.slice(0, 80);
-  const ins = await sb.from("studio_assets").insert({ id, user_id: userId, kind: "video", name, object_key: objectKey, status: "ready", probe: { duration: t.seconds, trendjack: t.id } });
-  if (ins.error) throw ins.error;
+  const ins = await sb.from("studio_assets").insert({ id, user_id: userId, kind: "video", name, object_key: objectKey, bytes, status: "ready", probe: { duration: t.seconds, trendjack: t.id } });
+  // no library row, no copy left behind in the person's folder
+  if (ins.error) { await sb.storage.from("studio-uploads").remove([objectKey]).then(() => undefined, () => undefined); throw ins.error; }
   // the camera cuts price a long swap from its plan, as for an upload
   void (deps.detectCuts ?? (async (s: SupabaseClient, u: string, a: string) => (await import("./studio-recast.js")).detectCuts(s, u, a, { log: deps.log })))(sb, userId, id).catch(() => undefined);
   (deps.log ?? console.log)(`[trendjack] use ${JSON.stringify({ user: userId, template: t.id, asset: id })}`);
