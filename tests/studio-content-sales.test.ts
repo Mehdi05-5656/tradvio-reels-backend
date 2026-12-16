@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyCharge, loadSales, themeOfVideo, themesOfBuyer, themeFit, accountThemes, summarizeSales, sanitizeCreatorPay, type BuyerInfo, type SaleRow, type AttrVideo } from "../src/studio-content-sales.js";
+import { classifyCharge, loadSales, themeOfVideo, themesOfBuyer, themeFit, accountThemes, summarizeSales, sanitizeCreatorPay, recentViews, type BuyerInfo, type SaleRow, type AttrVideo } from "../src/studio-content-sales.js";
 import { summarize, HOUR, DAY, type AccountRow, type VideoRow, type SnapshotRow, type SignupRow } from "../src/studio-content-perf.js";
 
 const T0 = Date.UTC(2026, 11, 10, 8); // Dec 10 2026 00:00 PT
@@ -105,7 +105,8 @@ test("a new buyer is shared among the videos moving on their platform in the 48 
     vid({ id: "ig-late", platform: "instagram", caption: "#clipping", posted_at: iso(T0 + 11 * HOUR), first_seen_at: iso(T0 + 11 * HOUR) }), // after the sign-up
   ];
   const views: Record<string, number> = { "ig-clip": 3000, "ig-story": 4000, "tt-clip": 100_000, "ig-late": 50_000 };
-  const gained = (id: string, from: number, to: number) => (to - from === 48 * HOUR ? views[id] ?? 0 : 0);
+  // the same pace through the 48 hours: any part of the window holds its share of the views
+  const gained = (id: string, from: number, to: number) => Math.round((views[id] ?? 0) * Math.max(0, to - from) / (48 * HOUR));
   const buyers = new Map([["u1", buyer({ user_id: "u1", heard: "instagram", goals: ["clips"], wants: ["live_streams"], tools: [["clips", 4]] })]]);
   const s = summarizeSales({ sales: [sale({ user_id: "u1", usd: 29 })], creatorPay: { rows: [], ready: true }, buyers, signups: [], range, views: 1000, views_prev: null, videos, gained });
   const b = s.buyers[0];
@@ -245,4 +246,32 @@ test("top countries: the range's sign-ups by country, their share, who paid, and
   assert.equal(c.rows.length, 5);
   assert.equal(c.other.signups + c.rows.reduce((a, r) => a + r.signups, 0), 21);
   assert.equal(topCountries(inRange, [], inRange, null, range).rows[0].revenue_usd, null, "no sales read: no money shown");
+});
+
+test("recency: of two videos with the same views in the 48 hours, the one that gained them just before the sign-up takes most of the sale", () => {
+  const videos = [vid({ id: "now", platform: "instagram", caption: "#clipping", account_id: "a1", handle: "one" }), vid({ id: "then", platform: "instagram", caption: "#clipping", account_id: "a2", handle: "two" })];
+  const buyers = new Map([["u1", buyer({ user_id: "u1", heard: "instagram", goals: ["clips"] })]]);
+  const signed = Date.parse(buyers.get("u1")!.signed_up_at!);
+  // "now" gained 5,000 in the 3 hours before the sign-up; "then" gained 5,000 between 36 and 48 hours before
+  const gained = (id: string, from: number, to: number) => {
+    const [a, b] = id === "now" ? [signed - 3 * HOUR, signed] : [signed - 48 * HOUR, signed - 36 * HOUR];
+    const o = Math.max(0, Math.min(to, b) - Math.max(from, a));
+    return Math.round(5000 * o / (b - a));
+  };
+  const s = summarizeSales({ sales: [sale({ user_id: "u1", usd: 29 })], creatorPay: { rows: [], ready: true }, buyers, signups: [], range, views: 1, views_prev: null, videos, gained });
+  const b = s.buyers[0];
+  assert.equal(b.videos[0].id, "now");
+  // weights 0.5^(1.5/24) = 0.958 and 0.5^(42/24) = 0.297: 76% and 24%
+  assert.ok(Math.abs(b.videos[0].share - 0.958 / (0.958 + 0.297)) < 0.01, String(b.videos[0].share));
+});
+
+test("recentViews: counts read at the slice edges give the same weight as slice by slice; a video that did not move weighs 0", () => {
+  const signed = T0 + 9 * HOUR;
+  // a made-up view curve: 1,000 an hour for the last 10 hours, 100 an hour before that
+  const at = (t: number) => { const h = (signed - t) / HOUR; return h <= 10 ? 20_000 - h * 1000 : 10_000 - (h - 10) * 100; };
+  const gained = (_: string, from: number, to: number) => at(to) - at(from);
+  const viewsAt = (_: string, ts: number[]) => ts.map(at);
+  const a = recentViews(gained, "x", signed), b = recentViews(gained, "x", signed, viewsAt);
+  assert.ok(a > 0 && Math.abs(a - b) < 1e-6, `${a} vs ${b}`);
+  assert.equal(recentViews(() => 0, "still", signed, () => [500, 500]), 0);
 });

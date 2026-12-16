@@ -10,7 +10,7 @@
 //
 // "Most likely from": nobody names the video at sign-up (heard_account and heard_video are almost always empty), so a
 // new buyer is shared among the videos that gained views in the 48 hours before they signed up, on the platform they
-// said they heard of us on, in proportion to those views, weighted by how well the video's theme (clipping or stories,
+// said they heard of us on, in proportion to those views (a view's weight halving every 24 hours before the sign-up), weighted by how well the video's theme (clipping or stories,
 // from its tag, its caption or its account) fits what the buyer said they wanted. An account or video they did name, or
 // a link's utm_source, wins outright. It is an estimate and the page says so.
 import { readAll } from "./read-all.js";
@@ -19,6 +19,26 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 export const HOUR = 3600_000, DAY = 86400_000;
 /** The window before a sign-up in which a video's views count toward that buyer. */
 export const ATTRIBUTION_WINDOW_MS = 48 * HOUR;
+/** Views close to a sign-up count more (owner, Dec 15 2026: "better and more clearly see what's pulling views" to tie
+ *  sales to it, after the top videos began to be read every 15 minutes): a view's weight halves every
+ *  RECENCY_HALF_LIFE_MS before the sign-up, worked out over these slices of the window (hours before the sign-up). */
+export const RECENCY_HALF_LIFE_MS = 24 * HOUR;
+export const RECENCY_SLICES_H: Array<[number, number]> = [[0, 3], [3, 6], [6, 12], [12, 24], [24, 36], [36, 48]];
+/** A video's views before a sign-up, each slice weighted by how close it is (at the slice's middle). With viewsAt the
+ *  counts at the 7 slice edges are read once (the page has hundreds of buyers and videos); else slice by slice. */
+export function recentViews(gained: (id: string, from: number, to: number) => number, id: string, signed: number, viewsAt?: (id: string, at: number[]) => number[]): number {
+  let w = 0;
+  if (viewsAt) {
+    const edges = [0, ...RECENCY_SLICES_H.map(([, b]) => b)]; // hours before the sign-up: 0, 3, 6, 12, 24, 36, 48
+    const ends = viewsAt(id, [signed, signed - edges[edges.length - 1] * HOUR]);
+    if (!(ends[0] - ends[1] > 0)) return 0; // did not move in the window: most videos, skipped after two reads
+    const at = viewsAt(id, edges.map((h) => signed - h * HOUR));
+    RECENCY_SLICES_H.forEach(([a, b], k) => { const g = at[k] - at[k + 1]; if (g > 0) w += g * Math.pow(0.5, (((a + b) / 2) * HOUR) / RECENCY_HALF_LIFE_MS); });
+    return w;
+  }
+  for (const [a, b] of RECENCY_SLICES_H) { const g = gained(id, signed - b * HOUR, signed - a * HOUR); if (g > 0) w += g * Math.pow(0.5, (((a + b) / 2) * HOUR) / RECENCY_HALF_LIFE_MS); }
+  return w;
+}
 /** Live Stripe started on Oct 30 2026; nothing earlier is read. */
 export const SALES_START = Date.UTC(2026, 9, 29);
 const FEE_RATE = 0.029, FEE_FIXED = 0.3;
@@ -186,6 +206,8 @@ export function summarizeSales(input: {
   videos: AttrVideo[];
   /** views a video gained between two instants (from the readings) */
   gained: (videoId: string, from: number, to: number) => number;
+  /** a video's views at each instant (one pass over its readings); when given, the recency weighting uses it */
+  viewsAt?: (videoId: string, at: number[]) => number[];
   apple_paid?: number;
 }): SalesSummary {
   const { range } = input, off = range.tz_offset_min, since = range.since, until = range.until, prevSince = since - (until - since);
@@ -253,12 +275,14 @@ export function summarizeSales(input: {
     const platform = b?.heard ? PLATFORM_HEARD[b.heard] ?? null : null;
     const from = signed - ATTRIBUTION_WINDOW_MS, to = signed;
     let pool = input.videos.filter((v) => (named ? v.account_id === named : true) && (!platform || named ? true : v.platform === platform) && Date.parse(v.first_seen_at) <= to && (!v.posted_at || Date.parse(v.posted_at) <= to));
-    let weights = pool.map((v) => ({ v, w: input.gained(v.id, from, to) * (named ? 1 : themeFit(themeOfVideo(v.feature, v.caption) ?? v.account_theme, themes)) })).filter((x) => x.w > 0);
+    // only the videos that moved in the window are weighed slice by slice (one read each first: the pool is every video)
+    const weigh = (v: AttrVideo, fit: number) => (fit <= 0 ? 0 : input.viewsAt ? recentViews(input.gained, v.id, signed, input.viewsAt) * fit : input.gained(v.id, from, to) > 0 ? recentViews(input.gained, v.id, signed) * fit : 0);
+    let weights = pool.map((v) => ({ v, w: weigh(v, named ? 1 : themeFit(themeOfVideo(v.feature, v.caption) ?? v.account_theme, themes)) })).filter((x) => x.w > 0);
     // nothing on their platform moved in those 48 hours: every platform, at lower confidence
     let widened = false;
     if (!weights.length && platform && !named) {
       pool = input.videos.filter((v) => Date.parse(v.first_seen_at) <= to && (!v.posted_at || Date.parse(v.posted_at) <= to));
-      weights = pool.map((v) => ({ v, w: input.gained(v.id, from, to) * themeFit(themeOfVideo(v.feature, v.caption) ?? v.account_theme, themes) })).filter((x) => x.w > 0);
+      weights = pool.map((v) => ({ v, w: weigh(v, themeFit(themeOfVideo(v.feature, v.caption) ?? v.account_theme, themes)) })).filter((x) => x.w > 0);
       widened = true;
     }
     const total = weights.reduce((a, x) => a + x.w, 0);

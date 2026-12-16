@@ -508,14 +508,18 @@ const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 export const MIN_VIDEOS = 3, MIN_SIGNUPS = 10;
 
 /** A video's counts at an instant: the last reading at or before it, else its baseline (before the first reading: nothing). */
+/** Each reading list's times, parsed once (a page works out thousands of instants over the same lists). */
+const timesCache = new WeakMap<SnapshotRow[], number[]>();
+const timesOf = (snaps: SnapshotRow[]) => { let t = timesCache.get(snaps); if (!t || t.length !== snaps.length) { t = snaps.map((s) => Date.parse(s.captured_at)); timesCache.set(snaps, t); } return t; };
 function readingAt(v: VideoRow, snaps: SnapshotRow[], t: number): Counts | null {
   if (Date.parse(v.first_seen_at) > t) return null;
   // snaps are sorted by captured_at (summarize sorts them once per video): the last one at or before t
+  const ts = timesOf(snaps);
   let lo = 0, hi = snaps.length - 1, best = -1;
-  while (lo <= hi) { const mid = (lo + hi) >> 1; if (Date.parse(snaps[mid].captured_at) <= t) { best = mid; lo = mid + 1; } else hi = mid - 1; }
+  while (lo <= hi) { const mid = (lo + hi) >> 1; if (ts[mid] <= t) { best = mid; lo = mid + 1; } else hi = mid - 1; }
   if (best >= 0) {
     const b = snaps[best], n = snaps[best + 1];
-    const tb = Date.parse(b.captured_at), tn = n ? Date.parse(n.captured_at) : 0;
+    const tb = ts[best], tn = n ? ts[best + 1] : 0;
     if (n && tn - tb > SPREAD_GAP_MS && t > tb) {
       // a long gap between readings (a missed read, then a catch-up): the gain is spread over the gap, so the catch-up
       // hour does not get days of views
@@ -774,6 +778,7 @@ export function summarize(input: { accounts: AccountRow[]; videos: VideoRow[]; s
       range, views: totalGain.views, views_prev: prevViews,
       videos: all.map((v) => ({ id: v.id, account_id: v.account_id, platform: v.platform, handle: byAccount.get(v.account_id)!.handle, caption: v.caption, feature: v.tags?.feature ?? null, posted_at: v.posted_at, first_seen_at: v.first_seen_at, account_theme: themes.get(v.account_id) ?? null })),
       gained: (id, from, to) => { const v = videoById.get(id); return v ? gainBetween(v, snapsBy.get(id) ?? [], from, to, !!byAccount.get(v.account_id)?.count_history).views : 0; },
+      viewsAt: (id, at) => { const v = videoById.get(id); if (!v) return at.map(() => 0); const sn = snapsBy.get(id) ?? [], h = !!byAccount.get(v.account_id)?.count_history; return at.map((t) => readingAtH(v, sn, t, h)?.views ?? 0); },
       apple_paid: apple,
     });
   }
