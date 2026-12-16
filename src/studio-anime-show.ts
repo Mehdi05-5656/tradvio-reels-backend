@@ -169,7 +169,7 @@ export function animeConfig(plan: PlanId | null, floor: number) {
     limits: { idea_min: ANIME_LIMITS.idea_min, idea_max: ANIME_LIMITS.idea_max, cast_max: CARTOON_LIMITS.cast_max, shows_max: CARTOON_LIMITS.shows_max, note_max: 400 } };
 }
 async function viewAnime(sb: SupabaseClient, show: Show) {
-  const [v, films] = await Promise.all([viewShow(sb, show, await showJobs(sb, show.user_id, [show.id])), (await import("./studio-anime-order.js")).filmsOf(sb, show.user_id, show).catch(() => [])]);
+  const [v, films] = await Promise.all([viewShow(sb, show, await showJobs(sb, show.user_id, [show.id])), (await import("./studio-anime-order.js")).filmsOf(sb, show.user_id, show).catch((e: any) => { console.log(`[anime] films not read ${JSON.stringify({ show: show.id, error: String(e?.message ?? e).slice(0, 200) })}`); return []; })]);
   const s = seriesOf(show);
   return { ...v, bible: show.bible ? { logline: show.bible.logline, world: show.bible.world, rules: show.bible.rules, tone: show.bible.tone } : null,
     series: s ? { genre: s.genre, idea: s.idea, arc: s.arc, places: s.places.map(({ set, ...p }: any) => ({ ...p, built: !!set })), proposed: s.proposed.map(({ part: _p, ...p }) => ({ ...p, drawn: show.cast.some((c) => c.name.toLowerCase() === p.name.toLowerCase()) })) } : null,

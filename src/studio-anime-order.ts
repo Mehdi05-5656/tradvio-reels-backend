@@ -33,7 +33,7 @@ export async function readEpisode(sb: SupabaseClient, u: string, show: Show, id:
 }
 /** The jobs that made (or are making) a show's films, newest first. */
 export async function filmJobs(sb: SupabaseClient, u: string, showId: string): Promise<any[]> {
-  const r = await sb.from("studio_jobs").select("id,status,progress,outputs,credits_reserved,credits_charged,created_at,updated_at,error,options").eq("user_id", u).eq("options->anime_episode->>show_id", showId).order("created_at", { ascending: false }).limit(120);
+  const r = await sb.from("studio_jobs").select("id,status,progress,outputs,credits_reserved,credits_charged,created_at,updated_at,error_code,options").eq("user_id", u).eq("options->anime_episode->>show_id", showId).order("created_at", { ascending: false }).limit(120);
   if (r.error) throw r.error;
   return (r.data ?? []) as any[];
 }
