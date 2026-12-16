@@ -49,7 +49,7 @@ function fakeSb(job: any, opts: { renew?: boolean; completeError?: any; failErro
 }
 
 const job = (over: any = {}) => ({ id: JOB, user_id: ANN, lease_token: TOKEN, asset_id: ASSET, options: { model: "full", seconds: 20, character: "noah", character_asset_id: null }, credits_reserved: 240, progress: {}, attempts: 1, ...over });
-const deps = (fetchFn: any, over: any = {}) => ({ fetch: fetchFn, env: ENV, log: () => undefined, estimateUsd: async () => null, sleep: async () => undefined, prescale: async (_s: string, t: string, max?: number) => { (globalThis as any).__lastPrescaleMax = max; await (await import("node:fs/promises")).writeFile(t, "scaled"); }, mux: async (_r: string, _s: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "muxed"); }, probeSeconds: async () => 19.4, fit: async (_s: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "fit"); }, poster: async (_v: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "jpg"); }, motion: async () => [], frame: async (_v: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "still"); }, ...over });
+const deps = (fetchFn: any, over: any = {}) => ({ fetch: fetchFn, env: ENV, log: () => undefined, estimateUsd: async () => null, sleep: async () => undefined, prescale: async (_s: string, t: string, max?: number) => { (globalThis as any).__lastPrescaleMax = max; await (await import("node:fs/promises")).writeFile(t, "scaled"); }, mux: async (_r: string, _s: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "muxed"); }, probeSeconds: async () => 19.4, probeTracks: async () => null, fit: async (_s: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "fit"); }, poster: async (_v: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "jpg"); }, motion: async () => [], frame: async (_v: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "still"); }, ...over });
 
 test("auth header follows the key shape; quotes stop at Higgsfield's limits", () => {
   assert.equal(higgsfieldAuth("id:secret"), "Key id:secret");
@@ -302,8 +302,16 @@ test("the long path by cost: a 44 s multi-shot Light swap renders shot by shot o
     join: async (files: string[], blends: number[], t: string) => { joined.push([files.length, blends]); await wf(t, "joined"); },
     mux: async (r: string, s: string, t: string) => { muxed.push([r.split("/").pop(), s.split("/").pop()]); await wf(t, "final"); },
     probeSeconds: async () => 43.4,
+    probeTracks: async () => ({ v_start: 0, v_seconds: 5, v_frames: 150, a_seconds: 4.03 }),
+    log: (l: string) => logs.push(l),
   });
+  const logs: string[] = [];
   const out = await runRecastJob(sb, d, job({ tool: "swap", options: { model: "light", seconds: 44, character: "noah", character_asset_id: null }, credits_reserved: 44 * 22 }));
+  // Dec 15 2026: every returned piece is logged against its plan and kept beside what was sent (the live check could not
+  // be explained afterwards because the renderer's own files were gone)
+  const pieceLines = logs.filter((l) => l.startsWith("[recast] piece ")).map((l) => JSON.parse(l.slice("[recast] piece ".length)));
+  assert.deepEqual(pieceLines.map((x) => [x.piece, x.planned, x.container, x.v_frames, x.fit]), [[1, 6.9, 43.4, 150, true], [2, 0.47, 43.4, 150, true], [3, 2.33, 43.4, 150, true], [4, 12.4, 43.4, 150, true], [5, 10.7, 43.4, 150, true], [6, 11.2, 43.4, 150, true]]);
+  assert.deepEqual(sb.uploads.filter((u: any) => /returned-\d+\.mp4$/.test(u.key)).map((u: any) => u.key.split("/").pop()), ["returned-1.mp4", "returned-2.mp4", "returned-3.mp4", "returned-4.mp4", "returned-5.mp4", "returned-6.mp4"]);
   assert.equal(out, "done");
   { const p = sb.calls.filter((c: any) => c.name === "studio_renew").at(-1).args.p_progress; assert.deepEqual(p.pending_spend, {}, "every piece that finished is booked, the anchor too"); assert.ok(p.spend_usd > 10 && p.spend_usd < 12.5, `booked about $11 (${p.spend_usd}): 51 billed seconds plus the 4 s anchor`); }
   assert.deepEqual(prescales, [[13.9, 4], [0, 6.9], [6.9, 0.47], [7.37, 2.33], [9.7, 12.4], [22.1, 10.7], [32.3, 11.2]], "a 4 s anchor from the middle of the longest shot renders first (the character reference), then every shot at once; the 21.4 s shot split in two, the second half starting 0.5 s early to fade over");

@@ -71,6 +71,7 @@ export type RecastDeps = {
   join?: (pieces: string[], blends: number[], target: string) => Promise<void>;
   /** Brings a render to exactly `seconds` (cut back when long, picture stretched when a little short); see fitClip. */
   fit?: (source: string, target: string, seconds: number, keepAudio?: boolean) => Promise<void>;
+  probeTracks?: (path: string) => Promise<{ v_start: number | null; v_seconds: number | null; v_frames: number | null; a_seconds: number | null } | null>;
 };
 
 /** The platform console issues "id:secret" keys (sent as `Key id:secret`); the newer SDK keys are bearer tokens. */
@@ -366,6 +367,18 @@ export async function probeSeconds(path: string): Promise<number> {
   const s = Number(raw.toString().trim());
   if (!(s > 0)) throw new RecastError("recast_bad_output", "unreadable output");
   return s;
+}
+/** What a render's tracks really hold, beside the container's own length (probeSeconds): the picture's start, length and
+ *  frame count, the sound's length. For the per-piece log line (Dec 15 2026: a live long-path job joined a piece as ~5 s
+ *  that the fit, reading the container, had left alone). Never throws: null when ffprobe cannot read it. */
+export async function probeTracks(path: string): Promise<{ v_start: number | null; v_seconds: number | null; v_frames: number | null; a_seconds: number | null } | null> {
+  try {
+    const raw = await command("ffprobe", ["-v", "error", "-show_entries", "stream=codec_type,start_time,duration,nb_frames", "-of", "json", path], undefined, 30_000);
+    const streams: any[] = JSON.parse(raw.toString()).streams ?? [];
+    const v = streams.find((x) => x.codec_type === "video"), a = streams.find((x) => x.codec_type === "audio");
+    const n = (x: any) => (x == null || x === "N/A" || !Number.isFinite(Number(x)) ? null : Number(x));
+    return { v_start: n(v?.start_time), v_seconds: n(v?.duration), v_frames: n(v?.nb_frames), a_seconds: n(a?.duration) };
+  } catch { return null; }
 }
 export async function makePoster(video: string, target: string) {
   await command("ffmpeg", ["-v", "error", "-nostdin", "-y", "-ss", "0.5", "-i", video, "-frames:v", "1", "-vf", "scale=540:-2", "-q:v", "4", target], undefined, 60_000);
@@ -709,6 +722,11 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
         // person's sound (Light pads every render up to a whole second; a short shot was also held to 4 s before it left).
         // Until Dec 15 2026 only pieces under 4 s were cut back: later pieces played up to ~1 s late (REMAKE_DRIFT.md).
         const got = await (deps.probeSeconds ?? probeSeconds)(f);
+        // what came back, kept beside what was sent (input-N.mp4) and logged, so a piece that plays longer or shorter than
+        // planned can be measured afterwards (REMAKE_DRIFT.md; the Dec 15 live check). Best effort: never fails the job.
+        const tracks = await (deps.probeTracks ?? probeTracks)(f).catch(() => null);
+        log(`[recast] piece ${JSON.stringify({ job: job.id, piece: i + 1, of: urls.length, planned: len, container: got, ...(tracks ?? {}), fit: Math.abs(got - len) > FIT_TOLERANCE })}`);
+        await sb.storage.from("studio-outputs").upload(`${job.user_id}/${job.id}/${job.lease_token}/returned-${i + 1}.mp4`, bytes, { contentType: "video/mp4", upsert: true }).catch(() => undefined);
         if (Math.abs(got - len) > FIT_TOLERANCE) { const fitted = join(dir, `out-${i + 1}-fit.mp4`); await (deps.fit ?? fitClip)(f, fitted, len); files.push(fitted); }
         else files.push(f);
       }
@@ -815,6 +833,8 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
         const sent = Math.min(capSent, sourceSeconds > 0 ? sourceSeconds : Infinity);
         if (Number.isFinite(sent) && sent > 0) {
           const got = await (deps.probeSeconds ?? probeSeconds)(raw);
+          const tracks = await (deps.probeTracks ?? probeTracks)(raw).catch(() => null);
+          log(`[recast] render ${JSON.stringify({ job: job.id, engine: "light", sent, container: got, ...(tracks ?? {}), fit: got > sent + FIT_TOLERANCE })}`);
           if (got > sent + FIT_TOLERANCE) { const fitted = join(dir, "raw-fit.mp4"); await (deps.fit ?? fitClip)(raw, fitted, sent, true); final = fitted; }
         }
       }
@@ -835,6 +855,8 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
         let picture = raw;
         const sent = Math.min(capSent, await (deps.probeSeconds ?? probeSeconds)(source));
         const got = await (deps.probeSeconds ?? probeSeconds)(raw);
+        const tracks = await (deps.probeTracks ?? probeTracks)(raw).catch(() => null);
+        log(`[recast] render ${JSON.stringify({ job: job.id, engine: "full", sent, container: got, ...(tracks ?? {}), fit: sent > 0 && Math.abs(got - sent) > FIT_TOLERANCE })}`);
         if (sent > 0 && Math.abs(got - sent) > FIT_TOLERANCE) { picture = join(dir, "raw-fit.mp4"); await (deps.fit ?? fitClip)(raw, picture, sent); }
         await (deps.mux ?? muxAudio)(picture, source, out);
         final = out;
