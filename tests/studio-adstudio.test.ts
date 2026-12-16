@@ -193,3 +193,10 @@ test("a product's description is never cut inside a word: it ends at a whole sen
   const oneSentence = wholeWords("word ".repeat(200).trim(), 99); assert.ok(oneSentence.length <= 99 && !oneSentence.endsWith(" ") && oneSentence.split(" ").every((w) => w === "word"), "no full stop to end on: whole words");
   assert.match(AD_WRITER({ format: "launch_film", seconds: 30, shape: "9:16", look: "commercial", voice_over: false, brand: { name: "N", line: "" }, people: [], products: [], idea: "x" } as any), /at most 60 words/);
 });
+
+test("the director's rules from the first real films: the product is never small or tucked away, only the product carries the brand, carried things keep their words", () => {
+  for (const format of ["launch_film", "one_take"] as const) {
+    const w = AD_WRITER({ format, seconds: format === "one_take" ? 10 : 30, shape: "9:16", look: "commercial", voice_over: false, brand: { name: "N", line: "" }, people: [], products: [], idea: "x" } as any);
+    assert.match(w, /never in a pocket, bag, belt or holder, never half hidden, never far away/); assert.match(w, /Only the product itself carries the brand/); assert.match(w, /called by the same few words, with its colour, every time/);
+  }
+});

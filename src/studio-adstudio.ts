@@ -115,10 +115,11 @@ export const AD_LIMITS = { look: 600, idea_min: 8, idea_max: 600, per_hour: 12, 
 
 const RULES = [
   "REAL AND FILMABLE. Live action with real-looking people and places. One clear action per shot. Every shot says who is where and what the camera sees. Nothing that depends on a tiny detail, on text, or on something only said.",
-  "THE PRODUCT. Call each product by its exact name and list its id in `products` for every shot it is in. In `products[].look` describe each one for a painter in at most 60 words: shape, colours, lid or cap, label, and its SIZE against a person (\"the length of her forearm\"); then never restate its size. It is in the film by the second shot at the latest, and the LAST shot is the payoff: the product fills the frame, label to the camera, held at least 3 seconds.",
+  "THE PRODUCT. Call each product by its exact name and list its id in `products` for every shot it is in. In `products[].look` describe each one for a painter in at most 60 words: shape, colours, lid or cap, label, and its SIZE against a person (\"the length of her forearm\"); then never restate its size. It is in the film by the second shot at the latest, and the LAST shot is the payoff: the product fills the frame, label to the camera, held at least 3 seconds. In every shot it is in, it is held in a hand or standing on a surface and big enough to recognise: never in a pocket, bag, belt or holder, never half hidden, never far away. A shot where it would be small leaves it out.",
   "NO WORDS IN THE PICTURE. No text, captions, signs to read, screens or logos in any shot: the title, the end line and the logo are drawn afterwards. Put the opening title (optional, at most 4 words) in `titles.open` and the closing line in `titles.end_line` (at most 8 words; the brand's own line when it has one).",
   "HONEST. Show what the product does; never promise results. No before-and-after, no health or money claims, no rankings. A presenter shows and uses the product: they never say they bought it, tried it or what it did for them.",
-  "ONLY THIS BRAND. No other brand, shop, logo or product name. No real or famous people. No children.",
+  "ONLY THIS BRAND. No other brand, shop, logo or product name. No real or famous people. No children. Only the product itself carries the brand: no bag, clothing, sign or vehicle with the brand's name or colours on it.",
+  "THINGS THAT STAY. Anything else seen in more than one shot (a bag, a cup, a bike) is called by the same few words, with its colour, every time; it does not turn into something else.",
   "THE HOOK. Something is already happening in the first 2 seconds, with no set-up shot.",
 ].join("\n");
 const SAY = (voice: boolean) => (voice
