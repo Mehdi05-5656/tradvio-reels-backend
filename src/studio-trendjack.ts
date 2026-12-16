@@ -45,6 +45,16 @@ export type TrendjackTemplate = {
    *  Closer, live job ae1230f4 (Dec 16 2026): Light copied a later close-up over the runner's legs (3.43-4.70 s) and
    *  put the swapped man's shoulder into the runner's shot at 9.13-9.70 s. Times from the hard cuts of the stored file. */
   keep?: Array<[number, number]>;
+  /** Shots the named person is in ([start, end) seconds of the stored file) and where they are in the picture (x0, y0,
+   *  x1, y1 as fractions). After the swap each is checked (studio-shot-check.ts); a shot where the engine left the person
+   *  as filmed is made again on its own, at our cost (owner, Dec 16 2026: "redo the missed shot at our cost").
+   *  List ONLY shots where the person faces the camera and is the main subject: the shot is sent alone with the same
+   *  words, and from behind or far away the engine cannot tell who is meant. Test 8d9adb7e (Dec 16): Closer's opening
+   *  shot (the man's back, the runner far ahead) sent alone left the man as filmed and turned the runner into the
+   *  character. Boxes tight around the person, so a redo that changed someone else reads low and is refused.
+   *  Closer, live job b9561fd3: the same clip and words that swapped him everywhere in ae1230f4 left him as filmed at
+   *  5.6-6.5 s. */
+  shots?: Array<{ at: [number, number]; box: [number, number, number, number] }>;
 };
 
 /** The launch set: the 19 whose teal-mannequin preview passed (UI.md, Dec 15 2026), most viral first. */
@@ -62,7 +72,9 @@ export const TRENDJACK_TEMPLATES: TrendjackTemplate[] = [
   { id: "villain", name: "Well, well, well", creator: "@mattfletcher14", link: "https://www.tiktok.com/@mattfletcher14/video/7706318596535799054", views: 20200000, seconds: 6.47, people: 1, tags: ["funny", "music"], who: "the man in the black hoodie in the armchair with his fingers steepled" },
   { id: "vodka", name: "Two shots of vodka", creator: "@letopho", link: "https://www.tiktok.com/@letopho/video/7399091182413810987", views: 15400000, seconds: 19.02, people: 1, tags: ["talking", "funny"], who: "the man in the grey t-shirt pouring vodka into the punch dispenser" },
   { id: "shadowbox", name: "Knocked out shadow boxing", creator: "@will_omahen", link: "https://www.tiktok.com/@will_omahen/video/7671428063518854431", views: 15100000, seconds: 5.53, people: 1, tags: ["funny"], who: "the shirtless man in shorts who shadow boxes and gets knocked down" },
-  { id: "closer", name: "Closer dance", creator: "@gnomeboys", link: "https://www.tiktok.com/@gnomeboys/video/7073343955202477313", views: 14900000, seconds: 15.04, people: 2, tags: ["dance", "two"], who: "the young man in sunglasses and a grey t-shirt who waits on the path", keep: [[2.633, 5.6], [9.133, 9.7], [12.1, 13.267]] },
+  { id: "closer", name: "Closer dance", creator: "@gnomeboys", link: "https://www.tiktok.com/@gnomeboys/video/7073343955202477313", views: 14900000, seconds: 15.04, people: 2, tags: ["dance", "two"], who: "the young man in sunglasses and a grey t-shirt who waits on the path", keep: [[2.633, 5.6], [9.133, 9.7], [12.1, 13.267]],
+    // only the two shots where the man faces the camera and fills the picture (see `shots`)
+    shots: [{ at: [1.367, 2.633], box: [0, 0.15, 1, 1] }, { at: [5.6, 6.5], box: [0.15, 0.2, 1, 1] }] },
   { id: "parissuit", name: "Paris suit dance", creator: "@1bisouuuh", link: "https://www.tiktok.com/@1bisouuuh/video/7704456749679430945", views: 10000000, seconds: 8.54, people: 1, tags: ["dance"], who: "the man in the black waistcoat, white shirt and tie dancing by the Eiffel Tower" },
   { id: "quesadilla", name: "More like a quesadilla", creator: "@danieltoads", link: "https://www.tiktok.com/@danieltoads/video/7705945569432325406", views: 8400000, seconds: 5.87, people: 1, tags: ["talking", "funny"], who: "the man with curly hair in the blue jacket filming the selfie" },
   { id: "boomclap", name: "Boom Clap confetti", creator: "@cadelandmia", link: "https://www.tiktok.com/@cadelandmia/video/7709175641949687058", views: 7400000, seconds: 12.22, people: 1, tags: ["dance", "music"], who: "the woman in the magenta top singing to the camera" },
@@ -97,6 +109,11 @@ export function trendjackKeep(probe: any): Array<[number, number]> {
   const t = templateById(probe?.trendjack);
   return (t?.keep ?? []).filter((r) => Array.isArray(r) && r.length === 2 && r[1] > r[0]);
 }
+/** The shots of a Trendjack copy that its named person is in, with where they are, or none. */
+export function trendjackShots(probe: any): Array<{ at: [number, number]; box: [number, number, number, number] }> {
+  const t = templateById(probe?.trendjack);
+  return (t?.shots ?? []).filter((r) => Array.isArray(r?.at) && r.at[1] > r.at[0] && Array.isArray(r?.box) && r.box.length === 4 && r.box[2] > r.box[0] && r.box[3] > r.box[1]);
+}
 export const trendjackOn = (env: Record<string, string | undefined> = process.env) => env.STUDIO_TRENDJACK_ENABLED === "true";
 export const trendjackOpen = (env: Record<string, string | undefined> = process.env) => trendjackOn(env) && env.STUDIO_TRENDJACK_OPEN === "true";
 /** Where the cards' media is served from (public), or null when not set (the page then shows posters it cannot play). */
@@ -107,7 +124,7 @@ export const templateKey = (id: string) => `trendjack/${id}.mp4`;
 /** What the page lists: each template with its media addresses (null when no media base is set). */
 export function templateList(env: Record<string, string | undefined> = process.env) {
   const base = mediaBase(env);
-  return TRENDJACK_TEMPLATES.filter((t) => !t.hidden).map(({ keep: _keep, ...t }) => ({
+  return TRENDJACK_TEMPLATES.filter((t) => !t.hidden).map(({ keep: _keep, shots: _shots, ...t }) => ({
     ...t,
     original_url: base ? `${base}/${t.id}.mp4` : null,
     mannequin_url: base ? `${base}/${t.id}-mannequin.mp4` : null,

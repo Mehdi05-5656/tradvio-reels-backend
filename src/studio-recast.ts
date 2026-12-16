@@ -15,8 +15,9 @@ import { targetsPrompt } from "./studio-people.js";
 import { PLANS, WINDOW, billableSeconds, quote, windowSeconds } from "./studio.js";
 import { PREMIUM_MARGIN, RECAST_RESOLUTION, creditsForCost, higgsfieldCostPerSecond, higgsfieldListPerSecond, seedanceEditCostPerSecond, seedanceListPerSecond, studioCosts } from "./studio-pricing.js";
 import { trendById, trendClipUrl } from "./studio-trends.js";
-import { trendjackKeep, trendjackSwapOptions } from "./studio-trendjack.js";
-import { keepOriginalShots, type KeepRange, type KeepSegment } from "./studio-keep-shots.js";
+import { trendjackKeep, trendjackShots, trendjackSwapOptions } from "./studio-trendjack.js";
+import { keepOriginalShots, type KeepRange, type KeepSegment, type RedoClip } from "./studio-keep-shots.js";
+import { checkShots, checkClip, MISS_BELOW, MAX_REDO_SHOTS, type ShotCheck, type WhoShot } from "./studio-shot-check.js";
 import { MAX_SECONDS, PIECE_SECONDS, MIN_SECONDS, JOIN_OVERLAP, MAX_SHOT_PIECES, ANCHOR_SECONDS, planPieces, refineJoins, shotPieces, planLongPath, planAnchor, anchorMode, lightPieceMax } from "./studio-longpath.js";
 import { claimJob } from "./studio-leases.js";
 export { MAX_SECONDS, PIECE_SECONDS, MIN_SECONDS, JOIN_OVERLAP, MAX_SHOT_PIECES, ANCHOR_SECONDS, planPieces, refineJoins, shotPieces, planLongPath, planAnchor, anchorMode, lightPieceMax };
@@ -73,8 +74,12 @@ export type RecastDeps = {
   join?: (pieces: string[], blends: number[], target: string) => Promise<void>;
   /** Brings a render to exactly `seconds` (cut back when long, picture stretched when a little short); see fitClip. */
   fit?: (source: string, target: string, seconds: number, keepAudio?: boolean) => Promise<void>;
-  /** Puts a Trendjack template's kept shots back from the template after the swap (studio-keep-shots.ts). */
-  keepShots?: (swap: string, template: string, ranges: KeepRange[], target: string) => Promise<KeepSegment[]>;
+  /** Puts a Trendjack template's kept shots back from the template after the swap, and the shots made again in
+   *  (studio-keep-shots.ts). */
+  keepShots?: (swap: string, template: string, ranges: KeepRange[], target: string, clips?: RedoClip[]) => Promise<KeepSegment[]>;
+  /** Scores each shot a Trendjack template's named person is in (studio-shot-check.ts); a shot made again, the same way. */
+  shotCheck?: (swap: string, template: string, shots: WhoShot[]) => Promise<ShotCheck[]>;
+  clipCheck?: (clip: string, template: string, shot: WhoShot) => Promise<number | null>;
   probeTracks?: (path: string) => Promise<{ v_start: number | null; v_seconds: number | null; v_frames: number | null; a_seconds: number | null } | null>;
 };
 
@@ -879,20 +884,115 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
         final = out;
       }
     }
-    // Trendjack: the shots the swapped person is not in go back exactly as filmed (the template's `keep`; Closer, job
-    // ae1230f4, Dec 16 2026: Light invented one of them and put the character into another). Best effort: when it cannot
-    // be done the swap is delivered as it came, and the log says so.
+    // Trendjack, after the swap and in one pass: (1) a shot where the engine left the named person as filmed is made again
+    // on its own, at our cost (the template's `shots`; owner, Dec 16 2026: "redo the missed shot at our cost"; Closer
+    // b9561fd3 left him as filmed at 5.6-6.5 s), and (2) the shots the person is not in go back exactly as filmed (the
+    // template's `keep`; Closer ae1230f4 invented one of them). Best effort: when a part cannot be done, the rest is
+    // delivered and the log says so. The person is charged what they agreed to; a remade shot is ours.
     if (tool === "swap" && assetRow?.probe?.trendjack) {
-      const keep = trendjackKeep(assetRow.probe);
-      if (keep.length) {
+      const template = String(assetRow.probe.trendjack);
+      const keep = trendjackKeep(assetRow.probe), who = trendjackShots(assetRow.probe);
+      if (keep.length || who.length) {
+        let ready = false;
         try {
           dir = dir ?? await mkdtemp(join(tmpdir(), "studio-recast-"));
           if (!original) { original = join(dir, "original.mp4"); const src = await sb.storage.from("studio-uploads").download(sourceKey!); if (src.error || !src.data) throw src.error ?? new Error("source_missing"); await writeFile(original, Buffer.from(await src.data.arrayBuffer())); }
-          const kept = join(dir, "kept.mp4");
-          const plan = await (deps.keepShots ?? keepOriginalShots)(final, original, keep, kept);
-          final = kept;
-          log(`[trendjack] kept shots ${JSON.stringify({ job: job.id, template: assetRow.probe.trendjack, plan })}`);
-        } catch (e: any) { log(`[trendjack] keep shots failed ${JSON.stringify({ job: job.id, template: assetRow.probe.trendjack, detail: String(e?.message ?? e).slice(0, 200) })}`); }
+          ready = true;
+        } catch (e: any) { log(`[trendjack] keep shots failed ${JSON.stringify({ job: job.id, template, detail: String(e?.message ?? e).slice(0, 200) })}`); }
+        // (1) the missed shots, each sent alone (held to Light's 4 s floor), at most MAX_REDO_SHOTS
+        let clips: RedoClip[] = [];
+        if (ready && who.length) {
+          try {
+            const checks = await (deps.shotCheck ?? checkShots)(final, original!, who);
+            const missed = checks.filter((c) => c.missed).slice(0, MAX_REDO_SHOTS);
+            log(`[trendjack] shot check ${JSON.stringify({ job: job.id, template, scores: checks.map((c) => [c.at[0], c.score]), missed: missed.map((c) => c.at) })}`);
+            type Redo = { at: [number, number]; request_id: string | null; input_key?: string | null; submitted_at?: string | null };
+            // remembered on the job, so a restart waits for the same renders instead of paying for them again
+            const redo: Redo[] = Array.isArray(job.progress?.redo) ? job.progress.redo.map((r: any) => ({ ...r })) : [];
+            const find = (at: [number, number]) => redo.find((r) => r.at?.[0] === at[0] && r.at?.[1] === at[1]);
+            let images: string[] | null = null;
+            for (const [k, c] of missed.entries()) {
+              if (find(c.at)?.request_id) continue;
+              const len = Math.round((c.at[1] - c.at[0]) * 1000) / 1000;
+              const file = join(dir!, `redo-${k + 1}.mp4`);
+              await (deps.prescale ?? prescaleSource)(original!, file, len, c.at[0]);
+              if (len < MIN_SECONDS) { const padded = join(dir!, `redo-${k + 1}-padded.mp4`); await (deps.pad ?? padClip)(file, padded, MIN_SECONDS); await writeFile(file, await readFile(padded)); }
+              const inputKey = `${job.user_id}/${job.id}/${job.lease_token}/redo-input-${k + 1}.mp4`;
+              const put = await sb.storage.from("studio-outputs").upload(inputKey, await readFile(file), { contentType: "video/mp4", upsert: true });
+              if (put.error) throw put.error;
+              const signed = await sb.storage.from("studio-outputs").createSignedUrl(inputKey, 7200);
+              if (signed.error || !signed.data) throw signed.error ?? new Error("redo input not signed");
+              images = images ?? await characterUrls(sb, deps, job, false);
+              const sub = await submitRecast(deps, { tool, model: "light", videoUrl: signed.data.signedUrl, imageUrls: images, prompt: genjutsuPrompt(tool, job), idempotencyKey: `${job.id}:${job.attempts}:redo-${k + 1}`, resolution: RECAST_RESOLUTION });
+              const entry: Redo = { at: c.at, request_id: sub.request_id, input_key: inputKey, submitted_at: new Date(now()).toISOString() };
+              const was = redo.findIndex((r) => r.at?.[0] === c.at[0] && r.at?.[1] === c.at[1]);
+              if (was >= 0) redo[was] = entry; else redo.push(entry);
+              const tableUsd = Math.ceil(Math.max(MIN_SECONDS, len) - 1e-6) * higgsfieldCostPerSecond("light", deps.env);
+              await renew(sb, job, { redo, note: "Redoing a shot the renderer missed", ...holdSpend(sub.request_id, sub.estimate_usd ?? tableUsd, sub.estimate_usd != null ? "estimate" : "table") });
+              log(`[trendjack] redo submitted ${JSON.stringify({ job: job.id, template, shot: c.at, score: c.score, request: sub.request_id })}`);
+            }
+            // wait for them; one that fails or runs out of time is let go (the swap keeps that shot as it came)
+            const urls = new Map<string, string>(), gone = new Set<string>();
+            const waiting = missed.map((c) => find(c.at)).filter((r): r is Redo => !!r?.request_id);
+            for (;;) {
+              let pending = 0;
+              for (const r of waiting) {
+                const id = r.request_id!;
+                if (urls.has(id) || gone.has(id)) continue;
+                if (now() - (Date.parse(r.submitted_at ?? "") || now()) > maxWait) {
+                  gone.add(id); await cancelRecast(deps, id).catch(() => undefined);
+                  if (job.progress?.pending_spend?.[id]) await renew(sb, job, bookSpend(id));
+                  log(`[trendjack] redo timeout ${JSON.stringify({ job: job.id, template, shot: r.at, request: id })}`);
+                  continue;
+                }
+                let st: { status: string; videoUrl: string | null; raw: any };
+                try { st = await pollRecast(deps, id); }
+                catch (e: any) { if (e instanceof RecastError && e.retry) { pending++; continue; } throw e; }
+                if (st.status === "completed" && st.videoUrl) { urls.set(id, st.videoUrl); if (job.progress?.pending_spend?.[id]) await renew(sb, job, bookSpend(id, st.raw)); continue; }
+                if (st.status === "completed" || st.status === "failed" || st.status === "nsfw" || st.status === "canceled" || st.status === "cancelled") {
+                  // Higgsfield bills only what succeeds: a refused render is dropped from what is held, not booked
+                  gone.add(id);
+                  const held = { ...(job.progress?.pending_spend ?? {}) }; delete held[id];
+                  await renew(sb, job, { pending_spend: held });
+                  log(`[trendjack] redo ${st.status} ${JSON.stringify({ job: job.id, template, shot: r.at, request: id, detail: JSON.stringify(st.raw).slice(0, 200) })}`);
+                  continue;
+                }
+                pending++;
+              }
+              if (!pending) break;
+              await renew(sb, job, { note: "Redoing a shot the renderer missed" });
+              await sleep(POLL_MS);
+            }
+            // each one back, cut to its shot (the rest is the held frame) and checked again before it goes in
+            for (const [k, c] of missed.entries()) {
+              const r = find(c.at), url = r?.request_id ? urls.get(r.request_id) : undefined;
+              if (!url) continue;
+              const dl = await (deps.fetch ?? fetch)(url, { signal: AbortSignal.timeout(300_000) });
+              if (!dl.ok) { log(`[trendjack] redo download failed ${JSON.stringify({ job: job.id, template, shot: c.at, status: dl.status })}`); continue; }
+              const got = join(dir!, `redo-out-${k + 1}.mp4`), clip = join(dir!, `redo-clip-${k + 1}.mp4`);
+              await writeFile(got, Buffer.from(await dl.arrayBuffer()));
+              await (deps.trim ?? trimClip)(got, clip, Math.round((c.at[1] - c.at[0]) * 1000) / 1000);
+              const shot = who.find((w) => w.at[0] === c.at[0] && w.at[1] === c.at[1])!;
+              const after = await (deps.clipCheck ?? checkClip)(clip, original!, shot).catch(() => null);
+              if (after != null && after < MISS_BELOW) { log(`[trendjack] redo still missed ${JSON.stringify({ job: job.id, template, shot: c.at, before: c.score, after })}`); continue; }
+              clips.push({ at: c.at, path: clip });
+              log(`[trendjack] redo done ${JSON.stringify({ job: job.id, template, shot: c.at, before: c.score, after })}`);
+            }
+          } catch (e: any) {
+            if (e instanceof RecastError && e.code === "lease_lost") throw e;
+            clips = [];
+            log(`[trendjack] redo failed ${JSON.stringify({ job: job.id, template, detail: String(e?.message ?? e).slice(0, 200) })}`);
+          }
+        }
+        // (2) one render: the kept shots from the template, the remade shots from their clips, the swap everywhere else
+        if (ready && (keep.length || clips.length)) {
+          try {
+            const kept = join(dir!, "kept.mp4");
+            const plan = await (deps.keepShots ?? keepOriginalShots)(final, original!, keep, kept, clips);
+            final = kept;
+            log(`[trendjack] kept shots ${JSON.stringify({ job: job.id, template, plan, redone: clips.map((c) => c.at) })}`);
+          } catch (e: any) { log(`[trendjack] keep shots failed ${JSON.stringify({ job: job.id, template, detail: String(e?.message ?? e).slice(0, 200) })}`); }
+        }
       }
     }
     const still = join(dir!, "out.jpg");

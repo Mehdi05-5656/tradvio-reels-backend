@@ -10,7 +10,7 @@ import { TRENDJACK_TEMPLATES, templateById, templateList, trendjackKeep } from "
 // changes for a clip of `n` frames: motion 10 everywhere, a cut (55) at each listed frame
 const changesWith = (n: number, cuts: number[], noise: Record<number, number> = {}) => Array.from({ length: n }, (_, i) => (i === 0 ? 0 : cuts.includes(i) ? 55 : noise[i] ?? 10));
 
-test("snapCut moves to the swap's own cut within 3 frames, and only to a real cut", () => {
+test("snapCut moves to the swap's own cut within SNAP_FRAMES, and only to a real cut", () => {
   const c = changesWith(200, [78, 168]);
   assert.equal(snapCut(79, c), 78, "the swap cut one frame early (Closer ae1230f4, 79 -> 78)");
   assert.equal(snapCut(168, c), 168);

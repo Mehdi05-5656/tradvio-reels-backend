@@ -838,3 +838,71 @@ test("Trendjack: a template with kept shots gets them back from the template aft
   assert.notEqual(broken.storedBytes, "kept-picture-with-the-swap-sound".length);
   assert.ok(broken.lines.some((l) => l.startsWith("[trendjack] keep shots failed ")));
 });
+
+test("Trendjack: a shot the swap missed is made again on its own, at our cost, and put in; a failed or still-missed redo delivers the swap", async () => {
+  // Dec 16 2026 (owner: "redo the missed shot at our cost"): Closer b9561fd3 left the named man as filmed at 5.6-6.5 s
+  const fs = await import("node:fs/promises");
+  const MISS = [{ at: [0, 1.367], frames: [0, 41], span: [0, 41], score: 22, missed: false }, { at: [5.6, 6.5], frames: [168, 195], span: [170, 199], score: 1.6, missed: true }];
+  const run = async (o: { polls?: any[]; after?: number | null; progress?: any; checks?: any[] } = {}) => {
+    const h = fakeHiggsfield(o.polls ?? []);
+    const lines: string[] = [], keepCalls: any[] = [], prescales: any[] = [], pads: any[] = [], trims: any[] = [];
+    const sb = fakeSb(job(), { assets: [{ id: ASSET, user_id: ANN, kind: "video", status: "ready", object_key: `${ANN}/${ASSET}.mp4`, probe: { duration: 15.04, trendjack: "closer" }, name: "Trendjack · Closer dance.mp4" }] });
+    const status = await runRecastJob(sb, deps(h.fetchFn, {
+      log: (l: string) => lines.push(l), sceneCuts: async () => [], probeSeconds: async () => 15,
+      prescale: async (_s: string, t: string, max?: number, start?: number) => { prescales.push([max, start]); await fs.writeFile(t, "scaled"); },
+      pad: async (_s: string, t: string, sec: number) => { pads.push(sec); await fs.writeFile(t, "padded"); },
+      trim: async (_s: string, t: string, sec: number) => { trims.push(sec); await fs.writeFile(t, "redo-clip"); },
+      shotCheck: async () => o.checks ?? MISS,
+      clipCheck: async () => (o.after === undefined ? 41.5 : o.after),
+      keepShots: async (_swap: string, _tpl: string, ranges: any, target: string, clips: any[] = []) => { keepCalls.push({ ranges, clips: await Promise.all(clips.map(async (c) => ({ at: c.at, bytes: await fs.readFile(c.path, "utf8") }))) }); await fs.writeFile(target, "final"); return []; },
+    }), job({ tool: "swap", options: { model: "light", prompt: "", seconds: 15, character: "santa", character_asset_id: null }, credits_reserved: 406, progress: o.progress ?? {} }));
+    const submits = h.calls.filter((c: any) => c.url.startsWith(`${HF_BASE}/higgsfield/`));
+    const complete = sb.calls.find((c: any) => c.name === "studio_complete");
+    const renews = sb.calls.filter((c: any) => c.name === "studio_renew");
+    return { status, lines, keepCalls, prescales, pads, trims, submits, charged: complete?.args?.p_credits_charged, progress: renews[renews.length - 1]?.args?.p_progress, uploads: sb.uploads };
+  };
+
+  const fixed = await run();
+  assert.equal(fixed.status, "done");
+  assert.equal(fixed.submits.length, 2, "the swap, then the missed shot alone");
+  assert.equal(fixed.submits[1].body.prompt, fixed.submits[0].body.prompt, "the same words: the template's who line");
+  assert.deepEqual(fixed.submits[1].body.image_urls, fixed.submits[0].body.image_urls, "the same character");
+  assert.match(fixed.submits[1].body.video_url, /\/redo-input-1\.mp4$/);
+  assert.deepEqual(fixed.prescales.at(-1), [0.9, 5.6], "the template's shot, from its first frame");
+  assert.deepEqual(fixed.pads, [4], "held to Light's 4 s floor");
+  assert.deepEqual(fixed.trims, [0.9], "cut back to the shot");
+  assert.deepEqual(fixed.keepCalls, [{ ranges: [[2.633, 5.6], [9.133, 9.7], [12.1, 13.267]], clips: [{ at: [5.6, 6.5], bytes: "redo-clip" }] }]);
+  assert.ok(fixed.lines.some((l) => l.startsWith("[trendjack] shot check ") && l.includes('"missed":[[5.6,6.5]]')));
+  assert.ok(fixed.lines.some((l) => l.startsWith("[trendjack] redo submitted ")));
+  assert.ok(fixed.lines.some((l) => l.startsWith("[trendjack] redo done ") && l.includes('"after":41.5')));
+  assert.ok(fixed.lines.some((l) => l.startsWith("[trendjack] kept shots ") && l.includes('"redone":[[5.6,6.5]]')));
+  assert.equal(fixed.progress.spend_usd, 3.8, "our cost: the 15 s swap ($3.00) and the 4 s redo ($0.80), both booked");
+  assert.deepEqual(fixed.progress.redo.map((r: any) => r.at), [[5.6, 6.5]], "remembered on the job for a restart");
+  assert.ok(fixed.uploads.some((u: any) => u.key.endsWith("/redo-input-1.mp4")));
+
+  const clean = await run({ checks: MISS.map((c) => ({ ...c, missed: false, score: 30 })) });
+  assert.equal(clean.submits.length, 1, "nothing missed: nothing sent again");
+  assert.equal(clean.charged, fixed.charged, "the person pays the same either way: a redo is ours");
+  assert.equal(clean.progress.spend_usd, 3);
+  assert.deepEqual(clean.keepCalls[0].clips, []);
+
+  const refused = await run({ polls: [{ status: "completed", video: { url: "https://cdn.example/out.mp4" } }, { status: "failed", error: "Generation failed" }] });
+  assert.equal(refused.status, "done", "a refused redo never fails the swap");
+  assert.deepEqual(refused.keepCalls[0].clips, [], "the swap keeps that shot as it came");
+  assert.ok(refused.lines.some((l) => l.startsWith("[trendjack] redo failed ")));
+  assert.equal(refused.progress.spend_usd, 3, "a refused render is not billed, so not booked");
+  assert.deepEqual(refused.progress.pending_spend, {});
+
+  const still = await run({ after: 2.0 });
+  assert.deepEqual(still.keepCalls[0].clips, [], "a redo that missed again is not put in");
+  assert.ok(still.lines.some((l) => l.startsWith("[trendjack] redo still missed ")));
+
+  // a restart after the redo was sent: the same render is waited for, nothing is sent again
+  const resumed = await run({ progress: { request_id: "req_1", submitted_at: new Date().toISOString(), redo: [{ at: [5.6, 6.5], request_id: "req_9", input_key: "k", submitted_at: new Date().toISOString() }] } });
+  assert.equal(resumed.submits.length, 0);
+  assert.deepEqual(resumed.keepCalls[0].clips.map((c: any) => c.at), [[5.6, 6.5]]);
+
+  // at most MAX_REDO_SHOTS (2) per job
+  const many = await run({ checks: [0, 1, 2].map((i) => ({ at: [i * 2, i * 2 + 1], frames: [i * 60, i * 60 + 30], span: [i * 60, i * 60 + 30], score: 1, missed: true })) });
+  assert.equal(many.submits.length, 3, "the swap and two redos");
+});
