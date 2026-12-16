@@ -30,36 +30,56 @@ export type TrendjackTemplate = {
   tags: string[];
   /** the sound swears: marked on the card, and never on a Home loop */
   explicit?: boolean;
+  /** who changes: the one person (or animal) the swap replaces, described so the engine finds them. On a template with
+   *  several people Genjutsu Light replaces one of them, so exactly one is named and everyone else stays as filmed
+   *  (incident 2026-12-16-trendjack-who-gets-swapped). Shown on the page as "<who> becomes your character". */
+  who: string;
 };
 
 /** The launch set: the 19 whose teal-mannequin preview passed (UI.md, Dec 15 2026), most viral first. */
 export const TRENDJACK_TEMPLATES: TrendjackTemplate[] = [
   // The owner's hand-picks come first, right after the $100 Tip (Dec 15 2026: "put them at the top"; docs/trendjack/SOURCES.md 1b).
-  { id: "tip", name: "The $100 Tip", creator: "Ed Bassmaster", link: "https://www.instagram.com/reel/Df5Rchnvc49/", likes: 2000000, seconds: 28.3, people: 1, tags: ["talking", "funny"] },
-  { id: "carrepair", name: "You F'd the Transmission", creator: "@80ktwins", link: "https://www.tiktok.com/@80ktwins/video/7644776557344591135", views: 22200000, seconds: 16.6, people: 2, tags: ["talking", "funny", "two"], explicit: true },
-  { id: "talking", name: "You Talking Bout Me", creator: "@kobilol0", link: "https://www.tiktok.com/@kobilol0/video/7567582753701645590", views: 1100000, seconds: 17.8, people: 3, tags: ["talking", "funny"], explicit: true },
-  { id: "poolcats", name: "Cheetah vs Panther pool", creator: "@elgordotelevision", link: "https://www.instagram.com/reel/DepLwIRCs6O/", views: 4300000, seconds: 20.66, people: 2, tags: ["funny", "music", "two"] },
-  { id: "couchdog", name: "Couch pickup helper", creator: "@aojomonk", link: "https://www.instagram.com/reel/DeiloB1RZXR/", views: 11900000, seconds: 29.9, people: 1, tags: ["talking", "funny"] },
-  { id: "sink", name: "Why doesn't this work?", creator: "@s.nemz", link: "https://www.tiktok.com/@s.nemz/video/7704702908847131934", views: 71600000, seconds: 12.89, people: 1, tags: ["funny"] },
-  { id: "mom", name: "Turning my mom into me", creator: "@nadinebloch1", link: "https://www.tiktok.com/@nadinebloch1/video/7179807391809146158", views: 42400000, seconds: 8.67, people: 2, tags: ["funny", "two"] },
-  { id: "piratesong", name: "I'm With You (pirate ship)", creator: "@boymarinho", link: "https://www.tiktok.com/@boymarinho/video/7692909348703456520", views: 39300000, seconds: 29.85, people: 1, tags: ["music"] },
-  { id: "dogfood", name: "Can I help you, miss?", creator: "@reyesdelbarriobarbershop", link: "https://www.tiktok.com/@reyesdelbarriobarbershop/video/7691477264592047380", views: 35000000, seconds: 16.18, people: 1, tags: ["funny"] },
-  { id: "villain", name: "Well, well, well", creator: "@mattfletcher14", link: "https://www.tiktok.com/@mattfletcher14/video/7706318596535799054", views: 20200000, seconds: 6.47, people: 1, tags: ["funny", "music"] },
-  { id: "vodka", name: "Two shots of vodka", creator: "@letopho", link: "https://www.tiktok.com/@letopho/video/7399091182413810987", views: 15400000, seconds: 19.02, people: 1, tags: ["talking", "funny"] },
-  { id: "shadowbox", name: "Knocked out shadow boxing", creator: "@will_omahen", link: "https://www.tiktok.com/@will_omahen/video/7671428063518854431", views: 15100000, seconds: 5.53, people: 1, tags: ["funny"] },
-  { id: "closer", name: "Closer dance", creator: "@gnomeboys", link: "https://www.tiktok.com/@gnomeboys/video/7073343955202477313", views: 14900000, seconds: 15.04, people: 2, tags: ["dance", "two"] },
-  { id: "parissuit", name: "Paris suit dance", creator: "@1bisouuuh", link: "https://www.tiktok.com/@1bisouuuh/video/7704456749679430945", views: 10000000, seconds: 8.54, people: 1, tags: ["dance"] },
-  { id: "quesadilla", name: "More like a quesadilla", creator: "@danieltoads", link: "https://www.tiktok.com/@danieltoads/video/7705945569432325406", views: 8400000, seconds: 5.87, people: 1, tags: ["talking", "funny"] },
-  { id: "boomclap", name: "Boom Clap confetti", creator: "@cadelandmia", link: "https://www.tiktok.com/@cadelandmia/video/7709175641949687058", views: 7400000, seconds: 12.22, people: 1, tags: ["dance", "music"] },
-  { id: "laisse", name: "Laisse tomber les filles", creator: "@christiecharm", link: "https://www.tiktok.com/@christiecharm/video/7688714670282231060", views: 7100000, seconds: 14.37, people: 1, tags: ["dance", "music"] },
-  { id: "handstand", name: "Love handstand", creator: "@zara.silver", link: "https://www.tiktok.com/@zara.silver/video/7707325223858670878", views: 5000000, seconds: 14.24, people: 1, tags: ["funny"] },
-  { id: "abra", name: "Abra Kadabra", creator: "@kellyisdancing", link: "https://www.tiktok.com/@kellyisdancing/video/7680577979398819104", views: 4900000, seconds: 11.9, people: 2, tags: ["dance", "two"] },
-  { id: "careless", name: "Careless Whisper (car)", creator: "@maxallaismusic", link: "https://www.tiktok.com/@maxallaismusic/video/7026583169595936002", views: 4800000, seconds: 22.73, people: 1, tags: ["music", "funny"] },
-  { id: "nohands", name: "No Hands", creator: "@thewildwendy", link: "https://www.tiktok.com/@thewildwendy/video/7702792653250809110", views: 4400000, seconds: 13.51, people: 1, tags: ["dance"] },
-  { id: "elf", name: "Elf shower scene", creator: "@matt_and_abby_howard", link: "https://www.tiktok.com/@matt_and_abby_howard/video/6845077318893931781", views: 1200000, seconds: 29.88, people: 2, tags: ["funny", "two"] },
+  { id: "tip", name: "The $100 Tip", creator: "Ed Bassmaster", link: "https://www.instagram.com/reel/Df5Rchnvc49/", likes: 2000000, seconds: 28.3, people: 1, tags: ["talking", "funny"], who: "the pizza delivery man in the green cap and green football jersey" },
+  { id: "carrepair", name: "You F'd the Transmission", creator: "@80ktwins", link: "https://www.tiktok.com/@80ktwins/video/7644776557344591135", views: 22200000, seconds: 16.6, people: 2, tags: ["talking", "funny", "two"], explicit: true, who: "the young man in the lavender tracksuit" },
+  { id: "talking", name: "You Talking Bout Me", creator: "@kobilol0", link: "https://www.tiktok.com/@kobilol0/video/7567582753701645590", views: 1100000, seconds: 17.8, people: 3, tags: ["talking", "funny"], explicit: true, who: "the man in the black t-shirt and chain closest to the camera, who does the talking" },
+  { id: "poolcats", name: "Cheetah vs Panther pool", creator: "@elgordotelevision", link: "https://www.instagram.com/reel/DepLwIRCs6O/", views: 4300000, seconds: 20.66, people: 2, tags: ["funny", "music", "two"], who: "the cheetah-headed player in the yellow tracksuit" },
+  { id: "couchdog", name: "Couch pickup helper", creator: "@aojomonk", link: "https://www.instagram.com/reel/DeiloB1RZXR/", views: 11900000, seconds: 29.9, people: 1, tags: ["talking", "funny"], who: "the white long-haired dog standing on its hind legs like a person" },
+  { id: "sink", name: "Why doesn't this work?", creator: "@s.nemz", link: "https://www.tiktok.com/@s.nemz/video/7704702908847131934", views: 71600000, seconds: 12.89, people: 1, tags: ["funny"], who: "the man in the white shirt and white trousers at the concrete sink" },
+  { id: "mom", name: "Turning my mom into me", creator: "@nadinebloch1", link: "https://www.tiktok.com/@nadinebloch1/video/7179807391809146158", views: 42400000, seconds: 8.67, people: 2, tags: ["funny", "two"], who: "the young woman in the black outfit and fluffy white boots who walks in after the cut" },
+  { id: "piratesong", name: "I'm With You (pirate ship)", creator: "@boymarinho", link: "https://www.tiktok.com/@boymarinho/video/7692909348703456520", views: 39300000, seconds: 29.85, people: 1, tags: ["music"], who: "the bearded man in the red and white shirt singing on the pirate ship ride" },
+  { id: "dogfood", name: "Can I help you, miss?", creator: "@reyesdelbarriobarbershop", link: "https://www.tiktok.com/@reyesdelbarriobarbershop/video/7691477264592047380", views: 35000000, seconds: 16.18, people: 1, tags: ["funny"], who: "the young woman in the white t-shirt and jeans in the pet store aisle" },
+  { id: "villain", name: "Well, well, well", creator: "@mattfletcher14", link: "https://www.tiktok.com/@mattfletcher14/video/7706318596535799054", views: 20200000, seconds: 6.47, people: 1, tags: ["funny", "music"], who: "the man in the black hoodie in the armchair with his fingers steepled" },
+  { id: "vodka", name: "Two shots of vodka", creator: "@letopho", link: "https://www.tiktok.com/@letopho/video/7399091182413810987", views: 15400000, seconds: 19.02, people: 1, tags: ["talking", "funny"], who: "the man in the grey t-shirt pouring vodka into the punch dispenser" },
+  { id: "shadowbox", name: "Knocked out shadow boxing", creator: "@will_omahen", link: "https://www.tiktok.com/@will_omahen/video/7671428063518854431", views: 15100000, seconds: 5.53, people: 1, tags: ["funny"], who: "the shirtless man in shorts who shadow boxes and gets knocked down" },
+  { id: "closer", name: "Closer dance", creator: "@gnomeboys", link: "https://www.tiktok.com/@gnomeboys/video/7073343955202477313", views: 14900000, seconds: 15.04, people: 2, tags: ["dance", "two"], who: "the young man in sunglasses and a grey t-shirt who waits on the path" },
+  { id: "parissuit", name: "Paris suit dance", creator: "@1bisouuuh", link: "https://www.tiktok.com/@1bisouuuh/video/7704456749679430945", views: 10000000, seconds: 8.54, people: 1, tags: ["dance"], who: "the man in the black waistcoat, white shirt and tie dancing by the Eiffel Tower" },
+  { id: "quesadilla", name: "More like a quesadilla", creator: "@danieltoads", link: "https://www.tiktok.com/@danieltoads/video/7705945569432325406", views: 8400000, seconds: 5.87, people: 1, tags: ["talking", "funny"], who: "the man with curly hair in the blue jacket filming the selfie" },
+  { id: "boomclap", name: "Boom Clap confetti", creator: "@cadelandmia", link: "https://www.tiktok.com/@cadelandmia/video/7709175641949687058", views: 7400000, seconds: 12.22, people: 1, tags: ["dance", "music"], who: "the woman in the magenta top singing to the camera" },
+  { id: "laisse", name: "Laisse tomber les filles", creator: "@christiecharm", link: "https://www.tiktok.com/@christiecharm/video/7688714670282231060", views: 7100000, seconds: 14.37, people: 1, tags: ["dance", "music"], who: "the woman with dark curly hair posing in front of the giant projected eyes" },
+  { id: "handstand", name: "Love handstand", creator: "@zara.silver", link: "https://www.tiktok.com/@zara.silver/video/7707325223858670878", views: 5000000, seconds: 14.24, people: 1, tags: ["funny"], who: "the woman in the black top and grey jeans doing the headstand" },
+  { id: "abra", name: "Abra Kadabra", creator: "@kellyisdancing", link: "https://www.tiktok.com/@kellyisdancing/video/7680577979398819104", views: 4900000, seconds: 11.9, people: 2, tags: ["dance", "two"], who: "the woman in the black top and white baggy trousers" },
+  { id: "careless", name: "Careless Whisper (car)", creator: "@maxallaismusic", link: "https://www.tiktok.com/@maxallaismusic/video/7026583169595936002", views: 4800000, seconds: 22.73, people: 1, tags: ["music", "funny"], who: "the young man in the pale green sweatshirt singing in the back seat" },
+  { id: "nohands", name: "No Hands", creator: "@thewildwendy", link: "https://www.tiktok.com/@thewildwendy/video/7702792653250809110", views: 4400000, seconds: 13.51, people: 1, tags: ["dance"], who: "the older woman in the patterned shirt and sunglasses dancing" },
+  { id: "elf", name: "Elf shower scene", creator: "@matt_and_abby_howard", link: "https://www.tiktok.com/@matt_and_abby_howard/video/6845077318893931781", views: 1200000, seconds: 29.88, people: 2, tags: ["funny", "two"], who: "the man in the orange t-shirt sitting on the bathroom counter" },
 ];
 
 export const templateById = (id: unknown): TrendjackTemplate | null => TRENDJACK_TEMPLATES.find((t) => t.id === id) ?? null;
+
+/** The words a Trendjack swap sends to Genjutsu: the template names who changes; everyone else and everything else stays
+ *  as filmed. (The generic Swap prompt says "the person", which picked one person of the engine's choosing on templates
+ *  with several people and never the dog in couchdog: incident 2026-12-16-trendjack-who-gets-swapped.) */
+export function trendjackSwapPrompt(t: TrendjackTemplate): string {
+  return `Replace ${t.who} with the character from the reference image, in every shot where they appear, keeping their exact pose, movements, gestures, lip movements and timing.${t.people > 1 ? " Only they change: every other person stays exactly as filmed." : ""} Keep the place, camera movement, framing, camera cuts, lighting, on-screen text and everything else exactly as they are.`;
+}
+
+/** A Swap's options with the template's prompt filled in, when its source is a Trendjack copy (probe.trendjack) and it
+ *  brings no words of its own (no prompt, cast, targets or clone). Anything else is returned unchanged. */
+export function trendjackSwapOptions(options: any, probe: any): any {
+  const t = templateById(probe?.trendjack);
+  const own = String(options?.prompt ?? "").trim() || (Array.isArray(options?.cast) && options.cast.length) || (Array.isArray(options?.targets) && options.targets.length) || options?.clone?.refs?.length;
+  if (!t || own) return options;
+  return { ...(options ?? {}), prompt: trendjackSwapPrompt(t) };
+}
 export const trendjackOn = (env: Record<string, string | undefined> = process.env) => env.STUDIO_TRENDJACK_ENABLED === "true";
 export const trendjackOpen = (env: Record<string, string | undefined> = process.env) => trendjackOn(env) && env.STUDIO_TRENDJACK_OPEN === "true";
 /** Where the cards' media is served from (public), or null when not set (the page then shows posters it cannot play). */

@@ -15,6 +15,7 @@ import { targetsPrompt } from "./studio-people.js";
 import { PLANS, WINDOW, billableSeconds, quote, windowSeconds } from "./studio.js";
 import { PREMIUM_MARGIN, RECAST_RESOLUTION, creditsForCost, higgsfieldCostPerSecond, higgsfieldListPerSecond, seedanceEditCostPerSecond, seedanceListPerSecond, studioCosts } from "./studio-pricing.js";
 import { trendById, trendClipUrl } from "./studio-trends.js";
+import { trendjackSwapOptions } from "./studio-trendjack.js";
 import { MAX_SECONDS, PIECE_SECONDS, MIN_SECONDS, JOIN_OVERLAP, MAX_SHOT_PIECES, ANCHOR_SECONDS, planPieces, refineJoins, shotPieces, planLongPath, planAnchor, anchorMode, lightPieceMax } from "./studio-longpath.js";
 import { claimJob } from "./studio-leases.js";
 export { MAX_SECONDS, PIECE_SECONDS, MIN_SECONDS, JOIN_OVERLAP, MAX_SHOT_PIECES, ANCHOR_SECONDS, planPieces, refineJoins, shotPieces, planLongPath, planAnchor, anchorMode, lightPieceMax };
@@ -500,6 +501,11 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
       if (!asset.data || asset.data.kind !== "video" || asset.data.status !== "ready") throw new RecastError("source_not_ready");
       sourceKey = asset.data.object_key; sourceSeconds = Number(asset.data.probe?.duration ?? 0);
       if (sourceSeconds && sourceSeconds < MIN_SECONDS) throw new RecastError("source_too_short_recast");
+      // a Trendjack template names who changes (studio-trendjack.ts); the generic Swap prompt would pick "the person"
+      if (tool === "swap" && asset.data.probe?.trendjack) {
+        const filled = trendjackSwapOptions(job.options, asset.data.probe);
+        if (filled !== job.options) { job.options = filled; log(`[trendjack] prompt ${JSON.stringify({ job: job.id, template: asset.data.probe.trendjack })}`); }
+      }
     }
 
     // 1. The source as a file, and the renderer for it. Trends drive from a published clip and always go to Genjutsu.

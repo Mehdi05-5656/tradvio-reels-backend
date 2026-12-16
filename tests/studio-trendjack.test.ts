@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { TRENDJACK_TEMPLATES, templateById, templateList, templateKey, trendjackOn, trendjackOpen, useTemplate, TrendjackError } from "../src/studio-trendjack.js";
+import { TRENDJACK_TEMPLATES, templateById, templateList, templateKey, trendjackOn, trendjackOpen, useTemplate, TrendjackError , trendjackSwapPrompt, trendjackSwapOptions } from "../src/studio-trendjack.js";
 
 const U = "11111111-1111-4111-8111-111111111111";
 /** A stand-in for Supabase that keeps the real table's rule: studio_assets.bytes is NOT NULL (information_schema, Dec 15
@@ -85,4 +85,34 @@ test("the owner's hand-picks lead: the $100 Tip first, then You F'd the Transmis
   const car = TRENDJACK_TEMPLATES[1];
   assert.equal(car.explicit, true, "strong language: marked Explicit, never on a Home loop");
   assert.equal(car.people, 2);
+});
+
+test("who changes: every template names one person (or the dog), so a swap never picks one at random", () => {
+  for (const t of TRENDJACK_TEMPLATES) {
+    assert.ok(t.who && t.who.split(" ").length >= 4 && /^the /.test(t.who), `${t.id} names who changes: "${t.who}"`);
+  }
+  assert.match(templateById("couchdog")!.who, /dog/, "the couch pickup's subject is the dog, not the camera holder");
+  assert.match(templateById("carrepair")!.who, /lavender/, "the one the card's preview shows");
+});
+
+test("the swap words: who changes, everyone else and everything else as filmed", () => {
+  const car = trendjackSwapPrompt(templateById("carrepair")!);
+  assert.match(car, /^Replace the young man in the lavender tracksuit with the character from the reference image/);
+  assert.match(car, /every other person stays exactly as filmed/, "two people: only the named one changes");
+  assert.match(car, /camera cuts, lighting, on-screen text/);
+  assert.doesNotMatch(trendjackSwapPrompt(templateById("parissuit")!), /every other person/, "one person: no such line");
+});
+
+test("a Trendjack copy's swap gets its template's words; anything with words of its own, or not a template, is left alone", () => {
+  const filled = trendjackSwapOptions({ model: "light", prompt: "", seconds: 30 }, { duration: 29.9, trendjack: "couchdog" });
+  assert.match(filled.prompt, /white long-haired dog/); assert.equal(filled.model, "light"); assert.equal(filled.seconds, 30);
+  const own = { model: "light", prompt: "make him a robot" };
+  assert.equal(trendjackSwapOptions(own, { trendjack: "couchdog" }), own, "their own words win");
+  const cast = { model: "light", cast: [{ character: "noah" }, { character: "maya" }] };
+  assert.equal(trendjackSwapOptions(cast, { trendjack: "closer" }), cast);
+  const targets = { model: "light", targets: ["the man on the left"] };
+  assert.equal(trendjackSwapOptions(targets, { trendjack: "closer" }), targets);
+  const plain = { model: "light", prompt: "" };
+  assert.equal(trendjackSwapOptions(plain, { duration: 9 }), plain, "not a Trendjack copy");
+  assert.equal(trendjackSwapOptions(plain, { trendjack: "gone" }), plain, "a template no longer listed");
 });

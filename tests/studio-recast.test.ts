@@ -798,3 +798,15 @@ test("a render is fitted on its picture's length: the server's ffprobe reports L
   assert.equal(needsFit(8.11, 8.11, 8.11 + FIT_TOLERANCE / 2), false, "inside the tolerance");
 });
 
+test("Trendjack: a swap on a template copy sends the template's words (who changes), a plain swap the default", async () => {
+  const run = async (probe: any) => {
+    const h = fakeHiggsfield([]);
+    const sb = fakeSb(job(), { assets: [{ id: ASSET, user_id: ANN, kind: "video", status: "ready", object_key: `${ANN}/${ASSET}.mp4`, probe, name: "Trendjack · Couch pickup helper.mp4" }] });
+    await runRecastJob(sb, deps(h.fetchFn, { sceneCuts: async () => [], probeSeconds: async () => 4.4, mux: async (_r: string, _s: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "muxed"); } }), job({ tool: "swap", options: { model: "light", prompt: "", seconds: 5, character: "noah", character_asset_id: null }, credits_reserved: 80 }));
+    return h.calls.find((c: any) => c.url.startsWith(`${HF_BASE}/higgsfield/`))?.body?.prompt as string;
+  };
+  // incident 2026-12-16-trendjack-who-gets-swapped: "Replace the person" never touched the dog
+  const tj = await run({ duration: 4.4, trendjack: "couchdog" });
+  assert.match(tj, /^Replace the white long-haired dog standing on its hind legs like a person with the character/);
+  assert.equal(await run({ duration: 4.4 }), SWAP_DEFAULT_PROMPT, "an ordinary video keeps the default words");
+});
