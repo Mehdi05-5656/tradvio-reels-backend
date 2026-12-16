@@ -72,7 +72,8 @@ export async function filmInput(sb: SupabaseClient, u: string, show: Show, ep: E
     const own = (c as any).anime_voices ?? {};
     const p = s.proposed.find((x) => x.name.toLowerCase() === c.name.toLowerCase());
     // the look and personality first (they are about this character only); the series' notes may name others
-    const sex = voiceSex([c.describe, c.personality, p?.describe, p?.personality]) ?? voiceSex([part?.want, part?.flaw, ...(part?.never ?? [])]);
+    const sex = p?.voice_of === "woman" ? "female" : p?.voice_of === "man" ? "male" : p?.voice_of === "neither" ? null
+      : voiceSex([c.describe, c.personality, p?.describe, p?.personality]) ?? voiceSex([part?.want, part?.flaw, ...(part?.never ?? [])]);
     return { id: c.id, name: c.name, describe: c.describe, personality: c.personality ?? "", sheet_key: a.object_key,
       voice: { describe: c.voice?.describe ?? `${sex ? `${SEX_VOICE[sex]}: ` : ""}${genre.voice}${part?.voice?.length ? `; ${part.voice.join("; ")}` : ""}`, ...(c.voice?.key ? { sample_key: c.voice.key } : {}), ...(own.en ? { en: own.en } : {}), ...(own.ja ? { ja: own.ja } : {}) } };
   });

@@ -34,7 +34,8 @@ export const ANIME_LIMITS = { idea_min: 12, idea_max: 600, note_max: 300, series
 /** A place of the show. In phase B2 each gets its 3D set (a greybox the director lays out) and painted views. */
 export type AnimePlace = { id: string; name: string; /** how it looks, for the painter */ describe: string; /** the layout, for the set builder: what stands where */ layout: string };
 /** A character the director proposes: drawn only when the person asks (it costs credits). */
-export type AnimeProposed = { name: string; /** the look, in words a picture model can draw */ describe: string; personality: string; role: string; part: Omit<BibleCharacter, "id"> };
+export type AnimeProposed = { name: string; /** the look, in words a picture model can draw */ describe: string; personality: string; role: string; part: Omit<BibleCharacter, "id">;
+  /** whose voice it is, so a designed voice is right (live re-test Dec 16 2026: Iro was given a man's voice) */ voice_of?: "woman" | "man" | "neither" };
 /** What Anime keeps in the show bible beside Cartoon's fields. */
 export type AnimeSeries = { genre: AnimeGenre["id"]; idea: string; arc: string[]; places: AnimePlace[]; proposed: AnimeProposed[]; written_at?: string };
 export type AnimeBible = ShowBible & { anime?: AnimeSeries };
@@ -49,21 +50,21 @@ export const SERIES_WRITER = (g: AnimeGenre) => [
   "For the show: `title` (2 to 40 characters, original); `logline` (one sentence: who it is about and what keeps happening); `world` (one or two sentences); `rules` (three to five short rules of how this world works, so stories stay believable); `tone` (one sentence); `relationships` (one or two sentences); `banned` (two to four things this show never does).",
   "`arc`: the season in four to eight beats, one short sentence each, from the first episode's hook to the finale. Each beat changes something for the hero.",
   "`places`: three to five places the series keeps returning to. For each: `name`; `describe` (how it looks and feels in anime: light, colours, two or three details a painter needs, at most 40 words); `layout` (what stands where, for building it as a simple 3D set: the ground, the main buildings or objects with rough sizes in metres and where they are, where people stand; at most 60 words).",
-  "`cast`: three to five characters who clearly contrast. For each: `name` (original); `describe` (the look only, for a character sheet: build, hair, eyes, clothes, colours, one signature item; at most 45 words; never an age under 18 for anyone in a romance); `personality` (one trait shown by what they do); `role` (hero, rival, mentor, friend, enemy, love interest...); `want`; `flaw` (as behaviour); `fear`; `filter` (how they see the world, in a few words); `voice` (three short rules for how they talk); `samples` (two lines they might say); `poses` (two or three poses or faces they are known for); `never` (two things they never do).",
+  "`cast`: three to five characters who clearly contrast. For each: `name` (original); `voice_of` (woman, man, or neither for a creature: whose voice they speak with); `describe` (the look only, for a character sheet: build, hair, eyes, clothes, colours, one signature item; at most 45 words; never an age under 18 for anyone in a romance); `personality` (one trait shown by what they do); `role` (hero, rival, mentor, friend, enemy, love interest...); `want`; `flaw` (as behaviour); `fear`; `filter` (how they see the world, in a few words); `voice` (three short rules for how they talk); `samples` (two lines they might say); `poses` (two or three poses or faces they are known for); `never` (two things they never do).",
   ANIME_RATING,
 ].join("\n");
 const S = { type: "string" } as const, L = { type: "array", items: { type: "string" } } as const;
 export const SERIES_SCHEMA = { type: "object", additionalProperties: false, required: ["title", "logline", "world", "rules", "tone", "relationships", "banned", "arc", "places", "cast"],
   properties: { title: S, logline: S, world: S, rules: L, tone: S, relationships: S, banned: L, arc: L,
     places: { type: "array", items: { type: "object", additionalProperties: false, required: ["name", "describe", "layout"], properties: { name: S, describe: S, layout: S } } },
-    cast: { type: "array", items: { type: "object", additionalProperties: false, required: ["name", "describe", "personality", "role", "want", "flaw", "fear", "filter", "voice", "samples", "poses", "never"],
-      properties: { name: S, describe: S, personality: S, role: S, want: S, flaw: S, fear: S, filter: S, voice: L, samples: L, poses: L, never: L } } } } } as const;
+    cast: { type: "array", items: { type: "object", additionalProperties: false, required: ["name", "voice_of", "describe", "personality", "role", "want", "flaw", "fear", "filter", "voice", "samples", "poses", "never"],
+      properties: { name: S, voice_of: { type: "string", enum: ["woman", "man", "neither"] }, describe: S, personality: S, role: S, want: S, flaw: S, fear: S, filter: S, voice: L, samples: L, poses: L, never: L } } } } } as const;
 
 /** The director's answer, cleaned into the bible. Null when a part the episodes need is missing. */
 export function seriesFrom(out: any, genre: AnimeGenre, idea: string, keep: ShowBible | null = null, now = Date.now()): { title: string; bible: AnimeBible } | null {
   const places: AnimePlace[] = (Array.isArray(out?.places) ? out.places : []).map((p: any) => ({ id: randomUUID(), name: phrase(p?.name, 40), describe: words(p?.describe, 320), layout: words(p?.layout, 480) }))
     .filter((p: AnimePlace) => p.name && p.describe && p.layout).slice(0, ANIME_LIMITS.places_max);
-  const proposed: AnimeProposed[] = (Array.isArray(out?.cast) ? out.cast : []).map((c: any) => ({ name: phrase(c?.name, CARTOON_LIMITS.member_name_max), describe: words(c?.describe, CARTOON_LIMITS.describe_max), personality: words(c?.personality, 200), role: phrase(c?.role, 40),
+  const proposed: AnimeProposed[] = (Array.isArray(out?.cast) ? out.cast : []).map((c: any) => ({ name: phrase(c?.name, CARTOON_LIMITS.member_name_max), describe: words(c?.describe, CARTOON_LIMITS.describe_max), personality: words(c?.personality, 200), role: phrase(c?.role, 40), ...(["woman", "man", "neither"].includes(c?.voice_of) ? { voice_of: c.voice_of } : {}),
     part: { want: words(c?.want, 400), flaw: words(c?.flaw, 400), fear: words(c?.fear, 400), filter: words(c?.filter, 400), voice: list(c?.voice, 4), samples: list(c?.samples, 3), poses: list(c?.poses, 4), never: list(c?.never, 4) } }))
     .filter((c: AnimeProposed) => c.name.length >= CARTOON_LIMITS.name_min && c.describe.length >= CARTOON_LIMITS.describe_min && c.part.want && c.part.flaw && c.part.voice.length)
     // a proposal that names someone else's character, or breaks the rating, is dropped (the screen runs on every word)

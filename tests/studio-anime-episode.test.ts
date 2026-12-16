@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { EPISODE_WRITER, forgetEpisodes, outlineFrom, writeEpisode } from "../src/studio-anime-episode.js";
+import { EPISODE_WRITER, forgetEpisodes, outlineFrom, readPasses, writeEpisode } from "../src/studio-anime-episode.js";
 import { applySave } from "../src/studio-studios.js";
 import { editorLimits, ANIME_EDIT } from "../src/studios-open.js";
 import { exportTimeoutMs } from "../src/studios-export.js";
@@ -35,7 +35,8 @@ test("episode writer: refuses Starter before any model call; asks again once whe
   forgetEpisodes();
   const calls: any[] = [], inserted: any[] = [];
   let n = 0;
-  const fetch = async (_u: string, init: any) => { calls.push(JSON.parse(init.body)); const body = n++ === 0 ? { ...OUT, scenes: OUT.scenes.slice(0, 1) } : OUT; return new Response(JSON.stringify({ model: "m", stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify(body) }], usage: {} }), { status: 200 }); };
+  const reads: any[] = [];
+  const fetch = async (_u: string, init: any) => { const b = JSON.parse(init.body); if (/first-time viewer/.test(b.system)) { reads.push(b); return reply(GOOD_READ); } calls.push(b); const body = n++ === 0 ? { ...OUT, scenes: OUT.scenes.slice(0, 1) } : OUT; return reply(body); };
   const sb: any = { from: () => { const q: any = { select: () => q, eq: () => q, neq: () => q, order: async () => ({ data: [], error: null }), insert: (v: any) => { inserted.push(v); return { select: () => ({ maybeSingle: async () => ({ data: { id: "e1", ...v }, error: null }) }) }; } }; return q; } };
   await assert.rejects(writeEpisode(sb, { env: ENV, fetch: fetch as any }, "u1", show, "starter", { mode: "narrated", minutes: 3 }, 0.01609), /Starter makes shorts/);
   await assert.rejects(writeEpisode(sb, { env: ENV, fetch: fetch as any }, "u1", show, "creator", { mode: "narrated", minutes: 4 }, 0.01609), /3, 5, 10 minutes/);
@@ -50,6 +51,11 @@ test("episode writer: refuses Starter before any model call; asks again once whe
   assert.match(calls[0].system, /SAY-SEE CONTRACT/);
   assert.match(calls[0].system, /VOICES ON THE ACTION/);
   assert.deepEqual([ep.number, ep.state, ep.credits_quoted, inserted[0].outline.seconds, inserted[0].kind, inserted[0].aspect, inserted[0].language], [1, "outline", 2189, 184, "episode", "16:9", "ja"]);
+  assert.match(calls[0].system, /THE PLOT FIRST/); assert.match(calls[0].system, /avant-title cold open/); assert.match(calls[0].system, /PLAIN STORY/); assert.match(calls[0].system, /FILMABLE/);
+  assert.equal(reads.length, 1, "one cold read; it passed, so no rewrite");
+  assert.doesNotMatch(reads[0].messages[0].content, /logline|Wraith courier/i, "the reader gets the screen and the subtitles only");
+  assert.match(reads[0].messages[0].content, /^Shot 1 \(\d+ s\): /);
+  assert.deepEqual([inserted[0].outline.read.score, inserted[0].outline.read.rewritten], [8, false]);
   assert.match(EPISODE_WRITER("Isekai", "acted", 5), /ACTED.*300 seconds|300 seconds[\s\S]*ACTED/);
 });
 
@@ -68,4 +74,29 @@ test("export: the time limit grows with the video (a 15-minute episode is not st
   assert.equal(exportTimeoutMs(30), 15 * 60_000);
   assert.equal(exportTimeoutMs(600), 25 * 60_000);
   assert.equal(exportTimeoutMs(900), 37.5 * 60_000);
+});
+
+const SHORT_OUT = { title: "Take Back the Light", logline: "Sora wants his lantern back.", previously: "", cliffhanger: "Mika hands it back, laughing.", hook: "A lantern flies off.",
+  scenes: [{ place: "Mika's ramen street", summary: "The chase", shots: Array.from({ length: 5 }, () => shot(3)) }] };
+const reply = (body: any) => new Response(JSON.stringify({ model: "m", stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify(body) }], usage: {} }), { status: 200 });
+const GOOD_READ = { who_and_want: "A courier wants to get his parcel through.", how_it_ends: "He gets it through.", unexplained: [], confusing: [], unfilmable: [], complete: true, score: 8 };
+const BAD_READ = { who_and_want: "Unclear.", how_it_ends: "A question.", unexplained: ["marks", "Wickstep"], confusing: ["Shot 4: why does she launch?", "Shot 12: turn what?"], unfilmable: ["six tiny windows"], complete: false, score: 4 };
+
+test("cold read: a storyboard a stranger cannot follow is written again once with their notes, and the better one is kept (live re-test Dec 16 2026)", async () => {
+  forgetEpisodes();
+  const writes: any[] = [], reads: any[] = [], inserted: any[] = [];
+  const fetch = async (_u: string, init: any) => { const b = JSON.parse(init.body); if (/first-time viewer/.test(b.system)) { reads.push(b); return reply(reads.length === 1 ? BAD_READ : GOOD_READ); } writes.push(b); return reply({ ...SHORT_OUT, plot: { setup: "Sora wants the lantern back.", development: "He chases it.", turn: "It was Mika's all along.", payoff: "She hands it over, laughing." } }); };
+  const sb: any = { from: () => { const q: any = { select: () => q, eq: () => q, neq: () => q, order: async () => ({ data: [], error: null }), insert: (v: any) => { inserted.push(v); return { select: () => ({ maybeSingle: async () => ({ data: { id: "e2", ...v }, error: null }) }) }; } }; return q; } };
+  await writeEpisode(sb, { env: ENV, fetch: fetch as any }, "u1", show, "creator", { kind: "short", seconds: 15, mode: "acted" }, 0.01609);
+  assert.equal(writes.length, 2, "written, then written again once");
+  assert.match(writes[0].system, /ki-sho-ten-ketsu/); assert.match(writes[0].system, /COMPLETE story/); assert.match(writes[0].system, /STANDS ALONE/);
+  assert.match(writes[1].messages[0].content, /Never shown or explained: marks; Wickstep/);
+  assert.match(writes[1].messages[0].content, /NOT a complete story/);
+  assert.equal(reads.length, 2);
+  const o = inserted[0].outline;
+  assert.deepEqual([o.read.score, o.read.rewritten], [8, true], "the rewrite read better and is kept");
+  assert.equal(o.plot.turn, "It was Mika's all along.");
+  assert.equal(readPasses(GOOD_READ), true); assert.equal(readPasses(BAD_READ), false);
+  assert.equal(readPasses({ ...GOOD_READ, score: 6.5 }), false, "under 7 is written again");
+  assert.equal(readPasses({ ...GOOD_READ, complete: false }), false, "not a whole story is written again");
 });

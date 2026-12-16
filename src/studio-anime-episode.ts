@@ -16,7 +16,7 @@ import type { Show } from "./studio-cartoon.js";
 import { ANIME_EPISODE_MINUTES, ANIME_MOTION_PER_MIN, ANIME_RATING, ANIME_SHAPE, ANIME_SHORT_SECONDS, animeEpisodeAllowed, animeEpisodeCredits, animeGenre, animeLanguage, animeShortCredits, screenAnimeText, type AnimeKind, type AnimeLanguage, type AnimeMode, type AnimeTier } from "./studio-anime.js";
 import { seriesOf } from "./studio-anime-show.js";
 import { askDirector } from "./studio-anime-director.js";
-import { ShortsError, type ShortsDeps } from "./studio-shorts.js";
+import { ShortsError, askModel, type ShortsDeps } from "./studio-shorts.js";
 import type { PlanId } from "./studio.js";
 
 const words = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
@@ -31,7 +31,12 @@ export type AnimeScene = { id: string; place_id: string; summary: string; shots:
 /** An object the story keeps coming back to, with the look that must not change from shot to shot (live test Dec 16
  *  2026: the parcel's bell changed shape between takes). */
 export type AnimeProp = { name: string; look: string };
-export type AnimeOutline = { title: string; logline: string; previously: string; cliffhanger: string; hook?: string; props?: AnimeProp[]; scenes: AnimeScene[]; seconds: number; motion_seconds: number };
+/** The plot in four beats, written before any shot (起承転結: setup, development, turn, payoff; owner, Dec 16 2026: "there
+ *  needs to be a PLOT that can start and end within it, following the classic anime formula"). */
+export type AnimePlot = { setup: string; development: string; turn: string; payoff: string };
+/** What a first-time viewer understood from the shots alone (the cold read), kept with the storyboard. */
+export type AnimeRead = { score: number; complete: boolean; who_and_want: string; how_it_ends: string; unexplained: string[]; confusing: string[]; unfilmable: string[]; rewritten: boolean };
+export type AnimeOutline = { title: string; logline: string; previously: string; cliffhanger: string; hook?: string; plot?: AnimePlot; props?: AnimeProp[]; scenes: AnimeScene[]; seconds: number; motion_seconds: number; read?: AnimeRead };
 export type EpisodeRow = { id: string; user_id: string; show_id: string; number: number; title: string; logline: string; mode: AnimeMode; minutes: number | null; tier: AnimeTier; outline: AnimeOutline; state: string; credits_quoted: number | null; credits_charged: number; project_id: string | null; created_at: string; updated_at: string;
   /** episode (16:9) or short (9:16) */ kind?: AnimeKind; /** its length in seconds */ seconds?: number | null; aspect?: "16:9" | "9:16"; language?: AnimeLanguage };
 export const EPISODE_LIMITS = { per_hour: 10, note_max: 400, shot_min: 1, shot_motion_max: 15, shot_still_max: 8, scenes_max: 24, tolerance: 0.06, short_tolerance: 0.12, edit_max: 400 };
@@ -43,9 +48,11 @@ export const EPISODE_WRITER = (genre: string, mode: AnimeMode, minutes: number, 
   const kind = o.kind ?? "episode", total = kind === "short" ? Number(o.seconds) : minutes * 60;
   return [
     kind === "short"
-      ? `You are the director of an original anime series and you write one SHORT for TikTok, Reels and YouTube Shorts: ${total} seconds, upright 9:16, ONE scene in ONE place, as a timed shot table, before anything is drawn or filmed. The first 2 seconds are the HOOK: the most striking image or line of the short, so nobody scrolls past. It ends on a button (a punchline, a reveal) or a cliffhanger that makes people want the next one. Frame for a phone: characters large and centred, close-ups on faces and hands.`
+      ? `You are the director of an original anime series and you write one SHORT for TikTok, Reels and YouTube Shorts: ${total} seconds, upright 9:16, ONE scene in ONE place, as a timed shot table, before anything is drawn or filmed. Frame for a phone: characters large and centred, close-ups on faces.`
       : "You are the director of an original anime series and you write the next episode as a timed shot table, before anything is drawn or filmed. Every row is cheap to change now and expensive to fix later.",
     `The genre: ${genre}. It runs ${kind === "short" ? `${total} seconds` : `${minutes} minutes (${total} seconds)`}. Add up the shots exactly to that, within a few seconds.`,
+    kind === "short" ? SHORT_PLOT(genre, total) : EPISODE_PLOT(total),
+    PLAIN_STORY,
     `It is FULLY ANIMATED: every shot is \`motion\` (filmed: something always moves: people, hair, cloth, rain, light, the camera). Never a still or a held drawing. A shot is 1 to ${EPISODE_LIMITS.shot_motion_max} seconds. Fights cut fast (1 to 3 seconds a shot) with the camera always moving, close on faces, fists and feet; a hit is a hold then a snap (a beat of stillness in the pose, then explosive motion); mark \`impact\` on the frame of a hit: the engine draws its own black-and-white impact frame there. Calm scenes hold longer, but even a quiet moment moves.`,
     mode === "narrated"
       ? "It is NARRATED: a first-person narrator (the hero) carries the story in `narration` on most shots, about 2.6 words a second of the shot's length at most; characters speak a `line` only at the big moments."
@@ -55,16 +62,44 @@ export const EPISODE_WRITER = (genre: string, mode: AnimeMode, minutes: number, 
     "VOICES ON THE ACTION: real anime characters are never silent in a fight. On hits, throws, falls, dodges, surprises and strain, give the shot an `effort`: { who (in the shot), kind (cry: a battle cry or a cry of pain; effort: a grunt; breath: a gasp or panting; reaction: a short scared, surprised or happy sound from someone watching), text (a short acting note and the sound, e.g. \"[one single battle cry, full power] Haaah!\") }, or null. In a fight about one voice event every one or two seconds.",
     `Each scene happens in ONE of the show's places (by its exact name) and has ${kind === "short" ? "3 to 12" : "3 to 20"} shots. Each shot: \`seconds\`, \`kind\`, \`camera\` (wide, mid or reverse: the place's three set cameras), \`cast\` (the exact names of who is in the picture, at most 3), \`action\` (what we see, one or two sentences, concrete and drawable), \`narration\`, \`line\` ({ who, text${o.language === "ja" ? ", text_ja" : ""} } or null), \`impact\`, \`effort\`${o.language === "ja" ? ", `narration_ja`" : ""}.`,
     o.language === "ja" ? "The film is voiced in JAPANESE with English subtitles: write every line and narration in English (for the subtitles) AND in natural spoken anime Japanese in `text_ja` / `narration_ja`, the same meaning and about the same length, so it fits the same seconds. Empty narration stays empty in both." : "",
-    `Also: \`title\`; \`logline\` (one sentence); \`previously\` (one or two sentences recalling the last episode, empty for episode 1${kind === "short" ? " and for a short" : ""}); \`cliffhanger\` (how it ends, so the next one is a must-watch); \`hook\` (what the first 2 seconds show). Use only the show's places and characters. Continue the story so far and the season arc; never repeat an earlier episode.`,
+    kind === "short"
+      ? "Also: `title`; `logline` (one sentence a stranger understands); `previously` (empty); `cliffhanger` (the PAYOFF the short ends on, shown on screen: never an open question); `hook` (what the first 2 seconds show). Use only the show's places and characters. A short STANDS ALONE: someone who has never seen the show understands all of it; it may use the season's world and people, never needs an earlier film, and never repeats one."
+      : `Also: \`title\`; \`logline\` (one sentence); \`previously\` (one or two sentences recalling the last episode, empty for episode 1); \`cliffhanger\` (the last beat, after this episode's own story is resolved, that makes the next one a must-watch); \`hook\` (what the first 2 seconds show). Use only the show's places and characters. Continue the story so far and the season arc; never repeat an earlier episode.`,
     ANIME_RATING,
   ].filter(Boolean).join("\n");
 };
+/** A short is a whole story in seconds, in the four beats of Japanese four-panel manga (yonkoma: 起承転結), with the
+ *  genre's own way of playing them. */
+const SHORT_PLOT = (genre: string, total: number) => {
+  const g = genre.toLowerCase(), at = (f: number) => Math.round(total * f);
+  const flavour = /isekai/.test(g) ? "isekai: the strange rule of this world, shown -> the hero uses it their own clever way -> it does something nobody expected -> a smug or comic payoff"
+    : /slice/.test(g) ? "slice of life: a small wish -> a gentle attempt -> a small surprise -> a warm payoff (a smile, a shared moment)"
+    : /romance|comedy/.test(g) ? "romantic comedy: a setup -> a misunderstanding that grows -> the reveal -> the flustered punchline and the other's straight-faced answer (the boke and tsukkomi)"
+    : "battle: a clear threat or challenge -> the hero is pushed back -> the hero changes something (a new move, a trick, a resolve, a friend's help) -> the finishing move lands and we see the aftermath";
+  return [
+    `THE PLOT FIRST: before any shot, write \`plot\` as four beats, the classic Japanese four-part story of yonkoma manga (ki-sho-ten-ketsu): \`setup\` (ki, 0-${at(0.2)} s: who, where and what they want, in the first image; the first 2 seconds are the HOOK, the most striking image or line), \`development\` (sho, to about ${at(0.55)} s: they go for it and it builds), \`turn\` (ten, to about ${at(0.82)} s: one surprise that changes what it all means: a reveal, a reversal, a twist), \`payoff\` (ketsu, the last seconds: the outcome SHOWN on screen, then one reaction or punchline beat to end on). Each beat in one plain sentence. Then write the shots so they play exactly these four beats, in order.`,
+    `In this genre the four beats usually go: ${flavour}.`,
+    "A short is a COMPLETE story: a beginning, a turn and an ending you can feel. Never end on a question, a threat that is not settled or \"to be continued\".",
+  ].join(" ");
+};
+/** An episode keeps a TV anime episode's shape: the cold open, the A part, the turn at the middle (where the eyecatch
+ *  goes), the B part to the climax, its own story resolved, then the sting toward the next one. */
+const EPISODE_PLOT = (total: number) => `THE PLOT FIRST: before any shot, write \`plot\` as four beats in one plain sentence each, shaped like a TV anime episode: \`setup\` (the avant-title cold open, a striking moment in the first ${Math.round(Math.min(30, total * 0.1))} seconds, then the A part: this episode's goal), \`development\` (the A part builds: the plan, the first try, the cost), \`turn\` (the middle of the episode, where an eyecatch would sit: the surprise that changes the plan), \`payoff\` (the B part: the climax, and THIS episode's own problem settled on screen). The \`cliffhanger\` comes after the payoff, as a last sting. Then write the shots so they play these beats in order.`;
+/** What every storyboard must be, so a stranger follows it on screen (live re-test Dec 16 2026: "Five Marks Left"
+ *  hung on "marks", "Wickstep" and "the harbor route", never shown, and on lamp windows too small to film). */
+const PLAIN_STORY = [
+  "PLAIN STORY: someone who has never seen this show must understand every beat from the screen alone.",
+  "No word the viewer has not been shown: a power, rule, object or place the plot depends on is SHOWN working the first time it matters (we see what it does), and called by a plain name; at most one invented term in a short, three in an episode, never two in one line.",
+  "Every line is something a person would say out loud to the other person at that moment; together the lines tell the story even with the picture off.",
+  "FILMABLE: the plot is carried by big, readable actions and faces, readable with the sound off. Never let the story hinge on a small detail (counting small lights, writing, tiny objects), on an object changing shape or transforming, or on something happening inside or behind something. One big action per shot, done by one or two people.",
+].join(" ");
 const S = { type: "string" } as const;
+const plotSchema = { type: "object", additionalProperties: false, required: ["setup", "development", "turn", "payoff"], properties: { setup: S, development: S, turn: S, payoff: S } } as const;
 const propsSchema = { type: "array", items: { type: "object", additionalProperties: false, required: ["name", "look"], properties: { name: S, look: S } } } as const;
 const lineSchema = (ja: boolean) => ({ anyOf: [{ type: "null" }, { type: "object", additionalProperties: false, required: ja ? ["who", "text", "text_ja"] : ["who", "text"], properties: { who: S, text: S, ...(ja ? { text_ja: S } : {}) } }] });
 const effortSchema = { anyOf: [{ type: "null" }, { type: "object", additionalProperties: false, required: ["who", "kind", "text"], properties: { who: S, kind: { type: "string", enum: [...EFFORT_KINDS] }, text: S } }] };
-export const episodeSchema = (ja = false) => ({ type: "object", additionalProperties: false, required: ["title", "logline", "previously", "cliffhanger", "hook", "props", "scenes"], properties: {
-  title: S, logline: S, previously: S, cliffhanger: S, hook: S, props: propsSchema,
+export const episodeSchema = (ja = false) => ({ type: "object", additionalProperties: false, required: ["title", "logline", "previously", "cliffhanger", "hook", "plot", "props", "scenes"], properties: {
+  title: S, logline: S, previously: S, cliffhanger: S, hook: S, plot: plotSchema, props: propsSchema,
   scenes: { type: "array", items: { type: "object", additionalProperties: false, required: ["place", "summary", "shots"], properties: { place: S, summary: S,
     shots: { type: "array", items: { type: "object", additionalProperties: false, required: ["seconds", "kind", "camera", "cast", "action", "narration", "line", "impact", "effort", ...(ja ? ["narration_ja"] : [])], properties: {
       seconds: { type: "number" }, kind: { type: "string", enum: [...SHOT_KINDS] }, camera: { type: "string", enum: [...SHOT_CAMERAS] }, cast: { type: "array", items: S }, action: S, narration: S,
@@ -103,7 +138,8 @@ export function outlineFrom(out: any, show: Show, minutes: number, o: { kind?: A
   const text = [out?.title, out?.logline, ...all.map((x) => `${x.action} ${x.narration} ${x.line?.text ?? ""} ${x.effort?.text ?? ""}`)].join(" ");
   const refused = screenAnimeText(text); if (refused) throw new Error("the outline broke the rating");
   const props: AnimeProp[] = (Array.isArray(out?.props) ? out.props : []).map((x: any) => ({ name: words(x?.name, 60), look: words(x?.look, 300) })).filter((x: AnimeProp) => x.name && x.look && !screenAnimeText(`${x.name} ${x.look}`)).slice(0, 6);
-  return { title: words(out?.title, 120), logline: words(out?.logline, 600), previously: kind === "short" ? "" : words(out?.previously, 600), cliffhanger: words(out?.cliffhanger, 400), hook: words(out?.hook, 300), props, scenes, seconds,
+  const plot: AnimePlot | undefined = out?.plot && typeof out.plot === "object" ? { setup: words(out.plot.setup, 300), development: words(out.plot.development, 300), turn: words(out.plot.turn, 300), payoff: words(out.plot.payoff, 300) } : undefined;
+  return { title: words(out?.title, 120), logline: words(out?.logline, 600), previously: kind === "short" ? "" : words(out?.previously, 600), cliffhanger: words(out?.cliffhanger, 400), hook: words(out?.hook, 300), ...(plot && plot.setup && plot.payoff ? { plot } : {}), props, scenes, seconds,
     motion_seconds: Math.round(all.filter((x) => x.kind === "motion").reduce((a, x) => a + x.seconds, 0) * 10) / 10 };
 }
 
@@ -113,6 +149,50 @@ export function forgetEpisodes() { asked.clear(); }
 export function filmCredits(kind: AnimeKind, mode: AnimeMode, tier: AnimeTier, minutes: number | null, seconds: number | null, floor: number) {
   return kind === "short" ? animeShortCredits(mode, tier, Number(seconds), floor) : animeEpisodeCredits(mode, tier, Number(minutes), floor);
 }
+/** The cold read: a second model, not the director, reads ONLY what will be on screen (each shot's picture, who
+ *  speaks and what, how long), as someone who has never seen the show, and says what they understood. A storyboard a
+ *  stranger cannot follow is written again once with those notes (owner, Dec 16 2026: "make sure the stories make more
+ *  sense ... or maybe what's happening visually isn't what is supposed to be"). Same idea as the hook check in the UGC
+ *  lab: a cold read before anything is voiced or filmed. */
+export const COLD_READER = (kind: AnimeKind) => [
+  `You are a first-time viewer of a ${kind === "short" ? "short anime clip on your phone" : "TV anime episode"}. You have never seen this show and know nothing about its world. You get its storyboard: shot by shot, what you will SEE and what is SAID (as subtitles), and for how long. Nothing else exists for you.`,
+  "Answer as that viewer, strictly and honestly. `who_and_want`: who it is about and what they want, as you understood it. `how_it_ends`: what happened in the end. `unexplained`: each word, power, rule or object THE PLOT DEPENDS ON that the screen never shows or explains (not background detail: wet hair, why a place looks as it does, who someone is beyond what they do). `confusing`: every moment where you would not know what is happening or why (start each with \"Shot N:\"). `unfilmable`: beats that hinge on a tiny detail, an object changing shape, or something hidden, that an animator could not make readable. " + (kind === "short" ? "`complete`: true only if it has a clear beginning, a turn and an ending you can feel, and does not end on an open question." : "`complete`: true only if this episode's own problem is settled on screen (a last sting toward the next episode is fine)."),
+  "`score`: 1-10, how well a stranger follows and enjoys it. 8 means a stranger follows every beat.",
+].join("\n");
+const S2 = { type: "string" } as const, L2 = { type: "array", items: { type: "string" } } as const;
+export const COLD_READ_SCHEMA = { type: "object", additionalProperties: false, required: ["who_and_want", "how_it_ends", "unexplained", "confusing", "unfilmable", "complete", "score"],
+  properties: { who_and_want: S2, how_it_ends: S2, unexplained: L2, confusing: L2, unfilmable: L2, complete: { type: "boolean" }, score: { type: "number" } } } as const;
+/** The storyboard as the viewer gets it: the screen and the subtitles, nothing the director meant. */
+export function screenOnly(o: AnimeOutline, show: Show): string {
+  const who = (id: string) => show.cast.find((c) => c.id === id)?.name ?? "someone";
+  let n = 0;
+  return o.scenes.flatMap((sc) => sc.shots.map((x) => { n++; const said = x.line ? ` | ${who(x.line.who)} says: "${x.line.text}"` : x.narration ? ` | narrator: "${x.narration}"` : "";
+    return `Shot ${n} (${x.seconds} s): ${x.action}${said}${x.effort ? ` | sound: ${x.effort.text}` : ""}`; })).join("\n");
+}
+/** Passes when a stranger follows it and it is a whole story: a score of 7 or more, complete. Calibrated on the live
+ *  re-test (Dec 16 2026): the short that did not make sense read 4, not complete, 10 things unexplained; two shorts
+ *  written with the plot first read 7 and 7.5, complete, though the reader still listed small things it wondered about. */
+export const readPasses = (r: Omit<AnimeRead, "rewritten">) => r.score >= 7 && r.complete;
+export async function coldRead(d: ShortsDeps, o: AnimeOutline, show: Show, kind: AnimeKind, u: string): Promise<Omit<AnimeRead, "rewritten"> | null> {
+  try {
+    const env = d.env ?? process.env;
+    const out: any = await askModel(d, { model: env.STUDIO_ANIME_READER_MODEL || "claude-sonnet-5-5", max_tokens: 1500, system: COLD_READER(kind), output_config: { format: { type: "json_schema", schema: COLD_READ_SCHEMA } },
+      messages: [{ role: "user", content: screenOnly(o, show) }] }, "anime_cold_read", u, { attempt_ms: 90_000 });
+    const list = (x: any) => (Array.isArray(x) ? x : []).map((t: any) => words(t, 240)).filter(Boolean).slice(0, 8);
+    return { score: Math.max(1, Math.min(10, Number(out?.score) || 1)), complete: !!out?.complete, who_and_want: words(out?.who_and_want, 300), how_it_ends: words(out?.how_it_ends, 300),
+      unexplained: list(out?.unexplained), confusing: list(out?.confusing), unfilmable: list(out?.unfilmable) };
+  } catch (e: any) { (d.log ?? console.log)(`[anime] cold read skipped: ${String(e?.message ?? e).slice(0, 120)}`); return null; }
+}
+/** The notes the director gets when a stranger could not follow the first storyboard. */
+export const readNotes = (r: Omit<AnimeRead, "rewritten">) => [
+  `A first-time viewer read only the screen and the subtitles of your storyboard (score ${r.score}/10${r.complete ? "" : ", NOT a complete story"}).`,
+  `They understood: ${r.who_and_want} It ended with: ${r.how_it_ends}`,
+  r.unexplained.length ? `Never shown or explained: ${r.unexplained.join("; ")}.` : "",
+  r.confusing.length ? `Confusing: ${r.confusing.join("; ")}.` : "",
+  r.unfilmable.length ? `Cannot be filmed readably: ${r.unfilmable.join("; ")}.` : "",
+  "Write it again so a stranger follows every beat: keep what worked, show what the plot depends on, cut what they could not follow, and keep the four plot beats.",
+].filter(Boolean).join("\n");
+
 /** The next film's outline (an episode or a short), written by the director and kept (state 'outline'). Free; refused
  *  before any model call when the plan does not make it (Starter: shorts only) or the show is not ready (no places, no cast). */
 export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show, plan: PlanId | null, raw: { kind?: unknown; mode?: unknown; minutes?: unknown; seconds?: unknown; tier?: unknown; language?: unknown; note?: unknown }, floor: number, now = Date.now()): Promise<EpisodeRow> {
@@ -145,6 +225,21 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
     try { outline = outlineFrom(out, show, Number(minutes ?? 0), { kind, seconds: seconds ?? undefined, language }); } catch (e: any) { why = String(e?.message ?? e).slice(0, 200); }
   }
   if (!outline) throw new ShortsError("episode_failed", `The ${kind === "short" ? "short" : "episode"} did not come out right. Try again, or say a little more about what happens.`, 502, true);
+  // the cold read; one rewrite with the stranger's notes when they could not follow it, and the better one is kept
+  const first = await coldRead(d, outline, show, kind, u);
+  if (first) {
+    outline.read = { ...first, rewritten: false };
+    if (!readPasses(first)) {
+      try {
+        const out = await askDirector(d, { system: EPISODE_WRITER(genre, mode, Number(minutes ?? 0), { kind, seconds: seconds ?? undefined, language }), schema: episodeSchema(language === "ja"), max_tokens: kind === "short" ? 8000 : 16000,
+          user: `${user}\n\nYour storyboard was:\n${screenOnly(outline, show)}\n\n${readNotes(first)}` }, kind === "short" ? "anime_short" : "anime_episode", u);
+        const again = outlineFrom(out, show, Number(minutes ?? 0), { kind, seconds: seconds ?? undefined, language });
+        const second = await coldRead(d, again, show, kind, u);
+        if (!second || second.score >= first.score) { again.read = second ? { ...second, rewritten: true } : { ...first, rewritten: true }; outline = again; }
+      } catch (e: any) { (d.log ?? console.log)(`[anime] rewrite after the cold read not used: ${String(e?.message ?? e).slice(0, 120)}`); }
+    }
+    (d.log ?? console.log)(`[anime] cold read ${JSON.stringify({ kind, score: outline.read?.score, complete: outline.read?.complete, rewritten: outline.read?.rewritten, first: first.score })}`);
+  }
   const row = { user_id: u, show_id: show.id, number, title: outline.title, logline: outline.logline, mode, minutes, tier, outline, state: "outline", kind, seconds: kind === "short" ? seconds : Number(minutes) * 60, aspect: ANIME_SHAPE[kind], language,
     credits_quoted: filmCredits(kind, mode, tier, minutes, seconds, floor) };
   const ins = await sb.from("studio_episodes").insert(row).select("*").maybeSingle();
