@@ -5,6 +5,7 @@ import type { Express, Request, Response } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isInternalEmail, isStudioAdmin } from "./studio-admin-auth.js";
 import { loadCreatorPay, loadSales, loadTools, sanitizeCreatorPay } from "./studio-content-sales.js";
+import { isMonth, loadCreatorsPage, monthOf, sanitizeCreator } from "./studio-content-creators.js";
 import { accountForSignup, loadContent, parseProfileLink, pullContent, pullMovers, rangeBetween, rangeFor, sanitizeAccountInput, summarize, thinSnapshots, FEATURE_IDS, FEATURES, DAY, type Deps, type Loaded, type SalesInput } from "./studio-content-perf.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -185,6 +186,65 @@ export function registerContentPerf(app: Express, sbFn: () => SupabaseClient, de
       salesCache = null;
       res.json({ ok: true });
     } catch (e) { fail(res, e, "creator-pay"); }
+  });
+
+  /** GET /api/studio/admin/content/creators?month=YYYY-MM: the contract creators' cycle for that month (this month by
+   *  default): posts against the retainer's target, pace, last post, extras, the posts themselves. */
+  app.get("/api/studio/admin/content/creators", async (req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    try {
+      const sb = sbFn();
+      if (!(await admin(req, res, sb))) return;
+      const now = deps.now?.() ?? Date.now();
+      const month = isMonth(req.query.month) ? String(req.query.month) : monthOf(now);
+      const page = await loadCreatorsPage(sb, month, now);
+      const signed = await signAll(sb, [...page.creators.flatMap((c) => [...c.accounts.map((a) => a.avatar_key!), ...c.items.flatMap((i) => i.videos.map((v) => v.thumb_key!))]), ...page.unlinked.map((a) => a.avatar_key!)]);
+      for (const c of page.creators) {
+        for (const a of c.accounts) a.avatar_url = a.avatar_key ? signed.get(a.avatar_key) ?? null : null;
+        for (const i of c.items) for (const v of i.videos) v.thumb_url = v.thumb_key ? signed.get(v.thumb_key) ?? null : null;
+      }
+      for (const a of page.unlinked) a.avatar_url = a.avatar_key ? signed.get(a.avatar_key) ?? null : null;
+      res.json({ ...page, generated_at: new Date(now).toISOString() });
+    } catch (e: any) {
+      if (/content_creators|creator_id/.test(String(e?.message ?? e)) && /does not exist/i.test(String(e?.message ?? e))) return res.status(503).json({ error: "creators_unavailable", detail: "The creators migration has not been applied" });
+      fail(res, e, "creators");
+    }
+  });
+
+  /** POST /api/studio/admin/content/creators { id?, name, start_date, posts_per_cycle, on_retainer, contact, note, account_ids? }:
+   *  add or change a creator; account_ids (when given) are exactly the accounts that are theirs. { id, delete: true } removes
+   *  the creator (their accounts stay, unlinked). */
+  app.post("/api/studio/admin/content/creators", async (req, res) => {
+    try {
+      const sb = sbFn();
+      if (!(await admin(req, res, sb))) return;
+      const b = req.body ?? {};
+      const id = typeof b.id === "string" && UUID_RE.test(b.id) ? b.id : null;
+      if (b.id != null && !id) return res.status(400).json({ error: "invalid_id" });
+      if (b.delete === true) {
+        if (!id) return res.status(400).json({ error: "invalid_id" });
+        const u = await sb.from("content_accounts").update({ creator_id: null }).eq("creator_id", id);
+        if (u.error) throw u.error;
+        const r = await sb.from("content_creators").delete().eq("id", id);
+        if (r.error) throw r.error;
+        return res.json({ ok: true });
+      }
+      const s = sanitizeCreator(b);
+      if ("error" in s) return res.status(400).json(s);
+      const now = new Date(deps.now?.() ?? Date.now()).toISOString();
+      const r = id
+        ? await sb.from("content_creators").update({ ...s.row, updated_at: now }).eq("id", id).select("*").maybeSingle()
+        : await sb.from("content_creators").insert({ ...s.row, updated_at: now }).select("*").single();
+      if (r.error) throw r.error;
+      if (!r.data) return res.status(404).json({ error: "creator_not_found" });
+      const cid = (r.data as any).id as string;
+      if (s.account_ids) {
+        const off = await sb.from("content_accounts").update({ creator_id: null }).eq("creator_id", cid);
+        if (off.error) throw off.error;
+        if (s.account_ids.length) { const on = await sb.from("content_accounts").update({ creator_id: cid }).in("id", s.account_ids); if (on.error) throw on.error; }
+      }
+      res.json({ creator: r.data });
+    } catch (e) { fail(res, e, "creator"); }
   });
 
   /** POST /api/studio/admin/content/pull: read every account now (at most once every 10 minutes; a named account any time). */
