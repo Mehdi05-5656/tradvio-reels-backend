@@ -3,7 +3,7 @@
 // that makes a film (the worker's contract), and a film's state read from its job. No model, engine or database is called.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { adFilmCredits, adFilmUsd, adOutlineFrom, adPrices, adReadPasses, adSchema, adScreenOnly, adstudioEnabled, adstudioOpen, AD_WRITER, claimNotes, editAdOutline, forgetAdBriefs, screenAdText, writeAdFilm,
+import { wholeWords, AD_LIMITS as LIMITS_FOR_LOOK, adFilmCredits, adFilmUsd, adOutlineFrom, adPrices, adReadPasses, adSchema, adScreenOnly, adstudioEnabled, adstudioOpen, AD_WRITER, claimNotes, editAdOutline, forgetAdBriefs, screenAdText, writeAdFilm,
   type AdBrief } from "../src/studio-adstudio.js";
 import { adTierAllowed, adstudioConfig, brandFilmInput, brandFilmsOf, factsLine, narratorOf, quoteBrandFilm } from "../src/studio-adstudio-routes.js";
 import { CAST } from "../src/studio-cast.js";
@@ -182,4 +182,14 @@ test("a film's state is read from its job; the narrator is the presenter's own v
   assert.match(factsLine({ id: PROD, name: "bottle", probe: { product: { name: "the green bottle", category: "drinkware", colour: "forest green", label_text: "an orange circle" } } }), /colour: forest green; label reads: an orange circle/);
   const c: any = adstudioConfig(floor, { admin: false, env: {} });
   assert.deepEqual(c.formats.map((f: any) => f.id), ["one_take", "launch_film"]); assert.deepEqual(c.shapes, ["9:16", "16:9"]); assert.equal(c.voice, false); assert.ok(c.cast.every((x: any) => x.image), "only presenters with a picture are offered"); assert.ok(!JSON.stringify(c).includes(presenter.look), "the look recipe never reaches the page");
+});
+
+test("a product's description is never cut inside a word: it ends at a whole sentence, else at a whole word (live check Dec 16 2026)", () => {
+  const long = "Bloom Sparkling Energy Juicy Orange is a slim cylindrical aluminium can, about the length of her hand. " + "Its body is a soft lilac purple with a satin finish and a silver lid. ".repeat(12) + "The front label has a bold wordmark against";
+  const cut = wholeWords(long, LIMITS_FOR_LOOK.look);
+  assert.ok(cut.length <= LIMITS_FOR_LOOK.look && cut.endsWith("."), "it ends at the last whole sentence that fits");
+  assert.ok(long.startsWith(cut));
+  assert.equal(wholeWords("a short look", 600), "a short look");
+  const oneSentence = wholeWords("word ".repeat(200).trim(), 99); assert.ok(oneSentence.length <= 99 && !oneSentence.endsWith(" ") && oneSentence.split(" ").every((w) => w === "word"), "no full stop to end on: whole words");
+  assert.match(AD_WRITER({ format: "launch_film", seconds: 30, shape: "9:16", look: "commercial", voice_over: false, brand: { name: "N", line: "" }, people: [], products: [], idea: "x" } as any), /at most 60 words/);
 });

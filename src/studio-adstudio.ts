@@ -111,11 +111,11 @@ export type AdOutline = { title: string; logline: string; plot: { hook: string; 
 export type AdPerson = { id: string; name: string; describe: string };
 export type AdProduct = { id: string; name: string; facts: string };
 export type AdBrief = { format: AdFormat; seconds: number; shape: AdShape; look: string; voice_over: boolean; brand: { name: string; line: string }; people: AdPerson[]; products: AdProduct[]; idea: string };
-export const AD_LIMITS = { idea_min: 8, idea_max: 600, per_hour: 12, shot: [1, 15] as [number, number], tolerance: 0.08, edit_max: 400, wps: 2.6, title: 80, open: 40, end_line: 60 };
+export const AD_LIMITS = { look: 600, idea_min: 8, idea_max: 600, per_hour: 12, shot: [1, 15] as [number, number], tolerance: 0.08, edit_max: 400, wps: 2.6, title: 80, open: 40, end_line: 60 };
 
 const RULES = [
   "REAL AND FILMABLE. Live action with real-looking people and places. One clear action per shot. Every shot says who is where and what the camera sees. Nothing that depends on a tiny detail, on text, or on something only said.",
-  "THE PRODUCT. Call each product by its exact name and list its id in `products` for every shot it is in. In `products[].look` describe each one for a painter: shape, colours, lid or cap, label, and its SIZE against a person (\"the length of her forearm\"); then never restate its size. It is in the film by the second shot at the latest, and the LAST shot is the payoff: the product fills the frame, label to the camera, held at least 3 seconds.",
+  "THE PRODUCT. Call each product by its exact name and list its id in `products` for every shot it is in. In `products[].look` describe each one for a painter in at most 60 words: shape, colours, lid or cap, label, and its SIZE against a person (\"the length of her forearm\"); then never restate its size. It is in the film by the second shot at the latest, and the LAST shot is the payoff: the product fills the frame, label to the camera, held at least 3 seconds.",
   "NO WORDS IN THE PICTURE. No text, captions, signs to read, screens or logos in any shot: the title, the end line and the logo are drawn afterwards. Put the opening title (optional, at most 4 words) in `titles.open` and the closing line in `titles.end_line` (at most 8 words; the brand's own line when it has one).",
   "HONEST. Show what the product does; never promise results. No before-and-after, no health or money claims, no rankings. A presenter shows and uses the product: they never say they bought it, tried it or what it did for them.",
   "ONLY THIS BRAND. No other brand, shop, logo or product name. No real or famous people. No children.",
@@ -151,6 +151,14 @@ export const adSchema = (format: AdFormat) => ({ type: "object", additionalPrope
     titles: { type: "object", additionalProperties: false, required: ["open", "end_line"], properties: { open: S, end_line: S } },
     ...(format === "one_take" ? { one_take: { type: "object", additionalProperties: false, required: ["end_people"], properties: { end_people: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "at"], properties: { id: S, at: { type: "array", items: N }, yaw: N } } } } } } : {}) } });
 
+/** Words kept whole: over `max`, the text ends at its last full sentence, else at its last whole word (live check
+ *  Dec 16 2026: both storyboards' product descriptions were cut mid-word at 400 characters, "...against", "...with the"). */
+export const wholeWords = (v: unknown, max: number): string => {
+  const t = words(v, 10_000); if (t.length <= max) return t;
+  const s = t.slice(0, max), stop = Math.max(s.lastIndexOf(". "), s.lastIndexOf("! "), s.lastIndexOf("? "));
+  if (stop >= max * 0.5) return s.slice(0, stop + 1);
+  const sp = s.lastIndexOf(" "); return (sp > 0 ? s.slice(0, sp) : s).replace(/[\s,;:-]+$/, "");
+};
 const safeId = (v: unknown, d: string) => words(v, 40).replace(/[^\w-]/g, "_") || d;
 const wordCount = (t: string) => (t.match(/[\p{L}\p{N}'’-]+/gu) ?? []).length;
 /** The director's answer, checked against the brief. Throws a short reason the director is given when it is not usable. */
@@ -175,7 +183,7 @@ export function adOutlineFrom(out: any, b: AdBrief): AdOutline {
     if (!all.slice(0, 2).some((x) => x.products.length)) throw new Error("the product must be in the film by the second shot");
     if (!all[all.length - 1].products.length) throw new Error("the last shot must be the product's payoff shot");
   }
-  const products = b.products.map((p) => ({ id: p.id, look: words((Array.isArray(out?.products) ? out.products : []).find((x: any) => String(x?.id) === p.id)?.look, 400) }));
+  const products = b.products.map((p) => ({ id: p.id, look: wholeWords((Array.isArray(out?.products) ? out.products : []).find((x: any) => String(x?.id) === p.id)?.look, AD_LIMITS.look) }));
   if (products.some((p) => p.look.length < 20)) throw new Error("each product needs a `look` a painter can paint, with its size against a person");
   const text = [out?.title, out?.logline, out?.titles?.open, out?.titles?.end_line, ...all.map((x) => `${x.action} ${x.narration}`)].join(" ");
   if (screenAdText(text, b.brand.name)) throw new Error("the storyboard broke a rule: only this brand, made-up adults only, nothing harmful");
