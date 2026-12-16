@@ -92,7 +92,10 @@ export async function quoteAnimeEpisode(sb: SupabaseClient, u: string, raw: any,
   const input = await filmInput(sb, u, show, ep, jobs);
   const floor = creditValueFloor(plans), credits = filmCredits(kind, ep.mode, ep.tier, ep.minutes, ep.seconds ?? null, floor);
   const usd = Math.round(animeMinuteUsd(ep.mode, ep.tier) * (input.seconds / 60) * 100) / 100;
-  const what = kind === "short" ? `a ${input.seconds} s short` : `episode ${ep.number}, ${ep.minutes} min`;
+  // an episode's number counts episodes only (a show's shorts are numbered apart; studio_episodes.number spans both)
+  const rows = ((await sb.from("studio_episodes").select("number,kind").eq("show_id", show.id).eq("user_id", u).neq("state", "removed")).data ?? []) as any[];
+  const nth = rows.filter((r) => (r.kind ?? "episode") === kind && Number(r.number) <= ep.number).length || 1;
+  const what = kind === "short" ? `a ${input.seconds} s short` : `episode ${nth}, ${ep.minutes} min`;
   return { tool: "kage_motion" as const, credits,
     options: { anime_episode: input, look_title: `${ep.title} · ${show.name}`, usd, cost_usd: usd, priced_by: "table" as const },
     summary: `${show.name}: ${what} · ${input.language === "ja" ? "Japanese, English subtitles" : "English dub"} · ${ep.tier === "best" ? "1080p best" : "standard"} · not charged if it cannot be made` };
