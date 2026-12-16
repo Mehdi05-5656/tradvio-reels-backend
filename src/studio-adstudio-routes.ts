@@ -182,7 +182,7 @@ export function registerAdStudio(app: Express, sbFn: () => SupabaseClient, deps:
     try {
       const sb = sbFn(), rows = await sb.from("studio_brands").select("*").eq("user_id", u).eq("state", "live").order("updated_at", { ascending: false }).limit(BRAND_LIMITS.brands);
       if (rows.error) throw rows.error;
-      res.json({ config: adstudioConfig(await floor(), { admin: await admin(req), env }), plan: await plan(sb, u), brands: await Promise.all((rows.data ?? []).map((b) => viewBrand(sb, u, clean(b)))) });
+      res.json({ config: adstudioConfig(await floor(), { admin: await admin(req), env }), plan: await plan(sb, u), open: adstudioOpen(env), brands: await Promise.all((rows.data ?? []).map((b) => viewBrand(sb, u, clean(b)))) });
     } catch (e) { fail(res, e, "list"); }
   });
   // a new brand: its name, and the person's word that it is theirs to advertise
