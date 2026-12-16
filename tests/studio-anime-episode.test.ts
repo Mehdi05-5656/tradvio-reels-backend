@@ -105,7 +105,7 @@ test("cold read: a storyboard a stranger cannot follow is written again once wit
   assert.match(writes[0].system, /CONTINUITY: once something changes/); assert.match(writes[0].system, /SCREEN DIRECTION/); assert.match(writes[0].system, /Never put anything ON a face/);
   assert.match(writes[0].system, /THE PAYOFF SHOT/);
   // story facts (live re-test 7, Dec 17 2026: the film pushed Tavi out of the circle the story kept him in)
-  assert.match(writes[0].system, /STORY FACTS: every shot lists in `holds`/); assert.match(writes[0].system, /SPACE BUDGET/);
+  assert.match(writes[0].system, /STORY FACTS: every shot lists in `holds`/); assert.match(writes[0].system, /SPACE BUDGET/); assert.match(writes[0].system, /never a pose, a grip, which hand or arm/); // re-test 8
   assert.match(reads[0].system, /`fact_breaks`/);
   assert.equal(readPasses({ ...GOOD_READ, fact_breaks: ["Shots 3-6: a full stride, a skid and a long step add up past the circle"] }), false, "a story fact the shots break is written again");
   assert.ok(readRank({ ...GOOD_READ, score: 7, fact_breaks: [] }) > readRank({ ...GOOD_READ, score: 8.5, fact_breaks: ["Shot 4: out of the circle"] }), "a read with no broken fact beats a higher score with one");
@@ -133,3 +133,4 @@ test("a long shot action is kept whole up to 600 characters and otherwise cut at
   const runOn = "word ".repeat(200);
   assert.ok(actionWords(runOn).length <= ACTION_MAX && actionWords(runOn).endsWith("word."));
 });
+
