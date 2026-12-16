@@ -120,3 +120,16 @@ test("story facts: kept on each shot (at most three) and shown to the reader bes
   assert.deepEqual(o.scenes[0].shots[1].holds, [], "a shot without facts");
   assert.match(screenOnly(o, show), /^Shot 1 \(3 s\): .*\[stays true: Sora is inside the circle; the lantern is lit; x\]/);
 });
+
+test("a long shot action is kept whole up to 600 characters and otherwise cut at a sentence (re-test 8, Dec 16 2026)", async () => {
+  const { actionWords, ACTION_MAX } = await import("../src/studio-anime-episode.js");
+  const live = "Tavi Rill sits facing screen-right with his legs extended and the Left mailbag and Right mailbag under his arms as the Third mailbag descends from upper screen-right. The Third mailbag thumps across his lap and folds him backward onto the paving, head screen-left and boots screen-right; the camera pushes into a high full-body view for the final two seconds as he lies flattened between the Left mailbag and the Right mailbag.";
+  assert.ok(live.length > 400 && live.length < ACTION_MAX);
+  assert.equal(actionWords(live), live);
+  const long = live + " " + "He blinks up at the grey sky while rain beads on the red canvas of all three bags and the lamp above him flickers twice. ".repeat(3);
+  const cut = actionWords(long);
+  assert.ok(cut.length <= ACTION_MAX && cut.endsWith("."), cut.slice(-40));
+  assert.ok(!/ \w{1,3}$/.test(cut));
+  const runOn = "word ".repeat(200);
+  assert.ok(actionWords(runOn).length <= ACTION_MAX && actionWords(runOn).endsWith("word."));
+});

@@ -20,6 +20,12 @@ import { ShortsError, askModel, type ShortsDeps } from "./studio-shorts.js";
 import type { PlanId } from "./studio.js";
 
 const words = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+/** What a shot shows, up to the worker's 600 characters; a longer one is cut at its last whole sentence (re-test 8, Dec 16 2026:
+ *  the payoff shot reached the engine cut mid-word at 400, "... lies flattened between the Left mai"). */
+export const ACTION_MAX = 600;
+export const actionWords = (v: unknown, max = ACTION_MAX) => { const t = words(v, 100000); if (t.length <= max) return t;
+  const cut = t.slice(0, max), end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("! "), cut.lastIndexOf("? "), /[.!?]$/.test(cut) ? cut.length - 1 : -1);
+  return end >= max * 0.4 ? cut.slice(0, end + 1) : cut.slice(0, Math.max(cut.lastIndexOf(" "), 1)).replace(/[,;:]$/, "") + "."; };
 export const SHOT_KINDS = ["motion", "still"] as const;
 export const SHOT_CAMERAS = ["wide", "mid", "reverse"] as const;
 export const EFFORT_KINDS = ["cry", "effort", "breath", "reaction"] as const;
@@ -155,7 +161,7 @@ export function outlineFrom(out: any, show: Show, minutes: number, o: { kind?: A
       const effort = eWho && (EFFORT_KINDS as readonly string[]).includes(x?.effort?.kind) && words(x?.effort?.text, 160) ? { who: eWho, kind: x.effort.kind, text: words(x.effort.text, 160) } : null;
       return { id: randomUUID(), seconds: Math.round(Math.min(max, Math.max(EPISODE_LIMITS.shot_min, Number(x?.seconds) || 0)) * 10) / 10, kind: kindOf,
         camera: (SHOT_CAMERAS as readonly string[]).includes(x?.camera) ? x.camera : "mid", cast: who && !cast.includes(who) ? [...cast, who].slice(-3) : cast,
-        action: words(x?.action, 400), narration: words(x?.narration, 300), ...(ja && words(x?.narration_ja, 300) ? { narration_ja: words(x.narration_ja, 300) } : {}),
+        action: actionWords(x?.action), narration: words(x?.narration, 300), ...(ja && words(x?.narration_ja, 300) ? { narration_ja: words(x.narration_ja, 300) } : {}),
         line: who && words(x?.line?.text, 200) ? { who, text: words(x.line.text, 200), ...(ja && words(x?.line?.text_ja, 200) ? { text_ja: words(x.line.text_ja, 200) } : {}), ...(words(x?.line?.how, 60) ? { how: words(x.line.how, 60).replace(/[[\]]/g, "") } : {}) } : null,
         impact: x?.impact === true, effort,
         holds: (Array.isArray(x?.holds) ? x.holds : []).map((h: any) => words(h, 160)).filter(Boolean).slice(0, 3) };
@@ -306,7 +312,7 @@ export function editOutline(outline: AnimeOutline, raw: any): AnimeOutline {
   const scenes = outline.scenes.map((sc) => ({ ...sc, shots: sc.shots.filter((x) => !out.has(x.id)).map((x) => {
     const e = edits.get(x.id); if (!e) return x;
     const next: AnimeShot = { ...x };
-    if (e.action != null) { const a = words(e.action, 400); if (a.length < 4) throw new ShortsError("shot_empty", "Say what we see in the shot.", 400);
+    if (e.action != null) { const a = actionWords(e.action); if (a.length < 4) throw new ShortsError("shot_empty", "Say what we see in the shot.", 400);
       // the person's words win: the director's facts for this shot may no longer be true, so they are not checked
       if (a !== next.action) next.holds = [];
       next.action = a; }
