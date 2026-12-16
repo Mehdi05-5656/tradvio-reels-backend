@@ -4,6 +4,11 @@
 // Nothing here names a supplier, a cost to us, or how a result is produced. A test keeps that true and checks that
 // every feature has one. Settings were read from each module's own checks on Nov 23, 2026 (master 15077bd).
 
+import { PRESET_CHARACTERS } from "../studio-knowledge.js";
+
+/** The preset ids anyone can use (the crews), as the bot names them. */
+const PRESETS = PRESET_CHARACTERS.map((p) => p.id).join(", ");
+
 export type Recipe = { id: string; name: string; job_tool: string | null; what: string; needs: string; options: string; helpers?: string; limits?: string; next?: string; page: string };
 
 export const RECIPES: Recipe[] = [
@@ -67,7 +72,7 @@ export const RECIPES: Recipe[] = [
     helpers: "lookup blueprint_read {asset_id, purpose?}: the openings found (title and spoken line), a suggested purpose and default looks; free, 20 a day.", limits: "About 3 minutes a version.", next: "post" },
   { id: "swap", name: "Swap", job_tool: "swap", page: "swap",
     what: "The person (or people) in a video replaced by a character, with the room, moves, on-screen text and voice kept.",
-    needs: "A library video with a visible person, 4 s or longer; and who plays them: a preset (noah, maya, elias, yuki, amara, theo), one of the person's characters (character_asset_id), or a photo of someone who agreed.",
+    needs: `A library video with a visible person, 4 s or longer; and who plays them: a preset (${PRESETS}), one of the person's characters (character_asset_id), or a photo of someone who agreed.`,
     options: "{model: \"light\", character: preset id OR character_asset_id, prompt?: what to keep, targets?: [labels of the people who change], max_seconds?}. Several people each with their own character: cast:[{character or character_asset_id, label}] left to right. Always send model \"light\" unless the person asks for Full by name.",
     helpers: "lookup people {asset_id}: who is in the clip, with a face picture each (show them when more than one). lookup characters: the person's characters with pictures.",
     limits: "Light: the whole clip up to 2 minutes, camera cuts are fine. Full: one continuous shot up to 30 s. Real people appear only through a photo they consented to; decline named celebrities.", next: "stunts, captions, post, blueprint" },

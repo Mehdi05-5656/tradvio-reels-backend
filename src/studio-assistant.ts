@@ -24,7 +24,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PLANS, quote, StudioError, fetchStyles, toolsEnabled, costsFor, publicJob, withAssetNames, withPosterUrls, downloadBase, type StudioStyle } from "./studio.js";
-import { buildSystemParts, PRESET_CHARACTERS, type KnowledgeUser } from "./studio-knowledge.js";
+import { buildSystemParts, ALL_PRESET_CHARACTERS, PRESET_CHARACTERS, type KnowledgeUser } from "./studio-knowledge.js";
 import { skillForChat } from "./studio-skills.js";
 import { quoteInstrument, instrumentById, tableUsd, tableUnits, instrumentCredits, InstrumentError, inputAssetIds } from "./studio-instruments.js";
 import { trendById } from "./studio-trends.js";
@@ -589,7 +589,7 @@ function resolveCast(ctx: Ctx, o: any, i: number, resolveRef: (v: unknown, i: nu
   return { members, refs, restore: (quoted: any[]) => (Array.isArray(quoted) ? quoted.map((m, k) => (refAt.has(k) ? { ...m, character: null, character_asset_id: `$${refAt.get(k)}` } : m)) : quoted) };
 }
 function resolveCharacter(ctx: Ctx, o: any, i: number, resolveRef: (v: unknown, i: number, want: "video" | "image") => { id: string | null; ref: number | null }): { opt: Record<string, any>; ref: number | null } {
-  const preset = PRESET_CHARACTERS.find((p) => p.id === String(o.character ?? "").toLowerCase() || p.name.toLowerCase() === String(o.character ?? o.character_name ?? "").toLowerCase());
+  const preset = ALL_PRESET_CHARACTERS.find((p) => p.id === String(o.character ?? "").toLowerCase() || p.name.toLowerCase() === String(o.character ?? o.character_name ?? "").toLowerCase());
   if (preset) return { opt: { character: preset.id, character_asset_id: null }, ref: null };
   const raw = o.character_asset_id ?? o.character ?? o.character_name;
   if (raw == null || raw === "") throw new AssistantError("plan_invalid", `Step ${i}: pick who appears (a preset such as ${PRESET_CHARACTERS.map((p) => p.name).join(", ")}, a made character, or "$N" of a character step)`);

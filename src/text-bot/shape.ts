@@ -1,3 +1,4 @@
+import { PRESET_CHARACTERS } from "../studio-knowledge.js";
 // What a lookup hands to the AI. The routes answer for a web page: whole rows, every setting, every list in full. The
 // AI needs a fraction of that, and every extra word is paid for on every step of the answer. Each helper's answer is
 // cut down here to what a person would be told; anything else can be fetched on its own when it is needed.
@@ -74,7 +75,7 @@ export function shape(name: string, j: any, args: Record<string, any> = {}): any
   if (name === "job") { const x = j.job ?? {}; return lean({ id: x.id, tool: x.tool, status: x.status, step: x.progress?.step ?? x.progress?.stage ?? x.progress?.message, credits: x.credits_charged ?? x.credits_reserved, error: x.error_code, results: (x.outputs ?? []).slice(0, 12).map((o: any) => ({ output_key: o.key, title: o.title ? short(o.title, 80) : undefined, kind: o.kind, seconds: Math.round(Number(o.duration ?? o.seconds) || 0) || undefined, in_library_as: o.asset_id, url: o.url, poster_url: o.poster_url })) }); }
   if (name === "characters") return lean({ characters: (j.characters ?? []).slice(0, 20).map((c: any) => ({ asset_id: c.asset_id, name: short(c.name, 50), about: c.prompt ? short(c.prompt, 80) : undefined, used: c.uses, url: c.url })),
     // the presets anyone can use, passed as options.character by id
-    presets: [{ id: "noah", about: "a man in his 30s, short dark hair" }, { id: "maya", about: "a woman in her 20s, long dark hair" }, { id: "elias", about: "a man in his 40s, grey beard" }, { id: "yuki", about: "a woman in her 20s, black bob" }, { id: "amara", about: "a woman in her 30s, braids" }, { id: "theo", about: "a man in his 20s, blond" }] });
+    presets: PRESET_CHARACTERS.map((p) => ({ id: p.id, about: p.lede })) });
   if (name === "styles") return lean({ styles: (j.styles ?? []).slice(0, 40).map((s: any) => ({ id: s.id, name: s.name, preview_url: s.preview_url })) });
   if (name === "trends") return lean({ trends: (j.trends ?? []).slice(0, 30).map((t: any) => ({ id: t.id, name: t.name, seconds: t.seconds, video: t.video ?? t.url, poster: t.poster })) });
   if (name === "voices") return lean({ voices: (j.voices ?? []).slice(0, 12).map((v: any) => ({ id: v.id, name: v.name, labels: v.labels, preview_url: v.preview_url })) });

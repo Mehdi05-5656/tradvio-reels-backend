@@ -8,11 +8,36 @@ import { apiPath, instrumentsEnabled, listPrice, instrumentCredits, unitLabel, t
 import type { PlanLike } from "./studio-pricing.js";
 import { openToolRules } from "./studio-chat-open.js";
 
+/** The presets every picker offers (the app's who.tsx PRESET_GROUPS), in two crews (the owner, Dec 16 2026: popular
+ *  kinds of characters, the cheetah, the dog, holiday ones, "not generic bob and john doe characters"; then "make the other
+ *  tools use the new characters too"). Portraits at <dashboard>/presets/<id>.jpg. */
 export const PRESET_CHARACTERS = [
+  { id: "cheetah", name: "Cheetah", lede: "a cheetah standing like a person, in a gold tracksuit" },
+  { id: "panther", name: "Panther", lede: "a black panther standing like a person, in a black and red track jacket" },
+  { id: "borzoi", name: "Borzoi", lede: "a white long-haired borzoi dog standing upright, in a denim jacket" },
+  { id: "gorilla", name: "Gorilla", lede: "a silverback gorilla in a navy suit and tie" },
+  { id: "capybara", name: "Capybara", lede: "a capybara in an orange puffer jacket and beanie" },
+  { id: "streetcat", name: "Street cat", lede: "a ginger cat standing like a person, in a black hoodie and jeans" },
+  { id: "raccoon", name: "Raccoon", lede: "a raccoon in a hi-vis vest and cargo shorts" },
+  { id: "frog", name: "Frog", lede: "a green frog in a yellow raincoat and red boots" },
+  { id: "santa", name: "Santa", lede: "Santa Claus in his red suit" },
+  { id: "mrsclaus", name: "Mrs. Claus", lede: "Mrs. Claus in a red velvet dress and apron" },
+  { id: "elf", name: "Elf", lede: "a Christmas elf in red and green with a pointy hat" },
+  { id: "gnome", name: "Gnome", lede: "a Christmas gnome with a tall red hat and a white beard" },
+  { id: "snowman", name: "Snowman", lede: "a snowman with a red scarf and a top hat" },
+  { id: "reindeer", name: "Reindeer", lede: "a reindeer standing like a person, in a Christmas sweater" },
+  { id: "gingerbread", name: "Gingerbread", lede: "a life-size gingerbread man" },
+  { id: "nutcracker", name: "Nutcracker", lede: "a wooden nutcracker soldier" },
+];
+/** The first six presets (generic people): no longer offered, still accepted by id or name, so saved automations and
+ *  plans that use them keep working; their portraits stay published. */
+export const LEGACY_PRESET_CHARACTERS = [
   { id: "noah", name: "Noah", lede: "a man in his 30s, short dark hair, calm" }, { id: "maya", name: "Maya", lede: "a woman in her 20s, long dark hair" },
   { id: "elias", name: "Elias", lede: "a man in his 40s, grey beard" }, { id: "yuki", name: "Yuki", lede: "a woman in her 20s, black bob" },
   { id: "amara", name: "Amara", lede: "a woman in her 30s, braids" }, { id: "theo", name: "Theo", lede: "a man in his 20s, blond, athletic" },
 ];
+/** Every preset the Studio accepts: the crews, then the legacy six. */
+export const ALL_PRESET_CHARACTERS = [...PRESET_CHARACTERS, ...LEGACY_PRESET_CHARACTERS];
 
 export type KnowledgeUser = {
   plan: string | null; status: string | null; balance: number; parallel_jobs: number;

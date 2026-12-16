@@ -13,7 +13,7 @@ import { randomUUID } from "node:crypto";
 import { StudioError, toolsEnabled } from "./studio.js";
 import { InstrumentError, instrumentById } from "./studio-instruments.js";
 import { trendById } from "./studio-trends.js";
-import { PRESET_CHARACTERS } from "./studio-knowledge.js";
+import { ALL_PRESET_CHARACTERS } from "./studio-knowledge.js";
 import { AssistantError, advanceRun, buildCtx, hydrateJobs, pricePlan, publicConversation, startRun, type AssistantDeps, type Conversation, type Ctx, type Plan } from "./studio-assistant.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -45,7 +45,7 @@ export type Automation = { id: string; user_id: string; name: string; descriptio
 /** The setup card the assistant shows instead of saving on its own: the person answers what changes, then saves. */
 export type SetupCard = { id: string; name: string; suggested: string[]; status: "open" | "saved"; automation_id?: string | null };
 
-const presetName = (id: unknown) => PRESET_CHARACTERS.find((p) => p.id === String(id ?? "").toLowerCase())?.name ?? null;
+const presetName = (id: unknown) => ALL_PRESET_CHARACTERS.find((p) => p.id === String(id ?? "").toLowerCase())?.name ?? null;
 const snippet = (s: string) => (s.length > 60 ? `${s.slice(0, 57)}…` : s);
 function characterName(v: CharacterValue, names: Map<string, string>): string | null {
   if (v.character) return presetName(v.character) ?? v.character;
