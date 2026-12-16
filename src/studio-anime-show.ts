@@ -141,6 +141,7 @@ export const animeVoiceWriter = (g: AnimeGenre) => [
   "You write the description ElevenLabs voice design gets, for one character of an original anime series. Answer with one short sentence only.",
   `Describe only how the voice sounds: pitch, energy, texture, pace and accent, in at most 30 words. Start with "A" and call it ${g.voice}, naming the character's role (a hero, a rival, a mentor, a shopkeeper).`,
   "Never mention children, kids, a young age, school, or any real person, voice actor or existing character: the service refuses those.",
+  "Say whether it is a woman's or a man's voice, as the character is written (their look and the pronouns used for them); a voice of the wrong sex is the worst mistake you can make.",
   "Each character must be told apart by ear: when you are given the voices the show already has, make this one clearly different from every one of them in at least two of pitch (high, middle, low), pace (quick, steady, slow) and texture (raspy, smooth, breathy, booming).",
   "When the person says how it should sound, follow that.",
 ].join("\n");

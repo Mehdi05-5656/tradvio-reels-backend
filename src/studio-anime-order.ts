@@ -41,6 +41,17 @@ const kindOf = (e: Pick<EpisodeRow, "kind">): AnimeKind => (e.kind === "short" ?
 
 /** The worker's input for one film (BUILD.md section 3): who is in it with their sheets and voices, the places with
  *  their sets and looks, the storyboard. Only the characters and places the film uses are sent. */
+/** Whether a character reads as a woman or a man, from how the director wrote them (pronouns and nouns in the look,
+ *  the personality and the series' entry), so a voice designed for them is the right one. Live test Dec 16 2026: Iro
+ *  ("Her fitted dark teal raincoat") was given a deep adult man's voice: the description sent to the voice designer
+ *  was the genre's wording and her speech rules, with nothing on who she is. Null when it cannot be told. */
+export function voiceSex(texts: Array<string | null | undefined>): "female" | "male" | null {
+  const t = texts.filter(Boolean).join(" ").toLowerCase();
+  const n = (re: RegExp) => (t.match(re) ?? []).length;
+  const f = n(/\b(she|her|hers|herself|woman|girl|lady|queen|princess|mother|sister|daughter)\b/g), m = n(/\b(he|him|his|himself|man|boy|guy|king|prince|father|brother|son)\b/g);
+  return f > m ? "female" : m > f ? "male" : null;
+}
+export const SEX_VOICE = { female: "A woman's voice", male: "A man's voice" } as const;
 export async function filmInput(sb: SupabaseClient, u: string, show: Show, ep: EpisodeRow, jobs: any[] = []) {
   const s = seriesOf(show); if (!s) throw new ShortsError("episode_series", "Write the series first.", 400);
   const genre = animeGenre(s.genre) ?? ANIME_GENRES[0];
@@ -59,8 +70,11 @@ export async function filmInput(sb: SupabaseClient, u: string, show: Show, ep: E
     if (!a?.object_key) throw new ShortsError("cast_picture_gone", `${c.name}'s picture is missing. Draw ${c.name} again or take them out of the show.`, 400);
     const part = show.bible?.characters?.find((b) => b.id === c.id);
     const own = (c as any).anime_voices ?? {};
+    const p = s.proposed.find((x) => x.name.toLowerCase() === c.name.toLowerCase());
+    // the look and personality first (they are about this character only); the series' notes may name others
+    const sex = voiceSex([c.describe, c.personality, p?.describe, p?.personality]) ?? voiceSex([part?.want, part?.flaw, ...(part?.never ?? [])]);
     return { id: c.id, name: c.name, describe: c.describe, personality: c.personality ?? "", sheet_key: a.object_key,
-      voice: { describe: c.voice?.describe ?? `${genre.voice}${part?.voice?.length ? `; ${part.voice.join("; ")}` : ""}`, ...(c.voice?.key ? { sample_key: c.voice.key } : {}), ...(own.en ? { en: own.en } : {}), ...(own.ja ? { ja: own.ja } : {}) } };
+      voice: { describe: c.voice?.describe ?? `${sex ? `${SEX_VOICE[sex]}: ` : ""}${genre.voice}${part?.voice?.length ? `; ${part.voice.join("; ")}` : ""}`, ...(c.voice?.key ? { sample_key: c.voice.key } : {}), ...(own.en ? { en: own.en } : {}), ...(own.ja ? { ja: own.ja } : {}) } };
   });
   const placeIds = new Set(outline.scenes.map((x) => x.place_id));
   // a place's look: the newest painted view of it, else the newest look a film painted of it

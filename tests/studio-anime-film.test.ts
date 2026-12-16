@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { askDirector, astraAnswer, astraBody, ASTRA_URL } from "../src/studio-anime-director.js";
 import { EPISODE_WRITER, editOutline, episodeSchema, forgetEpisodes, outlineFrom, writeEpisode } from "../src/studio-anime-episode.js";
-import { filmInput, filmsOf, quoteAnimeEpisode } from "../src/studio-anime-order.js";
+import { filmInput, filmsOf, quoteAnimeEpisode, SEX_VOICE, voiceSex } from "../src/studio-anime-order.js";
 import { forgetBibleColumn } from "../src/studio-cartoon.js";
 import { PLANS } from "../src/studio.js";
 
@@ -166,4 +166,11 @@ test("films: state read from the job; the film's address when made; a failed fil
   const failed = db({ episode: row({ state: "making" }), jobs: [{ ...jobs[0], status: "failed", outputs: [] }] });
   const [h] = await filmsOf(failed.sb, "u1", show);
   assert.deepEqual([h.state, h.job?.error], ["failed", "It could not be made. Nothing was charged."]);
+});
+
+test("a voice is designed as a woman's or a man's, from how the character is written (live test Dec 16 2026)", () => {
+  assert.equal(voiceSex(["Tall and long-limbed, with silver-gray hair in a high knot and narrow green eyes. Her fitted dark teal raincoat falls to her knees."]), "female");
+  assert.equal(voiceSex(["Lean and springy, with uneven black hair. He wears a sunflower-yellow rain cape; his boots are brown."]), "male");
+  assert.equal(voiceSex(["A tall figure in a grey cloak, a lantern in hand."]), null, "nothing to tell from: left to the voice writer");
+  assert.equal(SEX_VOICE.female, "A woman's voice");
 });
