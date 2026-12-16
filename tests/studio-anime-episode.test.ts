@@ -79,7 +79,7 @@ test("export: the time limit grows with the video (a 15-minute episode is not st
 const SHORT_OUT = { title: "Take Back the Light", logline: "Sora wants his lantern back.", previously: "", cliffhanger: "Mika hands it back, laughing.", hook: "A lantern flies off.",
   scenes: [{ place: "Mika's ramen street", summary: "The chase", shots: Array.from({ length: 5 }, () => shot(3)) }] };
 const reply = (body: any) => new Response(JSON.stringify({ model: "m", stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify(body) }], usage: {} }), { status: 200 });
-const GOOD_READ = { who_and_want: "A courier wants to get his parcel through.", how_it_ends: "He gets it through.", unexplained: [], confusing: [], unfilmable: [], complete: true, score: 8 };
+const GOOD_READ = { who_and_want: "A courier wants to get his parcel through.", how_it_ends: "He gets it through.", unexplained: [], confusing: [], unfilmable: [], complete: true, payoff_shown: true, score: 8 };
 const BAD_READ = { who_and_want: "Unclear.", how_it_ends: "A question.", unexplained: ["marks", "Wickstep"], confusing: ["Shot 4: why does she launch?", "Shot 12: turn what?"], unfilmable: ["six tiny windows"], complete: false, score: 4 };
 
 test("cold read: a storyboard a stranger cannot follow is written again once with their notes, and the better one is kept (live re-test Dec 16 2026)", async () => {
@@ -99,4 +99,6 @@ test("cold read: a storyboard a stranger cannot follow is written again once wit
   assert.equal(readPasses(GOOD_READ), true); assert.equal(readPasses(BAD_READ), false);
   assert.equal(readPasses({ ...GOOD_READ, score: 6.5 }), false, "under 7 is written again");
   assert.equal(readPasses({ ...GOOD_READ, complete: false }), false, "not a whole story is written again");
+  assert.equal(readPasses({ ...GOOD_READ, payoff_shown: false }), false, "an ending that is not its own big shot is written again (live re-test 3)");
+  assert.match(writes[0].system, /THE PAYOFF SHOT/);
 });

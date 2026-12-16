@@ -35,7 +35,7 @@ export type AnimeProp = { name: string; look: string };
  *  needs to be a PLOT that can start and end within it, following the classic anime formula"). */
 export type AnimePlot = { setup: string; development: string; turn: string; payoff: string };
 /** What a first-time viewer understood from the shots alone (the cold read), kept with the storyboard. */
-export type AnimeRead = { score: number; complete: boolean; who_and_want: string; how_it_ends: string; unexplained: string[]; confusing: string[]; unfilmable: string[]; rewritten: boolean };
+export type AnimeRead = { score: number; complete: boolean; /** the ending is its own big shot, not a detail */ payoff_shown?: boolean; who_and_want: string; how_it_ends: string; unexplained: string[]; confusing: string[]; unfilmable: string[]; rewritten: boolean };
 export type AnimeOutline = { title: string; logline: string; previously: string; cliffhanger: string; hook?: string; plot?: AnimePlot; props?: AnimeProp[]; scenes: AnimeScene[]; seconds: number; motion_seconds: number; read?: AnimeRead };
 export type EpisodeRow = { id: string; user_id: string; show_id: string; number: number; title: string; logline: string; mode: AnimeMode; minutes: number | null; tier: AnimeTier; outline: AnimeOutline; state: string; credits_quoted: number | null; credits_charged: number; project_id: string | null; created_at: string; updated_at: string;
   /** episode (16:9) or short (9:16) */ kind?: AnimeKind; /** its length in seconds */ seconds?: number | null; aspect?: "16:9" | "9:16"; language?: AnimeLanguage };
@@ -85,6 +85,9 @@ const SHORT_PLOT = (genre: string, total: number) => {
 /** An episode keeps a TV anime episode's shape: the cold open, the A part, the turn at the middle (where the eyecatch
  *  goes), the B part to the climax, its own story resolved, then the sting toward the next one. */
 const EPISODE_PLOT = (total: number) => `THE PLOT FIRST: before any shot, write \`plot\` as four beats in one plain sentence each, shaped like a TV anime episode: \`setup\` (the avant-title cold open, a striking moment in the first ${Math.round(Math.min(30, total * 0.1))} seconds, then the A part: this episode's goal), \`development\` (the A part builds: the plan, the first try, the cost), \`turn\` (the middle of the episode, where an eyecatch would sit: the surprise that changes the plan), \`payoff\` (the B part: the climax, and THIS episode's own problem settled on screen). The \`cliffhanger\` comes after the payoff, as a last sting. Then write the shots so they play these beats in order.`;
+/** The payoff is a picture, not a detail (live re-test 3, Dec 16 2026: "Half a Step" ended on Tavi standing on Iro's
+ *  foot; the engine put his boot beside hers and the joke was lost, though the line was said). */
+const PAYOFF_SHOT = "THE PAYOFF SHOT: the turn and the payoff each get their own shot that SHOWS them as one big image filling the frame, held 2 to 3 seconds, with no line over it: the thing that happened is the subject of the shot, framed so nobody can miss it (the whole body, both faces, or a close-up where the key object fills the frame). Then a separate face shot for the reaction or the punchline line. Never a payoff that depends on two small things touching (a boot on a boot, a finger on a button) or on where something sits by a few centimetres: choose a payoff that is big on screen (a pratfall, a splash, a face, a crowd, an object as large as a person).";
 /** What every storyboard must be, so a stranger follows it on screen (live re-test Dec 16 2026: "Five Marks Left"
  *  hung on "marks", "Wickstep" and "the harbor route", never shown, and on lamp windows too small to film). */
 const PLAIN_STORY = [
@@ -92,6 +95,7 @@ const PLAIN_STORY = [
   "No word the viewer has not been shown: a power, rule, object or place the plot depends on is SHOWN working the first time it matters (we see what it does), and called by a plain name; at most one invented term in a short, three in an episode, never two in one line.",
   "Every line is something a person would say out loud to the other person at that moment; together the lines tell the story even with the picture off.",
   "FILMABLE: the plot is carried by big, readable actions and faces, readable with the sound off. Never let the story hinge on a small detail (counting small lights, writing, tiny objects), on an object changing shape or transforming, or on something happening inside or behind something. One big action per shot, done by one or two people.",
+  PAYOFF_SHOT,
 ].join(" ");
 const S = { type: "string" } as const;
 const plotSchema = { type: "object", additionalProperties: false, required: ["setup", "development", "turn", "payoff"], properties: { setup: S, development: S, turn: S, payoff: S } } as const;
@@ -157,11 +161,12 @@ export function filmCredits(kind: AnimeKind, mode: AnimeMode, tier: AnimeTier, m
 export const COLD_READER = (kind: AnimeKind) => [
   `You are a first-time viewer of a ${kind === "short" ? "short anime clip on your phone" : "TV anime episode"}. You have never seen this show and know nothing about its world. You get its storyboard: shot by shot, what you will SEE and what is SAID (as subtitles), and for how long. Nothing else exists for you.`,
   "Answer as that viewer, strictly and honestly. `who_and_want`: who it is about and what they want, as you understood it. `how_it_ends`: what happened in the end. `unexplained`: each word, power, rule or object THE PLOT DEPENDS ON that the screen never shows or explains (not background detail: wet hair, why a place looks as it does, who someone is beyond what they do). `confusing`: every moment where you would not know what is happening or why (start each with \"Shot N:\"). `unfilmable`: beats that hinge on a tiny detail, an object changing shape, or something hidden, that an animator could not make readable. " + (kind === "short" ? "`complete`: true only if it has a clear beginning, a turn and an ending you can feel, and does not end on an open question." : "`complete`: true only if this episode's own problem is settled on screen (a last sting toward the next episode is fine)."),
+  "`payoff_shown`: true only if the ending (the payoff or punchline) is SHOWN by its own big, unmistakable shot that an animator could not get wrong; false if it depends on a small detail (two small things touching, a precise position) or is only said.",
   "`score`: 1-10, how well a stranger follows and enjoys it. 8 means a stranger follows every beat.",
 ].join("\n");
 const S2 = { type: "string" } as const, L2 = { type: "array", items: { type: "string" } } as const;
-export const COLD_READ_SCHEMA = { type: "object", additionalProperties: false, required: ["who_and_want", "how_it_ends", "unexplained", "confusing", "unfilmable", "complete", "score"],
-  properties: { who_and_want: S2, how_it_ends: S2, unexplained: L2, confusing: L2, unfilmable: L2, complete: { type: "boolean" }, score: { type: "number" } } } as const;
+export const COLD_READ_SCHEMA = { type: "object", additionalProperties: false, required: ["who_and_want", "how_it_ends", "unexplained", "confusing", "unfilmable", "complete", "payoff_shown", "score"],
+  properties: { who_and_want: S2, how_it_ends: S2, unexplained: L2, confusing: L2, unfilmable: L2, complete: { type: "boolean" }, payoff_shown: { type: "boolean" }, score: { type: "number" } } } as const;
 /** The storyboard as the viewer gets it: the screen and the subtitles, nothing the director meant. */
 export function screenOnly(o: AnimeOutline, show: Show): string {
   const who = (id: string) => show.cast.find((c) => c.id === id)?.name ?? "someone";
@@ -172,24 +177,25 @@ export function screenOnly(o: AnimeOutline, show: Show): string {
 /** Passes when a stranger follows it and it is a whole story: a score of 7 or more, complete. Calibrated on the live
  *  re-test (Dec 16 2026): the short that did not make sense read 4, not complete, 10 things unexplained; two shorts
  *  written with the plot first read 7 and 7.5, complete, though the reader still listed small things it wondered about. */
-export const readPasses = (r: Omit<AnimeRead, "rewritten">) => r.score >= 7 && r.complete;
+export const readPasses = (r: Omit<AnimeRead, "rewritten">) => r.score >= 7 && r.complete && r.payoff_shown !== false;
 export async function coldRead(d: ShortsDeps, o: AnimeOutline, show: Show, kind: AnimeKind, u: string): Promise<Omit<AnimeRead, "rewritten"> | null> {
   try {
     const env = d.env ?? process.env;
     const out: any = await askModel(d, { model: env.STUDIO_ANIME_READER_MODEL || "claude-sonnet-5-5", max_tokens: 1500, system: COLD_READER(kind), output_config: { format: { type: "json_schema", schema: COLD_READ_SCHEMA } },
       messages: [{ role: "user", content: screenOnly(o, show) }] }, "anime_cold_read", u, { attempt_ms: 90_000 });
     const list = (x: any) => (Array.isArray(x) ? x : []).map((t: any) => words(t, 240)).filter(Boolean).slice(0, 8);
-    return { score: Math.max(1, Math.min(10, Number(out?.score) || 1)), complete: !!out?.complete, who_and_want: words(out?.who_and_want, 300), how_it_ends: words(out?.how_it_ends, 300),
+    return { score: Math.max(1, Math.min(10, Number(out?.score) || 1)), complete: !!out?.complete, payoff_shown: out?.payoff_shown !== false, who_and_want: words(out?.who_and_want, 300), how_it_ends: words(out?.how_it_ends, 300),
       unexplained: list(out?.unexplained), confusing: list(out?.confusing), unfilmable: list(out?.unfilmable) };
   } catch (e: any) { (d.log ?? console.log)(`[anime] cold read skipped: ${String(e?.message ?? e).slice(0, 120)}`); return null; }
 }
 /** The notes the director gets when a stranger could not follow the first storyboard. */
 export const readNotes = (r: Omit<AnimeRead, "rewritten">) => [
-  `A first-time viewer read only the screen and the subtitles of your storyboard (score ${r.score}/10${r.complete ? "" : ", NOT a complete story"}).`,
+  `A first-time viewer read only the screen and the subtitles of your storyboard (score ${r.score}/10${r.complete ? "" : ", NOT a complete story"}${r.payoff_shown === false ? ", the ending NOT shown" : ""}).`,
   `They understood: ${r.who_and_want} It ended with: ${r.how_it_ends}`,
   r.unexplained.length ? `Never shown or explained: ${r.unexplained.join("; ")}.` : "",
   r.confusing.length ? `Confusing: ${r.confusing.join("; ")}.` : "",
   r.unfilmable.length ? `Cannot be filmed readably: ${r.unfilmable.join("; ")}.` : "",
+  r.payoff_shown === false ? "The ending is not SHOWN by its own big shot: give the payoff a shot of its own where it fills the frame (or choose a payoff that is big on screen), then the reaction line." : "",
   "Write it again so a stranger follows every beat: keep what worked, show what the plot depends on, cut what they could not follow, and keep the four plot beats.",
 ].filter(Boolean).join("\n");
 
