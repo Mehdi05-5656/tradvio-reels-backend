@@ -106,6 +106,7 @@ test("cold read: a storyboard a stranger cannot follow is written again once wit
   assert.match(writes[0].system, /THE PAYOFF SHOT/);
   // story facts (live re-test 7, Dec 17 2026: the film pushed Tavi out of the circle the story kept him in)
   assert.match(writes[0].system, /STORY FACTS: every shot lists in `holds`/); assert.match(writes[0].system, /SPACE BUDGET/); assert.match(writes[0].system, /never a pose, a grip, which hand or arm/); // re-test 8
+  assert.match(writes[0].system, /PROPS THE PICTURE ENGINE CAN HOLD: every prop is an everyday object in its everyday shape[\s\S]*must NEVER depend on a prop's unusual shape, thickness or exact size/); // re-test 9: the thin panel painted as a box
   assert.match(writes[0].system, /never by where the camera sees them \(no far, near, left, right, behind, in front/); // re-test 9
   assert.match(writes[0].system, /EVERYONE VISIBLE in the frame[\s\S]*a wide shot of a place shows everyone who is there/); // re-test 8: a wide shot listed Tavi alone while Iro stood in it
   assert.match(reads[0].system, /`fact_breaks`/);
