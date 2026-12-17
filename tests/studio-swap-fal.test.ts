@@ -33,7 +33,7 @@ test("the second renderer: switch, tools, length and our cost ceiling", () => {
   assert.equal((recastProPlan({ ...base, env: { ...ON, STUDIO_SWAP_FAL_RES: "720p" } }) as any).resolution, "720p", "the switch moves it back to 720p without a deploy");
   assert.deepEqual(upscaleBody("https://r"), { video_url: "https://r", target_resolution: "1080p", enhancement_preset: "aigc", enhancement_tier: "standard", fidelity: "high", target_fps: 24 });
   const b = recastProBody("https://v", Array.from({ length: 12 }, (_, i) => `https://i${i}`), "Replace the man", "720p");
-  assert.equal(b.reference_image_urls.length, 10); assert.equal(b.keep_original_outfit, false); assert.equal(b.video_url, "https://v");
+  assert.equal(b.reference_image_urls.length, 10); assert.equal(b.keep_original_outfit, false); assert.equal(b.enable_safety_checker, true, "the renderer's own content check is always on"); assert.equal(b.video_url, "https://v");
 });
 
 const claudeReply = (obj: any, status = 200) => ({ ok: status === 200, status, json: async () => ({ model: "claude-haiku-5-5", usage: {}, content: [{ type: "text", text: JSON.stringify(obj) }] }), text: async () => "err" });
@@ -240,13 +240,35 @@ test("direct: Clone8's library and an approved picture skip the check; a revoked
   assert.equal(falSubmits(gone), 0, "revoked: the check runs and keeps a realistic human on Higgsfield"); assert.equal(hfSubmits(gone), 1);
 });
 
-test("direct: the second renderer down -> Higgsfield takes the job; the direct switch off -> Higgsfield as before", async () => {
-  const down = world(HF_DONE, false, false, true), job = lightJob(), sb = fakeSb(job, { seconds: 12 });
-  assert.equal(await runRecastJob(sb, deps(down.fetchFn, DIRECT, 12), job), "done");
-  assert.equal(falSubmits(down), 1); assert.equal(hfSubmits(down), 1, "fell back"); assert.match(lastProgress(sb).second_renderer.refused, /^failed/);
+test("direct: the second renderer down -> tried again on the usual path, never back here; the direct switch off -> Higgsfield as before", async () => {
+  const down = world(HF_DONE, false, false, true), job: any = lightJob(), sb = fakeSb(job, { seconds: 12 });
+  assert.equal(await runRecastJob(sb, deps(down.fetchFn, DIRECT, 12), job), "requeued", "nothing charged, the queue tries again");
+  assert.equal(falSubmits(down), 1); assert.equal(hfSubmits(down), 0); assert.match(job.progress.second_renderer.refused, /^failed/); assert.equal(job.progress.direct_window, null);
+  const again = { ...job, attempts: 2 };
+  assert.equal(await runRecastJob(fakeSb(again, { seconds: 12 }), deps(down.fetchFn, DIRECT, 12), again), "done", "second attempt: Higgsfield");
+  assert.equal(falSubmits(down), 1, "not sent to the second renderer again"); assert.equal(hfSubmits(down), 1);
   const off = world(HF_DONE), job2 = lightJob(), sb2 = fakeSb(job2, { seconds: 12 });
   assert.equal(await runRecastJob(sb2, deps(off.fetchFn, ENV, 12), job2), "done");
   assert.equal(falSubmits(off), 0); assert.equal(hfSubmits(off), 1);
+});
+
+test("direct: a 30 s clip with camera cuts (a Trendjack) goes whole, not cut to 15 s and not in pieces", async () => {
+  const w = world(HF_DONE), job = lightJob({ seconds: 30 }), sb = fakeSb(job, { seconds: 30 });
+  let sentWindow = 0, fitted = false;
+  const d: any = { ...deps(w.fetchFn, DIRECT, 30), sceneCuts: async () => [8.2, 19.5], prescale: async (_s: string, t: string, win: number) => { sentWindow = win; await (await import("node:fs/promises")).writeFile(t, "scaled"); }, fit: async (_s: string, t: string) => { fitted = true; await (await import("node:fs/promises")).writeFile(t, "fit"); } };
+  const credits = { ...job, credits_reserved: 560 };
+  assert.equal(await runRecastJob(sb, d, credits), "done");
+  assert.equal(sentWindow, 30, "the whole 30 s is sent"); assert.equal(falSubmits(w), 1); assert.equal(hfSubmits(w), 0);
+  assert.ok(!Array.isArray(credits.progress?.pieces), "no long path"); assert.equal(fitted, false, "not trimmed back to 15 s");
+  assert.equal(credits.progress.spend_usd, 3.816, "30 s x $0.1272");
+});
+
+test("direct: over 45 s, or a realistic human over 15 s, keeps the long path", async () => {
+  for (const [label, secs, real] of [["50 s", 50, false], ["30 s realistic human", 30, true]] as const) {
+    const w = world(HF_DONE, real), job: any = { ...lightJob({ seconds: secs }), credits_reserved: 900 }, sb = fakeSb(job, { seconds: secs });
+    await runRecastJob(sb, { ...deps(w.fetchFn, DIRECT, secs), sceneCuts: async () => [] } as any, job).catch(() => undefined);
+    assert.equal(falSubmits(w), 0, `${label}: not direct`); assert.equal(job.progress.engine, "seedance", `${label}: the long path as before`);
+  }
 });
 
 test("Full stays on Higgsfield (premium); its content-safety refusal of a character goes to the second renderer", async () => {
@@ -257,4 +279,26 @@ test("Full stays on Higgsfield (premium); its content-safety refusal of a charac
   const human = world({ status: "nsfw", error: "blocked by content safety checks" }, true), sb2 = fakeSb(swapJob());
   assert.equal(await runRecastJob(sb2, deps(human.fetchFn, DIRECT), swapJob()), "failed", "a realistic human: refunded as before");
   assert.equal(falSubmits(human), 0);
+});
+
+test("a render that never finishes: cancelled at the time limit (no late bill on top of the fallback), then the usual path", async () => {
+  const w = world(HF_DONE); let t = Date.parse("2026-12-17T08:00:00Z"); const cancels: string[] = [];
+  const slow: any = async (url: string, init: any = {}) => {
+    if (url.endsWith("/fal_1/status")) return { ok: true, status: 200, json: async () => ({ status: "IN_QUEUE" }), text: async () => JSON.stringify({ status: "IN_QUEUE" }) };
+    if (url.endsWith("/fal_1/cancel")) { cancels.push(init.method); return { ok: true, status: 202, json: async () => ({}), text: async () => "{}" }; }
+    return w.fetchFn(url, init);
+  };
+  const job: any = lightJob(), sb = fakeSb(job, { seconds: 12 });
+  const d: any = { ...deps(slow, DIRECT, 12), now: () => (t += 6 * 60_000), sleep: async () => undefined };
+  assert.equal(await runRecastJob(sb, d, job), "requeued");
+  assert.deepEqual(cancels, ["PUT"], "the request is cancelled once");
+  assert.match(job.progress.second_renderer.refused, /recast_timeout/); assert.equal(job.progress.fal, null);
+});
+
+test("direct: who changes must be clear (several people and nobody picked keeps today's path)", async () => {
+  const { directWhoClear } = await import("../src/studio-swap-fal.js");
+  const two = { people: [{ id: 1 }, { id: 2 }] };
+  assert.equal(directWhoClear({}, {}), true, "not looked at yet"); assert.equal(directWhoClear({}, { people: [{ id: 1 }] }), true, "one person");
+  assert.equal(directWhoClear({}, two), false, "two people, nobody picked"); assert.equal(directWhoClear({ targets: [{ id: 2 }] }, two), true, "picked");
+  assert.equal(directWhoClear({}, { ...two, trendjack: "closer" }), true, "a Trendjack names its person");
 });

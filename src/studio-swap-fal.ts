@@ -69,7 +69,7 @@ export function recastProPlan(p: { tool: string; seconds: number; resolution?: R
 /** The request: the whole window as sent to Higgsfield, the person's character pictures, the same words. The outfit
  *  follows the character (a swap is the whole character, not a face). */
 export function recastProBody(videoUrl: string, imageUrls: string[], prompt: string, resolution: Res) {
-  return { video_url: videoUrl, reference_image_urls: imageUrls.slice(0, 10), prompt: prompt.slice(0, 2000), resolution, keep_original_outfit: false };
+  return { video_url: videoUrl, reference_image_urls: imageUrls.slice(0, 10), prompt: prompt.slice(0, 2000), resolution, keep_original_outfit: false, enable_safety_checker: true };
 }
 
 export const LIKENESS_SCHEMA = {
@@ -114,6 +114,16 @@ export type FalReq = { request_id: string; status_url: string; response_url: str
 export async function submitRecastPro(deps: { env?: Env; fetch?: typeof fetch }, body: Record<string, any>): Promise<FalReq> {
   return falSubmit(deps.fetch ?? fetch, deps.env ?? process.env, RECASTPRO_ENDPOINT, body);
 }
+/** Best effort: stop a request we no longer wait for (a timeout), so a late finish is not billed on top of the fallback. */
+export async function cancelFal(deps: { env?: Env; fetch?: typeof fetch }, req: FalReq): Promise<void> {
+  const env = deps.env ?? process.env; if (!env.FAL_KEY) return;
+  await (deps.fetch ?? fetch)(`${req.response_url}/cancel`, { method: "PUT", headers: { authorization: `Key ${env.FAL_KEY}` }, signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
+}
+/** Who changes must be clear for the direct route (live test closer, Dec 17 2026: with "replace the person" it changed
+ *  both men). A Trendjack copy names its person in its own prompt; a clip of several people needs them picked (targets,
+ *  cast or a clone); one person, or a clip not looked at yet, is fine. */
+export const directWhoClear = (o: any, probe: any) => !!probe?.trendjack || !(Array.isArray(probe?.people) && probe.people.length > 1)
+  || (Array.isArray(o?.targets) && o.targets.length > 0) || (Array.isArray(o?.cast) && o.cast.length > 1) || !!o?.clone?.refs?.length;
 export async function submitUpscale(deps: { env?: Env; fetch?: typeof fetch }, videoUrl: string): Promise<FalReq> {
   return falSubmit(deps.fetch ?? fetch, deps.env ?? process.env, UPSCALE_ENDPOINT, upscaleBody(videoUrl));
 }

@@ -20,7 +20,7 @@ import { keepOriginalShots, type KeepRange, type KeepSegment, type RedoClip } fr
 import { checkShots, checkClip, MISS_BELOW, MAX_REDO_SHOTS, type ShotCheck, type WhoShot } from "./studio-shot-check.js";
 import { MAX_SECONDS, PIECE_SECONDS, MIN_SECONDS, JOIN_OVERLAP, MAX_SHOT_PIECES, ANCHOR_SECONDS, planPieces, refineJoins, shotPieces, planLongPath, planAnchor, anchorMode, lightPieceMax } from "./studio-longpath.js";
 import { claimJob } from "./studio-leases.js";
-import { isCopyrightRefusal, pollRecastPro, likenessCheck, needsUpscale, recastProBody, recastProPlan, submitRecastPro, submitUpscale, swapFalDirect, type FalReq } from "./studio-swap-fal.js";
+import { cancelFal, directWhoClear, isCopyrightRefusal, pollRecastPro, likenessCheck, needsUpscale, recastProBody, recastProPlan, submitRecastPro, submitUpscale, swapFalDirect, type FalReq } from "./studio-swap-fal.js";
 import { likenessApproved } from "./studio-likeness.js";
 export { MAX_SECONDS, PIECE_SECONDS, MIN_SECONDS, JOIN_OVERLAP, MAX_SHOT_PIECES, ANCHOR_SECONDS, planPieces, refineJoins, shotPieces, planLongPath, planAnchor, anchorMode, lightPieceMax };
 
@@ -524,6 +524,23 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
     let original: string | null = null;
     // the stretch a Light job covers: the cap, the person's max_seconds, or the whole clip when it is shorter
     const lightWindow = Math.min(windowSeconds(job.options, WINDOW.light), sourceSeconds > 0 ? Math.round(sourceSeconds * 100) / 100 : Infinity);
+    // 1b. Straight to the second renderer (swapFalDirect, Dec 17 2026): a Light Swap or Recast of 5-45 s whose character passes
+    // (library, approved, or not a realistic human) goes there whole, before Light's 15 s cap and the long path apply, so a 30 s
+    // Trendjack is one request (cuts included: tested on couchdog and closer). Decided once (direct_window); a realistic human,
+    // a clip outside 5-45 s or over the job's ceiling goes on exactly as before.
+    let directWindow: number | null = Number(job.progress?.direct_window) || null;
+    if (!directWindow && !requestId && !Array.isArray(job.progress?.pieces) && !job.progress?.fal?.request_id && !drivingUrl && model === "light"
+      && (tool === "swap" || tool === "recast") && job.options?.engine !== "seedance" && !job.progress?.second_renderer && swapFalDirect(deps.env ?? process.env)
+      && directWhoClear(job.options, assetRow?.probe)) {
+      const plan = recastProPlan({ tool, seconds: lightWindow, ceilingUsd: retryCeilingUsd(job.credits_reserved, studioCosts(deps.env ?? process.env, PLANS).credit_floor), env: deps.env ?? process.env });
+      if ("why" in plan) log(`[recast] direct route not used ${JSON.stringify({ job: job.id, why: plan.why })}`);
+      else {
+        const check = (await likenessApproved(sb, job)) ? { blocked: false, reason: "library or approved picture" } : await likenessCheck(deps, await characterUrls(sb, deps, job), job.user_id);
+        log(`[recast] likeness check ${JSON.stringify({ job: job.id, blocked: check.blocked, reason: check.reason, direct: true })}`);
+        if (check.blocked) await renew(sb, job, { second_renderer: { refused: "realistic_human" } });
+        else { directWindow = lightWindow; await renew(sb, job, { direct_window: lightWindow }); }
+      }
+    }
     if (!drivingUrl && !requestId && !Array.isArray(job.progress?.pieces)) {
       await renew(sb, job, { done: 0, total: 1, note: "Preparing your video" });
       dir = await mkdtemp(join(tmpdir(), "studio-recast-"));
@@ -531,7 +548,7 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
       const src = await sb.storage.from("studio-uploads").download(sourceKey!);
       if (src.error || !src.data) throw src.error ?? new RecastError("source_missing");
       await writeFile(original, Buffer.from(await src.data.arrayBuffer()));
-      if (engine === "genjutsu" && model === "light" && (tool === "swap" || tool === "recast" || tool === "trend")) {
+      if (engine === "genjutsu" && model === "light" && (tool === "swap" || tool === "recast" || tool === "trend") && !directWindow) {
         const cuts = lightWindow > MAX_SECONDS.light ? [] : await (deps.sceneCuts ?? sceneCuts)(original, lightWindow).catch(() => [] as number[]);
         engine = chooseEngine(tool, model, lightWindow, cuts);
         if (engine === "seedance") { await renew(sb, job, { engine: "seedance" }); log(`[recast] long path ${JSON.stringify({ job: job.id, window: lightWindow, cuts: cuts.length })}`); }
@@ -772,7 +789,7 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
         if (!fr?.request_id) {
           if (drivingUrl || !job.progress?.input_key || job.progress?.second_renderer?.refused) return null;
           const cutAt = Number(job.progress?.cut_at) || null;
-          const window = cutAt ? Math.min(cutAt, windowSeconds(job.options, MAX_SECONDS[model])) : windowSeconds(job.options, MAX_SECONDS[model]);
+          const window = directWindow ?? (cutAt ? Math.min(cutAt, windowSeconds(job.options, MAX_SECONDS[model])) : windowSeconds(job.options, MAX_SECONDS[model]));
           const seconds = Math.min(window, sourceSeconds > 0 ? sourceSeconds : Infinity);
           const ceiling = retryCeilingUsd(job.credits_reserved, studioCosts(deps.env ?? process.env, PLANS).credit_floor);
           // 480p then upscaled to 1080p unless STUDIO_SWAP_FAL_RES says otherwise; the ceiling covers both steps
@@ -780,7 +797,7 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
           if ("why" in plan) { log(`[recast] second renderer not used ${JSON.stringify({ job: job.id, why: plan.why })}`); return null; }
           const images = await characterUrls(sb, deps, job);
           // Clone8's library and admin-approved pictures (studio-likeness.ts) skip the check; the rest is looked at
-          const check = (await likenessApproved(sb, job)) ? { blocked: false, reason: "library or approved picture" } : await likenessCheck(deps, images, job.user_id);
+          const check = directWindow ? { blocked: false, reason: "passed in 1b" } : (await likenessApproved(sb, job)) ? { blocked: false, reason: "library or approved picture" } : await likenessCheck(deps, images, job.user_id);
           log(`[recast] likeness check ${JSON.stringify({ job: job.id, blocked: check.blocked, reason: check.reason })}`);
           if (check.blocked) { await renew(sb, job, { second_renderer: { refused: "realistic_human" } }); return null; }
           const video = await sb.storage.from("studio-outputs").createSignedUrl(job.progress.input_key, 7200);
@@ -792,14 +809,14 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
         }
         const book = async (usd: number, product: string, ref: string, extra: Record<string, any>) => {
           if (usd > 0) recordCost({ job_id: job.id, user_id: (job as any).user_id ?? null, tool: String((job as any).tool ?? tool), provider: "fal", product, source: "recast_render",
-            usd, basis: "list", ref, note: "after a copyright refusal on Higgsfield" });
+            usd, basis: "list", ref, note: directWindow ? "direct (the character passed)" : "after a refusal on Higgsfield" });
           await renew(sb, job, { spend_usd: Math.round(((Number(job.progress?.spend_usd) || 0) + usd) * 10000) / 10000, ...extra });
         };
         /** Poll one request (render or upscale) until its video is ready; a busy host is waited out, a refusal throws. */
         const until = async (req: FalReq & { submitted_at?: string }, note: string): Promise<{ videoUrl: string; raw: any }> => {
           const since = Date.parse(req.submitted_at ?? "") || now();
           for (;;) {
-            if (now() - since > maxWait) throw new RecastError("recast_timeout");
+            if (now() - since > maxWait) { await cancelFal(deps, req); throw new RecastError("recast_timeout"); }
             let r: Awaited<ReturnType<typeof pollRecastPro>>;
             try { r = await pollRecastPro(deps, req); }
             catch (e: any) { if (e instanceof RecastError && e.retry) { await renew(sb, job, { note: "Waiting for the renderer" }); await sleep(POLL_MS); continue; } throw e; }
@@ -839,6 +856,18 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
         }
       };
 
+      // The direct route (1b) on the second renderer. Failing there (down, refused, timed out) is not the person's problem: the
+      // job is tried again on the usual path (Higgsfield Light, or the long path over 15 s or with cuts); second_renderer
+      // keeps it from coming back here, so there is no loop.
+      const viaDirect = async () => {
+        let why = "returned nothing", got: { status: string; videoUrl: string | null; raw: any } | null = null;
+        try { got = await secondRenderer(); }
+        catch (e: any) { if (!(e instanceof RecastError) || e.code === "lease_lost") throw e; why = `${e.code}: ${String(e.message).slice(0, 160)}`; }
+        if (got) return got;
+        log(`[recast] second renderer failed, trying the usual path ${JSON.stringify({ job: job.id, why })}`);
+        await renew(sb, job, { fal: null, fal_up: null, direct_window: null, input_key: null, note: "Trying again", second_renderer: { refused: `failed: ${why.slice(0, 80)}` } });
+        throw new RecastError("renderer_busy", "second renderer failed; trying again on the usual path", true);
+      };
       // 2b. Genjutsu: one request (or the one we already made before a restart). Not when the job is already with the second
       // renderer (a restart after 2b' below): that request is picked up in the wait.
       let direct: { status: string; videoUrl: string | null; raw: any } | null = null;
@@ -848,7 +877,7 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
           // Scale the source to 720p first: Higgsfield bills by the input's resolution, and renders 720p regardless.
           const scaled = join(dir!, "scaled.mp4");
           const cutAt = Number(job.progress?.cut_at) || null;
-          const window = cutAt ? Math.min(cutAt, windowSeconds(job.options, MAX_SECONDS[model])) : windowSeconds(job.options, MAX_SECONDS[model]);
+          const window = directWindow ?? (cutAt ? Math.min(cutAt, windowSeconds(job.options, MAX_SECONDS[model])) : windowSeconds(job.options, MAX_SECONDS[model]));
           await (deps.prescale ?? prescaleSource)(original!, scaled, window);
           const inputKey = `${job.user_id}/${job.id}/${job.lease_token}/input-720p.mp4`;
           const put = await sb.storage.from("studio-outputs").upload(inputKey, await readFile(scaled), { contentType: "video/mp4", upsert: true });
@@ -858,17 +887,10 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
           videoUrl = video.data.signedUrl;
           await renew(sb, job, { note: "Sending your video to the renderer", input_key: inputKey });
         } else await renew(sb, job, { done: 0, total: 1, note: "Sending the clip to the renderer" });
-        // 2b'. Straight to the second renderer (swapFalDirect, Dec 17 2026): a Light Swap or Recast whose character passes
-        // (library, approved, or not a realistic human); a realistic human or anything it cannot take goes to Higgsfield below.
-        if (!drivingUrl && model === "light" && (tool === "swap" || tool === "recast") && swapFalDirect(deps.env ?? process.env)) {
-          // the second renderer failing (down, refused, timed out) is not the person's problem: Higgsfield takes the job instead
-          try { direct = await secondRenderer(); }
-          catch (e: any) {
-            if (!(e instanceof RecastError) || e.code === "lease_lost") throw e;
-            log(`[recast] second renderer failed, using Higgsfield ${JSON.stringify({ job: job.id, code: e.code, detail: String(e.message).slice(0, 200) })}`);
-            await renew(sb, job, { fal: null, fal_up: null, second_renderer: { refused: `failed: ${e.code}` } });
-          }
-        }
+        // 2b'. The direct route decided in 1b. The second renderer failing (down, refused, timed out) is not the person's
+        // problem: the job is tried again on the usual path (Higgsfield Light, or the long path over 15 s or with cuts), and
+        // second_renderer keeps it from coming back here, so there is no loop.
+        if (directWindow) direct = await viaDirect();
         if (!direct) {
           const images = await characterUrls(sb, deps, job, tool === "restyle");
           const prompt = genjutsuPrompt(tool, job);
@@ -884,7 +906,7 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
       const started = Date.parse(job.progress?.submitted_at ?? "") || now();
       let result: { status: string; videoUrl: string | null; raw: any } | null = direct;
       // a restart while the second renderer was working: pick it up there, not at Higgsfield
-      if (!result && job.progress?.fal?.request_id) result = await secondRenderer();
+      if (!result && job.progress?.fal?.request_id) result = directWindow ? await viaDirect() : await secondRenderer();
       for (;;) {
         if (result) break;
         if (now() - started > maxWait) throw new RecastError("recast_timeout");
@@ -956,7 +978,7 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
       final = raw;
       // What was sent: the source cut to the model's window (or to the first shot change), never longer than the source.
       const cutAtSent = Number(job.progress?.cut_at) || null;
-      const capSent = cutAtSent ? Math.min(cutAtSent, windowSeconds(job.options, MAX_SECONDS[model])) : windowSeconds(job.options, MAX_SECONDS[model]);
+      const capSent = directWindow ?? (cutAtSent ? Math.min(cutAtSent, windowSeconds(job.options, MAX_SECONDS[model])) : windowSeconds(job.options, MAX_SECONDS[model]));
       if (model === "light") {
         // Light carries the person's own sound but pads the render up to a whole second with silent, moving frames:
         // cut it back to what was sent (REMAKE_DRIFT.md, Dec 15 2026). Unknown source length: leave it as it came.

@@ -8,7 +8,9 @@ const ENV = { STUDIO_ADMIN_EMAILS: "boss@clone8.io" };
 function setup() {
   const rows: any[] = [], asset = { id: PIC, user_id: OWNER, object_key: `${OWNER}/${PIC}.jpg`, sha256: "abc", bytes: 1000, kind: "image", status: "ready" };
   const sb: any = {
-    auth: { admin: { getUserById: async (id: string) => ({ data: { user: id === ADMIN ? { email: "boss@clone8.io", email_confirmed_at: "2026-01-01" } : null } }) } },
+    auth: { admin: { getUserById: async (id: string) => ({ data: { user: id === ADMIN ? { email: "boss@clone8.io", email_confirmed_at: "2026-01-01" } : id === OWNER ? { email: "maker@x.io" } : null } }),
+      listUsers: async () => ({ data: { users: [{ id: OWNER, email: "maker@x.io" }] } }) } },
+    storage: { from: () => ({ createSignedUrl: async (k: string) => ({ data: { signedUrl: `https://signed/${k}` }, error: null }) }) },
     from: (table: string) => {
       const f: Array<(r: any) => boolean> = []; let patch: any = null, ins: any = null;
       const run = () => {
@@ -18,6 +20,7 @@ function setup() {
       };
       const q: any = { select: () => q, order: () => q, limit: () => q, update: (p: any) => { patch = p; return q; }, insert: (r: any) => { ins = r; return q; },
         eq: (k: string, v: any) => { f.push((r) => r[k] === v); return q; }, is: (k: string, v: any) => { f.push((r) => (r[k] ?? null) === v); return q; },
+        in: (k: string, v: any[]) => { f.push((r) => v.includes(r[k])); return q; }, not: (k: string) => { f.push((r) => (r[k] ?? null) !== null); return q; },
         maybeSingle: async () => ({ data: run()[0] ?? null, error: null }), then: (ok: any, bad: any) => Promise.resolve({ data: run(), error: null }).then(ok, bad) };
       return q;
     },
@@ -34,13 +37,21 @@ test("likeness approvals: the owner approves, lists and revokes; anyone else get
   clearAdminCacheForTests();
   const { rows, call } = setup();
   assert.equal((await call("POST /api/studio/admin/likeness", { auth: { user_id: OWNER, email: "x@y.z" }, body: { asset_id: PIC } })).code, 404, "not an admin");
-  const ok = await call("POST /api/studio/admin/likeness", admin({ body: { asset_id: PIC, note: "creator partner, release on file" } }));
+  assert.equal((await call("POST /api/studio/admin/likeness", admin({ body: { asset_id: PIC } }))).code, 400, "no documented authorization: refused");
+  const ok = await call("POST /api/studio/admin/likeness", admin({ body: { asset_id: PIC, authorization_ref: "Signed release #2026-014, Drive/releases", note: "creator partner" } }));
   assert.equal(ok.code, 200); assert.equal(rows.length, 1);
   assert.deepEqual([rows[0].asset_id, rows[0].user_id, rows[0].object_key, rows[0].sha256, rows[0].bytes, rows[0].approved_by], [PIC, OWNER, `${OWNER}/${PIC}.jpg`, "abc", 1000, "boss@clone8.io"], "the file's identity is kept");
-  assert.equal((await call("GET /api/studio/admin/likeness", admin())).body.approvals.length, 1);
-  await call("POST /api/studio/admin/likeness", admin({ body: { asset_id: PIC } }));
+  assert.equal(rows[0].authorization_ref, "Signed release #2026-014, Drive/releases");
+  const list = (await call("GET /api/studio/admin/likeness", admin({ query: { status: "live" } }))).body.approvals;
+  assert.equal(list.length, 1); assert.equal(list[0].email, "maker@x.io"); assert.equal(list[0].state, "approved"); assert.match(list[0].thumb, /^https:\/\/signed\//);
+  const pics = (await call("GET /api/studio/admin/likeness/pictures", admin({ query: { q: "maker@x.io" } }))).body;
+  assert.equal(pics.user.id, OWNER); assert.equal(pics.pictures[0].state, "approved", "found by email");
+  await call("POST /api/studio/admin/likeness", admin({ body: { asset_id: PIC, authorization_ref: "Signed release #2026-014 (renewed)" } }));
   assert.equal(rows.filter((r) => !r.revoked_at).length, 1, "approving again replaces, never two live rows");
   const gone = await call("DELETE /api/studio/admin/likeness/:asset_id", admin({ params: { asset_id: PIC } }));
   assert.equal(gone.body.revoked, 1); assert.equal(rows.filter((r) => !r.revoked_at).length, 0, "revoked");
-  assert.equal((await call("POST /api/studio/admin/likeness", admin({ body: { asset_id: "nope" } }))).code, 400);
+  assert.equal((await call("POST /api/studio/admin/likeness", admin({ body: { asset_id: "nope", authorization_ref: "Signed release #1" } }))).code, 400);
+  const hist = (await call("GET /api/studio/admin/likeness", admin({ query: { status: "all" } }))).body.approvals;
+  assert.equal(hist.length, 2, "history keeps every approval"); assert.ok(hist.every((h: any) => h.state === "revoked"));
+  assert.equal((await call("GET /api/studio/admin/likeness", admin({ query: { q: "2026-014 (renewed)" } }))).body.approvals.length, 1, "search");
 });
