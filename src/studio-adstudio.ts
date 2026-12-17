@@ -1,4 +1,4 @@
-// Brand Studio (the "Ad Studio" thread; record and contract: docs/ad-studio/BUILD.md in the tradvio-ops repo).
+// One Take, first named Brand Studio (the "Ad Studio" thread; the name is text only: routes, tables and switches keep "brand" / "adstudio"; record and contract: docs/ad-studio/BUILD.md in the tradvio-ops repo).
 // A person makes a film for a BRAND: a one-take product shot (10 or 15 s) or a launch film (30 or 45 s), realistic,
 // from a free storyboard, with ONE priced order. This file has no database in it: the switches, the formats, the
 // prices (from the proofs' measured costs, docs/ad-studio/PROOFS.md), the screen, the director's rules for ad shapes,
@@ -109,9 +109,9 @@ const PERSON = /\b(celebrit(y|ies)|famous (actor|actress|singer|athlete|person)|
 /** A refusal in plain words, or null. `own`: the brand's own name (always allowed). */
 export function screenAdText(text: string, own = ""): string | null {
   const t = ` ${text.toLowerCase()} `, mine = own.toLowerCase();
-  if (HARM.test(t)) return "That is not something Brand Studio films.";
-  if (MINOR.test(t)) return "Brand Studio does not put children in films. Show the product with adults, hands, or on its own.";
-  if (PERSON.test(t)) return "Brand Studio films made-up presenters only, never a real or famous person.";
+  if (HARM.test(t)) return "That is not something One Take films.";
+  if (MINOR.test(t)) return "One Take does not put children in films. Show the product with adults, hands, or on its own.";
+  if (PERSON.test(t)) return "One Take films made-up presenters only, never a real or famous person.";
   const other = NOT_OURS_BRANDS.find((b) => new RegExp(`(^|[^a-z0-9])${b}([^a-z0-9]|$)`, "i").test(t) && !new RegExp(b, "i").test(mine));
   if (other) return "A film can show your own brand only. Take the other brand's name out.";
   return null;

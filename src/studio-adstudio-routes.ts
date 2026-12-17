@@ -130,7 +130,7 @@ export function filmTakes(jobs: any[], filmId: string): Array<{ n: number; engin
  *  open to this person, the plan does not make this tier, the film is already made or being made, or a picture is gone. */
 export async function quoteBrandFilm(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env; plan?: PlanId | null }) {
   const env = o.env ?? process.env;
-  if (!adstudioEnabled(env) || (!adstudioOpen(env) && !o.admin)) throw new ShortsError("brand_unknown", "Brand Studio is not open yet", 404);
+  if (!adstudioEnabled(env) || (!adstudioOpen(env) && !o.admin)) throw new ShortsError("brand_unknown", "One Take is not open yet", 404);
   const brand = await readBrand(sb, u, raw?.brand_id), film = await readBrandFilm(sb, u, brand, raw?.film_id);
   if (!adFormatOpen(film.format, env)) throw new ShortsError("film_format_soon", `${adFormat(film.format)?.name ?? "This format"} opens soon. The one-take product shot is open now.`, 409);
   const jobs = await filmJobs(sb, u, brand.id);
@@ -209,8 +209,8 @@ export function registerAdStudio(app: Express, sbFn: () => SupabaseClient, deps:
   const gate = async (req: any, res: any): Promise<string | null> => {
     const u = req.auth && "user_id" in req.auth ? req.auth.user_id : null;
     if (!u) { res.status(401).json({ error: "unauthorized" }); return null; }
-    if (!adstudioEnabled(env)) { res.status(503).json({ error: "tool_not_open", detail: "Brand Studio is not switched on yet" }); return null; }
-    if (!adstudioOpen(env) && !(await admin(req))) { res.status(503).json({ error: "tool_not_open", detail: "Brand Studio opens soon" }); return null; }
+    if (!adstudioEnabled(env)) { res.status(503).json({ error: "tool_not_open", detail: "One Take is not switched on yet" }); return null; }
+    if (!adstudioOpen(env) && !(await admin(req))) { res.status(503).json({ error: "tool_not_open", detail: "One Take opens soon" }); return null; }
     return u;
   };
   const fail = (res: any, e: any, where: string) => {
