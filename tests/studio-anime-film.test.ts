@@ -137,6 +137,20 @@ test("order: the worker gets the contract (sheets, voices per language, places w
   assert.match(q.summary, /Japanese, English subtitles/);
 });
 
+test("order: a place's kept look says whether it was painted from the place's set", async () => {
+  forgetBibleColumn();
+  const film = (outputs: any[]) => ({ id: "j0", status: "done", options: { anime_episode: { show_id: SHOW, episode_id: "older" } }, outputs });
+  // a look an earlier film painted from words (live re-test 10: a cut-away): the worker gets it without the mark
+  let q = await quoteAnimeEpisode(db({ episode: row(), jobs: [film([{ kind: "image", look: true, place_id: "p1", key: "looks/p1.jpg" }])] }).sb, "u1", { show_id: SHOW, episode_id: EP }, PLANS as any, { admin: true, env: ENV, plan: "starter" });
+  assert.deepEqual([q.options.anime_episode.places[0].look_key, q.options.anime_episode.places[0].look_set], ["looks/p1.jpg", undefined]);
+  // a look a film painted from the set's own view
+  q = await quoteAnimeEpisode(db({ episode: row(), jobs: [film([{ kind: "image", look: true, set: true, place_id: "p1", key: "looks/p1-set.jpg" }])] }).sb, "u1", { show_id: SHOW, episode_id: EP }, PLANS as any, { admin: true, env: ENV, plan: "starter" });
+  assert.deepEqual([q.options.anime_episode.places[0].look_key, q.options.anime_episode.places[0].look_set], ["looks/p1-set.jpg", true]);
+  // no look at all
+  q = await quoteAnimeEpisode(db({ episode: row() }).sb, "u1", { show_id: SHOW, episode_id: EP }, PLANS as any, { admin: true, env: ENV, plan: "starter" });
+  assert.equal(q.options.anime_episode.places[0].look_key, undefined);
+});
+
 test("order: refused while it is being made, once it is made, and for an episode on Starter", async () => {
   const making = db({ episode: row(), jobs: [{ id: "j1", status: "running", options: { anime_episode: { show_id: SHOW, episode_id: EP } } }] });
   await assert.rejects(quoteAnimeEpisode(making.sb, "u1", { show_id: SHOW, episode_id: EP }, [], { admin: true, env: ENV }), /being made already/);

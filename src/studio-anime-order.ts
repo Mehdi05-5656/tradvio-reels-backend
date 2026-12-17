@@ -80,13 +80,16 @@ export async function filmInput(sb: SupabaseClient, u: string, show: Show, ep: E
   const placeIds = new Set(outline.scenes.map((x) => x.place_id));
   // a place's look: the newest painted view of it, else the newest look a film painted of it
   const views = ((await sb.from("studio_jobs").select("id,status,options,outputs,created_at").eq("user_id", u).eq("options->anime_paint->>show_id", show.id).eq("status", "done").order("created_at", { ascending: false }).limit(60)).data ?? []) as any[];
-  const lookOf = (pid: string): string | null => {
+  // (`set`: the look was painted from the place's 3D set, by a film or from one of its views: one real view from one
+  // standpoint by construction. The worker stages a place that has a set on it, and uses a look that did not come
+  // from the set only when the place has none: live re-test 10, Dec 16 2026, kept a cut-away as the Courier House's look)
+  const lookOf = (pid: string): { key: string; set: boolean } | null => {
     const v = views.find((j) => j.options?.anime_paint?.kind === "view" && j.options?.anime_paint?.place_id === pid)?.outputs?.[0]?.key;
-    if (v) return v;
-    for (const j of jobs) if (j.status === "done") { const o = (j.outputs ?? []).find((x: any) => x?.look && x?.place_id === pid && x?.key); if (o) return o.key; }
+    if (v) return { key: v, set: true };
+    for (const j of jobs) if (j.status === "done") { const o = (j.outputs ?? []).find((x: any) => x?.look && x?.place_id === pid && x?.key); if (o) return { key: o.key, set: o.set === true }; }
     return null;
   };
-  const places = s.places.filter((p) => placeIds.has(p.id)).map((p) => { const look = lookOf(p.id); return { id: p.id, name: p.name, describe: p.describe, layout: p.layout, ...((p as any).set ? { set: (p as any).set } : {}), ...(look ? { look_key: look } : {}) }; });
+  const places = s.places.filter((p) => placeIds.has(p.id)).map((p) => { const look = lookOf(p.id); return { id: p.id, name: p.name, describe: p.describe, layout: p.layout, ...((p as any).set ? { set: (p as any).set } : {}), ...(look ? { look_key: look.key, ...(look.set ? { look_set: true } : {}) } : {}) }; });
   const kind = kindOf(ep);
   return { show_id: show.id, episode_id: ep.id, number: ep.number, title: ep.title, genre: genre.name, genre_id: genre.id, mode: ep.mode, tier: ep.tier,
     shape: (ep.aspect ?? (kind === "short" ? "9:16" : "16:9")) as "16:9" | "9:16", language: ep.language === "en" ? "en" : "ja", kind, seconds: Number(ep.seconds ?? outline.seconds),
