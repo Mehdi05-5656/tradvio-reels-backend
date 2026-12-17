@@ -112,6 +112,41 @@ export const productNotes = (shots: Array<{ products: string[]; action: string }
   return n.length ? [`Shot ${n.length > 1 ? `${n.slice(0, -1).join(", ")} and ${n[n.length - 1]}` : n[0]} open${n.length > 1 ? "" : "s"} or use${n.length > 1 ? "" : "s"} up your product. Every take is checked against its photo, so an opened product can come out different or be filmed twice. To keep it as in the photo, change the shot's words.`] : [];
 };
 
+/** Where a one-take's product stands in its START camera's view, from the 3D layout: `x` and `y` are its centre across
+ *  and up the frame (0 the middle, 1 the edge), `tall` its height as a share of the frame's height, `ahead` false when
+ *  it is behind the camera. A one-take is filmed from one start picture to one end picture: what the start picture does
+ *  not show, the video engine draws from the words alone until the camera reaches it. First live film, Dec 16 2026
+ *  ("The Last Mile", job 807a0a78): the bottle stood just above the start view (y 1.10) and was drawn tall and thin for
+ *  two seconds; the local film whose can was in the start view (x -0.57, y 0.01, 4.4 % tall) kept its shape all film. */
+export function productInStartView(set: any, shape: AdShape): { ahead: boolean; x: number; y: number; tall: number } | null {
+  const cam = (Array.isArray(set?.cameras) ? set.cameras : []).find((c: any) => String(c?.id).toLowerCase() === "start"), part = (Array.isArray(set?.parts) ? set.parts : []).find((p: any) => /product/i.test(String(p?.label)));
+  const v3 = (a: any) => (Array.isArray(a) && a.length >= 3 && a.slice(0, 3).every((n: any) => Number.isFinite(Number(n))) ? (a.slice(0, 3).map(Number) as [number, number, number]) : null);
+  const pos = v3(cam?.pos), look = v3(cam?.look), at = v3(part?.at), size = v3(part?.size), fov = Number(cam?.fov);
+  if (!pos || !look || !at || !size || !(fov > 1 && fov < 170)) return null;
+  const sub = (a: number[], b: number[]) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const unit = (a: number[]) => { const n = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / n, a[1] / n, a[2] / n]; }, cross = (a: number[], b: number[]) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  // (the layout is drawn with a three.js camera: `fov` is the vertical angle, y is up)
+  const f = unit(sub(look, pos)), r = unit(cross(f, [0, 1, 0])), u = cross(r, f), d = sub([at[0], at[1] + size[1] / 2, at[2]], pos);
+  const z = dot(d, f), tv = Math.tan((fov * Math.PI) / 360), th = tv * (shape === "9:16" ? 9 / 16 : 16 / 9);
+  if (!(z > 0.05)) return { ahead: false, x: 0, y: 0, tall: 0 };
+  return { ahead: true, x: Math.round((dot(d, r) / z / th) * 100) / 100, y: Math.round((dot(d, u) / z / tv) * 100) / 100, tall: Math.round((size[1] / (2 * z * tv)) * 1000) / 1000 };
+}
+/** In view: inside the frame with a margin, and at least this share of its height (the one film measured held at 4.4 %). */
+export const START_VIEW = { edge: 0.9, tall: 0.035 };
+/** Why a one-take's product is not in its first frame, in words for the director; "" when it is. */
+export function unseenAtStart(set: any, shape: AdShape, first: { products: string[] } | undefined): string {
+  if (!first?.products.length) return "the first beat does not list the product in `products`";
+  const v = productInStartView(set, shape); if (!v) return "";
+  if (!v.ahead) return "the layout's product part is behind the start camera";
+  if (Math.abs(v.x) > START_VIEW.edge || Math.abs(v.y) > START_VIEW.edge) return `the layout's product part is outside the start camera's view (${Math.abs(v.y) > START_VIEW.edge ? (v.y > 0 ? "above the top edge" : "below the bottom edge") : v.x > 0 ? "past the right edge" : "past the left edge"})`;
+  if (v.tall < START_VIEW.tall) return `the layout's product part is too small in the start camera's view (${Math.round(v.tall * 1000) / 10} % of the frame's height; at least 5 %)`;
+  return "";
+}
+/** Said beside the storyboard, never a block: a one-take whose product is not in its first frame. */
+export const SIGHT_NOTE = "Your product is not in view when this shot begins. Until the camera reaches it the film has to draw it from words, so its shape can come out different for a moment. A new storyboard usually puts it in view from the start.";
+export const sightNotes = (o: { one_take?: unknown; places: AdPlace[]; scenes: AdScene[] }, shape: AdShape, hasProduct: boolean): string[] =>
+  o.one_take && hasProduct && unseenAtStart(o.places.find((p) => p.id === o.scenes[0]?.place_id)?.set, shape, o.scenes[0]?.shots[0]) ? [SIGHT_NOTE] : [];
+
 // ---------------------------------------------------------------------------------------------------
 // The storyboard
 // ---------------------------------------------------------------------------------------------------
@@ -127,9 +162,9 @@ export type AdProduct = { id: string; name: string; facts: string };
 export type AdBrief = { format: AdFormat; seconds: number; shape: AdShape; look: string; voice_over: boolean; brand: { name: string; line: string }; people: AdPerson[]; products: AdProduct[]; idea: string };
 export const AD_LIMITS = { look: 600, idea_min: 8, idea_max: 600, per_hour: 12, shot: [1, 15] as [number, number], tolerance: 0.08, /** a shot's action, as the director writes it and as a person may rewrite it (was 500 and 400: live, Dec 16 2026, the director's shot was 476 and its edit box stopped at 400) */ action: 500, wps: 2.6, title: 80, open: 40, end_line: 60 };
 
-const RULES = [
+const RULES = (format: AdFormat) => [
   "REAL AND FILMABLE. Live action with real-looking people and places. One clear action per shot. Every shot says who is where and what the camera sees. Nothing that depends on a tiny detail, on text, or on something only said.",
-  "THE PRODUCT. Call each product by its exact name and list its id in `products` for every shot it is in. In `products[].look` describe each one for a painter in at most 60 words: shape, colours, lid or cap, label, and its SIZE against a person (\"the length of her forearm\"); then never restate its size. It is in the film by the second shot at the latest, and the LAST shot is the payoff: the product fills the frame, label to the camera, held at least 3 seconds. In every shot it is in, it is held in a hand or standing on a surface and big enough to recognise: never in a pocket, bag, belt or holder, never half hidden, never far away. A shot where it would be small leaves it out. It looks as in its photo in every shot: closed and whole, its lid or cap on, nothing poured or taken out of it. Showing it in use means it is picked up, held, carried, worn, set down, switched on or turned to the camera. It is opened, poured, drunk from, eaten, squeezed out, unwrapped or taken apart ONLY when what the person wants says so in words.",
+  "THE PRODUCT. Call each product by its exact name and list its id in `products` for every shot it is in. In `products[].look` describe each one for a painter in at most 60 words: shape, colours, lid or cap, label, and its SIZE against a person (\"the length of her forearm\"); then never restate its size. " + (format === "one_take" ? "It is in sight from the first frame (IN SIGHT, above)" : "It is in the film by the second shot at the latest") + ", and the LAST shot is the payoff: the product fills the frame, label to the camera, held at least 3 seconds. In every shot it is in, it is held in a hand or standing on a surface" + (format === "one_take" ? ": never in a pocket, bag, belt or holder, never half hidden." : " and big enough to recognise: never in a pocket, bag, belt or holder, never half hidden, never far away. A shot where it would be small leaves it out.") + " It looks as in its photo in every shot: closed and whole, its lid or cap on, nothing poured or taken out of it. Showing it in use means it is picked up, held, carried, worn, set down, switched on or turned to the camera. It is opened, poured, drunk from, eaten, squeezed out, unwrapped or taken apart ONLY when what the person wants says so in words.",
   "NO WORDS IN THE PICTURE. No text, captions, signs to read, screens or logos in any shot: the title, the end line and the logo are drawn afterwards. Put the opening title (optional, at most 4 words) in `titles.open` and the closing line in `titles.end_line` (at most 8 words; the brand's own line when it has one).",
   "HONEST. Show what the product does; never promise results. No before-and-after, no health or money claims, no rankings. A presenter shows and uses the product: they never say they bought it, tried it or what it did for them.",
   "ONLY THIS BRAND. No other brand, shop, logo or product name. No real or famous people. No children. Only the product itself carries the brand: no bag, clothing, sign or vehicle with the brand's name or colours on it.",
@@ -143,14 +178,15 @@ export const AD_WRITER = (b: AdBrief) => (b.format === "one_take" ? [
   `You are the director of a ${b.seconds}-second product film for a brand, filmed as ONE continuous shot with no cuts (${b.shape === "9:16" ? "upright 9:16 for phones" : "wide 16:9"}; look: ${adLook(b.look).name}).`,
   `Write it as 3 to 5 BEATS of that one shot, in ONE place: \`scenes\` has exactly one scene whose \`shots\` are the beats, in order, with \`seconds\` that add up to exactly ${b.seconds}. Each beat's \`action\` says what the camera does and what is seen ("the camera rises up the post to the bottle's lid"). \`camera\` is one of: wide, mid, close, low, high, pov.`,
   "THE MOVE. One flowing camera path from a start view to an end view: far to near, around the product, then settling on the product, held or in its place. No cut, no teleport, nothing the camera could not fly.",
+  "IN SIGHT FROM THE FIRST FRAME. The film is made from ONE picture of the start view and one of the end view: whatever the start picture does not show has to be made up on the way and comes out wrong. So the product already stands in its place inside the START camera's view when the shot begins: it may be small and far there (at least a twentieth of the frame's height), away from the frame's edges, with nothing in front of it, and EVERY beat lists it in `products`, the first one too. The first beat's `action` says where it stands in that view (\"far down the pier, the bottle stands on the last post\").",
   `THE LAYOUT. Give that place a simple 3D layout in metres in \`places[0].set\`: the ground is flat at y = 0, x runs left to right, z from the back (negative) to the front (positive). \`parts\`: 8 to 40 plain parts (\`kind\` one of: ${PART_KINDS.join(", ")}), each with a short \`label\`, \`at\` [x, y, z] (the centre of its base), \`size\` [width, height, depth] in real sizes, and a \`color\` only for landmarks a painter must keep. One part is the product, labelled exactly "product", at its true size and height. \`people\`: where each person stands when the shot BEGINS (\`id\` = the person's id, \`at\` [x, z]); a person who arrives later starts far away. \`cameras\`: exactly two, \`id\` "start" and "end", each with \`pos\`, \`look\` (at least 1 m away) and \`fov\` 35 to 60: where the camera is when the shot begins and when it ends. \`one_take.end_people\`: where each person stands when the shot ENDS.`,
-  RULES, SAY(b.voice_over),
+  RULES(b.format), SAY(b.voice_over),
   "`plot`: `hook` (the first second), `build` (the approach), `turn` (the product close), `payoff` (the last frame). `logline`: the film in one sentence.",
 ] : [
   `You are the director of a ${b.seconds}-second launch film for a brand: a small complete story that sells one product, live action (${b.shape === "9:16" ? "upright 9:16 for phones" : "wide 16:9"}; look: ${adLook(b.look).name}).`,
   `Write the PLOT first, in four beats: \`hook\` (it starts in motion), \`build\` (the product travels with the person or does its job), \`turn\` (one change or reveal), \`payoff\` (the result, shown). Then the shot table: 2 or 3 scenes, each in one place, ${b.seconds <= 30 ? "6 to 9" : "9 to 13"} shots in all, each ${AD_LIMITS.shot[0]} to 8 seconds, adding up to exactly ${b.seconds}. \`camera\` is one of: wide, mid, close, low, high, pov, over.`,
   "CONTINUITY. A place, a pose or a held thing stays as the shot before left it unless a shot shows it change. Keep the direction of travel. Each scene is one place: give each place a name and a description a painter can paint with nobody in it.",
-  RULES, SAY(b.voice_over),
+  RULES(b.format), SAY(b.voice_over),
   "`logline`: the film in one sentence.",
 ]).join("\n");
 
@@ -177,7 +213,7 @@ export const wholeWords = (v: unknown, max: number): string => {
 const safeId = (v: unknown, d: string) => words(v, 40).replace(/[^\w-]/g, "_") || d;
 const wordCount = (t: string) => (t.match(/[\p{L}\p{N}'’-]+/gu) ?? []).length;
 /** The director's answer, checked against the brief. Throws a short reason the director is given when it is not usable. */
-export function adOutlineFrom(out: any, b: AdBrief, o: { /** a second answer is taken as it is on this point, and the person is told beside the storyboard */ opened?: "ask_again" | "note" } = {}): AdOutline {
+export function adOutlineFrom(out: any, b: AdBrief, o: { /** on these two points (a product opened; a one-take's product not in its first frame) a second answer is taken as it is, and the person is told beside the storyboard */ opened?: "ask_again" | "note" } = {}): AdOutline {
   const people = new Set(b.people.map((p) => p.id)), prods = new Set(b.products.map((p) => p.id));
   const places: AdPlace[] = (Array.isArray(out?.places) ? out.places : []).slice(0, 3).map((p: any, i: number) => ({ id: safeId(p?.id, `place${i + 1}`), name: words(p?.name, 60) || `Place ${i + 1}`, describe: words(p?.describe, 600), ...(p?.set && typeof p.set === "object" ? { set: p.set } : {}) })).filter((p: AdPlace) => p.describe);
   if (!places.length) throw new Error("no place was described");
@@ -216,12 +252,15 @@ export function adOutlineFrom(out: any, b: AdBrief, o: { /** a second answer is 
     if (!place.set.parts.some((p: any) => /product/i.test(String(p?.label)))) throw new Error('one part of the layout must be the product, labelled "product"');
     const end_people = (Array.isArray(out?.one_take?.end_people) ? out.one_take.end_people : []).filter((p: any) => people.has(String(p?.id)) && Array.isArray(p.at) && p.at.length >= 2 && p.at.slice(0, 2).every((v: any) => Number.isFinite(Number(v))))
       .map((p: any) => ({ id: String(p.id), at: [Number(p.at[0]), Number(p.at[1])] as [number, number], ...(Number.isFinite(Number(p.yaw)) ? { yaw: Number(p.yaw) } : {}) }));
+    // the product is in the first frame: the director is asked once more, then the person is told beside the storyboard
+    const unseen = b.products.length && (o.opened ?? "ask_again") === "ask_again" ? unseenAtStart(place.set, b.shape, all[0]) : "";
+    if (unseen) throw new Error(`the product is not in sight when the shot begins: ${unseen}. Put it inside the start camera's view from the first frame, at least a twentieth of the frame's height, and list it in the first beat's \`products\``);
     one_take = { place_id: place.id, start_camera: "start", end_camera: "end", end_people };
   }
   const plot = { hook: words(out?.plot?.hook, 300), build: words(out?.plot?.build, 300), turn: words(out?.plot?.turn, 300), payoff: words(out?.plot?.payoff, 300) };
   if (!plot.hook || !plot.payoff) throw new Error("the plot needs its four beats");
   return { title: words(out?.title, AD_LIMITS.title) || "Film", logline: words(out?.logline, 400), plot, products, places: places.filter((p) => scenes.some((sc) => sc.place_id === p.id)), scenes, seconds: b.seconds, ...(one_take ? { one_take } : {}),
-    titles: { open: words(out?.titles?.open, AD_LIMITS.open), end_line: words(out?.titles?.end_line, AD_LIMITS.end_line) || words(b.brand.line, AD_LIMITS.end_line) }, notes: [...claimNotes(text), ...productNotes(all)] };
+    titles: { open: words(out?.titles?.open, AD_LIMITS.open), end_line: words(out?.titles?.end_line, AD_LIMITS.end_line) || words(b.brand.line, AD_LIMITS.end_line) }, notes: [...claimNotes(text), ...productNotes(all), ...sightNotes({ one_take, places, scenes }, b.shape, b.products.length > 0)] };
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -304,5 +343,5 @@ export function editAdOutline(o: AdOutline, raw: any, own = ""): AdOutline {
   const before = o.scenes.flatMap((sc) => sc.shots), after = scenes.flatMap((sc) => sc.shots);
   const changed = after.some((x, i) => x.action !== before[i]?.action || x.narration !== before[i]?.narration);
   const { read: _read, ...kept } = o;
-  return { ...(changed ? { ...kept, logline: "" } : o), title, scenes, titles, notes: [...claimNotes(text), ...productNotes(after)] };
+  return { ...(changed ? { ...kept, logline: "" } : o), title, scenes, titles, notes: [...claimNotes(text), ...productNotes(after), ...(o.notes ?? []).filter((n) => n === SIGHT_NOTE)] }; // (an edit changes words only: where the product stands at the start is as it was)
 }

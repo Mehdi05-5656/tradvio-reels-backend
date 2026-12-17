@@ -3,7 +3,7 @@
 // that makes a film (the worker's contract), and a film's state read from its job. No model, engine or database is called.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { wholeWords, AD_LIMITS as LIMITS_FOR_LOOK, adFilmCredits, adFilmUsd, adFormatOpen, opensProduct, productNotes, adOutlineFrom, adPrices, adReadPasses, adSchema, adScreenOnly, adstudioEnabled, adstudioOpen, AD_WRITER, claimNotes, editAdOutline, forgetAdBriefs, screenAdText, writeAdFilm,
+import { wholeWords, AD_LIMITS as LIMITS_FOR_LOOK, adFilmCredits, adFilmUsd, adFormatOpen, opensProduct, productNotes, productInStartView, unseenAtStart, SIGHT_NOTE, adOutlineFrom, adPrices, adReadPasses, adSchema, adScreenOnly, adstudioEnabled, adstudioOpen, AD_WRITER, claimNotes, editAdOutline, forgetAdBriefs, screenAdText, writeAdFilm,
   type AdBrief } from "../src/studio-adstudio.js";
 import { adTierAllowed, adstudioConfig, brandFilmInput, brandFilmsOf, factsLine, narratorOf, quoteBrandFilm } from "../src/studio-adstudio-routes.js";
 import { CAST } from "../src/studio-cast.js";
@@ -23,7 +23,7 @@ const LAUNCH = { title: "First Light", logline: "A dawn run ends with hot coffee
     { place_id: "pier", summary: "the payoff", shots: [shot(6), shot(4, { products: [] }), shot(3), shot(5, { camera: "close", cast: [], action: "The green bottle stands on the post, label to the camera", narration: "We'll keep the coffee hot." })] }],
   titles: { open: "First light", end_line: "" } };
 const SET = { ground: { size: [60, 60] }, light: "day", parts: [{ kind: "block", label: "pier", at: [0, 0, -7], size: [2.2, 0.6, 14] }, { kind: "pole", label: "end post", at: [1, 0, -13.6], size: [0.15, 1.5, 0.15] }, { kind: "cylinder", label: "product", at: [1, 1.5, -13.6], size: [0.08, 0.26, 0.08], color: "#2f6b4f" }, { kind: "water", label: "lake", at: [0, 0, -30], size: [200, 0.05, 200] }],
-  people: [{ id: presenter.id, name: presenter.name, color: "#f08a24", at: [0, -1] }], cameras: [{ id: "start", name: "Low over the water", pos: [-7, 0.5, -36], look: [1, 1.6, -13.6], fov: 50 }, { id: "end", name: "Medium on her", pos: [3, 1.7, -12.4], look: [0.7, 1.8, -13.4], fov: 50 }] };
+  people: [{ id: presenter.id, name: presenter.name, color: "#f08a24", at: [0, -1] }], cameras: [{ id: "start", name: "Low over the water", pos: [-1, 0.5, -19], look: [1, 1.6, -13.6], fov: 50 }, { id: "end", name: "Medium on her", pos: [3, 1.7, -12.4], look: [0.7, 1.8, -13.4], fov: 50 }] };
 const ONE = { title: "The Catch", logline: "One move to the bottle.", plot: { hook: "low over the water", build: "the pier", turn: "the label", payoff: "she lifts it" }, products: [{ id: PROD, look: LOOK }], places: [{ id: "pier", name: "the pier", describe: "a wooden pier on a lake at sunrise", set: SET }],
   scenes: [{ place_id: "pier", summary: "the shot", shots: [shot(2.4, { camera: "wide", cast: [], action: "fast low flight over the lake toward the green bottle on the end post" }), shot(4.2, { camera: "close", cast: [], action: "the camera rises to the lid and circles the green bottle at label height" }), shot(3.4, { action: "the camera swings wide as she jogs up and lifts the green bottle" })] }],
   titles: { open: "", end_line: "Warm till the last mile." }, one_take: { end_people: [{ id: presenter.id, at: [0.55, -13.4], yaw: 1.2 }, { id: "ghost", at: [0, 0] }] } };
@@ -197,7 +197,7 @@ test("a product's description is never cut inside a word: it ends at a whole sen
 test("the director's rules from the first real films: the product is never small or tucked away, only the product carries the brand, carried things keep their words", () => {
   for (const format of ["launch_film", "one_take"] as const) {
     const w = AD_WRITER({ format, seconds: format === "one_take" ? 10 : 30, shape: "9:16", look: "commercial", voice_over: false, brand: { name: "N", line: "" }, people: [], products: [], idea: "x" } as any);
-    assert.match(w, /never in a pocket, bag, belt or holder, never half hidden, never far away/); assert.match(w, /Only the product itself carries the brand/); assert.match(w, /called by the same few words, with its colour, every time/);
+    assert.match(w, /never in a pocket, bag, belt or holder, never half hidden/); assert.equal(/never far away/.test(w), format === "launch_film", "a one-take shows it small in its first frame instead (Dec 16 2026)"); assert.match(w, /Only the product itself carries the brand/); assert.match(w, /called by the same few words, with its colour, every time/);
   }
 });
 
@@ -257,4 +257,33 @@ test("an edited shot drops what was written about the old words: the logline and
   const a = editAdOutline(o, { shots: [{ id: "s2", action: "She laces her shoes on the porch steps" }] }, "Northside"); assert.equal(a.logline, ""); assert.equal("read" in a, false); assert.equal(a.title, o.title); assert.deepEqual(a.plot, o.plot);
   const n = editAdOutline(o, { shots: [{ id: "s7", narration: "Still hot." }] }, "Northside"); assert.equal(n.logline, ""); assert.equal("read" in n, false);
   assert.match(editAdOutline(o, { shots: [{ id: "s2", action: "She unscrews the cap of the green bottle" }] }, "Northside").notes.join(" "), /^Shot 2 opens or uses up your product/, "an edit that opens the product is told too");
+});
+
+test("a one-take's product is in its first frame: the layout is measured, the director asked once more, then the person is told (first live film, Dec 16 2026)", () => {
+  // the three layouts measured: the local film that kept its can's shape, the live film whose bottle came out thin, a live storyboard never filmed
+  const set = (cam: any, part: any) => ({ cameras: [{ id: "start", ...cam }], parts: [{ label: "post", at: [0, 0, 0], size: [0.3, 1.4, 0.3] }, { label: "product", ...part }] });
+  const lastMile = set({ fov: 35, pos: [1.05, 0.19, 3.1], look: [-0.45, 0.48, -4.5] }, { at: [0, 1.43, -0.3], size: [0.082, 0.275, 0.082] });
+  const second = set({ fov: 49, pos: [1.15, 0.13, -2.3], look: [-0.78, 0.55, -7.1] }, { at: [0, 1.25, 0], size: [0.078, 0.27, 0.078] });
+  assert.deepEqual(productInStartView(lastMile, "9:16"), { ahead: true, x: -0.58, y: 1.1, tall: 0.122 }, "just above the top edge: the film's own first frames show the post without its top");
+  assert.match(unseenAtStart(lastMile, "9:16", { products: [PROD] }), /outside the start camera's view \(above the top edge\)/);
+  assert.equal(productInStartView(second, "9:16")!.ahead, false); assert.match(unseenAtStart(second, "9:16", { products: [PROD] }), /behind the start camera/);
+  const seen = productInStartView(SET, "16:9")!; assert.ok(seen.ahead && Math.abs(seen.x) < 0.9 && Math.abs(seen.y) < 0.9 && seen.tall >= 0.035, JSON.stringify(seen));
+  assert.equal(unseenAtStart(SET, "16:9", { products: [PROD] }), ""); assert.match(unseenAtStart(SET, "16:9", { products: [] }), /first beat does not list the product/);
+  const far = { ...SET, cameras: [{ id: "start", pos: [-7, 0.5, -36], look: [1, 1.6, -13.6], fov: 50 }, SET.cameras[1]] };
+  assert.match(unseenAtStart(far, "16:9", { products: [PROD] }), /too small in the start camera's view \(1\.\d % of the frame's height/);
+  assert.equal(productInStartView({ cameras: [], parts: [] }, "9:16"), null); assert.equal(unseenAtStart({}, "9:16", { products: [PROD] }), "", "a layout that cannot be measured is not refused over this");
+  // the director's answer
+  const b = brief({ format: "one_take", seconds: 10, shape: "16:9", look: "fpv", voice_over: false });
+  assert.deepEqual(adOutlineFrom(ONE, b).notes, []);
+  const late = { ...ONE, scenes: [{ ...ONE.scenes[0], shots: ONE.scenes[0].shots.map((x, i) => (i ? x : { ...x, products: [] })) }] };
+  assert.throws(() => adOutlineFrom(late, b), /not in sight when the shot begins: the first beat does not list the product/);
+  const away = { ...ONE, places: [{ ...ONE.places[0], set: far }] };
+  assert.throws(() => adOutlineFrom(away, b), /not in sight when the shot begins: the layout's product part is too small/);
+  const told = adOutlineFrom(away, b, { opened: "note" }); assert.deepEqual(told.notes, [SIGHT_NOTE], "a second answer is taken, and the person is told");
+  assert.deepEqual(editAdOutline(told, { shots: [{ id: "s1", action: "low over the lake toward the far post" }] }, "Northside").notes, [SIGHT_NOTE], "an edit changes words, not where the product stands");
+  assert.doesNotThrow(() => adOutlineFrom(late, brief({ format: "one_take", seconds: 10, shape: "16:9", look: "fpv", voice_over: false, products: [] })), "no product, nothing to keep in sight");
+  // what the director is told
+  const one = AD_WRITER(b), film = AD_WRITER(brief());
+  assert.match(one, /IN SIGHT FROM THE FIRST FRAME/); assert.match(one, /It is in sight from the first frame/); assert.doesNotMatch(one, /A shot where it would be small leaves it out|by the second shot at the latest|never far away/);
+  assert.doesNotMatch(film, /IN SIGHT/); assert.match(film, /by the second shot at the latest/); assert.match(film, /A shot where it would be small leaves it out/);
 });
