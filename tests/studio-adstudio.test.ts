@@ -364,6 +364,9 @@ test("the guided route (a Best one-take filmed from a camera plan): off until it
   const q = await quoteBrandFilm(sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: G, plan: "studio" as any }), f: any = q.options.brand_film;
   assert.equal(q.credits, adFilmCredits("one_take", "best", 10, floor, { guide: true })); assert.equal(q.options.usd, 5.64); assert.match(q.summary, /10 s · best, filmed from a camera plan · not charged/);
   assert.equal(f.one_take.route, "guide"); assert.equal(f.one_take.path.length, 3); assert.equal(f.tier, "best");
+  // the page is told the film has a camera plan, never its numbers
+  const shown: any = (await brandFilmsOf(db({ film: row }).sb, "u1", { id: BRAND } as any))[0];
+  assert.equal(shown.planned, true); assert.equal("path" in shown.outline.one_take, false); assert.equal(shown.outline.one_take.end_camera, "end"); assert.equal((await brandFilmsOf(db({ film: filmRow() }).sb, "u1", { id: BRAND } as any) as any)[0].planned, undefined);
   const q0 = await quoteBrandFilm(db({ film: row }).sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: ENV, plan: "studio" as any });
   assert.equal(q0.credits, adFilmCredits("one_take", "best", 10, floor)); assert.equal((q0.options.brand_film as any).one_take.route, undefined); assert.equal((q0.options.brand_film as any).one_take.path, undefined);
 });

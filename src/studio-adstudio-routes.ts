@@ -137,8 +137,11 @@ export async function brandFilmsOf(sb: SupabaseClient, u: string, brand: BrandRo
     if (state !== f.state && ["outline", "making", "ready", "failed"].includes(state)) void sb.from("studio_brand_films").update({ state, ...(state === "ready" && job ? { credits_charged: Number(job.credits_charged ?? 0) } : {}), updated_at: new Date().toISOString() }).eq("id", f.id).eq("user_id", u).then(() => undefined, () => undefined);
     const outs = (job?.status === "done" ? job.outputs ?? [] : []) as any[], video = outs.find((x) => x?.kind === "video"), subs = outs.find((x) => x?.kind === "file");
     // (the 3D layout stays on the server: the page shows the storyboard, not its numbers)
-    const outline = { ...f.outline, places: f.outline.places.map(({ set, ...p }: any) => ({ ...p, layout: !!set })) };
-    return { id: f.id, format: f.format, title: f.title, brief: f.brief, seconds: f.seconds, aspect: f.aspect, tier: f.tier, look: f.look, voice_over: f.voice_over, music: f.music, ai_label: f.ai_label, state, credits_quoted: f.credits_quoted, outline, created_at: f.created_at,
+    // (the camera path stays on the server too; the page is told only that the film has one)
+    const planned = f.format === "one_take" && f.tier === "best" && Array.isArray(f.outline.one_take?.path) && f.outline.one_take!.path!.length > 0;
+    const { path: _path, ...take } = (f.outline.one_take ?? {}) as any;
+    const outline = { ...f.outline, ...(f.outline.one_take ? { one_take: take } : {}), places: f.outline.places.map(({ set, ...p }: any) => ({ ...p, layout: !!set })) };
+    return { id: f.id, format: f.format, title: f.title, brief: f.brief, seconds: f.seconds, aspect: f.aspect, tier: f.tier, look: f.look, voice_over: f.voice_over, music: f.music, ai_label: f.ai_label, state, credits_quoted: f.credits_quoted, outline, ...(planned ? { planned: true } : {}), created_at: f.created_at,
       job: job ? { id: job.id, status: job.status, note: job.progress?.note ?? null, error: job.status === "failed" ? "It could not be made. Nothing was charged." : null } : null,
       film: video ? { url: await sign(video.key), poster: await sign(video.poster_key), seconds: video.duration ?? null, width: video.width ?? null, height: video.height ?? null } : null,
       subtitles: subs ? await sign(subs.key) : null };
