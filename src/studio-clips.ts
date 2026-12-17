@@ -88,13 +88,13 @@ async function hasPicture(file: string, deps: ClipsDeps): Promise<boolean | null
 /** Waits before each retry of a stretch (each on a fresh proxy session). STUDIO_CLIPS_STRETCH_RETRY_MS="3000,8000,20000,45000". */
 /** The pause before the one more try a failed stretch gets when a second one fails (lean rescue, Nov 29 2026). */
 export const stretchRescueMs = (env: Record<string, string | undefined>) => { const n = Number(env.STUDIO_CLIPS_STRETCH_RESCUE_MS); return Number.isFinite(n) && n >= 0 ? Math.min(n, 120_000) : 30_000; };
-export const stretchRetryMs = (env: Record<string, string | undefined>) => { const v = String(env.STUDIO_CLIPS_STRETCH_RETRY_MS ?? "").split(",").map(Number).filter((x) => Number.isFinite(x) && x >= 0); return v.length ? v.slice(0, 6) : [3000, 8000, 20000, 45000]; };
+export const stretchRetryMs = (env: Record<string, string | undefined>) => { const v = String(env.STUDIO_CLIPS_STRETCH_RETRY_MS ?? "").split(",").filter((s) => s.trim() !== "").map(Number).filter((x) => Number.isFinite(x) && x >= 0); return v.length ? v.slice(0, 6) : [3000, 8000, 20000, 45000]; };
 /** Waits before each retry of the lean sound (each on a fresh proxy session) before the run falls back to the whole video.
  *  Dec 17 2026: two runs in 24 h (d094e185, cc656733) went to the whole video after YouTube's "confirm you're not a bot"
  *  answered the sound three times within 20-36 s, and the very next request (the whole video) went through; the 113-min
  *  one then fetched 958 MB (~$6.00 of proxy) instead of ~60 MB. The sound is a few MB, so it gets the stretches' patience
  *  (about 76 s in all) before the whole video. STUDIO_CLIPS_SOUND_RETRY_MS="3000,8000,20000,45000". */
-export const soundRetryMs = (env: Record<string, string | undefined>) => { const v = String(env.STUDIO_CLIPS_SOUND_RETRY_MS ?? "").split(",").map(Number).filter((x) => Number.isFinite(x) && x >= 0); return v.length ? v.slice(0, 6) : [3000, 8000, 20000, 45000]; };
+export const soundRetryMs = (env: Record<string, string | undefined>) => { const v = String(env.STUDIO_CLIPS_SOUND_RETRY_MS ?? "").split(",").filter((s) => s.trim() !== "").map(Number).filter((x) => Number.isFinite(x) && x >= 0); return v.length ? v.slice(0, 6) : [3000, 8000, 20000, 45000]; };
 export const LEAN = { call_bytes: 1_000_000, ahead: 3,
   // what comes through the proxy in a lean run (Nov 15 2026, three videos through the real proxy): the sound at
   // ~6.3 kB/s of video (kept at 7), and per clip its stretch, the clip plus ~7 s (a second either side and the keyframe

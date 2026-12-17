@@ -9,9 +9,11 @@
 // and dropped by the caller.
 import { spawn } from "node:child_process";
 import { ensureYtDlp, youtubeProxy } from "./studio-youtube.js";
+import { freshProxySession } from "./studio-proxy-relay.js";
 
 export type LiveDeps = { env?: Record<string, string | undefined>; fetch?: typeof fetch; log?: (l: string) => void; /** tests: kick.com answers and waits without the network or the clock */ kickCurl?: (path: string, proxy?: string | null) => Promise<{ code: number | null; so: string; se: string }>; sleep?: (ms: number) => Promise<void>; /** tests: the clock for the Kick proxy window */ now?: () => number;
-  /** tests: Twitch's chat replay through the proxy without the network */ twitchProxyCurl?: (body: string) => Promise<{ code: number | null; so: string; se: string }> };
+  /** tests: Twitch's chat replay through the proxy without the network */ twitchProxyCurl?: (body: string) => Promise<{ code: number | null; so: string; se: string }>;
+  /** tests: yt-dlp's answer for the recording's playlist, and the waits between tries */ ytDlpRun?: (args: string[]) => Promise<{ code: number | null; so: string; se: string }> };
 export class LiveSourceError extends Error { constructor(public code: string, message: string, public status = 400, public retry = false) { super(message); } }
 /** One chat message, reduced: seconds into the broadcast, who (an id), the text, how many emotes it carried. */
 export type ChatMsg = { t: number; u: string; c: string; e: number };
@@ -155,17 +157,41 @@ function run(bin: string, args: string[], ms: number): Promise<{ code: number | 
     c.on("close", (code) => { clearTimeout(t); resolve({ code, so, se }); });
   });
 }
+/** How the recording's playlist is asked for again when Twitch will not hand it over (Dec 17 2026: run f6e78ad3, a paying
+ *  customer's first run, failed in 52 s: Twitch answered the server's playback-token request with null three times, and
+ *  yt-dlp crashed on it ("'NoneType' object is not subscriptable"); from a home connection minutes later the same
+ *  recording opened, and the channel had worked from the server 5 times before). Waits before each retry; from the
+ *  second retry on, the request goes through the residential proxy (STUDIO_YT_PROXY), as the chat reader already does:
+ *  only the handshake and the playlist (a few KB) pass through it. STUDIO_TWITCH_VOD_RETRY_MS overrides the waits. */
+export const twitchVodRetryMs = (env: Record<string, string | undefined>) => { const v = String(env.STUDIO_TWITCH_VOD_RETRY_MS ?? "").split(",").filter((s) => s.trim() !== "").map(Number).filter((x) => Number.isFinite(x) && x >= 0); return v.length ? v.slice(0, 6) : [10_000, 30_000, 60_000]; };
+/** The broadcast is for subscribers only: Twitch's own words, never a crash or a timeout. */
+const subsOnly = (se: string) => /sub-only|subscriber|restricted|403/i.test(se);
 /** The HLS playlist addresses of a Twitch broadcast at two rungs: the smallest with sound (for hearing it) and up to
  *  the run's lines for cutting (720, or 1080 for HD: studio-quality.ts). 1080 measured on a 44 s moment of a 16 h
- *  broadcast (Nov 20 2026): 49 MB fetched instead of 21, the build about 8% longer, visibly sharper. yt-dlp holds the handshake; no proxy (Twitch does not refuse datacenter addresses). */
+ *  broadcast (Nov 20 2026): 49 MB fetched instead of 21, the build about 8% longer, visibly sharper. yt-dlp holds the
+ *  handshake; direct first (Twitch usually serves datacenter addresses), then retried, then through the proxy. */
 export async function twitchVodPlaylists(deps: LiveDeps, videoId: string, lines: 720 | 1080 = 720): Promise<{ audio: string; video: string }> {
-  const bin = await ensureYtDlp({ fetch: deps.fetch, env: { ...e(deps), STUDIO_YT_PROXY: undefined } });
+  const env = e(deps), log = deps.log ?? ((l: string) => console.log(l));
+  const bin = await ensureYtDlp({ fetch: deps.fetch, env: { ...env, STUDIO_YT_PROXY: undefined } });
   const url = `https://www.twitch.tv/videos/${videoId}`;
+  const exec = deps.ytDlpRun ?? ((args: string[]) => run(bin, args, 90_000));
+  const wait = deps.sleep ?? ((ms: number) => new Promise<void>((ok) => setTimeout(ok, ms)));
+  const proxyBase = env.STUDIO_YT_PROXY || null;
   const get = async (fmt: string) => {
-    const r = await run(bin, ["-q", "--no-warnings", "--no-cache-dir", "--no-playlist", "--socket-timeout", "20", "--force-ipv4", "--no-js-runtimes", "--js-runtimes", `node:${process.execPath}`, "-g", "-f", fmt, url], 90_000);
-    const u = r.so.split("\n").map((s) => s.trim()).find((s) => /^https?:\/\//.test(s));
-    if (!u) { if (/sub-only|subscriber|restricted|403/i.test(r.se)) throw new LiveSourceError("vod_restricted", "That broadcast is for subscribers only", 400); throw new LiveSourceError("vod_unreadable", `The broadcast could not be opened: ${r.se.replace(/\s+/g, " ").trim().slice(-160)}`, 502, true); }
-    return u;
+    const waits = twitchVodRetryMs(env);
+    let last = "";
+    for (let attempt = 0; attempt <= waits.length; attempt++) {
+      if (attempt > 0) await wait(waits[attempt - 1]);
+      const proxy = attempt >= 2 && proxyBase ? freshProxySession(proxyBase) : null;
+      const r = await exec(["-q", "--no-warnings", "--no-cache-dir", "--no-playlist", "--socket-timeout", "20", "--force-ipv4", "--no-js-runtimes", "--js-runtimes", `node:${process.execPath}`,
+        ...(proxy ? ["--proxy", proxy] : []), "-g", "-f", fmt, url]);
+      const u = r.so.split("\n").map((x) => x.trim()).find((x) => /^https?:\/\//.test(x));
+      if (u) { if (attempt > 0) log(`[live] twitch playlist of ${videoId} opened on try ${attempt + 1}${proxy ? " (through the proxy)" : ""}`); return u; }
+      if (subsOnly(r.se)) throw new LiveSourceError("vod_restricted", "That broadcast is for subscribers only", 400);
+      last = r.se.replace(/\s+/g, " ").trim();
+      log(`[live] twitch playlist of ${videoId} not opened (try ${attempt + 1}${proxy ? ", proxy" : ""}): ${last.slice(-160)}`);
+    }
+    throw new LiveSourceError("vod_unreadable", `The broadcast could not be opened: ${last.slice(-160)}`, 502, true);
   };
   const audio = await get("160p/worst");
   const video = await get(twitchCutFormat(lines));
