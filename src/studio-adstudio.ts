@@ -101,6 +101,16 @@ const CLAIMS: Array<[RegExp, string]> = [
   [/\b(i bought|i tried|i used|changed my life|my review|as a customer)\b/i, "A made-up presenter cannot give a personal testimonial (FTC rule on fake reviews). They can show and explain."],
 ];
 export const claimNotes = (text: string) => CLAIMS.filter(([re]) => re.test(text)).map(([, note]) => note);
+/** Words that open the product or use it up. Every take is checked against the product's photo (shape, lid or cap,
+ *  label), so a storyboard that takes the lid off is filmed against its own check. First live storyboard, Dec 16 2026:
+ *  "twists off its cream lid ... takes a slow sip ... the detached cream lid stays in her other hand" (shots 3 and 4). */
+const OPENS = /\b(twist(?:s|ed|ing)? (?:it )?(?:off|open)|unscrew\w*|uncap\w*|unseal\w*|uncork\w*|pop(?:s|ped|ping)? (?:it )?(?:open|off|the (?:lid|cap|top|tab|cork))|crack(?:s|ed|ing)? (?:it )?open|(?:lid|cap|cork|stopper) (?:comes |is |are |stays )?(?:off|removed|detached)|(?:removes?|removing|lifts? off|lifting off|takes? off|taking off|pulls? off|pulling off|flips? (?:open|up)|flipping (?:open|up)) (?:its|the|his|her) (?:[\w-]+ ){0,2}(?:lid|cap|top|cork|stopper)|detached (?:[\w-]+ ){0,2}(?:lid|cap)|pour(?:s|ed|ing)? (?:it|out|from|into|a|the|some)\b|sip(?:s|ped|ping)?|drink(?:s|ing)? (?:from|it|deeply)|(?:she|he|they|and) drinks?\b|takes? a (?:[\w-]+ )?(?:drink|gulp|swig|bite)|gulp\w*|swallow\w*|bit(?:e|es) |biting into|eat(?:s|ing)\b|unwrap\w*|peel(?:s|ed|ing)? (?:off|back|open|away) (?:the|its) (?:[\w-]+ ){0,2}(?:lid|seal|wrapper|label|foil|film)|tear(?:s|ing)? (?:it )?open|squeez\w* (?:out|the|it|some)\b|spill\w*|open(?:s|ed|ing)? (?:it|its|her|his|their)\b|open(?:s|ed|ing)? the (?:(?!with |and |to |for |of |on |in )[\w-]+ ){0,3}(?:bottle|can|jar|box|tube|flask|pack|packet|bag|pouch|tin|carton|lid|cap|case|jug|cup))/i;
+export const opensProduct = (text: string) => OPENS.test(text);
+/** Said beside the storyboard, never a block: the shots that open the product or use it up. */
+export const productNotes = (shots: Array<{ products: string[]; action: string }>): string[] => {
+  const n = shots.map((x, i) => (x.products.length && opensProduct(x.action) ? i + 1 : 0)).filter(Boolean);
+  return n.length ? [`Shot ${n.length > 1 ? `${n.slice(0, -1).join(", ")} and ${n[n.length - 1]}` : n[0]} open${n.length > 1 ? "" : "s"} or use${n.length > 1 ? "" : "s"} up your product. Every take is checked against its photo, so an opened product can come out different or be filmed twice. To keep it as in the photo, change the shot's words.`] : [];
+};
 
 // ---------------------------------------------------------------------------------------------------
 // The storyboard
@@ -115,11 +125,11 @@ export type AdOutline = { title: string; logline: string; plot: { hook: string; 
 export type AdPerson = { id: string; name: string; describe: string };
 export type AdProduct = { id: string; name: string; facts: string };
 export type AdBrief = { format: AdFormat; seconds: number; shape: AdShape; look: string; voice_over: boolean; brand: { name: string; line: string }; people: AdPerson[]; products: AdProduct[]; idea: string };
-export const AD_LIMITS = { look: 600, idea_min: 8, idea_max: 600, per_hour: 12, shot: [1, 15] as [number, number], tolerance: 0.08, edit_max: 400, wps: 2.6, title: 80, open: 40, end_line: 60 };
+export const AD_LIMITS = { look: 600, idea_min: 8, idea_max: 600, per_hour: 12, shot: [1, 15] as [number, number], tolerance: 0.08, /** a shot's action, as the director writes it and as a person may rewrite it (was 500 and 400: live, Dec 16 2026, the director's shot was 476 and its edit box stopped at 400) */ action: 500, wps: 2.6, title: 80, open: 40, end_line: 60 };
 
 const RULES = [
   "REAL AND FILMABLE. Live action with real-looking people and places. One clear action per shot. Every shot says who is where and what the camera sees. Nothing that depends on a tiny detail, on text, or on something only said.",
-  "THE PRODUCT. Call each product by its exact name and list its id in `products` for every shot it is in. In `products[].look` describe each one for a painter in at most 60 words: shape, colours, lid or cap, label, and its SIZE against a person (\"the length of her forearm\"); then never restate its size. It is in the film by the second shot at the latest, and the LAST shot is the payoff: the product fills the frame, label to the camera, held at least 3 seconds. In every shot it is in, it is held in a hand or standing on a surface and big enough to recognise: never in a pocket, bag, belt or holder, never half hidden, never far away. A shot where it would be small leaves it out.",
+  "THE PRODUCT. Call each product by its exact name and list its id in `products` for every shot it is in. In `products[].look` describe each one for a painter in at most 60 words: shape, colours, lid or cap, label, and its SIZE against a person (\"the length of her forearm\"); then never restate its size. It is in the film by the second shot at the latest, and the LAST shot is the payoff: the product fills the frame, label to the camera, held at least 3 seconds. In every shot it is in, it is held in a hand or standing on a surface and big enough to recognise: never in a pocket, bag, belt or holder, never half hidden, never far away. A shot where it would be small leaves it out. It looks as in its photo in every shot: closed and whole, its lid or cap on, nothing poured or taken out of it. Showing it in use means it is picked up, held, carried, worn, set down, switched on or turned to the camera. It is opened, poured, drunk from, eaten, squeezed out, unwrapped or taken apart ONLY when what the person wants says so in words.",
   "NO WORDS IN THE PICTURE. No text, captions, signs to read, screens or logos in any shot: the title, the end line and the logo are drawn afterwards. Put the opening title (optional, at most 4 words) in `titles.open` and the closing line in `titles.end_line` (at most 8 words; the brand's own line when it has one).",
   "HONEST. Show what the product does; never promise results. No before-and-after, no health or money claims, no rankings. A presenter shows and uses the product: they never say they bought it, tried it or what it did for them.",
   "ONLY THIS BRAND. No other brand, shop, logo or product name. No real or famous people. No children. Only the product itself carries the brand: no bag, clothing, sign or vehicle with the brand's name or colours on it.",
@@ -132,7 +142,7 @@ const SAY = (voice: boolean) => (voice
 export const AD_WRITER = (b: AdBrief) => (b.format === "one_take" ? [
   `You are the director of a ${b.seconds}-second product film for a brand, filmed as ONE continuous shot with no cuts (${b.shape === "9:16" ? "upright 9:16 for phones" : "wide 16:9"}; look: ${adLook(b.look).name}).`,
   `Write it as 3 to 5 BEATS of that one shot, in ONE place: \`scenes\` has exactly one scene whose \`shots\` are the beats, in order, with \`seconds\` that add up to exactly ${b.seconds}. Each beat's \`action\` says what the camera does and what is seen ("the camera rises up the post to the bottle's lid"). \`camera\` is one of: wide, mid, close, low, high, pov.`,
-  "THE MOVE. One flowing camera path from a start view to an end view: far to near, around the product, then settling on the product in use. No cut, no teleport, nothing the camera could not fly.",
+  "THE MOVE. One flowing camera path from a start view to an end view: far to near, around the product, then settling on the product, held or in its place. No cut, no teleport, nothing the camera could not fly.",
   `THE LAYOUT. Give that place a simple 3D layout in metres in \`places[0].set\`: the ground is flat at y = 0, x runs left to right, z from the back (negative) to the front (positive). \`parts\`: 8 to 40 plain parts (\`kind\` one of: ${PART_KINDS.join(", ")}), each with a short \`label\`, \`at\` [x, y, z] (the centre of its base), \`size\` [width, height, depth] in real sizes, and a \`color\` only for landmarks a painter must keep. One part is the product, labelled exactly "product", at its true size and height. \`people\`: where each person stands when the shot BEGINS (\`id\` = the person's id, \`at\` [x, z]); a person who arrives later starts far away. \`cameras\`: exactly two, \`id\` "start" and "end", each with \`pos\`, \`look\` (at least 1 m away) and \`fov\` 35 to 60: where the camera is when the shot begins and when it ends. \`one_take.end_people\`: where each person stands when the shot ENDS.`,
   RULES, SAY(b.voice_over),
   "`plot`: `hook` (the first second), `build` (the approach), `turn` (the product close), `payoff` (the last frame). `logline`: the film in one sentence.",
@@ -167,7 +177,7 @@ export const wholeWords = (v: unknown, max: number): string => {
 const safeId = (v: unknown, d: string) => words(v, 40).replace(/[^\w-]/g, "_") || d;
 const wordCount = (t: string) => (t.match(/[\p{L}\p{N}'’-]+/gu) ?? []).length;
 /** The director's answer, checked against the brief. Throws a short reason the director is given when it is not usable. */
-export function adOutlineFrom(out: any, b: AdBrief): AdOutline {
+export function adOutlineFrom(out: any, b: AdBrief, o: { /** a second answer is taken as it is on this point, and the person is told beside the storyboard */ opened?: "ask_again" | "note" } = {}): AdOutline {
   const people = new Set(b.people.map((p) => p.id)), prods = new Set(b.products.map((p) => p.id));
   const places: AdPlace[] = (Array.isArray(out?.places) ? out.places : []).slice(0, 3).map((p: any, i: number) => ({ id: safeId(p?.id, `place${i + 1}`), name: words(p?.name, 60) || `Place ${i + 1}`, describe: words(p?.describe, 600), ...(p?.set && typeof p.set === "object" ? { set: p.set } : {}) })).filter((p: AdPlace) => p.describe);
   if (!places.length) throw new Error("no place was described");
@@ -175,7 +185,7 @@ export function adOutlineFrom(out: any, b: AdBrief): AdOutline {
   const scenes: AdScene[] = (Array.isArray(out?.scenes) ? out.scenes : []).slice(0, 4).map((sc: any, si: number) => ({ id: `scene${si + 1}`, place_id: safeId(sc?.place_id, ""), summary: words(sc?.summary, 300),
     shots: (Array.isArray(sc?.shots) ? sc.shots : []).slice(0, 14).map((h: any) => ({ id: `s${++n}`, seconds: Math.round(Number(h?.seconds) * 10) / 10, camera: words(h?.camera, 20).toLowerCase() || "mid",
       cast: [...new Set((Array.isArray(h?.cast) ? h.cast : []).map(String).filter((x: string) => people.has(x)))] as string[], products: [...new Set((Array.isArray(h?.products) ? h.products : []).map(String).filter((x: string) => prods.has(x)))] as string[],
-      action: words(h?.action, 500), narration: b.voice_over ? words(h?.narration, 240) : "" })) })).filter((sc: AdScene) => sc.shots.length);
+      action: wholeWords(h?.action, AD_LIMITS.action), narration: b.voice_over ? words(h?.narration, 240) : "" })) })).filter((sc: AdScene) => sc.shots.length);
   if (!scenes.length) throw new Error("no shots");
   for (const sc of scenes) if (!places.some((p) => p.id === sc.place_id)) throw new Error(`a scene is in a place that is not in \`places\` (${sc.place_id})`);
   const all = scenes.flatMap((sc) => sc.shots), seconds = Math.round(all.reduce((a, x) => a + x.seconds, 0) * 10) / 10;
@@ -187,6 +197,9 @@ export function adOutlineFrom(out: any, b: AdBrief): AdOutline {
   if (b.products.length) {
     if (!all.slice(0, 2).some((x) => x.products.length)) throw new Error("the product must be in the film by the second shot");
     if (!all[all.length - 1].products.length) throw new Error("the last shot must be the product's payoff shot");
+    // the product stays as in its photo unless the person asked to open it: the director is asked once more, then told to the person
+    const open = (o.opened ?? "ask_again") === "ask_again" && !opensProduct(b.idea) ? all.find((x) => x.products.length && opensProduct(x.action)) : undefined;
+    if (open) throw new Error(`a shot opens or uses up the product ("${(open.action.match(OPENS)?.[0] ?? "").slice(0, 40)}"). It stays closed and whole in every shot, as in its photo: show it picked up, held, carried or turned to the camera`);
   }
   const products = b.products.map((p) => ({ id: p.id, look: wholeWords((Array.isArray(out?.products) ? out.products : []).find((x: any) => String(x?.id) === p.id)?.look, AD_LIMITS.look) }));
   if (products.some((p) => p.look.length < 20)) throw new Error("each product needs a `look` a painter can paint, with its size against a person");
@@ -208,7 +221,7 @@ export function adOutlineFrom(out: any, b: AdBrief): AdOutline {
   const plot = { hook: words(out?.plot?.hook, 300), build: words(out?.plot?.build, 300), turn: words(out?.plot?.turn, 300), payoff: words(out?.plot?.payoff, 300) };
   if (!plot.hook || !plot.payoff) throw new Error("the plot needs its four beats");
   return { title: words(out?.title, AD_LIMITS.title) || "Film", logline: words(out?.logline, 400), plot, products, places: places.filter((p) => scenes.some((sc) => sc.place_id === p.id)), scenes, seconds: b.seconds, ...(one_take ? { one_take } : {}),
-    titles: { open: words(out?.titles?.open, AD_LIMITS.open), end_line: words(out?.titles?.end_line, AD_LIMITS.end_line) || words(b.brand.line, AD_LIMITS.end_line) }, notes: claimNotes(text) };
+    titles: { open: words(out?.titles?.open, AD_LIMITS.open), end_line: words(out?.titles?.end_line, AD_LIMITS.end_line) || words(b.brand.line, AD_LIMITS.end_line) }, notes: [...claimNotes(text), ...productNotes(all)] };
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -256,7 +269,7 @@ export async function writeAdFilm(d: ShortsDeps, u: string, b: AdBrief, now = Da
     let why = "";
     for (let n = 0; n < 2; n++) {
       const out = await askDirector(d, { system: AD_WRITER(b), schema: adSchema(b.format), max_tokens: b.format === "one_take" ? 10000 : 9000, user: [user, extra, n ? `Your last answer was not usable: ${why}. Write it again.` : ""].filter(Boolean).join("\n\n") }, `adstudio_${b.format}`, u);
-      try { return adOutlineFrom(out, b); } catch (e: any) { why = String(e?.message ?? e).slice(0, 200); (d.log ?? console.log)(`[brand] storyboard not usable: ${why}`); }
+      try { return adOutlineFrom(out, b, { opened: n ? "note" : "ask_again" }); } catch (e: any) { why = String(e?.message ?? e).slice(0, 200); (d.log ?? console.log)(`[brand] storyboard not usable: ${why}`); }
     }
     return null;
   };
@@ -277,7 +290,7 @@ export function editAdOutline(o: AdOutline, raw: any, own = ""): AdOutline {
   const edits: any[] = Array.isArray(raw?.shots) ? raw.shots.slice(0, 40) : [];
   const scenes = o.scenes.map((sc) => ({ ...sc, shots: sc.shots.map((x) => {
     const e = edits.find((y) => String(y?.id) === x.id); if (!e) return x;
-    const action = e.action != null ? words(e.action, AD_LIMITS.edit_max) : x.action, narration = e.narration != null ? words(e.narration, 240) : x.narration;
+    const action = e.action != null ? wholeWords(e.action, AD_LIMITS.action) : x.action, narration = e.narration != null ? words(e.narration, 240) : x.narration;
     if (!action) throw new ShortsError("brand_edit", "A shot needs something to show.", 400);
     if (narration && wordCount(narration) > Math.ceil(x.seconds * AD_LIMITS.wps)) throw new ShortsError("brand_edit", `That line is too long to say in ${x.seconds} seconds. Say it in fewer words.`, 400);
     return { ...x, action, narration };
@@ -286,5 +299,10 @@ export function editAdOutline(o: AdOutline, raw: any, own = ""): AdOutline {
   const title = raw?.title != null ? words(raw.title, AD_LIMITS.title) || o.title : o.title;
   const text = [title, titles.open, titles.end_line, ...scenes.flatMap((sc) => sc.shots.map((x) => `${x.action} ${x.narration}`))].join(" ");
   const refused = screenAdText(text, own); if (refused) throw new ShortsError("brand_refused", refused, 422);
-  return { ...o, title, scenes, titles, notes: claimNotes(text) };
+  // what the director and the stranger wrote ABOUT the shots was about the old words (live, Dec 16 2026: the logline
+  // still said "opens her bottle and takes a steaming sip" after both shots were changed to keep the lid on)
+  const before = o.scenes.flatMap((sc) => sc.shots), after = scenes.flatMap((sc) => sc.shots);
+  const changed = after.some((x, i) => x.action !== before[i]?.action || x.narration !== before[i]?.narration);
+  const { read: _read, ...kept } = o;
+  return { ...(changed ? { ...kept, logline: "" } : o), title, scenes, titles, notes: [...claimNotes(text), ...productNotes(after)] };
 }
