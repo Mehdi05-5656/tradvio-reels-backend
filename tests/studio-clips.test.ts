@@ -541,11 +541,11 @@ test("lean: when two stretches fail every try, the run falls back to the whole v
   assert.equal(from.length, 2); assert.ok(from.every((f) => f.endsWith("youtube.mp4")));
 });
 
-test("lean: a sound YouTube refuses three times sends the run to the whole video (heard and cut from it), never to 'upload the file'", async () => {
+test("lean: a sound YouTube refuses five times sends the run to the whole video (heard and cut from it), never to 'upload the file'", async () => {
   const sb = fakeSb(); sb.t.studio_collections.push({ id: "col1", user_id: U, status: "processing" });
   const { writeFile } = await import("node:fs/promises");
   let whole = 0, soundTries = 0, stretches = 0; const from: string[] = [], soundFresh: boolean[] = [];
-  const deps: any = { env: { ...ENV, STUDIO_CLIPS_LEAN: "on" }, plans: PLANS, log: () => {}, meta: META,
+  const deps: any = { env: { ...ENV, STUDIO_CLIPS_LEAN: "on", STUDIO_CLIPS_SOUND_RETRY_MS: "0,0,0,0" }, plans: PLANS, log: () => {}, meta: META,
     download: async (_u: string, target: string) => { whole++; await writeFile(target, "mp4"); },
     sound: async (_u: string, _t: string, _l: any, _s: any, fresh?: boolean) => { soundTries++; soundFresh.push(!!fresh); throw new LinkError("link_fetch_failed", "504"); },
     stretch: async () => { stretches++; throw new Error("no stretch once the sound has failed"); },
@@ -553,10 +553,26 @@ test("lean: a sound YouTube refuses three times sends the run to the whole video
     loudness: async () => [], words: async () => ({ words: WORDS, events: [] }), choose,
     cut: async (ctx: any, m: any) => { from.push(ctx.src.video); return { asset_id: `clip${m.rank}`, bytes: 1e6, seconds: m.end - m.start }; } };
   assert.equal(await runClipsJob(sb, deps, JOB({ platform: "youtube", url: "https://www.youtube.com/watch?v=L_Guz73e6fw", seconds: 1800 }) as any), "done");
-  assert.equal(soundTries, 3); assert.deepEqual(soundFresh, [false, true, true], "its retries on fresh proxy sessions");
+  assert.equal(soundTries, 5); assert.deepEqual(soundFresh, [false, true, true, true, true], "its retries on fresh proxy sessions");
   assert.equal(whole, 1, "the whole video once"); assert.equal(stretches, 0);
   assert.equal(from.length, 2); assert.ok(from.every((f) => f.endsWith("youtube.mp4")));
   assert.notEqual(sb.t.studio_collections[0].status, "needs_file");
+});
+
+test("lean: Dec 17 2026: a sound refused three times by the bot check and let through on the fourth stays lean (no whole video)", async () => {
+  resetLeanBreaker(); // the fallbacks of the tests before would pause lean
+  const sb = fakeSb(); sb.t.studio_collections.push({ id: "col1", user_id: U, status: "processing" });
+  const { writeFile } = await import("node:fs/promises");
+  let whole = 0, soundTries = 0;
+  const deps: any = { env: { ...ENV, STUDIO_CLIPS_LEAN: "on", STUDIO_CLIPS_SOUND_RETRY_MS: "0,0,0,0" }, plans: PLANS, log: () => {}, meta: META,
+    download: async () => { whole++; throw new Error("never the whole video"); },
+    sound: async (_u: string, t: string) => { soundTries++; if (soundTries <= 3) throw new LinkError("link_blocked", "Sign in to confirm you're not a bot"); await writeFile(`${t}.webm`, "opus"); return `${t}.webm`; },
+    stretch: async (_u: string, a: number, _b: number, t: string) => { await writeFile(`${t}.webm`, "vp9"); return { file: `${t}.webm`, t0: a - 0.7 }; },
+    extractAudio: async (src: any, target: string) => { await writeStub(src, target); },
+    loudness: async () => [], words: async () => ({ words: WORDS, events: [] }), choose,
+    cut: async (_ctx: any, m: any) => ({ asset_id: `clip${m.rank}`, bytes: 1e6, seconds: m.end - m.start }) };
+  assert.equal(await runClipsJob(sb, deps, JOB({ platform: "youtube", url: "https://www.youtube.com/watch?v=L_Guz73e6fw", seconds: 1800 }) as any), "done");
+  assert.equal(soundTries, 4); assert.equal(whole, 0, "the whole video is never fetched");
 });
 
 test("lean prices (owner, Nov 15 2026: the same margins as before, the saving to the person): 2 credits a minute to read, 5 a clip, captions 2 more; the old prices with the switch off", () => {
