@@ -24,7 +24,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Record one event. Synchronous and safe to call anywhere. */
 export function recordEvent(e: StudioEvent) {
   // product events (not internal costs, vendor calls, emails or page views) also go to PostHog when it is configured
-  if (e?.name && (e.kind === "checkout" || e.kind === "feature")) phCapture(e.user_id ?? null, e.kind === "checkout" ? "checkout_started" : e.name, { ...(e.props ?? {}), ...(e.kind === "checkout" ? { product: e.name, usd: e.usd ?? undefined } : {}) });
+  if (e?.name && (e.kind === "checkout" || e.kind === "feature")) phCapture(e.user_id ?? null, e.kind === "checkout" ? (e.name === "checkout_failed" ? "checkout_failed" : "checkout_started") : e.name, { ...(e.props ?? {}), ...(e.kind === "checkout" ? { product: e.name, usd: e.usd ?? undefined } : {}) });
   // every event that carries dollars (a Claude call, a call to another paid service) is also a row in the cost ledger
   // (studio_costs, studio-costs.ts): one place holds what Clone8 paid, whoever recorded it
   if (e?.kind && e.name) { const c = costFromEvent(e); if (c) recordCost(c); }

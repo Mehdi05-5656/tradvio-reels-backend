@@ -10,7 +10,8 @@ import { registerBusy } from "./studio-busy.js";
 import { grantForYear } from "./studio-credits.js";
 import type { Express, Request, Response } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { registerPlanChange, ensurePortalConfig, missingPrices, isNoSuchPrice, upgradeCredits } from "./studio-plan-change.js";
+import { registerPlanChange, ensurePortalConfig, isNoSuchPrice, upgradeCredits } from "./studio-plan-change.js";
+import { startSellableWatch, noteCheckoutRefused } from "./stripe-sellable-watch.js";
 import { iapEnabled, registerApple } from "./studio-apple.js";
 import { registerMobile } from "./studio-mobile.js";
 import { registerDevices } from "./studio-push.js";
@@ -777,9 +778,10 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
   registerBlueprints(app, { sbFn, env, plans: PLANS, requireUser, fail, log, isOwner: (req, sb) => isStudioAdmin(req, sb, env) });
   registerTrending(app, sbFn, log);
   registerKage(app, { sbFn, env, requireUser, fail, log });
-  // every price setting looked up once at start: a sandbox id left behind shows in the log by its setting's name
+  // every price setting read at start and every hour with its product: a setting that is not a price, or a price or
+  // product archived in Stripe (the Creator plan, Dec 7-16 2026), is logged as an ALERT and emailed (stripe-sellable-watch.ts)
+  if (deps.stripe === undefined && env === process.env && env.STRIPE_SECRET_KEY) startSellableWatch(stripe, env, log);
   if (deps.stripe === undefined && env === process.env && env.STRIPE_SECRET_KEY) setTimeout(() => {
-    void missingPrices(stripe(), env).then((bad) => { if (bad.length) console.error(`[studio] ALERT these Stripe price settings are not prices in this Stripe account: ${bad.join(", ")}`); else log("[studio] Stripe prices: all found"); }).catch(() => undefined);
     void ensurePortalConfig(stripe(), env, log).catch(() => undefined);
   }, 8000).unref?.();
 
@@ -979,7 +981,12 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       log(`[studio] checkout ${JSON.stringify({ user: u, plan: plan.id, interval, ...(business ? { credits: size } : {}), session: session.id })}`);
       recordEvent({ user_id: u, kind: "checkout", name: "plan", props: { plan: plan.id, interval, ...(business ? { credits: size } : {}) } });
       res.json({ url: session.url });
-    } catch (e) { fail(res, e); }
+    } catch (e) {
+      // a refused checkout is recorded too (it was invisible: the "plan" event is written only on success)
+      recordEvent({ user_id: u, kind: "checkout", name: "checkout_failed", props: { plan: plan.id, interval, error: String((e as any)?.message ?? e).slice(0, 200) } });
+      noteCheckoutRefused(e, `the ${plan.name} plan (${interval}ly)`, env, log);
+      fail(res, e);
+    }
   });
 
   // Extra social accounts: the same plan, made larger. The "extra social account" item on the person's subscription is
@@ -1100,7 +1107,11 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       log(`[studio] pack checkout ${JSON.stringify({ user: u, pack: pack.id, session: session.id })}`);
       recordEvent({ user_id: u, kind: "checkout", name: "pack", usd: pack.usd, props: { pack: pack.id } });
       res.json({ url: session.url });
-    } catch (e) { fail(res, e); }
+    } catch (e) {
+      recordEvent({ user_id: u, kind: "checkout", name: "checkout_failed", props: { pack: pack.id, error: String((e as any)?.message ?? e).slice(0, 200) } });
+      noteCheckoutRefused(e, `the ${pack.credits}-credit pack`, env, log);
+      fail(res, e);
+    }
   });
 
   // A referral code from a friend's link, applied once, before any plan is paid.
