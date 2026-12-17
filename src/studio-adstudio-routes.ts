@@ -100,7 +100,7 @@ export async function brandFilmInput(sb: SupabaseClient, u: string, brand: Brand
       // the guided route: the camera path the director planned, filmed from a moving greybox (only for a storyboard written with a path)
       ...(filmGuided(film, env) ? { route: "guide", res: adGuideRes(env), takes: take ? 1 : adGuideTakes(env), path: o.one_take.path, ...(take ? { take } : {}),
         // the scene as it was imagined (the engine is told the world, the acting and the sounds), and the second the sound changes
-        ...(o.one_take.direction ? { direction: { lead: o.one_take.direction.lead, where: o.one_take.direction.where, around: o.one_take.direction.around, sounds: o.one_take.direction.sounds, acting: o.one_take.direction.acting } } : {}),
+        ...(o.one_take.direction ? { direction: { lead: o.one_take.direction.lead, where: o.one_take.direction.where, around: o.one_take.direction.around, sounds: o.one_take.direction.sounds, acting: o.one_take.direction.acting, ...(o.one_take.direction.extras?.length ? { extras: o.one_take.direction.extras } : {}) } } : {}),
         ...(hushAt(o) != null ? { hush: { at: hushAt(o)!, seen: o.one_take.direction!.hush!.seen } } : {}) } : {}) };
   }
   return { brand_id: brand.id, film_id: film.id, title: film.title, format: film.format, tier: film.tier, shape: film.aspect, seconds: film.seconds, look: adLook(film.look).id,
