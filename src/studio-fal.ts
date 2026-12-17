@@ -77,10 +77,11 @@ export async function falSubmit(f: Fetch, env: Record<string, string | undefined
 }
 
 /** One look at a queued request: "waiting" while it is queued or drawing, the result once done; a refusal throws. */
-export async function falPoll(f: Fetch, env: Record<string, string | undefined>, req: { status_url: string; response_url: string }): Promise<{ state: "waiting" } | { state: "done"; result: any }> {
+export async function falPoll(f: Fetch, env: Record<string, string | undefined>, req: { status_url: string; response_url: string }): Promise<{ state: "waiting"; queued?: boolean } | { state: "done"; result: any }> {
   const st = await call(f, env, req.status_url, { method: "GET" });
   const s = String(st.body?.status ?? "").toUpperCase();
-  if (s === "IN_QUEUE" || s === "IN_PROGRESS") return { state: "waiting" };
+  // queued (still in the host's line) vs drawing: kept so a job's stage times can tell the host's queue from the render
+  if (s === "IN_QUEUE" || s === "IN_PROGRESS") return { state: "waiting", queued: s === "IN_QUEUE" };
   if (s !== "COMPLETED") throw new RecastError("recast_failed", `picture host status ${s || st.status}: ${JSON.stringify(st.body).slice(0, 200)}`);
   const r = await call(f, env, req.response_url, { method: "GET" });
   if (r.status === 422 && /content|policy|safety|nsfw/i.test(JSON.stringify(r.body))) throw new RecastError("recast_nsfw");
