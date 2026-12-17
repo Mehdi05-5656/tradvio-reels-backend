@@ -9,7 +9,7 @@
 // Tables studio_brands and studio_brand_films (migration 20261224000000_studio_adstudio.sql, NOT applied yet).
 import type { Express } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { adFilmCredits, adFilmUsd, adFormat, adFormatOpen, adLook, adPrices, adShape, adstudioEnabled, adstudioOpen, AD_FORMATS, AD_LIMITS, AD_LOOKS, editAdOutline, screenAdText, words, writeAdFilm,
+import { adFilmCredits, adFilmUsd, adGuided, adGuideOn, adFormat, adFormatOpen, adLook, adPrices, adShape, adstudioEnabled, adstudioOpen, AD_FORMATS, AD_LIMITS, AD_LOOKS, editAdOutline, screenAdText, words, writeAdFilm,
   type AdBrief, type AdFormat, type AdOutline, type AdShape, type AdTier } from "./studio-adstudio.js";
 import { castById, castFor, publicCast } from "./studio-cast.js";
 import { productOf } from "./studio-products.js";
@@ -76,6 +76,8 @@ export async function filmJobs(sb: SupabaseClient, u: string, brandId: string): 
   return (r.data ?? []) as any[];
 }
 
+/** A film made on the guided route: a Best one-take whose storyboard was written with a camera path, while the route is on. */
+export const filmGuided = (film: Pick<BrandFilmRow, "format" | "tier" | "outline">, env: Env) => adGuided(film.format, film.tier, env) && Array.isArray(film.outline?.one_take?.path) && film.outline.one_take!.path!.length > 0;
 /** The worker's input for one film (BUILD.md section 4): only the people, products and places the storyboard uses. */
 export async function brandFilmInput(sb: SupabaseClient, u: string, brand: BrandRow, film: BrandFilmRow, env: Env) {
   const o = film.outline, shots = o.scenes.flatMap((x) => x.shots);
@@ -92,7 +94,9 @@ export async function brandFilmInput(sb: SupabaseClient, u: string, brand: Brand
     const set = o.places.find((p) => p.id === o.one_take!.place_id)?.set;
     // the layout as things stand at the end: the same parts and cameras, the people where the director put them last
     const end_people = (Array.isArray(set?.people) ? set.people : []).map((p: any) => { const e = o.one_take!.end_people.find((x) => x.id === String(p?.id)); return e ? { ...p, at: e.at, ...(e.yaw != null ? { yaw: e.yaw } : {}) } : p; });
-    one_take = { place_id: o.one_take.place_id, start_camera: o.one_take.start_camera, end_camera: o.one_take.end_camera, end_set: { ...set, people: end_people } };
+    one_take = { place_id: o.one_take.place_id, start_camera: o.one_take.start_camera, end_camera: o.one_take.end_camera, end_set: { ...set, people: end_people },
+      // the guided route: the camera path the director planned, filmed from a moving greybox (only for a storyboard written with a path)
+      ...(filmGuided(film, env) ? { route: "guide", path: o.one_take.path } : {}) };
   }
   return { brand_id: brand.id, film_id: film.id, title: film.title, format: film.format, tier: film.tier, shape: film.aspect, seconds: film.seconds, look: adLook(film.look).id,
     brand: { name: brand.name, ...(brand.line ? { line: brand.line } : {}), ...(brand.colors.length ? { colors: brand.colors } : {}), ...(logo_key ? { logo_key } : {}) },
@@ -114,10 +118,10 @@ export async function quoteBrandFilm(sb: SupabaseClient, u: string, raw: any, pl
   const plan = o.plan !== undefined ? o.plan : await planOf(sb, u);
   if (plan) { const ok = adTierAllowed(plan, film.tier); if ("needs" in ok) throw new ShortsError("film_plan", ok.why, 403); }
   const input = await brandFilmInput(sb, u, brand, film, env);
-  const floor = creditValueFloor(plans), credits = adFilmCredits(film.format, film.tier, film.seconds, floor), usd = Math.round(adFilmUsd(film.format, film.tier, film.seconds) * 100) / 100;
+  const guide = filmGuided(film, env), floor = creditValueFloor(plans), credits = adFilmCredits(film.format, film.tier, film.seconds, floor, { guide }), usd = Math.round(adFilmUsd(film.format, film.tier, film.seconds, { guide }) * 100) / 100;
   return { tool: "kage_motion" as const, credits,
     options: { brand_film: input, look_title: `${film.title} · ${brand.name}`, usd, cost_usd: usd, priced_by: "table" as const },
-    summary: `${brand.name}: ${adFormat(film.format)?.name ?? "film"}, ${film.seconds} s · ${film.tier === "best" ? "1080p best" : "standard"} · not charged if it cannot be made` };
+    summary: `${brand.name}: ${adFormat(film.format)?.name ?? "film"}, ${film.seconds} s · ${guide ? "best, filmed from a camera plan" : film.tier === "best" ? "1080p best" : "standard"} · not charged if it cannot be made` };
 }
 
 /** A brand's films as the page gets them: the row, and its state read from its newest job (written back once). */
@@ -150,7 +154,7 @@ export async function viewBrand(sb: SupabaseClient, u: string, brand: BrandRow) 
     created_at: brand.created_at, films: await brandFilmsOf(sb, u, brand) };
 }
 export function adstudioConfig(floor: number, o: { admin: boolean; env: Env }) {
-  return { formats: AD_FORMATS.map((f) => ({ ...f, soon: !adFormatOpen(f.id, o.env) })), looks: AD_LOOKS, shapes: ["9:16", "16:9"], prices: adPrices(floor), limits: { ...BRAND_LIMITS, idea_min: AD_LIMITS.idea_min, idea_max: AD_LIMITS.idea_max, action: AD_LIMITS.action, open: AD_LIMITS.open, end_line: AD_LIMITS.end_line },
+  return { formats: AD_FORMATS.map((f) => ({ ...f, soon: !adFormatOpen(f.id, o.env) })), looks: AD_LOOKS, shapes: ["9:16", "16:9"], prices: adPrices(floor, { guide: adGuideOn(o.env) }), guide: adGuideOn(o.env), limits: { ...BRAND_LIMITS, idea_min: AD_LIMITS.idea_min, idea_max: AD_LIMITS.idea_max, action: AD_LIMITS.action, open: AD_LIMITS.open, end_line: AD_LIMITS.end_line },
     cast: castFor({ admin: o.admin }).map(publicCast), voice: !!words(o.env.STUDIO_ADSTUDIO_VOICE_ID, 80),
     more: [{ id: "productads", name: "Caught on camera", line: "A problem, your product, the fix: 15-second story ads." }, { id: "kage", name: "Motion promo", line: "Type and graphics, written as code." }] };
 }
@@ -266,12 +270,12 @@ export function registerAdStudio(app: Express, sbFn: () => SupabaseClient, deps:
       if (f.id === "one_take" && !products.length) throw new ShortsError("film_product", "A one-take product shot needs a product. Add one to the brand first.", 400);
       const rows = products.length ? (((await sb.from("studio_assets").select("id,name,probe,created_at").eq("user_id", u).in("id", products.map((x) => x.asset_id))).data ?? []) as any[]) : [];
       const voice_over = b.voice_over === true && !!narratorOf(brand, env);
-      const brief: AdBrief = { format: f.id, seconds, shape: adShape(b.shape), look: adLook(b.look).id, voice_over, brand: { name: brand.name, line: brand.line ?? "" }, idea,
+      const brief: AdBrief = { ...(adGuided(f.id, tier, env) ? { guided: true } : {}), format: f.id, seconds, shape: adShape(b.shape), look: adLook(b.look).id, voice_over, brand: { name: brand.name, line: brand.line ?? "" }, idea,
         people: brand.presenters.map((x) => ({ id: x.id, name: x.name, describe: castById(x.cast_id)?.look ?? x.name })),
         products: products.map((x) => ({ id: x.asset_id, name: x.name, facts: factsLine(rows.find((r) => r.id === x.asset_id) ?? { id: x.asset_id, name: x.name }) })) };
       const outline = await writeAdFilm(d(), u, brief);
       const ins = await sb.from("studio_brand_films").insert({ brand_id: brand.id, user_id: u, format: f.id, title: outline.title, brief: idea, seconds, aspect: brief.shape, tier, look: brief.look, voice_over, music: b.music !== false, ai_label: b.ai_label !== false,
-        outline, state: "outline", credits_quoted: adFilmCredits(f.id, tier, seconds, await floor()) }).select("id").single(); if (ins.error) throw ins.error;
+        outline, state: "outline", credits_quoted: adFilmCredits(f.id, tier, seconds, await floor(), { guide: !!brief.guided }) }).select("id").single(); if (ins.error) throw ins.error;
       res.status(201).json({ film_id: ins.data.id, voice_over, brand: await viewBrand(sb, u, brand) });
     } catch (e) { fail(res, e, "film"); }
   });

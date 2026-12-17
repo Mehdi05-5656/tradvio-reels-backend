@@ -3,9 +3,9 @@
 // that makes a film (the worker's contract), and a film's state read from its job. No model, engine or database is called.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { wholeWords, AD_LIMITS as LIMITS_FOR_LOOK, adFilmCredits, adFilmUsd, adFormatOpen, opensProduct, productNotes, productInStartView, unseenAtStart, SIGHT_NOTE, fakedEffect, slowRun, adOutlineFrom, adPrices, adReadPasses, adSchema, adScreenOnly, adstudioEnabled, adstudioOpen, AD_WRITER, claimNotes, editAdOutline, forgetAdBriefs, screenAdText, writeAdFilm,
+import { wholeWords, AD_LIMITS as LIMITS_FOR_LOOK, adFilmCredits, adFilmUsd, adFormatOpen, opensProduct, productNotes, productInStartView, unseenAtStart, SIGHT_NOTE, fakedEffect, slowRun, adGuideOn, adGuided, adPathFrom, dullPath, PATH_LIMITS, adOutlineFrom, adPrices, adReadPasses, adSchema, adScreenOnly, adstudioEnabled, adstudioOpen, AD_WRITER, claimNotes, editAdOutline, forgetAdBriefs, screenAdText, writeAdFilm,
   type AdBrief } from "../src/studio-adstudio.js";
-import { adTierAllowed, adstudioConfig, brandFilmInput, brandFilmsOf, factsLine, narratorOf, quoteBrandFilm } from "../src/studio-adstudio-routes.js";
+import { adTierAllowed, adstudioConfig, filmGuided, brandFilmInput, brandFilmsOf, factsLine, narratorOf, quoteBrandFilm } from "../src/studio-adstudio-routes.js";
 import { CAST } from "../src/studio-cast.js";
 import { creditValueFloor } from "../src/studio-pricing.js";
 import { PLANS } from "../src/studio.js";
@@ -316,4 +316,54 @@ test("filmed at real speed with nothing the engine fakes: a run needs the metres
   assert.deepEqual(editAdOutline(adOutlineFrom(ONE, b), { shots: [{ id: "s1", action: "low over the lake in slow motion toward the green bottle" }] }, "Northside").notes, [], "the person's own new words are theirs");
   // what the director is told, both formats
   for (const w of [AD_WRITER(b), AD_WRITER(brief())]) { assert.match(w, /REAL SPEED\. Everything is filmed at real speed, never in slow motion/); assert.match(w, /NOTHING THE CAMERA FAKES\. Nobody's breath is ever visible/); }
+});
+
+test("the guided route (a Best one-take filmed from a camera plan): off until its switch; the director plans a real camera path; priced by its own cost (realism R&D, Dec 16 2026)", async () => {
+  const G = { ...ENV, STUDIO_ADSTUDIO_GUIDE: "true" };
+  const near = (x: number, y: number) => assert.ok(Math.abs(x - y) < 0.006, `${x} vs ${y}`);
+  assert.equal(adGuideOn(ENV), false); assert.equal(adGuideOn(G), true); assert.equal(adGuided("one_take", "best", G), true);
+  assert.equal(adGuided("one_take", "standard", G), false, "Standard stays today's route"); assert.equal(adGuided("launch_film", "best", G), false); assert.equal(adGuided("one_take", "best", ENV), false);
+  // the price: a checked 480p draft from the greybox, the plan again at true 720p, made 1080p
+  near(adFilmUsd("one_take", "best", 10, { guide: true }), 5.638); near(adFilmUsd("one_take", "best", 10), 3.106); near(adFilmUsd("one_take", "standard", 10, { guide: true }), 1.208); near(adFilmUsd("launch_film", "best", 30, { guide: true }), adFilmUsd("launch_film", "best", 30));
+  assert.ok(adFilmCredits("one_take", "best", 10, floor, { guide: true }) * floor * 0.5 >= 5.638 - 0.02, "at the 50 % floor");
+  const cfgOff: any = adstudioConfig(floor, { admin: true, env: ENV }), cfgOn: any = adstudioConfig(floor, { admin: true, env: G });
+  assert.equal(cfgOff.guide, false); assert.equal(cfgOn.guide, true); assert.equal(cfgOff.prices.one_take[10].best, adFilmCredits("one_take", "best", 10, floor)); assert.equal(cfgOn.prices.one_take[10].best, adFilmCredits("one_take", "best", 10, floor, { guide: true })); assert.equal(cfgOn.prices.one_take[10].standard, cfgOff.prices.one_take[10].standard);
+  // what the director is told
+  const b = brief({ format: "one_take", seconds: 10, shape: "16:9", look: "fpv", voice_over: false }), g = { ...b, guided: true };
+  const w = AD_WRITER(g), w0 = AD_WRITER(b);
+  for (const re of [/It STARTS FAR AND FAST: in the first beat the camera flies 12 to 30 metres/, /CLOSE ON THE PRODUCT: the product fills at least a third/, /THE PRODUCT IS THE SUBJECT\. A person, if there is one, comes into view only in the last third/, /THE LIGHT\. Low sun/, /`one_take\.path`: exactly one entry per beat/, /it may be tiny and far there/, /REAL SPEED/]) assert.match(w, re);
+  assert.doesNotMatch(w, /at least a twentieth of the frame's height/); assert.doesNotMatch(w0, /one_take\.path|STARTS FAR AND FAST|THE PRODUCT IS THE SUBJECT/, "today's route is told nothing new"); assert.match(w0, /at least a twentieth of the frame's height/);
+  const s1: any = adSchema("one_take", true), s0: any = adSchema("one_take");
+  assert.deepEqual(s1.properties.one_take.required, ["end_people", "path"]); assert.deepEqual(s0.properties.one_take.required, ["end_people"]); assert.equal("path" in s0.properties.one_take.properties, false);
+  // a planned path: far and fast, close on the product, then the end camera
+  const far = { ...SET, cameras: [{ id: "start", pos: [-7, 0.5, -36], look: [1, 1.6, -13.6], fov: 50 }, SET.cameras[1]] };
+  const key = (pos: number[], at: number[]) => ({ camera: { pos, look: [1, 1.63, -13.6], fov: 50 }, people: [{ id: presenter.id, at }, { id: "ghost", at: [0, 0] }] });
+  const path = [key([0.6, 1.9, -14.4], [0, -1]), key([1.5, 1.63, -13.6], [0, -1]), key([9, 9, 9], [5, 5])];
+  const PLAN = { ...ONE, places: [{ ...ONE.places[0], set: far }], one_take: { ...ONE.one_take, path } };
+  assert.equal(unseenAtStart(far, "16:9", { products: [PROD] }, true), "", "tiny and far at the start is fine: the greybox carries it"); assert.match(unseenAtStart(far, "16:9", { products: [PROD] }), /too small/);
+  const o = adOutlineFrom(PLAN, g);
+  assert.equal(o.one_take!.path!.length, 3); assert.deepEqual(o.one_take!.path![0].camera, { pos: [0.6, 1.9, -14.4], look: [1, 1.63, -13.6], fov: 50 }); assert.deepEqual(o.one_take!.path![0].people, [{ id: presenter.id, at: [0, -1] }], "someone not in the brief is dropped");
+  assert.deepEqual(o.one_take!.path![2].camera, { pos: [3, 1.7, -12.4], look: [0.7, 1.8, -13.4], fov: 50 }, "the last key is the end camera, whatever was written"); assert.deepEqual(o.one_take!.path![2].people, o.one_take!.end_people); assert.deepEqual(o.notes, []);
+  assert.equal(adOutlineFrom({ ...ONE, one_take: { ...ONE.one_take, path } }, b).one_take!.path, undefined, "today's route keeps no path"); assert.throws(() => adOutlineFrom(PLAN, b), /too small in the start camera's view/, "and still needs the product big enough in its first picture");
+  // what is sent back to the director
+  const wrong = (p: any[], re: RegExp, set: any = far) => assert.throws(() => adOutlineFrom({ ...PLAN, places: [{ ...ONE.places[0], set }], one_take: { ...ONE.one_take, path: p } }, g), re);
+  wrong(path.slice(0, 2), /`one_take\.path` needs exactly one entry per beat \(3\), it has 2/);
+  wrong([key([0.6, 1.9, -14.4], [0, -1]), { camera: { pos: [1, 2] }, people: [] }, path[2]], /beat 2 of `one_take\.path` needs a camera/);
+  wrong([key([0.6, 1.9, 40], [0, -1]), path[1], path[2]], /in beat 1 the camera would fly \d+ m\/s: at most 12 metres a second/);
+  wrong([key([0.6, 1.9, -14.4], [0, -30]), path[1], path[2]], /in beat 1 a person would cover \d+ m in 2\.4 s: nobody moves faster than a sprint/);
+  wrong([key([-6, 0.6, -33], [0, -1]), key([-5, 0.8, -31], [0, -1]), path[2]], /never comes close on the product \(at its closest the product is \d+ % of the frame's height\)/);
+  const near0 = { ...SET, cameras: [{ id: "start", pos: [2.6, 1.7, -12.6], look: [1, 1.6, -13.6], fov: 50 }, SET.cameras[1]] };
+  wrong([key([2.2, 1.7, -12.9], [0, -1]), key([1.5, 1.63, -13.6], [0, -1]), path[2]], /the camera only travels \d+ m in the whole shot: that films as a slow drift/, near0);
+  assert.equal(adOutlineFrom({ ...PLAN, places: [{ ...ONE.places[0], set: near0 }], one_take: { ...ONE.one_take, path: [key([2.2, 1.7, -12.9], [0, -1]), key([1.5, 1.63, -13.6], [0, -1]), path[2]] } }, g, { opened: "note" }).one_take!.path!.length, 3, "a second answer is taken as it is");
+  assert.equal(dullPath([], [], far.cameras[0], far, "16:9", true), ""); assert.equal(PATH_LIMITS.travel, 12);
+  assert.throws(() => adPathFrom(path, [{ seconds: 2.4 }, { seconds: 4.2 }, { seconds: 3.4 }], { start: {}, end: far.cameras[1], startPeople: [], end_people: [], people: new Set() }), /start and end cameras need/);
+  // the order: only a storyboard written with a path, on Best, while the route is on, is filmed and priced as guided
+  const row = filmRow({ tier: "best", outline: o });
+  assert.equal(filmGuided(row as any, G), true); assert.equal(filmGuided(row as any, ENV), false); assert.equal(filmGuided(filmRow({ tier: "best" }) as any, G), false, "a Best storyboard written before the route has no path: today's route and price"); assert.equal(filmGuided({ ...row, tier: "standard" } as any, G), false);
+  const { sb } = db({ film: row });
+  const q = await quoteBrandFilm(sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: G, plan: "studio" as any }), f: any = q.options.brand_film;
+  assert.equal(q.credits, adFilmCredits("one_take", "best", 10, floor, { guide: true })); assert.equal(q.options.usd, 5.64); assert.match(q.summary, /10 s · best, filmed from a camera plan · not charged/);
+  assert.equal(f.one_take.route, "guide"); assert.equal(f.one_take.path.length, 3); assert.equal(f.tier, "best");
+  const q0 = await quoteBrandFilm(db({ film: row }).sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: ENV, plan: "studio" as any });
+  assert.equal(q0.credits, adFilmCredits("one_take", "best", 10, floor)); assert.equal((q0.options.brand_film as any).one_take.route, undefined); assert.equal((q0.options.brand_film as any).one_take.path, undefined);
 });
