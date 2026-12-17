@@ -6,7 +6,7 @@ import {
   linesFromSegments, linesFromWords, windows, finalizeMoments, buildClipFilter, outputSize, shotsFrom, trackPath, sampleTimes, quoteClips, clipsPrice, clipsCharge,
   likelyClips, countCap, parseMeta, parseTranscript, isLongSource, runClipsJob, keepVideo, cachedVideo, heardKey, settledAnalysis, clipsPrice, inputArgs, chooseMessage, CLIP_LIMITS, CLIP_LENGTHS, ClipsError, quoteCut,
   parseLoudness, loudnessExcess, loudPeaks, annotateLines, analysisUsd, perClipUsd, CLIP_RATES, CLIPS_SAFETY_MARGIN, frameUsdPerSecond, lengthWords,
-  lastPictureTime, spareCount, timingFrom, remainingSeconds, remainingParts, etaFor, DEFAULT_TIMING, cutRateOf, mezzFps, sourceFps, captionsPerClip, LEAN_RATES, DOWNLOAD_TRIES, noteLeanOutcome, leanPaused, leanEnv, resetLeanBreaker, LEAN_BREAKER, clipsAv1On,
+  lastPictureTime, spareCount, timingFrom, remainingSeconds, remainingParts, etaFor, DEFAULT_TIMING, cutRateOf, mezzFps, sourceFps, captionsPerClip, LEAN_RATES, DOWNLOAD_TRIES, noteLeanOutcome, leanPaused, leanEnv, resetLeanBreaker, LEAN_BREAKER, stretchRetryMs, soundRetryMs, clipsAv1On,
 } from "../src/studio-clips.js";
 import { creditValueFloor } from "../src/studio-pricing.js";
 import { parseStreams, LinkError, downloadFormat, downloadSort, stretchProblem, stretchFormat, dav1dReady, resetDav1dForTests } from "../src/studio-youtube.js";
@@ -1045,4 +1045,11 @@ test("lean rescue: when the rescue tries fail too, the whole video is fetched on
   assert.equal(await runClipsJob(sb, deps, JOB({ platform: "youtube", url: "https://www.youtube.com/watch?v=L_Guz73e6fw", seconds: 1800 }) as any), "done");
   assert.equal(whole, 1); assert.equal(tries, 12, "five tries and a rescue try for each of the two");
   assert.equal(from.length, 2); assert.ok(from.every((f) => f.endsWith("youtube.mp4")));
+});
+
+test("Dec 17 2026: with no setting, the retry waits are the defaults (an unset setting was read as one 0 s wait since Nov 23)", () => {
+  assert.deepEqual(stretchRetryMs({}), [3000, 8000, 20000, 45000]);
+  assert.deepEqual(soundRetryMs({}), [3000, 8000, 20000, 45000]);
+  assert.deepEqual(stretchRetryMs({ STUDIO_CLIPS_STRETCH_RETRY_MS: "" }), [3000, 8000, 20000, 45000]);
+  assert.deepEqual(soundRetryMs({ STUDIO_CLIPS_SOUND_RETRY_MS: "0,0" }), [0, 0]);
 });
