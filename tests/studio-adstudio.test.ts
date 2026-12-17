@@ -3,9 +3,9 @@
 // that makes a film (the worker's contract), and a film's state read from its job. No model, engine or database is called.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { wholeWords, AD_LIMITS as LIMITS_FOR_LOOK, adFilmCredits, adFilmUsd, adFormatOpen, opensProduct, productNotes, productInStartView, unseenAtStart, SIGHT_NOTE, fakedEffect, slowRun, adGuideOn, adGuideRes, adGuided, adPathFrom, dullPath, PATH_LIMITS, adOutlineFrom, adPrices, adReadPasses, adSchema, adScreenOnly, adstudioEnabled, adstudioOpen, AD_WRITER, claimNotes, editAdOutline, forgetAdBriefs, screenAdText, writeAdFilm,
+import { wholeWords, AD_LIMITS as LIMITS_FOR_LOOK, adFilmCredits, adFilmUsd, adFormatOpen, opensProduct, productNotes, productInStartView, unseenAtStart, SIGHT_NOTE, fakedEffect, slowRun, adGuideOn, adGuideRes, adGuideTakes, adTakeUsd, adTakeCredits, offSides, SIDES_NOTE, SIDE_ARC, adSidesWords, adGuided, adPathFrom, dullPath, PATH_LIMITS, adOutlineFrom, adPrices, adReadPasses, adSchema, adScreenOnly, adstudioEnabled, adstudioOpen, AD_WRITER, claimNotes, editAdOutline, forgetAdBriefs, screenAdText, writeAdFilm,
   type AdBrief } from "../src/studio-adstudio.js";
-import { adTierAllowed, adstudioConfig, filmGuided, brandFilmInput, brandFilmsOf, factsLine, narratorOf, quoteBrandFilm } from "../src/studio-adstudio-routes.js";
+import { adTierAllowed, adstudioConfig, filmGuided, filmTakes, BRAND_LIMITS, brandFilmInput, brandFilmsOf, factsLine, narratorOf, quoteBrandFilm } from "../src/studio-adstudio-routes.js";
 import { CAST } from "../src/studio-cast.js";
 import { creditValueFloor } from "../src/studio-pricing.js";
 import { PLANS } from "../src/studio.js";
@@ -126,10 +126,10 @@ test("storyboard edits are free: a shot's action or line, the titles; lengths an
 });
 
 // ---------------------------------------------------------------------------------------------------
-function db(o: { film?: any; jobs?: any[]; brand?: any } = {}) {
+function db(o: { film?: any; jobs?: any[]; brand?: any; assets?: any[] } = {}) {
   const updates: any[] = [];
   const tables: Record<string, any[]> = { studio_brands: [o.brand ?? brandRow()], studio_brand_films: [o.film].filter(Boolean), studio_jobs: o.jobs ?? [], studio_customers: [{ plan_id: "creator", status: "active" }],
-    studio_assets: [{ id: PROD, object_key: "u1/bottle.png", status: "ready", kind: "image" }, { id: LOGO, object_key: "u1/logo.png", status: "ready", kind: "image" }, { id: FACE, object_key: "u1/face.png", status: "ready", kind: "image" }] };
+    studio_assets: [{ id: PROD, object_key: "u1/bottle.png", status: "ready", kind: "image" }, { id: LOGO, object_key: "u1/logo.png", status: "ready", kind: "image" }, { id: FACE, object_key: "u1/face.png", status: "ready", kind: "image" }, ...(o.assets ?? [])] };
   const sb: any = { storage: { from: (b: string) => ({ createSignedUrl: async (k: string) => ({ data: { signedUrl: `https://s/${b}/${k}` } }) }) },
     from: (t: string) => { let rows = [...(tables[t] ?? [])]; const q: any = {
       select: () => q, eq: (c: string, v: any) => { if (c.includes("->")) { const [, a, b] = c.split(/->>?/); rows = rows.filter((r) => r.options?.[a]?.[b] === v); } else if (c !== "user_id") rows = rows.filter((r) => r[c] === undefined || r[c] === v); return q; },
@@ -330,7 +330,7 @@ test("the guided route (a Best one-take filmed from a camera plan): off until it
   const cfgOff: any = adstudioConfig(floor, { admin: true, env: ENV }), cfgOn: any = adstudioConfig(floor, { admin: true, env: G });
   assert.equal(cfgOff.guide, false); assert.equal(cfgOn.guide, true); assert.equal(cfgOff.prices.one_take[10].best, adFilmCredits("one_take", "best", 10, floor)); assert.equal(cfgOn.prices.one_take[10].best, adFilmCredits("one_take", "best", 10, floor, { guide: true })); assert.equal(cfgOn.prices.one_take[10].standard, cfgOff.prices.one_take[10].standard);
   // what the director is told
-  const b = brief({ format: "one_take", seconds: 10, shape: "16:9", look: "fpv", voice_over: false }), g = { ...b, guided: true };
+  const b = brief({ format: "one_take", seconds: 10, shape: "16:9", look: "fpv", voice_over: false }), g = { ...b, guided: true, products: b.products.map((p) => ({ ...p, sides: ["back" as const] })) };
   const w = AD_WRITER(g), w0 = AD_WRITER(b);
   for (const re of [/It STARTS FAR AND FAST: in the first beat the camera flies 12 to 30 metres/, /CLOSE ON THE PRODUCT: the product fills at least a third/, /THE PRODUCT IS THE SUBJECT\. A person, if there is one, comes into view only in the last third/, /THE LIGHT\. Low sun/, /`one_take\.path`: exactly one entry per beat/, /it may be tiny and far there/, /REAL SPEED/]) assert.match(w, re);
   assert.doesNotMatch(w, /at least a twentieth of the frame's height/); assert.doesNotMatch(w0, /one_take\.path|STARTS FAR AND FAST|THE PRODUCT IS THE SUBJECT/, "today's route is told nothing new"); assert.match(w0, /at least a twentieth of the frame's height/);
@@ -372,4 +372,68 @@ test("the guided route (a Best one-take filmed from a camera plan): off until it
   assert.equal((q4.options.brand_film as any).one_take.res, "480p"); assert.equal(q4.options.usd, 2.37); assert.equal(q4.credits, adFilmCredits("one_take", "best", 10, floor, { guide: "480p" }));
   const q0 = await quoteBrandFilm(db({ film: row }).sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: ENV, plan: "studio" as any });
   assert.equal(q0.credits, adFilmCredits("one_take", "best", 10, floor)); assert.equal((q0.options.brand_film as any).one_take.route, undefined); assert.equal((q0.options.brand_film as any).one_take.path, undefined);
+});
+
+test("the product is 1 of 1 of its photos, and there are takes to choose from: every photographed side goes to the engine, the camera keeps to those sides, several takes are priced, another take can be finished (owner, Dec 17 2026)", async () => {
+  const G = { ...ENV, STUDIO_ADSTUDIO_GUIDE: "true" }, G3 = { ...G, STUDIO_ADSTUDIO_GUIDE_TAKES: "3" };
+  const near = (x: number, y: number) => assert.ok(Math.abs(x - y) < 0.006, `${x} vs ${y}`);
+  // the switch and the prices: one take unless set, so nothing moves by itself
+  assert.equal(adGuideTakes(G), 1); assert.equal(adGuideTakes(G3), 3); assert.equal(adGuideTakes({ STUDIO_ADSTUDIO_GUIDE_TAKES: "9" }), 1); assert.equal(adGuideTakes({ STUDIO_ADSTUDIO_GUIDE_TAKES: "x" }), 1);
+  near(adFilmUsd("one_take", "best", 10, { guide: "720p", takes: 1 }), 4.814); const one = adFilmUsd("one_take", "best", 10, { guide: "720p" });
+  near(adFilmUsd("one_take", "best", 10, { guide: "720p", takes: 3 }), one - 1.3 * 3.264 - 1.3 * 0.06 + 3 * 3.264 + 4 * 0.06); // three takes, each checked, and the chain's own check of the one that goes on
+  near(adFilmUsd("one_take", "best", 10, { guide: "480p", takes: 3 }), adFilmUsd("one_take", "best", 10, { guide: "480p" }) - 1.3 * 1.387 - 1.3 * 0.06 + 3 * 1.387 + 4 * 0.06);
+  assert.ok(adFilmUsd("one_take", "best", 10, { guide: "480p", takes: 3 }) < adFilmUsd("one_take", "best", 10, { guide: "720p", takes: 2 }));
+  for (const [res, n] of [["480p", 3], ["720p", 2], ["720p", 3]] as const) assert.ok(adFilmCredits("one_take", "best", 10, floor, { guide: res, takes: n }) * floor * 0.5 >= adFilmUsd("one_take", "best", 10, { guide: res, takes: n }) - 0.02, "at the 50 % floor");
+  near(adTakeUsd(10), one - 1.3 * 3.264 - 2 * 1.3 * 0.042 - 1.3 * 0.06 - 0.25 + 2 * 0.042 + 0.06); assert.ok(adTakeUsd(10) < 0.5, "finishing a take that exists costs cents, not a film"); assert.ok(adTakeCredits(10, floor) * floor * 0.5 >= adTakeUsd(10) - 0.02);
+  const c1: any = adstudioConfig(floor, { admin: true, env: G }), c3: any = adstudioConfig(floor, { admin: true, env: G3 }), c0: any = adstudioConfig(floor, { admin: true, env: ENV });
+  assert.equal(c1.takes, 1); assert.equal(c3.takes, 3); assert.equal(c0.takes, undefined); assert.deepEqual(c0.views, ["back", "side", "top", "detail"]); assert.equal(c0.limits.views, 3);
+  assert.equal(c3.prices.one_take[10].best, adFilmCredits("one_take", "best", 10, floor, { guide: "720p", takes: 3 })); assert.equal(c1.prices.one_take[10].best, adFilmCredits("one_take", "best", 10, floor, { guide: true })); assert.equal(c3.take_credits[10], adTakeCredits(10, floor));
+  // the director is told which sides there is a photo of, and how far round the product the camera may go
+  const b = brief({ format: "one_take", seconds: 10, shape: "16:9", look: "fpv", voice_over: false }), sided = (sides?: any[]) => ({ ...b, guided: true, products: b.products.map((p) => ({ ...p, ...(sides ? { sides } : {}) })) });
+  assert.equal(adSidesWords(), "photographed from: the front only"); assert.equal(adSidesWords(["detail"]), "photographed from: the front only"); assert.equal(adSidesWords(["side", "top"]), "photographed from: the front, the side, above"); assert.equal(adSidesWords(["back", "detail"]), "photographed from: the front, the back");
+  assert.match(AD_WRITER(sided()), /travels ACROSS its front, an arc of at most 60 degrees/); assert.match(AD_WRITER(sided(["side"])), /AROUND its front and one side, up to a third of a circle/);
+  assert.match(AD_WRITER(sided(["back"])), /travels AROUND it, a quarter to a half circle/); assert.match(AD_WRITER(sided()), /ONLY WHAT WAS PHOTOGRAPHED/); assert.doesNotMatch(AD_WRITER(b), /ONLY WHAT WAS PHOTOGRAPHED|ACROSS its front/, "today's route is told nothing new");
+  // the path is measured: how far round the product the close views go from the first one
+  const far = { ...SET, cameras: [{ id: "start", pos: [-7, 0.5, -36], look: [1, 1.6, -13.6], fov: 50 }, SET.cameras[1]] };
+  const key = (pos: number[]) => ({ camera: { pos, look: [1, 1.63, -13.6], fov: 50 }, people: [{ id: presenter.id, at: [0, -1] }] }) as any;
+  const round = [key([0.6, 1.9, -14.4]), key([1.5, 1.63, -13.6]), key([3, 1.7, -12.4])], front = [key([0.6, 1.9, -14.4]), key([0.3, 1.63, -14.1]), key([3, 1.7, -12.4])];
+  assert.match(offSides(round, far, "16:9", []), /in beat 2 the camera has gone 117 degrees round the product from where it first came close \(its front\), onto a side that was not photographed: keep every close view within 60 degrees/);
+  assert.equal(offSides(round, far, "16:9", ["side"]), ""); assert.equal(offSides(round, far, "16:9", ["back"]), ""); assert.equal(offSides(front, far, "16:9", []), "", "a pass across the front is fine"); assert.equal(SIDE_ARC.front, 60);
+  assert.match(offSides([key([1.2, 2.6, -13.9]), round[1], round[2]], far, "16:9", ["back"]), /in beat 1 the camera looks down on the product from \d+ degrees above, and it was not photographed from above/); assert.equal(offSides([key([1.2, 2.6, -13.9]), round[1], round[2]], far, "16:9", ["back", "top"]), "");
+  assert.equal(offSides([key([-7, 0.5, -36]), key([-5, 0.6, -30]), round[2]], far, "16:9", []), "", "far views are of no side in particular"); assert.equal(offSides(round, { ...far, parts: [] }, "16:9", []), "");
+  const PLAN = { ...ONE, places: [{ ...ONE.places[0], set: far }], one_take: { ...ONE.one_take, path: round } };
+  assert.throws(() => adOutlineFrom(PLAN, sided()), /117 degrees round the product/, "asked once more");
+  const noted = adOutlineFrom(PLAN, sided(), { opened: "note" }); assert.deepEqual(noted.notes, [SIDES_NOTE], "then the person is told"); assert.deepEqual(adOutlineFrom(PLAN, sided(["back"])).notes, []);
+  // the brand's product keeps its other photos; the worker gets every one that is still there
+  const BACK = "ffffffff-ffff-4fff-8fff-ffffffffffff", TOP = "99999999-9999-4999-8999-999999999999";
+  const withViews = brandRow({ products: [{ asset_id: PROD, name: "the green bottle", views: [{ asset_id: BACK, view: "back" }, { asset_id: TOP, view: "top" }] }] });
+  const o = adOutlineFrom(PLAN, sided(["back"])), row = filmRow({ tier: "best", outline: o });
+  const assets = [{ id: BACK, object_key: "u1/back.png", status: "ready", kind: "image" }], sbv = db({ film: row, brand: withViews, assets }).sb; // (the photo from above is gone from the library)
+  const q = await quoteBrandFilm(sbv, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: G3, plan: "studio" as any }), f: any = q.options.brand_film;
+  assert.deepEqual(f.products[0].views, [{ view: "back", photo_key: "u1/back.png" }], "a side whose photo is gone is left out"); assert.equal(f.one_take.takes, 3); assert.equal(f.one_take.take, undefined);
+  assert.equal(q.credits, adFilmCredits("one_take", "best", 10, floor, { guide: "720p", takes: 3 })); near(q.options.usd, adFilmUsd("one_take", "best", 10, { guide: "720p", takes: 3 }));
+  assert.equal((await quoteBrandFilm(sbv, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: G, plan: "studio" as any })).options.brand_film.one_take.takes, 1);
+  // the takes a making kept, and having another one finished
+  const out = (n: number, delivered: boolean) => ({ index: n + 2, key: `u1/j1/take-${n}.mp4`, kind: "video", take: n, delivered, wrong: n / 10, engine_id: `tk-${n}` });
+  const job1 = { id: "j1", status: "done", credits_charged: 1309, outputs: [{ index: 1, key: "u1/j1/film.mp4", kind: "video", poster_key: "u1/j1/p.jpg" }, { index: 2, key: "u1/j1/subs.srt", kind: "file" }, out(1, false), out(2, true), out(3, false)], options: { brand_film: { brand_id: BRAND, film_id: FILM, one_take: { takes: 3 } } } };
+  assert.deepEqual(filmTakes([job1], FILM).map((t) => [t.n, t.engine_id, t.delivered]), [[1, "tk-1", false], [2, "tk-2", true], [3, "tk-3", false]]); assert.deepEqual(filmTakes([{ ...job1, status: "failed" }], FILM), []); assert.deepEqual(filmTakes([job1], "other"), []);
+  const ready = { ...row, state: "ready" }, sbr = (jobs: any[]) => db({ film: ready, brand: withViews, jobs, assets }).sb;
+  const shown: any = (await brandFilmsOf(sbr([job1]), "u1", withViews as any))[0];
+  assert.equal(shown.state, "ready"); assert.match(shown.film.url, /u1\/j1\/film\.mp4$/, "the film is the finished one, never a bare take"); assert.deepEqual(shown.takes.map((t: any) => [t.n, t.delivered, /take-\d\.mp4$/.test(t.url)]), [[1, false, true], [2, true, true], [3, false, true]]);
+  const qt = await quoteBrandFilm(sbr([job1]), "u1", { brand_id: BRAND, film_id: FILM, take: 3 }, PLANS as any, { admin: true, env: G3, plan: "studio" as any }), ft: any = qt.options.brand_film;
+  assert.equal(qt.credits, adTakeCredits(10, floor)); assert.deepEqual(ft.one_take.take, { id: "tk-3", key: "u1/j1/take-3.mp4" }); assert.equal(ft.one_take.takes, 1); assert.match(qt.summary, /The Catch, take 3 finished · not charged if it cannot be made/);
+  const refuse = async (p: Promise<any>, code: string, status: number) => assert.rejects(p, (e: any) => e.code === code && e.status === status, code);
+  await refuse(quoteBrandFilm(sbr([job1]), "u1", { brand_id: BRAND, film_id: FILM, take: 2 }, PLANS as any, { admin: true, env: G3, plan: "studio" as any }), "film_take", 409);
+  await refuse(quoteBrandFilm(sbr([job1]), "u1", { brand_id: BRAND, film_id: FILM, take: 7 }, PLANS as any, { admin: true, env: G3, plan: "studio" as any }), "film_take", 404);
+  await refuse(quoteBrandFilm(sbr([]), "u1", { brand_id: BRAND, film_id: FILM, take: 1 }, PLANS as any, { admin: true, env: G3, plan: "studio" as any }), "film_take", 409);
+  await refuse(quoteBrandFilm(sbr([{ id: "j2", status: "running", options: job1.options }, job1]), "u1", { brand_id: BRAND, film_id: FILM, take: 3 }, PLANS as any, { admin: true, env: G3, plan: "studio" as any }), "film_making", 409);
+  await refuse(quoteBrandFilm(sbr([job1]), "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: G3, plan: "studio" as any }), "film_made", 409);
+  // once another take is finished it is the delivered one, and the film is that job's; a take that could not be finished leaves the film as it was
+  const job2 = { id: "j2", status: "done", credits_charged: 60, outputs: [{ index: 1, key: "u1/j2/film.mp4", kind: "video" }], options: { brand_film: { brand_id: BRAND, film_id: FILM, one_take: { takes: 1, take: { id: "tk-3", key: "u1/j1/take-3.mp4" } } } } };
+  const after: any = (await brandFilmsOf(sbr([job2, job1]), "u1", withViews as any))[0];
+  assert.match(after.film.url, /u1\/j2\/film\.mp4$/); assert.deepEqual(after.takes.map((t: any) => t.delivered), [false, false, true]);
+  const failed: any = (await brandFilmsOf(sbr([{ ...job2, status: "failed", outputs: [] }, job1]), "u1", withViews as any))[0];
+  assert.equal(failed.state, "ready"); assert.match(failed.film.url, /u1\/j1\/film\.mp4$/); assert.match(failed.job.error, /That take could not be finished\. Nothing was charged, and your film is as it was\./); assert.deepEqual(failed.takes.map((t: any) => t.delivered), [false, true, false]);
+  assert.equal(((await brandFilmsOf(sbr([{ ...job2, status: "running", outputs: [] }, job1]), "u1", withViews as any))[0] as any).state, "making");
+  assert.equal(BRAND_LIMITS.views, 3);
 });

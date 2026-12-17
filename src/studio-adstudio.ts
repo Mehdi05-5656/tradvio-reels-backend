@@ -21,6 +21,9 @@ export const adGuideOn = (env: Env = process.env) => adGuideRes(env) !== null;
 /** The resolution a guided take is filmed, checked and delivered at: STUDIO_ADSTUDIO_GUIDE=480p for the cheaper one,
  *  any other "on" value for 720p. One take: what is checked is what is delivered (the first build drafted at 480p and
  *  generated again at 720p; that second take was another performance, with two labels on the product: Dec 17 2026). */
+/** How many takes a guided film makes to choose from (STUDIO_ADSTUDIO_GUIDE_TAKES, 2 to 4; one take unless set, so the price does not move by itself): each is
+ *  checked, the best is finished, and the person may have another finished instead. */
+export function adGuideTakes(env: Env = process.env): number { const n = Math.round(Number(env.STUDIO_ADSTUDIO_GUIDE_TAKES)); return n >= 1 && n <= 4 ? n : 1; }
 export function adGuideRes(env: Env = process.env): "480p" | "720p" | null { const v = String(env.STUDIO_ADSTUDIO_GUIDE ?? "").trim().toLowerCase(); return v === "480p" ? "480p" : v === "720p" || on(v) ? "720p" : null; }
 export const adGuided = (format: unknown, tier: unknown, env: Env = process.env) => format === "one_take" && tier === "best" && adGuideOn(env);
 /** A format that is not being made yet. The launch film waits behind `STUDIO_ADSTUDIO_LAUNCH_FILM` (owner, Dec 16 2026:
@@ -70,18 +73,25 @@ export const AD_RATES = {
   guide_720: 0.3264,    // $/s, the same at true 720p (measured: $3.264 for 10 s, the realism R&D)
 };
 export type AdGuide = boolean | "480p" | "720p" | null;
-export function adFilmUsd(format: AdFormat, tier: AdTier, seconds: number, o: { /** the guided route's resolution (adGuideRes); true is 720p */ guide?: AdGuide } = {}): number {
+export function adFilmUsd(format: AdFormat, tier: AdTier, seconds: number, o: { /** the guided route's resolution (adGuideRes); true is 720p */ guide?: AdGuide; /** takes made to choose from (adGuideTakes); 1 when not given */ takes?: number } = {}): number {
   const R = AD_RATES, s = seconds, finish = (tier === "best" ? R.finalize : R.upscale) * s;
-  if (format === "one_take" && tier === "best" && o.guide) // ONE take from the greybox at its resolution, checked, a retake in 3 of 10, made 1080p
-    return (o.guide === "480p" ? R.guide_480 : R.guide_720) * R.retake * s + 2 * R.retake * (R.picture + R.picture_check) + Math.ceil(s / 12) * R.drift_call * R.retake + R.upscale * s + R.sound * s + R.writing;
+  if (format === "one_take" && tier === "best" && o.guide) { // takes from the greybox at the delivery resolution, each checked, the best made 1080p
+    const rate = o.guide === "480p" ? R.guide_480 : R.guide_720, n = Math.min(4, Math.max(1, Math.round(o.takes ?? 1)));
+    // (one take: a retake in 3 of 10; several: a take found wrong is replaced by the next best, already made)
+    const made = n > 1 ? n : R.retake, checks = Math.ceil(s / 12) * R.drift_call * (n > 1 ? n + 1 : R.retake);
+    return rate * made * s + 2 * R.retake * (R.picture + R.picture_check) + checks + R.upscale * s + R.sound * s + R.writing;
+  }
   if (format === "one_take") // one take, a painted first and last frame, a check for every 12 s
     return R.draft * R.retake * s + 2 * R.retake * (R.picture + R.picture_check) + Math.ceil(s / 12) * R.drift_call * R.retake + finish + R.sound * s + R.writing;
   const takes = s / R.take_seconds;
   return R.draft * R.retake * s + takes * R.retake * (R.picture + R.picture_check + R.drift_call) + R.places + finish + R.sound * s + R.writing;
 }
-export const adFilmCredits = (format: AdFormat, tier: AdTier, seconds: number, floor: number, o: { guide?: AdGuide } = {}) => creditsForCost(adFilmUsd(format, tier, seconds, o), floor);
+export const adFilmCredits = (format: AdFormat, tier: AdTier, seconds: number, floor: number, o: { guide?: AdGuide; takes?: number } = {}) => creditsForCost(adFilmUsd(format, tier, seconds, o), floor);
+/** Our cost of finishing ANOTHER take of a film that is already made (the take exists: nothing is filmed again). */
+export const adTakeUsd = (seconds: number) => { const R = AD_RATES; return 2 * (R.picture + R.picture_check) + Math.ceil(seconds / 12) * R.drift_call + R.upscale * seconds + R.sound * seconds; };
+export const adTakeCredits = (seconds: number, floor: number) => creditsForCost(adTakeUsd(seconds), floor);
 /** Every price the page shows: format x length x tier. */
-export function adPrices(floor: number, o: { guide?: AdGuide } = {}) {
+export function adPrices(floor: number, o: { guide?: AdGuide; takes?: number } = {}) {
   return Object.fromEntries(AD_FORMATS.map((f) => [f.id, Object.fromEntries(f.seconds.map((s) => [s, { standard: adFilmCredits(f.id, "standard", s, floor, o), best: adFilmCredits(f.id, "best", s, floor, o) }]))]));
 }
 
@@ -209,7 +219,9 @@ export type AdOutline = { title: string; logline: string; plot: { hook: string; 
   one_take?: { place_id: string; start_camera: string; end_camera: string; end_people: Array<{ id: string; at: [number, number]; yaw?: number }>; /** the guided route: where the camera and the people are when each beat ends */ path?: AdPathKey[] };
   titles: { open: string; end_line: string }; notes: string[]; read?: AdRead };
 export type AdPerson = { id: string; name: string; describe: string };
-export type AdProduct = { id: string; name: string; facts: string };
+export const AD_VIEWS = ["back", "side", "top", "detail"] as const;
+export type AdView = (typeof AD_VIEWS)[number];
+export type AdProduct = { id: string; name: string; facts: string; /** the sides there is a photo of, besides the front */ sides?: AdView[] };
 export type AdCam = { pos: [number, number, number]; look: [number, number, number]; fov: number };
 export type AdPathKey = { camera: AdCam; people: Array<{ id: string; at: [number, number]; yaw?: number }> };
 export type AdBrief = { /** a Best one-take while the guided route is on: planned as a camera path (adGuided) */ guided?: boolean; format: AdFormat; seconds: number; shape: AdShape; look: string; voice_over: boolean; brand: { name: string; line: string }; people: AdPerson[]; products: AdProduct[]; idea: string };
@@ -233,10 +245,11 @@ export const AD_WRITER = (b: AdBrief) => (b.format === "one_take" ? [
   `You are the director of a ${b.seconds}-second product film for a brand, filmed as ONE continuous shot with no cuts (${b.shape === "9:16" ? "upright 9:16 for phones" : "wide 16:9"}; look: ${adLook(b.look).name}).`,
   `Write it as 3 to 5 BEATS of that one shot, in ONE place: \`scenes\` has exactly one scene whose \`shots\` are the beats, in order, with \`seconds\` that add up to exactly ${b.seconds}. Each beat's \`action\` says what the camera does and what is seen ("the camera rises up the post to the bottle's lid"). \`camera\` is one of: wide, mid, close, low, high, pov.`,
   ...(b.guided ? [
-    "THE MOVE. One flowing camera path, planned like a real FPV or crane shot. Give the camera's position at the END of every beat in `one_take.path`. It STARTS FAR AND FAST: in the first beat the camera flies 12 to 30 metres toward the product, low over the ground or the water. Then it is CLOSE ON THE PRODUCT: the product fills at least a third of the frame's height for about half the film, and the camera travels AROUND it, a quarter to a half circle at the height of its label, 0.4 to 0.8 metres away. Then it OPENS OUT and settles for the last beat with the product large in the frame. No cut, no teleport, nothing a small flying camera could not do: it never goes through anything and never faster than 12 metres a second.",
+    `THE MOVE. One flowing camera path, planned like a real FPV or crane shot. Give the camera's position at the END of every beat in \`one_take.path\`. It STARTS FAR AND FAST: in the first beat the camera flies 12 to 30 metres toward the product, low over the ground or the water. Then it is CLOSE ON THE PRODUCT: the product fills at least a third of the frame's height for about half the film, and the camera travels ${arcOf(b)} at the height of its label, 0.4 to 0.8 metres away. Then it OPENS OUT and settles for the last beat with the product large in the frame. No cut, no teleport, nothing a small flying camera could not do: it never goes through anything and never faster than 12 metres a second.`,
     "THE PRODUCT IS THE SUBJECT. A person, if there is one, comes into view only in the last third of the film: arriving at real speed, seen from the side or from behind, then their hand on the product. A face may pass through the frame; it is never held to the camera and it is not the last picture. Until then the product is alone.",
     "THE LIGHT. Low sun, early or late in the day, from behind or beside the product: write that light into the place's description, unless what the person wants names another time or light.",
     "IN SIGHT. The product stands in its place inside the START camera's view from the first frame (it may be tiny and far there), with nothing in front of it, and EVERY beat lists it in `products`.",
+    "ONLY WHAT WAS PHOTOGRAPHED. The product is a real one: the film may only show the sides of it there is a photo of (the brief says which), exactly as photographed. Its FRONT is the side the camera first comes close to. From there a close view never goes round to a side that was not photographed, and never looks down on it from high above unless it was photographed from above.",
   ] : [
     "THE MOVE. One flowing camera path from a start view to an end view: far to near, around the product, then settling on the product, held or in its place. No cut, no teleport, nothing the camera could not fly.",
     "IN SIGHT FROM THE FIRST FRAME. The film is made from ONE picture of the start view and one of the end view: whatever the start picture does not show has to be made up on the way and comes out wrong. So the product already stands in its place inside the START camera's view when the shot begins: it may be small and far there (at least a twentieth of the frame's height), away from the frame's edges, with nothing in front of it, and EVERY beat lists it in `products`, the first one too. The first beat's `action` says where it stands in that view (\"far down the pier, the bottle stands on the last post\").",
@@ -296,6 +309,30 @@ export function adPathFrom(raw: any, beats: Array<{ seconds: number }>, o: { sta
     cam = c; return { camera: c, people: ppl };
   });
 }
+/** How far around a product the camera may go, in words, from the sides there is a photo of. */
+export const SIDE_ARC = { front: 60, side: 120, back: 180, /** degrees above the product a close view may be without a photo from above */ up: 40 };
+const sidesOf = (b: AdBrief) => b.products[0]?.sides ?? [];
+const arcOf = (b: AdBrief) => (sidesOf(b).includes("back") ? "AROUND it, a quarter to a half circle" : sidesOf(b).includes("side") ? "AROUND its front and one side, up to a third of a circle (never to its back, which was not photographed)" : "ACROSS its front, an arc of at most 60 degrees to either side (never to its side or its back, which were not photographed)");
+/** A close view of the product from a side there is no photo of, in words for the director; "" when every close view is
+ *  of a photographed side. The engine films a side it was not shown by making it up (showpiece ads, Dec 17 2026: a can
+ *  given with its front, back and top came out with its back as photographed; given with its front only, the back was
+ *  invented). The product's FRONT is the side the camera first comes close to (the engine turns the label to the
+ *  first close camera; the greybox's product has no front of its own), so what is measured is how far round the
+ *  product the later close views go from that first one. Close means the product is at least 15 % of the frame's
+ *  height; the last key is left out (the product is in a hand by then, turned to the camera). */
+export function offSides(path: AdPathKey[], set: any, shape: AdShape, sides: readonly string[]): string {
+  const part = (Array.isArray(set?.parts) ? set.parts : []).find((p: any) => /product/i.test(String(p?.label))); if (!part || !Array.isArray(part.at) || !Array.isArray(part.size)) return "";
+  const c = [Number(part.at[0]), Number(part.at[1]) + Number(part.size[1]) / 2, Number(part.at[2])], deg = (r: number) => (r * 180) / Math.PI;
+  const arc = sides.includes("back") ? SIDE_ARC.back : sides.includes("side") ? SIDE_ARC.side : SIDE_ARC.front; let front: number | null = null;
+  for (let i = 0; i < path.length - 1; i++) { const k = path[i].camera, v = productInStartView(set, shape, k); if (!v?.ahead || v.tall < 0.15) continue;
+    const dx = k.pos[0] - c[0], dy = k.pos[1] - c[1], dz = k.pos[2] - c[2], flat = Math.hypot(dx, dz) || 1e-6, at = deg(Math.atan2(dx, dz)), up = Math.round(deg(Math.atan2(dy, flat)));
+    if (up > SIDE_ARC.up + 5 && !sides.includes("top")) return `in beat ${i + 1} the camera looks down on the product from ${up} degrees above, and it was not photographed from above: keep close views under ${SIDE_ARC.up} degrees above it`;
+    if (front === null) { front = at; continue; }
+    const round = Math.round(Math.abs(((at - front + 540) % 360) - 180));
+    if (round > arc + 5) return `in beat ${i + 1} the camera has gone ${round} degrees round the product from where it first came close (its front), onto a side that was not photographed: keep every close view within ${arc} degrees of that first one`; }
+  return "";
+}
+export const SIDES_NOTE = "This shot goes round to a side of your product there is no photo of, so that side will be made up. Add a photo of that side to the product, or write a new storyboard.";
 /** A camera path that would film as a dull or wrong move, in words for the director; "" when it is a real one. */
 export function dullPath(path: AdPathKey[], beats: Array<{ seconds: number }>, start: any, set: any, shape: AdShape, hasProduct: boolean): string {
   const s0 = camOf(start); if (!s0 || !path.length) return "";
@@ -351,7 +388,7 @@ export function adOutlineFrom(out: any, b: AdBrief, o: { /** on these two points
     one_take = { place_id: place.id, start_camera: "start", end_camera: "end", end_people };
     if (b.guided) {
       const path = adPathFrom(out?.one_take?.path, all, { start, end, startPeople: Array.isArray(place.set.people) ? place.set.people : [], end_people, people });
-      if ((o.opened ?? "ask_again") === "ask_again") { const dull = dullPath(path, all, start, place.set, b.shape, b.products.length > 0); if (dull) throw new Error(dull); }
+      if ((o.opened ?? "ask_again") === "ask_again") { const dull = dullPath(path, all, start, place.set, b.shape, b.products.length > 0) || (b.products.length ? offSides(path, place.set, b.shape, sidesOf(b)) : ""); if (dull) throw new Error(dull); }
       one_take.path = path;
     }
   }
@@ -365,7 +402,7 @@ export function adOutlineFrom(out: any, b: AdBrief, o: { /** on these two points
   const plot = { hook: words(out?.plot?.hook, 300), build: words(out?.plot?.build, 300), turn: words(out?.plot?.turn, 300), payoff: words(out?.plot?.payoff, 300) };
   if (!plot.hook || !plot.payoff) throw new Error("the plot needs its four beats");
   return { title: words(out?.title, AD_LIMITS.title) || "Film", logline: words(out?.logline, 400), plot, products, places: places.filter((p) => scenes.some((sc) => sc.place_id === p.id)), scenes, seconds: b.seconds, ...(one_take ? { one_take } : {}),
-    titles: { open: words(out?.titles?.open, AD_LIMITS.open), end_line: words(out?.titles?.end_line, AD_LIMITS.end_line) || words(b.brand.line, AD_LIMITS.end_line) }, notes: [...claimNotes(text), ...productNotes(all), ...sightNotes({ one_take, places, scenes }, b.shape, b.products.length > 0), ...realNotes({ one_take, places, scenes }, askedFor(b))] };
+    titles: { open: words(out?.titles?.open, AD_LIMITS.open), end_line: words(out?.titles?.end_line, AD_LIMITS.end_line) || words(b.brand.line, AD_LIMITS.end_line) }, notes: [...claimNotes(text), ...productNotes(all), ...sightNotes({ one_take, places, scenes }, b.shape, b.products.length > 0), ...realNotes({ one_take, places, scenes }, askedFor(b)), ...(one_take?.path && b.products.length && offSides(one_take.path, places.find((p) => p.id === scenes[0].place_id)?.set, b.shape, sidesOf(b)) ? [SIDES_NOTE] : [])] };
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -398,6 +435,8 @@ export const adReadNotes = (r: Omit<AdRead, "rewritten">) => [
 
 const asked = new Map<string, number[]>();
 export function forgetAdBriefs() { asked.clear(); }
+/** Which sides of a product there is a photo of, in words for the director (guided films). */
+export const adSidesWords = (sides: readonly AdView[] = []) => `photographed from: the front${sides.map((v) => (v === "top" ? ", above" : v === "detail" ? "" : `, the ${v}`)).join("")}${sides.some((v) => v !== "detail") ? "" : " only"}`;
 /** The storyboard for a brief: written by the director (asked again once when its answer is not usable), read cold,
  *  and written again once when a stranger could not follow it; the better read is kept. Free for the person. */
 export async function writeAdFilm(d: ShortsDeps, u: string, b: AdBrief, now = Date.now()): Promise<AdOutline> {
@@ -406,7 +445,7 @@ export async function writeAdFilm(d: ShortsDeps, u: string, b: AdBrief, now = Da
   if (recent.length >= AD_LIMITS.per_hour) throw new ShortsError("brand_many", "That is a lot of storyboards for one hour. Try again a little later.", 429);
   asked.set(u, [...recent, now]);
   const user = [`The brand: ${b.brand.name}${b.brand.line ? `. Its line: "${b.brand.line}"` : ""}.`,
-    b.products.length ? `The product${b.products.length > 1 ? "s" : ""}: ${b.products.map((p) => `id "${p.id}", ${p.name}: ${p.facts}`).join(" | ")}.` : "There is no product to hold: the film is about the brand.",
+    b.products.length ? `The product${b.products.length > 1 ? "s" : ""}: ${b.products.map((p) => `id "${p.id}", ${p.name}: ${p.facts}${b.guided ? `; ${adSidesWords(p.sides)}` : ""}`).join(" | ")}.` : "There is no product to hold: the film is about the brand.",
     b.people.length ? `The people you may use: ${b.people.map((p) => `id "${p.id}", ${p.name}: ${p.describe}`).join(" | ")}.` : "No presenter was chosen: use hands and the product only, or nobody.",
     `What the person wants: ${b.idea}`].join("\n");
   const ask = async (extra: string): Promise<AdOutline | null> => {
@@ -448,5 +487,5 @@ export function editAdOutline(o: AdOutline, raw: any, own = ""): AdOutline {
   const before = o.scenes.flatMap((sc) => sc.shots), after = scenes.flatMap((sc) => sc.shots);
   const changed = after.some((x, i) => x.action !== before[i]?.action || x.narration !== before[i]?.narration);
   const { read: _read, ...kept } = o;
-  return { ...(changed ? { ...kept, logline: "" } : o), title, scenes, titles, notes: [...claimNotes(text), ...productNotes(after), ...(o.notes ?? []).filter((n) => n === SIGHT_NOTE), ...realNotesKept(o.notes ?? [], { one_take: o.one_take, places: o.places, scenes })] }; // (an edit changes words only: where the product stands at the start is as it was)
+  return { ...(changed ? { ...kept, logline: "" } : o), title, scenes, titles, notes: [...claimNotes(text), ...productNotes(after), ...(o.notes ?? []).filter((n) => n === SIGHT_NOTE || n === SIDES_NOTE), ...realNotesKept(o.notes ?? [], { one_take: o.one_take, places: o.places, scenes })] }; // (an edit changes words only: where the product stands at the start is as it was)
 }
