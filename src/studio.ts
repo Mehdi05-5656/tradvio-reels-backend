@@ -1812,12 +1812,15 @@ export async function withAssetNames(sb: SupabaseClient, u: string, jobs: any[])
 /** A job still running may already have its poster (Films renders the thumbnail first): progress.poster_key is signed
  *  into progress.poster_url so the dashboard can show it while the rest is made. Done jobs carry it on the output. */
 export async function withProgressPosters(sb: any, jobs: any[]): Promise<void> {
-  const live = jobs.filter((j) => (j.status === "queued" || j.status === "running") && typeof j.progress?.poster_key === "string");
+  // a running job's poster, and its early preview (the 480p render with the person's sound, Dec 17 2026: watchable while
+  // the 1080p upscale runs; never on a finished job, whose own file is the download)
+  const live = jobs.filter((j) => (j.status === "queued" || j.status === "running") && (typeof j.progress?.poster_key === "string" || typeof j.progress?.preview_key === "string"));
   if (!live.length) return;
-  const signed = await sb.storage.from("studio-outputs").createSignedUrls(live.map((j) => j.progress.poster_key), 900);
-  if (signed.error) return; // a poster is a nicety: the job still shows without it
+  const keys = [...new Set(live.flatMap((j) => [j.progress.poster_key, j.progress.preview_key].filter((k: any) => typeof k === "string")))];
+  const signed = await sb.storage.from("studio-outputs").createSignedUrls(keys, 900);
+  if (signed.error) return; // a poster or preview is a nicety: the job still shows without it
   const urls = new Map((signed.data ?? []).map((x: any) => [x.path, x.signedUrl]));
-  for (const j of live) j.progress = { ...j.progress, poster_url: urls.get(j.progress.poster_key) ?? null };
+  for (const j of live) j.progress = { ...j.progress, ...(j.progress.poster_key ? { poster_url: urls.get(j.progress.poster_key) ?? null } : {}), ...(j.progress.preview_key ? { preview_url: urls.get(j.progress.preview_key) ?? null } : {}) };
 }
 export function customerProgress(p: any): Record<string, any> {
   if (!p || typeof p !== "object") return {};

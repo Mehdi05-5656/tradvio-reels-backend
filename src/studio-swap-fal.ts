@@ -159,7 +159,7 @@ export async function submitUpscale(deps: { env?: Env; fetch?: typeof fetch }, v
 }
 /** One look (the render or the upscale; both reply { video: { url } }): waiting, or the finished video's URL. A refusal or
  *  a failure throws (RecastError from studio-fal). */
-export async function pollRecastPro(deps: { env?: Env; fetch?: typeof fetch }, req: FalReq): Promise<{ state: "waiting" } | { state: "done"; videoUrl: string; raw: any }> {
+export async function pollRecastPro(deps: { env?: Env; fetch?: typeof fetch }, req: FalReq): Promise<{ state: "waiting"; queued?: boolean } | { state: "done"; videoUrl: string; raw: any }> {
   const r = await falPoll(deps.fetch ?? fetch, deps.env ?? process.env, req);
   if (r.state === "waiting") return r;
   const url = r.result?.video?.url;

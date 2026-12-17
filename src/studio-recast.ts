@@ -57,6 +57,8 @@ function maxWaitMs(env?: Record<string, string | undefined>): number {
 }
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** The early preview (STUDIO_EARLY_PREVIEW=on): off unless switched on. */
+export const earlyPreviewOn = (env: Record<string, string | undefined>) => String(env.STUDIO_EARLY_PREVIEW ?? "").trim().toLowerCase() === "on";
 /** A long-path part kept as filmed has no render to fetch (studio-presence.ts). */
 const KEPT = "kept";
 export type RecastDeps = {
@@ -481,6 +483,14 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
     return retry && job.attempts < 3 ? "requeued" : "failed";
   };
   let dir: string | null = null;
+  // Stage times (Dec 17 2026, owner: "stage-by-stage processing time analytics"): the first moment each stage is reached,
+  // kept on the job (progress.stages) for the routing report: prepared, render_submitted, render_running (the host started
+  // drawing; before that it was in the host's queue), render_done, preview, upscale_submitted, upscale_running, upscale_done,
+  // assembled, finished. Created and started times are the job's own columns.
+  const stamp = async (name: string, extra: Record<string, any> = {}) => {
+    if (job.progress?.stages?.[name]) { if (Object.keys(extra).length) await renew(sb, job, extra); return; }
+    await renew(sb, job, { ...extra, stages: { ...(job.progress?.stages ?? {}), [name]: new Date(now()).toISOString() } });
+  };
   try {
     const tool: SuiteTool = (SUITE_TOOLS as string[]).includes(String(job.tool)) ? (job.tool as SuiteTool) : "recast";
     const model: "full" | "light" = tool !== "restyle" && job.options?.model === "light" ? "light" : "full";
@@ -665,7 +675,7 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
           if (put.error) throw put.error;
           const signed = await sb.storage.from("studio-outputs").createSignedUrl(inputKey, 7200);
           if (signed.error || !signed.data) throw signed.error ?? new RecastError("source_missing");
-          await renew(sb, job, { note: "Sending your video to the renderer" });
+          await stamp("prepared", { note: "Sending your video to the renderer" });
           const refs = [...images.slice(0, 8 - extra.length), ...extra];
           let requestId: string;
           let estimate: number | null = null;
@@ -769,6 +779,7 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
         let extra: string[] = [];
         if (anchorKey) { const sa = await sb.storage.from("studio-outputs").createSignedUrl(anchorKey, 7200); if (!sa.error && sa.data?.signedUrl) extra = [sa.data.signedUrl]; }
         for (const [i, p] of pieces.entries()) if (!p.request_id && !p.keep) await submitPiece(i, extra);
+        await stamp("render_submitted");
       }
       // wait for every piece; one refusal fails the job (the long path has no shorter fallback)
       const started = Date.parse(job.progress?.submitted_at ?? "") || now();
@@ -805,7 +816,7 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
         await sleep(POLL_MS);
       }
       // 3a. Fetch the pieces, join them, put the person's own sound back.
-      await renew(sb, job, { note: "Finishing your video" });
+      await stamp("render_done", { note: "Finishing your video" });
       const files: string[] = [];
       for (const [i, u] of urls.entries()) {
         // a part kept as filmed: its own footage, cut to exactly the stretch it stands for (no render, nothing to fit)
@@ -850,12 +861,40 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
         }
       }
       requestId = pieces.map((p) => p.request_id).filter(Boolean).join(",");
+      await stamp("assembled");
     } else {
       // 2c. The second renderer (studio-swap-fal.ts, Dec 16 2026): a Swap or Recast that Higgsfield refused for copyright
       // (a studio character) is sent once, whole, to the renderer that takes them; behind STUDIO_SWAP_FAL_ENABLED, under the
       // job's cost ceiling, and only when the character picture is not a realistic human. It draws at 480p and is upscaled
       // to 1080p (round 3 of the bake-off: the 720p look at about half the cost). null = not possible here: the job then
       // ends as it always did (refused, every credit back).
+      // The second renderer's picture, cut to exactly the stretch that was picked (the input was padded so nothing is
+      // missing), with the person's own sound under it, not the renderer's copy (cut to its own 4n+1 frames). A render still
+      // short holds its last frame for the missing frames (never stretched: no drift). Shared by the early preview (480p)
+      // and the final (1080p), so the two always run the same length on the same sound.
+      const fitSecondRender = async (raw: string, tag: string): Promise<string> => {
+        const fdir = dir ?? (dir = await mkdtemp(join(tmpdir(), "studio-recast-")));
+        const cutAtSent = Number(job.progress?.cut_at) || null;
+        const capSent = directWindow ?? (cutAtSent ? Math.min(cutAtSent, windowSeconds(job.options, MAX_SECONDS[model])) : windowSeconds(job.options, MAX_SECONDS[model]));
+        const want = Math.min(capSent, sourceSeconds > 0 ? sourceSeconds : Infinity);
+        const tracks = await (deps.probeTracks ?? probeTracks)(raw).catch(() => null);
+        const got = tracks?.v_seconds ?? await (deps.probeSeconds ?? probeSeconds)(raw);
+        const sent = Number.isFinite(want) && want > 0 ? want : got;
+        log(`[recast] render ${JSON.stringify({ job: job.id, engine: "second", tag, sent, ...(tracks ?? {}), short: got < sent - 0.5 / 24 })}`);
+        const picture = join(fdir, `${tag}-fit.mp4`);
+        if (got < sent - 0.5 / 24) await (deps.pad ?? padClip)(raw, picture, sent); else await (deps.fit ?? fitClip)(raw, picture, sent);
+        if (!original) {
+          original = join(fdir, "original.mp4");
+          const src = await sb.storage.from("studio-uploads").download(sourceKey!);
+          if (src.error || !src.data) throw src.error ?? new RecastError("source_missing");
+          await writeFile(original, Buffer.from(await src.data.arrayBuffer()));
+        }
+        const out = join(fdir, `${tag}.mp4`);
+        await (deps.mux ?? muxAudio)(picture, original, out, sent);
+        return out;
+      };
+      // a step after the render that can still change the picture: a Trendjack template's kept or re-checked shots
+      const laterPictureSteps = () => tool === "swap" && !!assetRow?.probe?.trendjack && (trendjackKeep(assetRow.probe).length > 0 || trendjackShots(assetRow.probe).length > 0);
       const secondRenderer = async (): Promise<{ status: string; videoUrl: string | null; raw: any } | null> => {
         type FalState = FalReq & { submitted_at?: string; usd?: number; render_usd?: number; upscale_usd?: number; resolution?: string; video_url?: string };
         let fr = job.progress?.fal as FalState | undefined;
@@ -879,7 +918,7 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
           if (video.error || !video.data) throw video.error ?? new RecastError("source_missing");
           const sub = await submitRecastPro(deps, recastProBody(video.data.signedUrl, images, genjutsuPrompt(tool, job), plan.resolution));
           fr = { ...sub, submitted_at: new Date(now()).toISOString(), usd: plan.usd, render_usd: plan.render_usd, upscale_usd: plan.upscale_usd, resolution: plan.resolution };
-          await renew(sb, job, { fal: fr, note: "In the renderer's queue" });
+          await stamp("render_submitted", { fal: fr, note: "In the renderer's queue" });
           log(`[recast] second renderer submitted ${JSON.stringify({ job: job.id, tool, seconds, resolution: plan.resolution, usd: plan.usd, request: sub.request_id })}`);
         }
         const book = async (usd: number, product: string, ref: string, extra: Record<string, any>) => {
@@ -888,15 +927,15 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
           await renew(sb, job, { spend_usd: Math.round(((Number(job.progress?.spend_usd) || 0) + usd) * 10000) / 10000, ...extra });
         };
         /** Poll one request (render or upscale) until its video is ready; a busy host is waited out, a refusal throws. */
-        const until = async (req: FalReq & { submitted_at?: string }, note: string): Promise<{ videoUrl: string; raw: any }> => {
+        const until = async (req: FalReq & { submitted_at?: string }, note: string, label: "render" | "upscale"): Promise<{ videoUrl: string; raw: any }> => {
           const since = Date.parse(req.submitted_at ?? "") || now();
           for (;;) {
             if (now() - since > maxWait) { await cancelFal(deps, req); throw new RecastError("recast_timeout"); }
             let r: Awaited<ReturnType<typeof pollRecastPro>>;
             try { r = await pollRecastPro(deps, req); }
             catch (e: any) { if (e instanceof RecastError && e.retry) { await renew(sb, job, { note: "Waiting for the renderer" }); await sleep(POLL_MS); continue; } throw e; }
-            if (r.state === "done") return { videoUrl: r.videoUrl, raw: r.raw };
-            await renew(sb, job, { note });
+            if (r.state === "done") { await stamp(`${label}_done`); return { videoUrl: r.videoUrl, raw: r.raw }; }
+            if (r.queued === false) await stamp(`${label}_running`, { note }); else await renew(sb, job, { note });
             await sleep(POLL_MS);
           }
         };
@@ -904,12 +943,30 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
         let rendered: { videoUrl: string; raw: any };
         if (fr.video_url) rendered = { videoUrl: fr.video_url, raw: null };
         else {
-          rendered = await until(fr, ({ recast: "Rendering your recast", swap: "Rendering your swap" } as Record<string, string>)[tool] ?? "Rendering");
+          rendered = await until(fr, ({ recast: "Rendering your recast", swap: "Rendering your swap" } as Record<string, string>)[tool] ?? "Rendering", "render");
           fr = { ...fr, video_url: rendered.videoUrl || undefined };
           await book(Number(fr.render_usd ?? fr.usd) || 0, `${tool} second renderer`, `fal:${fr.request_id}`, { fal: fr, renderer: "second" });
         }
         const delivered = (videoUrl: string, raw: any) => ({ status: "completed", videoUrl: videoUrl || null, raw });
         if (!rendered.videoUrl || !needsUpscale((fr.resolution as any) ?? "720p")) return delivered(rendered.videoUrl, rendered.raw);
+        // 1b. Early preview (Dec 17 2026, behind STUDIO_EARLY_PREVIEW): the 480p render, fitted and under the person's own
+        // sound exactly as the final will be, stored as preview.mp4 so the person can watch while the 1080p upscale runs.
+        // Never when a step that could still change the picture follows (a Trendjack template's kept or checked shots),
+        // never as the delivered file (the job stays running; the download is the final file). Best effort.
+        if (earlyPreviewOn(deps.env ?? process.env) && !job.progress?.preview_key && !laterPictureSteps()) {
+          try {
+            const pdir = dir ?? (dir = await mkdtemp(join(tmpdir(), "studio-recast-")));
+            const raw480 = join(pdir, "preview-raw.mp4");
+            const pdl = await (deps.fetch ?? fetch)(rendered.videoUrl, { signal: AbortSignal.timeout(300_000) });
+            if (!pdl.ok) throw new Error(`download ${pdl.status}`);
+            await writeFile(raw480, Buffer.from(await pdl.arrayBuffer()));
+            const pv = await fitSecondRender(raw480, "preview");
+            const pkey = `${job.user_id}/${job.id}/${job.lease_token}/preview.mp4`;
+            const put = await sb.storage.from("studio-outputs").upload(pkey, await readFile(pv), { contentType: "video/mp4", upsert: true });
+            if (put.error) throw put.error;
+            await stamp("preview", { preview_key: pkey, note: "Your video is ready to watch; enhancing to 1080p" });
+          } catch (e: any) { if (e instanceof RecastError && e.code === "lease_lost") throw e; log(`[recast] preview skipped ${JSON.stringify({ job: job.id, detail: scrubText(e?.message ?? e, 160) })}`); }
+        }
         // 2. the upscale to 1080p. Best effort: the render is paid for and already the right picture, so if the upscale
         // cannot be done the 480p render is delivered (never a refund for a video we have) and the log says so.
         try {
@@ -917,9 +974,9 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
           if (!up?.request_id) {
             const sub = await submitUpscale(deps, rendered.videoUrl);
             up = { ...sub, submitted_at: new Date(now()).toISOString() };
-            await renew(sb, job, { fal_up: up, note: "Sharpening your video" });
+            await stamp("upscale_submitted", { fal_up: up, note: job.progress?.preview_key ? "Your video is ready to watch; enhancing to 1080p" : "Sharpening your video" });
           }
-          const sharp = await until(up, "Sharpening your video");
+          const sharp = await until(up, job.progress?.preview_key ? "Your video is ready to watch; enhancing to 1080p" : "Sharpening your video", "upscale");
           await book(Number(fr.upscale_usd) || 0, `${tool} upscale`, `fal:${up.request_id}`, { upscaled: true });
           if (sharp.videoUrl) return delivered(sharp.videoUrl, sharp.raw);
           throw new RecastError("recast_bad_output", "upscale completed without a video url");
@@ -966,7 +1023,7 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
           const video = await sb.storage.from("studio-outputs").createSignedUrl(inputKey, 7200);
           if (video.error || !video.data) throw video.error ?? new RecastError("source_missing");
           videoUrl = video.data.signedUrl;
-          await renew(sb, job, { note: "Sending your video to the renderer", input_key: inputKey, ...(hold ? { render_pad: hold } : {}) });
+          await stamp("prepared", { note: "Sending your video to the renderer", input_key: inputKey, ...(hold ? { render_pad: hold } : {}) });
         } else await renew(sb, job, { done: 0, total: 1, note: "Sending the clip to the renderer" });
         // 2b'. The direct route decided in 1b. The second renderer failing (down, refused, timed out) is not the person's
         // problem: the job is tried again on the usual path (Higgsfield Light, or the long path over 15 s or with cuts), and
@@ -980,6 +1037,7 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
           const sentSeconds = Math.ceil(Math.min(drivingUrl ? sourceSeconds || 15 : windowSeconds(job.options, MAX_SECONDS[model]), sourceSeconds || Infinity) - 1e-6);
           await renew(sb, job, { request_id: requestId, submitted_at: new Date(now()).toISOString(), note: "In the renderer's queue", ...holdSpend(requestId, sub.estimate_usd ?? sentSeconds * higgsfieldCostPerSecond(model, deps.env), sub.estimate_usd != null ? "estimate" : "table") });
           log(`[recast] submitted ${JSON.stringify({ job: job.id, tool, model, request: requestId })}`);
+          await stamp("render_submitted");
         }
       }
 
@@ -1065,22 +1123,7 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
         // The second renderer (Dec 17 2026): its picture is cut to exactly the stretch that was picked (the input was padded
         // so nothing is missing), and the person's own sound goes under it, not the renderer's copy, which it cuts to its
         // own 4n+1 frames. A render still short holds its last frame for the missing frames (never stretched: no drift).
-        const want = Math.min(capSent, sourceSeconds > 0 ? sourceSeconds : Infinity);
-        const tracks = await (deps.probeTracks ?? probeTracks)(raw).catch(() => null);
-        const got = tracks?.v_seconds ?? await (deps.probeSeconds ?? probeSeconds)(raw);
-        const sent = Number.isFinite(want) && want > 0 ? want : got;
-        log(`[recast] render ${JSON.stringify({ job: job.id, engine: "second", sent, ...(tracks ?? {}), short: got < sent - 0.5 / 24 })}`);
-        const picture = join(dir, "raw-fit.mp4");
-        if (got < sent - 0.5 / 24) await (deps.pad ?? padClip)(raw, picture, sent); else await (deps.fit ?? fitClip)(raw, picture, sent);
-        if (!original) {
-          original = join(dir, "original.mp4");
-          const src = await sb.storage.from("studio-uploads").download(sourceKey!);
-          if (src.error || !src.data) throw src.error ?? new RecastError("source_missing");
-          await writeFile(original, Buffer.from(await src.data.arrayBuffer()));
-        }
-        const out = join(dir, "out.mp4");
-        await (deps.mux ?? muxAudio)(picture, original, out, sent);
-        final = out;
+        final = await fitSecondRender(raw, "final");
       } else if (model === "light") {
         // Light carries the person's own sound but pads the render up to a whole second with silent, moving frames:
         // cut it back to what was sent (REMAKE_DRIFT.md, Dec 15 2026). Unknown source length: leave it as it came.
@@ -1261,6 +1304,7 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
     const pieceCount = Array.isArray(job.progress?.pieces) ? job.progress.pieces.length : 1;
     const castCount = Array.isArray(job.options?.cast) ? job.options.cast.length : 1;
     const outputs = [{ index: 1, key, poster_key: up2.error ? undefined : key.replace(/\.mp4$/, ".jpg"), bytes: video.length, duration: Math.round(seconds * 1000) / 1000, model, tool, engine, request_id: requestId, audio: model === "full" || engine === "seedance" || job.progress?.renderer === "second" ? "muxed_from_source" : "native", input_key: job.progress?.input_key ?? null, ...(job.progress?.renderer === "second" ? { renderer: "second", request_id: job.progress?.fal?.request_id ?? null } : {}), ...(castCount > 1 ? { cast: castCount } : {}), ...(engine === "seedance" ? { piece_engine: job.progress?.piece_engine ?? "seedance" } : {}), ...(engine === "seedance" && pieceCount > 1 ? { pieces: pieceCount, note: `Rendered in ${pieceCount} pieces at the camera changes and joined` } : {}), ...(cutAt ? { cut_at: cutAt, note: `Cut at the first shot change (${cutAt} s): the renderer takes one continuous shot` } : {}) }];
+    await stamp("finished");
     try {
       const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: charged });
       if (done.error) throw done.error;

@@ -464,3 +464,27 @@ test("eligibility (V2): decided again right before sending; an approval revoked 
   const sb3 = fakeSb(job3, { seconds: 12, approvals: [{ asset_id: PHOTO, object_key: `${ANN}/${PHOTO}.jpg`, sha256: "abc", bytes: 1000, revoked_at: null }] });
   assert.equal(await runRecastJob(sb3, deps(w3.fetchFn, DIRECT, 12), job3), "done"); assert.equal(falSubmits(w3), 1); assert.equal(hfSubmits(w3), 0);
 });
+
+test("early preview: the 480p render, fitted and under the person's sound, stored before the upscale; the final is the download; off by default", async () => {
+  const { writeFile: wf } = await import("node:fs/promises");
+  const w = world(HF_DONE), job: any = lightJob(), sb = fakeSb(job, { seconds: 12 });
+  const muxes: any[] = [];
+  const d = { ...deps(w.fetchFn, { ...DIRECT, STUDIO_EARLY_PREVIEW: "on" }, 12), mux: async (r: string, _s: string, t: string, secs?: number) => { muxes.push([r.split("/").pop(), secs]); await wf(t, "muxed"); } };
+  assert.equal(await runRecastJob(sb, d, job), "done");
+  assert.ok(sb.uploads.some((u: any) => /\/preview\.mp4$/.test(u.key)), "the preview is stored");
+  assert.deepEqual(muxes, [["preview-fit.mp4", 12], ["final-fit.mp4", 12]], "the preview and the final: the same length, the same sound");
+  const renews = sb.calls.filter((c: any) => c.name === "studio_renew").map((c: any) => c.args.p_progress);
+  const iPreview = renews.findIndex((p: any) => p.preview_key), iUpscale = renews.findIndex((p: any) => p.fal_up);
+  assert.ok(iPreview >= 0 && iPreview < iUpscale, "watchable before the upscale is even sent");
+  assert.match(renews[iPreview].note, /ready to watch; enhancing to 1080p/);
+  assert.ok(renews.slice(0, iPreview).every((p: any) => !p.preview_key), "no preview before the render is in");
+  assert.equal(outputsOf(sb).key.split("/").pop(), "1.mp4", "the download is the final file, never the preview");
+  const stages = lastProgress(sb).stages;
+  for (const s of ["prepared", "render_submitted", "render_done", "preview", "upscale_submitted", "upscale_done", "finished"]) assert.ok(stages[s], s);
+  const order = ["prepared", "render_submitted", "render_done", "preview", "upscale_submitted", "upscale_done", "finished"].map((s) => Date.parse(stages[s]));
+  assert.ok(order.every((t, i) => i === 0 || t >= order[i - 1]), "stages in order");
+  // off by default: no preview, the stage times are kept anyway
+  const w2 = world(HF_DONE), job2 = lightJob(), sb2 = fakeSb(job2, { seconds: 12 });
+  assert.equal(await runRecastJob(sb2, deps(w2.fetchFn, DIRECT, 12), job2), "done");
+  assert.ok(!sb2.uploads.some((u: any) => /preview\.mp4$/.test(u.key))); assert.ok(lastProgress(sb2).stages.finished && !lastProgress(sb2).stages.preview);
+});
