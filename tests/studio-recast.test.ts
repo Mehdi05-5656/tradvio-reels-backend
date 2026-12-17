@@ -909,7 +909,7 @@ test("Trendjack: a shot the swap missed is made again on its own, at our cost, a
 
 test("only the picked person changes: empty shots kept as filmed (never sent, or put back), doubtful shots checked, no target = no render (incident 2026-12-17)", async () => {
   const LIGHT = `${HF_BASE}/${endpointFor("swap", "light")}`;
-  const run = async (options: any, presence: any, verify: any = null) => {
+  const run = async (options: any, presence: any, verify: any = null, switchOn = "on") => {
     const calls: any[] = [];
     const fetchFn: any = async (url: string, init: any = {}) => {
       calls.push({ url, method: init.method ?? "GET", headers: init.headers, body: init.body ? JSON.parse(init.body) : undefined });
@@ -925,6 +925,7 @@ test("only the picked person changes: empty shots kept as filmed (never sent, or
     const people = [{ index: 1, label: "black vest, glasses", key: "k1" }, { index: 2, label: "gray striped tee", key: "k2" }];
     const sb = fakeSb(job(), { assets: [{ id: ASSET, user_id: ANN, kind: "video", status: "ready", object_key: `${ANN}/${ASSET}.mp4`, probe: { duration: 43.5, people, people_v: 4 }, name: "two-people.mp4" }] });
     const d = deps(fetchFn, {
+      env: { ...ENV, STUDIO_PRESENCE: switchOn },
       sceneCuts: async () => [6.9, 7.37, 9.7, 22.1],
       prescale: async (_s: string, t: string, max?: number, start?: number) => { prescales.push([start ?? 0, max, t.split("/").pop()]); await wf(t, "piece"); },
       pad: async (_s: string, t: string) => { await wf(t, "padded"); },
@@ -959,6 +960,9 @@ test("only the picked person changes: empty shots kept as filmed (never sent, or
   // the check cannot run: nothing sent, the job is tried again later
   const c = await run({ targets: ["gray striped tee"] }, new Error("model down"));
   assert.equal(c.out, "requeued"); assert.equal(c.submits.length, 0); assert.equal(c.fail.p_reason, "target_check_unavailable"); assert.equal(c.fail.p_retry, true);
+  // the switch off (or this account not on its list): exactly as before the check existed
+  const off = await run({ targets: ["gray striped tee"] }, { keep: [0] }, null, "someone-else");
+  assert.equal(off.looked.length, 0); assert.equal(off.submits.filter((k: string) => /:\d+$/.test(k)).length, 6);
   // nobody picked (one character for whoever is there): nothing looked at, every part rendered
   const e = await run({}, { keep: [0] });
   assert.equal(e.looked.length, 0); assert.equal(e.submits.filter((k: string) => /:\d+$/.test(k)).length, 6); assert.equal(e.kept.length, 0);

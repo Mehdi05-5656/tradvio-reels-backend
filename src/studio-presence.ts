@@ -53,6 +53,15 @@ export function selection(options: any, probe: any): Selection | null {
   return null;
 }
 
+/** The switch (STUDIO_PRESENCE): "on" for every job, "off" (or unset) for none, or a comma list of account ids (the owner's
+ *  live test before it opens to everyone). Off: the long path behaves as it did before this check existed. */
+export function presenceOn(env: Record<string, string | undefined>, userId: string | null | undefined): boolean {
+  const v = String(env.STUDIO_PRESENCE ?? "").trim().toLowerCase();
+  if (v === "on") return true;
+  if (!v || v === "off") return false;
+  return !!userId && v.split(",").map((x) => x.trim()).includes(String(userId).toLowerCase());
+}
+
 const r2 = (n: number) => Math.round(n * 100) / 100;
 /** The camera shots inside the window, from the cuts the plan used. */
 export function shotsOf(window: number, cuts: number[]): Shot[] {

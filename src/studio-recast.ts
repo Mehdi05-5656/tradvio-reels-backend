@@ -3,7 +3,7 @@
 // original sound back (the full model returns silent video), stores the result in studio-outputs and
 // charges the exact seconds. Runs inside the web service as a timer loop, like the intake loop: Higgsfield
 // does the heavy work, we only wait. Nothing here is reachable from HTTP.
-import { piecePresence, selection, shotsOf, verifyShots, type PresenceDeps } from "./studio-presence.js";
+import { piecePresence, presenceOn, selection, shotsOf, verifyShots, type PresenceDeps } from "./studio-presence.js";
 import { scrubText } from "./scrub-text.js";
 import { recordCost, withCostRun } from "./studio-costs.js";
 import { studioFail } from "./studio-fail.js";
@@ -621,7 +621,7 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
       // inside rendered parts are put back from the source after the render; doubtful shots are checked after it. No
       // picked person confirmed anywhere: nothing is rendered and every credit goes back. A check that cannot run is tried
       // again later (the job is requeued); it never means "render everything". Decided once, kept on the job.
-      const sel = selection(job.options, assetRow?.probe);
+      const sel = presenceOn(deps.env ?? process.env, job.user_id) ? selection(job.options, assetRow?.probe) : null;
       let presence: any = job.progress?.presence ?? null;
       if (sel && presence == null && pieces.every((p) => !p.request_id)) {
         const cutsNow = planCuts ?? await (deps.sceneCuts ?? sceneCuts)(original!, lightWindow).catch(() => [] as number[]);

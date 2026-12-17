@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import "../src/studio-recast.js"; // the same load order as the server (studio-clips sits in an import cycle)
-import { selection, shotsOf, stillPlan, decide, piecePresence, verifyShots, PresenceUnavailable, PRESENCE_PROMPT, SECOND_LOOK, type ShotAnswer } from "../src/studio-presence.js";
+import { presenceOn, selection, shotsOf, stillPlan, decide, piecePresence, verifyShots, PresenceUnavailable, PRESENCE_PROMPT, SECOND_LOOK, type ShotAnswer } from "../src/studio-presence.js";
 
 const PEOPLE = [{ index: 1, label: "black vest, glasses, white shirt", key: "u/assets/a/people/1.jpg" }, { index: 2, label: "gray striped tee, short dark hair", key: "u/assets/a/people/2.jpg" }];
 const GRAY = "gray striped tee, short dark hair";
@@ -93,4 +93,9 @@ test("after the render: a doubtful shot goes back as filmed unless confirmed ok;
   const v2 = await verifyShots(sb, { env: { ANTHROPIC_API_KEY: "k" }, fetch: f.fetchFn, still: stillFn([]), log: () => undefined }, { id: "j", user_id: "u" }, "out.mp4", "src.mp4", shots, sel);
   assert.deepEqual(v2.restore, shots); assert.equal(v2.answers[0].result, "check_failed");
   assert.deepEqual((await verifyShots(sb, {}, { id: "j", user_id: "u" }, "o", "s", [], sel)).restore, []);
+});
+
+test("the switch: on, off (the default), or a list of accounts", () => {
+  assert.equal(presenceOn({}, "u1"), false); assert.equal(presenceOn({ STUDIO_PRESENCE: "off" }, "u1"), false); assert.equal(presenceOn({ STUDIO_PRESENCE: "on" }, "u1"), true);
+  assert.equal(presenceOn({ STUDIO_PRESENCE: "AAA, u1" }, "u1"), true); assert.equal(presenceOn({ STUDIO_PRESENCE: "aaa" }, "u1"), false); assert.equal(presenceOn({ STUDIO_PRESENCE: "aaa" }, null), false);
 });
