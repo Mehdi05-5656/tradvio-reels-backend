@@ -30,8 +30,8 @@ test("routing report: renderer, reason, success, render time, measured vs estima
 test("the prompt screen (E3): a made-up person passes, a named real person fails, no answer keeps nothing", async () => {
   const reply = (obj: any, status = 200) => async () => ({ ok: status === 200, status, json: async () => ({ model: "claude-haiku-5-5", usage: {}, content: [{ type: "text", text: JSON.stringify(obj) }] }), text: async () => "err" });
   const env = { ANTHROPIC_API_KEY: "a" };
-  assert.equal(await screenCharacterPrompt({ env, fetch: reply({ real_person: false, reason: "a made-up chef" }) as any, log: () => undefined }, "a cheerful chef in a white jacket"), "pass");
-  assert.equal(await screenCharacterPrompt({ env, fetch: reply({ real_person: true, reason: "names a real person" }) as any, log: () => undefined }, "Taylor Swift on stage"), "fail");
+  assert.deepEqual(await screenCharacterPrompt({ env, fetch: reply({ real_person: false, reason: "a made-up chef" }) as any, log: () => undefined }, "a cheerful chef in a white jacket"), { verdict: "pass", reason: "a made-up chef" });
+  assert.deepEqual(await screenCharacterPrompt({ env, fetch: reply({ real_person: true, reason: "names a real person" }) as any, log: () => undefined }, "Taylor Swift on stage"), { verdict: "fail", reason: "names a real person" });
   assert.equal(await screenCharacterPrompt({ env, fetch: reply({}, 500) as any, log: () => undefined }, "a chef"), null);
   assert.equal(await screenCharacterPrompt({ env: {}, fetch: reply({ real_person: false, reason: "" }) as any, log: () => undefined }, "a chef"), null, "no key: nothing kept");
 });

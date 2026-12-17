@@ -151,7 +151,7 @@ export async function runCharacterJob(sb: SupabaseClient, deps: CharacterDeps, j
     if (!urls.length) throw new RecastError("recast_bad_output", "completed without an image url");
     const costs = studioCosts(deps.env ?? process.env, PLANS);
     const outputs: any[] = [];
-    let screened: "pass" | "fail" | null | undefined;
+    let screened: { verdict: "pass" | "fail"; reason: string } | null | undefined;
     const base = `Character: ${String(job.options?.prompt ?? "").trim().slice(0, 60) || "untitled"}`;
     for (const [i, url] of urls.entries()) {
       const dl = await (deps.fetch ?? fetch)(url, { signal: AbortSignal.timeout(120_000) });
@@ -174,7 +174,7 @@ export async function runCharacterJob(sb: SupabaseClient, deps: CharacterDeps, j
       // record means the picture is simply looked at when it is first used. Never fails the character.
       if (typeof job.options?.photo_asset_id !== "string") {
         screened ??= await screenCharacterPrompt(deps as any, String(job.options?.prompt ?? ""), job.user_id).catch(() => null);
-        if (screened) await keepVerdict(sb, { asset_id: assetId, user_id: job.user_id, sig: fileSig({ object_key: key, sha256: null, bytes: bytes.length }), check_version: PROMPT_SCREEN_VERSION, kind: screened === "pass" ? "text_made_pass" : "text_made_fail" });
+        if (screened) await keepVerdict(sb, { asset_id: assetId, user_id: job.user_id, sig: fileSig({ object_key: key, sha256: null, bytes: bytes.length }), check_version: PROMPT_SCREEN_VERSION, kind: screened.verdict === "pass" ? "text_made_pass" : "text_made_fail", reason: screened.reason });
       }
       // A copy in studio-outputs is what the job panel shows and signs, like every other tool's output.
       const outKey = `${job.user_id}/${job.id}/${job.lease_token}/${i + 1}.${ext}`;

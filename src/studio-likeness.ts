@@ -107,14 +107,15 @@ team's star, a company's founder); "looks like", "as", "in the style of" a real 
 person. false: made-up people, generic types and roles ("a chef", "a tall man with a beard"), fictional characters' own
 names. When unsure, answer true. One-line reason.
 Description: `;
-/** E3 at creation: a character drawn from words only. null when the screen could not run (nothing is kept; E4 decides later). */
-export async function screenCharacterPrompt(deps: Deps, prompt: string, userId?: string): Promise<"pass" | "fail" | null> {
+/** E3 at creation: a character drawn from words only, with the screen's own one-line reason (kept on the verdict for the
+ *  routing report). null when the screen could not run (nothing is kept; E4 decides later). */
+export async function screenCharacterPrompt(deps: Deps, prompt: string, userId?: string): Promise<{ verdict: "pass" | "fail"; reason: string } | null> {
   const env = deps.env ?? process.env;
   try {
     const out = await claudeJson(deps as any, { model: env.STUDIO_SWAP_FAL_CHECK_MODEL || "claude-haiku-5-5", max_tokens: 200,
       output_config: { effort: "low", format: { type: "json_schema", schema: SCREEN_SCHEMA } },
       messages: [{ role: "user", content: [{ type: "text", text: SCREEN_PROMPT + JSON.stringify(String(prompt).slice(0, 1500)) }] }] }, "character_prompt_screen", userId);
-    return typeof out?.real_person === "boolean" ? (out.real_person ? "fail" : "pass") : null;
+    return typeof out?.real_person === "boolean" ? { verdict: out.real_person ? "fail" : "pass", reason: String(out?.reason ?? "").trim().slice(0, 200) } : null;
   } catch { return null; }
 }
 
