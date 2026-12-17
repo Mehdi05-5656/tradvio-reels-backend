@@ -17,11 +17,18 @@ test("who was picked: page targets, a labelled cast, or a Trendjack template nam
   assert.equal(selection({}, { trendjack: "couchdog" }), null, "a one-person template");
 });
 
-test("stills per part: three, two in a short part, fewer when there are many parts; never at the very edges", () => {
-  assert.deepEqual(partTimes([{ start: 0, end: 6 }, { start: 6, end: 8 }]), [[0.9, 3, 5.1], [6.5, 7.5]]);
-  const many = Array.from({ length: 12 }, (_, i) => ({ start: i * 5, end: i * 5 + 5 }));
-  assert.equal(partTimes(many).flat().length, 24, "12 parts x 2 stills");
-  assert.equal(partTimes(Array.from({ length: 31 }, (_, i) => ({ start: i, end: i + 1 }))).flat().length, 31);
+test("stills per part: every camera shot inside a part is looked at; a part with an unseen shot is never kept", () => {
+  assert.deepEqual(partTimes([{ start: 0, end: 6 }, { start: 6, end: 8 }]).times, [[0.9, 3, 5.1], [7]], "one shot each: three moments in a 6 s shot, one in a 2 s shot");
+  // the Closer clip: one 15 s part with 14 cuts: every shot gets a still (three spread over the part missed the named man)
+  const closer = [1.37, 2.63, 3.43, 3.5, 4.7, 6.5, 7.23, 8.23, 9.13, 9.7, 11.13, 12.1, 13.27, 14.23];
+  const c = partTimes([{ start: 0, end: 15.04 }], closer);
+  assert.equal(c.times[0].length, 15, "15 shots, a still in each"); assert.deepEqual(c.complete, [true]);
+  assert.ok(c.times[0].every((t, i, all) => i === 0 || t > all[i - 1]));
+  // more shots than the budget: the longest are looked at, and the part is marked incomplete
+  const many = Array.from({ length: 49 }, (_, i) => i + 1);
+  const m = partTimes([{ start: 0, end: 50 }], many, 36);
+  assert.equal(m.times[0].length, 36); assert.deepEqual(m.complete, [false]);
+  assert.deepEqual(keepPlan([{ part: 1, present: "no", why: "" }, { part: 2, present: "yes", why: "" }], 2, [false, true]), [], "an incompletely seen part is rendered even on a no");
 });
 
 test("parts kept as filmed: only a clear no; unsure is rendered; all no means the person was not found: render everything", () => {
@@ -43,9 +50,9 @@ test("the presence call: the picked person's face crop, every part's stills, one
   const pr = await piecePresence(sb, { env: { ANTHROPIC_API_KEY: "k" }, fetch: fetchFn, still, log: () => undefined }, { id: "j", user_id: "u" }, "v.mp4", [{ start: 0, end: 6.05 }, { start: 6.05, end: 9.07 }, { start: 9.07, end: 12.1 }], sel);
   assert.deepEqual(pr.parts.map((p) => p.present), ["yes", "no", "unsure"], "part 3 was not answered: rendered");
   assert.deepEqual(pr.keep, [1]); assert.deepEqual(pr.selected, ["gray striped tee, short dark hair"]);
-  assert.equal(stills.length, 9, "three stills a part");
+  assert.equal(stills.length, 7, "3 stills in the 6.05 s part, 2 in each 3 s part");
   const b = bodies[0]; assert.equal(b.model, "claude-sonnet-5-5"); assert.equal(b.system, PRESENCE_PROMPT);
   const c = b.messages[0].content; assert.match(c[0].text, /Picked person A: gray striped tee/); assert.equal(c[1].type, "image", "the face crop follows its label");
-  assert.equal(c.filter((x: any) => x.type === "image").length, 10, "one crop and nine stills");
+  assert.equal(c.filter((x: any) => x.type === "image").length, 8, "one crop and seven stills");
   assert.ok(c.some((x: any) => /^Part 2 \(6\.0-9\.1 s\)/.test(x.text ?? "")));
 });

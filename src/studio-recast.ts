@@ -73,7 +73,7 @@ export type RecastDeps = {
   pad?: (source: string, target: string, seconds: number) => Promise<void>;
   trim?: (source: string, target: string, seconds: number) => Promise<void>;
   /** Which long-path parts show a picked person (studio-presence.ts; a vision call in production, tests inject one). */
-  presence?: (sb: SupabaseClient, deps: PresenceDeps, job: { id: string; user_id: string }, video: string, pieces: Array<{ start: number; end: number }>, sel: ReturnType<typeof selection> & {}) => Promise<any>;
+  presence?: (sb: SupabaseClient, deps: PresenceDeps, job: { id: string; user_id: string }, video: string, pieces: Array<{ start: number; end: number }>, sel: ReturnType<typeof selection> & {}, cuts?: number[]) => Promise<any>;
   /** How much the picture changes frame to frame, as [seconds, score] (ffmpeg's scene score; tests inject one). */
   motion?: (path: string, within: number) => Promise<Array<[number, number]>>;
   /** One still from a video at `at` seconds (the character reference taken from the first finished piece). */
@@ -589,9 +589,11 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
       if (!original) { original = join(dir, "original.mp4"); const src = await sb.storage.from("studio-uploads").download(sourceKey!); if (src.error || !src.data) throw src.error ?? new RecastError("source_missing"); await writeFile(original, Buffer.from(await src.data.arrayBuffer())); }
       type Piece = { start: number; end: number; blend?: number; request_id: string | null; input_key: string | null; engine?: "light" | "seedance"; keep?: boolean };
       let pieces: Piece[] = Array.isArray(job.progress?.pieces) ? job.progress.pieces : [];
+      let planCuts: number[] | null = null; // the camera cuts the plan used (the presence check looks at every shot)
       if (!pieces.length) {
         // the plan is stored before anything is sent, so a restart sends only what is still missing
         const cuts = await (deps.sceneCuts ?? sceneCuts)(original, lightWindow).catch(() => [] as number[]);
+        planCuts = cuts;
         // remembered on the clip, so a run again is quoted from its real plan (best effort: never stops the render)
         if (job.asset_id) try { const ap = await sb.from("studio_assets").select("probe").eq("id", job.asset_id).eq("user_id", job.user_id).maybeSingle(); if (ap.data && !Array.isArray(ap.data.probe?.cuts)) await sb.from("studio_assets").update({ probe: { ...(ap.data.probe ?? {}), cuts, cuts_at: new Date().toISOString() } }).eq("id", job.asset_id).eq("user_id", job.user_id); } catch { /* the quote falls back to the per-second price */ }
         const motion = await (deps.motion ?? motionScores)(original, lightWindow).catch(() => [] as Array<[number, number]>);
@@ -618,7 +620,7 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
       const sel = selection(job.options, assetRow?.probe);
       if (sel && pieces.length > 1 && job.progress?.presence == null && pieces.every((p) => !p.request_id)) {
         let presence: any;
-        try { presence = await (deps.presence ?? piecePresence)(sb, deps, job, original!, pieces, sel); }
+        try { presence = await (deps.presence ?? piecePresence)(sb, deps, job, original!, pieces, sel, planCuts ?? []); }
         catch (e: any) { presence = { v: PRESENCE_VERSION, failed: scrubText(e?.message ?? e, 120), keep: [] }; }
         const keep: number[] = Array.isArray(presence?.keep) ? presence.keep : [];
         pieces = pieces.map((p, i) => (keep.includes(i) ? { ...p, keep: true } : p));

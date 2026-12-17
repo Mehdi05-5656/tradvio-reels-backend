@@ -40,21 +40,41 @@ export function selection(options: any, probe: any): Selection | null {
   return null;
 }
 
-/** When to look inside a part: two moments in a short part, three in a longer one, away from its edges (a cut's first
- *  frames can still show the shot before). Fewer per part when a clip has many parts, so one call stays small. */
-export function partTimes(pieces: Array<{ start: number; end: number }>, maxStills = 30): number[][] {
-  const per = pieces.length * 3 <= maxStills ? 3 : pieces.length * 2 <= maxStills ? 2 : 1;
-  return pieces.map((p) => {
-    const len = p.end - p.start, n = len < 3 ? Math.min(per, 2) : per;
-    const fr = n === 1 ? [0.5] : n === 2 ? [0.25, 0.75] : [0.15, 0.5, 0.85];
-    return fr.map((f) => Math.round((p.start + len * f) * 100) / 100);
+/** When to look inside a part: every camera shot in it at least once (a part on the Seedance plan can hold many shots;
+ *  three stills spread over a 14-cut part missed the named man entirely on the Closer clip, Dec 17 2026), two or three
+ *  moments in a longer shot, away from the cut's own frames. When there are more shots than `maxStills`, the longest
+ *  shots are looked at and a part with any shot left unseen is marked incomplete: it is never kept as filmed. */
+export function partTimes(pieces: Array<{ start: number; end: number }>, cuts: number[] = [], maxStills = 36): { times: number[][]; complete: boolean[] } {
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  const shots = pieces.map((p) => {
+    const inner = [...new Set(cuts.map(r2))].filter((c) => c > p.start + 0.05 && c < p.end - 0.05).sort((a, b) => a - b);
+    const b = [p.start, ...inner, p.end];
+    return b.slice(0, -1).map((s, k) => ({ s, e: b[k + 1] }));
   });
+  const all = shots.flat().length;
+  const per = (len: number) => (len < 2.5 ? 1 : len < 6 ? 2 : 3);
+  let budget = shots.flat().reduce((n, x) => n + per(x.e - x.s), 0) <= maxStills ? "full" : all <= maxStills ? "one" : "longest";
+  const longest = new Set(shots.flat().sort((a, b) => (b.e - b.s) - (a.e - a.s)).slice(0, maxStills).map((x) => `${x.s}`));
+  const times: number[][] = [], complete: boolean[] = [];
+  for (const list of shots) {
+    const t: number[] = []; let seenAll = true;
+    for (const x of list) {
+      const len = x.e - x.s;
+      if (budget === "longest" && !longest.has(`${x.s}`)) { seenAll = false; continue; }
+      const n = budget === "full" ? per(len) : 1;
+      const fr = n === 1 ? [0.5] : n === 2 ? [0.3, 0.7] : [0.15, 0.5, 0.85];
+      for (const f of fr) t.push(r2(x.s + len * f));
+    }
+    if (!t.length) { const p = list[0]; t.push(r2((p.s + list[list.length - 1].e) / 2)); seenAll = false; }
+    times.push(t); complete.push(seenAll);
+  }
+  return { times, complete };
 }
 
 /** The parts to keep as filmed: only a clear "no". If every part came back "no" (the picked person was not found at
  *  all), nothing is kept: the job renders as before rather than deliver an unchanged video. */
-export function keepPlan(parts: PartAnswer[], count: number): number[] {
-  const no = parts.filter((p) => p.present === "no" && p.part >= 1 && p.part <= count).map((p) => p.part - 1);
+export function keepPlan(parts: PartAnswer[], count: number, complete?: boolean[]): number[] {
+  const no = parts.filter((p) => p.present === "no" && p.part >= 1 && p.part <= count && complete?.[p.part - 1] !== false).map((p) => p.part - 1);
   const keep = [...new Set(no)].sort((a, b) => a - b);
   return keep.length >= count ? [] : keep;
 }
@@ -87,7 +107,7 @@ const jpeg = (b: Buffer) => ({ type: "image", source: { type: "base64", media_ty
 
 /** One call: which parts show a picked person. Throws when the check cannot run (the caller renders everything then). */
 export async function piecePresence(sb: SupabaseClient, deps: PresenceDeps, job: { id: string; user_id: string }, video: string,
-  pieces: Array<{ start: number; end: number }>, sel: Selection): Promise<Presence> {
+  pieces: Array<{ start: number; end: number }>, sel: Selection, cuts: number[] = []): Promise<Presence> {
   const env = deps.env ?? process.env;
   const dir = await mkdtemp(join(tmpdir(), "studio-presence-"));
   try {
@@ -99,7 +119,7 @@ export async function piecePresence(sb: SupabaseClient, deps: PresenceDeps, job:
       content.push({ type: "text", text: `Picked person ${name}: ${p.label}${crop ? " (face crop below)" : ""}` });
       if (crop) content.push(jpeg(crop));
     }
-    const times = partTimes(pieces);
+    const { times, complete } = partTimes(pieces, cuts);
     for (const [i, ts] of times.entries()) {
       content.push({ type: "text", text: `Part ${i + 1} (${pieces[i].start.toFixed(1)}-${pieces[i].end.toFixed(1)} s):` });
       for (const [k, t] of ts.entries()) { const f = join(dir, `p${i + 1}-${k + 1}.jpg`); await (deps.still ?? smallStill)(video, t, f); content.push(jpeg(await readFile(f))); }
@@ -114,7 +134,7 @@ export async function piecePresence(sb: SupabaseClient, deps: PresenceDeps, job:
     // a part the answer left out is rendered (as before)
     for (let i = 1; i <= pieces.length; i++) if (!parts.some((x) => x.part === i)) parts.push({ part: i, present: "unsure", why: "not answered" });
     parts.sort((a, b) => a.part - b.part);
-    const keep = keepPlan(parts, pieces.length);
+    const keep = keepPlan(parts, pieces.length, complete);
     const allNo = parts.filter((x) => x.part <= pieces.length).every((x) => x.present === "no");
     return { v: PRESENCE_VERSION, selected: sel.selected.map((s) => s.label), parts: parts.filter((x) => x.part >= 1 && x.part <= pieces.length), keep, ...(allNo ? { note: "picked person found in no part: every part rendered" } : {}) };
   } finally { await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
