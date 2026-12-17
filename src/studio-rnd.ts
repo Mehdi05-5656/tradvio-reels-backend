@@ -23,14 +23,16 @@ export type Grain = "week" | "2week" | "month";
 export type RndRow = { spent_at: string; provider: string; product?: string | null; source?: string | null; tool?: string | null; writer?: string | null; usd: number | string; user_id?: string | null; job_id?: string | null };
 export type RndBill = { id: string; vendor: string; label: string; usd: number | string; cadence: "monthly" | "once"; starts_on: string; ends_on: string | null; note: string | null };
 
-/** Fixed colour slots, in order (colour follows the vendor, never its rank). Anything else, or under 3 % of the total,
- *  is "Other". */
+/** Fixed colour slots, in order (colour follows the vendor, never its rank). The first four always keep their colour;
+ *  the rest do at 3 % of the total or more; anything else is "Other". */
 export const VENDORS: Array<{ key: string; label: string }> = [
   { key: "anthropic", label: "Claude (Anthropic)" }, { key: "higgsfield", label: "Higgsfield" }, { key: "fal", label: "fal.ai" },
   { key: "elevenlabs", label: "ElevenLabs" }, { key: "aws", label: "AWS Lambda renders" }, { key: "render", label: "Render worker time" },
   { key: "youtube_proxy", label: "YouTube proxy (IPRoyal)" },
 ];
 const NAMED = new Set(VENDORS.map((v) => v.key));
+/** The main AI vendors keep their own colour however small they are (owner, Dec 17 2026: fal "def should be here"). */
+const ALWAYS = new Set(["anthropic", "higgsfield", "fal", "elevenlabs"]);
 const ALIAS: Record<string, string> = { elevenlabs_scribe: "elevenlabs", claude: "anthropic", iproyal: "youtube_proxy", lambda: "aws", "fal.ai": "fal", falai: "fal" };
 export const vendorKey = (p: string | null | undefined) => { const k = String(p ?? "unknown").trim().toLowerCase(); return ALIAS[k] ?? k; };
 const OTHER_NAMES: Record<string, string> = { zernio: "Zernio", groq_whisper: "Groq Whisper", modal: "Modal", scrapecreators: "ScrapeCreators", monid: "Monid", openai: "OpenAI", kling: "Kling", replicate: "Replicate", nvidia: "NVIDIA" };
@@ -150,7 +152,7 @@ export function buildRnd(rows: RndRow[], bills: RndBill[], o: { grain: Grain; to
   const tot: Split = {}, fc: Split = {}; for (const p of out) { for (const [k, v] of Object.entries(p.by)) add(tot, k, v); for (const [k, v] of Object.entries(p.forecast_by)) add(fc, k, v); }
   for (const k of Object.keys(fc)) if (!(k in tot)) tot[k] = 0;
   const grand = sum(tot);
-  const shown = VENDORS.filter((v) => (tot[v.key] ?? 0) > 0 && (tot[v.key] ?? 0) >= grand * 0.03).map((v) => v.key);
+  const shown = VENDORS.filter((v) => (tot[v.key] ?? 0) > 0 && (ALWAYS.has(v.key) || (tot[v.key] ?? 0) >= grand * 0.03)).map((v) => v.key);
   const other = Object.keys(tot).filter((k) => !shown.includes(k)).sort((a, b) => (tot[b] ?? 0) - (tot[a] ?? 0));
   const complete = out.filter((p) => p.kind === "past"), last = complete[complete.length - 1] ?? null, current = out.find((p) => p.kind === "current")!;
   const lastFour = complete.slice(-4);

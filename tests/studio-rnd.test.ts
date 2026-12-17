@@ -45,6 +45,7 @@ test("the view: history, the current period so far plus its rest, and the foreca
   for (let i = 1; i <= 28; i++) { const d = new Date(Date.UTC(2026, 11, 17 - i, 20)).toISOString(); rows.push(row({ spent_at: d, user_id: ME, usd: 2 })); rows.push(row({ spent_at: d, user_id: CUST, usd: 1 })); }
   rows.push(row({ spent_at: "2026-12-17T18:00:00Z", user_id: ME, provider: "higgsfield", usd: 10 })); // today
   rows.push(row({ spent_at: "2026-12-16T18:00:00Z", writer: "tiny-thread", provider: "monid", usd: 0.05 }));
+  rows.push(row({ spent_at: "2026-12-01T18:00:00Z", user_id: ME, provider: "elevenlabs_scribe", usd: 0.01 })); // tiny, but a main vendor
   const bills: RndBill[] = [{ id: "b", vendor: "anthropic", label: "Claude Max", usd: 31, cadence: "monthly", starts_on: "2026-12-01", ends_on: null, note: null }];
   const v = buildRnd(rows, bills, { grain: "week", today: "2026-12-17", internal, reruns });
   const cur = v.periods.find((p) => p.kind === "current")!;
@@ -56,12 +57,12 @@ test("the view: history, the current period so far plus its rest, and the foreca
   assert.equal(v.periods.filter((p) => p.kind === "forecast").length, 4);
   const next = v.periods.find((p) => p.kind === "forecast")!; assert.ok(Math.abs(next.forecast - (14 + 7 * 0.05 / 28 + 7)) < 0.01);
   // colours: fal, Higgsfield, Claude named; Monid (well under 3 %) goes to Other
-  assert.deepEqual(v.vendors.map((x) => x.key), ["anthropic", "higgsfield", "fal", "other"]);
+  assert.deepEqual(v.vendors.map((x) => x.key), ["anthropic", "higgsfield", "fal", "elevenlabs", "other"]);
   assert.equal(v.vendors.find((x) => x.key === "fal")!.slot, 3); // the colour follows the vendor, not its rank
   assert.equal(v.first_day, "2026-11-19");
   assert.ok(v.purposes.some((p) => p.what === "Tiny (lab test)"));
   // a customer's dollars never appear
-  assert.equal(v.totals.metered_all_time, 56 + 10 + 0.05);
+  assert.equal(v.totals.metered_all_time, 56 + 10 + 0.05 + 0.01);
 });
 
 test("bills are checked before they are saved", () => {
