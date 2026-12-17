@@ -906,3 +906,54 @@ test("Trendjack: a shot the swap missed is made again on its own, at our cost, a
   const many = await run({ checks: [0, 1, 2].map((i) => ({ at: [i * 2, i * 2 + 1], frames: [i * 60, i * 60 + 30], span: [i * 60, i * 60 + 30], score: 1, missed: true })) });
   assert.equal(many.submits.length, 3, "the swap and two redos");
 });
+
+test("only the picked person changes: parts without them are kept as filmed, never sent; the check failing or nobody picked renders every part (incident 2026-12-17)", async () => {
+  const LIGHT = `${HF_BASE}/${endpointFor("swap", "light")}`;
+  const run = async (options: any, presence: any) => {
+    const calls: any[] = [];
+    const fetchFn: any = async (url: string, init: any = {}) => {
+      calls.push({ url, method: init.method ?? "GET", headers: init.headers, body: init.body ? JSON.parse(init.body) : undefined });
+      const res = (status: number, body: any, raw = false) => ({ ok: status < 300, status, text: async () => (raw ? body : JSON.stringify(body)), arrayBuffer: async () => body });
+      if (init.method === "HEAD") return { ok: true, status: 200 };
+      if (url === LIGHT || url === `${HF_BASE}/${LONG_ENDPOINT}`) { const n = calls.filter((c) => c.method === "POST").length; return res(200, { status: "queued", request_id: `piece_${n}` }); }
+      const m = url.match(/\/requests\/(piece_\d+)\/status$/); if (m) return res(200, { status: "completed", video: { url: `https://cdn.example/${m[1]}.mp4` } });
+      if (url.startsWith("https://cdn.example/piece_")) return res(200, Buffer.from("video"), true);
+      throw new Error(`unexpected fetch ${url}`);
+    };
+    const { writeFile: wf } = await import("node:fs/promises");
+    const prescales: any[] = [], joined: any[] = [], fitted: number[] = [], looked: any[] = [], logs: string[] = [];
+    const people = [{ index: 1, label: "black vest, glasses", key: "k1" }, { index: 2, label: "gray striped tee", key: "k2" }];
+    const sb = fakeSb(job(), { assets: [{ id: ASSET, user_id: ANN, kind: "video", status: "ready", object_key: `${ANN}/${ASSET}.mp4`, probe: { duration: 43.5, people, people_v: 4 }, name: "two-people.mp4" }] });
+    const d = deps(fetchFn, {
+      sceneCuts: async () => [6.9, 7.37, 9.7, 22.1],
+      prescale: async (_s: string, t: string, max?: number, start?: number) => { prescales.push([start ?? 0, max, t.split("/").pop()]); await wf(t, "piece"); },
+      pad: async (_s: string, t: string) => { await wf(t, "padded"); },
+      fit: async (_s: string, t: string, secs: number) => { fitted.push(secs); await wf(t, "fitted"); },
+      join: async (files: string[], blends: number[], t: string) => { joined.push(files.map((f) => f.split("/").pop())); await wf(t, "joined"); },
+      mux: async (_r: string, _s: string, t: string) => { await wf(t, "final"); },
+      probeSeconds: async () => 43.4, probeTracks: async () => null, log: (l: string) => logs.push(l),
+      presence: async (_sb: any, _d: any, _j: any, _v: string, pieces: any[], sel: any) => { looked.push([pieces.length, sel.selected.map((x: any) => x.label)]); if (presence instanceof Error) throw presence; return presence; },
+    });
+    const out = await runRecastJob(sb, d, job({ tool: "swap", options: { model: "light", seconds: 44, character: "noah", character_asset_id: null, ...options }, credits_reserved: 44 * 22 }));
+    const submits = calls.filter((c) => c.method === "POST").map((c) => c.headers["idempotency-key"]);
+    const last = sb.calls.filter((c: any) => c.name === "studio_renew").at(-1).args.p_progress;
+    return { out, submits, prescales, joined, fitted, looked, logs, last, complete: sb.calls.find((c: any) => c.name === "studio_complete")?.args };
+  };
+  // the picked man is not in parts 1 and 3 (the other man's shots): those two are never sent and go in as filmed
+  const a = await run({ targets: ["gray striped tee"] }, { v: 1, selected: ["gray striped tee"], parts: [{ part: 1, present: "no", why: "only the man in the black vest" }, { part: 2, present: "yes", why: "" }, { part: 3, present: "no", why: "" }, { part: 4, present: "yes", why: "" }, { part: 5, present: "unsure", why: "" }, { part: 6, present: "yes", why: "" }], keep: [0, 2] });
+  assert.equal(a.out, "done"); assert.deepEqual(a.looked, [[6, ["gray striped tee"]]], "looked once, at all six parts");
+  assert.ok(!a.submits.includes(`${JOB}:1:1`) && !a.submits.includes(`${JOB}:1:3`), "parts 1 and 3 never reach the renderer");
+  assert.deepEqual(a.submits.filter((k: string) => /:\d+$/.test(k)).sort(), [`${JOB}:1:2`, `${JOB}:1:4`, `${JOB}:1:5`, `${JOB}:1:6`], "the four parts with the picked man (and the unsure one) are rendered");
+  assert.deepEqual(a.prescales.filter((p: any) => /^kept-/.test(p[2])), [[0, 6.9, "kept-1.mp4"], [7.37, 2.33, "kept-3.mp4"]], "the kept parts are the source's own footage, cut to their exact stretch");
+  assert.deepEqual(a.joined, [["kept-1.mp4", "out-2-fit.mp4", "kept-3.mp4", "out-4-fit.mp4", "out-5-fit.mp4", "out-6-fit.mp4"]], "the video is joined in order, original and rendered parts together");
+  assert.deepEqual(a.fitted, [0.47, 12.4, 10.7, 11.2], "only rendered parts are fitted");
+  assert.equal(a.last.total, 4, "the person sees 4 parts to render, not 6"); assert.ok(a.last.pieces[0].keep && a.last.pieces[2].keep && !a.last.pieces[1].keep);
+  assert.deepEqual(a.last.presence.keep, [0, 2], "the answer is kept on the job (a restart does not look again)");
+  assert.match(a.logs.find((l) => l.startsWith("[recast] presence"))!, /"kept":\[1,3\]/);
+  // the check failing: every part is rendered, as before, and the failure is kept on the job
+  const b = await run({ targets: ["gray striped tee"] }, new Error("model down"));
+  assert.equal(b.out, "done"); assert.equal(b.submits.filter((k: string) => /:\d+$/.test(k)).length, 6); assert.equal(b.last.presence.failed, "model down");
+  // nobody picked (one character for whoever is there): no look, every part rendered
+  const c = await run({}, { keep: [0] });
+  assert.equal(c.looked.length, 0); assert.equal(c.submits.filter((k: string) => /:\d+$/.test(k)).length, 6);
+});

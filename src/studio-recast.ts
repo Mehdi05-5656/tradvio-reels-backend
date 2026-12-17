@@ -3,6 +3,7 @@
 // original sound back (the full model returns silent video), stores the result in studio-outputs and
 // charges the exact seconds. Runs inside the web service as a timer loop, like the intake loop: Higgsfield
 // does the heavy work, we only wait. Nothing here is reachable from HTTP.
+import { piecePresence, selection, PRESENCE_VERSION, type PresenceDeps } from "./studio-presence.js";
 import { scrubText } from "./scrub-text.js";
 import { recordCost, withCostRun } from "./studio-costs.js";
 import { studioFail } from "./studio-fail.js";
@@ -56,6 +57,8 @@ function maxWaitMs(env?: Record<string, string | undefined>): number {
 }
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** A long-path part kept as filmed has no render to fetch (studio-presence.ts). */
+const KEPT = "kept";
 export type RecastDeps = {
   /** Shot changes inside the first seconds of a file (ffmpeg in production; tests inject one). */
   sceneCuts?: (path: string, within: number) => Promise<number[]>;
@@ -69,6 +72,8 @@ export type RecastDeps = {
   /** Holds a too-short shot's last frame until it is `seconds` long, and cuts a rendered piece back to its shot. */
   pad?: (source: string, target: string, seconds: number) => Promise<void>;
   trim?: (source: string, target: string, seconds: number) => Promise<void>;
+  /** Which long-path parts show a picked person (studio-presence.ts; a vision call in production, tests inject one). */
+  presence?: (sb: SupabaseClient, deps: PresenceDeps, job: { id: string; user_id: string }, video: string, pieces: Array<{ start: number; end: number }>, sel: ReturnType<typeof selection> & {}) => Promise<any>;
   /** How much the picture changes frame to frame, as [seconds, score] (ffmpeg's scene score; tests inject one). */
   motion?: (path: string, within: number) => Promise<Array<[number, number]>>;
   /** One still from a video at `at` seconds (the character reference taken from the first finished piece). */
@@ -582,7 +587,7 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
       // 2a. The long path: the clip in pieces of up to PIECE_SECONDS, cut at camera changes, rendered together.
       dir = dir ?? await mkdtemp(join(tmpdir(), "studio-recast-"));
       if (!original) { original = join(dir, "original.mp4"); const src = await sb.storage.from("studio-uploads").download(sourceKey!); if (src.error || !src.data) throw src.error ?? new RecastError("source_missing"); await writeFile(original, Buffer.from(await src.data.arrayBuffer())); }
-      type Piece = { start: number; end: number; blend?: number; request_id: string | null; input_key: string | null; engine?: "light" | "seedance" };
+      type Piece = { start: number; end: number; blend?: number; request_id: string | null; input_key: string | null; engine?: "light" | "seedance"; keep?: boolean };
       let pieces: Piece[] = Array.isArray(job.progress?.pieces) ? job.progress.pieces : [];
       if (!pieces.length) {
         // the plan is stored before anything is sent, so a restart sends only what is still missing
@@ -607,6 +612,20 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
         await renew(sb, job, { pieces, piece_engine: plan.engine, done: 0, total: pieces.length, note: "Preparing your video" });
         log(`[recast] long path plan ${JSON.stringify({ job: job.id, engine: plan.engine, pieces: pieces.length, usd: plan.usd, instead_of: plan.other_usd })}`);
       }
+      // Only the picked people change (studio-presence.ts, Dec 17 2026): before anything is sent, the parts where no picked
+      // person appears are found and kept as filmed (never sent; their own footage goes into the video). Decided once,
+      // kept on the job, so a restart does not look again. A check that cannot run leaves every part to be rendered.
+      const sel = selection(job.options, assetRow?.probe);
+      if (sel && pieces.length > 1 && job.progress?.presence == null && pieces.every((p) => !p.request_id)) {
+        let presence: any;
+        try { presence = await (deps.presence ?? piecePresence)(sb, deps, job, original!, pieces, sel); }
+        catch (e: any) { presence = { v: PRESENCE_VERSION, failed: scrubText(e?.message ?? e, 120), keep: [] }; }
+        const keep: number[] = Array.isArray(presence?.keep) ? presence.keep : [];
+        pieces = pieces.map((p, i) => (keep.includes(i) ? { ...p, keep: true } : p));
+        await renew(sb, job, { pieces, presence, total: pieces.filter((p) => !p.keep).length });
+        log(`[recast] presence ${JSON.stringify({ job: job.id, source: sel.source, parts: pieces.length, kept: keep.map((i) => i + 1), answers: (presence?.parts ?? []).map((x: any) => x.present), failed: presence?.failed ?? null })}`);
+      }
+      const renderIdx = pieces.map((_, i) => i).filter((i) => !pieces[i].keep);
       // A piece the renderer timed out on: forget its request and requeue the job. The next attempt sends only the pieces
       // without a request (this one), on the same engine, and picks the others' results up where they are.
       const resendPiece = async (i: number, why: "busy" | "no_reason" = "busy"): Promise<never> => {
@@ -614,7 +633,7 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
         await renew(sb, job, { pieces, note: why === "busy" ? "The renderer was busy; sending it again" : "One part did not render; sending it again", resent: (Number(job.progress?.resent) || 0) + 1 });
         throw new RecastError("recast_failed", why === "busy" ? `piece ${i + 1} timed out or the renderer was busy; sending it again` : `piece ${i + 1} failed without a reason; sending it again`, true);
       };
-      if (pieces.some((p) => !p.request_id)) {
+      if (pieces.some((p) => !p.request_id && !p.keep)) {
         const images = await characterUrls(sb, deps, job, false);
         const cast = Array.isArray(job.options?.cast) && job.options.cast.length > 1 ? job.options.cast : null;
         const longPrompt = cast ? `${String(job.options?.prompt ?? "").trim() || LONG_PROMPT.replace("the person in the video with the character from the reference image", "the people in the video with the characters from the reference images")} ${castPrompt(cast)}` : targetsPrompt(String(job.options?.prompt ?? "").trim() || LONG_PROMPT, Array.isArray(job.options?.targets) ? job.options.targets : null);
@@ -655,7 +674,9 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
         // wait for; `short` (the default since Nov 2 2026) takes it from a piece near the 4 s floor, or from a dedicated
         // 4 s render of the longest piece's middle, so every piece is sent at once and the job takes about as long as its
         // longest piece. Off with STUDIO_RECAST_ANCHOR=off, and never with several people (each reference is one person).
-        const anchor = pieces.length > 1 && !cast ? planAnchor(pieces, anchorMode(deps.env)) : null;
+        // the anchor comes from a part that is rendered (a kept part has no render to take a still from)
+        const anchor0 = renderIdx.length > 1 && !cast ? planAnchor(renderIdx.map((i) => pieces[i]), anchorMode(deps.env)) : null;
+        const anchor = anchor0 && anchor0.piece != null ? { piece: renderIdx[anchor0.piece] } : anchor0;
         let anchorKey: string | null = job.progress?.anchor_key ?? null;
         if (anchor && !anchorKey) {
           let anchorRequest: string, mid: number;
@@ -731,11 +752,11 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
         }
         let extra: string[] = [];
         if (anchorKey) { const sa = await sb.storage.from("studio-outputs").createSignedUrl(anchorKey, 7200); if (!sa.error && sa.data?.signedUrl) extra = [sa.data.signedUrl]; }
-        for (const [i, p] of pieces.entries()) if (!p.request_id) await submitPiece(i, extra);
+        for (const [i, p] of pieces.entries()) if (!p.request_id && !p.keep) await submitPiece(i, extra);
       }
       // wait for every piece; one refusal fails the job (the long path has no shorter fallback)
       const started = Date.parse(job.progress?.submitted_at ?? "") || now();
-      const urls: Array<string | null> = pieces.map(() => null);
+      const urls: Array<string | null> = pieces.map((p) => (p.keep ? KEPT : null));
       for (;;) {
         if (now() - started > maxWait) throw new RecastError("recast_timeout");
         let pending = 0;
@@ -761,9 +782,9 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
           }
           pending++;
         }
-        const done = urls.filter(Boolean).length;
+        const done = renderIdx.filter((i) => urls[i]).length;
         const noteBase = ({ recast: "Rendering your recast", swap: "Rendering your swap", trend: "Rendering your trend" } as Record<string, string>)[tool] ?? "Rendering your video";
-        await renew(sb, job, { done, total: pieces.length, note: pieces.length > 1 ? `${noteBase}: ${done} of ${pieces.length} parts done` : noteBase }); // one video to the person, however many pieces
+        await renew(sb, job, { done, total: renderIdx.length, note: renderIdx.length > 1 ? `${noteBase}: ${done} of ${renderIdx.length} parts done` : noteBase }); // one video to the person, however many pieces
         if (!pending) break;
         await sleep(POLL_MS);
       }
@@ -771,6 +792,8 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
       await renew(sb, job, { note: "Finishing your video" });
       const files: string[] = [];
       for (const [i, u] of urls.entries()) {
+        // a part kept as filmed: its own footage, cut to exactly the stretch it stands for (no render, nothing to fit)
+        if (pieces[i].keep) { const k = join(dir, `kept-${i + 1}.mp4`); await (deps.prescale ?? prescaleSource)(original!, k, Math.round((pieces[i].end - pieces[i].start) * 100) / 100, pieces[i].start); files.push(k); continue; }
         const dl = await (deps.fetch ?? fetch)(u!, { signal: AbortSignal.timeout(300_000) });
         if (!dl.ok) throw new RecastError("recast_bad_output", `download ${dl.status}`, true);
         const bytes = Buffer.from(await dl.arrayBuffer());
@@ -797,7 +820,7 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
       await renew(sb, job, { note: "Putting your sound back" });
       await (deps.mux ?? muxAudio)(joined, original, out);
       final = out;
-      requestId = pieces.map((p) => p.request_id).join(",");
+      requestId = pieces.map((p) => p.request_id).filter(Boolean).join(",");
     } else {
       // 2c. The second renderer (studio-swap-fal.ts, Dec 16 2026): a Swap or Recast that Higgsfield refused for copyright
       // (a studio character) is sent once, whole, to the renderer that takes them; behind STUDIO_SWAP_FAL_ENABLED, under the
