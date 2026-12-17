@@ -426,3 +426,41 @@ test("routing V2: each job keeps why it went where it went, and a provider's ref
   const down: any = await run(world(HF_DONE, false, false, true), lightJob(), DIRECT);
   assert.deepEqual([down.rejection.provider, down.rejection.category], ["fal", "failed"]);
 });
+
+test("eligibility (V2): a job with several pictures goes to the cheaper renderer only when every one of them passes", async () => {
+  const PHOTO2 = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+  const approval = { asset_id: PHOTO, object_key: `${ANN}/${PHOTO}.jpg`, sha256: "abc", bytes: 1000, revoked_at: null };
+  const human = { fetch: world(HF_DONE, true).fetchFn, env: ENV, log: () => undefined }, cartoon = { fetch: world(HF_DONE, false).fetchFn, env: ENV, log: () => undefined };
+  const sb = () => { const s = fakeSb({}, { approvals: [approval] }); s.tables.studio_assets.push({ id: PHOTO2, user_id: ANN, kind: "image", status: "ready", object_key: `${ANN}/${PHOTO2}.jpg`, sha256: "def", bytes: 2000 }); return s; };
+  const el = (o: any, d: any) => pictureEligibility(sb(), d, { user_id: ANN, options: o }).then((r) => [r.eligible, r.reason, r.refs.map((x) => x.verdict).join(",")]);
+  const clone = { clone: { refs: [{ asset_id: PHOTO }, { asset_id: PHOTO2 }] } };
+  assert.deepEqual(await el(clone, human), [false, "realistic_human", "approved,realistic_human"], "an approved person plus an unapproved real person: Higgsfield");
+  assert.deepEqual(await el(clone, cartoon), [true, "approved+not_human", "approved,not_human"]);
+  const cast = { cast: [{ character: "santa" }, { character_asset_id: PHOTO2 }] };
+  assert.deepEqual(await el(cast, human), [false, "realistic_human", "library,realistic_human"], "a library character plus a real person: Higgsfield");
+  assert.deepEqual(await el({ cast: [{ character: "santa" }, { character_asset_id: "not-a-uuid" }] }, cartoon), [false, "missing", "library,missing"]);
+  assert.deepEqual(await el({ clone: { refs: [{ asset_id: PHOTO }, { asset_id: "" }] } }, cartoon), [false, "missing", "missing"], "one bad reference is enough");
+  assert.deepEqual(await el({ character: null, character_asset_id: null }, cartoon), [false, "no_character", ""], "no character at all is never eligible");
+});
+
+test("eligibility (V2): decided again right before sending; an approval revoked after the job started is never sent", async () => {
+  const w = world(HF_DONE, true);
+  // the job was decided direct (approved) earlier, then the server restarted and the approval was revoked meanwhile
+  const job: any = { ...lightJob(), progress: { direct_window: 12, route_reason: "approved" } };
+  const sb = fakeSb(job, { seconds: 12, approvals: [{ asset_id: PHOTO, object_key: `${ANN}/${PHOTO}.jpg`, sha256: "abc", bytes: 1000, revoked_at: "2026-12-17T12:00:00Z" }] });
+  assert.equal(await runRecastJob(sb, deps(w.fetchFn, DIRECT, 12), job), "requeued", "nothing charged; tried again on the usual path");
+  assert.equal(falSubmits(w), 0, "never sent to the cheaper renderer");
+  assert.equal(job.progress.second_renderer.refused, "realistic_human", "recorded under the picture's reason, not as a renderer failure");
+  assert.equal(job.progress.route_reason, "realistic_human"); assert.equal(job.progress.direct_window, null);
+  const again = { ...job, attempts: 2 };
+  assert.equal(await runRecastJob(fakeSb(again, { seconds: 12 }), deps(w.fetchFn, DIRECT, 12), again), "done");
+  assert.equal(falSubmits(w), 0); assert.equal(hfSubmits(w), 1, "rendered on Higgsfield");
+  // an expired one, the same
+  const w2 = world(HF_DONE, true), job2: any = { ...lightJob(), progress: { direct_window: 12, route_reason: "approved" } };
+  const sb2 = fakeSb(job2, { seconds: 12, approvals: [{ asset_id: PHOTO, object_key: `${ANN}/${PHOTO}.jpg`, sha256: "abc", bytes: 1000, revoked_at: null, expires_at: "2026-01-01T00:00:00Z" }] });
+  assert.equal(await runRecastJob(sb2, deps(w2.fetchFn, DIRECT, 12), job2), "requeued"); assert.equal(falSubmits(w2), 0);
+  // still approved: sent as decided
+  const w3 = world(HF_DONE, true), job3: any = { ...lightJob(), progress: { direct_window: 12, route_reason: "approved" } };
+  const sb3 = fakeSb(job3, { seconds: 12, approvals: [{ asset_id: PHOTO, object_key: `${ANN}/${PHOTO}.jpg`, sha256: "abc", bytes: 1000, revoked_at: null }] });
+  assert.equal(await runRecastJob(sb3, deps(w3.fetchFn, DIRECT, 12), job3), "done"); assert.equal(falSubmits(w3), 1); assert.equal(hfSubmits(w3), 0);
+});

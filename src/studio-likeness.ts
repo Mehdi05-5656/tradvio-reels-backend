@@ -11,6 +11,7 @@
 // E3/E4 answers are kept in studio_character_verdicts, pinned to the file (object_key|sha256|bytes) and the check's version;
 // approvals are always read live (revocation and expiry apply to the next job). A failed check is never kept and never
 // counts as eligible. Not eligible never means refused: the job goes to Higgsfield as before.
+import { scrubText } from "./scrub-text.js";
 import type { Express } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isStudioAdmin } from "./studio-admin-auth.js";
@@ -77,7 +78,7 @@ export async function pictureEligibility(sb: SupabaseClient, deps: Deps, job: { 
 
 /** Best effort: a verdict that cannot be kept is simply decided again next time. */
 export async function keepVerdict(sb: SupabaseClient, v: { asset_id: string; user_id: string; sig: string; check_version: number; kind: string; reason?: string }) {
-  try { await sb.from("studio_character_verdicts").upsert({ ...v, reason: (v.reason ?? "").slice(0, 200) || null, updated_at: new Date().toISOString() }, { onConflict: "asset_id" }); } catch { /* next time */ }
+  try { await sb.from("studio_character_verdicts").upsert({ ...v, reason: scrubText(v.reason, 200), updated_at: new Date().toISOString() }, { onConflict: "asset_id" }); } catch { /* next time */ }
 }
 
 const SCREEN_SCHEMA = { type: "object", additionalProperties: false, required: ["real_person", "reason"], properties: { real_person: { type: "boolean" }, reason: { type: "string" } } };

@@ -3,6 +3,7 @@
 // original sound back (the full model returns silent video), stores the result in studio-outputs and
 // charges the exact seconds. Runs inside the web service as a timer loop, like the intake loop: Higgsfield
 // does the heavy work, we only wait. Nothing here is reachable from HTTP.
+import { scrubText } from "./scrub-text.js";
 import { recordCost, withCostRun } from "./studio-costs.js";
 import { studioFail } from "./studio-fail.js";
 import { randomUUID } from "node:crypto";
@@ -462,7 +463,7 @@ export function rejectionOf(provider: "higgsfield" | "fal", status: string, raw:
   const text = typeof raw === "string" ? raw : String(raw?.error ?? raw?.detail ?? raw?.message ?? "");
   const category = isCopyrightRefusal(status, raw) ? "copyright" : /nsfw|safety/i.test(`${status} ${text}`) ? "content_safety"
     : /cancel/i.test(status) ? "canceled" : /timeout|busy|took too long|rate/i.test(`${status} ${text}`) ? "busy_or_timeout" : "failed";
-  return { provider, category, message: text.slice(0, 160) || null, at: new Date().toISOString() };
+  return { provider, category, message: scrubText(text), at: new Date().toISOString() };
 }
 /** One claimed job, start to finish. Returns a status word; a lost lease or an uncertain completion never becomes a refund. */
 export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Job): Promise<string> {
@@ -816,10 +817,11 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
           const plan = recastProPlan({ tool, seconds, ceilingUsd: ceiling, env: deps.env ?? process.env });
           if ("why" in plan) { log(`[recast] second renderer not used ${JSON.stringify({ job: job.id, why: plan.why })}`); return null; }
           const images = await characterUrls(sb, deps, job);
-          // Clone8's library and admin-approved pictures (studio-likeness.ts) skip the check; the rest is looked at
-          const el = directWindow ? { eligible: true, reason: String(job.progress?.route_reason ?? "direct") } : await pictureEligibility(sb, deps, job);
+          // Decided again right before anything is sent, also on the direct route (routing V2): an approval revoked or
+          // expired, or a picture replaced, since the job started (a restart in between included) is never sent.
+          const el = await pictureEligibility(sb, deps, job);
           log(`[recast] eligibility ${JSON.stringify({ job: job.id, eligible: el.eligible, reason: el.reason, fallback: !directWindow })}`);
-          if (!el.eligible) { await renew(sb, job, { second_renderer: { refused: el.reason } }); return null; }
+          if (!el.eligible) { await renew(sb, job, { second_renderer: { refused: el.reason }, ...(directWindow ? { route_reason: el.reason, not_eligible_at_send: true } : {}) }); return null; }
           if (!directWindow) await renew(sb, job, { route_reason: `refusal_fallback:${el.reason}` });
           const video = await sb.storage.from("studio-outputs").createSignedUrl(job.progress.input_key, 7200);
           if (video.error || !video.data) throw video.error ?? new RecastError("source_missing");
@@ -885,8 +887,10 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
         try { got = await secondRenderer(); }
         catch (e: any) { if (!(e instanceof RecastError) || e.code === "lease_lost") throw e; why = `${e.code}: ${String(e.message).slice(0, 160)}`; await renew(sb, job, { rejection: rejectionOf("fal", e.code, e.message) }); }
         if (got) return got;
-        log(`[recast] second renderer failed, trying the usual path ${JSON.stringify({ job: job.id, why })}`);
-        await renew(sb, job, { fal: null, fal_up: null, direct_window: null, input_key: null, note: "Trying again", second_renderer: { refused: `failed: ${why.slice(0, 80)}` } });
+        // no longer eligible at send time: the usual path, under the picture's own reason (not a renderer failure)
+        const lapsed = job.progress?.not_eligible_at_send === true ? String(job.progress?.second_renderer?.refused ?? "not_eligible") : null;
+        log(`[recast] ${lapsed ? "picture no longer eligible" : "second renderer failed"}, trying the usual path ${JSON.stringify({ job: job.id, why: lapsed ?? why })}`);
+        await renew(sb, job, { fal: null, fal_up: null, direct_window: null, input_key: null, note: "Trying again", second_renderer: { refused: lapsed ?? `failed: ${scrubText(why, 80) ?? "unknown"}` } });
         throw new RecastError("renderer_busy", "second renderer failed; trying again on the usual path", true);
       };
       // 2b. Genjutsu: one request (or the one we already made before a restart). Not when the job is already with the second

@@ -35,3 +35,14 @@ test("the prompt screen (E3): a made-up person passes, a named real person fails
   assert.equal(await screenCharacterPrompt({ env, fetch: reply({}, 500) as any, log: () => undefined }, "a chef"), null);
   assert.equal(await screenCharacterPrompt({ env: {}, fetch: reply({ real_person: false, reason: "" }) as any, log: () => undefined }, "a chef"), null, "no key: nothing kept");
 });
+
+test("provider text kept for the report: no links (signed or not), emails, keys, tokens, ids, file names or long numbers", async () => {
+  const { scrubText } = await import("../src/scrub-text.js");
+  const raw = "Failed to download https://gzv.supabase.co/storage/v1/object/sign/studio-uploads/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/x.jpg?token=eyJhbGciOiJIUzI1NiJ9.eyJ1cmwiOiJ4In0.abcDEF123 for jane.doe@mail.com (Authorization: Bearer sk-live-0123456789abcdefghijklmnop), file hotblonde.jpg, call +1 (415) 555-0199, user eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee, key fal_9f8e7d6c5b4a39281706f5e4d3c2b1a0";
+  const out = scrubText(raw, 400)!;
+  for (const bad of ["https://", "supabase.co", "token=", "eyJ", "jane.doe", "@mail.com", "sk-live", "hotblonde", "415", "555-0199", "eeeeeeee", "aaaaaaaa", "fal_9f8e"]) assert.ok(!out.includes(bad), `${bad} removed: ${out}`);
+  assert.match(out, /^Failed to download \[link\] for \[email\]/);
+  assert.equal(scrubText("This request could not be completed because of content safety restrictions."), "This request could not be completed because of content safety restrictions.", "plain words are kept");
+  assert.equal(scrubText(""), null); assert.equal(scrubText(null), null);
+  assert.ok(scrubText("x".repeat(500))!.length <= 160);
+});
