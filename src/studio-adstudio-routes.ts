@@ -98,16 +98,24 @@ export async function brandFilmInput(sb: SupabaseClient, u: string, brand: Brand
     const end_people = (Array.isArray(set?.people) ? set.people : []).map((p: any) => { const e = o.one_take!.end_people.find((x) => x.id === String(p?.id)); return e ? { ...p, at: e.at, ...(e.yaw != null ? { yaw: e.yaw } : {}) } : p; });
     one_take = { place_id: o.one_take.place_id, start_camera: o.one_take.start_camera, end_camera: o.one_take.end_camera, end_set: { ...set, people: end_people },
       // the guided route: the camera path the director planned, filmed from a moving greybox (only for a storyboard written with a path)
-      ...(filmGuided(film, env) ? { route: "guide", res: adGuideRes(env), takes: take ? 1 : adGuideTakes(env), path: o.one_take.path, ...(take ? { take } : {}) } : {}) };
+      ...(filmGuided(film, env) ? { route: "guide", res: adGuideRes(env), takes: take ? 1 : adGuideTakes(env), path: o.one_take.path, ...(take ? { take } : {}),
+        // the scene as it was imagined (the engine is told the world, the acting and the sounds), and the second the sound changes
+        ...(o.one_take.direction ? { direction: { lead: o.one_take.direction.lead, where: o.one_take.direction.where, around: o.one_take.direction.around, sounds: o.one_take.direction.sounds, acting: o.one_take.direction.acting } } : {}),
+        ...(hushAt(o) != null ? { hush: { at: hushAt(o)!, seen: o.one_take.direction!.hush!.seen } } : {}) } : {}) };
   }
   return { brand_id: brand.id, film_id: film.id, title: film.title, format: film.format, tier: film.tier, shape: film.aspect, seconds: film.seconds, look: adLook(film.look).id,
     brand: { name: brand.name, ...(brand.line ? { line: brand.line } : {}), ...(brand.colors.length ? { colors: brand.colors } : {}), ...(logo_key ? { logo_key } : {}) },
     cast, products, places: o.places, scenes: o.scenes.map((sc) => ({ id: sc.id, place_id: sc.place_id, summary: sc.summary, shots: sc.shots })), ...(one_take ? { one_take } : {}),
-    voice: { narrator: film.voice_over ? narratorOf(brand, env) : null }, music: film.music !== false,
+    voice: { narrator: film.voice_over ? narratorOf(brand, env) : null }, /* (a film that turns on the sound dropping has no score: it would cover the quiet) */ music: film.music !== false && !(filmGuided(film, env) && hushAt(o) != null),
     // no text on the film unless the person asked for it (owner, Dec 17 2026): no title, closing line, logo or AI label by default
     titles: { ...(o.titles.show === true && o.titles.open ? { open: o.titles.open } : {}), ...(o.titles.show === true && o.titles.end_line ? { end_line: o.titles.end_line } : {}), logo: o.titles.show === true && !!logo_key, ai_label: film.ai_label === true } };
 }
 
+/** The second at which a film's sound changes (the end of its `hush` beat); null when it has none. */
+export function hushAt(o: AdOutline): number | null {
+  const h = o.one_take?.direction?.hush, shots = o.scenes[0]?.shots ?? []; if (!h || h.beat < 1 || h.beat >= shots.length) return null;
+  return Math.round(shots.slice(0, h.beat).reduce((a, x) => a + x.seconds, 0) * 100) / 100;
+}
 /** The takes a film's jobs kept beside it (guided films), newest making first: which take, the engine's id of it, how
  *  much of it the check found wrong, and whether it is the one the film now shows. A take finished later in place of
  *  the first is the delivered one from then on. */

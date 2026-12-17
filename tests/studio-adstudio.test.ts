@@ -3,9 +3,9 @@
 // that makes a film (the worker's contract), and a film's state read from its job. No model, engine or database is called.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { wholeWords, AD_LIMITS as LIMITS_FOR_LOOK, adFilmCredits, adFilmUsd, adFormatOpen, opensProduct, productNotes, productInStartView, unseenAtStart, SIGHT_NOTE, fakedEffect, slowRun, adGuideOn, adGuideRes, adGuideTakes, adTakeUsd, adTakeCredits, offSides, SIDES_NOTE, SIDE_ARC, adSidesWords, adGuided, adPathFrom, dullPath, PATH_LIMITS, adOutlineFrom, adPrices, adReadPasses, adSchema, adScreenOnly, adstudioEnabled, adstudioOpen, AD_WRITER, claimNotes, editAdOutline, forgetAdBriefs, screenAdText, writeAdFilm,
+import { adDirectionFrom, bigActing, emptiedPlace, HUSH_NOTE, wholeWords, AD_LIMITS as LIMITS_FOR_LOOK, adFilmCredits, adFilmUsd, adFormatOpen, opensProduct, productNotes, productInStartView, unseenAtStart, SIGHT_NOTE, fakedEffect, slowRun, adGuideOn, adGuideRes, adGuideTakes, adTakeUsd, adTakeCredits, offSides, SIDES_NOTE, SIDE_ARC, adSidesWords, adGuided, adPathFrom, dullPath, PATH_LIMITS, adOutlineFrom, adPrices, adReadPasses, adSchema, adScreenOnly, adstudioEnabled, adstudioOpen, AD_WRITER, claimNotes, editAdOutline, forgetAdBriefs, screenAdText, writeAdFilm,
   type AdBrief } from "../src/studio-adstudio.js";
-import { adTierAllowed, adstudioConfig, filmGuided, filmTakes, BRAND_LIMITS, brandFilmInput, brandFilmsOf, factsLine, narratorOf, quoteBrandFilm } from "../src/studio-adstudio-routes.js";
+import { adTierAllowed, adstudioConfig, filmGuided, filmTakes, hushAt, BRAND_LIMITS, brandFilmInput, brandFilmsOf, factsLine, narratorOf, quoteBrandFilm } from "../src/studio-adstudio-routes.js";
 import { CAST } from "../src/studio-cast.js";
 import { creditValueFloor } from "../src/studio-pricing.js";
 import { PLANS } from "../src/studio.js";
@@ -27,6 +27,10 @@ const SET = { ground: { size: [60, 60] }, light: "day", parts: [{ kind: "block",
 const ONE = { title: "The Catch", logline: "One move to the bottle.", plot: { hook: "low over the water", build: "the pier", turn: "the label", payoff: "she lifts it" }, products: [{ id: PROD, look: LOOK }], places: [{ id: "pier", name: "the pier", describe: "a wooden pier on a lake at sunrise", set: SET }],
   scenes: [{ place_id: "pier", summary: "the shot", shots: [shot(2.4, { camera: "wide", cast: [], action: "fast low flight over the lake toward the green bottle on the end post" }), shot(4.2, { camera: "close", cast: [], action: "the camera rises to the lid and circles the green bottle at label height" }), shot(3.4, { action: "the camera swings wide as she jogs up and lifts the green bottle" })] }],
   titles: { open: "", end_line: "Warm till the last mile." }, one_take: { end_people: [{ id: presenter.id, at: [0.55, -13.4], yaw: 1.2 }, { id: "ghost", at: [0, 0] }] } };
+// the scene as the director imagines it before the beats (guided films)
+const DIR = { lead: "product", where: "the last post of a wooden pier on a mountain lake, ten minutes after sunrise, nobody on it yet", around: "Empty on purpose: mist lifting off the water, two ducks drifting past the pier, pines on the far shore, a rowing boat tied to the third post",
+  sounds: ["water lapping against the pier's posts", "her running steps on the planks", "a duck taking off from the water"], acting: "She slows the last three steps, one long breath out through the nose, her shoulders come down as her hand closes round the bottle",
+  filled: ["At sunrise, not midday: low light behind the bottle"], hush: { beat: 0, seen: "" } };
 
 test("switches: off by default, admins while only ENABLED, everyone with OPEN; needs the engine and the writer keys", () => {
   assert.equal(adstudioEnabled({}), false); assert.equal(adstudioEnabled({ STUDIO_ADSTUDIO_ENABLED: "true" }), false, "no keys: not on");
@@ -338,19 +342,19 @@ test("the guided route (a Best one-take filmed from a camera plan): off until it
   for (const re of [/It STARTS FAR AND FAST: in the first beat the camera flies 12 to 30 metres/, /CLOSE ON THE PRODUCT: the product fills at least a third/, /THE PRODUCT IS THE SUBJECT\. A person, if there is one, comes into view only in the last third/, /THE LIGHT\. Low sun/, /`one_take\.path`: exactly one entry per beat/, /it may be tiny and far there/, /REAL SPEED/]) assert.match(w, re);
   assert.doesNotMatch(w, /at least a twentieth of the frame's height/); assert.doesNotMatch(w0, /one_take\.path|STARTS FAR AND FAST|THE PRODUCT IS THE SUBJECT/, "today's route is told nothing new"); assert.match(w0, /at least a twentieth of the frame's height/);
   const s1: any = adSchema("one_take", true), s0: any = adSchema("one_take");
-  assert.deepEqual(s1.properties.one_take.required, ["end_people", "path"]); assert.deepEqual(s0.properties.one_take.required, ["end_people"]); assert.equal("path" in s0.properties.one_take.properties, false);
+  assert.deepEqual(s1.properties.one_take.required, ["end_people", "path", "direction"]); assert.deepEqual(s0.properties.one_take.required, ["end_people"]); assert.equal("path" in s0.properties.one_take.properties, false);
   // a planned path: far and fast, close on the product, then the end camera
   const far = { ...SET, cameras: [{ id: "start", pos: [-7, 0.5, -36], look: [1, 1.6, -13.6], fov: 50 }, SET.cameras[1]] };
   const key = (pos: number[], at: number[]) => ({ camera: { pos, look: [1, 1.63, -13.6], fov: 50 }, people: [{ id: presenter.id, at }, { id: "ghost", at: [0, 0] }] });
   const path = [key([0.6, 1.9, -14.4], [0, -1]), key([1.5, 1.63, -13.6], [0, -1]), key([9, 9, 9], [5, 5])];
-  const PLAN = { ...ONE, places: [{ ...ONE.places[0], set: far }], one_take: { ...ONE.one_take, path } };
+  const PLAN = { ...ONE, places: [{ ...ONE.places[0], set: far }], one_take: { ...ONE.one_take, direction: DIR, path } };
   assert.equal(unseenAtStart(far, "16:9", { products: [PROD] }, true), "", "tiny and far at the start is fine: the greybox carries it"); assert.match(unseenAtStart(far, "16:9", { products: [PROD] }), /too small/);
   const o = adOutlineFrom(PLAN, g);
   assert.equal(o.one_take!.path!.length, 3); assert.deepEqual(o.one_take!.path![0].camera, { pos: [0.6, 1.9, -14.4], look: [1, 1.63, -13.6], fov: 50 }); assert.deepEqual(o.one_take!.path![0].people, [{ id: presenter.id, at: [0, -1] }], "someone not in the brief is dropped");
   assert.deepEqual(o.one_take!.path![2].camera, { pos: [3, 1.7, -12.4], look: [0.7, 1.8, -13.4], fov: 50 }, "the last key is the end camera, whatever was written"); assert.deepEqual(o.one_take!.path![2].people, o.one_take!.end_people); assert.deepEqual(o.notes, []);
-  assert.equal(adOutlineFrom({ ...ONE, one_take: { ...ONE.one_take, path } }, b).one_take!.path, undefined, "today's route keeps no path"); assert.throws(() => adOutlineFrom(PLAN, b), /too small in the start camera's view/, "and still needs the product big enough in its first picture");
+  assert.equal(adOutlineFrom({ ...ONE, one_take: { ...ONE.one_take, direction: DIR, path } }, b).one_take!.path, undefined, "today's route keeps no path"); assert.throws(() => adOutlineFrom(PLAN, b), /too small in the start camera's view/, "and still needs the product big enough in its first picture");
   // what is sent back to the director
-  const wrong = (p: any[], re: RegExp, set: any = far) => assert.throws(() => adOutlineFrom({ ...PLAN, places: [{ ...ONE.places[0], set }], one_take: { ...ONE.one_take, path: p } }, g), re);
+  const wrong = (p: any[], re: RegExp, set: any = far) => assert.throws(() => adOutlineFrom({ ...PLAN, places: [{ ...ONE.places[0], set }], one_take: { ...ONE.one_take, direction: DIR, path: p } }, g), re);
   wrong(path.slice(0, 2), /`one_take\.path` needs exactly one entry per beat \(3\), it has 2/);
   wrong([key([0.6, 1.9, -14.4], [0, -1]), { camera: { pos: [1, 2] }, people: [] }, path[2]], /beat 2 of `one_take\.path` needs a camera/);
   wrong([key([0.6, 1.9, 40], [0, -1]), path[1], path[2]], /in beat 1 the camera would fly \d+ m\/s: at most 12 metres a second/);
@@ -358,7 +362,7 @@ test("the guided route (a Best one-take filmed from a camera plan): off until it
   wrong([key([-6, 0.6, -33], [0, -1]), key([-5, 0.8, -31], [0, -1]), path[2]], /never comes close on the product \(at its closest the product is \d+ % of the frame's height\)/);
   const near0 = { ...SET, cameras: [{ id: "start", pos: [2.6, 1.7, -12.6], look: [1, 1.6, -13.6], fov: 50 }, SET.cameras[1]] };
   wrong([key([2.2, 1.7, -12.9], [0, -1]), key([1.5, 1.63, -13.6], [0, -1]), path[2]], /the camera only travels \d+ m in the whole shot: that films as a slow drift/, near0);
-  assert.equal(adOutlineFrom({ ...PLAN, places: [{ ...ONE.places[0], set: near0 }], one_take: { ...ONE.one_take, path: [key([2.2, 1.7, -12.9], [0, -1]), key([1.5, 1.63, -13.6], [0, -1]), path[2]] } }, g, { opened: "note" }).one_take!.path!.length, 3, "a second answer is taken as it is");
+  assert.equal(adOutlineFrom({ ...PLAN, places: [{ ...ONE.places[0], set: near0 }], one_take: { ...ONE.one_take, direction: DIR, path: [key([2.2, 1.7, -12.9], [0, -1]), key([1.5, 1.63, -13.6], [0, -1]), path[2]] } }, g, { opened: "note" }).one_take!.path!.length, 3, "a second answer is taken as it is");
   assert.equal(dullPath([], [], far.cameras[0], far, "16:9", true), ""); assert.equal(PATH_LIMITS.travel, 12);
   assert.throws(() => adPathFrom(path, [{ seconds: 2.4 }, { seconds: 4.2 }, { seconds: 3.4 }], { start: {}, end: far.cameras[1], startPeople: [], end_people: [], people: new Set() }), /start and end cameras need/);
   // the order: only a storyboard written with a path, on Best, while the route is on, is filmed and priced as guided
@@ -405,7 +409,7 @@ test("the product is 1 of 1 of its photos, and there are takes to choose from: e
   assert.equal(offSides(round, far, "16:9", ["side"]), ""); assert.equal(offSides(round, far, "16:9", ["back"]), ""); assert.equal(offSides(front, far, "16:9", []), "", "a pass across the front is fine"); assert.equal(SIDE_ARC.front, 60);
   assert.match(offSides([key([1.2, 2.6, -13.9]), round[1], round[2]], far, "16:9", ["back"]), /in beat 1 the camera looks down on the product from \d+ degrees above, and it was not photographed from above/); assert.equal(offSides([key([1.2, 2.6, -13.9]), round[1], round[2]], far, "16:9", ["back", "top"]), "");
   assert.equal(offSides([key([-7, 0.5, -36]), key([-5, 0.6, -30]), round[2]], far, "16:9", []), "", "far views are of no side in particular"); assert.equal(offSides(round, { ...far, parts: [] }, "16:9", []), "");
-  const PLAN = { ...ONE, places: [{ ...ONE.places[0], set: far }], one_take: { ...ONE.one_take, path: round } };
+  const PLAN = { ...ONE, places: [{ ...ONE.places[0], set: far }], one_take: { ...ONE.one_take, direction: DIR, path: round } };
   assert.throws(() => adOutlineFrom(PLAN, sided()), /117 degrees round the product/, "asked once more");
   const noted = adOutlineFrom(PLAN, sided(), { opened: "note" }); assert.deepEqual(noted.notes, [SIDES_NOTE], "then the person is told"); assert.deepEqual(adOutlineFrom(PLAN, sided(["back"])).notes, []);
   // the brand's product keeps its other photos; the worker gets every one that is still there
@@ -440,4 +444,68 @@ test("the product is 1 of 1 of its photos, and there are takes to choose from: e
   assert.equal(failed.state, "ready"); assert.match(failed.film.url, /u1\/j1\/film\.mp4$/); assert.match(failed.job.error, /That take could not be finished\. Nothing was charged, and your film is as it was\./); assert.deepEqual(failed.takes.map((t: any) => t.delivered), [false, true, false]);
   assert.equal(((await brandFilmsOf(sbr([{ ...job2, status: "running", outputs: [] }, job1]), "u1", withViews as any))[0] as any).state, "making");
   assert.equal(BRAND_LIMITS.views, 3);
+});
+
+test("the director imagines the scene before the beats: the exact spot, a living world, sounds with their sources, acting kept in, the gaps it filled; a person can lead; a film can turn on the sound dropping; ideas can be long (owner, Dec 17 2026)", async () => {
+  const G = { ...ENV, STUDIO_ADSTUDIO_GUIDE: "true" };
+  assert.equal(LIMITS_FOR_LOOK.idea_max, 4000); assert.equal((adstudioConfig(floor, { admin: true, env: ENV }) as any).limits.idea_max, 4000);
+  // what the director is told (guided films only)
+  const b0 = brief({ format: "one_take", seconds: 15, shape: "9:16", look: "handheld", voice_over: false }), g = { ...b0, guided: true, products: b0.products.map((p) => ({ ...p, sides: ["side" as const] })) };
+  const w = AD_WRITER(g);
+  for (const re of [/IMAGINE IT FIRST \(`one_take\.direction`\), before you write a beat/, /Everything they wrote is kept exactly/, /Everything they did NOT write, you decide from the clues/, /`where`: the exact spot, as a location scout would name it, never a kind of place/, /Choose the spot where what the film is about is at its STRONGEST: inside or outside/,
+    /`around`: the world alive\. How many people, how close, and what five or six of them are DOING/, /Adults only/, /These people are extras: they need no id, are not listed in any `cast`/, /Never clear a public place to make the shot easier: the crowd IS the shot/, /at least two of the sounds are theirs/, /`sounds`: 3 to 6 sounds, each with the person or thing that makes it, and that source is SEEN in a beat/, /A place that is meant to be loud is loud because of what is in the picture: people talking over each other/,
+    /`acting`: how the person shows what they feel, the way a real person in public does: mostly kept in/, /Never a pulled face, never eyes screwed shut for seconds, never hands clapped to the head/, /`filled`: one short line for each thing you decided that the person did not say/, /`hush`: when the film turns on the SOUND changing/,
+    /WHO LEADS \(`one_take\.direction\.lead`\)\. `person` when the idea is about what someone feels, does or goes through with the product/, /WHEN A PERSON LEADS\. The product is ON or WITH them from the first frame/, /They stay in ONE spot for the whole shot/, /the camera starts 6 to 20 metres away and comes to them through the place/, /The face may be held to the camera: the acting carries the film/,
+    /or the spot has its own light \(indoors, underground, at night\)/]) assert.match(w, re);
+  assert.doesNotMatch(AD_WRITER(b0), /IMAGINE IT FIRST|WHO LEADS|one_take\.direction/, "today's route is told nothing new");
+  const s1: any = adSchema("one_take", true); assert.deepEqual(s1.properties.one_take.properties.direction.required, ["lead", "where", "around", "sounds", "acting", "filled", "hush"]); assert.deepEqual(s1.properties.one_take.properties.direction.properties.lead.enum, ["product", "person"]); assert.equal("direction" in (adSchema("one_take") as any).properties.one_take.properties, false);
+  // the answer, cleaned: what carries the film must be there on the first answer; a second answer is taken as it is
+  const PD = { lead: "person", where: "the middle of a packed subway car at evening rush hour, standing, one hand on the pole between the doors", around: "Forty people shoulder to shoulder: a man shouting into his phone, two friends laughing at a video with the sound on, a woman arguing on speakerphone, a busker with a speaker by the door",
+    sounds: ["the man shouting into his phone", "tinny music from the friends' phone", "the car's brakes screeching into the station", "a door chime", "x"], acting: "His jaw works once, his eyes drop to the floor and close for one breath, his hand tightens on the pole; with the headphones on, one slow breath out and his shoulders come down",
+    filled: ["Inside the subway car, not on the platform: the noise is closest there", "Evening rush hour"], hush: { beat: 2, seen: "the headphones seated over both his ears" } };
+  const d = adDirectionFrom(PD, 4, true);
+  assert.equal(d.lead, "person"); assert.equal(d.sounds.length, 4, "a sound with no words is dropped"); assert.deepEqual(d.hush, { beat: 2, seen: "the headphones seated over both his ears" }); assert.equal(d.filled.length, 2);
+  assert.equal(adDirectionFrom(PD, 4, false).lead, "product", "nobody in the film: the product leads"); assert.equal(adDirectionFrom(PD, 4, false).acting, ""); assert.equal(adDirectionFrom({ ...PD, hush: { beat: 4, seen: "x seen" } }, 4, true).hush, undefined, "never on the last beat"); assert.equal(adDirectionFrom({ ...PD, hush: { beat: 0, seen: "" } }, 4, true).hush, undefined);
+  assert.throws(() => adDirectionFrom({ ...PD, where: "a train station" }, 4, true), /`one_take\.direction\.where` must name the exact spot/); assert.throws(() => adDirectionFrom({ ...PD, around: "busy" }, 4, true), /must say who and what is around/);
+  assert.throws(() => adDirectionFrom({ ...PD, sounds: ["noise"] }, 4, true), /needs 3 to 6 sounds/); assert.throws(() => adDirectionFrom({ ...PD, acting: "stressed" }, 4, true), /two or three small, true things/); assert.equal(adDirectionFrom({}, 4, true, false).where, "", "a second answer is taken as it is");
+  // acting that films as a pulled face
+  for (const t of ["He grimaces at the noise", "eyes squeezed shut, shoulders hunched", "her eyes are screwed tight shut", "hands clapped over his ears", "he clutches his head", "she covers her ears", "his mouth hangs open", "He gasps"]) assert.ok(bigActing(t), t);
+  for (const t of ["His jaw works once, his eyes drop and close for one breath", "her hand tightens on the strap", "one slow breath out", "he presses the cup to settle it on his ear"]) assert.equal(bigActing(t), "", t);
+  // a public or loud place the director emptied is sent back; an empty place the person asked for is theirs
+  assert.equal(emptiedPlace("a public setting when the environment is loud", "Kai is the only person in the foreground. The platform is deliberately clear between boarding waves."), "only person"); assert.equal(emptiedPlace("a public setting when the environment is loud", PD.around), "");
+  assert.equal(emptiedPlace("alone on an empty beach at dawn", "She is alone: the beach is empty"), ""); assert.equal(emptiedPlace("the bottle on a mossy rock in a forest", "Empty on purpose: mist between the pines"), "");
+  // two false alarms of the first run: a train that races is nobody running; opening his eyes is not opening the product
+  assert.equal(opensProduct("He opens his eyes and breathes out"), false); assert.equal(opensProduct("Commuters pouring out of the doors squeeze past him"), false); assert.equal(opensProduct("Warm light pours into the carriage"), false); assert.equal(opensProduct("She pours out the coffee"), true); assert.equal(opensProduct("She opens her hands"), false); assert.equal(opensProduct("He opens his bottle"), true); assert.equal(opensProduct("She opens it"), true);
+  assert.equal(slowRun(SET, [{ id: presenter.id, at: [0, -1] }], [{ seconds: 4, cast: [presenter.id], action: "The silver train still races through the background as she stands still" }]), null); assert.ok(slowRun(SET, [{ id: presenter.id, at: [0, -1] }], [{ seconds: 4, cast: [presenter.id], action: "She runs to the post" }]));
+  // a person leads: they stay in one spot with the product on them; the camera comes from nearer and the product is smaller in frame
+  const CAR = { ground: { size: [40, 12] }, light: "night", parts: [{ kind: "block", label: "car floor", at: [0, 0, 0], size: [2.8, 0.05, 30] }, { kind: "pole", label: "pole", at: [0.3, 0, 0], size: [0.05, 2.1, 0.05] }, { kind: "block", label: "left seats", at: [-1.1, 0, 0], size: [0.5, 0.45, 28] }, { kind: "block", label: "right seats", at: [1.1, 0, 0], size: [0.5, 0.45, 28] }, { kind: "block", label: "product", at: [0, 1.55, 0], size: [0.2, 0.22, 0.09], color: "#e9dcc3" }],
+    people: [{ id: presenter.id, name: presenter.name, color: "#f08a24", at: [0, 0] }], cameras: [{ id: "start", name: "down the car", pos: [0.4, 1.55, 11], look: [0, 1.55, 0], fov: 46 }, { id: "end", name: "on him", pos: [0.3, 1.55, 1.6], look: [0, 1.55, 0], fov: 46 }] };
+  const beat = (seconds: number, action: string, cast: string[] = [presenter.id]) => shot(seconds, { camera: "mid", cast, action });
+  const STORY = { ...ONE, places: [{ id: "car", name: "the subway car", describe: "the middle of a packed subway car at evening rush hour, strip lights, steel poles", set: CAR }],
+    scenes: [{ place_id: "car", summary: "the shot", shots: [beat(3.5, "The camera pushes down the packed car past a man shouting into his phone to Maya standing at the pole, the green bottle in her hand"), beat(3, "Close on Maya: her jaw works once and her eyes drop as two friends laugh at a loud video behind her"), beat(4.5, "The camera glides round to the green bottle in her hand as the brakes screech"), beat(4, "It eases back; she breathes out slowly, the bottle held at her chest")] }] };
+  const k = (pos: number[], at: number[] = [0, 0]) => ({ camera: { pos, look: [0, 1.55, 0], fov: 46 }, people: [{ id: presenter.id, at }] });
+  const pathP = [k([0.2, 1.55, 1.4]), k([0.15, 1.56, 1.0]), k([0.5, 1.55, 0.3]), k([9, 9, 9])];
+  const plan = (dir: any = PD, path: any[] = pathP, set: any = CAR) => ({ ...STORY, places: [{ ...STORY.places[0], set }], one_take: { end_people: [{ id: presenter.id, at: [0, 0] }], direction: dir, path } });
+  const o = adOutlineFrom(plan(), g);
+  assert.equal(o.one_take!.direction!.lead, "person"); assert.deepEqual(o.one_take!.direction!.hush, { beat: 2, seen: "the headphones seated over both his ears" }); assert.equal(o.one_take!.direction!.filled.at(-1), HUSH_NOTE, "the person is told why there is no music");
+  const NEAR = { ...CAR, cameras: [{ ...CAR.cameras[0], pos: [0.4, 1.55, 8] }, CAR.cameras[1]] };
+  assert.equal(adOutlineFrom(plan(PD, pathP, NEAR), g).one_take!.direction!.lead, "person", "8 metres to a person is a real approach");
+  assert.throws(() => adOutlineFrom(plan({ ...PD, lead: "product" }, pathP, NEAR), g), /the camera only travels \d+ m in the whole shot[^.]*\. Start it 12 to 30 metres from the product/, "the same path is too short when the product leads");
+  assert.throws(() => adOutlineFrom(plan(PD, [k([0.2, 1.55, 1.4]), k([0.15, 1.56, 1.0], [0, -6]), k([0.5, 1.55, 0.3]), k([9, 9, 9])]), g), new RegExp(`${presenter.name} leads the film with the product on them, but moves 6 m: keep them in one spot`));
+  assert.throws(() => adOutlineFrom(plan(PD, pathP, { ...CAR, parts: CAR.parts.map((p) => (p.label === "product" ? { ...p, at: [0, 1.55, -4] } : p)) }), g), /the layout's "product" part is 4 m from/);
+  assert.throws(() => adOutlineFrom(plan({ ...PD, acting: "She grimaces, eyes squeezed shut, then relaxes when the bottle is in her hand at last" }), g), /the acting has "grimaces" in it: that films as a pulled face/);
+  assert.throws(() => adOutlineFrom({ ...plan(), scenes: [{ ...STORY.scenes[0], shots: STORY.scenes[0].shots.map((x, i) => (i === 1 ? { ...x, action: "Close on Maya: she clutches her head as two friends laugh at a loud video" } : x)) }] }, g), /the acting has "clutches her head" in it/);
+  assert.equal(adOutlineFrom(plan({ ...PD, acting: "She grimaces, eyes squeezed shut, then relaxes when the bottle is in her hand at last" }), { ...g, idea: "She grimaces at the noise, then calm" }).one_take!.direction!.lead, "person", "a big reaction the person asked for is theirs");
+  assert.equal(adOutlineFrom(plan({ ...PD, acting: "She grimaces" }), g, { opened: "note" }).one_take!.direction!.acting, "She grimaces", "a second answer is taken as it is");
+  // the order: the worker is told the scene and the second the sound changes; a film that turns on the quiet has no score
+  const row = filmRow({ tier: "best", seconds: 15, aspect: "9:16", look: "handheld", outline: o, music: true });
+  assert.equal(hushAt(o), 6.5, "the end of beat 2"); assert.equal(hushAt(adOutlineFrom(plan({ ...PD, hush: { beat: 0, seen: "" } }), g)), null);
+  const f: any = (await quoteBrandFilm(db({ film: row }).sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: G, plan: "studio" as any })).options.brand_film;
+  assert.deepEqual(f.one_take.direction, { lead: "person", where: PD.where, around: PD.around, sounds: PD.sounds.slice(0, 4), acting: PD.acting }); assert.deepEqual(f.one_take.hush, { at: 6.5, seen: "the headphones seated over both his ears" }); assert.equal(f.music, false);
+  const quiet = filmRow({ tier: "best", seconds: 15, aspect: "9:16", outline: adOutlineFrom(plan({ ...PD, hush: { beat: 0, seen: "" } }), g), music: true });
+  const fq: any = (await quoteBrandFilm(db({ film: quiet }).sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: G, plan: "studio" as any })).options.brand_film;
+  assert.equal(fq.music, true); assert.equal(fq.one_take.hush, undefined);
+  // the page gets the imagined scene (it is shown beside the storyboard), never the camera path
+  const shown: any = (await brandFilmsOf(db({ film: row }).sb, "u1", { id: BRAND } as any))[0];
+  assert.equal(shown.outline.one_take.direction.where, PD.where); assert.equal("path" in shown.outline.one_take, false);
 });
