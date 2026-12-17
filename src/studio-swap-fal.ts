@@ -11,6 +11,13 @@
 // - the character picture is not a realistic human (likenessCheck): Higgsfield also refuses celebrity photos and this renderer
 //   does not, so no real-looking person ever goes this way (never a deepfake route). The check fails closed.
 // The host's name never reaches a page (owner rule: model names shown, hosts hidden); notes say "a second renderer".
+//
+// Cost (owner, Dec 16 2026: "$20 is completely unacceptable, $7 isn't acceptable either unless it's truly the only option"):
+// a second bake-off of every engine at <= $3 per 30 s found none that keeps the scene, the props and the face (PixVerse
+// drops what the person holds, Wan Animate turns cartoonish, Kling/DreamActor rebuild the scene). What held: this renderer
+// at 480p, then ByteDance's upscaler to 1080p ($0.0072/s). Same poses, timing and sound as the 720p render, the crying face
+// kept, sharpness 138 (720p render 52, 1080p render 144), for $3.81 per 30 s instead of $7.18 (and Genjutsu's $20.43).
+// STUDIO_SWAP_FAL_RES=720p|1080p renders at that size with no upscale (a rollback that needs no deploy).
 import { falSubmit, falPoll } from "./studio-fal.js";
 import { claudeJson } from "./studio-clips.js";
 
@@ -18,8 +25,19 @@ export const RECASTPRO_ENDPOINT = "fal-ai/recast-pro";
 /** USD per second of video by resolution (its model page, Dec 16 2026; a failed request costs nothing). */
 export const RECASTPRO_RATES: Record<"480p" | "720p" | "1080p", number> = { "480p": 0.12, "720p": 0.24, "1080p": 0.48 };
 export const RECASTPRO_MIN_SECONDS = 5, RECASTPRO_MAX_SECONDS = 45;
+/** The upscale after a 480p render: to 1080p, USD per second at up to 30 fps (its model page, Dec 16 2026). */
+export const UPSCALE_ENDPOINT = "fal-ai/bytedance-upscaler/upscale/video";
+export const UPSCALE_USD_PER_SECOND = 0.0072;
+type Res = "480p" | "720p" | "1080p";
 
 type Env = Record<string, string | undefined>;
+/** The size the second renderer draws at: 480p (then upscaled) unless STUDIO_SWAP_FAL_RES names 720p or 1080p. */
+export function swapFalResolution(env: Env = process.env): Res {
+  const r = String(env.STUDIO_SWAP_FAL_RES ?? "").trim().toLowerCase();
+  return r === "720p" || r === "1080p" ? r : "480p";
+}
+/** Only a 480p render is upscaled; 720p and 1080p go out as drawn. */
+export const needsUpscale = (resolution: Res) => resolution === "480p";
 export const swapFalEnabled = (env: Env = process.env) => /^(1|true|on|yes)$/i.test(String(env.STUDIO_SWAP_FAL_ENABLED ?? "").trim()) && !!env.FAL_KEY;
 
 /** Higgsfield's copyright refusal, whichever way the status reports it: the status word ("ip_detected" on its own
@@ -31,20 +49,22 @@ export function isCopyrightRefusal(status: string, raw: any): boolean {
 }
 
 /** Can the refused job go to the second renderer, and at what cost to us? null with a reason when it cannot. */
-export function recastProPlan(p: { tool: string; seconds: number; resolution?: "480p" | "720p" | "1080p"; ceilingUsd: number; env?: Env }):
-  { ok: true; usd: number; resolution: "480p" | "720p" | "1080p" } | { ok: false; why: string } {
+export function recastProPlan(p: { tool: string; seconds: number; resolution?: Res; ceilingUsd: number; env?: Env }):
+  { ok: true; usd: number; resolution: Res; render_usd: number; upscale_usd: number } | { ok: false; why: string } {
   if (!swapFalEnabled(p.env)) return { ok: false, why: "switch off" };
   if (p.tool !== "swap" && p.tool !== "recast") return { ok: false, why: `tool ${p.tool}` };
   if (!(p.seconds >= RECASTPRO_MIN_SECONDS && p.seconds <= RECASTPRO_MAX_SECONDS)) return { ok: false, why: `length ${p.seconds}s outside ${RECASTPRO_MIN_SECONDS}-${RECASTPRO_MAX_SECONDS}s` };
-  const resolution = p.resolution ?? "720p";
-  const usd = Math.round(Math.ceil(p.seconds - 1e-6) * RECASTPRO_RATES[resolution] * 10000) / 10000;
+  const resolution = p.resolution ?? swapFalResolution(p.env);
+  const secs = Math.ceil(p.seconds - 1e-6), r4 = (x: number) => Math.round(x * 10000) / 10000;
+  const render_usd = r4(secs * RECASTPRO_RATES[resolution]), upscale_usd = needsUpscale(resolution) ? r4(secs * UPSCALE_USD_PER_SECOND) : 0;
+  const usd = r4(render_usd + upscale_usd);
   if (usd > p.ceilingUsd) return { ok: false, why: `costs $${usd} over the job's ceiling $${Math.round(p.ceilingUsd * 100) / 100}` };
-  return { ok: true, usd, resolution };
+  return { ok: true, usd, resolution, render_usd, upscale_usd };
 }
 
 /** The request: the whole window as sent to Higgsfield, the person's character pictures, the same words. The outfit
  *  follows the character (a swap is the whole character, not a face). */
-export function recastProBody(videoUrl: string, imageUrls: string[], prompt: string, resolution: "480p" | "720p" | "1080p") {
+export function recastProBody(videoUrl: string, imageUrls: string[], prompt: string, resolution: Res) {
   return { video_url: videoUrl, reference_image_urls: imageUrls.slice(0, 10), prompt: prompt.slice(0, 2000), resolution, keep_original_outfit: false };
 }
 
@@ -80,11 +100,21 @@ export async function likenessCheck(deps: { env?: Env; fetch?: typeof fetch; log
   }
 }
 
+/** The upscale request: to 1080p with the "aigc" preset at high fidelity (texture kept close to the render), at the
+ *  render's own 24 fps so no frame is invented or dropped (the renderer returns 24 fps; tested Dec 16 2026). */
+export function upscaleBody(videoUrl: string) {
+  return { video_url: videoUrl, target_resolution: "1080p", enhancement_preset: "aigc", enhancement_tier: "standard", fidelity: "high", target_fps: 24 };
+}
+
 export type FalReq = { request_id: string; status_url: string; response_url: string };
 export async function submitRecastPro(deps: { env?: Env; fetch?: typeof fetch }, body: Record<string, any>): Promise<FalReq> {
   return falSubmit(deps.fetch ?? fetch, deps.env ?? process.env, RECASTPRO_ENDPOINT, body);
 }
-/** One look: waiting, or the finished video's URL. A refusal or a failure throws (RecastError from studio-fal). */
+export async function submitUpscale(deps: { env?: Env; fetch?: typeof fetch }, videoUrl: string): Promise<FalReq> {
+  return falSubmit(deps.fetch ?? fetch, deps.env ?? process.env, UPSCALE_ENDPOINT, upscaleBody(videoUrl));
+}
+/** One look (the render or the upscale; both reply { video: { url } }): waiting, or the finished video's URL. A refusal or
+ *  a failure throws (RecastError from studio-fal). */
 export async function pollRecastPro(deps: { env?: Env; fetch?: typeof fetch }, req: FalReq): Promise<{ state: "waiting" } | { state: "done"; videoUrl: string; raw: any }> {
   const r = await falPoll(deps.fetch ?? fetch, deps.env ?? process.env, req);
   if (r.state === "waiting") return r;

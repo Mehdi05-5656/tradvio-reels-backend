@@ -20,7 +20,7 @@ import { keepOriginalShots, type KeepRange, type KeepSegment, type RedoClip } fr
 import { checkShots, checkClip, MISS_BELOW, MAX_REDO_SHOTS, type ShotCheck, type WhoShot } from "./studio-shot-check.js";
 import { MAX_SECONDS, PIECE_SECONDS, MIN_SECONDS, JOIN_OVERLAP, MAX_SHOT_PIECES, ANCHOR_SECONDS, planPieces, refineJoins, shotPieces, planLongPath, planAnchor, anchorMode, lightPieceMax } from "./studio-longpath.js";
 import { claimJob } from "./studio-leases.js";
-import { isCopyrightRefusal, pollRecastPro, likenessCheck, recastProBody, recastProPlan, submitRecastPro, type FalReq } from "./studio-swap-fal.js";
+import { isCopyrightRefusal, pollRecastPro, likenessCheck, needsUpscale, recastProBody, recastProPlan, submitRecastPro, submitUpscale, type FalReq } from "./studio-swap-fal.js";
 export { MAX_SECONDS, PIECE_SECONDS, MIN_SECONDS, JOIN_OVERLAP, MAX_SHOT_PIECES, ANCHOR_SECONDS, planPieces, refineJoins, shotPieces, planLongPath, planAnchor, anchorMode, lightPieceMax };
 
 export const HF_BASE = "https://api.higgsfield.ai";
@@ -788,17 +788,20 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
 
       // 2c. The second renderer (studio-swap-fal.ts, Dec 16 2026): a Swap or Recast that Higgsfield refused for copyright
       // (a studio character) is sent once, whole, to the renderer that takes them; behind STUDIO_SWAP_FAL_ENABLED, under the
-      // job's cost ceiling, and only when the character picture is not a real public figure. null = not possible here: the
-      // job then ends as it always did (refused, every credit back).
+      // job's cost ceiling, and only when the character picture is not a realistic human. It draws at 480p and is upscaled
+      // to 1080p (round 3 of the bake-off: the 720p look at about half the cost). null = not possible here: the job then
+      // ends as it always did (refused, every credit back).
       const secondRenderer = async (): Promise<{ status: string; videoUrl: string | null; raw: any } | null> => {
-        let fr = job.progress?.fal as (FalReq & { submitted_at?: string; usd?: number }) | undefined;
+        type FalState = FalReq & { submitted_at?: string; usd?: number; render_usd?: number; upscale_usd?: number; resolution?: string; video_url?: string };
+        let fr = job.progress?.fal as FalState | undefined;
         if (!fr?.request_id) {
           if (drivingUrl || !job.progress?.input_key) return null;
           const cutAt = Number(job.progress?.cut_at) || null;
           const window = cutAt ? Math.min(cutAt, windowSeconds(job.options, MAX_SECONDS[model])) : windowSeconds(job.options, MAX_SECONDS[model]);
           const seconds = Math.min(window, sourceSeconds > 0 ? sourceSeconds : Infinity);
           const ceiling = retryCeilingUsd(job.credits_reserved, studioCosts(deps.env ?? process.env, PLANS).credit_floor);
-          const plan = recastProPlan({ tool, seconds, resolution: RECAST_RESOLUTION, ceilingUsd: ceiling, env: deps.env ?? process.env });
+          // 480p then upscaled to 1080p unless STUDIO_SWAP_FAL_RES says otherwise; the ceiling covers both steps
+          const plan = recastProPlan({ tool, seconds, ceilingUsd: ceiling, env: deps.env ?? process.env });
           if ("why" in plan) { log(`[recast] second renderer not used ${JSON.stringify({ job: job.id, why: plan.why })}`); return null; }
           const images = await characterUrls(sb, deps, job);
           const check = await likenessCheck(deps, images, job.user_id);
@@ -807,25 +810,56 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
           const video = await sb.storage.from("studio-outputs").createSignedUrl(job.progress.input_key, 7200);
           if (video.error || !video.data) throw video.error ?? new RecastError("source_missing");
           const sub = await submitRecastPro(deps, recastProBody(video.data.signedUrl, images, genjutsuPrompt(tool, job), plan.resolution));
-          fr = { ...sub, submitted_at: new Date(now()).toISOString(), usd: plan.usd };
+          fr = { ...sub, submitted_at: new Date(now()).toISOString(), usd: plan.usd, render_usd: plan.render_usd, upscale_usd: plan.upscale_usd, resolution: plan.resolution };
           await renew(sb, job, { fal: fr, note: "This character needs our second renderer; rendering it there" });
-          log(`[recast] second renderer submitted ${JSON.stringify({ job: job.id, tool, seconds, usd: plan.usd, request: sub.request_id })}`);
+          log(`[recast] second renderer submitted ${JSON.stringify({ job: job.id, tool, seconds, resolution: plan.resolution, usd: plan.usd, request: sub.request_id })}`);
         }
-        const since = Date.parse(fr.submitted_at ?? "") || now();
-        for (;;) {
-          if (now() - since > maxWait) throw new RecastError("recast_timeout");
-          let r: Awaited<ReturnType<typeof pollRecastPro>>;
-          try { r = await pollRecastPro(deps, fr); }
-          catch (e: any) { if (e instanceof RecastError && e.retry) { await renew(sb, job, { note: "Waiting for the renderer" }); await sleep(POLL_MS); continue; } throw e; }
-          if (r.state === "done") {
-            const usd = Number(fr.usd) || 0;
-            if (usd > 0) recordCost({ job_id: job.id, user_id: (job as any).user_id ?? null, tool: String((job as any).tool ?? tool), provider: "fal", product: `${tool} second renderer`, source: "recast_render",
-              usd, basis: "list", ref: `fal:${fr.request_id}`, note: "after a copyright refusal on Higgsfield" });
-            await renew(sb, job, { spend_usd: Math.round(((Number(job.progress?.spend_usd) || 0) + usd) * 10000) / 10000, renderer: "second" });
-            return { status: "completed", videoUrl: r.videoUrl || null, raw: r.raw };
+        const book = async (usd: number, product: string, ref: string, extra: Record<string, any>) => {
+          if (usd > 0) recordCost({ job_id: job.id, user_id: (job as any).user_id ?? null, tool: String((job as any).tool ?? tool), provider: "fal", product, source: "recast_render",
+            usd, basis: "list", ref, note: "after a copyright refusal on Higgsfield" });
+          await renew(sb, job, { spend_usd: Math.round(((Number(job.progress?.spend_usd) || 0) + usd) * 10000) / 10000, ...extra });
+        };
+        /** Poll one request (render or upscale) until its video is ready; a busy host is waited out, a refusal throws. */
+        const until = async (req: FalReq & { submitted_at?: string }, note: string): Promise<{ videoUrl: string; raw: any }> => {
+          const since = Date.parse(req.submitted_at ?? "") || now();
+          for (;;) {
+            if (now() - since > maxWait) throw new RecastError("recast_timeout");
+            let r: Awaited<ReturnType<typeof pollRecastPro>>;
+            try { r = await pollRecastPro(deps, req); }
+            catch (e: any) { if (e instanceof RecastError && e.retry) { await renew(sb, job, { note: "Waiting for the renderer" }); await sleep(POLL_MS); continue; } throw e; }
+            if (r.state === "done") return { videoUrl: r.videoUrl, raw: r.raw };
+            await renew(sb, job, { note });
+            await sleep(POLL_MS);
           }
-          await renew(sb, job, { note: ({ recast: "Rendering your recast", swap: "Rendering your swap" } as Record<string, string>)[tool] ?? "Rendering" });
-          await sleep(POLL_MS);
+        };
+        // 1. the render (skipped on a restart after it finished: its URL is kept)
+        let rendered: { videoUrl: string; raw: any };
+        if (fr.video_url) rendered = { videoUrl: fr.video_url, raw: null };
+        else {
+          rendered = await until(fr, ({ recast: "Rendering your recast", swap: "Rendering your swap" } as Record<string, string>)[tool] ?? "Rendering");
+          fr = { ...fr, video_url: rendered.videoUrl || undefined };
+          await book(Number(fr.render_usd ?? fr.usd) || 0, `${tool} second renderer`, `fal:${fr.request_id}`, { fal: fr, renderer: "second" });
+        }
+        const delivered = (videoUrl: string, raw: any) => ({ status: "completed", videoUrl: videoUrl || null, raw });
+        if (!rendered.videoUrl || !needsUpscale((fr.resolution as any) ?? "720p")) return delivered(rendered.videoUrl, rendered.raw);
+        // 2. the upscale to 1080p. Best effort: the render is paid for and already the right picture, so if the upscale
+        // cannot be done the 480p render is delivered (never a refund for a video we have) and the log says so.
+        try {
+          let up = job.progress?.fal_up as (FalReq & { submitted_at?: string }) | undefined;
+          if (!up?.request_id) {
+            const sub = await submitUpscale(deps, rendered.videoUrl);
+            up = { ...sub, submitted_at: new Date(now()).toISOString() };
+            await renew(sb, job, { fal_up: up, note: "Sharpening your video" });
+          }
+          const sharp = await until(up, "Sharpening your video");
+          await book(Number(fr.upscale_usd) || 0, `${tool} upscale`, `fal:${up.request_id}`, { upscaled: true });
+          if (sharp.videoUrl) return delivered(sharp.videoUrl, sharp.raw);
+          throw new RecastError("recast_bad_output", "upscale completed without a video url");
+        } catch (e: any) {
+          if (!(e instanceof RecastError) || e.code === "lease_lost") throw e;
+          log(`[recast] upscale failed, delivering the render ${JSON.stringify({ job: job.id, code: e.code, detail: String(e.message).slice(0, 200) })}`);
+          await renew(sb, job, { upscaled: false });
+          return delivered(rendered.videoUrl, rendered.raw);
         }
       };
 

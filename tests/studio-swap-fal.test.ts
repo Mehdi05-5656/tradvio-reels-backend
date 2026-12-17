@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isCopyrightRefusal, recastProPlan, recastProBody, likenessCheck, swapFalEnabled, RECASTPRO_ENDPOINT } from "../src/studio-swap-fal.js";
+import { isCopyrightRefusal, recastProPlan, recastProBody, likenessCheck, swapFalEnabled, swapFalResolution, upscaleBody, RECASTPRO_ENDPOINT, UPSCALE_ENDPOINT } from "../src/studio-swap-fal.js";
 import { runRecastJob, HF_BASE, retryCeilingUsd } from "../src/studio-recast.js";
 import { studioCosts } from "../src/studio-pricing.js";
 import { PLANS } from "../src/studio.js";
@@ -24,9 +24,13 @@ test("the second renderer: switch, tools, length and our cost ceiling", () => {
   assert.equal((recastProPlan({ ...base, tool: "restyle" }) as any).ok, false);
   assert.equal((recastProPlan({ ...base, seconds: 4 }) as any).ok, false, "under the renderer's 5 s");
   assert.equal((recastProPlan({ ...base, seconds: 46 }) as any).ok, false, "over its 45 s");
-  assert.deepEqual(recastProPlan(base), { ok: true, usd: 4.8, resolution: "720p" }, "20 s x $0.24");
-  assert.equal((recastProPlan({ ...base, ceilingUsd: 4 }) as any).ok, false, "never costs more than the job pays");
-  assert.deepEqual(recastProPlan({ ...base, seconds: 14.2, resolution: "1080p" }), { ok: true, usd: 7.2, resolution: "1080p" }, "whole seconds, rounded up");
+  assert.deepEqual(recastProPlan(base), { ok: true, usd: 2.544, resolution: "480p", render_usd: 2.4, upscale_usd: 0.144 }, "480p (20 s x $0.12) + the upscale (20 s x $0.0072)");
+  assert.equal((recastProPlan({ ...base, ceilingUsd: 2.5 }) as any).ok, false, "never costs more than the job pays, upscale included");
+  assert.deepEqual(recastProPlan({ ...base, resolution: "720p" }), { ok: true, usd: 4.8, resolution: "720p", render_usd: 4.8, upscale_usd: 0 }, "720p: no upscale");
+  assert.deepEqual(recastProPlan({ ...base, seconds: 14.2, resolution: "1080p" }), { ok: true, usd: 7.2, resolution: "1080p", render_usd: 7.2, upscale_usd: 0 }, "whole seconds, rounded up");
+  assert.equal(swapFalResolution({}), "480p"); assert.equal(swapFalResolution({ STUDIO_SWAP_FAL_RES: "720P" }), "720p"); assert.equal(swapFalResolution({ STUDIO_SWAP_FAL_RES: "4k" }), "480p");
+  assert.equal((recastProPlan({ ...base, env: { ...ON, STUDIO_SWAP_FAL_RES: "720p" } }) as any).resolution, "720p", "the switch moves it back to 720p without a deploy");
+  assert.deepEqual(upscaleBody("https://r"), { video_url: "https://r", target_resolution: "1080p", enhancement_preset: "aigc", enhancement_tier: "standard", fidelity: "high", target_fps: 24 });
   const b = recastProBody("https://v", Array.from({ length: 12 }, (_, i) => `https://i${i}`), "Replace the man", "720p");
   assert.equal(b.reference_image_urls.length, 10); assert.equal(b.keep_original_outfit, false); assert.equal(b.video_url, "https://v");
 });
@@ -65,8 +69,9 @@ function fakeSb(job: any) {
   };
   return sb;
 }
-/** Higgsfield refuses with `refusal`; the second renderer completes; Claude answers the real-person check with `real`. */
-function world(refusal: any, real = false) {
+/** Higgsfield refuses with `refusal`; the second renderer completes; Claude answers the real-person check with `real`;
+ *  the upscale completes unless `upFails`. */
+function world(refusal: any, real = false, upFails = false) {
   const calls: any[] = [];
   const res = (status: number, body: any, raw = false) => ({ ok: status >= 200 && status < 300, status, text: async () => (raw ? body : JSON.stringify(body)), json: async () => body, arrayBuffer: async () => body });
   const fetchFn: any = async (url: string, init: any = {}) => {
@@ -78,6 +83,10 @@ function world(refusal: any, real = false) {
     if (url.endsWith("/fal_1/status")) return res(200, { status: "COMPLETED" });
     if (url.endsWith("/fal_1")) return res(200, { video: { url: "https://fal.media/out.mp4" } });
     if (url === "https://fal.media/out.mp4") return res(200, Buffer.from("second-renderer-video"), true);
+    if (url === `https://queue.fal.run/${UPSCALE_ENDPOINT}`) return upFails ? res(500, { detail: "down" }) : res(200, { request_id: "fal_2", status_url: "https://queue.fal.run/fal-ai/bytedance-upscaler/requests/fal_2/status", response_url: "https://queue.fal.run/fal-ai/bytedance-upscaler/requests/fal_2" });
+    if (url.endsWith("/fal_2/status")) return res(200, { status: "COMPLETED" });
+    if (url.endsWith("/fal_2")) return res(200, { video: { url: "https://fal.media/up.mp4" } });
+    if (url === "https://fal.media/up.mp4") return res(200, Buffer.from("upscaled-video"), true);
     throw new Error(`unexpected fetch ${url}`);
   };
   return { fetchFn, calls };
@@ -94,13 +103,41 @@ test("a swap refused for copyright is rendered on the second renderer and delive
   assert.ok(sub, "sent to the second renderer");
   assert.match(sub.body.video_url, /input-720p\.mp4$/, "the same input Higgsfield got");
   assert.equal(sub.body.reference_image_urls[0], `https://signed/studio-uploads/${ANN}/${PHOTO}.jpg`);
-  assert.equal(sub.body.resolution, "720p");
+  assert.equal(sub.body.resolution, "480p", "drawn at 480p");
+  const up = w.calls.find((c) => c.url === `https://queue.fal.run/${UPSCALE_ENDPOINT}`);
+  assert.ok(up, "then upscaled"); assert.equal(up.body.video_url, "https://fal.media/out.mp4"); assert.equal(up.body.target_resolution, "1080p");
+  assert.ok(w.calls.some((c) => c.url === "https://fal.media/up.mp4"), "the upscaled video is the one delivered");
+  assert.ok(!w.calls.some((c) => c.url === "https://fal.media/out.mp4"), "the 480p render is never downloaded");
   const anth = w.calls.findIndex((c) => c.url.includes("anthropic")), fal = w.calls.indexOf(sub);
   assert.ok(anth >= 0 && anth < fal, "the likeness check runs before anything is sent");
   const done = sb.calls.find((c: any) => c.name === "studio_complete");
   assert.ok(done, "completed");
   const last = sb.calls.filter((c: any) => c.name === "studio_renew").at(-1).args.p_progress;
   assert.equal(last.renderer, "second"); assert.equal(last.fal.request_id, "fal_1"); assert.ok(!last.pending_spend?.req_1, "the refused request is not booked as spend");
+  assert.equal(last.upscaled, true); assert.equal(last.spend_usd, 2.544, "render + upscale, 20 s");
+});
+
+test("the upscale fails: the 480p render is delivered (it is paid for), never a refund", async () => {
+  const w = world(COPYRIGHT, false, true), sb = fakeSb(swapJob());
+  const out = await runRecastJob(sb, deps(w.fetchFn), swapJob());
+  assert.equal(out, "done");
+  assert.ok(w.calls.some((c) => c.url === "https://fal.media/out.mp4"), "the render is fetched");
+  const last = sb.calls.filter((c: any) => c.name === "studio_renew").at(-1).args.p_progress;
+  assert.equal(last.upscaled, false); assert.equal(last.spend_usd, 2.4, "only the render is spent");
+});
+
+test("a restart after the render finished picks up at the upscale, nothing rendered twice", async () => {
+  const w = world(COPYRIGHT);
+  const job = { ...swapJob(), progress: { request_id: "req_1", input_key: `${ANN}/${JOB}/input-720p.mp4`, spend_usd: 2.4,
+    fal: { request_id: "fal_1", status_url: "https://queue.fal.run/fal-ai/recast-pro/requests/fal_1/status", response_url: "https://queue.fal.run/fal-ai/recast-pro/requests/fal_1", submitted_at: new Date().toISOString(), usd: 2.544, render_usd: 2.4, upscale_usd: 0.144, resolution: "480p", video_url: "https://fal.media/out.mp4" } } };
+  const sb = fakeSb(job);
+  const out = await runRecastJob(sb, deps(w.fetchFn), job);
+  assert.equal(out, "done");
+  assert.ok(!w.calls.some((c) => c.url === `https://queue.fal.run/${RECASTPRO_ENDPOINT}`), "not rendered again");
+  assert.ok(!w.calls.some((c) => c.url.startsWith(`${HF_BASE}/higgsfield/`)), "not sent to Higgsfield again");
+  assert.ok(w.calls.some((c) => c.url === `https://queue.fal.run/${UPSCALE_ENDPOINT}`), "the upscale runs");
+  const last = sb.calls.filter((c: any) => c.name === "studio_renew").at(-1).args.p_progress;
+  assert.equal(last.spend_usd, 2.544, "the render is not booked twice");
 });
 
 test("switch off, a realistic human, or over the ceiling: refunded as before, nothing sent to the second renderer", async () => {
