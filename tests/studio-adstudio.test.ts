@@ -3,7 +3,7 @@
 // that makes a film (the worker's contract), and a film's state read from its job. No model, engine or database is called.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { wholeWords, AD_LIMITS as LIMITS_FOR_LOOK, adFilmCredits, adFilmUsd, adFormatOpen, opensProduct, productNotes, productInStartView, unseenAtStart, SIGHT_NOTE, adOutlineFrom, adPrices, adReadPasses, adSchema, adScreenOnly, adstudioEnabled, adstudioOpen, AD_WRITER, claimNotes, editAdOutline, forgetAdBriefs, screenAdText, writeAdFilm,
+import { wholeWords, AD_LIMITS as LIMITS_FOR_LOOK, adFilmCredits, adFilmUsd, adFormatOpen, opensProduct, productNotes, productInStartView, unseenAtStart, SIGHT_NOTE, fakedEffect, slowRun, adOutlineFrom, adPrices, adReadPasses, adSchema, adScreenOnly, adstudioEnabled, adstudioOpen, AD_WRITER, claimNotes, editAdOutline, forgetAdBriefs, screenAdText, writeAdFilm,
   type AdBrief } from "../src/studio-adstudio.js";
 import { adTierAllowed, adstudioConfig, brandFilmInput, brandFilmsOf, factsLine, narratorOf, quoteBrandFilm } from "../src/studio-adstudio-routes.js";
 import { CAST } from "../src/studio-cast.js";
@@ -19,7 +19,7 @@ const shot = (seconds: number, extra: any = {}) => ({ seconds, camera: "mid", ca
 const LOOK = "a matte forest-green steel bottle, a straight cylinder with a flat cream lid and a small cream label with one orange circle; the length of her forearm";
 const LAUNCH = { title: "First Light", logline: "A dawn run ends with hot coffee.", plot: { hook: "Coffee pours at dawn", build: "She runs", turn: "The sun clears the hills", payoff: "The bottle on the post" }, products: [{ id: PROD, look: LOOK }, { id: "other", look: "ignored: not in the brief" }],
   places: [{ id: "porch", name: "the porch", describe: "a cabin porch before sunrise" }, { id: "pier", name: "the pier", describe: "a wooden pier on a lake at sunrise" }, { id: "unused", name: "unused", describe: "dropped: no scene is here" }],
-  scenes: [{ place_id: "porch", summary: "she fills it", shots: [shot(3, { camera: "close", cast: [], action: "Steam drifts past the green bottle on the rail", narration: "Some mornings start before the sun." }), shot(5), shot(4, { products: [], cast: [presenter.id, "nobody"] })] },
+  scenes: [{ place_id: "porch", summary: "she fills it", shots: [shot(3, { camera: "close", cast: [], action: "Morning light slides across the green bottle on the rail", narration: "Some mornings start before the sun." }), shot(5), shot(4, { products: [], cast: [presenter.id, "nobody"] })] },
     { place_id: "pier", summary: "the payoff", shots: [shot(6), shot(4, { products: [] }), shot(3), shot(5, { camera: "close", cast: [], action: "The green bottle stands on the post, label to the camera", narration: "We'll keep the coffee hot." })] }],
   titles: { open: "First light", end_line: "" } };
 const SET = { ground: { size: [60, 60] }, light: "day", parts: [{ kind: "block", label: "pier", at: [0, 0, -7], size: [2.2, 0.6, 14] }, { kind: "pole", label: "end post", at: [1, 0, -13.6], size: [0.15, 1.5, 0.15] }, { kind: "cylinder", label: "product", at: [1, 1.5, -13.6], size: [0.08, 0.26, 0.08], color: "#2f6b4f" }, { kind: "water", label: "lake", at: [0, 0, -30], size: [200, 0.05, 200] }],
@@ -99,7 +99,7 @@ test("one-take: one scene of 3 to 5 beats, a 3D layout with a start and an end c
 
 test("the cold read: a stranger reads only the screen; a storyboard they cannot follow is written again once and the better kept", async () => {
   forgetAdBriefs();
-  assert.match(adScreenOnly(adOutlineFrom(LAUNCH, brief())), /^Shot 1 \(3 s\): Steam drifts past the green bottle on the rail \| narrator: "Some mornings start before the sun\."/);
+  assert.match(adScreenOnly(adOutlineFrom(LAUNCH, brief())), /^Shot 1 \(3 s\): Morning light slides across the green bottle on the rail \| narrator: "Some mornings start before the sun\."/);
   assert.equal(adReadPasses({ score: 8, clear: true, product_shown: true, payoff_shown: true, sells: "", confusing: [] }), true); assert.equal(adReadPasses({ score: 9, clear: true, product_shown: false, payoff_shown: true, sells: "", confusing: [] }), false);
   const claude = (o: unknown) => new Response(JSON.stringify({ model: "m", stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify(o) }], usage: {} }), { status: 200 });
   const second = JSON.parse(JSON.stringify(LAUNCH)); second.title = "First Light, again";
@@ -286,4 +286,34 @@ test("a one-take's product is in its first frame: the layout is measured, the di
   const one = AD_WRITER(b), film = AD_WRITER(brief());
   assert.match(one, /IN SIGHT FROM THE FIRST FRAME/); assert.match(one, /It is in sight from the first frame/); assert.doesNotMatch(one, /A shot where it would be small leaves it out|by the second shot at the latest|never far away/);
   assert.doesNotMatch(film, /IN SIGHT/); assert.match(film, /by the second shot at the latest/); assert.match(film, /A shot where it would be small leaves it out/);
+});
+
+test("filmed at real speed with nothing the engine fakes: a run needs the metres for it, and no breath clouds, steam or splashes unasked (owner, Dec 16 2026)", () => {
+  // the words of the two live films, and words that must pass
+  for (const bad of ["A cloud of breath escapes into the cold air.", "Sunlight catches another cloud of breath", "Her breath clouds in the cold air", "light catches the runner's breath", "a clean backdrop for the steam", "Steam drifts past the bottle", "mist hangs over the lake", "her boots splash through the shallows", "sparks fly from the grinder", "snow falling on the pier", "the bottle spins in slow motion"])
+    assert.ok(fakedEffect(bad), bad);
+  for (const ok of ["She catches her breath at the post", "frost covers the timber edges", "a steamer basket on the counter", "the mistral wind", "snow on the pier", "rain-wet boards", "the optimist smiles", "a smoked-glass table", "foggiest idea"])
+    assert.equal(fakedEffect(ok), "", ok);
+  // the second live film's plan: 4.9 m to go, running for 4.5 s
+  const set = { people: [{ id: "maya", at: [-0.65, -4.6] }] }, end = [{ id: "maya", at: [-0.48, 0.28] as [number, number] }];
+  const beats = [{ seconds: 2, cast: ["maya"], action: "Maya runs along the frosted pier toward the bottle" }, { seconds: 2.5, cast: ["maya"], action: "Maya slows from her run and extends her hand" }, { seconds: 2, cast: ["maya"], action: "Maya reaches the post and lifts the bottle" }, { seconds: 3.5, cast: ["maya"], action: "She carries it upright" }];
+  assert.deepEqual(slowRun(set, end, beats), { id: "maya", metres: 4.9, seconds: 4.5, speed: 1.1 });
+  assert.equal(slowRun({ people: [{ id: "maya", at: [-0.65, -14] }] }, end, beats), null, "14 m in 4.5 s is a jog");
+  assert.equal(slowRun(set, end, beats.map((x) => ({ ...x, action: x.action.replace(/runs|run/g, "walks") }))), null, "a walk of 4.9 m is a walk"); assert.equal(slowRun({}, end, beats), null);
+  // the director's answer: asked once more, then told beside the storyboard
+  const b = brief({ format: "one_take", seconds: 10, shape: "16:9", look: "fpv", voice_over: false });
+  const shots = (f: (x: any, i: number) => any) => ({ ...ONE, scenes: [{ ...ONE.scenes[0], shots: ONE.scenes[0].shots.map(f) }] });
+  const foggy = shots((x, i) => (i === 2 ? { ...x, action: "the camera swings wide as she jogs up, a cloud of breath in the cold air, and lifts the green bottle" } : x));
+  assert.throws(() => adOutlineFrom(foggy, b), /has "cloud of breath" in it\. No breath clouds, steam/);
+  assert.match(adOutlineFrom(foggy, b, { opened: "note" }).notes.join(" | "), /This storyboard has "cloud of breath" in it\. Breath, steam, mist/);
+  assert.doesNotThrow(() => adOutlineFrom(foggy, { ...b, idea: "She runs up in the cold, breath clouds in the air, and lifts the bottle" }), "asked for in the person's own words");
+  assert.doesNotThrow(() => adOutlineFrom(shots((x, i) => (i === 2 ? { ...x, action: "she jogs up and mists her face with the green bottle's spray" } : x)), { ...b, products: [{ id: PROD, name: "Rose Mist", facts: "a facial mist spray" }] }), "the product itself is a mist");
+  const near = { ...ONE, places: [{ ...ONE.places[0], set: { ...SET, people: [{ ...SET.people[0], at: [0.4, -11] }] } }] };
+  assert.throws(() => adOutlineFrom(near, b), /jogs|runs for 3\.4 s but the layout gives only 2\.4 m to go \(0\.7 m\/s\): that films as slow motion\. Start them at least 11 m/);
+  const told = adOutlineFrom(near, b, { opened: "note" }); assert.match(told.notes.join(" | "), /Someone runs for 3\.4 seconds with only 2\.4 metres to go/);
+  assert.match(editAdOutline(told, { title: "New" }, "Northside").notes.join(" | "), /only 2\.4 metres to go/, "still true after an edit of the title");
+  assert.deepEqual(editAdOutline(told, { shots: [{ id: "s3", action: "the camera swings wide as she walks the last steps and lifts the green bottle" }] }, "Northside").notes, [], "the person changed the words: nothing left to tell");
+  assert.deepEqual(editAdOutline(adOutlineFrom(ONE, b), { shots: [{ id: "s1", action: "low over the lake, mist on the water, toward the green bottle" }] }, "Northside").notes, [], "the person's own new words are theirs");
+  // what the director is told, both formats
+  for (const w of [AD_WRITER(b), AD_WRITER(brief())]) { assert.match(w, /REAL SPEED\. Everything is filmed at real speed, never in slow motion/); assert.match(w, /NOTHING THE CAMERA FAKES\. No breath clouds, steam, mist/); }
 });
