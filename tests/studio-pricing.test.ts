@@ -65,3 +65,20 @@ test("credit packs never undercut the plans' per-credit value", () => {
   for (const p of PACKS) assert.ok(netPerCredit(p.usd, p.credits) > creditValueFloor(PLANS), p.id);
   assert.deepEqual(PACKS.map((p) => p.credits), [500, 2000, 6000]);
 });
+
+test("a quote is planned over the real stretch, not the billed whole seconds (test 6, Dec 17 2026: 280 -> 265)", async () => {
+  const { quote, COSTS, lightCredits } = await import("../src/studio.js");
+  const { planLongPath } = await import("../src/studio-longpath.js");
+  const asset: any = { kind: "video", probe: { duration: 12.1, cuts: [6.1] } };
+  const q = quote("swap", { model: "light", character: "cheetah", targets: ["gray striped tee"] }, asset, COSTS);
+  assert.equal(q.options.seconds, 13, "billed whole seconds unchanged"); assert.equal(q.credits, 265, "the plan over 12.1 s: 7 + 6 Light s + a 4 s anchor = $3.40 at list");
+  assert.equal(lightCredits(13, asset, COSTS, {}, 13), 280, "the old way: planned over 13 s, the last shot 7 s instead of 6 (+$0.20 = +15)");
+  // the reconciliation of test 6 (charged 208): 280 - 15 (rounding) = 265; - 62 (no anchor: one part rendered) = 203;
+  // the per-second floor 13 x 16 = 208 is higher, so 208 (+5). 15 + 62 - 5 = 72.
+  const plan = planLongPath(12.1, [6.1], {});
+  assert.equal(plan.list_usd, 3.4); assert.equal(plan.anchor_usd, 0.8);
+  const noAnchor = Math.ceil((plan.list_usd - plan.anchor_usd) / ((1 - COSTS.light_margin!) * COSTS.credit_floor!));
+  assert.equal(noAnchor, 203); assert.equal(Math.max(13 * COSTS.recast_light_second, noAnchor), 208);
+  // a clip with no cut under 15 s is the plain per-second price either way
+  assert.equal(quote("swap", { model: "light", character: "cheetah" }, { kind: "video", probe: { duration: 12.1, cuts: [] } } as any, COSTS).credits, 13 * COSTS.recast_light_second);
+});

@@ -324,18 +324,23 @@ export function jobLabel(j: { tool: string; options?: any }): string {
 /** Credits for a Light swap, recast or brought trend: the per-second price, or (when the clip is longer than one Light
  *  request or has camera changes) what its long-path plan costs at the Light tools' margin, whichever is higher. The
  *  plan needs the clip's cuts (found in the background after an upload); without them the per-second price stands. */
-export function lightCredits(seconds: number, asset: { probe?: any } | null, costs: StudioCosts, env: Record<string, string | undefined> = process.env): number {
+export function lightCredits(seconds: number, asset: { probe?: any } | null, costs: StudioCosts, env: Record<string, string | undefined> = process.env, window: number = seconds): number {
+  // `seconds` are the whole seconds billed (the per-second floor); the plan is made over the real stretch (`window`, e.g.
+  // 12.1 s), as the job plans it: planned over 13 s, a 12.1 s clip's last shot came out a whole second longer than the job
+  // ever sends (test 6, Dec 17 2026: quoted 280, the same plan over 12.1 s is 265).
   const base = seconds * costs.recast_light_second;
-  const cuts: number[] | null = Array.isArray(asset?.probe?.cuts) ? asset!.probe.cuts.filter((c: number) => c >= 0.5 && c < seconds - 0.5) : null;
-  if (!costs.credit_floor || costs.light_margin == null || (seconds <= GENJUTSU_MAX.light && !cuts?.length)) return base;
-  const plan = planLongPath(seconds, cuts ?? [], env);
+  const span = Math.min(seconds, window > 0 ? window : seconds);
+  const cuts: number[] | null = Array.isArray(asset?.probe?.cuts) ? asset!.probe.cuts.filter((c: number) => c >= 0.5 && c < span - 0.5) : null;
+  if (!costs.credit_floor || costs.light_margin == null || (span <= GENJUTSU_MAX.light && !cuts?.length)) return base;
+  const plan = planLongPath(span, cuts ?? [], env);
   return Math.max(base, creditsForCost(plan.list_usd, costs.credit_floor, costs.light_margin));
 }
 /** Credits for the high-capacity route (Seedance, rendered in pieces): what its plan costs at list, at the margin of the
  *  expensive models, never under the Light per-second price. Offered with its price when Light is busy or refuses a clip. */
-export function highCapacityCredits(seconds: number, asset: { probe?: any } | null, costs: StudioCosts, env: Record<string, string | undefined> = process.env): number {
-  const cuts: number[] = Array.isArray(asset?.probe?.cuts) ? asset!.probe.cuts.filter((c: number) => c >= 0.5 && c < seconds - 0.5) : [];
-  const plan = planLongPath(seconds, cuts, env, true);
+export function highCapacityCredits(seconds: number, asset: { probe?: any } | null, costs: StudioCosts, env: Record<string, string | undefined> = process.env, window: number = seconds): number {
+  const span = Math.min(seconds, window > 0 ? window : seconds); // planned over the real stretch, like lightCredits
+  const cuts: number[] = Array.isArray(asset?.probe?.cuts) ? asset!.probe.cuts.filter((c: number) => c >= 0.5 && c < span - 0.5) : [];
+  const plan = planLongPath(span, cuts, env, true);
   // the route is Seedance from the start, so it is sold at Seedance's margin (the 50 % floor, Nov 30 2026), not Light's tier
   return Math.max(seconds * costs.recast_light_second, costs.credit_floor ? creditsForCost(plan.list_usd, costs.credit_floor, SEEDANCE_MARGIN) : 0);
 }
@@ -364,7 +369,8 @@ export function quote(tool: string, options: any, asset: { kind: string; probe?:
     const who = characterChoice(o);
     const per = model === "light" ? costs.recast_light_second : costs.recast_second;
     const high = model === "light" && o.engine === "seedance";
-    const credits = model === "light" ? (high ? highCapacityCredits(seconds, asset, costs) : lightCredits(seconds, asset, costs)) : seconds * per;
+    const span = Math.min(duration, cap); // the real stretch the job renders (the plan is made over it, not the billed whole seconds)
+    const credits = model === "light" ? (high ? highCapacityCredits(seconds, asset, costs, process.env, span) : lightCredits(seconds, asset, costs, process.env, span)) : seconds * per;
     return { tool, credits, options: { model, seconds, ...(cap < WINDOW[model] ? { max_seconds: cap } : {}), ...who, ...(targetsOf(o).length ? { targets: targetsOf(o) } : {}), ...(high ? { engine: "seedance" } : {}) }, summary: credits === seconds * per ? `${seconds} s × ${per}` : `${seconds} s, ${credits}${high ? " (high capacity)" : ""}` };
   }
   if (tool === "swap") {
@@ -381,7 +387,8 @@ export function quote(tool: string, options: any, asset: { kind: string; probe?:
     const targets = targetsOf(o);
     const per = model === "light" ? costs.recast_light_second : costs.recast_second;
     const high = model === "light" && o.engine === "seedance";
-    const credits = model === "light" ? (high ? highCapacityCredits(seconds, asset, costs) : lightCredits(seconds, asset, costs)) : seconds * per;
+    const span = Math.min(duration, cap); // the real stretch the job renders (the plan is made over it, not the billed whole seconds)
+    const credits = model === "light" ? (high ? highCapacityCredits(seconds, asset, costs, process.env, span) : lightCredits(seconds, asset, costs, process.env, span)) : seconds * per;
     return { tool, credits, options: { model, seconds, ...(cap < WINDOW[model] ? { max_seconds: cap } : {}), ...who, prompt, ...(targets.length ? { targets } : {}), ...(high ? { engine: "seedance" } : {}) }, summary: credits === seconds * per ? `${seconds} s × ${per}` : `${seconds} s, ${credits}${high ? " (high capacity)" : ""}` };
   }
   if (tool === "restyle") {
@@ -408,7 +415,7 @@ export function quote(tool: string, options: any, asset: { kind: string; probe?:
       const seconds = billableSeconds(duration, cap);
       const who = characterChoice(o);
       const trend_name = typeof o.trend_name === "string" && o.trend_name.trim() ? o.trend_name.trim().slice(0, 80) : "Your trend";
-      const credits = model === "light" ? lightCredits(seconds, asset, costs) : seconds * per;
+      const credits = model === "light" ? lightCredits(seconds, asset, costs, process.env, Math.min(duration, cap)) : seconds * per;
       return { tool, credits, options: { model, seconds, ...(cap < WINDOW[model] ? { max_seconds: cap } : {}), trend_id: null, trend_name, ...who, ...(targetsOf(o).length ? { targets: targetsOf(o) } : {}) }, summary: credits === seconds * per ? `${seconds} s × ${per}` : `${seconds} s, ${credits}` };
     }
     const trend = trendById(o.trend_id);
