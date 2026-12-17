@@ -9,7 +9,7 @@
 // Tables studio_brands and studio_brand_films (migration 20261224000000_studio_adstudio.sql, NOT applied yet).
 import type { Express } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { adFilmCredits, adFilmUsd, adGuided, adGuideOn, adGuideRes, adGuideTakes, adTakeCredits, adTakeUsd, AD_VIEWS, type AdView, adFormat, adFormatOpen, adLook, adPrices, adShape, adstudioEnabled, adstudioOpen, AD_FORMATS, AD_LIMITS, AD_LOOKS, editAdOutline, screenAdText, words, writeAdFilm,
+import { adFilmCredits, adFilmUsd, adGuided, adGuideOn, adGuideRes, adGuideTakes, adTakeCredits, adTakeUsd, AD_VIEWS, HUSH_SAYS, type AdView, adFormat, adFormatOpen, adLook, adPrices, adShape, adstudioEnabled, adstudioOpen, AD_FORMATS, AD_LIMITS, AD_LOOKS, editAdOutline, screenAdText, words, writeAdFilm,
   type AdBrief, type AdFormat, type AdOutline, type AdShape, type AdTier } from "./studio-adstudio.js";
 import { castById, castFor, publicCast } from "./studio-cast.js";
 import { productOf } from "./studio-products.js";
@@ -101,7 +101,7 @@ export async function brandFilmInput(sb: SupabaseClient, u: string, brand: Brand
       ...(filmGuided(film, env) ? { route: "guide", res: adGuideRes(env), takes: take ? 1 : adGuideTakes(env), path: o.one_take.path, ...(take ? { take } : {}),
         // the scene as it was imagined (the engine is told the world, the acting and the sounds), and the second the sound changes
         ...(o.one_take.direction ? { direction: { lead: o.one_take.direction.lead, where: o.one_take.direction.where, around: o.one_take.direction.around, sounds: o.one_take.direction.sounds, ...(o.one_take.direction.bed ? { bed: o.one_take.direction.bed } : {}), acting: o.one_take.direction.acting, ...(o.one_take.direction.extras?.length ? { extras: o.one_take.direction.extras } : {}) } } : {}),
-        ...(hushAt(o) != null ? { hush: { at: hushAt(o)!, seen: o.one_take.direction!.hush!.seen } } : {}) } : {}) };
+        ...(hushAt(o) != null ? { hush: { at: hushAt(o)!, seen: o.one_take.direction!.hush!.seen, kind: o.one_take.direction!.hush!.kind ?? "other", ...(o.one_take.direction!.hush!.level ? { level: o.one_take.direction!.hush!.level } : {}), ...(typeof o.one_take.direction!.hush!.chime === "boolean" ? { chime: o.one_take.direction!.hush!.chime } : {}) } } : {}) } : {}) };
   }
   return { brand_id: brand.id, film_id: film.id, title: film.title, format: film.format, tier: film.tier, shape: film.aspect, seconds: film.seconds, look: adLook(film.look).id,
     brand: { name: brand.name, ...(brand.line ? { line: brand.line } : {}), ...(brand.colors.length ? { colors: brand.colors } : {}), ...(logo_key ? { logo_key } : {}) },
@@ -193,7 +193,7 @@ export async function viewBrand(sb: SupabaseClient, u: string, brand: BrandRow) 
     created_at: brand.created_at, films: await brandFilmsOf(sb, u, brand) };
 }
 export function adstudioConfig(floor: number, o: { admin: boolean; env: Env }) {
-  return { formats: AD_FORMATS.map((f) => ({ ...f, soon: !adFormatOpen(f.id, o.env) })), looks: AD_LOOKS, shapes: ["9:16", "16:9"], prices: adPrices(floor, { guide: adGuideRes(o.env), takes: adGuideTakes(o.env) }), guide: adGuideOn(o.env), ...(adGuideOn(o.env) ? { takes: adGuideTakes(o.env), take_credits: { 10: adTakeCredits(10, floor), 15: adTakeCredits(15, floor) } } : {}), views: [...AD_VIEWS], limits: { ...BRAND_LIMITS, idea_min: AD_LIMITS.idea_min, idea_max: AD_LIMITS.idea_max, action: AD_LIMITS.action, open: AD_LIMITS.open, end_line: AD_LIMITS.end_line },
+  return { formats: AD_FORMATS.map((f) => ({ ...f, soon: !adFormatOpen(f.id, o.env) })), looks: AD_LOOKS, shapes: ["9:16", "16:9"], prices: adPrices(floor, { guide: adGuideRes(o.env), takes: adGuideTakes(o.env) }), guide: adGuideOn(o.env), ...(adGuideOn(o.env) ? { takes: adGuideTakes(o.env), take_credits: { 10: adTakeCredits(10, floor), 15: adTakeCredits(15, floor) } } : {}), views: [...AD_VIEWS], /** how a film's sound change is said to the person, by its kind */ hush_says: HUSH_SAYS, limits: { ...BRAND_LIMITS, idea_min: AD_LIMITS.idea_min, idea_max: AD_LIMITS.idea_max, action: AD_LIMITS.action, open: AD_LIMITS.open, end_line: AD_LIMITS.end_line },
     cast: castFor({ admin: o.admin }).map(publicCast), voice: !!words(o.env.STUDIO_ADSTUDIO_VOICE_ID, 80),
     more: [{ id: "productads", name: "Caught on camera", line: "A problem, your product, the fix: 15-second story ads." }, { id: "kage", name: "Motion promo", line: "Type and graphics, written as code." }] };
 }
