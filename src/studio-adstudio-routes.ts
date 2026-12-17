@@ -9,7 +9,7 @@
 // Tables studio_brands and studio_brand_films (migration 20261224000000_studio_adstudio.sql, NOT applied yet).
 import type { Express } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { adFilmCredits, adFilmUsd, adFormat, adLook, adPrices, adShape, adstudioEnabled, adstudioOpen, AD_FORMATS, AD_LIMITS, AD_LOOKS, editAdOutline, screenAdText, words, writeAdFilm,
+import { adFilmCredits, adFilmUsd, adFormat, adFormatOpen, adLook, adPrices, adShape, adstudioEnabled, adstudioOpen, AD_FORMATS, AD_LIMITS, AD_LOOKS, editAdOutline, screenAdText, words, writeAdFilm,
   type AdBrief, type AdFormat, type AdOutline, type AdShape, type AdTier } from "./studio-adstudio.js";
 import { castById, castFor, publicCast } from "./studio-cast.js";
 import { productOf } from "./studio-products.js";
@@ -107,6 +107,7 @@ export async function quoteBrandFilm(sb: SupabaseClient, u: string, raw: any, pl
   const env = o.env ?? process.env;
   if (!adstudioEnabled(env) || (!adstudioOpen(env) && !o.admin)) throw new ShortsError("brand_unknown", "Brand Studio is not open yet", 404);
   const brand = await readBrand(sb, u, raw?.brand_id), film = await readBrandFilm(sb, u, brand, raw?.film_id);
+  if (!adFormatOpen(film.format, env)) throw new ShortsError("film_format_soon", `${adFormat(film.format)?.name ?? "This format"} opens soon. The one-take product shot is open now.`, 409);
   if (!["outline", "failed"].includes(film.state)) throw new ShortsError("film_made", "This film is already made. Open it to watch it.", 409);
   const jobs = await filmJobs(sb, u, brand.id);
   if (jobs.some((j) => LIVE.includes(j.status) && j.options?.brand_film?.film_id === film.id)) throw new ShortsError("film_making", "This film is being made already. You can leave the page; it carries on.", 409);
@@ -149,7 +150,7 @@ export async function viewBrand(sb: SupabaseClient, u: string, brand: BrandRow) 
     created_at: brand.created_at, films: await brandFilmsOf(sb, u, brand) };
 }
 export function adstudioConfig(floor: number, o: { admin: boolean; env: Env }) {
-  return { formats: AD_FORMATS, looks: AD_LOOKS, shapes: ["9:16", "16:9"], prices: adPrices(floor), limits: { ...BRAND_LIMITS, idea_min: AD_LIMITS.idea_min, idea_max: AD_LIMITS.idea_max, open: AD_LIMITS.open, end_line: AD_LIMITS.end_line },
+  return { formats: AD_FORMATS.map((f) => ({ ...f, soon: !adFormatOpen(f.id, o.env) })), looks: AD_LOOKS, shapes: ["9:16", "16:9"], prices: adPrices(floor), limits: { ...BRAND_LIMITS, idea_min: AD_LIMITS.idea_min, idea_max: AD_LIMITS.idea_max, open: AD_LIMITS.open, end_line: AD_LIMITS.end_line },
     cast: castFor({ admin: o.admin }).map(publicCast), voice: !!words(o.env.STUDIO_ADSTUDIO_VOICE_ID, 80),
     more: [{ id: "productads", name: "Caught on camera", line: "A problem, your product, the fix: 15-second story ads." }, { id: "kage", name: "Motion promo", line: "Type and graphics, written as code." }] };
 }
@@ -255,6 +256,7 @@ export function registerAdStudio(app: Express, sbFn: () => SupabaseClient, deps:
     try {
       const sb = sbFn(), brand = await readBrand(sb, u, req.params.id), b = req.body ?? {}, f = adFormat(b.format);
       if (!f) throw new ShortsError("film_format", "Pick a format.", 400);
+      if (!adFormatOpen(f.id, env)) throw new ShortsError("film_format_soon", `${f.name} opens soon. The one-take product shot is open now.`, 409);
       const seconds = Number(b.seconds); if (!f.seconds.includes(seconds)) throw new ShortsError("film_seconds", `${f.name} is ${f.seconds.join(" or ")} seconds.`, 400);
       const tier: AdTier = b.tier === "best" ? "best" : "standard", p = await plan(sb, u);
       if (!p) throw new ShortsError("film_plan", "Making films needs a plan.", 403);

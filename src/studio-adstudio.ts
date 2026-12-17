@@ -15,6 +15,10 @@ type Env = Record<string, string | undefined>;
 const on = (v: unknown, open = false) => (open ? /^(1|true|yes|on|open)$/i : /^(1|true|yes|on)$/i).test(String(v ?? ""));
 export const adstudioEnabled = (env: Env = process.env) => on(env.STUDIO_ADSTUDIO_ENABLED) && !!env.HIGGSFIELD_API_KEY && !!env.ANTHROPIC_API_KEY;
 export const adstudioOpen = (env: Env = process.env) => on(env.STUDIO_ADSTUDIO_OPEN, true);
+/** A format that is not being made yet. The launch film waits behind `STUDIO_ADSTUDIO_LAUNCH_FILM` (owner, Dec 16 2026:
+ *  "one-take first"; the first real launch films cost more than their price assumes and took 43 minutes,
+ *  docs/ad-studio/LOCAL_CHECK.md). It stays on the page, marked as opening soon; writing or filming one is refused. */
+export const adFormatOpen = (format: string, env: Env = process.env) => format !== "launch_film" || on(env.STUDIO_ADSTUDIO_LAUNCH_FILM);
 
 // ---------------------------------------------------------------------------------------------------
 // Formats, looks, shapes

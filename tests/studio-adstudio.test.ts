@@ -3,7 +3,7 @@
 // that makes a film (the worker's contract), and a film's state read from its job. No model, engine or database is called.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { wholeWords, AD_LIMITS as LIMITS_FOR_LOOK, adFilmCredits, adFilmUsd, adOutlineFrom, adPrices, adReadPasses, adSchema, adScreenOnly, adstudioEnabled, adstudioOpen, AD_WRITER, claimNotes, editAdOutline, forgetAdBriefs, screenAdText, writeAdFilm,
+import { wholeWords, AD_LIMITS as LIMITS_FOR_LOOK, adFilmCredits, adFilmUsd, adFormatOpen, adOutlineFrom, adPrices, adReadPasses, adSchema, adScreenOnly, adstudioEnabled, adstudioOpen, AD_WRITER, claimNotes, editAdOutline, forgetAdBriefs, screenAdText, writeAdFilm,
   type AdBrief } from "../src/studio-adstudio.js";
 import { adTierAllowed, adstudioConfig, brandFilmInput, brandFilmsOf, factsLine, narratorOf, quoteBrandFilm } from "../src/studio-adstudio-routes.js";
 import { CAST } from "../src/studio-cast.js";
@@ -199,4 +199,15 @@ test("the director's rules from the first real films: the product is never small
     const w = AD_WRITER({ format, seconds: format === "one_take" ? 10 : 30, shape: "9:16", look: "commercial", voice_over: false, brand: { name: "N", line: "" }, people: [], products: [], idea: "x" } as any);
     assert.match(w, /never in a pocket, bag, belt or holder, never half hidden, never far away/); assert.match(w, /Only the product itself carries the brand/); assert.match(w, /called by the same few words, with its colour, every time/);
   }
+});
+
+test("one-take first: the launch film stays on the page as opening soon and is refused before any charge until its own switch (owner, Dec 16 2026)", async () => {
+  assert.equal(adFormatOpen("one_take", {}), true); assert.equal(adFormatOpen("launch_film", {}), false); assert.equal(adFormatOpen("launch_film", { STUDIO_ADSTUDIO_LAUNCH_FILM: "true" }), true);
+  const floor = 0.0160886, soon = (env: any) => Object.fromEntries((adstudioConfig(floor, { admin: true, env }) as any).formats.map((f: any) => [f.id, f.soon]));
+  assert.deepEqual(soon(ENV), { one_take: false, launch_film: true }, "an admin gets the same: the switch is the format's, not the person's");
+  assert.deepEqual(soon({ ...ENV, STUDIO_ADSTUDIO_LAUNCH_FILM: "on" }), { one_take: false, launch_film: false });
+  // a launch-film storyboard written before the format closed cannot be filmed; a one-take still can
+  const launch = () => db({ film: filmRow({ format: "launch_film", seconds: 30 }) }).sb;
+  await assert.rejects(quoteBrandFilm(launch(), "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: ENV, plan: "creator" as any }), (e: any) => e.code === "film_format_soon" && e.status === 409 && /Launch film opens soon/.test(e.message));
+  assert.ok((await quoteBrandFilm(db({ film: filmRow() }).sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: ENV, plan: "creator" as any })).credits > 0);
 });
