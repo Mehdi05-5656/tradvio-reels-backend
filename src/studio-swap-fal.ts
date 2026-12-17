@@ -20,6 +20,7 @@
 // STUDIO_SWAP_FAL_RES=720p|1080p renders at that size with no upscale (a rollback that needs no deploy).
 import { falSubmit, falPoll } from "./studio-fal.js";
 import { claudeJson } from "./studio-clips.js";
+import { templateById } from "./studio-trendjack.js";
 
 export const RECASTPRO_ENDPOINT = "fal-ai/recast-pro";
 /** USD per second of video by resolution (its model page, Dec 16 2026; a failed request costs nothing). */
@@ -119,11 +120,15 @@ export async function cancelFal(deps: { env?: Env; fetch?: typeof fetch }, req: 
   const env = deps.env ?? process.env; if (!env.FAL_KEY) return;
   await (deps.fetch ?? fetch)(`${req.response_url}/cancel`, { method: "PUT", headers: { authorization: `Key ${env.FAL_KEY}` }, signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
 }
-/** Who changes must be clear for the direct route (live test closer, Dec 17 2026: with "replace the person" it changed
- *  both men). A Trendjack copy names its person in its own prompt; a clip of several people needs them picked (targets,
- *  cast or a clone); one person, or a clip not looked at yet, is fine. */
-export const directWhoClear = (o: any, probe: any) => !!probe?.trendjack || !(Array.isArray(probe?.people) && probe.people.length > 1)
-  || (Array.isArray(o?.targets) && o.targets.length > 0) || (Array.isArray(o?.cast) && o.cast.length > 1) || !!o?.clone?.refs?.length;
+/** The direct route takes a clip only when one person changes, or everyone does. Tests Dec 17 2026 (closer, two men):
+ *  this renderer changes whoever a shot shows, even told "only they change" (rptj_closer, 12.6 s), so a clip with someone
+ *  who must stay as filmed keeps today's path. One picture only (a cast or a Remake's several references would read as
+ *  several people). A clip not looked at yet counts as one person (the Swap page looks before it starts). */
+export function directWhoClear(o: any, probe: any): boolean {
+  if ((Array.isArray(o?.cast) && o.cast.length > 1) || o?.clone?.refs?.length) return false;
+  if (probe?.trendjack) { const t = templateById(probe.trendjack); return !!t && (t.people <= 1 || !!t.everyone); }
+  return !(Array.isArray(probe?.people) && probe.people.length > 1);
+}
 export async function submitUpscale(deps: { env?: Env; fetch?: typeof fetch }, videoUrl: string): Promise<FalReq> {
   return falSubmit(deps.fetch ?? fetch, deps.env ?? process.env, UPSCALE_ENDPOINT, upscaleBody(videoUrl));
 }

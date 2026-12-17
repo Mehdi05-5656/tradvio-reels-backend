@@ -295,10 +295,12 @@ test("a render that never finishes: cancelled at the time limit (no late bill on
   assert.match(job.progress.second_renderer.refused, /recast_timeout/); assert.equal(job.progress.fal, null);
 });
 
-test("direct: who changes must be clear (several people and nobody picked keeps today's path)", async () => {
+test("direct: one person changes, or everyone; anything else keeps today's path", async () => {
   const { directWhoClear } = await import("../src/studio-swap-fal.js");
   const two = { people: [{ id: 1 }, { id: 2 }] };
   assert.equal(directWhoClear({}, {}), true, "not looked at yet"); assert.equal(directWhoClear({}, { people: [{ id: 1 }] }), true, "one person");
-  assert.equal(directWhoClear({}, two), false, "two people, nobody picked"); assert.equal(directWhoClear({ targets: [{ id: 2 }] }, two), true, "picked");
-  assert.equal(directWhoClear({}, { ...two, trendjack: "closer" }), true, "a Trendjack names its person");
+  assert.equal(directWhoClear({}, two), false, "two people"); assert.equal(directWhoClear({ targets: [{ id: 2 }] }, two), false, "even picked: the other one's shots would change too");
+  assert.equal(directWhoClear({}, { trendjack: "couchdog" }), true, "a one-person Trendjack"); assert.equal(directWhoClear({}, { trendjack: "closer" }), false, "two people: today's path");
+  assert.equal(directWhoClear({}, { trendjack: "elf" }), true, "everyone changes"); assert.equal(directWhoClear({ cast: [{}, {}] }, {}), false, "a cast");
+  assert.equal(directWhoClear({ clone: { refs: [{ asset_id: "x" }] } }, {}), false, "a Remake's references");
 });
