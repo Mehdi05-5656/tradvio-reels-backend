@@ -57,8 +57,14 @@ function maxWaitMs(env?: Record<string, string | undefined>): number {
 }
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** The early preview (STUDIO_EARLY_PREVIEW=on): off unless switched on. */
-export const earlyPreviewOn = (env: Record<string, string | undefined>) => String(env.STUDIO_EARLY_PREVIEW ?? "").trim().toLowerCase() === "on";
+/** The early preview (STUDIO_EARLY_PREVIEW): "on" for everyone, off when unset or "off", or a comma list of account ids
+ *  (the owner first, Dec 17 2026). */
+export function earlyPreviewOn(env: Record<string, string | undefined>, userId?: string | null): boolean {
+  const v = String(env.STUDIO_EARLY_PREVIEW ?? "").trim().toLowerCase();
+  if (v === "on") return true;
+  if (!v || v === "off") return false;
+  return !!userId && v.split(",").map((x) => x.trim()).includes(String(userId).toLowerCase());
+}
 /** A long-path part kept as filmed has no render to fetch (studio-presence.ts). */
 const KEPT = "kept";
 export type RecastDeps = {
@@ -953,7 +959,7 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
         // sound exactly as the final will be, stored as preview.mp4 so the person can watch while the 1080p upscale runs.
         // Never when a step that could still change the picture follows (a Trendjack template's kept or checked shots),
         // never as the delivered file (the job stays running; the download is the final file). Best effort.
-        if (earlyPreviewOn(deps.env ?? process.env) && !job.progress?.preview_key && !laterPictureSteps()) {
+        if (earlyPreviewOn(deps.env ?? process.env, job.user_id) && !job.progress?.preview_key && !laterPictureSteps()) {
           try {
             const pdir = dir ?? (dir = await mkdtemp(join(tmpdir(), "studio-recast-")));
             const raw480 = join(pdir, "preview-raw.mp4");

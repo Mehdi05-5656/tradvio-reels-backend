@@ -483,6 +483,12 @@ test("early preview: the 480p render, fitted and under the person's sound, store
   for (const s of ["prepared", "render_submitted", "render_done", "preview", "upscale_submitted", "upscale_done", "finished"]) assert.ok(stages[s], s);
   const order = ["prepared", "render_submitted", "render_done", "preview", "upscale_submitted", "upscale_done", "finished"].map((s) => Date.parse(stages[s]));
   assert.ok(order.every((t, i) => i === 0 || t >= order[i - 1]), "stages in order");
+  // a list of accounts: only theirs (the owner first)
+  const { earlyPreviewOn } = await import("../src/studio-recast.js");
+  assert.equal(earlyPreviewOn({ STUDIO_EARLY_PREVIEW: `x, ${ANN}` }, ANN), true); assert.equal(earlyPreviewOn({ STUDIO_EARLY_PREVIEW: "x" }, ANN), false); assert.equal(earlyPreviewOn({}, ANN), false);
+  const w3 = world(HF_DONE), job3 = lightJob(), sb3 = fakeSb(job3, { seconds: 12 });
+  assert.equal(await runRecastJob(sb3, deps(w3.fetchFn, { ...DIRECT, STUDIO_EARLY_PREVIEW: "someone-else" }, 12), job3), "done");
+  assert.ok(!sb3.uploads.some((u: any) => /preview\.mp4$/.test(u.key)), "not on the list: no preview");
   // off by default: no preview, the stage times are kept anyway
   const w2 = world(HF_DONE), job2 = lightJob(), sb2 = fakeSb(job2, { seconds: 12 });
   assert.equal(await runRecastJob(sb2, deps(w2.fetchFn, DIRECT, 12), job2), "done");
