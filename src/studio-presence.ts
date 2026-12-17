@@ -1,14 +1,20 @@
-// Who is in each part of a clip (Dec 17 2026; owner: "When a user selects one person, ONLY that person should change
-// throughout the entire video ... Where the selected person is absent, preserve the original footage without sending
-// that shot for unnecessary generation"). Incident 2026-12-17-unpicked-person-changed-long-path: the long path sent every
-// part with "replace the man in the gray striped tee", and in the part where he was absent the engine replaced the only
-// person there.
+// Who is in each shot of a clip (Dec 17 2026; owner: "When a user selects one person, ONLY that person should change
+// throughout the entire video"; then: "I do not want a failed detection to result in replacing unselected people").
+// Incident 2026-12-17-unpicked-person-changed-long-path: the long path sent every part with "replace the man in the gray
+// striped tee", and in the part where he was absent the engine replaced the only person there.
 //
-// What this adds to what exists: studio-people.ts finds the people who matter (labels, face crops; probe.people) and the
-// long path already cuts a clip into one part per camera shot (studio-longpath.ts shotPieces). Before anything is sent,
-// one vision call looks at 2-3 stills of every part beside the picked people's own face crops and says, per part, whether
-// a picked person is in it. A part where they are clearly absent is kept as filmed: never sent, its original footage goes
-// into the video. "unsure", a failed check, or every part looking empty all mean: render, as before.
+// Builds on what exists: studio-people.ts (the people who matter, labels, face crops on probe.people), the camera cuts the
+// long path plans with, and studio-keep-shots.ts (Trendjack's "keep as filmed": shots put back from the source after the
+// render, each boundary snapped to the render's own cut).
+//
+// Per SHOT, one vision call (the picked people's face crops, then stills of every shot) answers yes / no / unsure:
+// - yes: rendered.
+// - no (confirmed absence): kept as filmed. A part of the plan whose shots are all "no" is never sent (no cost); a "no"
+//   shot inside a part that is rendered is put back from the source afterwards (keepOriginalShots).
+// - unsure after a second, closer look: rendered, then checked against the source (verifyShots); put back as filmed
+//   unless the check confirms only picked people changed (a check that cannot run puts it back).
+// - the picked person confirmed in no shot, even on the second look: nothing is rendered; the job ends with every credit
+//   back ("target_not_found"). A check that cannot run at all is retried later; it never means "render everything".
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -16,15 +22,22 @@ import { join } from "node:path";
 import { command } from "./video-render.js";
 import { templateById } from "./studio-trendjack.js";
 
-export const PRESENCE_VERSION = 1;
+export const PRESENCE_VERSION = 2;
 export type Picked = { label: string; key: string | null };
 export type Selection = { selected: Picked[]; others: number; source: "targets" | "cast" | "trendjack" };
-export type PartAnswer = { part: number; present: "yes" | "no" | "unsure"; why: string };
-export type Presence = { v: number; selected: string[]; parts: PartAnswer[]; keep: number[]; note?: string };
+export type Verdict = "yes" | "no" | "unsure";
+export type Shot = { start: number; end: number };
+export type ShotAnswer = Shot & { shot: number; present: Verdict; why: string; pass: 1 | 2; seen: boolean };
+export type Presence = {
+  v: number; selected: string[]; shots: ShotAnswer[]; established: boolean; passes: number;
+  keep: number[];                   // parts of the plan never sent (every shot in them "no")
+  restore: Array<[number, number]>; // "no" shots inside parts that are rendered: put back from the source after the render
+  verify: Array<[number, number]>;  // "unsure" shots that are rendered: checked against the source after the render
+};
+export class PresenceUnavailable extends Error {}
 
-/** Who was picked, when someone else in the clip matters too (only then can a part hold only people who must not change):
- *  the people picked on the page (options.targets), the people given a character each (options.cast with labels), or a
- *  Trendjack template that names one of several people (its `who`). null: everyone changes, or there is one person. */
+/** Who was picked, when someone else in the clip matters too: the people picked on the page (options.targets), the people
+ *  given a character each (options.cast with labels), or a Trendjack template that names one of several people (`who`). */
 export function selection(options: any, probe: any): Selection | null {
   const people: any[] = Array.isArray(probe?.people) ? probe.people : [];
   const targets = Array.isArray(options?.targets) ? options.targets.map((x: any) => String(x ?? "").trim()).filter(Boolean) : [];
@@ -40,102 +53,174 @@ export function selection(options: any, probe: any): Selection | null {
   return null;
 }
 
-/** When to look inside a part: every camera shot in it at least once (a part on the Seedance plan can hold many shots;
- *  three stills spread over a 14-cut part missed the named man entirely on the Closer clip, Dec 17 2026), two or three
- *  moments in a longer shot, away from the cut's own frames. When there are more shots than `maxStills`, the longest
- *  shots are looked at and a part with any shot left unseen is marked incomplete: it is never kept as filmed. */
-export function partTimes(pieces: Array<{ start: number; end: number }>, cuts: number[] = [], maxStills = 36): { times: number[][]; complete: boolean[] } {
-  const r2 = (n: number) => Math.round(n * 100) / 100;
-  const shots = pieces.map((p) => {
-    const inner = [...new Set(cuts.map(r2))].filter((c) => c > p.start + 0.05 && c < p.end - 0.05).sort((a, b) => a - b);
-    const b = [p.start, ...inner, p.end];
-    return b.slice(0, -1).map((s, k) => ({ s, e: b[k + 1] }));
-  });
-  const all = shots.flat().length;
-  const per = (len: number) => (len < 2.5 ? 1 : len < 6 ? 2 : 3);
-  let budget = shots.flat().reduce((n, x) => n + per(x.e - x.s), 0) <= maxStills ? "full" : all <= maxStills ? "one" : "longest";
-  const longest = new Set(shots.flat().sort((a, b) => (b.e - b.s) - (a.e - a.s)).slice(0, maxStills).map((x) => `${x.s}`));
-  const times: number[][] = [], complete: boolean[] = [];
-  for (const list of shots) {
-    const t: number[] = []; let seenAll = true;
-    for (const x of list) {
-      const len = x.e - x.s;
-      if (budget === "longest" && !longest.has(`${x.s}`)) { seenAll = false; continue; }
-      const n = budget === "full" ? per(len) : 1;
-      const fr = n === 1 ? [0.5] : n === 2 ? [0.3, 0.7] : [0.15, 0.5, 0.85];
-      for (const f of fr) t.push(r2(x.s + len * f));
-    }
-    if (!t.length) { const p = list[0]; t.push(r2((p.s + list[list.length - 1].e) / 2)); seenAll = false; }
-    times.push(t); complete.push(seenAll);
+const r2 = (n: number) => Math.round(n * 100) / 100;
+/** The camera shots inside the window, from the cuts the plan used. */
+export function shotsOf(window: number, cuts: number[]): Shot[] {
+  const inner = [...new Set(cuts.map(r2))].filter((c) => c > 0.05 && c < window - 0.05).sort((a, b) => a - b);
+  const b = [0, ...inner, r2(window)];
+  return b.slice(0, -1).map((s, k) => ({ start: s, end: b[k + 1] }));
+}
+
+/** When to look inside each shot. First look: one still in a shot under 2.5 s, two under 6 s, three otherwise; over the
+ *  budget, one each; over that, the longest shots only and the others marked unseen (an unseen shot is never "no").
+ *  Second look (`close`): four stills a shot (one in a shot under half a second), for the shots still in doubt. */
+export function stillPlan(shots: Shot[], close = false, budget = close ? 40 : 36): { times: number[][]; seen: boolean[] } {
+  const want = (len: number) => (close ? (len < 0.5 ? 1 : 4) : len < 2.5 ? 1 : len < 6 ? 2 : 3);
+  const frac: Record<number, number[]> = { 1: [0.5], 2: [0.3, 0.7], 3: [0.15, 0.5, 0.85], 4: [0.1, 0.37, 0.63, 0.9] };
+  const full = shots.reduce((n, s) => n + want(s.end - s.start), 0) <= budget, one = shots.length <= budget;
+  const longest = new Set([...shots.keys()].sort((a, b) => (shots[b].end - shots[b].start) - (shots[a].end - shots[a].start)).slice(0, budget));
+  const times: number[][] = [], seen: boolean[] = [];
+  for (const [i, s] of shots.entries()) {
+    if (!full && !one && !longest.has(i)) { times.push([]); seen.push(false); continue; }
+    const n = full ? want(s.end - s.start) : 1;
+    times.push(frac[n].map((f) => r2(s.start + (s.end - s.start) * f))); seen.push(true);
   }
-  return { times, complete };
+  return { times, seen };
 }
 
-/** The parts to keep as filmed: only a clear "no". If every part came back "no" (the picked person was not found at
- *  all), nothing is kept: the job renders as before rather than deliver an unchanged video. */
-export function keepPlan(parts: PartAnswer[], count: number, complete?: boolean[]): number[] {
-  const no = parts.filter((p) => p.present === "no" && p.part >= 1 && p.part <= count && complete?.[p.part - 1] !== false).map((p) => p.part - 1);
-  const keep = [...new Set(no)].sort((a, b) => a - b);
-  return keep.length >= count ? [] : keep;
+/** From the answers per shot, what the job does: which parts are never sent, which shots are put back after the render,
+ *  which are checked after it. Pure, so it is tested. Nothing is kept unless the picked person was found somewhere. */
+export function decide(shots: ShotAnswer[], parts: Shot[]): Pick<Presence, "established" | "keep" | "restore" | "verify"> {
+  const established = shots.some((s) => s.present === "yes");
+  if (!established) return { established, keep: [], restore: [], verify: [] };
+  const overlaps = (a: Shot, b: Shot) => Math.min(a.end, b.end) - Math.max(a.start, b.start) > 0.02;
+  const keep = parts.map((p, i) => ({ p, i })).filter(({ p }) => { const inside = shots.filter((s) => overlaps(s, p)); return inside.length > 0 && inside.every((s) => s.present === "no"); }).map(({ i }) => i);
+  const rendered = parts.filter((_, i) => !keep.includes(i));
+  const inRendered = (s: Shot) => rendered.some((p) => overlaps(s, p));
+  const restore = shots.filter((s) => s.present === "no" && inRendered(s)).map((s) => [s.start, s.end] as [number, number]);
+  const verify = shots.filter((s) => s.present === "unsure" && inRendered(s)).map((s) => [s.start, s.end] as [number, number]);
+  return { established, keep, restore, verify };
 }
 
-export const PRESENCE_PROMPT = `You check which parts of a video show the PICKED people, so only they are changed and every other part is left exactly as filmed.
+export const PRESENCE_PROMPT = `You check which shots of a video show the PICKED people, so only they are changed and every other shot is left exactly as filmed.
 
-You get: a face crop or a description of each picked person (A, B, ...), then numbered stills grouped by part (each part is one stretch of the video, usually one camera shot).
+You get: a face crop or a description of each picked person (A, B, ...), then numbered stills grouped by shot (one camera shot each).
 
-For EACH part, answer whether ANY picked person appears in ANY of its stills:
+For EACH shot, answer whether ANY picked person appears in ANY of its stills:
 - "yes": a picked person is visible, even partly hidden, turned away, small, at the edge, or passing behind something.
-- "no": no still of that part shows a picked person. Only answer "no" when you are sure.
+- "no": no still of that shot shows a picked person. Only answer "no" when you are sure.
 - "unsure": you cannot tell (dark, blurred, too small, a face hidden while the clothes match).
 Rules:
 - Match a picked person by face, hair, build and clothing together. Two different people can wear similar clothes: same clothes but a different face, hair or build is NOT the picked person.
 - Other people do not count: people who were not picked, bystanders, passers-by, faces on screens or posters, reflections.
-- A part showing only unpicked people, only bystanders, or nobody at all is "no".
+- A shot showing only unpicked people, only bystanders, or nobody at all is "no".
 - why: a few words (e.g. "only the man in the black vest", "picked man at left").`;
+export const SECOND_LOOK = "This is a second, closer look at shots that were unclear, or at a video where the picked person was not found at first. Look carefully at every still.";
 const SCHEMA = {
-  type: "object", additionalProperties: false, required: ["parts"],
-  properties: { parts: { type: "array", items: { type: "object", additionalProperties: false, required: ["part", "present", "why"],
-    properties: { part: { type: "integer" }, present: { type: "string", enum: ["yes", "no", "unsure"] }, why: { type: "string" } } } } },
+  type: "object", additionalProperties: false, required: ["shots"],
+  properties: { shots: { type: "array", items: { type: "object", additionalProperties: false, required: ["shot", "present", "why"],
+    properties: { shot: { type: "integer" }, present: { type: "string", enum: ["yes", "no", "unsure"] }, why: { type: "string" } } } } },
 };
 
 export type PresenceDeps = { env?: Record<string, string | undefined>; fetch?: typeof fetch; log?: (l: string) => void;
-  still?: (video: string, at: number, target: string) => Promise<void> };
-async function smallStill(video: string, at: number, target: string) {
-  await command("ffmpeg", ["-v", "error", "-nostdin", "-y", "-ss", Math.max(0, at).toFixed(3), "-i", video, "-frames:v", "1", "-vf", "scale='if(gt(iw,ih),512,-2)':'if(gt(iw,ih),-2,512)'", "-q:v", "5", target], undefined, 60_000);
+  still?: (video: string, at: number, target: string, size: number) => Promise<void> };
+async function still(video: string, at: number, target: string, size: number) {
+  await command("ffmpeg", ["-v", "error", "-nostdin", "-y", "-ss", Math.max(0, at).toFixed(3), "-i", video, "-frames:v", "1", "-vf", `scale='if(gt(iw,ih),${size},-2)':'if(gt(iw,ih),-2,${size})'`, "-q:v", "5", target], undefined, 60_000);
 }
 const jpeg = (b: Buffer) => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: b.toString("base64") } });
 
-/** One call: which parts show a picked person. Throws when the check cannot run (the caller renders everything then). */
-export async function piecePresence(sb: SupabaseClient, deps: PresenceDeps, job: { id: string; user_id: string }, video: string,
-  pieces: Array<{ start: number; end: number }>, sel: Selection, cuts: number[] = []): Promise<Presence> {
+async function refs(sb: SupabaseClient, sel: Selection): Promise<any[]> {
+  const content: any[] = [];
+  for (const [i, p] of sel.selected.entries()) {
+    let crop: Buffer | null = null;
+    if (p.key) { const d = await sb.storage.from("studio-outputs").download(p.key).catch(() => null); if (d?.data) crop = Buffer.from(await d.data.arrayBuffer()); }
+    content.push({ type: "text", text: `Picked person ${String.fromCharCode(65 + i)}: ${p.label}${crop ? " (face crop below)" : ""}` });
+    if (crop) content.push(jpeg(crop));
+  }
+  return content;
+}
+/** One model call, tried twice; a call that fails both times throws PresenceUnavailable. */
+async function ask(deps: PresenceDeps, userId: string, system: string, content: any[], schema: any, feature: string): Promise<any> {
   const env = deps.env ?? process.env;
+  // loaded here, not at the top: studio-clips sits in an import cycle that breaks when this module is loaded first
+  const { claudeJson } = await import("./studio-clips.js");
+  let last: any = null;
+  for (let k = 0; k < 2; k++) {
+    try { return await claudeJson(deps as any, { model: env.STUDIO_PRESENCE_MODEL || "claude-sonnet-5-5", max_tokens: 2000, output_config: { effort: "low", format: { type: "json_schema", schema } }, system, messages: [{ role: "user", content }] }, feature, userId); }
+    catch (e) { last = e; }
+  }
+  throw new PresenceUnavailable(`the check could not run: ${String((last as any)?.message ?? last).slice(0, 120)}`);
+}
+
+/** Looks at the given shots (indexes into `shots`) and returns an answer for each; a shot left unanswered or unseen is unsure. */
+async function look(sb: SupabaseClient, deps: PresenceDeps, userId: string, video: string, dir: string, shots: Shot[], which: number[], sel: Selection, close: boolean): Promise<Map<number, { present: Verdict; why: string; seen: boolean }>> {
+  const subset = which.map((i) => shots[i]);
+  const plan = stillPlan(subset, close);
+  const content: any[] = [...(await refs(sb, sel))];
+  for (const [k, ts] of plan.times.entries()) {
+    if (!ts.length) continue;
+    const s = subset[k];
+    content.push({ type: "text", text: `Shot ${k + 1} (${s.start.toFixed(2)}-${s.end.toFixed(2)} s):` });
+    for (const [j, t] of ts.entries()) { const f = join(dir, `${close ? "c" : "a"}${which[k]}-${j}.jpg`); await (deps.still ?? still)(video, t, f, close ? 768 : 512); content.push(jpeg(await readFile(f))); }
+  }
+  content.push({ type: "text", text: `Answer for every shot listed (${plan.times.filter((t) => t.length).length}).` });
+  const out = await ask(deps, userId, close ? `${PRESENCE_PROMPT}\n\n${SECOND_LOOK}` : PRESENCE_PROMPT, content, SCHEMA, "people_presence");
+  const got = new Map<number, { present: Verdict; why: string; seen: boolean }>();
+  for (const x of Array.isArray(out?.shots) ? out.shots : []) {
+    const k = Number(x?.shot) - 1; if (!(k >= 0 && k < subset.length) || !plan.seen[k]) continue;
+    got.set(which[k], { present: ["yes", "no", "unsure"].includes(x?.present) ? x.present : "unsure", why: String(x?.why ?? "").slice(0, 80), seen: true });
+  }
+  for (const [k, i] of which.entries()) if (!got.has(i)) got.set(i, { present: "unsure", why: plan.seen[k] ? "not answered" : "not looked at", seen: plan.seen[k] });
+  return got;
+}
+
+/** The whole check: a first look at every shot; a second, closer look at the shots in doubt (or at every shot when the
+ *  picked person was not found at all); then the decision. Throws PresenceUnavailable when a look cannot run. */
+export async function piecePresence(sb: SupabaseClient, deps: PresenceDeps, job: { id: string; user_id: string }, video: string,
+  parts: Shot[], sel: Selection, cuts: number[] = []): Promise<Presence> {
+  const window = parts.length ? parts[parts.length - 1].end : 0;
+  const shots = shotsOf(window, cuts);
   const dir = await mkdtemp(join(tmpdir(), "studio-presence-"));
   try {
-    const content: any[] = [];
-    for (const [i, p] of sel.selected.entries()) {
-      const name = String.fromCharCode(65 + i);
-      let crop: Buffer | null = null;
-      if (p.key) { const d = await sb.storage.from("studio-outputs").download(p.key).catch(() => null); if (d?.data) crop = Buffer.from(await d.data.arrayBuffer()); }
-      content.push({ type: "text", text: `Picked person ${name}: ${p.label}${crop ? " (face crop below)" : ""}` });
-      if (crop) content.push(jpeg(crop));
+    const answers = new Map<number, { present: Verdict; why: string; seen: boolean; pass: 1 | 2 }>();
+    const first = await look(sb, deps, job.user_id, video, dir, shots, [...shots.keys()], sel, false);
+    for (const [i, a] of first) answers.set(i, { ...a, pass: 1 });
+    let passes = 1;
+    const found = [...answers.values()].some((a) => a.present === "yes");
+    const again = found ? [...answers.entries()].filter(([, a]) => a.present === "unsure").map(([i]) => i) : [...shots.keys()];
+    if (again.length) {
+      passes = 2;
+      const second = await look(sb, deps, job.user_id, video, dir, shots, again, sel, true);
+      for (const [i, a] of second) if (a.seen) answers.set(i, { ...a, pass: 2 });
     }
-    const { times, complete } = partTimes(pieces, cuts);
-    for (const [i, ts] of times.entries()) {
-      content.push({ type: "text", text: `Part ${i + 1} (${pieces[i].start.toFixed(1)}-${pieces[i].end.toFixed(1)} s):` });
-      for (const [k, t] of ts.entries()) { const f = join(dir, `p${i + 1}-${k + 1}.jpg`); await (deps.still ?? smallStill)(video, t, f); content.push(jpeg(await readFile(f))); }
+    const list: ShotAnswer[] = shots.map((s, i) => ({ shot: i + 1, ...s, ...(answers.get(i) ?? { present: "unsure" as Verdict, why: "not answered", seen: false, pass: 1 as const }) }));
+    return { v: PRESENCE_VERSION, selected: sel.selected.map((s) => s.label), shots: list, passes, ...decide(list, parts) };
+  } finally { await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
+}
+
+export const VERIFY_PROMPT = `Each pair is the same moment of a video: first the ORIGINAL frame, then the RESULT after some people were replaced by a character. Only the PICKED people (listed first) were meant to be replaced.
+
+For each shot answer:
+- "ok": in the result, every person who changed is a picked person (or nobody changed and no picked person is in the original), and everyone else looks as in the original.
+- "wrong": someone who is NOT a picked person was changed or replaced.
+- "unsure": you cannot tell.
+why: a few words.`;
+const VERIFY_SCHEMA = {
+  type: "object", additionalProperties: false, required: ["shots"],
+  properties: { shots: { type: "array", items: { type: "object", additionalProperties: false, required: ["shot", "result", "why"],
+    properties: { shot: { type: "integer" }, result: { type: "string", enum: ["ok", "wrong", "unsure"] }, why: { type: "string" } } } } },
+};
+/** After the render: for each doubtful shot, original and result side by side. Returns the shots to put back as filmed:
+ *  every shot not confirmed "ok" (a check that cannot run puts them all back: never a guess that unpicked people are fine). */
+export async function verifyShots(sb: SupabaseClient, deps: PresenceDeps, job: { id: string; user_id: string }, result: string, source: string,
+  shots: Array<[number, number]>, sel: Selection): Promise<{ restore: Array<[number, number]>; answers: Array<{ at: [number, number]; result: string; why: string }> }> {
+  if (!shots.length) return { restore: [], answers: [] };
+  const dir = await mkdtemp(join(tmpdir(), "studio-verify-"));
+  try {
+    const content: any[] = [...(await refs(sb, sel))];
+    for (const [k, [a, b]] of shots.entries()) {
+      content.push({ type: "text", text: `Shot ${k + 1} (${a.toFixed(2)}-${b.toFixed(2)} s):` });
+      for (const f of [0.3, 0.7]) {
+        const t = r2(a + (b - a) * f), o = join(dir, `o${k}-${f}.jpg`), r = join(dir, `r${k}-${f}.jpg`);
+        await (deps.still ?? still)(source, t, o, 512); await (deps.still ?? still)(result, t, r, 512);
+        content.push({ type: "text", text: `original at ${t.toFixed(2)} s:` }, jpeg(await readFile(o)), { type: "text", text: "result:" }, jpeg(await readFile(r)));
+      }
     }
-    content.push({ type: "text", text: `Answer for all ${pieces.length} parts.` });
-    // loaded here, not at the top: studio-clips sits in an import cycle that breaks when this module is loaded first
-    const { claudeJson } = await import("./studio-clips.js");
-    const out = await claudeJson(deps as any, { model: env.STUDIO_PRESENCE_MODEL || "claude-sonnet-5-5", max_tokens: 1500,
-      output_config: { effort: "low", format: { type: "json_schema", schema: SCHEMA } }, system: PRESENCE_PROMPT,
-      messages: [{ role: "user", content }] }, "people_presence", job.user_id);
-    const parts: PartAnswer[] = (Array.isArray(out?.parts) ? out.parts : []).map((x: any) => ({ part: Number(x?.part), present: ["yes", "no", "unsure"].includes(x?.present) ? x.present : "unsure", why: String(x?.why ?? "").slice(0, 80) }));
-    // a part the answer left out is rendered (as before)
-    for (let i = 1; i <= pieces.length; i++) if (!parts.some((x) => x.part === i)) parts.push({ part: i, present: "unsure", why: "not answered" });
-    parts.sort((a, b) => a.part - b.part);
-    const keep = keepPlan(parts, pieces.length, complete);
-    const allNo = parts.filter((x) => x.part <= pieces.length).every((x) => x.present === "no");
-    return { v: PRESENCE_VERSION, selected: sel.selected.map((s) => s.label), parts: parts.filter((x) => x.part >= 1 && x.part <= pieces.length), keep, ...(allNo ? { note: "picked person found in no part: every part rendered" } : {}) };
+    let out: any;
+    try { out = await ask(deps, job.user_id, VERIFY_PROMPT, content, VERIFY_SCHEMA, "people_presence_verify"); }
+    catch (e) { return { restore: shots, answers: shots.map((at) => ({ at, result: "check_failed", why: String((e as any)?.message ?? e).slice(0, 80) })) }; }
+    const by = new Map<number, any>((Array.isArray(out?.shots) ? out.shots : []).map((x: any) => [Number(x?.shot) - 1, x]));
+    const answers = shots.map((at, k) => ({ at, result: ["ok", "wrong", "unsure"].includes(by.get(k)?.result) ? by.get(k).result : "unsure", why: String(by.get(k)?.why ?? "").slice(0, 80) }));
+    return { restore: answers.filter((x) => x.result !== "ok").map((x) => x.at), answers };
   } finally { await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
 }

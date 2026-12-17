@@ -3,7 +3,7 @@
 // original sound back (the full model returns silent video), stores the result in studio-outputs and
 // charges the exact seconds. Runs inside the web service as a timer loop, like the intake loop: Higgsfield
 // does the heavy work, we only wait. Nothing here is reachable from HTTP.
-import { piecePresence, selection, PRESENCE_VERSION, type PresenceDeps } from "./studio-presence.js";
+import { piecePresence, selection, shotsOf, verifyShots, type PresenceDeps } from "./studio-presence.js";
 import { scrubText } from "./scrub-text.js";
 import { recordCost, withCostRun } from "./studio-costs.js";
 import { studioFail } from "./studio-fail.js";
@@ -74,6 +74,8 @@ export type RecastDeps = {
   trim?: (source: string, target: string, seconds: number) => Promise<void>;
   /** Which long-path parts show a picked person (studio-presence.ts; a vision call in production, tests inject one). */
   presence?: (sb: SupabaseClient, deps: PresenceDeps, job: { id: string; user_id: string }, video: string, pieces: Array<{ start: number; end: number }>, sel: ReturnType<typeof selection> & {}, cuts?: number[]) => Promise<any>;
+  /** After the render: doubtful shots checked against the source (studio-presence.ts verifyShots; tests inject one). */
+  verify?: (sb: SupabaseClient, deps: PresenceDeps, job: { id: string; user_id: string }, result: string, source: string, shots: Array<[number, number]>, sel: ReturnType<typeof selection> & {}) => Promise<{ restore: Array<[number, number]>; answers: any[] }>;
   /** How much the picture changes frame to frame, as [seconds, score] (ffmpeg's scene score; tests inject one). */
   motion?: (path: string, within: number) => Promise<Array<[number, number]>>;
   /** One still from a video at `at` seconds (the character reference taken from the first finished piece). */
@@ -614,18 +616,30 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
         await renew(sb, job, { pieces, piece_engine: plan.engine, done: 0, total: pieces.length, note: "Preparing your video" });
         log(`[recast] long path plan ${JSON.stringify({ job: job.id, engine: plan.engine, pieces: pieces.length, usd: plan.usd, instead_of: plan.other_usd })}`);
       }
-      // Only the picked people change (studio-presence.ts, Dec 17 2026): before anything is sent, the parts where no picked
-      // person appears are found and kept as filmed (never sent; their own footage goes into the video). Decided once,
-      // kept on the job, so a restart does not look again. A check that cannot run leaves every part to be rendered.
+      // Only the picked people change (studio-presence.ts, Dec 17 2026): before anything is sent, every shot is checked for
+      // a picked person. A part whose shots are all confirmed empty of them is kept as filmed (never sent); "no" shots
+      // inside rendered parts are put back from the source after the render; doubtful shots are checked after it. No
+      // picked person confirmed anywhere: nothing is rendered and every credit goes back. A check that cannot run is tried
+      // again later (the job is requeued); it never means "render everything". Decided once, kept on the job.
       const sel = selection(job.options, assetRow?.probe);
-      if (sel && pieces.length > 1 && job.progress?.presence == null && pieces.every((p) => !p.request_id)) {
-        let presence: any;
-        try { presence = await (deps.presence ?? piecePresence)(sb, deps, job, original!, pieces, sel, planCuts ?? []); }
-        catch (e: any) { presence = { v: PRESENCE_VERSION, failed: scrubText(e?.message ?? e, 120), keep: [] }; }
-        const keep: number[] = Array.isArray(presence?.keep) ? presence.keep : [];
-        pieces = pieces.map((p, i) => (keep.includes(i) ? { ...p, keep: true } : p));
-        await renew(sb, job, { pieces, presence, total: pieces.filter((p) => !p.keep).length });
-        log(`[recast] presence ${JSON.stringify({ job: job.id, source: sel.source, parts: pieces.length, kept: keep.map((i) => i + 1), answers: (presence?.parts ?? []).map((x: any) => x.present), failed: presence?.failed ?? null })}`);
+      let presence: any = job.progress?.presence ?? null;
+      if (sel && presence == null && pieces.every((p) => !p.request_id)) {
+        const cutsNow = planCuts ?? await (deps.sceneCuts ?? sceneCuts)(original!, lightWindow).catch(() => [] as number[]);
+        if (shotsOf(lightWindow, cutsNow).length > 1) {
+          try { presence = await (deps.presence ?? piecePresence)(sb, deps, job, original!, pieces, sel, cutsNow); }
+          catch (e: any) {
+            log(`[recast] presence unavailable ${JSON.stringify({ job: job.id, detail: scrubText(e?.message ?? e, 160) })}`);
+            throw new RecastError("target_check_unavailable", "who is in each shot could not be checked; trying again later", true);
+          }
+          log(`[recast] presence ${JSON.stringify({ job: job.id, source: sel.source, shots: (presence?.shots ?? []).map((x: any) => `${x.present}${x.pass === 2 ? "*" : ""}`), established: presence?.established, kept_parts: (presence?.keep ?? []).map((i: number) => i + 1), restore: presence?.restore, verify: presence?.verify })}`);
+          if (!presence?.established) {
+            await renew(sb, job, { presence });
+            throw new RecastError("target_not_found", "the picked person was not found in any shot, even on a second look: nothing was rendered");
+          }
+          const keep: number[] = Array.isArray(presence.keep) ? presence.keep : [];
+          pieces = pieces.map((p, i) => (keep.includes(i) ? { ...p, keep: true } : p));
+          await renew(sb, job, { pieces, presence, total: pieces.filter((p) => !p.keep).length });
+        }
       }
       const renderIdx = pieces.map((_, i) => i).filter((i) => !pieces[i].keep);
       // A piece the renderer timed out on: forget its request and requeue the job. The next attempt sends only the pieces
@@ -822,6 +836,19 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
       await renew(sb, job, { note: "Putting your sound back" });
       await (deps.mux ?? muxAudio)(joined, original, out);
       final = out;
+      // Shots without a picked person inside rendered parts go back exactly as filmed (studio-keep-shots.ts, Trendjack's
+      // own restore: each boundary snapped to the render's cut, no frame of a neighbouring shot shows); doubtful shots
+      // are checked against the source first and go back unless the check confirms only picked people changed.
+      if (sel && presence?.established && ((presence.restore ?? []).length || (presence.verify ?? []).length)) {
+        let verified = job.progress?.presence_verified ?? null;
+        if ((presence.verify ?? []).length && !verified) { verified = await (deps.verify ?? verifyShots)(sb, deps, job, final, original, presence.verify, sel); await renew(sb, job, { presence_verified: verified }); }
+        const ranges: Array<[number, number]> = [...(presence.restore ?? []), ...(verified?.restore ?? [])].sort((a, b) => a[0] - b[0]);
+        if (ranges.length) {
+          const restored = join(dir, "restored.mp4");
+          try { const plan = await (deps.keepShots ?? keepOriginalShots)(final, original, ranges, restored); final = restored; log(`[recast] shots kept as filmed ${JSON.stringify({ job: job.id, ranges, plan: plan.length, verified: verified?.answers ?? null })}`); }
+          catch (e: any) { log(`[recast] keep shots failed ${JSON.stringify({ job: job.id, detail: scrubText(e?.message ?? e, 160) })}`); throw new RecastError("restore_failed", "the shots to keep as filmed could not be put back; trying again", true); }
+        }
+      }
       requestId = pieces.map((p) => p.request_id).filter(Boolean).join(",");
     } else {
       // 2c. The second renderer (studio-swap-fal.ts, Dec 16 2026): a Swap or Recast that Higgsfield refused for copyright

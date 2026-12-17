@@ -23,7 +23,7 @@ type Env = Record<string, string | undefined>;
 const HOUR = 3_600_000;
 
 /** Failures that are about the person's request or video, not our service: kept and summed, not emailed. */
-export const THEIRS = new Set([...THEIR_SIDE, "recast_nsfw", "recast_rejected", "light_refused", "story_refused", "hand_refused", "kage_refused",
+export const THEIRS = new Set([...THEIR_SIDE, "recast_nsfw", "recast_rejected", "light_refused", "target_not_found", "story_refused", "hand_refused", "kage_refused",
   "longform_refused", "longform_prompt", "longform_invalid", "canceled_by_owner", "stopped by the owner", "wrong_link_stopped_by_owner"]);
 
 export type FailureRow = { id: number; at: string; job_id: string | null; user_id: string | null; tool: string | null; kind: string; code: string;

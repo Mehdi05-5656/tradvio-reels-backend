@@ -1074,6 +1074,9 @@ export async function promoteOutput(sb: SupabaseClient, deps: AssistantDeps, u: 
 export function failureWords(code: string | null | undefined): string {
   switch (code) {
     case "light_refused": return "the renderer turned this clip down after trying it more than once.";
+    case "target_not_found": return "the person picked could not be found in any shot of the video, so nothing was changed and every credit went back.";
+    case "target_check_unavailable": return "who is in each shot could not be checked, so nothing was rendered and every credit went back.";
+    case "restore_failed": return "the shots to keep as filmed could not be put back, so the video was not delivered and every credit went back.";
     case "renderer_busy": case "recast_timeout": return "the renderer was too busy and timed out.";
     case "recast_nsfw": return "the renderer's content check stopped it.";
     case "recast_balance": case "recast_auth": case "recast_not_configured": return "rendering is unavailable on our side right now.";
