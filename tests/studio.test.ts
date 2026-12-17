@@ -82,10 +82,13 @@ test("quotes: blueprint by copies, recast by seconds, with validation", () => {
   assert.throws(() => quote("blueprint", { copies: 1 }, { kind: "image" }), { code: "asset_required" });
   const r = quote("recast", { character: "noah" }, video);
   assert.deepEqual([r.credits, r.options.seconds, r.options.model], [24 * COSTS.recast_second, 24, "full"], "a 23.4 s file bills 24 s at Higgsfield (container rounding)");
-  assert.deepEqual([billableSeconds(4, 30), billableSeconds(3.7, 30), billableSeconds(15.27, 15), billableSeconds(30, 30), billableSeconds(0, 30)], [5, 4, 15, 30, 1]);
+  assert.deepEqual([billableSeconds(4, 30), billableSeconds(3.7, 30), billableSeconds(15.27, 15), billableSeconds(30, 30), billableSeconds(0, 30)], [4, 4, 15, 30, 1]);
+  // Dec 17 2026: whole and fractional seconds, the container's few hundredths forgiven, a fractional cap (a cut) rounded up
+  assert.deepEqual([12, 12.02, 12.04, 12.06, 11.95, 11.5, 0.3, 4.001, 29.9, 30.04].map((d) => billableSeconds(d, 120)), [12, 12, 12, 13, 12, 12, 1, 4, 30, 30]);
+  assert.deepEqual([billableSeconds(20, 6.9), billableSeconds(20, 15), billableSeconds(45, 45), billableSeconds(14.99, 15)], [7, 15, 45, 15]);
   const l40 = quote("recast", { character: "noah", model: "light" }, { kind: "video", probe: { duration: 40 } });
-  assert.equal(l40.options.seconds, 41, "light takes the whole clip up to 2 minutes (40.0 s bills 41 at the platform's rounding)");
-  assert.equal(l40.credits, lightCredits(41, { probe: { duration: 40 } }, COSTS), "priced from its long-path plan");
+  assert.equal(l40.options.seconds, 40, "light takes the whole clip up to 2 minutes (40.0 s is 40 s)");
+  assert.equal(l40.credits, lightCredits(40, { probe: { duration: 40 } }, COSTS), "priced from its long-path plan");
   assert.ok(l40.credits >= 41 * COSTS.recast_light_second, "never under the per-second price");
   assert.equal(quote("recast", { character: "noah", model: "light" }, { kind: "video", probe: { duration: 150 } }).options.seconds, 120, "light caps at 2 minutes");
   assert.throws(() => quote("recast", {}, video), { code: "character_required" });
@@ -388,7 +391,7 @@ test("quotes for the Genjutsu suite: swap and trend price like recast, restyle l
   assert.deepEqual([re.credits, re.options.model, re.options.style_id, re.options.style_name], [24 * COSTS.recast_second, "full", style, "Knitted Yarn World"]);
   assert.throws(() => quote("restyle", { style_id: "yarn" }, video), (e: any) => e.code === "style_required");
   const tr = quote("trend", { trend_id: "desk-talk", model: "light", character: "maya" }, null);
-  assert.deepEqual([tr.credits, tr.options.trend_id, tr.options.seconds], [6 * COSTS.recast_light_second, "desk-talk", 6], "a 5 s clip bills 6 at Higgsfield's rounding");
+  assert.deepEqual([tr.credits, tr.options.trend_id, tr.options.seconds], [5 * COSTS.recast_light_second, "desk-talk", 5], "a 5 s clip is 5 s");
   assert.throws(() => quote("trend", { trend_id: "nope", character: "maya" }, null), (e: any) => e.code === "trend_required");
   const ch = quote("character", { mode: "animal", prompt: "a tabby cat in a watermelon helmet" }, null);
   assert.deepEqual([ch.credits, ch.options.mode], [COSTS.character_image, "animal"]);
@@ -416,7 +419,7 @@ test("routes: the trends catalog, the styles catalog through the key, and a swap
   const styles = await call("GET", "/api/studio/styles"); await call("GET", "/api/studio/styles");
   assert.equal(styles.body.styles[0].name, "Knitted Yarn World"); assert.equal(styleCalls, 1, "the catalog is cached");
   const job = await call("POST", "/api/studio/jobs", { tool: "swap", asset_id: ASSET, options: { model: "full", character: "noah", prompt: "a tabby cat" } }, { "x-test-user": ANN });
-  assert.equal(job.status, 201); assert.equal(job.body.job.tool, "swap"); assert.equal(job.body.job.credits_reserved, 11 * COSTS.recast_second);
+  assert.equal(job.status, 201); assert.equal(job.body.job.tool, "swap"); assert.equal(job.body.job.credits_reserved, 10 * COSTS.recast_second, "a 10.0 s clip reserves 10 s");
   assert.equal((await call("POST", "/api/studio/jobs", { tool: "trend", options: { trend_id: "pitch-15", model: "light", character: "noah" } }, { "x-test-user": ANN })).status, 201, "a trend needs no upload");
   assert.equal((await call("POST", "/api/studio/jobs", { tool: "character", options: { mode: "animal", prompt: "a corgi in a suit" } }, { "x-test-user": ANN })).status, 201);
 });
@@ -457,7 +460,7 @@ test("cast: a character per person, left to right, priced like one; trends take 
   const clip = { kind: "video", probe: { duration: 12 } } as any;
   const A = "11111111-1111-4111-8111-111111111111", B = "22222222-2222-4222-8222-222222222222";
   const q = quote("recast", { model: "light", cast: [{ character_asset_id: A, label: "left, red shirt" }, { character: "noah" }, { character_asset_id: B, label: "right" }] }, clip);
-  assert.equal(q.credits, 13 * COSTS.recast_light_second, "the cast does not change the price");
+  assert.equal(q.credits, 12 * COSTS.recast_light_second, "the cast does not change the price (12.0 s is 12 s)");
   assert.deepEqual(q.options.cast.map((m: any) => [m.character, m.character_asset_id, m.label]), [[null, A, "left, red shirt"], ["noah", null, null], [null, B, "right"]]);
   assert.equal(q.options.character_asset_id, A, "the first member also fills the single fields for older readers");
   const one = castChoice({ cast: [{ character: "maya" }] });
@@ -467,7 +470,7 @@ test("cast: a character per person, left to right, priced like one; trends take 
   // a trend from a fetched link: the clip's own length, the Light window, a name
   const t = quote("trend", { model: "light", trend_name: "Car 24", cast: [{ character: "noah" }, { character: "maya" }] }, { kind: "video", probe: { duration: 9.4 } } as any);
   assert.deepEqual([t.credits, t.options.seconds, t.options.trend_id, t.options.trend_name, t.options.cast.length], [10 * COSTS.recast_light_second, 10, null, "Car 24", 2]);
-  assert.equal(quote("trend", { model: "light", character: "noah" }, { kind: "video", probe: { duration: 70 } } as any).options.seconds, 71, "a brought trend takes the whole clip on Light (70.0 s bills 71 at the platform rounding)");
+  assert.equal(quote("trend", { model: "light", character: "noah" }, { kind: "video", probe: { duration: 70 } } as any).options.seconds, 70, "a brought trend takes the whole clip on Light (70.0 s is 70 s)");
   assert.equal(quote("trend", { model: "light", character: "noah", trend_id: "desk-talk" }, null).options.trend_id, "desk-talk", "catalog trends unchanged");
 });
 

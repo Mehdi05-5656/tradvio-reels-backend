@@ -40,7 +40,7 @@ test("a discount we get is our margin: prices stay at list whatever HIGGSFIELD_D
   const e = unitEconomics({ HIGGSFIELD_DISCOUNT: "0.5" }, PLANS);
   const light = e.rows[0].tools.find((t) => t.tool === "recast_light_second")!;
   assert.ok(light.margin > unitEconomics({}, PLANS).rows[0].tools.find((t) => t.tool === "recast_light_second")!.margin, "the sheet shows the discount as extra margin");
-  assert.equal(quote("recast", { character: "noah" }, { kind: "video", probe: { duration: 10 } }, studioCosts({ HIGGSFIELD_DISCOUNT: "0.5" }, PLANS)).credits, 11 * 53, "a 10 s file bills 11 at Higgsfield, at list");
+  assert.equal(quote("recast", { character: "noah" }, { kind: "video", probe: { duration: 10 } }, studioCosts({ HIGGSFIELD_DISCOUNT: "0.5" }, PLANS)).credits, 10 * 53, "a 10.0 s file is 10 s (no extra second since Dec 17 2026), at list");
 });
 
 test("social accounts: 1, 3 and 5 with the plan; an extra one is $19 a month ($17 on annual), 50% over the posting service's $8.99", () => {

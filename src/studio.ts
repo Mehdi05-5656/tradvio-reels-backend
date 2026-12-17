@@ -439,9 +439,11 @@ export function quote(tool: string, options: any, asset: { kind: string; probe?:
   throw new StudioError("unknown_tool", "Unknown tool");
 }
 
-/** Seconds Higgsfield will bill for an input of `duration`. Longer sources are trimmed to the model's cap and billed exactly
- *  that (15.27 s Light runs billed 15); shorter ones bill the container duration rounded up, and a re-encoded 4.00 s file reads
- *  a hair over 4 (a 4.0 s Full run billed 5), so a tenth of a second is added before rounding. */
+/** The seconds a person is charged for a clip of `duration`: what they picked, rounded up to whole seconds, never more
+ *  than the model's cap. A container reads a few hundredths over its real length (12.000 s of picture in a 12.02 s file),
+ *  so 0.05 s is forgiven before rounding: 12.00 and 12.04 are 12 s, 12.06 is 13 s. Until Dec 17 2026 this added 0.1 s
+ *  ("bill like Higgsfield", Oct 28, 5c812bd), which charged a whole extra second for every clip of whole seconds (a 12.000 s
+ *  clip cost 13 s): what a provider bills us is our cost, kept apart (holdSpend, recordCost), never the person's price. */
 /** How much of a clip a model takes: Full (Genjutsu) one request of up to 30 s; Light up to 2 minutes, rendered in
  *  pieces of at most 30 s at the camera changes when the clip is long or cuts between shots. */
 export const WINDOW = { full: 30, light: 120 } as const;
@@ -452,7 +454,7 @@ export function windowSeconds(o: any, cap: number): number {
 }
 export function billableSeconds(duration: number, cap: number): number {
   if (!(duration > 0)) return 1;
-  return duration >= cap ? cap : Math.max(1, Math.ceil(duration + 0.1));
+  return Math.max(1, Math.ceil(Math.min(duration, cap) - 0.05));
 }
 
 export class StudioError extends Error { constructor(public code: string, message: string, public status = 400) { super(message); } }

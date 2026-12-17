@@ -20,7 +20,7 @@ import { keepOriginalShots, type KeepRange, type KeepSegment, type RedoClip } fr
 import { checkShots, checkClip, MISS_BELOW, MAX_REDO_SHOTS, type ShotCheck, type WhoShot } from "./studio-shot-check.js";
 import { MAX_SECONDS, PIECE_SECONDS, MIN_SECONDS, JOIN_OVERLAP, MAX_SHOT_PIECES, ANCHOR_SECONDS, planPieces, refineJoins, shotPieces, planLongPath, planAnchor, anchorMode, lightPieceMax } from "./studio-longpath.js";
 import { claimJob } from "./studio-leases.js";
-import { cancelFal, directWhoClear, isCopyrightRefusal, pollRecastPro, likenessCheck, needsUpscale, recastProBody, recastProPlan, submitRecastPro, submitUpscale, swapFalDirect, type FalReq } from "./studio-swap-fal.js";
+import { cancelFal, directWhoClear, renderPadSeconds, isCopyrightRefusal, pollRecastPro, likenessCheck, needsUpscale, recastProBody, recastProPlan, submitRecastPro, submitUpscale, swapFalDirect, type FalReq } from "./studio-swap-fal.js";
 import { likenessApproved } from "./studio-likeness.js";
 export { MAX_SECONDS, PIECE_SECONDS, MIN_SECONDS, JOIN_OVERLAP, MAX_SHOT_PIECES, ANCHOR_SECONDS, planPieces, refineJoins, shotPieces, planLongPath, planAnchor, anchorMode, lightPieceMax };
 
@@ -61,7 +61,7 @@ export type RecastDeps = {
   fetch?: typeof fetch; env?: Record<string, string | undefined>; log?: (line: string) => void; sleep?: (ms: number) => Promise<void>;
   /** What Higgsfield says this exact request costs our account, in USD (its estimate endpoint); null when it has no answer. */
   estimateUsd?: (path: string, body: Record<string, any>) => Promise<number | null>;
-  now?: () => number; mux?: (output: string, source: string, target: string) => Promise<void>; probeSeconds?: (path: string) => Promise<number>; poster?: (video: string, target: string) => Promise<void>;
+  now?: () => number; mux?: (output: string, source: string, target: string, seconds?: number) => Promise<void>; probeSeconds?: (path: string) => Promise<number>; poster?: (video: string, target: string) => Promise<void>;
   prescale?: (source: string, target: string, maxSeconds?: number, startSeconds?: number) => Promise<void>;
   /** Joins rendered pieces into one picture track (ffmpeg in production; tests inject one). */
   concat?: (pieces: string[], target: string) => Promise<void>;
@@ -375,8 +375,12 @@ export async function probeDimensions(path: string): Promise<{ width: number; he
 }
 
 /** The full model returns picture only: put the person's own sound back, cut to the output's length. */
-export async function muxAudio(output: string, source: string, target: string) {
-  await command("ffmpeg", ["-v", "error", "-nostdin", "-y", "-i", output, "-i", source, "-map", "0:v:0", "-map", "1:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-shortest", "-movflags", "+faststart", target], undefined, 240_000);
+/** The person's sound under a rendered picture. With `seconds` (the second renderer, Dec 17 2026) the file is cut at exactly
+ *  that length instead of at the shorter stream: ffmpeg 9's -shortest ended 2-3 frames early on a picture already cut to
+ *  length (ffmpeg 5.1 did not); the older callers keep -shortest unchanged. */
+export async function muxAudio(output: string, source: string, target: string, seconds?: number) {
+  const end = seconds && seconds > 0 ? ["-t", seconds.toFixed(3)] : ["-shortest"];
+  await command("ffmpeg", ["-v", "error", "-nostdin", "-y", "-i", output, "-i", source, "-map", "0:v:0", "-map", "1:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", ...end, "-movflags", "+faststart", target], undefined, 240_000);
 }
 export async function probeSeconds(path: string): Promise<number> {
   const raw = await command("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path], undefined, 30_000);
@@ -532,7 +536,7 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
     if (!directWindow && !requestId && !Array.isArray(job.progress?.pieces) && !job.progress?.fal?.request_id && !drivingUrl && model === "light"
       && (tool === "swap" || tool === "recast") && job.options?.engine !== "seedance" && !job.progress?.second_renderer && swapFalDirect(deps.env ?? process.env)
       && directWhoClear(job.options, assetRow?.probe)) {
-      const plan = recastProPlan({ tool, seconds: lightWindow, ceilingUsd: retryCeilingUsd(job.credits_reserved, studioCosts(deps.env ?? process.env, PLANS).credit_floor), env: deps.env ?? process.env });
+      const plan = recastProPlan({ tool, seconds: lightWindow + renderPadSeconds(lightWindow), ceilingUsd: retryCeilingUsd(job.credits_reserved, studioCosts(deps.env ?? process.env, PLANS).credit_floor), env: deps.env ?? process.env });
       if ("why" in plan) log(`[recast] direct route not used ${JSON.stringify({ job: job.id, why: plan.why })}`);
       else {
         const check = (await likenessApproved(sb, job)) ? { blocked: false, reason: "library or approved picture" } : await likenessCheck(deps, await characterUrls(sb, deps, job), job.user_id);
@@ -790,9 +794,9 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
           if (drivingUrl || !job.progress?.input_key || job.progress?.second_renderer?.refused) return null;
           const cutAt = Number(job.progress?.cut_at) || null;
           const window = directWindow ?? (cutAt ? Math.min(cutAt, windowSeconds(job.options, MAX_SECONDS[model])) : windowSeconds(job.options, MAX_SECONDS[model]));
-          const seconds = Math.min(window, sourceSeconds > 0 ? sourceSeconds : Infinity);
+          const seconds = Math.min(window, sourceSeconds > 0 ? sourceSeconds : Infinity) + (Number(job.progress?.render_pad) || 0);
           const ceiling = retryCeilingUsd(job.credits_reserved, studioCosts(deps.env ?? process.env, PLANS).credit_floor);
-          // 480p then upscaled to 1080p unless STUDIO_SWAP_FAL_RES says otherwise; the ceiling covers both steps
+          // 480p then upscaled to 1080p unless STUDIO_SWAP_FAL_RES says otherwise; the ceiling covers both steps (and the pad)
           const plan = recastProPlan({ tool, seconds, ceilingUsd: ceiling, env: deps.env ?? process.env });
           if ("why" in plan) { log(`[recast] second renderer not used ${JSON.stringify({ job: job.id, why: plan.why })}`); return null; }
           const images = await characterUrls(sb, deps, job);
@@ -879,13 +883,16 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
           const cutAt = Number(job.progress?.cut_at) || null;
           const window = directWindow ?? (cutAt ? Math.min(cutAt, windowSeconds(job.options, MAX_SECONDS[model])) : windowSeconds(job.options, MAX_SECONDS[model]));
           await (deps.prescale ?? prescaleSource)(original!, scaled, window);
+          // the direct route: the last frame held a moment longer (renderPadSeconds), so the renderer's 4n+1 frames cover the clip
+          let sendFile = scaled, renderPad = 0;
+          if (directWindow) { renderPad = renderPadSeconds(window); sendFile = join(dir!, "scaled-padded.mp4"); await (deps.pad ?? padClip)(scaled, sendFile, window + renderPad); }
           const inputKey = `${job.user_id}/${job.id}/${job.lease_token}/input-720p.mp4`;
-          const put = await sb.storage.from("studio-outputs").upload(inputKey, await readFile(scaled), { contentType: "video/mp4", upsert: true });
+          const put = await sb.storage.from("studio-outputs").upload(inputKey, await readFile(sendFile), { contentType: "video/mp4", upsert: true });
           if (put.error) throw put.error;
           const video = await sb.storage.from("studio-outputs").createSignedUrl(inputKey, 7200);
           if (video.error || !video.data) throw video.error ?? new RecastError("source_missing");
           videoUrl = video.data.signedUrl;
-          await renew(sb, job, { note: "Sending your video to the renderer", input_key: inputKey });
+          await renew(sb, job, { note: "Sending your video to the renderer", input_key: inputKey, ...(renderPad ? { render_pad: renderPad } : {}) });
         } else await renew(sb, job, { done: 0, total: 1, note: "Sending the clip to the renderer" });
         // 2b'. The direct route decided in 1b. The second renderer failing (down, refused, timed out) is not the person's
         // problem: the job is tried again on the usual path (Higgsfield Light, or the long path over 15 s or with cuts), and
@@ -979,7 +986,27 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
       // What was sent: the source cut to the model's window (or to the first shot change), never longer than the source.
       const cutAtSent = Number(job.progress?.cut_at) || null;
       const capSent = directWindow ?? (cutAtSent ? Math.min(cutAtSent, windowSeconds(job.options, MAX_SECONDS[model])) : windowSeconds(job.options, MAX_SECONDS[model]));
-      if (model === "light") {
+      if (model === "light" && job.progress?.renderer === "second") {
+        // The second renderer (Dec 17 2026): its picture is cut to exactly the stretch that was picked (the input was padded
+        // so nothing is missing), and the person's own sound goes under it, not the renderer's copy, which it cuts to its
+        // own 4n+1 frames. A render still short holds its last frame for the missing frames (never stretched: no drift).
+        const want = Math.min(capSent, sourceSeconds > 0 ? sourceSeconds : Infinity);
+        const tracks = await (deps.probeTracks ?? probeTracks)(raw).catch(() => null);
+        const got = tracks?.v_seconds ?? await (deps.probeSeconds ?? probeSeconds)(raw);
+        const sent = Number.isFinite(want) && want > 0 ? want : got;
+        log(`[recast] render ${JSON.stringify({ job: job.id, engine: "second", sent, ...(tracks ?? {}), short: got < sent - 0.5 / 24 })}`);
+        const picture = join(dir, "raw-fit.mp4");
+        if (got < sent - 0.5 / 24) await (deps.pad ?? padClip)(raw, picture, sent); else await (deps.fit ?? fitClip)(raw, picture, sent);
+        if (!original) {
+          original = join(dir, "original.mp4");
+          const src = await sb.storage.from("studio-uploads").download(sourceKey!);
+          if (src.error || !src.data) throw src.error ?? new RecastError("source_missing");
+          await writeFile(original, Buffer.from(await src.data.arrayBuffer()));
+        }
+        const out = join(dir, "out.mp4");
+        await (deps.mux ?? muxAudio)(picture, original, out, sent);
+        final = out;
+      } else if (model === "light") {
         // Light carries the person's own sound but pads the render up to a whole second with silent, moving frames:
         // cut it back to what was sent (REMAKE_DRIFT.md, Dec 15 2026). Unknown source length: leave it as it came.
         const sent = Math.min(capSent, sourceSeconds > 0 ? sourceSeconds : Infinity);
@@ -1011,7 +1038,8 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
         const tracks = await (deps.probeTracks ?? probeTracks)(raw).catch(() => null);
         const fitFull = sent > 0 && needsFit(sent, got, tracks?.v_seconds);
         log(`[recast] render ${JSON.stringify({ job: job.id, engine: "full", sent, container: got, ...(tracks ?? {}), fit: fitFull })}`);
-        if (fitFull) { picture = join(dir, "raw-fit.mp4"); await (deps.fit ?? fitClip)(raw, picture, sent); }
+        // the second renderer (a refused Full job) comes back a few frames short, not faster: hold its last frame, never stretch
+        if (fitFull) { picture = join(dir, "raw-fit.mp4"); if (job.progress?.renderer === "second" && (tracks?.v_seconds ?? got) < sent) await (deps.pad ?? padClip)(raw, picture, sent); else await (deps.fit ?? fitClip)(raw, picture, sent); }
         await (deps.mux ?? muxAudio)(picture, source, out);
         final = out;
       }
@@ -1138,10 +1166,12 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
     if (up2.error) log(`[recast] poster upload failed ${JSON.stringify({ job: job.id, error: up2.error.message })}`);
     const costs = studioCosts(deps.env ?? process.env, PLANS);
     const per = model === "light" ? costs.recast_light_second : costs.recast_second;
-    // Higgsfield bills the input's seconds (rounded up), and the output can come back a little shorter: charge the larger.
+    // The person pays for the stretch they picked, on the same rule as the quote (billableSeconds): never for a render that
+    // came back a hair longer, never an extra second (Dec 17 2026). A direct-route job covers its own window (up to 45 s;
+    // until Dec 17 it was capped at Light's 15 s here, which would have charged a 30 s job for 15).
     const cutAt = engine === "genjutsu" ? Number(job.progress?.cut_at) || null : null;
-    const window = engine === "seedance" ? lightWindow : cutAt ? Math.min(cutAt, windowSeconds(job.options, MAX_SECONDS[model])) : windowSeconds(job.options, MAX_SECONDS[model]);
-    const billed = Math.max(Math.ceil(seconds), billableSeconds(sourceSeconds || seconds, window));
+    const window = directWindow ?? (engine === "seedance" ? lightWindow : cutAt ? Math.min(cutAt, windowSeconds(job.options, MAX_SECONDS[model])) : windowSeconds(job.options, MAX_SECONDS[model]));
+    const billed = billableSeconds(sourceSeconds || seconds, window);
     // the long path is settled on what its pieces cost us (padding, overlaps, the renderer), at the Light tools' margin,
     // never below the per-second price and never above what the person agreed to
     let planCredits = 0;
@@ -1155,7 +1185,7 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
     const charged = Math.min(job.credits_reserved, Math.max(billed * per, planCredits));
     const pieceCount = Array.isArray(job.progress?.pieces) ? job.progress.pieces.length : 1;
     const castCount = Array.isArray(job.options?.cast) ? job.options.cast.length : 1;
-    const outputs = [{ index: 1, key, poster_key: up2.error ? undefined : key.replace(/\.mp4$/, ".jpg"), bytes: video.length, duration: Math.round(seconds * 1000) / 1000, model, tool, engine, request_id: requestId, audio: model === "full" || engine === "seedance" ? "muxed_from_source" : "native", input_key: job.progress?.input_key ?? null, ...(job.progress?.renderer === "second" ? { renderer: "second", request_id: job.progress?.fal?.request_id ?? null } : {}), ...(castCount > 1 ? { cast: castCount } : {}), ...(engine === "seedance" ? { piece_engine: job.progress?.piece_engine ?? "seedance" } : {}), ...(engine === "seedance" && pieceCount > 1 ? { pieces: pieceCount, note: `Rendered in ${pieceCount} pieces at the camera changes and joined` } : {}), ...(cutAt ? { cut_at: cutAt, note: `Cut at the first shot change (${cutAt} s): the renderer takes one continuous shot` } : {}) }];
+    const outputs = [{ index: 1, key, poster_key: up2.error ? undefined : key.replace(/\.mp4$/, ".jpg"), bytes: video.length, duration: Math.round(seconds * 1000) / 1000, model, tool, engine, request_id: requestId, audio: model === "full" || engine === "seedance" || job.progress?.renderer === "second" ? "muxed_from_source" : "native", input_key: job.progress?.input_key ?? null, ...(job.progress?.renderer === "second" ? { renderer: "second", request_id: job.progress?.fal?.request_id ?? null } : {}), ...(castCount > 1 ? { cast: castCount } : {}), ...(engine === "seedance" ? { piece_engine: job.progress?.piece_engine ?? "seedance" } : {}), ...(engine === "seedance" && pieceCount > 1 ? { pieces: pieceCount, note: `Rendered in ${pieceCount} pieces at the camera changes and joined` } : {}), ...(cutAt ? { cut_at: cutAt, note: `Cut at the first shot change (${cutAt} s): the renderer takes one continuous shot` } : {}) }];
     try {
       const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: charged });
       if (done.error) throw done.error;

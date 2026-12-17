@@ -26,6 +26,14 @@ export const RECASTPRO_ENDPOINT = "fal-ai/recast-pro";
 /** USD per second of video by resolution (its model page, Dec 16 2026; a failed request costs nothing). */
 export const RECASTPRO_RATES: Record<"480p" | "720p" | "1080p", number> = { "480p": 0.12, "720p": 0.24, "1080p": 0.48 };
 export const RECASTPRO_MIN_SECONDS = 5, RECASTPRO_MAX_SECONDS = 45;
+/** The renderer answers at 24 fps with a 4n+1 frame count (285 frames for 12.000 s = 11.875 s; 717 for 29.9 s: measured
+ *  Dec 17 2026, live job 0d4f1f32 and the bake-off), so up to 3 frames went missing at the end. The input is held on its
+ *  last frame for this long (one frame of margin), every frame of the clip survives, and the render is cut back to it. */
+export const RECASTPRO_FPS = 24;
+export function renderPadSeconds(seconds: number): number {
+  const need = Math.ceil(seconds * RECASTPRO_FPS - 1e-6), keep = need + ((1 - (need % 4) + 4) % 4);
+  return Math.round(((keep - seconds * RECASTPRO_FPS + 1) / RECASTPRO_FPS) * 1000) / 1000;
+}
 /** The upscale after a 480p render: to 1080p, USD per second at up to 30 fps (its model page, Dec 16 2026). */
 export const UPSCALE_ENDPOINT = "fal-ai/bytedance-upscaler/upscale/video";
 export const UPSCALE_USD_PER_SECOND = 0.0072;

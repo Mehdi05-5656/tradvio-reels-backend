@@ -112,7 +112,8 @@ function world(refusal: any, real = false, upFails = false, falDown = false) {
   };
   return { fetchFn, calls };
 }
-const deps = (fetchFn: any, env: any = ENV, secs = 20) => ({ fetch: fetchFn, env, log: () => undefined, estimateUsd: async () => null, sleep: async () => undefined, prescale: async (_s: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "scaled"); }, mux: async (_r: string, _s: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "muxed"); }, probeSeconds: async () => secs, probeTracks: async () => null, fit: async (_s: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "fit"); }, poster: async (_v: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "jpg"); }, motion: async () => [], frame: async (_v: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "still"); }, sceneCuts: async () => [] });
+const pads: number[] = [];
+const deps = (fetchFn: any, env: any = ENV, secs = 20) => ({ fetch: fetchFn, env, log: () => undefined, estimateUsd: async () => null, sleep: async () => undefined, prescale: async (_s: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "scaled"); }, mux: async (_r: string, _s: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "muxed"); }, probeSeconds: async () => secs, probeTracks: async () => null, fit: async (_s: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "fit"); }, pad: async (_s: string, t: string, secs: number) => { pads.push(secs); await (await import("node:fs/promises")).writeFile(t, "padded"); }, poster: async (_v: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "jpg"); }, motion: async () => [], frame: async (_v: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "still"); }, sceneCuts: async () => [] });
 const swapJob = (credits = 2400) => ({ id: JOB, user_id: ANN, tool: "swap", lease_token: TOKEN, asset_id: ASSET, options: { model: "full", seconds: 20, character: null, character_asset_id: PHOTO }, credits_reserved: credits, progress: {}, attempts: 1 });
 const COPYRIGHT = { status: "failed", error: "Rejected due to copyright restrictions." };
 
@@ -218,7 +219,9 @@ test("direct: a Light swap of a non-human character goes straight to the second 
   assert.equal(await runRecastJob(sb, deps(w.fetchFn, DIRECT, 12), job), "done");
   assert.equal(hfSubmits(w), 0, "no Higgsfield request"); assert.equal(falSubmits(w), 1);
   assert.ok(w.calls.some((c: any) => c.url.includes("anthropic")), "a new upload is looked at");
-  const p = lastProgress(sb); assert.equal(p.renderer, "second"); assert.equal(p.upscaled, true); assert.equal(p.spend_usd, 1.5264, "12 s x ($0.12 + $0.0072)");
+  const p = lastProgress(sb); assert.equal(p.renderer, "second"); assert.equal(p.upscaled, true); assert.equal(p.spend_usd, 1.6536, "12 s + the held frames (12.083 s, billed 13) x ($0.12 + $0.0072)");
+  assert.equal(p.render_pad, 0.083, "the input is held 0.083 s longer"); assert.ok(pads.includes(12.083), "padded to 12.083 s");
+  assert.equal(outputsOf(sb).audio, "muxed_from_source", "the person's own sound goes under it");
   assert.equal(outputsOf(sb).renderer, "second"); assert.equal(outputsOf(sb).request_id, "fal_1");
 });
 
@@ -257,13 +260,13 @@ test("direct: the second renderer down -> tried again on the usual path, never b
 
 test("direct: a 30 s clip with camera cuts (a Trendjack) goes whole, not cut to 15 s and not in pieces", async () => {
   const w = world(HF_DONE), job = lightJob({ seconds: 30 }), sb = fakeSb(job, { seconds: 30 });
-  let sentWindow = 0, fitted = false;
-  const d: any = { ...deps(w.fetchFn, DIRECT, 30), sceneCuts: async () => [8.2, 19.5], prescale: async (_s: string, t: string, win: number) => { sentWindow = win; await (await import("node:fs/promises")).writeFile(t, "scaled"); }, fit: async (_s: string, t: string) => { fitted = true; await (await import("node:fs/promises")).writeFile(t, "fit"); } };
+  let sentWindow = 0, fittedTo = 0;
+  const d: any = { ...deps(w.fetchFn, DIRECT, 30), sceneCuts: async () => [8.2, 19.5], prescale: async (_s: string, t: string, win: number) => { sentWindow = win; await (await import("node:fs/promises")).writeFile(t, "scaled"); }, fit: async (_s: string, t: string, secs: number) => { fittedTo = secs; await (await import("node:fs/promises")).writeFile(t, "fit"); } };
   const credits = { ...job, credits_reserved: 560 };
   assert.equal(await runRecastJob(sb, d, credits), "done");
   assert.equal(sentWindow, 30, "the whole 30 s is sent"); assert.equal(falSubmits(w), 1); assert.equal(hfSubmits(w), 0);
-  assert.ok(!Array.isArray(credits.progress?.pieces), "no long path"); assert.equal(fitted, false, "not trimmed back to 15 s");
-  assert.equal(credits.progress.spend_usd, 3.816, "30 s x $0.1272");
+  assert.ok(!Array.isArray(credits.progress?.pieces), "no long path"); assert.equal(fittedTo, 30, "cut to exactly the 30 s picked, never to 15 s");
+  assert.equal(credits.progress.spend_usd, 3.9432, "30 s + 0.083 s held (billed 31) x $0.1272");
 });
 
 test("direct: over 45 s, or a realistic human over 15 s, keeps the long path", async () => {
@@ -306,4 +309,39 @@ test("direct: one person changes, or everyone; anything else keeps today's path"
   assert.equal(directWhoClear({}, { trendjack: "couchdog" }), true, "a one-person Trendjack"); assert.equal(directWhoClear({}, { trendjack: "closer" }), false, "two people: today's path");
   assert.equal(directWhoClear({}, { trendjack: "elf" }), true, "everyone changes"); assert.equal(directWhoClear({ cast: [{}, {}] }, {}), false, "a cast");
   assert.equal(directWhoClear({ clone: { refs: [{ asset_id: "x" }] } }, {}), false, "a Remake's references");
+});
+
+test("billing (Dec 17 2026): the quote, the reservation and the charge agree; no extra second; the direct window is billed whole", async () => {
+  const { quote } = await import("../src/studio.js");
+  const costs = studioCosts(ENV, PLANS), per = costs.recast_light_second;
+  const q12 = quote("swap", { model: "light", character: "noah" }, { kind: "video", probe: { duration: 12 } } as any, costs);
+  assert.equal(q12.options.seconds, 12); assert.equal(q12.credits, 12 * per, "a 12.000 s clip is quoted 12 s (was 13)");
+  const w = world({ status: "completed", video: { url: "https://cdn.example/hf.mp4" } }), job: any = { ...lightJob(), credits_reserved: q12.credits }, sb = fakeSb(job, { seconds: 12 });
+  assert.equal(await runRecastJob(sb, { ...deps(w.fetchFn, DIRECT, 12), probeSeconds: async () => 11.889 } as any, job), "done");
+  const charged = sb.calls.find((c: any) => c.name === "studio_complete").args.p_credits_charged;
+  assert.equal(charged, 12 * per, "charged what was quoted and reserved, though the render came back 11.889 s");
+  const w30 = world({ status: "completed", video: { url: "https://cdn.example/hf.mp4" } }), j30: any = { ...lightJob({ seconds: 30 }), credits_reserved: 560 }, sb30 = fakeSb(j30, { seconds: 30 });
+  assert.equal(await runRecastJob(sb30, { ...deps(w30.fetchFn, DIRECT, 30), sceneCuts: async () => [] } as any, j30), "done");
+  assert.equal(sb30.calls.find((c: any) => c.name === "studio_complete").args.p_credits_charged, 30 * per, "a 30 s direct job is charged 30 s (the old window would have charged 15), the rest of the reservation returned");
+});
+
+test("the renderer's 4n+1 frames at 24 fps: the hold always covers the clip, by at most a few frames", async () => {
+  const { renderPadSeconds } = await import("../src/studio-swap-fal.js");
+  for (const s of [5, 5.04, 6, 7.3, 11.95, 12, 12.064, 15.04, 17.8, 20.66, 29.88, 29.9, 30, 44.9, 45]) {
+    const pad = renderPadSeconds(s), need = Math.ceil(s * 24 - 1e-6), inFrames = Math.floor((s + pad) * 24 + 1e-6);
+    const out = inFrames - ((inFrames - 1) % 4); // the renderer keeps the largest 4n+1 frames it can (measured: 288 -> 285, 718 -> 717)
+    assert.ok(out >= need, `${s} s: ${out} frames back for ${need} needed`); assert.ok(pad > 0 && pad <= 5 / 24 + 1e-9, `${s} s: hold ${pad} s`);
+  }
+  assert.equal(renderPadSeconds(12), 0.083); assert.equal(renderPadSeconds(29.9), 0.183);
+});
+
+test("a second-renderer render that still comes back short holds its last frame (no stretch, no drift), then the person's sound", async () => {
+  const w = world({ status: "completed", video: { url: "https://cdn.example/hf.mp4" } }), job: any = lightJob(), sb = fakeSb(job, { seconds: 12 });
+  const calls: string[] = [];
+  const d: any = { ...deps(w.fetchFn, DIRECT, 12), probeTracks: async () => ({ v_start: 0, v_seconds: 11.875, v_frames: 285, a_seconds: 11.875 }),
+    fit: async (_s: string, t: string) => { calls.push("fit"); await (await import("node:fs/promises")).writeFile(t, "fit"); },
+    pad: async (_s: string, t: string, secs: number) => { calls.push(`pad:${secs}`); await (await import("node:fs/promises")).writeFile(t, "padded"); },
+    mux: async (_r: string, s: string, t: string) => { calls.push(`mux:${s.endsWith("original.mp4")}`); await (await import("node:fs/promises")).writeFile(t, "muxed"); } };
+  assert.equal(await runRecastJob(sb, d, job), "done");
+  assert.ok(calls.includes("pad:12"), `held to 12 s: ${calls}`); assert.ok(!calls.includes("fit"), "never stretched"); assert.ok(calls.includes("mux:true"), "the original sound goes under it");
 });

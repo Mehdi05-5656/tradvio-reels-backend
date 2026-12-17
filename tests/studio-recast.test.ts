@@ -57,7 +57,7 @@ test("auth header follows the key shape; quotes stop at Higgsfield's limits", ()
   assert.equal(MODELS.full, "higgsfield/genjutsu/motion-transfer/v1.0");
   assert.deepEqual(MAX_SECONDS, { full: 30, light: 15 });
   assert.equal(quote("recast", { character: "noah" }, { kind: "video", probe: { duration: 95 } }).options.seconds, 30, "full is priced on the 30 s Higgsfield renders");
-  assert.equal(quote("recast", { character: "noah", model: "light" }, { kind: "video", probe: { duration: 95 } }).options.seconds, 96, "light takes the whole clip, in pieces (95.0 s bills 96 at the platform's rounding)");
+  assert.equal(quote("recast", { character: "noah", model: "light" }, { kind: "video", probe: { duration: 95 } }).options.seconds, 95, "light takes the whole clip, in pieces (95.0 s is 95 s: no extra second since Dec 17 2026)");
   assert.equal(quote("recast", { character: "noah", model: "light" }, { kind: "video", probe: { duration: 300 } }).options.seconds, 120, "light caps at 2 minutes");
 });
 
