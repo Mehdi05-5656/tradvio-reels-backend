@@ -33,7 +33,10 @@ test("the second renderer: switch, tools, length and our cost ceiling", () => {
   assert.equal((recastProPlan({ ...base, env: { ...ON, STUDIO_SWAP_FAL_RES: "720p" } }) as any).resolution, "720p", "the switch moves it back to 720p without a deploy");
   assert.deepEqual(upscaleBody("https://r"), { video_url: "https://r", target_resolution: "1080p", enhancement_preset: "aigc", enhancement_tier: "standard", fidelity: "high", target_fps: 24 });
   const b = recastProBody("https://v", Array.from({ length: 12 }, (_, i) => `https://i${i}`), "Replace the man", "720p");
-  assert.equal(b.reference_image_urls.length, 10); assert.equal(b.keep_original_outfit, false); assert.equal(b.enable_safety_checker, true, "the renderer's own content check is always on"); assert.equal(b.video_url, "https://v");
+  assert.equal(b.reference_image_urls.length, 10); assert.equal(b.keep_original_outfit, false); assert.equal(b.enable_safety_checker, true, "the renderer's own content check is always on");
+  assert.match(b.prompt, /^Replace the man The character wears their own clothing/, "the clothing line is always sent");
+  assert.ok(recastProBody("v", ["i"], "x".repeat(5000), "480p").prompt.endsWith("hair stays."), "never cut off, even after a long prompt");
+  assert.ok(recastProBody("v", ["i"], "x".repeat(5000), "480p").prompt.length <= 2000); assert.equal(b.video_url, "https://v");
 });
 
 const claudeReply = (obj: any, status = 200) => ({ ok: status === 200, status, json: async () => ({ model: "claude-haiku-5-5", usage: {}, content: [{ type: "text", text: JSON.stringify(obj) }] }), text: async () => "err" });

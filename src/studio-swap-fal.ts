@@ -69,8 +69,11 @@ export function recastProPlan(p: { tool: string; seconds: number; resolution?: R
 
 /** The request: the whole window as sent to Higgsfield, the person's character pictures, the same words. The outfit
  *  follows the character (a swap is the whole character, not a face). */
+/** Always added (owner's quality bar: only the character changes, "including their clothing"). Without it Closer kept the
+ *  filmed man's t-shirt and necklace under the Grinch's head; with it the coat was right in every shot (Dec 17 2026). */
+export const OUTFIT_LINE = "The character wears their own clothing, shoes and accessories exactly as in the reference image: nothing of the filmed person's outfit, jewellery or hair stays.";
 export function recastProBody(videoUrl: string, imageUrls: string[], prompt: string, resolution: Res) {
-  return { video_url: videoUrl, reference_image_urls: imageUrls.slice(0, 10), prompt: prompt.slice(0, 2000), resolution, keep_original_outfit: false, enable_safety_checker: true };
+  return { video_url: videoUrl, reference_image_urls: imageUrls.slice(0, 10), prompt: `${prompt.slice(0, 2000 - OUTFIT_LINE.length - 1)} ${OUTFIT_LINE}`.trim(), resolution, keep_original_outfit: false, enable_safety_checker: true };
 }
 
 export const LIKENESS_SCHEMA = {
