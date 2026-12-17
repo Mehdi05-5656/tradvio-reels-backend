@@ -7,7 +7,7 @@
  * The key lives only in Render's environment (MONID_API_KEY); it is never logged.
  */
 import { recordEvent } from "./studio-events.js";
-import type { PerfPost } from "./studio-performance.js";
+import { igShortcodeTime, type PerfPost } from "./studio-performance.js";
 
 export const MONID_API = "https://api.monid.ai";
 /** The most one reels call may cost: covers AnyAPI's quokka ($0.00054), apiall ($0.00095) and kiwi ($0.0012) routes. */
@@ -52,7 +52,7 @@ export function parseMonidReels(output: any): PerfPost[] {
     const t = num(x.createdUtc);
     return {
       platform: "instagram" as const, platform_post_id: String(x.shortcode), url: `https://www.instagram.com/reel/${x.shortcode}/`,
-      caption: x.caption ?? null, published_at: t ? new Date((t > 1e12 ? t : t * 1000)).toISOString() : null, duration_s: num(x.durationSeconds), thumb_url: pic,
+      caption: x.caption ?? null, published_at: t ? new Date((t > 1e12 ? t : t * 1000)).toISOString() : igShortcodeTime(String(x.shortcode)), duration_s: num(x.durationSeconds), thumb_url: pic,
       views: num(x.views), likes: x.countsHidden ? null : num(x.likes), comments: num(x.comments), shares: num(x.reshares ?? x.reposts), saves: num(x.saves),
     };
   });

@@ -51,10 +51,23 @@ export function parseTikTokPosts(resp: any, handle: string): PerfPost[] {
     };
   });
 }
+/** When an Instagram media was made, from its shortcode: the code is the media id in base 64, and the id's top bits are
+ *  milliseconds since Instagram's epoch (Aug 2011). Within a minute of the post time (Dec 16 2026: DhB2Xy1gr6J decodes
+ *  to 00:05:03, posted 00:05:34). Null for anything that does not decode to a sane time. Used when the reader gives no
+ *  taken_at: Trial Reels (shown to non-followers, not on the profile grid) come back with no date and no caption, so 18
+ *  of @alic1ips' and @berghustles' December reels had no day and the Creators view did not count them. */
+const IG_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+export function igShortcodeTime(code: string, now = Date.now()): string | null {
+  if (!/^[A-Za-z0-9_-]{8,14}$/.test(code)) return null;
+  let n = 0n;
+  for (const ch of code) n = n * 64n + BigInt(IG_ALPHABET.indexOf(ch));
+  const ms = Number(n >> 23n) + 1314220021721;
+  return ms > Date.UTC(2015, 0, 1) && ms < now + 86400_000 ? new Date(ms).toISOString() : null;
+}
 export function parseInstagramPosts(resp: any): PerfPost[] {
   return ((resp?.items ?? []) as any[]).map((x) => x?.media ?? x).filter((it) => /^[A-Za-z0-9_-]{5,64}$/.test(String(it?.code ?? "")) && (it.product_type === "clips" || it.media_type === 2)).map((it) => ({
     platform: "instagram" as const, platform_post_id: String(it.code), url: `https://www.instagram.com/reel/${it.code}/`,
-    caption: typeof it.caption === "object" && it.caption ? it.caption.text ?? null : it.caption ?? null, published_at: isoSec(it.taken_at),
+    caption: typeof it.caption === "object" && it.caption ? it.caption.text ?? null : it.caption ?? null, published_at: isoSec(it.taken_at) ?? igShortcodeTime(String(it.code)),
     duration_s: num(it.video_duration), thumb_url: it.image_versions2?.candidates?.[0]?.url ?? it.thumbnail_url ?? it.display_uri ?? null,
     views: num(it.ig_play_count ?? it.play_count ?? it.view_count), likes: it.like_and_view_counts_disabled ? null : num(it.like_count),
     comments: num(it.comment_count), shares: num(it.reshare_count), saves: num(it.save_count),

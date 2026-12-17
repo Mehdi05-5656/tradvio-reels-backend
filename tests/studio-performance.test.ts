@@ -272,3 +272,16 @@ test("age snapshots: a post's numbers are kept once at 24 h, 3 d and 10 d", asyn
   assert.deepEqual(wrote[0].rows.map((r: any) => [r.platform_post_id, r.age]), [["a", "24h"], ["b", "3d"]]);
   assert.equal(wrote[0].o.ignoreDuplicates, true, "the first reading in the window is kept");
 });
+
+test("an Instagram reel with no taken_at (a Trial Reel) gets its time from the shortcode", async () => {
+  const { igShortcodeTime } = await import("../src/studio-performance.js");
+  // real reels of @berghustles, Dec 2026: posted 00:05:34 and 18:59:58+ (taken_at), and a Trial Reel Instagram dates Dec 14 PT
+  assert.equal(igShortcodeTime("DhB2Xy1gr6J", Date.UTC(2026, 11, 18)), "2026-12-17T00:05:03.428Z");
+  assert.equal(igShortcodeTime("Dg9FWfgAXfX", Date.UTC(2026, 11, 18)), "2026-12-15T03:39:44.921Z");
+  assert.equal(igShortcodeTime("abc", Date.UTC(2026, 11, 18)), null);
+  assert.equal(igShortcodeTime("DhB2Xy1gr6J", Date.UTC(2026, 11, 1)), null); // later than "now": not sane
+  const [trial] = parseInstagramPosts({ items: [{ media: { code: "Dg9FWfgAXfX", product_type: "clips", play_count: 119 } }] });
+  assert.equal(trial.published_at, "2026-12-15T03:39:44.921Z");
+  const [dated] = parseInstagramPosts({ items: [{ media: { code: "Dg9FWfgAXfX", taken_at: 1797000000, product_type: "clips" } }] });
+  assert.equal(dated.published_at, new Date(1797000000 * 1000).toISOString()); // taken_at wins when there is one
+});
