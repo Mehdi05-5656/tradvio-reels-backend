@@ -30,9 +30,23 @@ export const RECASTPRO_MIN_SECONDS = 5, RECASTPRO_MAX_SECONDS = 45;
  *  Dec 17 2026, live job 0d4f1f32 and the bake-off), so up to 3 frames went missing at the end. The input is held on its
  *  last frame for this long (one frame of margin), every frame of the clip survives, and the render is cut back to it. */
 export const RECASTPRO_FPS = 24;
+/** The longest file we send: one 30 fps frame under the 45 s maximum, because resizing a 29.97 fps clip to 30 fps rounds
+ *  up a frame (a 45.000 s clip became 45.012 s on ffmpeg 5.1, the server's). The output is still the full picked length. */
+export const RECASTPRO_SEND_MAX = 44.96;
 export function renderPadSeconds(seconds: number): number {
   const need = Math.ceil(seconds * RECASTPRO_FPS - 1e-6), keep = need + ((1 - (need % 4) + 4) % 4);
   return Math.round(((keep - seconds * RECASTPRO_FPS + 1) / RECASTPRO_FPS) * 1000) / 1000;
+}
+/** The hold actually sent: never past the renderer's 45 s maximum, and by default only when it adds no billed second.
+ *  Whether fal bills a started second whole is not known (its usage API is closed to our key), and at 16 credits a second
+ *  one more second would take the route under the 50 % floor on the lowest-priced credit; without the hold the render's
+ *  last frame is held instead for the <= 3 missing frames (the person's whole sound still goes under it).
+ *  STUDIO_SWAP_FAL_PAD=always holds every time (once fal is shown to bill fractions of a second). */
+export function renderPad(seconds: number, env: Env = process.env): number {
+  const pad = Math.min(renderPadSeconds(seconds), Math.max(0, Math.round((RECASTPRO_SEND_MAX - seconds) * 1000) / 1000));
+  if (!(pad > 0)) return 0;
+  if (/^always$/i.test(String(env.STUDIO_SWAP_FAL_PAD ?? "").trim())) return pad;
+  return Math.ceil(seconds + pad - 1e-6) === Math.ceil(seconds - 1e-6) ? pad : 0;
 }
 /** The upscale after a 480p render: to 1080p, USD per second at up to 30 fps (its model page, Dec 16 2026). */
 export const UPSCALE_ENDPOINT = "fal-ai/bytedance-upscaler/upscale/video";

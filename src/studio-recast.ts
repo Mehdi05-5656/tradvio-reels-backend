@@ -20,7 +20,7 @@ import { keepOriginalShots, type KeepRange, type KeepSegment, type RedoClip } fr
 import { checkShots, checkClip, MISS_BELOW, MAX_REDO_SHOTS, type ShotCheck, type WhoShot } from "./studio-shot-check.js";
 import { MAX_SECONDS, PIECE_SECONDS, MIN_SECONDS, JOIN_OVERLAP, MAX_SHOT_PIECES, ANCHOR_SECONDS, planPieces, refineJoins, shotPieces, planLongPath, planAnchor, anchorMode, lightPieceMax } from "./studio-longpath.js";
 import { claimJob } from "./studio-leases.js";
-import { cancelFal, directWhoClear, renderPadSeconds, isCopyrightRefusal, pollRecastPro, likenessCheck, needsUpscale, recastProBody, recastProPlan, submitRecastPro, submitUpscale, swapFalDirect, type FalReq } from "./studio-swap-fal.js";
+import { cancelFal, directWhoClear, renderPad, RECASTPRO_SEND_MAX, isCopyrightRefusal, pollRecastPro, likenessCheck, needsUpscale, recastProBody, recastProPlan, submitRecastPro, submitUpscale, swapFalDirect, type FalReq } from "./studio-swap-fal.js";
 import { likenessApproved } from "./studio-likeness.js";
 export { MAX_SECONDS, PIECE_SECONDS, MIN_SECONDS, JOIN_OVERLAP, MAX_SHOT_PIECES, ANCHOR_SECONDS, planPieces, refineJoins, shotPieces, planLongPath, planAnchor, anchorMode, lightPieceMax };
 
@@ -536,13 +536,15 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
     if (!directWindow && !requestId && !Array.isArray(job.progress?.pieces) && !job.progress?.fal?.request_id && !drivingUrl && model === "light"
       && (tool === "swap" || tool === "recast") && job.options?.engine !== "seedance" && !job.progress?.second_renderer && swapFalDirect(deps.env ?? process.env)
       && directWhoClear(job.options, assetRow?.probe)) {
-      const plan = recastProPlan({ tool, seconds: lightWindow + renderPadSeconds(lightWindow), ceilingUsd: retryCeilingUsd(job.credits_reserved, studioCosts(deps.env ?? process.env, PLANS).credit_floor), env: deps.env ?? process.env });
+      const plan = recastProPlan({ tool, seconds: lightWindow + renderPad(lightWindow, deps.env ?? process.env), ceilingUsd: retryCeilingUsd(job.credits_reserved, studioCosts(deps.env ?? process.env, PLANS).credit_floor), env: deps.env ?? process.env });
       if ("why" in plan) log(`[recast] direct route not used ${JSON.stringify({ job: job.id, why: plan.why })}`);
       else {
         const check = (await likenessApproved(sb, job)) ? { blocked: false, reason: "library or approved picture" } : await likenessCheck(deps, await characterUrls(sb, deps, job), job.user_id);
         log(`[recast] likeness check ${JSON.stringify({ job: job.id, blocked: check.blocked, reason: check.reason, direct: true })}`);
         if (check.blocked) await renew(sb, job, { second_renderer: { refused: "realistic_human" } });
-        else { directWindow = lightWindow; await renew(sb, job, { direct_window: lightWindow }); }
+        // the stretch sent is the stretch billed: a 12.03 s file (billed 12) goes as 12.00 s, so the renderer never bills a second
+        // the person does not pay for (the 0.03 s left is container noise, under a frame)
+        else { directWindow = Math.min(lightWindow, billableSeconds(lightWindow, lightWindow)); await renew(sb, job, { direct_window: directWindow }); }
       }
     }
     if (!drivingUrl && !requestId && !Array.isArray(job.progress?.pieces)) {
@@ -882,17 +884,18 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
           const scaled = join(dir!, "scaled.mp4");
           const cutAt = Number(job.progress?.cut_at) || null;
           const window = directWindow ?? (cutAt ? Math.min(cutAt, windowSeconds(job.options, MAX_SECONDS[model])) : windowSeconds(job.options, MAX_SECONDS[model]));
-          await (deps.prescale ?? prescaleSource)(original!, scaled, window);
-          // the direct route: the last frame held a moment longer (renderPadSeconds), so the renderer's 4n+1 frames cover the clip
-          let sendFile = scaled, renderPad = 0;
-          if (directWindow) { renderPad = renderPadSeconds(window); sendFile = join(dir!, "scaled-padded.mp4"); await (deps.pad ?? padClip)(scaled, sendFile, window + renderPad); }
+          await (deps.prescale ?? prescaleSource)(original!, scaled, directWindow ? Math.min(window, RECASTPRO_SEND_MAX) : window);
+          // the direct route: the last frame held a moment longer (renderPad: capped at 45 s, by default only when it adds no
+          // billed second), so the renderer's 4n+1 frames cover the clip; without it the render's own last frame is held in 3b
+          let sendFile = scaled, hold = 0;
+          if (directWindow) { hold = renderPad(window, deps.env ?? process.env); if (hold > 0) { sendFile = join(dir!, "scaled-padded.mp4"); await (deps.pad ?? padClip)(scaled, sendFile, window + hold); } }
           const inputKey = `${job.user_id}/${job.id}/${job.lease_token}/input-720p.mp4`;
           const put = await sb.storage.from("studio-outputs").upload(inputKey, await readFile(sendFile), { contentType: "video/mp4", upsert: true });
           if (put.error) throw put.error;
           const video = await sb.storage.from("studio-outputs").createSignedUrl(inputKey, 7200);
           if (video.error || !video.data) throw video.error ?? new RecastError("source_missing");
           videoUrl = video.data.signedUrl;
-          await renew(sb, job, { note: "Sending your video to the renderer", input_key: inputKey, ...(renderPad ? { render_pad: renderPad } : {}) });
+          await renew(sb, job, { note: "Sending your video to the renderer", input_key: inputKey, ...(hold ? { render_pad: hold } : {}) });
         } else await renew(sb, job, { done: 0, total: 1, note: "Sending the clip to the renderer" });
         // 2b'. The direct route decided in 1b. The second renderer failing (down, refused, timed out) is not the person's
         // problem: the job is tried again on the usual path (Higgsfield Light, or the long path over 15 s or with cuts), and
