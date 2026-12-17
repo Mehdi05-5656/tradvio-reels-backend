@@ -1,13 +1,21 @@
-// Characters that skip the cheaper swap renderer's realistic-human check (Dec 17 2026, owner: "support previously
-// authorized human references through a database-backed admin approval system"; no user-facing step, no biometrics).
-// - Clone8's own library (presets served by the dashboard, options.character): made by us, always eligible.
-// - A person's own picture (a studio_assets image) an admin approved in studio_likeness_approvals. Revocable; void once
-//   the picture's file changes (object_key / sha256 / bytes kept at approval must still match).
-// Anything else goes through likenessCheck (studio-swap-fal.ts): not a realistic human -> the cheaper renderer; a realistic
-// human -> Higgsfield as before. Any read error here counts as "not approved" (the check then runs).
+// Character eligibility for the cheaper swap renderer (routing V2, Dec 17 2026; owner-approved design in
+// docs/swap/ROUTING_PROPOSAL_v2_2026-12-17.md). Three questions are kept apart: an upload is always ACCEPTED (as before);
+// ELIGIBILITY is decided here, server-side, per picture, from records only the server writes; the RENDERER is chosen in
+// studio-recast.ts from eligibility plus the job's fit (Light, 5-45 s, one person, switches, cost ceiling).
+// Per picture, the first that applies decides:
+//   E1 a Clone8 library preset -> eligible ("library");
+//   E2 a live approval on this exact file (not revoked, not expired) -> eligible ("approved");
+//   E3 a character our server drew from words only whose prompt was screened at creation -> eligible ("text_made"),
+//      or not ("text_made_real_person") when the prompt named or pointed to a real person;
+//   E4 the picture check: not a realistic human -> eligible ("not_human"); a realistic human -> not ("realistic_human").
+// E3/E4 answers are kept in studio_character_verdicts, pinned to the file (object_key|sha256|bytes) and the check's version;
+// approvals are always read live (revocation and expiry apply to the next job). A failed check is never kept and never
+// counts as eligible. Not eligible never means refused: the job goes to Higgsfield as before.
 import type { Express } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isStudioAdmin } from "./studio-admin-auth.js";
+import { likenessCheck } from "./studio-swap-fal.js";
+import { claudeJson } from "./studio-clips.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 type Env = Record<string, string | undefined>;
@@ -22,31 +30,80 @@ export function characterRefs(o: any): { presets: string[]; assets: string[] } {
   return { presets, assets };
 }
 
-/** True when every character of the job is from the library or an admin-approved picture whose file has not changed. */
-export async function likenessApproved(sb: SupabaseClient, job: { user_id?: string; options?: any }): Promise<boolean> {
+export const LIKENESS_CHECK_VERSION = 1, PROMPT_SCREEN_VERSION = 1;
+export const ELIGIBLE = new Set(["library", "approved", "text_made", "not_human"]);
+export const fileSig = (a: { object_key?: string | null; sha256?: string | null; bytes?: number | string | null }) => `${a.object_key ?? ""}|${a.sha256 ?? ""}|${a.bytes ?? ""}`;
+const approvalLive = (p: any, a: any, now: number) => !p.revoked_at && (!p.expires_at || Date.parse(p.expires_at) > now)
+  && p.object_key === a.object_key && (p.sha256 ?? null) === (a.sha256 ?? null) && Number(p.bytes ?? -1) === Number(a.bytes ?? -1);
+type Deps = { env?: Env; fetch?: typeof fetch; log?: (l: string) => void; now?: () => number };
+
+/** Whether every character of the job may go to the cheaper renderer, and why (E1-E4 above). Server-side only. */
+export async function pictureEligibility(sb: SupabaseClient, deps: Deps, job: { user_id?: string; options?: any }):
+  Promise<{ eligible: boolean; reason: string; refs: Array<{ ref: string; verdict: string }> }> {
   const { presets, assets } = characterRefs(job.options ?? {});
-  if (!presets.length && !assets.length) return false;
-  if (!assets.length) return true;
-  if (!assets.every((id) => UUID.test(id))) return false;
+  const refs: Array<{ ref: string; verdict: string }> = presets.map((p) => ({ ref: `preset:${p}`, verdict: "library" }));
+  const done = () => { const bad = refs.find((r) => !ELIGIBLE.has(r.verdict)); return { eligible: refs.length > 0 && !bad, reason: bad ? bad.verdict : [...new Set(refs.map((r) => r.verdict))].sort().join("+") || "no_character", refs }; };
+  if (!assets.length) return done();
+  if (!assets.every((id) => UUID.test(id))) { refs.push({ ref: "asset:?", verdict: "missing" }); return done(); }
+  const now = (deps.now ?? Date.now)();
+  let rows: any[] = [], approvals: any[] = [], verdicts: any[] = [];
   try {
-    const [ap, as] = await Promise.all([
-      sb.from("studio_likeness_approvals").select("asset_id,object_key,sha256,bytes").in("asset_id", assets).is("revoked_at", null),
+    const [as, ap, vd] = await Promise.all([
       sb.from("studio_assets").select("id,object_key,sha256,bytes,status").in("id", assets).eq("user_id", job.user_id as string),
+      sb.from("studio_likeness_approvals").select("asset_id,object_key,sha256,bytes,revoked_at,expires_at").in("asset_id", assets).is("revoked_at", null),
+      sb.from("studio_character_verdicts").select("asset_id,sig,check_version,kind").in("asset_id", assets),
     ]);
-    if (ap.error || as.error) return false;
-    return assets.every((id) => {
-      const a = (as.data ?? []).find((x: any) => x.id === id);
-      return !!a && a.status === "ready" && (ap.data ?? []).some((p: any) => p.asset_id === id && p.object_key === a.object_key
-        && (p.sha256 ?? null) === (a.sha256 ?? null) && Number(p.bytes ?? -1) === Number(a.bytes ?? -1));
-    });
-  } catch { return false; }
+    if (as.error || ap.error) throw as.error ?? ap.error;
+    rows = as.data ?? []; approvals = ap.data ?? []; verdicts = vd.error ? [] : vd.data ?? []; // no verdict table yet: everything is looked at
+  } catch { for (const id of assets) refs.push({ ref: `asset:${id}`, verdict: "check_failed" }); return done(); }
+  for (const id of assets) {
+    const a = rows.find((x) => x.id === id), ref = `asset:${id}`;
+    if (!a || a.status !== "ready") { refs.push({ ref, verdict: "missing" }); continue; }
+    if (approvals.some((p) => p.asset_id === id && approvalLive(p, a, now))) { refs.push({ ref, verdict: "approved" }); continue; }
+    const sig = fileSig(a), v = verdicts.find((x) => x.asset_id === id && x.sig === sig);
+    if (v && (v.kind === "text_made_pass" || v.kind === "text_made_fail") && v.check_version === PROMPT_SCREEN_VERSION) { refs.push({ ref, verdict: v.kind === "text_made_pass" ? "text_made" : "text_made_real_person" }); continue; }
+    if (v && (v.kind === "not_human" || v.kind === "realistic_human") && v.check_version === LIKENESS_CHECK_VERSION) { refs.push({ ref, verdict: v.kind }); continue; }
+    // not looked at yet (or a different file, or an older check): look now and keep the answer
+    const signed = await sb.storage.from("studio-uploads").createSignedUrl(a.object_key, 900).catch(() => null);
+    if (!signed?.data?.signedUrl) { refs.push({ ref, verdict: "check_failed" }); continue; }
+    const c = await likenessCheck(deps, [signed.data.signedUrl], job.user_id);
+    if (c.failed) { refs.push({ ref, verdict: "check_failed" }); continue; }
+    const kind = c.blocked ? "realistic_human" : "not_human";
+    refs.push({ ref, verdict: kind });
+    await keepVerdict(sb, { asset_id: id, user_id: job.user_id as string, sig, check_version: LIKENESS_CHECK_VERSION, kind, reason: c.reason });
+  }
+  return done();
+}
+
+/** Best effort: a verdict that cannot be kept is simply decided again next time. */
+export async function keepVerdict(sb: SupabaseClient, v: { asset_id: string; user_id: string; sig: string; check_version: number; kind: string; reason?: string }) {
+  try { await sb.from("studio_character_verdicts").upsert({ ...v, reason: (v.reason ?? "").slice(0, 200) || null, updated_at: new Date().toISOString() }, { onConflict: "asset_id" }); } catch { /* next time */ }
+}
+
+const SCREEN_SCHEMA = { type: "object", additionalProperties: false, required: ["real_person", "reason"], properties: { real_person: { type: "boolean" }, reason: { type: "string" } } };
+const SCREEN_PROMPT = `Below is the description someone typed to have a character picture drawn. Does it name or point to a REAL,
+identifiable person? true: a real person's name or nickname; a title or role held by one real person (a president, a
+team's star, a company's founder); "looks like", "as", "in the style of" a real person; a description built to copy a real
+person. false: made-up people, generic types and roles ("a chef", "a tall man with a beard"), fictional characters' own
+names. When unsure, answer true. One-line reason.
+Description: `;
+/** E3 at creation: a character drawn from words only. null when the screen could not run (nothing is kept; E4 decides later). */
+export async function screenCharacterPrompt(deps: Deps, prompt: string, userId?: string): Promise<"pass" | "fail" | null> {
+  const env = deps.env ?? process.env;
+  try {
+    const out = await claudeJson(deps as any, { model: env.STUDIO_SWAP_FAL_CHECK_MODEL || "claude-haiku-5-5", max_tokens: 200,
+      output_config: { effort: "low", format: { type: "json_schema", schema: SCREEN_SCHEMA } },
+      messages: [{ role: "user", content: [{ type: "text", text: SCREEN_PROMPT + JSON.stringify(String(prompt).slice(0, 1500)) }] }] }, "character_prompt_screen", userId);
+    return typeof out?.real_person === "boolean" ? (out.real_person ? "fail" : "pass") : null;
+  } catch { return null; }
 }
 
 /** The owner's approvals (admin only, 404 for anyone else; the panel's "Approved characters" section). Every approval
  *  must name its documented authorization (authorization_ref: a signed release, its reference or where it is kept).
  *  GET  /api/studio/admin/likeness?status=live|revoked|all&q=   approvals and their history, newest first
  *  GET  /api/studio/admin/likeness/pictures?q=<email | user id | picture id>   a person's pictures and their status
- *  POST /api/studio/admin/likeness { asset_id, authorization_ref, note? }   approve (replaces a live approval)
+ *  POST /api/studio/admin/likeness { asset_ids (or asset_id), authorization_ref, note?, expires_at? }   approve one or
+ *       several pictures in one action, each pinned to its own file (replaces a picture's live approval)
  *  DELETE /api/studio/admin/likeness/:asset_id   revoke */
 export function registerLikenessApprovals(app: Express, sbFn: () => SupabaseClient, deps: { env?: Env } = {}) {
   const env = deps.env ?? process.env;
@@ -72,7 +129,8 @@ export function registerLikenessApprovals(app: Express, sbFn: () => SupabaseClie
       const out = [];
       for (const x of rows) { const a = (assets.data ?? []).find((y: any) => y.id === x.asset_id);
         const changed = !!a && (a.object_key !== x.object_key || (a.sha256 ?? null) !== (x.sha256 ?? null) || Number(a.bytes ?? -1) !== Number(x.bytes ?? -1));
-        const row = { ...x, name: a?.name ?? null, email: emails.get(x.user_id) ?? null, state: x.revoked_at ? "revoked" : !a ? "deleted" : changed ? "picture_changed" : "approved", thumb: x.revoked_at ? null : await thumb(sb, a?.object_key ?? null) };
+        const expired = !!x.expires_at && Date.parse(x.expires_at) <= Date.now();
+        const row = { ...x, name: a?.name ?? null, email: emails.get(x.user_id) ?? null, state: x.revoked_at ? "revoked" : !a ? "deleted" : changed ? "picture_changed" : expired ? "expired" : "approved", thumb: x.revoked_at ? null : await thumb(sb, a?.object_key ?? null) };
         if (!q || [row.name, row.email, row.asset_id, row.user_id, row.authorization_ref, row.note, row.approved_by].some((v) => String(v ?? "").toLowerCase().includes(q))) out.push(row); }
       res.json({ approvals: out });
     } catch (e: any) { oops(res, "list")(e); }
@@ -90,22 +148,31 @@ export function registerLikenessApprovals(app: Express, sbFn: () => SupabaseClie
       const ap = ids.length ? await sb.from("studio_likeness_approvals").select("*").in("asset_id", ids).order("created_at", { ascending: false }) : { data: [] as any[] };
       const pictures = [];
       for (const a of imgs.data ?? []) { const hist = (ap.data ?? []).filter((x: any) => x.asset_id === a.id), live = hist.find((x: any) => !x.revoked_at);
-        const valid = !!live && live.object_key === a.object_key && (live.sha256 ?? null) === (a.sha256 ?? null) && Number(live.bytes ?? -1) === Number(a.bytes ?? -1);
-        pictures.push({ asset_id: a.id, name: a.name, created_at: a.created_at, character: !!a.probe?.character, thumb: await thumb(sb, a.object_key), state: valid ? "approved" : live ? "picture_changed" : "none", approval: live ?? null, history: hist }); }
+        const same = !!live && live.object_key === a.object_key && (live.sha256 ?? null) === (a.sha256 ?? null) && Number(live.bytes ?? -1) === Number(a.bytes ?? -1);
+        const expired = !!live?.expires_at && Date.parse(live.expires_at) <= Date.now();
+        pictures.push({ asset_id: a.id, name: a.name, created_at: a.created_at, character: !!a.probe?.character, thumb: await thumb(sb, a.object_key), state: !live ? "none" : !same ? "picture_changed" : expired ? "expired" : "approved", approval: live ?? null, history: hist }); }
       res.json({ user: { id: user, email: await email(sb, user) }, pictures });
     } catch (e: any) { oops(res, "pictures")(e); }
   });
   app.post("/api/studio/admin/likeness", async (req, res) => {
     try { const sb = await guard(req, res); if (!sb) return;
-      const id = String(req.body?.asset_id ?? ""); if (!UUID.test(id)) return res.status(400).json({ error: "asset_id" });
+      const ids: string[] = [...new Set<string>((Array.isArray(req.body?.asset_ids) ? req.body.asset_ids : [req.body?.asset_id]).map((x: any) => String(x ?? "")))];
+      if (!ids.length || ids.length > 50 || !ids.every((id) => UUID.test(id))) return res.status(400).json({ error: "asset_ids", message: "One to 50 picture ids." });
       const ref = String(req.body?.authorization_ref ?? "").trim(); if (ref.length < 8) return res.status(400).json({ error: "authorization_ref", message: "Name the documented authorization (a signed release, its reference or where it is kept)." });
-      const a = await sb.from("studio_assets").select("id,user_id,object_key,sha256,bytes,kind,status").eq("id", id).maybeSingle();
-      if (a.error) throw a.error;
-      if (!a.data || a.data.kind !== "image" || a.data.status !== "ready") return res.status(404).json({ error: "not_an_image" });
-      await sb.from("studio_likeness_approvals").update({ revoked_at: new Date().toISOString(), revoked_by: `${who(req)} (re-approved)` }).eq("asset_id", id).is("revoked_at", null);
-      const r = await sb.from("studio_likeness_approvals").insert({ asset_id: id, user_id: a.data.user_id, object_key: a.data.object_key, sha256: a.data.sha256 ?? null, bytes: a.data.bytes ?? null,
-        approved_by: who(req), authorization_ref: ref.slice(0, 500), note: String(req.body?.note ?? "").trim().slice(0, 500) || null }).select("*").maybeSingle();
-      if (r.error) throw r.error; console.log(`[admin] likeness approved ${JSON.stringify({ asset: id, by: who(req) })}`); res.json({ approval: r.data });
+      const rawExp = req.body?.expires_at; let expires_at: string | null = null;
+      if (rawExp != null && rawExp !== "") { const t = Date.parse(String(rawExp)); if (!Number.isFinite(t) || t <= Date.now()) return res.status(400).json({ error: "expires_at", message: "An end date in the future, or none." }); expires_at = new Date(t).toISOString(); }
+      const as = await sb.from("studio_assets").select("id,user_id,object_key,sha256,bytes,kind,status").in("id", ids);
+      if (as.error) throw as.error;
+      const bad = ids.filter((id) => { const a = (as.data ?? []).find((x: any) => x.id === id); return !a || a.kind !== "image" || a.status !== "ready"; });
+      if (bad.length) return res.status(404).json({ error: "not_an_image", asset_ids: bad });
+      const at = new Date().toISOString(), note = String(req.body?.note ?? "").trim().slice(0, 500) || null, approvals: any[] = [];
+      for (const a of as.data ?? []) {
+        await sb.from("studio_likeness_approvals").update({ revoked_at: at, revoked_by: `${who(req)} (re-approved)` }).eq("asset_id", a.id).is("revoked_at", null);
+        const r = await sb.from("studio_likeness_approvals").insert({ asset_id: a.id, user_id: a.user_id, object_key: a.object_key, sha256: a.sha256 ?? null, bytes: a.bytes ?? null,
+          approved_by: who(req), authorization_ref: ref.slice(0, 500), note, expires_at }).select("*").maybeSingle();
+        if (r.error) throw r.error; approvals.push(r.data);
+      }
+      console.log(`[admin] likeness approved ${JSON.stringify({ assets: ids.length, by: who(req), expires_at })}`); res.json({ approvals, approval: approvals[0] ?? null });
     } catch (e: any) { oops(res, "approve")(e); }
   });
   app.delete("/api/studio/admin/likeness/:asset_id", async (req, res) => {

@@ -6,7 +6,9 @@ import { clearAdminCacheForTests } from "../src/studio-admin-auth.js";
 const ADMIN = "11111111-1111-4111-8111-111111111111", PIC = "22222222-2222-4222-8222-222222222222", OWNER = "33333333-3333-4333-8333-333333333333";
 const ENV = { STUDIO_ADMIN_EMAILS: "boss@clone8.io" };
 function setup() {
+  const PIC2 = "44444444-4444-4444-8444-444444444444";
   const rows: any[] = [], asset = { id: PIC, user_id: OWNER, object_key: `${OWNER}/${PIC}.jpg`, sha256: "abc", bytes: 1000, kind: "image", status: "ready" };
+  const asset2 = { ...asset, id: PIC2, object_key: `${OWNER}/${PIC2}.jpg` };
   const sb: any = {
     auth: { admin: { getUserById: async (id: string) => ({ data: { user: id === ADMIN ? { email: "boss@clone8.io", email_confirmed_at: "2026-01-01" } : id === OWNER ? { email: "maker@x.io" } : null } }),
       listUsers: async () => ({ data: { users: [{ id: OWNER, email: "maker@x.io" }] } }) } },
@@ -14,7 +16,7 @@ function setup() {
     from: (table: string) => {
       const f: Array<(r: any) => boolean> = []; let patch: any = null, ins: any = null;
       const run = () => {
-        if (table === "studio_assets") return [asset].filter((r) => f.every((t) => t(r)));
+        if (table === "studio_assets") return [asset, asset2].filter((r) => f.every((t) => t(r)));
         if (ins) { const r = { id: `a${rows.length}`, revoked_at: null, ...ins }; rows.push(r); return [r]; }
         const hit = rows.filter((r) => f.every((t) => t(r))); if (patch) hit.forEach((r) => Object.assign(r, patch)); return hit;
       };
@@ -29,7 +31,7 @@ function setup() {
   const app: any = { get: (p: string, h: any) => { routes[`GET ${p}`] = h; }, post: (p: string, h: any) => { routes[`POST ${p}`] = h; }, delete: (p: string, h: any) => { routes[`DELETE ${p}`] = h; } };
   registerLikenessApprovals(app, () => sb, { env: ENV });
   const call = async (key: string, req: any) => { let code = 200, body: any; const res: any = { setHeader: () => undefined, status: (c: number) => { code = c; return res; }, json: (b: any) => { body = b; return res; } }; await routes[key](req, res); return { code, body }; };
-  return { rows, call };
+  return { rows, call, PIC2 };
 }
 const admin = (extra: any = {}) => ({ auth: { user_id: ADMIN, email: "boss@clone8.io" }, body: {}, params: {}, query: {}, ...extra });
 
@@ -54,4 +56,18 @@ test("likeness approvals: the owner approves, lists and revokes; anyone else get
   const hist = (await call("GET /api/studio/admin/likeness", admin({ query: { status: "all" } }))).body.approvals;
   assert.equal(hist.length, 2, "history keeps every approval"); assert.ok(hist.every((h: any) => h.state === "revoked"));
   assert.equal((await call("GET /api/studio/admin/likeness", admin({ query: { q: "2026-014 (renewed)" } }))).body.approvals.length, 1, "search");
+});
+
+test("approvals (V2): several pictures in one action, each pinned to its own file; an end date in the future, or none", async () => {
+  clearAdminCacheForTests();
+  const { rows, call, PIC2 } = setup();
+  const both = await call("POST /api/studio/admin/likeness", admin({ body: { asset_ids: [PIC, PIC2], authorization_ref: "Talent release TR-22, both photos", expires_at: "2099-06-30" } }));
+  assert.equal(both.code, 200); assert.equal(both.body.approvals.length, 2);
+  assert.deepEqual(rows.map((r) => [r.asset_id, r.object_key, r.expires_at?.slice(0, 10)]), [[PIC, `${OWNER}/${PIC}.jpg`, "2099-06-30"], [PIC2, `${OWNER}/${PIC2}.jpg`, "2099-06-30"]]);
+  assert.equal((await call("POST /api/studio/admin/likeness", admin({ body: { asset_ids: [PIC], authorization_ref: "Talent release TR-22", expires_at: "2020-01-01" } }))).code, 400, "an end date in the past is refused");
+  assert.equal((await call("POST /api/studio/admin/likeness", admin({ body: { asset_ids: Array.from({ length: 51 }, () => PIC), authorization_ref: "Talent release TR-22" } }))).code, 200, "duplicates collapse");
+  assert.equal((await call("POST /api/studio/admin/likeness", admin({ body: { asset_ids: [PIC, "55555555-5555-4555-8555-555555555555"], authorization_ref: "Talent release TR-22" } }))).code, 404, "an unknown picture: nothing approved");
+  rows.forEach((r) => { if (r.asset_id === PIC2 && !r.revoked_at) r.expires_at = "2000-01-01T00:00:00Z"; });
+  const list = (await call("GET /api/studio/admin/likeness", admin({ query: { status: "live" } }))).body.approvals;
+  assert.equal(list.find((r: any) => r.asset_id === PIC2).state, "expired");
 });

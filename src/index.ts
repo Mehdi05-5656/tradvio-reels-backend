@@ -43,6 +43,7 @@ import { startDailyMetrics } from "./daily-metrics.js";
 import { refreshTrackerSheet } from "./tracker-sheet.js";
 import { registerFailures, startFailureWatch } from "./failure-watch.js";
 import { registerLikenessApprovals } from "./studio-likeness.js";
+import { registerRoutingReport } from "./studio-routing-report.js";
 import { registerStudioRnd } from "./studio-rnd.js";
 import { startByoParkWatch } from "./byo-park-watch.js";
 import { startMarginWatch } from "./margin-watch.js";
@@ -168,6 +169,7 @@ async function main() {
   registerRunHealth(app, getSb); // the owner's Health page: waits, lines, problems, the server (src/run-health.ts)
   registerFailures(app, getSb); // the owner's failure list, every tool (src/failure-watch.ts)
   registerLikenessApprovals(app, getSb); // approved character pictures for the cheaper swap renderer (src/studio-likeness.ts)
+  registerRoutingReport(app, getSb); // which renderer swaps used and why, cost and margin (src/studio-routing-report.ts)
   registerStudioRnd(app, getSb); // admin R&D cost: every test spend, by vendor, past/now/forecast (src/studio-rnd.ts)
   registerByoReport(app, getSb); // the owner's cost-vs-price card for films written in a chat (src/studio-byo-report.ts) // Signature written in the person's own chat: the scene tools' routes (src/studio-byo.ts)
   registerMcp(app, getSb); // the Clone8 connector for Claude/ChatGPT (docs/mcp/PLAN.md); off unless STUDIO_MCP_ENABLED, owner-only unless STUDIO_MCP_OPEN

@@ -115,7 +115,7 @@ or a photorealistic human face that could pass for a real person (including an a
 When unsure, answer true. Give a one-line reason.`;
 
 /** The likeness check on the character pictures. Fails closed: no answer counts as a realistic human (not sent). */
-export async function likenessCheck(deps: { env?: Env; fetch?: typeof fetch; log?: (l: string) => void }, imageUrls: string[], userId?: string): Promise<{ blocked: boolean; reason: string }> {
+export async function likenessCheck(deps: { env?: Env; fetch?: typeof fetch; log?: (l: string) => void }, imageUrls: string[], userId?: string): Promise<{ blocked: boolean; reason: string; failed?: boolean }> {
   const env = deps.env ?? process.env;
   try {
     const out = await claudeJson(deps as any, {
@@ -123,10 +123,10 @@ export async function likenessCheck(deps: { env?: Env; fetch?: typeof fetch; log
       output_config: { effort: "low", format: { type: "json_schema", schema: LIKENESS_SCHEMA } },
       messages: [{ role: "user", content: [...imageUrls.slice(0, 10).map((url) => ({ type: "image", source: { type: "url", url } })), { type: "text", text: LIKENESS_PROMPT }] }],
     }, "swap_likeness_check", userId);
-    if (typeof out?.realistic_human !== "boolean") return { blocked: true, reason: "the check gave no answer" };
+    if (typeof out?.realistic_human !== "boolean") return { blocked: true, reason: "the check gave no answer", failed: true };
     return { blocked: out.realistic_human, reason: String(out.reason ?? "").slice(0, 200) };
   } catch (e: any) {
-    return { blocked: true, reason: `the check could not run: ${String(e?.message ?? e).slice(0, 120)}` };
+    return { blocked: true, reason: `the check could not run: ${String(e?.message ?? e).slice(0, 120)}`, failed: true };
   }
 }
 

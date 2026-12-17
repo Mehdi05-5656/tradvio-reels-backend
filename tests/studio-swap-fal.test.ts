@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { isCopyrightRefusal, recastProPlan, recastProBody, likenessCheck, swapFalEnabled, swapFalDirect, swapFalResolution, upscaleBody, RECASTPRO_ENDPOINT, UPSCALE_ENDPOINT } from "../src/studio-swap-fal.js";
-import { characterRefs, likenessApproved } from "../src/studio-likeness.js";
+import { characterRefs, pictureEligibility, fileSig, LIKENESS_CHECK_VERSION, PROMPT_SCREEN_VERSION } from "../src/studio-likeness.js";
 import { runRecastJob, HF_BASE, retryCeilingUsd } from "../src/studio-recast.js";
 import { studioCosts } from "../src/studio-pricing.js";
 import { PLANS } from "../src/studio.js";
@@ -58,20 +58,22 @@ test("the likeness check: a realistic human is blocked, a character passes, no a
 // ---- the runner, end to end with fakes (same shapes as tests/studio-recast.test.ts)
 const ANN = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", JOB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", TOKEN = "cccccccc-cccc-4ccc-8ccc-cccccccccccc", ASSET = "dddddddd-dddd-4ddd-8ddd-dddddddddddd", PHOTO = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
 const ENV = { HIGGSFIELD_API_KEY: "id123:secret456", DASHBOARD_URL: "https://app.clone8.io", ANTHROPIC_API_KEY: "a", ...ON };
-function fakeSb(job: any, opts: { approvals?: any[]; seconds?: number; sha?: string } = {}) {
+function fakeSb(job: any, opts: { approvals?: any[]; seconds?: number; sha?: string; verdicts?: any[] } = {}) {
   const calls: any[] = [], uploads: any[] = [];
   const tables: Record<string, any[]> = {
     studio_assets: [{ id: ASSET, user_id: ANN, kind: "video", status: "ready", object_key: `${ANN}/${ASSET}.mp4`, probe: { duration: opts.seconds ?? 20 }, name: "tip.mp4" },
       { id: PHOTO, user_id: ANN, kind: "image", status: "ready", object_key: `${ANN}/${PHOTO}.jpg`, sha256: opts.sha ?? "abc", bytes: 1000 }],
     studio_likeness_approvals: opts.approvals ?? [],
+    studio_character_verdicts: opts.verdicts ?? [],
   };
   const sb: any = {
-    calls, uploads,
+    calls, uploads, tables,
     rpc: async (name: string, args: any) => { calls.push({ name, args }); if (name === "studio_renew") return { data: true, error: null }; return { data: { ...job, status: name === "studio_complete" ? "done" : "failed" }, error: null }; },
     from: (table: string) => {
       const tests: Array<(r: any) => boolean> = [];
       const rows = () => (tables[table] ?? []).filter((r) => tests.every((t) => t(r)));
       const q: any = { select: () => q, insert: async () => ({ error: null }),
+        upsert: async (row: any) => { const t = (tables[table] ??= []); const i = t.findIndex((r) => r.asset_id === row.asset_id); if (i >= 0) t[i] = row; else t.push(row); return { error: null }; },
         eq: (k: string, v: any) => { tests.push((r) => r[k] === v); return q; },
         in: (k: string, v: any[]) => { tests.push((r) => v.includes(r[k])); return q; },
         is: (k: string, v: any) => { tests.push((r) => (r[k] ?? null) === v); return q; },
@@ -201,17 +203,45 @@ test("where a job's characters come from: library presets and the person's own p
   assert.equal(swapFalDirect(ENV), false, "its own switch"); assert.equal(swapFalDirect(DIRECT), true); assert.equal(swapFalDirect({ STUDIO_SWAP_FAL_DIRECT: "1" }), false, "needs the main switch too");
 });
 
-test("approvals: the library passes; a picture passes only while approved, unrevoked and unchanged", async () => {
-  const approval = { asset_id: PHOTO, object_key: `${ANN}/${PHOTO}.jpg`, sha256: "abc", bytes: 1000, revoked_at: null };
-  assert.equal(await likenessApproved(fakeSb({}), { user_id: ANN, options: { character: "santa" } }), true, "Clone8's library");
-  assert.equal(await likenessApproved(fakeSb({}), { user_id: ANN, options: { character_asset_id: PHOTO } }), false, "a new upload: not approved");
-  assert.equal(await likenessApproved(fakeSb({}, { approvals: [approval] }), { user_id: ANN, options: { character_asset_id: PHOTO } }), true, "approved");
-  assert.equal(await likenessApproved(fakeSb({}, { approvals: [{ ...approval, revoked_at: "2026-12-17T00:00:00Z" }] }), { user_id: ANN, options: { character_asset_id: PHOTO } }), false, "revoked");
-  assert.equal(await likenessApproved(fakeSb({}, { approvals: [approval], sha: "changed" }), { user_id: ANN, options: { character_asset_id: PHOTO } }), false, "the picture's file changed");
-  assert.equal(await likenessApproved(fakeSb({}, { approvals: [approval] }), { user_id: "someone-else", options: { character_asset_id: PHOTO } }), false, "another person's job");
-  assert.equal(await likenessApproved(fakeSb({}, { approvals: [approval] }), { user_id: ANN, options: { cast: [{ character: "elf" }, { character_asset_id: PHOTO }] } }), true, "library + approved");
-  const broken: any = { from: () => { throw new Error("db down"); } };
-  assert.equal(await likenessApproved(broken, { user_id: ANN, options: { character_asset_id: PHOTO } }), false, "a read error is 'not approved' (the check runs)");
+test("eligibility (V2): library, live approval, expiry, revocation, a changed file, another person's job, a failed check", async () => {
+  const approval = { asset_id: PHOTO, object_key: `${ANN}/${PHOTO}.jpg`, sha256: "abc", bytes: 1000, revoked_at: null, expires_at: null };
+  let checks = 0;
+  const human = { env: { ANTHROPIC_API_KEY: "a" }, fetch: (async () => { checks++; return claudeReply({ realistic_human: true, reason: "a real-looking face" }); }) as any, log: () => undefined };
+  const el = (sb: any, o: any, d: any = human, user = ANN) => pictureEligibility(sb, d, { user_id: user, options: o });
+  assert.deepEqual(await el(fakeSb({}), { character: "santa" }).then((r) => [r.eligible, r.reason]), [true, "library"]);
+  assert.deepEqual(await el(fakeSb({}, { approvals: [approval] }), { character_asset_id: PHOTO }).then((r) => [r.eligible, r.reason]), [true, "approved"]);
+  assert.equal(checks, 0, "an approved picture is not looked at");
+  assert.deepEqual(await el(fakeSb({}, { approvals: [{ ...approval, expires_at: "2026-01-01T00:00:00Z" }] }), { character_asset_id: PHOTO }).then((r) => [r.eligible, r.reason]), [false, "realistic_human"], "expired: looked at, a real-looking face");
+  assert.deepEqual(await el(fakeSb({}, { approvals: [{ ...approval, revoked_at: "2026-12-17T00:00:00Z" }] }), { character_asset_id: PHOTO }).then((r) => r.eligible), false, "revoked");
+  assert.deepEqual(await el(fakeSb({}, { approvals: [approval], sha: "changed" }), { character_asset_id: PHOTO }).then((r) => r.eligible), false, "the file changed");
+  assert.deepEqual(await el(fakeSb({}, { approvals: [approval] }), { character_asset_id: PHOTO }, human, "someone-else").then((r) => [r.eligible, r.reason]), [false, "missing"], "another person's job never reads my pictures");
+  assert.equal((await el(fakeSb({}, { approvals: [{ ...approval, expires_at: "2099-01-01T00:00:00Z" }] }), { character_asset_id: PHOTO })).eligible, true, "not yet expired");
+  const down = { env: {}, fetch: (async () => { throw new Error("no"); }) as any, log: () => undefined };
+  const sbDown = fakeSb({});
+  assert.deepEqual(await el(sbDown, { character_asset_id: PHOTO }, down).then((r) => [r.eligible, r.reason]), [false, "check_failed"], "a failed check is never eligible");
+  assert.equal(sbDown.tables.studio_character_verdicts.length, 0, "and never kept");
+  const broken: any = { from: () => { throw new Error("db down"); }, storage: { from: () => ({}) } };
+  assert.equal((await el(broken, { character_asset_id: PHOTO })).eligible, false, "a read error is not eligible");
+});
+
+test("eligibility (V2): the picture check is kept per file and version; a new file or a new version looks again; text-made", async () => {
+  const sig = fileSig({ object_key: `${ANN}/${PHOTO}.jpg`, sha256: "abc", bytes: 1000 });
+  let checks = 0;
+  const cartoon = { env: { ANTHROPIC_API_KEY: "a" }, fetch: (async () => { checks++; return claudeReply({ realistic_human: false, reason: "a cartoon" }); }) as any, log: () => undefined };
+  const sb = fakeSb({});
+  assert.deepEqual(await pictureEligibility(sb, cartoon, { user_id: ANN, options: { character_asset_id: PHOTO } }).then((r) => [r.eligible, r.reason]), [true, "not_human"]);
+  assert.deepEqual(sb.tables.studio_character_verdicts.map((v: any) => [v.kind, v.sig, v.check_version]), [["not_human", sig, LIKENESS_CHECK_VERSION]], "kept, pinned to the file");
+  await pictureEligibility(sb, cartoon, { user_id: ANN, options: { character_asset_id: PHOTO } });
+  assert.equal(checks, 1, "the same file is not looked at twice");
+  const stale = fakeSb({}, { verdicts: [{ asset_id: PHOTO, sig: "old|file|1", check_version: LIKENESS_CHECK_VERSION, kind: "not_human" }] });
+  await pictureEligibility(stale, cartoon, { user_id: ANN, options: { character_asset_id: PHOTO } }); assert.equal(checks, 2, "a different file is looked at again");
+  const oldVersion = fakeSb({}, { verdicts: [{ asset_id: PHOTO, sig, check_version: 0, kind: "not_human" }] });
+  await pictureEligibility(oldVersion, cartoon, { user_id: ANN, options: { character_asset_id: PHOTO } }); assert.equal(checks, 3, "an older check version is looked at again");
+  const madePass = fakeSb({}, { verdicts: [{ asset_id: PHOTO, sig, check_version: PROMPT_SCREEN_VERSION, kind: "text_made_pass" }] });
+  assert.deepEqual(await pictureEligibility(madePass, cartoon, { user_id: ANN, options: { character_asset_id: PHOTO } }).then((r) => [r.eligible, r.reason]), [true, "text_made"]);
+  const madeFail = fakeSb({}, { verdicts: [{ asset_id: PHOTO, sig, check_version: PROMPT_SCREEN_VERSION, kind: "text_made_fail" }] });
+  assert.deepEqual(await pictureEligibility(madeFail, cartoon, { user_id: ANN, options: { character_asset_id: PHOTO } }).then((r) => [r.eligible, r.reason]), [false, "text_made_real_person"]);
+  assert.equal(checks, 3, "a screened text-made character is not looked at");
 });
 
 test("direct: a Light swap of a non-human character goes straight to the second renderer, Higgsfield never sees it", async () => {
@@ -381,4 +411,18 @@ test("an exactly 45 s clip goes direct: sent as 44.96 s (under the maximum), cut
   assert.equal(await runRecastJob(sb, d, job), "done");
   assert.equal(sentMax, 44.96); assert.equal(cutTo, 45, "the short render is held to the full 45 s"); assert.equal(job.progress.direct_window, 45);
   assert.equal(sb.calls.find((c: any) => c.name === "studio_complete").args.p_credits_charged, 45 * per);
+});
+
+test("routing V2: each job keeps why it went where it went, and a provider's refusal category", async () => {
+  const run = async (w: any, job: any, env: any, secs = 12) => { const sb = fakeSb(job, { seconds: secs }); await runRecastJob(sb, deps(w.fetchFn, env, secs), job); return job.progress; };
+  assert.equal((await run(world(HF_DONE), lightJob(), DIRECT)).route_reason, "not_human");
+  assert.equal((await run(world(HF_DONE, true), lightJob(), DIRECT)).route_reason, "realistic_human");
+  assert.equal((await run(world(HF_DONE), lightJob(), ENV)).route_reason, "switch_off");
+  assert.equal((await run(world(HF_DONE), lightJob({ character: "santa", character_asset_id: null }), DIRECT)).route_reason, "library");
+  const full: any = await run(world({ status: "nsfw", error: "The generated result was blocked by content safety checks." }), swapJob(), DIRECT, 20);
+  assert.equal(full.route_reason, "refusal_fallback:not_human", "Full went to Higgsfield (premium), its refusal to the cheaper renderer");
+  assert.deepEqual([full.rejection.provider, full.rejection.category], ["higgsfield", "content_safety"]);
+  assert.match(full.rejection.message, /content safety/);
+  const down: any = await run(world(HF_DONE, false, false, true), lightJob(), DIRECT);
+  assert.deepEqual([down.rejection.provider, down.rejection.category], ["fal", "failed"]);
 });

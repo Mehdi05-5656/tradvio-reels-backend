@@ -14,6 +14,7 @@ import { PLANS } from "./studio.js";
 import { CHARACTER_IMAGE_COST_USD, studioCosts } from "./studio-pricing.js";
 import { billedUsdOf, failureCode, higgsfieldAuth, isGenericFailure, isTransientFailure, RecastError, HF_BASE } from "./studio-recast.js";
 import { PHOTO_ENDPOINT } from "./studio-influencer.js";
+import { fileSig, keepVerdict, PROMPT_SCREEN_VERSION, screenCharacterPrompt } from "./studio-likeness.js";
 import { claimJob } from "./studio-leases.js";
 
 export const SOUL_ENDPOINT = "higgsfield-ai/soul/standard";
@@ -150,6 +151,7 @@ export async function runCharacterJob(sb: SupabaseClient, deps: CharacterDeps, j
     if (!urls.length) throw new RecastError("recast_bad_output", "completed without an image url");
     const costs = studioCosts(deps.env ?? process.env, PLANS);
     const outputs: any[] = [];
+    let screened: "pass" | "fail" | null | undefined;
     const base = `Character: ${String(job.options?.prompt ?? "").trim().slice(0, 60) || "untitled"}`;
     for (const [i, url] of urls.entries()) {
       const dl = await (deps.fetch ?? fetch)(url, { signal: AbortSignal.timeout(120_000) });
@@ -167,6 +169,13 @@ export async function runCharacterJob(sb: SupabaseClient, deps: CharacterDeps, j
       if (up.error) throw up.error;
       const ins = await sb.from("studio_assets").insert({ id: assetId, user_id: job.user_id, kind: "image", name, object_key: key, bytes: bytes.length, status: "ready", probe: { character: true, mode: job.options?.mode ?? "human", prompt: String(job.options?.prompt ?? "").slice(0, 200) } });
       if (ins.error) throw ins.error;
+      // Routing V2 (E3, studio-likeness.ts): a character drawn from words only, its prompt screened for a real, identifiable
+      // person, may use the cheaper swap renderer; one drawn from a person's photo never gets this record. Best effort: no
+      // record means the picture is simply looked at when it is first used. Never fails the character.
+      if (typeof job.options?.photo_asset_id !== "string") {
+        screened ??= await screenCharacterPrompt(deps as any, String(job.options?.prompt ?? ""), job.user_id).catch(() => null);
+        if (screened) await keepVerdict(sb, { asset_id: assetId, user_id: job.user_id, sig: fileSig({ object_key: key, sha256: null, bytes: bytes.length }), check_version: PROMPT_SCREEN_VERSION, kind: screened === "pass" ? "text_made_pass" : "text_made_fail" });
+      }
       // A copy in studio-outputs is what the job panel shows and signs, like every other tool's output.
       const outKey = `${job.user_id}/${job.id}/${job.lease_token}/${i + 1}.${ext}`;
       const out = await sb.storage.from("studio-outputs").upload(outKey, bytes, { contentType: "image/jpeg", upsert: false });

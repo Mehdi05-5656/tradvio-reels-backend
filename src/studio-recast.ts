@@ -20,8 +20,8 @@ import { keepOriginalShots, type KeepRange, type KeepSegment, type RedoClip } fr
 import { checkShots, checkClip, MISS_BELOW, MAX_REDO_SHOTS, type ShotCheck, type WhoShot } from "./studio-shot-check.js";
 import { MAX_SECONDS, PIECE_SECONDS, MIN_SECONDS, JOIN_OVERLAP, MAX_SHOT_PIECES, ANCHOR_SECONDS, planPieces, refineJoins, shotPieces, planLongPath, planAnchor, anchorMode, lightPieceMax } from "./studio-longpath.js";
 import { claimJob } from "./studio-leases.js";
-import { cancelFal, directWhoClear, renderPad, RECASTPRO_SEND_MAX, isCopyrightRefusal, pollRecastPro, likenessCheck, needsUpscale, recastProBody, recastProPlan, submitRecastPro, submitUpscale, swapFalDirect, type FalReq } from "./studio-swap-fal.js";
-import { likenessApproved } from "./studio-likeness.js";
+import { cancelFal, directWhoClear, renderPad, RECASTPRO_SEND_MAX, isCopyrightRefusal, pollRecastPro, needsUpscale, recastProBody, recastProPlan, submitRecastPro, submitUpscale, swapFalDirect, type FalReq } from "./studio-swap-fal.js";
+import { pictureEligibility } from "./studio-likeness.js";
 export { MAX_SECONDS, PIECE_SECONDS, MIN_SECONDS, JOIN_OVERLAP, MAX_SHOT_PIECES, ANCHOR_SECONDS, planPieces, refineJoins, shotPieces, planLongPath, planAnchor, anchorMode, lightPieceMax };
 
 export const HF_BASE = "https://api.higgsfield.ai";
@@ -456,6 +456,14 @@ async function characterUrls(sb: SupabaseClient, deps: RecastDeps, job: Job, opt
   return [url];
 }
 
+/** A provider's refusal or failure, as the routing report counts it: a category and the provider's own short message
+ *  (never a person's data). */
+export function rejectionOf(provider: "higgsfield" | "fal", status: string, raw: any) {
+  const text = typeof raw === "string" ? raw : String(raw?.error ?? raw?.detail ?? raw?.message ?? "");
+  const category = isCopyrightRefusal(status, raw) ? "copyright" : /nsfw|safety/i.test(`${status} ${text}`) ? "content_safety"
+    : /cancel/i.test(status) ? "canceled" : /timeout|busy|took too long|rate/i.test(`${status} ${text}`) ? "busy_or_timeout" : "failed";
+  return { provider, category, message: text.slice(0, 160) || null, at: new Date().toISOString() };
+}
 /** One claimed job, start to finish. Returns a status word; a lost lease or an uncertain completion never becomes a refund. */
 export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Job): Promise<string> {
   const log = deps.log ?? (() => undefined), sleep = deps.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms))), now = deps.now ?? Date.now;
@@ -533,20 +541,26 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
     // Trendjack is one request (cuts included: tested on couchdog and closer). Decided once (direct_window); a realistic human,
     // a clip outside 5-45 s or over the job's ceiling goes on exactly as before.
     let directWindow: number | null = Number(job.progress?.direct_window) || null;
-    if (!directWindow && !requestId && !Array.isArray(job.progress?.pieces) && !job.progress?.fal?.request_id && !drivingUrl && model === "light"
-      && (tool === "swap" || tool === "recast") && job.options?.engine !== "seedance" && !job.progress?.second_renderer && swapFalDirect(deps.env ?? process.env)
-      && directWhoClear(job.options, assetRow?.probe)) {
-      const plan = recastProPlan({ tool, seconds: lightWindow + renderPad(lightWindow, deps.env ?? process.env), ceilingUsd: retryCeilingUsd(job.credits_reserved, studioCosts(deps.env ?? process.env, PLANS).credit_floor), env: deps.env ?? process.env });
-      if ("why" in plan) log(`[recast] direct route not used ${JSON.stringify({ job: job.id, why: plan.why })}`);
-      else {
-        const check = (await likenessApproved(sb, job)) ? { blocked: false, reason: "library or approved picture" } : await likenessCheck(deps, await characterUrls(sb, deps, job), job.user_id);
-        log(`[recast] likeness check ${JSON.stringify({ job: job.id, blocked: check.blocked, reason: check.reason, direct: true })}`);
-        if (check.blocked) await renew(sb, job, { second_renderer: { refused: "realistic_human" } });
+    // Why the job went where it went (routing V2 report, studio-routing-report.ts): kept once, on the job, no personal data.
+    const env0 = deps.env ?? process.env;
+    const fits = !requestId && !Array.isArray(job.progress?.pieces) && !job.progress?.fal?.request_id;
+    const notDirect = !swapFalDirect(env0) ? "switch_off" : (tool !== "swap" && tool !== "recast") ? `tool_${tool}` : drivingUrl ? "trend_clip"
+      : model !== "light" ? "full_premium" : job.options?.engine === "seedance" ? "chosen_long_path" : !directWhoClear(job.options, assetRow?.probe) ? "people" : null;
+    if (!directWindow && fits && !job.progress?.second_renderer && !notDirect) {
+      const plan = recastProPlan({ tool, seconds: lightWindow + renderPad(lightWindow, env0), ceilingUsd: retryCeilingUsd(job.credits_reserved, studioCosts(env0, PLANS).credit_floor), env: env0 });
+      if ("why" in plan) {
+        log(`[recast] direct route not used ${JSON.stringify({ job: job.id, why: plan.why })}`);
+        await renew(sb, job, { route_reason: /^length/.test(plan.why) ? "length" : /^costs/.test(plan.why) ? "over_ceiling" : "plan" });
+      } else {
+        // eligibility (studio-likeness.ts): library, approved, screened text-made or not a realistic human; decided server-side
+        const el = await pictureEligibility(sb, deps, job);
+        log(`[recast] eligibility ${JSON.stringify({ job: job.id, eligible: el.eligible, reason: el.reason, refs: el.refs.map((r) => r.verdict) })}`);
+        if (!el.eligible) await renew(sb, job, { second_renderer: { refused: el.reason }, route_reason: el.reason });
         // the stretch sent is the stretch billed: a 12.03 s file (billed 12) goes as 12.00 s, so the renderer never bills a second
         // the person does not pay for (the 0.03 s left is container noise, under a frame)
-        else { directWindow = Math.min(lightWindow, billableSeconds(lightWindow, lightWindow)); await renew(sb, job, { direct_window: directWindow }); }
+        else { directWindow = Math.min(lightWindow, billableSeconds(lightWindow, lightWindow)); await renew(sb, job, { direct_window: directWindow, route_reason: el.reason }); }
       }
-    }
+    } else if (!directWindow && fits && !job.progress?.route_reason && notDirect) await renew(sb, job, { route_reason: notDirect });
     if (!drivingUrl && !requestId && !Array.isArray(job.progress?.pieces)) {
       await renew(sb, job, { done: 0, total: 1, note: "Preparing your video" });
       dir = await mkdtemp(join(tmpdir(), "studio-recast-"));
@@ -803,9 +817,10 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
           if ("why" in plan) { log(`[recast] second renderer not used ${JSON.stringify({ job: job.id, why: plan.why })}`); return null; }
           const images = await characterUrls(sb, deps, job);
           // Clone8's library and admin-approved pictures (studio-likeness.ts) skip the check; the rest is looked at
-          const check = directWindow ? { blocked: false, reason: "passed in 1b" } : (await likenessApproved(sb, job)) ? { blocked: false, reason: "library or approved picture" } : await likenessCheck(deps, images, job.user_id);
-          log(`[recast] likeness check ${JSON.stringify({ job: job.id, blocked: check.blocked, reason: check.reason })}`);
-          if (check.blocked) { await renew(sb, job, { second_renderer: { refused: "realistic_human" } }); return null; }
+          const el = directWindow ? { eligible: true, reason: String(job.progress?.route_reason ?? "direct") } : await pictureEligibility(sb, deps, job);
+          log(`[recast] eligibility ${JSON.stringify({ job: job.id, eligible: el.eligible, reason: el.reason, fallback: !directWindow })}`);
+          if (!el.eligible) { await renew(sb, job, { second_renderer: { refused: el.reason } }); return null; }
+          if (!directWindow) await renew(sb, job, { route_reason: `refusal_fallback:${el.reason}` });
           const video = await sb.storage.from("studio-outputs").createSignedUrl(job.progress.input_key, 7200);
           if (video.error || !video.data) throw video.error ?? new RecastError("source_missing");
           const sub = await submitRecastPro(deps, recastProBody(video.data.signedUrl, images, genjutsuPrompt(tool, job), plan.resolution));
@@ -868,7 +883,7 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
       const viaDirect = async () => {
         let why = "returned nothing", got: { status: string; videoUrl: string | null; raw: any } | null = null;
         try { got = await secondRenderer(); }
-        catch (e: any) { if (!(e instanceof RecastError) || e.code === "lease_lost") throw e; why = `${e.code}: ${String(e.message).slice(0, 160)}`; }
+        catch (e: any) { if (!(e instanceof RecastError) || e.code === "lease_lost") throw e; why = `${e.code}: ${String(e.message).slice(0, 160)}`; await renew(sb, job, { rejection: rejectionOf("fal", e.code, e.message) }); }
         if (got) return got;
         log(`[recast] second renderer failed, trying the usual path ${JSON.stringify({ job: job.id, why })}`);
         await renew(sb, job, { fal: null, fal_up: null, direct_window: null, input_key: null, note: "Trying again", second_renderer: { refused: `failed: ${why.slice(0, 80)}` } });
@@ -927,6 +942,7 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
         // "ip_detected" (a copyright refusal reported as its own status) is final too: before Dec 16 2026 it was polled until the timeout
         if (st.status === "failed" || st.status === "nsfw" || st.status === "canceled" || st.status === "cancelled" || /^ip[_-]?detected$/i.test(st.status)) {
           log(`[recast] ${st.status} ${JSON.stringify({ job: job.id, request: requestId, detail: JSON.stringify(st.raw).slice(0, 300) })}`);
+          await renew(sb, job, { rejection: rejectionOf("higgsfield", st.status, st.raw) });
           // a refusal for copyright, or "content safety" (how Higgsfield's API reports a studio character on Full: live job
           // 3c79eaa8, Dec 16 2026), goes once to the second renderer; a real NSFW render is refused there too (its own check)
           if (st.status !== "canceled" && st.status !== "cancelled" && (isCopyrightRefusal(st.status, st.raw) || st.status === "nsfw")) {
