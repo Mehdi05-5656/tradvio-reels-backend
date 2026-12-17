@@ -17,7 +17,11 @@ export const adstudioEnabled = (env: Env = process.env) => on(env.STUDIO_ADSTUDI
 export const adstudioOpen = (env: Env = process.env) => on(env.STUDIO_ADSTUDIO_OPEN, true);
 /** The guided route (docs/ad-studio/REALISM_RND.md, Dec 16 2026): a Best one-take is planned as a camera path and filmed
  *  from a moving greybox at true 720p. Off until the owner sets it: with it off nothing about a film or a price changes. */
-export const adGuideOn = (env: Env = process.env) => on(env.STUDIO_ADSTUDIO_GUIDE);
+export const adGuideOn = (env: Env = process.env) => adGuideRes(env) !== null;
+/** The resolution a guided take is filmed, checked and delivered at: STUDIO_ADSTUDIO_GUIDE=480p for the cheaper one,
+ *  any other "on" value for 720p. One take: what is checked is what is delivered (the first build drafted at 480p and
+ *  generated again at 720p; that second take was another performance, with two labels on the product: Dec 17 2026). */
+export function adGuideRes(env: Env = process.env): "480p" | "720p" | null { const v = String(env.STUDIO_ADSTUDIO_GUIDE ?? "").trim().toLowerCase(); return v === "480p" ? "480p" : v === "720p" || on(v) ? "720p" : null; }
 export const adGuided = (format: unknown, tier: unknown, env: Env = process.env) => format === "one_take" && tier === "best" && adGuideOn(env);
 /** A format that is not being made yet. The launch film waits behind `STUDIO_ADSTUDIO_LAUNCH_FILM` (owner, Dec 16 2026:
  *  "one-take first"; the first real launch films cost more than their price assumes and took 43 minutes,
@@ -62,21 +66,22 @@ export const AD_RATES = {
   places: 0.09,         // up to three places painted once
   sound: 0.0062,        // $/s: music, voice-over, speech removal, the worker's time (proof B: $0.19 for 30 s)
   writing: 0.25,        // the director, its one rewrite and the cold read
-  guide_draft: 0.1387,  // $/s, Seedance 2.5 with a guide video at 480p (Higgsfield rate card, read Dec 16 2026)
-  guide_final: 0.3264,  // $/s, the same at true 720p (measured: $3.264 for 10 s, the realism R&D)
+  guide_480: 0.1387,    // $/s, Seedance 2.5 with a guide video at 480p (Higgsfield rate card, read Dec 16 2026)
+  guide_720: 0.3264,    // $/s, the same at true 720p (measured: $3.264 for 10 s, the realism R&D)
 };
-export function adFilmUsd(format: AdFormat, tier: AdTier, seconds: number, o: { /** the guided route is switched on (adGuideOn) */ guide?: boolean } = {}): number {
+export type AdGuide = boolean | "480p" | "720p" | null;
+export function adFilmUsd(format: AdFormat, tier: AdTier, seconds: number, o: { /** the guided route's resolution (adGuideRes); true is 720p */ guide?: AdGuide } = {}): number {
   const R = AD_RATES, s = seconds, finish = (tier === "best" ? R.finalize : R.upscale) * s;
-  if (format === "one_take" && tier === "best" && o.guide) // a checked 480p draft from the greybox, the same plan at true 720p, made 1080p
-    return R.guide_draft * R.retake * s + 2 * R.retake * (R.picture + R.picture_check) + Math.ceil(s / 12) * R.drift_call * R.retake + (R.guide_final + R.upscale) * s + R.sound * s + R.writing;
+  if (format === "one_take" && tier === "best" && o.guide) // ONE take from the greybox at its resolution, checked, a retake in 3 of 10, made 1080p
+    return (o.guide === "480p" ? R.guide_480 : R.guide_720) * R.retake * s + 2 * R.retake * (R.picture + R.picture_check) + Math.ceil(s / 12) * R.drift_call * R.retake + R.upscale * s + R.sound * s + R.writing;
   if (format === "one_take") // one take, a painted first and last frame, a check for every 12 s
     return R.draft * R.retake * s + 2 * R.retake * (R.picture + R.picture_check) + Math.ceil(s / 12) * R.drift_call * R.retake + finish + R.sound * s + R.writing;
   const takes = s / R.take_seconds;
   return R.draft * R.retake * s + takes * R.retake * (R.picture + R.picture_check + R.drift_call) + R.places + finish + R.sound * s + R.writing;
 }
-export const adFilmCredits = (format: AdFormat, tier: AdTier, seconds: number, floor: number, o: { guide?: boolean } = {}) => creditsForCost(adFilmUsd(format, tier, seconds, o), floor);
+export const adFilmCredits = (format: AdFormat, tier: AdTier, seconds: number, floor: number, o: { guide?: AdGuide } = {}) => creditsForCost(adFilmUsd(format, tier, seconds, o), floor);
 /** Every price the page shows: format x length x tier. */
-export function adPrices(floor: number, o: { guide?: boolean } = {}) {
+export function adPrices(floor: number, o: { guide?: AdGuide } = {}) {
   return Object.fromEntries(AD_FORMATS.map((f) => [f.id, Object.fromEntries(f.seconds.map((s) => [s, { standard: adFilmCredits(f.id, "standard", s, floor, o), best: adFilmCredits(f.id, "best", s, floor, o) }]))]));
 }
 

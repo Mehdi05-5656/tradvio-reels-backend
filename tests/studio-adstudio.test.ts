@@ -3,7 +3,7 @@
 // that makes a film (the worker's contract), and a film's state read from its job. No model, engine or database is called.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { wholeWords, AD_LIMITS as LIMITS_FOR_LOOK, adFilmCredits, adFilmUsd, adFormatOpen, opensProduct, productNotes, productInStartView, unseenAtStart, SIGHT_NOTE, fakedEffect, slowRun, adGuideOn, adGuided, adPathFrom, dullPath, PATH_LIMITS, adOutlineFrom, adPrices, adReadPasses, adSchema, adScreenOnly, adstudioEnabled, adstudioOpen, AD_WRITER, claimNotes, editAdOutline, forgetAdBriefs, screenAdText, writeAdFilm,
+import { wholeWords, AD_LIMITS as LIMITS_FOR_LOOK, adFilmCredits, adFilmUsd, adFormatOpen, opensProduct, productNotes, productInStartView, unseenAtStart, SIGHT_NOTE, fakedEffect, slowRun, adGuideOn, adGuideRes, adGuided, adPathFrom, dullPath, PATH_LIMITS, adOutlineFrom, adPrices, adReadPasses, adSchema, adScreenOnly, adstudioEnabled, adstudioOpen, AD_WRITER, claimNotes, editAdOutline, forgetAdBriefs, screenAdText, writeAdFilm,
   type AdBrief } from "../src/studio-adstudio.js";
 import { adTierAllowed, adstudioConfig, filmGuided, brandFilmInput, brandFilmsOf, factsLine, narratorOf, quoteBrandFilm } from "../src/studio-adstudio-routes.js";
 import { CAST } from "../src/studio-cast.js";
@@ -323,9 +323,10 @@ test("the guided route (a Best one-take filmed from a camera plan): off until it
   const near = (x: number, y: number) => assert.ok(Math.abs(x - y) < 0.006, `${x} vs ${y}`);
   assert.equal(adGuideOn(ENV), false); assert.equal(adGuideOn(G), true); assert.equal(adGuided("one_take", "best", G), true);
   assert.equal(adGuided("one_take", "standard", G), false, "Standard stays today's route"); assert.equal(adGuided("launch_film", "best", G), false); assert.equal(adGuided("one_take", "best", ENV), false);
-  // the price: a checked 480p draft from the greybox, the plan again at true 720p, made 1080p
-  near(adFilmUsd("one_take", "best", 10, { guide: true }), 5.638); near(adFilmUsd("one_take", "best", 10), 3.106); near(adFilmUsd("one_take", "standard", 10, { guide: true }), 1.208); near(adFilmUsd("launch_film", "best", 30, { guide: true }), adFilmUsd("launch_film", "best", 30));
-  assert.ok(adFilmCredits("one_take", "best", 10, floor, { guide: true }) * floor * 0.5 >= 5.638 - 0.02, "at the 50 % floor");
+  assert.equal(adGuideRes(ENV), null); assert.equal(adGuideRes(G), "720p"); assert.equal(adGuideRes({ STUDIO_ADSTUDIO_GUIDE: "720p" }), "720p"); assert.equal(adGuideRes({ STUDIO_ADSTUDIO_GUIDE: "480p" }), "480p"); assert.equal(adGuideRes({ STUDIO_ADSTUDIO_GUIDE: "off" }), null);
+  // the price: ONE take from the greybox at its resolution (1.3 made per kept), checked, made 1080p
+  near(adFilmUsd("one_take", "best", 10, { guide: true }), 4.814); near(adFilmUsd("one_take", "best", 10, { guide: "720p" }), 4.814); near(adFilmUsd("one_take", "best", 10, { guide: "480p" }), 2.374); near(adFilmUsd("one_take", "best", 10, { guide: null }), 3.106); near(adFilmUsd("one_take", "best", 10), 3.106); near(adFilmUsd("one_take", "standard", 10, { guide: true }), 1.208); near(adFilmUsd("launch_film", "best", 30, { guide: true }), adFilmUsd("launch_film", "best", 30));
+  assert.ok(adFilmCredits("one_take", "best", 10, floor, { guide: true }) * floor * 0.5 >= 4.814 - 0.02, "at the 50 % floor");
   const cfgOff: any = adstudioConfig(floor, { admin: true, env: ENV }), cfgOn: any = adstudioConfig(floor, { admin: true, env: G });
   assert.equal(cfgOff.guide, false); assert.equal(cfgOn.guide, true); assert.equal(cfgOff.prices.one_take[10].best, adFilmCredits("one_take", "best", 10, floor)); assert.equal(cfgOn.prices.one_take[10].best, adFilmCredits("one_take", "best", 10, floor, { guide: true })); assert.equal(cfgOn.prices.one_take[10].standard, cfgOff.prices.one_take[10].standard);
   // what the director is told
@@ -362,11 +363,13 @@ test("the guided route (a Best one-take filmed from a camera plan): off until it
   assert.equal(filmGuided(row as any, G), true); assert.equal(filmGuided(row as any, ENV), false); assert.equal(filmGuided(filmRow({ tier: "best" }) as any, G), false, "a Best storyboard written before the route has no path: today's route and price"); assert.equal(filmGuided({ ...row, tier: "standard" } as any, G), false);
   const { sb } = db({ film: row });
   const q = await quoteBrandFilm(sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: G, plan: "studio" as any }), f: any = q.options.brand_film;
-  assert.equal(q.credits, adFilmCredits("one_take", "best", 10, floor, { guide: true })); assert.equal(q.options.usd, 5.64); assert.match(q.summary, /10 s · best, filmed from a camera plan · not charged/);
-  assert.equal(f.one_take.route, "guide"); assert.equal(f.one_take.path.length, 3); assert.equal(f.tier, "best");
+  assert.equal(q.credits, adFilmCredits("one_take", "best", 10, floor, { guide: true })); assert.equal(q.options.usd, 4.81); assert.match(q.summary, /10 s · best, filmed from a camera plan · not charged/);
+  assert.equal(f.one_take.route, "guide"); assert.equal(f.one_take.res, "720p"); assert.equal(f.one_take.path.length, 3); assert.equal(f.tier, "best");
   // the page is told the film has a camera plan, never its numbers
   const shown: any = (await brandFilmsOf(db({ film: row }).sb, "u1", { id: BRAND } as any))[0];
   assert.equal(shown.planned, true); assert.equal("path" in shown.outline.one_take, false); assert.equal(shown.outline.one_take.end_camera, "end"); assert.equal((await brandFilmsOf(db({ film: filmRow() }).sb, "u1", { id: BRAND } as any) as any)[0].planned, undefined);
+  const q4 = await quoteBrandFilm(db({ film: row }).sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: { ...ENV, STUDIO_ADSTUDIO_GUIDE: "480p" }, plan: "studio" as any });
+  assert.equal((q4.options.brand_film as any).one_take.res, "480p"); assert.equal(q4.options.usd, 2.37); assert.equal(q4.credits, adFilmCredits("one_take", "best", 10, floor, { guide: "480p" }));
   const q0 = await quoteBrandFilm(db({ film: row }).sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: ENV, plan: "studio" as any });
   assert.equal(q0.credits, adFilmCredits("one_take", "best", 10, floor)); assert.equal((q0.options.brand_film as any).one_take.route, undefined); assert.equal((q0.options.brand_film as any).one_take.path, undefined);
 });
