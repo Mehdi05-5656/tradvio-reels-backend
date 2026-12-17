@@ -21,9 +21,9 @@ export const adGuideOn = (env: Env = process.env) => adGuideRes(env) !== null;
 /** The resolution a guided take is filmed, checked and delivered at: STUDIO_ADSTUDIO_GUIDE=480p for the cheaper one,
  *  any other "on" value for 720p. One take: what is checked is what is delivered (the first build drafted at 480p and
  *  generated again at 720p; that second take was another performance, with two labels on the product: Dec 17 2026). */
-/** How many takes a guided film makes to choose from (STUDIO_ADSTUDIO_GUIDE_TAKES, 2 to 4; one take unless set, so the price does not move by itself): each is
+/** How many takes a guided film makes to choose from (STUDIO_ADSTUDIO_GUIDE_TAKES, 1 to 4; two unless set: the owner's pick, Dec 17 2026, 720p x 2): each is
  *  checked, the best is finished, and the person may have another finished instead. */
-export function adGuideTakes(env: Env = process.env): number { const n = Math.round(Number(env.STUDIO_ADSTUDIO_GUIDE_TAKES)); return n >= 1 && n <= 4 ? n : 1; }
+export function adGuideTakes(env: Env = process.env): number { const n = Math.round(Number(env.STUDIO_ADSTUDIO_GUIDE_TAKES)); return n >= 1 && n <= 4 ? n : 2; }
 export function adGuideRes(env: Env = process.env): "480p" | "720p" | null { const v = String(env.STUDIO_ADSTUDIO_GUIDE ?? "").trim().toLowerCase(); return v === "480p" ? "480p" : v === "720p" || on(v) ? "720p" : null; }
 export const adGuided = (format: unknown, tier: unknown, env: Env = process.env) => format === "one_take" && tier === "best" && adGuideOn(env);
 /** A format that is not being made yet. The launch film waits behind `STUDIO_ADSTUDIO_LAUNCH_FILM` (owner, Dec 16 2026:
@@ -217,7 +217,7 @@ export type AdPlace = { id: string; name: string; describe: string; set?: any };
 export type AdRead = { score: number; clear: boolean; product_shown: boolean; payoff_shown: boolean; sells: string; confusing: string[]; rewritten: boolean };
 export type AdOutline = { title: string; logline: string; plot: { hook: string; build: string; turn: string; payoff: string }; products: Array<{ id: string; look: string }>; places: AdPlace[]; scenes: AdScene[]; seconds: number;
   one_take?: { place_id: string; start_camera: string; end_camera: string; end_people: Array<{ id: string; at: [number, number]; yaw?: number }>; /** the guided route: where the camera and the people are when each beat ends */ path?: AdPathKey[] };
-  titles: { open: string; end_line: string }; notes: string[]; read?: AdRead };
+  titles: { open: string; end_line: string; /** the person asked for text on the film (owner, Dec 17 2026: no text on screen unless the user wants it); off unless true */ show?: boolean }; notes: string[]; read?: AdRead };
 export type AdPerson = { id: string; name: string; describe: string };
 export const AD_VIEWS = ["back", "side", "top", "detail"] as const;
 export type AdView = (typeof AD_VIEWS)[number];
@@ -478,7 +478,8 @@ export function editAdOutline(o: AdOutline, raw: any, own = ""): AdOutline {
     if (narration && wordCount(narration) > Math.ceil(x.seconds * AD_LIMITS.wps)) throw new ShortsError("brand_edit", `That line is too long to say in ${x.seconds} seconds. Say it in fewer words.`, 400);
     return { ...x, action, narration };
   }) }));
-  const titles = { open: raw?.titles?.open != null ? words(raw.titles.open, AD_LIMITS.open) : o.titles.open, end_line: raw?.titles?.end_line != null ? words(raw.titles.end_line, AD_LIMITS.end_line) : o.titles.end_line };
+  const titles = { open: raw?.titles?.open != null ? words(raw.titles.open, AD_LIMITS.open) : o.titles.open, end_line: raw?.titles?.end_line != null ? words(raw.titles.end_line, AD_LIMITS.end_line) : o.titles.end_line,
+    ...((typeof raw?.titles?.show === "boolean" ? raw.titles.show : o.titles.show) === true ? { show: true } : {}) };
   const title = raw?.title != null ? words(raw.title, AD_LIMITS.title) || o.title : o.title;
   const text = [title, titles.open, titles.end_line, ...scenes.flatMap((sc) => sc.shots.map((x) => `${x.action} ${x.narration}`))].join(" ");
   const refused = screenAdText(text, own); if (refused) throw new ShortsError("brand_refused", refused, 422);

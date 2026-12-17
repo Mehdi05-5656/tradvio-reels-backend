@@ -140,7 +140,7 @@ function db(o: { film?: any; jobs?: any[]; brand?: any; assets?: any[] } = {}) {
 }
 const brandRow = (extra: any = {}) => ({ id: BRAND, user_id: "u1", name: "Northside", line: "Warm till the last mile.", colors: ["#2f6b4f", "nope"], logo_asset_id: LOGO, products: [{ asset_id: PROD, name: "the green bottle" }],
   presenters: [{ id: presenter.id, asset_id: FACE, name: presenter.name, cast_id: presenter.id }], voice_id: null, state: "live", created_at: "c", updated_at: "u", ...extra });
-const filmRow = (extra: any = {}) => ({ id: FILM, brand_id: BRAND, user_id: "u1", format: "one_take", title: "The Catch", brief: "b", seconds: 10, aspect: "16:9", tier: "standard", look: "fpv", voice_over: false, music: true, ai_label: true,
+const filmRow = (extra: any = {}) => ({ id: FILM, brand_id: BRAND, user_id: "u1", format: "one_take", title: "The Catch", brief: "b", seconds: 10, aspect: "16:9", tier: "standard", look: "fpv", voice_over: false, music: true, ai_label: false,
   outline: adOutlineFrom(ONE, brief({ format: "one_take", seconds: 10, shape: "16:9", look: "fpv", voice_over: false })), state: "outline", credits_quoted: 151, credits_charged: null, created_at: "c", updated_at: "u", ...extra });
 
 test("order: the worker gets the contract (photos, the storyboard, the layout as it stands at the end, the titles); tool kage_motion; priced", async () => {
@@ -151,7 +151,10 @@ test("order: the worker gets the contract (photos, the storyboard, the layout as
   assert.equal(f.format, "one_take"); assert.equal(f.shape, "16:9"); assert.equal(f.look, "fpv"); assert.deepEqual(f.brand, { name: "Northside", line: "Warm till the last mile.", colors: ["#2f6b4f"], logo_key: "u1/logo.png" });
   assert.deepEqual(f.products, [{ id: PROD, name: "the green bottle", look: LOOK, photo_key: "u1/bottle.png" }]); assert.deepEqual(f.cast, [{ id: presenter.id, name: presenter.name, describe: presenter.look, photo_key: "u1/face.png" }]);
   assert.equal(f.one_take.start_camera, "start"); assert.equal(f.one_take.end_camera, "end"); assert.deepEqual(f.one_take.end_set.people[0].at, [0.55, -13.4], "at the end she stands at the post"); assert.deepEqual(f.places[0].set.people[0].at, [0, -1], "at the start she is at the shore");
-  assert.deepEqual(f.titles, { end_line: "Warm till the last mile.", logo: true, ai_label: true }); assert.deepEqual(f.voice, { narrator: null }, "no voice-over was asked"); assert.equal(f.music, true);
+  assert.deepEqual(f.titles, { logo: false, ai_label: false }, "no text on the film unless the person asked for it (owner, Dec 17 2026)");
+  const worded = filmRow({ ai_label: true }); worded.outline = editAdOutline(worded.outline, { titles: { show: true } }, "Northside");
+  assert.deepEqual((await quoteBrandFilm(db({ film: worded }).sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: ENV, plan: "starter" as any })).options.brand_film.titles, { end_line: "Warm till the last mile.", logo: true, ai_label: true }, "asked for: the closing line, the logo, the label");
+  assert.equal(editAdOutline(worded.outline, { titles: { show: false } }, "Northside").titles.show, undefined); assert.equal(editAdOutline(worded.outline, { title: "Dawn" }, "Northside").titles.show, true, "an edit of something else keeps the choice"); assert.deepEqual(f.voice, { narrator: null }, "no voice-over was asked"); assert.equal(f.music, true);
   assert.deepEqual(f.scenes[0].shots[0].products, [PROD]); assert.equal(f.scenes[0].shots.reduce((a: number, x: any) => a + x.seconds, 0), 10);
 });
 
@@ -328,7 +331,7 @@ test("the guided route (a Best one-take filmed from a camera plan): off until it
   near(adFilmUsd("one_take", "best", 10, { guide: true }), 4.814); near(adFilmUsd("one_take", "best", 10, { guide: "720p" }), 4.814); near(adFilmUsd("one_take", "best", 10, { guide: "480p" }), 2.374); near(adFilmUsd("one_take", "best", 10, { guide: null }), 3.106); near(adFilmUsd("one_take", "best", 10), 3.106); near(adFilmUsd("one_take", "standard", 10, { guide: true }), 1.208); near(adFilmUsd("launch_film", "best", 30, { guide: true }), adFilmUsd("launch_film", "best", 30));
   assert.ok(adFilmCredits("one_take", "best", 10, floor, { guide: true }) * floor * 0.5 >= 4.814 - 0.02, "at the 50 % floor");
   const cfgOff: any = adstudioConfig(floor, { admin: true, env: ENV }), cfgOn: any = adstudioConfig(floor, { admin: true, env: G });
-  assert.equal(cfgOff.guide, false); assert.equal(cfgOn.guide, true); assert.equal(cfgOff.prices.one_take[10].best, adFilmCredits("one_take", "best", 10, floor)); assert.equal(cfgOn.prices.one_take[10].best, adFilmCredits("one_take", "best", 10, floor, { guide: true })); assert.equal(cfgOn.prices.one_take[10].standard, cfgOff.prices.one_take[10].standard);
+  assert.equal(cfgOff.guide, false); assert.equal(cfgOn.guide, true); assert.equal(cfgOff.prices.one_take[10].best, adFilmCredits("one_take", "best", 10, floor)); assert.equal(cfgOn.prices.one_take[10].best, adFilmCredits("one_take", "best", 10, floor, { guide: true, takes: 2 }), "two takes unless the switch says otherwise (owner's pick, Dec 17 2026)"); assert.equal(cfgOn.prices.one_take[10].standard, cfgOff.prices.one_take[10].standard);
   // what the director is told
   const b = brief({ format: "one_take", seconds: 10, shape: "16:9", look: "fpv", voice_over: false }), g = { ...b, guided: true, products: b.products.map((p) => ({ ...p, sides: ["back" as const] })) };
   const w = AD_WRITER(g), w0 = AD_WRITER(b);
@@ -363,29 +366,30 @@ test("the guided route (a Best one-take filmed from a camera plan): off until it
   assert.equal(filmGuided(row as any, G), true); assert.equal(filmGuided(row as any, ENV), false); assert.equal(filmGuided(filmRow({ tier: "best" }) as any, G), false, "a Best storyboard written before the route has no path: today's route and price"); assert.equal(filmGuided({ ...row, tier: "standard" } as any, G), false);
   const { sb } = db({ film: row });
   const q = await quoteBrandFilm(sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: G, plan: "studio" as any }), f: any = q.options.brand_film;
-  assert.equal(q.credits, adFilmCredits("one_take", "best", 10, floor, { guide: true })); assert.equal(q.options.usd, 4.81); assert.match(q.summary, /10 s · best, filmed from a camera plan · not charged/);
+  assert.equal(q.credits, adFilmCredits("one_take", "best", 10, floor, { guide: true, takes: 2 })); assert.equal(q.options.usd, 7.2); assert.match(q.summary, /10 s · best, filmed from a camera plan · not charged/);
   assert.equal(f.one_take.route, "guide"); assert.equal(f.one_take.res, "720p"); assert.equal(f.one_take.path.length, 3); assert.equal(f.tier, "best");
   // the page is told the film has a camera plan, never its numbers
   const shown: any = (await brandFilmsOf(db({ film: row }).sb, "u1", { id: BRAND } as any))[0];
   assert.equal(shown.planned, true); assert.equal("path" in shown.outline.one_take, false); assert.equal(shown.outline.one_take.end_camera, "end"); assert.equal((await brandFilmsOf(db({ film: filmRow() }).sb, "u1", { id: BRAND } as any) as any)[0].planned, undefined);
   const q4 = await quoteBrandFilm(db({ film: row }).sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: { ...ENV, STUDIO_ADSTUDIO_GUIDE: "480p" }, plan: "studio" as any });
-  assert.equal((q4.options.brand_film as any).one_take.res, "480p"); assert.equal(q4.options.usd, 2.37); assert.equal(q4.credits, adFilmCredits("one_take", "best", 10, floor, { guide: "480p" }));
+  assert.equal((q4.options.brand_film as any).one_take.res, "480p"); assert.equal(q4.options.usd, 3.45); assert.equal(q4.credits, adFilmCredits("one_take", "best", 10, floor, { guide: "480p", takes: 2 }));
   const q0 = await quoteBrandFilm(db({ film: row }).sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: ENV, plan: "studio" as any });
   assert.equal(q0.credits, adFilmCredits("one_take", "best", 10, floor)); assert.equal((q0.options.brand_film as any).one_take.route, undefined); assert.equal((q0.options.brand_film as any).one_take.path, undefined);
 });
 
 test("the product is 1 of 1 of its photos, and there are takes to choose from: every photographed side goes to the engine, the camera keeps to those sides, several takes are priced, another take can be finished (owner, Dec 17 2026)", async () => {
-  const G = { ...ENV, STUDIO_ADSTUDIO_GUIDE: "true" }, G3 = { ...G, STUDIO_ADSTUDIO_GUIDE_TAKES: "3" };
+  const G = { ...ENV, STUDIO_ADSTUDIO_GUIDE: "true" }, G3 = { ...G, STUDIO_ADSTUDIO_GUIDE_TAKES: "3" }, G1 = { ...G, STUDIO_ADSTUDIO_GUIDE_TAKES: "1" };
   const near = (x: number, y: number) => assert.ok(Math.abs(x - y) < 0.006, `${x} vs ${y}`);
-  // the switch and the prices: one take unless set, so nothing moves by itself
-  assert.equal(adGuideTakes(G), 1); assert.equal(adGuideTakes(G3), 3); assert.equal(adGuideTakes({ STUDIO_ADSTUDIO_GUIDE_TAKES: "9" }), 1); assert.equal(adGuideTakes({ STUDIO_ADSTUDIO_GUIDE_TAKES: "x" }), 1);
+  // the switch and the prices: two takes unless set (the owner's pick, 720p x 2)
+  assert.equal(adGuideTakes(G), 2); assert.equal(adGuideTakes(G3), 3); assert.equal(adGuideTakes(G1), 1); assert.equal(adGuideTakes({ STUDIO_ADSTUDIO_GUIDE_TAKES: "9" }), 2); assert.equal(adGuideTakes({ STUDIO_ADSTUDIO_GUIDE_TAKES: "x" }), 2);
+  assert.equal(adFilmCredits("one_take", "best", 10, floor, { guide: "720p", takes: 2 }), 896); assert.equal(adFilmCredits("one_take", "best", 15, floor, { guide: "720p", takes: 2 }), 1332);
   near(adFilmUsd("one_take", "best", 10, { guide: "720p", takes: 1 }), 4.814); const one = adFilmUsd("one_take", "best", 10, { guide: "720p" });
   near(adFilmUsd("one_take", "best", 10, { guide: "720p", takes: 3 }), one - 1.3 * 3.264 - 1.3 * 0.06 + 3 * 3.264 + 4 * 0.06); // three takes, each checked, and the chain's own check of the one that goes on
   near(adFilmUsd("one_take", "best", 10, { guide: "480p", takes: 3 }), adFilmUsd("one_take", "best", 10, { guide: "480p" }) - 1.3 * 1.387 - 1.3 * 0.06 + 3 * 1.387 + 4 * 0.06);
   assert.ok(adFilmUsd("one_take", "best", 10, { guide: "480p", takes: 3 }) < adFilmUsd("one_take", "best", 10, { guide: "720p", takes: 2 }));
   for (const [res, n] of [["480p", 3], ["720p", 2], ["720p", 3]] as const) assert.ok(adFilmCredits("one_take", "best", 10, floor, { guide: res, takes: n }) * floor * 0.5 >= adFilmUsd("one_take", "best", 10, { guide: res, takes: n }) - 0.02, "at the 50 % floor");
   near(adTakeUsd(10), one - 1.3 * 3.264 - 2 * 1.3 * 0.042 - 1.3 * 0.06 - 0.25 + 2 * 0.042 + 0.06); assert.ok(adTakeUsd(10) < 0.5, "finishing a take that exists costs cents, not a film"); assert.ok(adTakeCredits(10, floor) * floor * 0.5 >= adTakeUsd(10) - 0.02);
-  const c1: any = adstudioConfig(floor, { admin: true, env: G }), c3: any = adstudioConfig(floor, { admin: true, env: G3 }), c0: any = adstudioConfig(floor, { admin: true, env: ENV });
+  const c1: any = adstudioConfig(floor, { admin: true, env: G1 }), c3: any = adstudioConfig(floor, { admin: true, env: G3 }), c0: any = adstudioConfig(floor, { admin: true, env: ENV });
   assert.equal(c1.takes, 1); assert.equal(c3.takes, 3); assert.equal(c0.takes, undefined); assert.deepEqual(c0.views, ["back", "side", "top", "detail"]); assert.equal(c0.limits.views, 3);
   assert.equal(c3.prices.one_take[10].best, adFilmCredits("one_take", "best", 10, floor, { guide: "720p", takes: 3 })); assert.equal(c1.prices.one_take[10].best, adFilmCredits("one_take", "best", 10, floor, { guide: true })); assert.equal(c3.take_credits[10], adTakeCredits(10, floor));
   // the director is told which sides there is a photo of, and how far round the product the camera may go
@@ -412,7 +416,7 @@ test("the product is 1 of 1 of its photos, and there are takes to choose from: e
   const q = await quoteBrandFilm(sbv, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: G3, plan: "studio" as any }), f: any = q.options.brand_film;
   assert.deepEqual(f.products[0].views, [{ view: "back", photo_key: "u1/back.png" }], "a side whose photo is gone is left out"); assert.equal(f.one_take.takes, 3); assert.equal(f.one_take.take, undefined);
   assert.equal(q.credits, adFilmCredits("one_take", "best", 10, floor, { guide: "720p", takes: 3 })); near(q.options.usd, adFilmUsd("one_take", "best", 10, { guide: "720p", takes: 3 }));
-  assert.equal((await quoteBrandFilm(sbv, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: G, plan: "studio" as any })).options.brand_film.one_take.takes, 1);
+  assert.equal((await quoteBrandFilm(sbv, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: G, plan: "studio" as any })).options.brand_film.one_take.takes, 2);
   // the takes a making kept, and having another one finished
   const out = (n: number, delivered: boolean) => ({ index: n + 2, key: `u1/j1/take-${n}.mp4`, kind: "video", take: n, delivered, wrong: n / 10, engine_id: `tk-${n}` });
   const job1 = { id: "j1", status: "done", credits_charged: 1309, outputs: [{ index: 1, key: "u1/j1/film.mp4", kind: "video", poster_key: "u1/j1/p.jpg" }, { index: 2, key: "u1/j1/subs.srt", kind: "file" }, out(1, false), out(2, true), out(3, false)], options: { brand_film: { brand_id: BRAND, film_id: FILM, one_take: { takes: 3 } } } };

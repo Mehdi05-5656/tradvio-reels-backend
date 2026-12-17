@@ -104,7 +104,8 @@ export async function brandFilmInput(sb: SupabaseClient, u: string, brand: Brand
     brand: { name: brand.name, ...(brand.line ? { line: brand.line } : {}), ...(brand.colors.length ? { colors: brand.colors } : {}), ...(logo_key ? { logo_key } : {}) },
     cast, products, places: o.places, scenes: o.scenes.map((sc) => ({ id: sc.id, place_id: sc.place_id, summary: sc.summary, shots: sc.shots })), ...(one_take ? { one_take } : {}),
     voice: { narrator: film.voice_over ? narratorOf(brand, env) : null }, music: film.music !== false,
-    titles: { ...(o.titles.open ? { open: o.titles.open } : {}), ...(o.titles.end_line ? { end_line: o.titles.end_line } : {}), logo: !!logo_key, ai_label: film.ai_label !== false } };
+    // no text on the film unless the person asked for it (owner, Dec 17 2026): no title, closing line, logo or AI label by default
+    titles: { ...(o.titles.show === true && o.titles.open ? { open: o.titles.open } : {}), ...(o.titles.show === true && o.titles.end_line ? { end_line: o.titles.end_line } : {}), logo: o.titles.show === true && !!logo_key, ai_label: film.ai_label === true } };
 }
 
 /** The takes a film's jobs kept beside it (guided films), newest making first: which take, the engine's id of it, how
@@ -323,7 +324,7 @@ export function registerAdStudio(app: Express, sbFn: () => SupabaseClient, deps:
         people: brand.presenters.map((x) => ({ id: x.id, name: x.name, describe: castById(x.cast_id)?.look ?? x.name })),
         products: products.map((x) => ({ id: x.asset_id, name: x.name, facts: factsLine(rows.find((r) => r.id === x.asset_id) ?? { id: x.asset_id, name: x.name }), ...(x.views?.length ? { sides: x.views.map((v) => v.view) } : {}) })) };
       const outline = await writeAdFilm(d(), u, brief);
-      const ins = await sb.from("studio_brand_films").insert({ brand_id: brand.id, user_id: u, format: f.id, title: outline.title, brief: idea, seconds, aspect: brief.shape, tier, look: brief.look, voice_over, music: b.music !== false, ai_label: b.ai_label !== false,
+      const ins = await sb.from("studio_brand_films").insert({ brand_id: brand.id, user_id: u, format: f.id, title: outline.title, brief: idea, seconds, aspect: brief.shape, tier, look: brief.look, voice_over, music: b.music !== false, ai_label: b.ai_label === true,
         outline, state: "outline", credits_quoted: adFilmCredits(f.id, tier, seconds, await floor(), { guide: brief.guided ? adGuideRes(env) : null, takes: brief.guided ? adGuideTakes(env) : 1 }) }).select("id").single(); if (ins.error) throw ins.error;
       res.status(201).json({ film_id: ins.data.id, voice_over, brand: await viewBrand(sb, u, brand) });
     } catch (e) { fail(res, e, "film"); }
