@@ -38,6 +38,25 @@ const approvalLive = (p: any, a: any, now: number) => !p.revoked_at && (!p.expir
   && p.object_key === a.object_key && (p.sha256 ?? null) === (a.sha256 ?? null) && Number(p.bytes ?? -1) === Number(a.bytes ?? -1);
 type Deps = { env?: Env; fetch?: typeof fetch; log?: (l: string) => void; now?: () => number };
 
+/** An approval's end date picked as a calendar day (owner, Dec 17 2026): valid through the whole of that day in
+ *  America/Los_Angeles, so it ends when the next day begins there. Each date gets its own UTC offset (PST -8 / PDT -7):
+ *  local midnight is never skipped or repeated by daylight saving (the change happens at 2 AM). null = not a real date. */
+export const APPROVAL_TZ = "America/Los_Angeles";
+export function endOfDayLA(day: string): string | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day); if (!m) return null;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const check = new Date(Date.UTC(y, mo - 1, d)); if (check.getUTCFullYear() !== y || check.getUTCMonth() !== mo - 1 || check.getUTCDate() !== d) return null;
+  const next = new Date(Date.UTC(y, mo - 1, d + 1)); // the next calendar day (month and year roll over)
+  const want = `${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, "0")}-${String(next.getUTCDate()).padStart(2, "0")} 00:00`;
+  const fmt = new Intl.DateTimeFormat("en-CA", { timeZone: APPROVAL_TZ, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  for (const offsetHours of [8, 7]) {
+    const t = Date.UTC(next.getUTCFullYear(), next.getUTCMonth(), next.getUTCDate(), offsetHours);
+    const p = Object.fromEntries(fmt.formatToParts(new Date(t)).map((x) => [x.type, x.value]));
+    if (`${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}` === want) return new Date(t).toISOString();
+  }
+  return null;
+}
+
 /** Whether every character of the job may go to the cheaper renderer, and why (E1-E4 above). Server-side only. */
 export async function pictureEligibility(sb: SupabaseClient, deps: Deps, job: { user_id?: string; options?: any }):
   Promise<{ eligible: boolean; reason: string; refs: Array<{ ref: string; verdict: string }> }> {
@@ -161,7 +180,13 @@ export function registerLikenessApprovals(app: Express, sbFn: () => SupabaseClie
       if (!ids.length || ids.length > 50 || !ids.every((id) => UUID.test(id))) return res.status(400).json({ error: "asset_ids", message: "One to 50 picture ids." });
       const ref = String(req.body?.authorization_ref ?? "").trim(); if (ref.length < 8) return res.status(400).json({ error: "authorization_ref", message: "Name the documented authorization (a signed release, its reference or where it is kept)." });
       const rawExp = req.body?.expires_at; let expires_at: string | null = null;
-      if (rawExp != null && rawExp !== "") { const t = Date.parse(String(rawExp)); if (!Number.isFinite(t) || t <= Date.now()) return res.status(400).json({ error: "expires_at", message: "An end date in the future, or none." }); expires_at = new Date(t).toISOString(); }
+      if (rawExp != null && rawExp !== "") {
+        // a calendar day (the admin form) runs through the end of that day in Los Angeles; a full timestamp is kept as sent
+        const raw = String(rawExp).trim(), day = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? endOfDayLA(raw) : null;
+        const t = day ? Date.parse(day) : /^\d{4}-\d{2}-\d{2}$/.test(raw) ? NaN : Date.parse(raw);
+        if (!Number.isFinite(t) || t <= Date.now()) return res.status(400).json({ error: "expires_at", message: "An end date of today or later, or none." });
+        expires_at = new Date(t).toISOString();
+      }
       const as = await sb.from("studio_assets").select("id,user_id,object_key,sha256,bytes,kind,status").in("id", ids);
       if (as.error) throw as.error;
       const bad = ids.filter((id) => { const a = (as.data ?? []).find((x: any) => x.id === id); return !a || a.kind !== "image" || a.status !== "ready"; });
