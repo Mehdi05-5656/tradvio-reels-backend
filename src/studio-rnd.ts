@@ -9,8 +9,8 @@
 //      outside the app (scripts/rnd-cost.mjs books them);
 //   3. rows of runs re-run as tests (studio_jobs.options.via = "test-rerun"), whoever's run it was;
 //   4. bills the owner enters on the page (studio_rnd_bills): subscriptions and top-ups bought for testing, such as the
-//      Higgsfield web plan or Claude. A monthly bill counts its price in every calendar month it runs, spread evenly
-//      over that month's days; a one-off counts on its day.
+//      Higgsfield web plan or Claude. A monthly bill counts its price once per billing period (start day to the same
+//      day next month), spread evenly over that period's days; a one-off counts on its day.
 // Not R&D: customers' runs, company running costs (fixed Render bill, Stripe fees, the ElevenLabs plan remainder) and
 // background work with no person on it (Content performance reads).
 //
@@ -55,6 +55,8 @@ const addDays = (d: string, n: number) => day(D(d) + n * 86400_000);
 const daysBetween = (a: string, b: string) => Math.round((D(b) - D(a)) / 86400_000); // b exclusive
 const monthStart = (d: string) => `${d.slice(0, 7)}-01`;
 const nextMonth = (d: string) => { const y = +d.slice(0, 4), m = +d.slice(5, 7); return m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, "0")}-01`; };
+/** The same day of the month k months later, clamped to that month's last day. */
+const monthsAfter = (d: string, k: number) => { const y = +d.slice(0, 4), m = +d.slice(5, 7) - 1 + k, dd = +d.slice(8, 10); const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate(); return day(Date.UTC(y, m, Math.min(dd, last))); };
 const monday = (d: string) => addDays(d, -((new Date(D(d)).getUTCDay() + 6) % 7));
 const ANCHOR = "2026-11-09"; // a Monday; two-week periods are counted from it so they never shift
 /** The period [start, end) holding a day. */
@@ -76,8 +78,14 @@ export function billDays(b: RndBill, from: string, to: string): Map<string, numb
   const out = new Map<string, number>(), usd = Math.max(0, Number(b.usd) || 0);
   if (!usd) return out;
   if (b.cadence === "once") { if (b.starts_on >= from && b.starts_on < to) out.set(b.starts_on, usd); return out; }
-  const s = b.starts_on > from ? b.starts_on : from, endEx = b.ends_on ? addDays(b.ends_on, 1) : to, e = endEx < to ? endEx : to;
-  for (let d = s; d < e; d = addDays(d, 1)) out.set(d, usd / daysBetween(monthStart(d), nextMonth(d)));
+  // billing periods run from the start day to the same day next month (Nov 28 -> Dec 28; a 31st clamps to the month's
+  // last day); each period's price is spread over its own days, so a period always adds up to the price paid
+  const endEx = b.ends_on ? addDays(b.ends_on, 1) : to, e = endEx < to ? endEx : to;
+  for (let k = 0; ; k++) {
+    const ps = monthsAfter(b.starts_on, k), pe = monthsAfter(b.starts_on, k + 1); if (ps >= e) break;
+    const per = usd / daysBetween(ps, pe);
+    for (let d = ps > from ? ps : from; d < pe && d < e; d = addDays(d, 1)) out.set(d, per);
+  }
   return out;
 }
 

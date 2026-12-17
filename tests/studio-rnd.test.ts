@@ -26,10 +26,16 @@ test("periods: Monday weeks, fixed two-week blocks, calendar months (Pacific day
   assert.equal(ptDay("2026-12-17T05:00:00Z"), "2026-12-16"); // 9 PM Pacific the day before
 });
 
-test("a monthly bill counts its full price in each calendar month; a one-off on its day", () => {
+test("a monthly bill counts its full price once per billing period; a one-off on its day", () => {
   const m: RndBill = { id: "b", vendor: "higgsfield", label: "plan", usd: 31, cadence: "monthly", starts_on: "2026-12-01", ends_on: null, note: null };
   const dec = billDays(m, "2026-12-01", "2027-01-01"); assert.equal(dec.size, 31); assert.ok(Math.abs([...dec.values()].reduce((a, v) => a + v, 0) - 31) < 1e-9);
   const half = billDays({ ...m, ends_on: "2026-12-15" }, "2026-12-01", "2027-01-01"); assert.equal(half.size, 15);
+  // the owner's Higgsfield plan: Black Friday month Nov 28 - Dec 27 at $444.40, then $860 from Dec 28
+  const bf = billDays({ ...m, usd: 444.4, starts_on: "2026-11-28", ends_on: "2026-12-27" }, "2026-11-01", "2027-03-01");
+  assert.equal(bf.size, 30); assert.ok(Math.abs([...bf.values()].reduce((a, v) => a + v, 0) - 444.4) < 1e-9);
+  const reg = billDays({ ...m, usd: 860, starts_on: "2026-12-28" }, "2026-11-01", "2027-02-28");
+  assert.ok(Math.abs([...reg.entries()].filter(([d]) => d < "2027-01-28").reduce((a, [, v]) => a + v, 0) - 860) < 1e-9);
+  assert.equal(billDays({ ...m, starts_on: "2027-01-31" }, "2027-02-01", "2027-03-01").get("2027-02-27")! > 0, true); // Jan 31 -> Feb 28
   const once = billDays({ ...m, cadence: "once", starts_on: "2026-12-05", usd: 50 }, "2026-12-01", "2027-01-01"); assert.deepEqual([...once.entries()], [["2026-12-05", 50]]);
 });
 
