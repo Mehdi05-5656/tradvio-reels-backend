@@ -36,6 +36,7 @@ import { registerByoReport } from "./studio-byo-report.js";
 import { registerClipsHealth, startClipsWatch } from "./clips-watch.js";
 import { registerRunHealth, startRunHealth } from "./run-health.js";
 import { startProxyReconcile } from "./proxy-reconcile.js";
+import { startFalReconcile } from "./fal-reconcile.js";
 import { startCostOverheads } from "./cost-overheads.js";
 import { startCheckoutWatch } from "./checkout-watch.js";
 import { startDailyMetrics } from "./daily-metrics.js";
@@ -224,6 +225,7 @@ async function main() {
   startClipsWatch(getSb); // emails the owner when a Clips run fails on our side, falls back, loses margin or sticks; a daily summary at 07:00 PT
   startRunHealth(getSb); // every 5 minutes: the queue, the server, problems inside runs; owner alerts and a daily health email
   startProxyReconcile(getSb); // squares the YouTube proxy's cost with IPRoyal's own daily count (off without IPROYAL_API_TOKEN)
+  startFalReconcile(getSb); // books fal usage no run recorded (lab tests on the key) as R&D, daily (off without FAL_BILLING_KEY)
   startCostOverheads(getSb); // Stripe's real fees and the fixed monthly bills, a row each per day (cost-overheads.ts)
   startCheckoutWatch(getSb); // how each Stripe checkout ended and why cards were declined, hourly, read-only (checkout-watch.ts)
   startDailyMetrics(getSb, { after: async (sb, internal) => { await refreshTrackerSheet(sb, internal); } }); // the daily tracker, then the same numbers as a Google Sheet (tracker-sheet.ts); before: the daily tracker: each Pacific day's funnel, sales, cancels, runs and cost in studio_daily_metrics (daily-metrics.ts)
