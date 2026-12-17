@@ -20,6 +20,7 @@ import { keepOriginalShots, type KeepRange, type KeepSegment, type RedoClip } fr
 import { checkShots, checkClip, MISS_BELOW, MAX_REDO_SHOTS, type ShotCheck, type WhoShot } from "./studio-shot-check.js";
 import { MAX_SECONDS, PIECE_SECONDS, MIN_SECONDS, JOIN_OVERLAP, MAX_SHOT_PIECES, ANCHOR_SECONDS, planPieces, refineJoins, shotPieces, planLongPath, planAnchor, anchorMode, lightPieceMax } from "./studio-longpath.js";
 import { claimJob } from "./studio-leases.js";
+import { isCopyrightRefusal, pollRecastPro, likenessCheck, recastProBody, recastProPlan, submitRecastPro, type FalReq } from "./studio-swap-fal.js";
 export { MAX_SECONDS, PIECE_SECONDS, MIN_SECONDS, JOIN_OVERLAP, MAX_SHOT_PIECES, ANCHOR_SECONDS, planPieces, refineJoins, shotPieces, planLongPath, planAnchor, anchorMode, lightPieceMax };
 
 export const HF_BASE = "https://api.higgsfield.ai";
@@ -785,18 +786,74 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
         log(`[recast] submitted ${JSON.stringify({ job: job.id, tool, model, request: requestId })}`);
       }
 
+      // 2c. The second renderer (studio-swap-fal.ts, Dec 16 2026): a Swap or Recast that Higgsfield refused for copyright
+      // (a studio character) is sent once, whole, to the renderer that takes them; behind STUDIO_SWAP_FAL_ENABLED, under the
+      // job's cost ceiling, and only when the character picture is not a real public figure. null = not possible here: the
+      // job then ends as it always did (refused, every credit back).
+      const secondRenderer = async (): Promise<{ status: string; videoUrl: string | null; raw: any } | null> => {
+        let fr = job.progress?.fal as (FalReq & { submitted_at?: string; usd?: number }) | undefined;
+        if (!fr?.request_id) {
+          if (drivingUrl || !job.progress?.input_key) return null;
+          const cutAt = Number(job.progress?.cut_at) || null;
+          const window = cutAt ? Math.min(cutAt, windowSeconds(job.options, MAX_SECONDS[model])) : windowSeconds(job.options, MAX_SECONDS[model]);
+          const seconds = Math.min(window, sourceSeconds > 0 ? sourceSeconds : Infinity);
+          const ceiling = retryCeilingUsd(job.credits_reserved, studioCosts(deps.env ?? process.env, PLANS).credit_floor);
+          const plan = recastProPlan({ tool, seconds, resolution: RECAST_RESOLUTION, ceilingUsd: ceiling, env: deps.env ?? process.env });
+          if ("why" in plan) { log(`[recast] second renderer not used ${JSON.stringify({ job: job.id, why: plan.why })}`); return null; }
+          const images = await characterUrls(sb, deps, job);
+          const check = await likenessCheck(deps, images, job.user_id);
+          log(`[recast] likeness check ${JSON.stringify({ job: job.id, blocked: check.blocked, reason: check.reason })}`);
+          if (check.blocked) { await renew(sb, job, { second_renderer: { refused: "realistic_human" } }); return null; }
+          const video = await sb.storage.from("studio-outputs").createSignedUrl(job.progress.input_key, 7200);
+          if (video.error || !video.data) throw video.error ?? new RecastError("source_missing");
+          const sub = await submitRecastPro(deps, recastProBody(video.data.signedUrl, images, genjutsuPrompt(tool, job), plan.resolution));
+          fr = { ...sub, submitted_at: new Date(now()).toISOString(), usd: plan.usd };
+          await renew(sb, job, { fal: fr, note: "This character needs our second renderer; rendering it there" });
+          log(`[recast] second renderer submitted ${JSON.stringify({ job: job.id, tool, seconds, usd: plan.usd, request: sub.request_id })}`);
+        }
+        const since = Date.parse(fr.submitted_at ?? "") || now();
+        for (;;) {
+          if (now() - since > maxWait) throw new RecastError("recast_timeout");
+          let r: Awaited<ReturnType<typeof pollRecastPro>>;
+          try { r = await pollRecastPro(deps, fr); }
+          catch (e: any) { if (e instanceof RecastError && e.retry) { await renew(sb, job, { note: "Waiting for the renderer" }); await sleep(POLL_MS); continue; } throw e; }
+          if (r.state === "done") {
+            const usd = Number(fr.usd) || 0;
+            if (usd > 0) recordCost({ job_id: job.id, user_id: (job as any).user_id ?? null, tool: String((job as any).tool ?? tool), provider: "fal", product: `${tool} second renderer`, source: "recast_render",
+              usd, basis: "list", ref: `fal:${fr.request_id}`, note: "after a copyright refusal on Higgsfield" });
+            await renew(sb, job, { spend_usd: Math.round(((Number(job.progress?.spend_usd) || 0) + usd) * 10000) / 10000, renderer: "second" });
+            return { status: "completed", videoUrl: r.videoUrl || null, raw: r.raw };
+          }
+          await renew(sb, job, { note: ({ recast: "Rendering your recast", swap: "Rendering your swap" } as Record<string, string>)[tool] ?? "Rendering" });
+          await sleep(POLL_MS);
+        }
+      };
+
       // Wait. Every poll renews the lease; the job stays ours as long as we are alive.
       const started = Date.parse(job.progress?.submitted_at ?? "") || now();
       let result: { status: string; videoUrl: string | null; raw: any } | null = null;
+      // a restart while the second renderer was working: pick it up there, not at Higgsfield
+      if (job.progress?.fal?.request_id) result = await secondRenderer();
       for (;;) {
+        if (result) break;
         if (now() - started > maxWait) throw new RecastError("recast_timeout");
         let st: { status: string; videoUrl: string | null; raw: any };
         try { st = await pollRecast(deps, requestId); }
         catch (e: any) { if (e instanceof RecastError && e.retry) { await renew(sb, job, { note: "Waiting for the renderer" }); await sleep(POLL_MS); continue; } throw e; }
         if (st.status === "completed") { result = st; if (job.progress?.pending_spend?.[requestId]) { log(`[recast] status fields ${JSON.stringify({ job: job.id, keys: Object.keys(st.raw ?? {}).slice(0, 30) })}`); await renew(sb, job, bookSpend(requestId, st.raw)); } break; }
-        if (st.status === "failed" || st.status === "nsfw" || st.status === "canceled" || st.status === "cancelled") {
+        // "ip_detected" (a copyright refusal reported as its own status) is final too: before Dec 16 2026 it was polled until the timeout
+        if (st.status === "failed" || st.status === "nsfw" || st.status === "canceled" || st.status === "cancelled" || /^ip[_-]?detected$/i.test(st.status)) {
           log(`[recast] ${st.status} ${JSON.stringify({ job: job.id, request: requestId, detail: JSON.stringify(st.raw).slice(0, 300) })}`);
-          const code = st.status === "nsfw" ? "recast_nsfw" : st.status === "failed" ? failureCode(st.raw) : "recast_canceled";
+          if (st.status !== "canceled" && st.status !== "cancelled" && isCopyrightRefusal(st.status, st.raw)) {
+            // a refused request is not billed: drop what was held for it before trying the second renderer
+            const held = { ...(job.progress?.pending_spend ?? {}) }; delete held[requestId];
+            await renew(sb, job, { pending_spend: held, copyright_refused: requestId });
+            const alt = await secondRenderer();
+            if (alt) { result = alt; break; }
+            // the same character is refused again on any retry, and the high-capacity route is Higgsfield too: stop, refund
+            throw new RecastError(st.status === "nsfw" ? "recast_nsfw" : failureCode(st.raw), "refused for copyright");
+          }
+          const code = st.status === "nsfw" ? "recast_nsfw" : st.status === "failed" || /^ip[_-]?detected$/i.test(st.status) ? failureCode(st.raw) : "recast_canceled";
           // "Generation failed" with no reason: Genjutsu refuses clips whose shot changes inside the window it uses. A Light
           // swap or recast is retried on the long path, which takes cuts; a Full one is retried on the opening shot only, up
           // to the first cut. Attempts count claims, this one included, so 1 is the first run and 2 the retry.

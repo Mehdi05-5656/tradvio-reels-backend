@@ -1,0 +1,94 @@
+// The second swap renderer (Dec 16 2026). Higgsfield refuses studio characters (the Grinch, Shrek, Homer, Squidward:
+// "Rejected due to copyright restrictions"), so a Swap or Recast of one never came back. A bake-off on the $100-tip clip
+// (ugc-lab/ausar/rnd_swap/RESULTS.md) found a renderer that takes them and was equal or better than Genjutsu Full on every
+// measure: exact sync (0 ms vs 33 ms early), the source sound untouched, ~3x sharper, the crying face kept, at ~1/3 of the
+// cost ($0.24/s at 720p vs $0.681/s). Here a job Higgsfield refused for copyright is sent there once, whole.
+//
+// Guard rails, all before anything is sent:
+// - the switch STUDIO_SWAP_FAL_ENABLED (off by default) and FAL_KEY;
+// - only Swap and Recast, one whole request of 5-45 s (the renderer's limits);
+// - what it costs us stays under what the job pays at our smallest margin (retryCeilingUsd), else the job refunds as before;
+// - the character picture is not a realistic human (likenessCheck): Higgsfield also refuses celebrity photos and this renderer
+//   does not, so no real-looking person ever goes this way (never a deepfake route). The check fails closed.
+// The host's name never reaches a page (owner rule: model names shown, hosts hidden); notes say "a second renderer".
+import { falSubmit, falPoll } from "./studio-fal.js";
+import { claudeJson } from "./studio-clips.js";
+
+export const RECASTPRO_ENDPOINT = "fal-ai/recast-pro";
+/** USD per second of video by resolution (its model page, Dec 16 2026; a failed request costs nothing). */
+export const RECASTPRO_RATES: Record<"480p" | "720p" | "1080p", number> = { "480p": 0.12, "720p": 0.24, "1080p": 0.48 };
+export const RECASTPRO_MIN_SECONDS = 5, RECASTPRO_MAX_SECONDS = 45;
+
+type Env = Record<string, string | undefined>;
+export const swapFalEnabled = (env: Env = process.env) => /^(1|true|on|yes)$/i.test(String(env.STUDIO_SWAP_FAL_ENABLED ?? "").trim()) && !!env.FAL_KEY;
+
+/** Higgsfield's copyright refusal, whichever way the status reports it: the status word ("ip_detected" on its own
+ *  tools) or the message ("Rejected due to copyright restrictions"). A plain failure, a busy renderer or NSFW is not this. */
+export function isCopyrightRefusal(status: string, raw: any): boolean {
+  if (/^ip[_-]?detected$/i.test(String(status ?? "").trim())) return true;
+  const text = typeof raw === "string" ? raw : JSON.stringify(raw ?? "");
+  return /copyright|intellectual property|ip[_ -]?detected|ip[_ ]?infring/i.test(text);
+}
+
+/** Can the refused job go to the second renderer, and at what cost to us? null with a reason when it cannot. */
+export function recastProPlan(p: { tool: string; seconds: number; resolution?: "480p" | "720p" | "1080p"; ceilingUsd: number; env?: Env }):
+  { ok: true; usd: number; resolution: "480p" | "720p" | "1080p" } | { ok: false; why: string } {
+  if (!swapFalEnabled(p.env)) return { ok: false, why: "switch off" };
+  if (p.tool !== "swap" && p.tool !== "recast") return { ok: false, why: `tool ${p.tool}` };
+  if (!(p.seconds >= RECASTPRO_MIN_SECONDS && p.seconds <= RECASTPRO_MAX_SECONDS)) return { ok: false, why: `length ${p.seconds}s outside ${RECASTPRO_MIN_SECONDS}-${RECASTPRO_MAX_SECONDS}s` };
+  const resolution = p.resolution ?? "720p";
+  const usd = Math.round(Math.ceil(p.seconds - 1e-6) * RECASTPRO_RATES[resolution] * 10000) / 10000;
+  if (usd > p.ceilingUsd) return { ok: false, why: `costs $${usd} over the job's ceiling $${Math.round(p.ceilingUsd * 100) / 100}` };
+  return { ok: true, usd, resolution };
+}
+
+/** The request: the whole window as sent to Higgsfield, the person's character pictures, the same words. The outfit
+ *  follows the character (a swap is the whole character, not a face). */
+export function recastProBody(videoUrl: string, imageUrls: string[], prompt: string, resolution: "480p" | "720p" | "1080p") {
+  return { video_url: videoUrl, reference_image_urls: imageUrls.slice(0, 10), prompt: prompt.slice(0, 2000), resolution, keep_original_outfit: false };
+}
+
+export const LIKENESS_SCHEMA = {
+  type: "object", additionalProperties: false, required: ["realistic_human", "reason"],
+  properties: { realistic_human: { type: "boolean" }, reason: { type: "string" } },
+};
+/** Not "who is this": Claude does not recognise people by their faces, so a "famous or not" question would wave an
+ *  unlabelled celebrity photo through. The rule it CAN judge: is the subject a realistic human at all? The second renderer
+ *  is only for characters Higgsfield refused (studio cartoons and creatures); ordinary people and Santa never reach it, and a
+ *  live-action role wears a real actor's face, so every realistic human is kept off this route. */
+export const LIKENESS_PROMPT = `These pictures show the character someone wants to put into a video in place of the person filmed.
+Do NOT try to say who anyone is. Answer one question: does any picture show a REALISTIC HUMAN, meaning a real person's photo
+or a photorealistic human face that could pass for a real person (including an actor in costume or make-up whose own face shows)?
+- false: cartoon or animated characters, puppets, creatures and monsters, animals, mascots, robots, characters fully covered in
+  fur, prosthetics or a full mask so no real human face shows (for example a furry green Christmas grump), toys, drawings.
+- true: any real-looking human face, young or old, famous or not, in a photo or a photoreal render.
+When unsure, answer true. Give a one-line reason.`;
+
+/** The likeness check on the character pictures. Fails closed: no answer counts as a realistic human (not sent). */
+export async function likenessCheck(deps: { env?: Env; fetch?: typeof fetch; log?: (l: string) => void }, imageUrls: string[], userId?: string): Promise<{ blocked: boolean; reason: string }> {
+  const env = deps.env ?? process.env;
+  try {
+    const out = await claudeJson(deps as any, {
+      model: env.STUDIO_SWAP_FAL_CHECK_MODEL || "claude-haiku-5-5", max_tokens: 300,
+      output_config: { effort: "low", format: { type: "json_schema", schema: LIKENESS_SCHEMA } },
+      messages: [{ role: "user", content: [...imageUrls.slice(0, 10).map((url) => ({ type: "image", source: { type: "url", url } })), { type: "text", text: LIKENESS_PROMPT }] }],
+    }, "swap_likeness_check", userId);
+    if (typeof out?.realistic_human !== "boolean") return { blocked: true, reason: "the check gave no answer" };
+    return { blocked: out.realistic_human, reason: String(out.reason ?? "").slice(0, 200) };
+  } catch (e: any) {
+    return { blocked: true, reason: `the check could not run: ${String(e?.message ?? e).slice(0, 120)}` };
+  }
+}
+
+export type FalReq = { request_id: string; status_url: string; response_url: string };
+export async function submitRecastPro(deps: { env?: Env; fetch?: typeof fetch }, body: Record<string, any>): Promise<FalReq> {
+  return falSubmit(deps.fetch ?? fetch, deps.env ?? process.env, RECASTPRO_ENDPOINT, body);
+}
+/** One look: waiting, or the finished video's URL. A refusal or a failure throws (RecastError from studio-fal). */
+export async function pollRecastPro(deps: { env?: Env; fetch?: typeof fetch }, req: FalReq): Promise<{ state: "waiting" } | { state: "done"; videoUrl: string; raw: any }> {
+  const r = await falPoll(deps.fetch ?? fetch, deps.env ?? process.env, req);
+  if (r.state === "waiting") return r;
+  const url = r.result?.video?.url;
+  if (typeof url !== "string" || !url) return { state: "done", videoUrl: "", raw: r.result };
+  return { state: "done", videoUrl: url, raw: r.result };
+}
