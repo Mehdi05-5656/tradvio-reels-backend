@@ -288,11 +288,11 @@ test("a one-take's product is in its first frame: the layout is measured, the di
   assert.doesNotMatch(film, /IN SIGHT/); assert.match(film, /by the second shot at the latest/); assert.match(film, /A shot where it would be small leaves it out/);
 });
 
-test("filmed at real speed with nothing the engine fakes: a run needs the metres for it, and no breath clouds, steam or splashes unasked (owner, Dec 16 2026)", () => {
+test("filmed at real speed with nothing the engine fakes: a run needs the metres for it, and no visible breath or slow motion unasked (owner, Dec 16 2026)", () => {
   // the words of the two live films, and words that must pass
-  for (const bad of ["A cloud of breath escapes into the cold air.", "Sunlight catches another cloud of breath", "Her breath clouds in the cold air", "light catches the runner's breath", "a clean backdrop for the steam", "Steam drifts past the bottle", "mist hangs over the lake", "her boots splash through the shallows", "sparks fly from the grinder", "snow falling on the pier", "the bottle spins in slow motion"])
+  for (const bad of ["A cloud of breath escapes into the cold air.", "Sunlight catches another cloud of breath", "Her breath clouds in the cold air", "light catches the runner's breath", "her visible breath", "the bottle spins in slow motion"])
     assert.ok(fakedEffect(bad), bad);
-  for (const ok of ["She catches her breath at the post", "frost covers the timber edges", "a steamer basket on the counter", "the mistral wind", "snow on the pier", "rain-wet boards", "the optimist smiles", "a smoked-glass table", "foggiest idea"])
+  for (const ok of ["She catches her breath at the post", "frost covers the timber edges", "thin mist on the water at sunrise", "steam rises from the cup", "her boots splash through the shallows", "snow on the pier", "rain-wet boards"])
     assert.equal(fakedEffect(ok), "", ok);
   // the second live film's plan: 4.9 m to go, running for 4.5 s
   const set = { people: [{ id: "maya", at: [-0.65, -4.6] }] }, end = [{ id: "maya", at: [-0.48, 0.28] as [number, number] }];
@@ -304,16 +304,16 @@ test("filmed at real speed with nothing the engine fakes: a run needs the metres
   const b = brief({ format: "one_take", seconds: 10, shape: "16:9", look: "fpv", voice_over: false });
   const shots = (f: (x: any, i: number) => any) => ({ ...ONE, scenes: [{ ...ONE.scenes[0], shots: ONE.scenes[0].shots.map(f) }] });
   const foggy = shots((x, i) => (i === 2 ? { ...x, action: "the camera swings wide as she jogs up, a cloud of breath in the cold air, and lifts the green bottle" } : x));
-  assert.throws(() => adOutlineFrom(foggy, b), /has "cloud of breath" in it\. No breath clouds, steam/);
-  assert.match(adOutlineFrom(foggy, b, { opened: "note" }).notes.join(" | "), /This storyboard has "cloud of breath" in it\. Breath, steam, mist/);
+  assert.throws(() => adOutlineFrom(foggy, b), /has "cloud of breath" in it\. Nobody's breath is visible/);
+  assert.match(adOutlineFrom(foggy, b, { opened: "note" }).notes.join(" | "), /This storyboard has "cloud of breath" in it\. Visible breath and slow motion/);
   assert.doesNotThrow(() => adOutlineFrom(foggy, { ...b, idea: "She runs up in the cold, breath clouds in the air, and lifts the bottle" }), "asked for in the person's own words");
-  assert.doesNotThrow(() => adOutlineFrom(shots((x, i) => (i === 2 ? { ...x, action: "she jogs up and mists her face with the green bottle's spray" } : x)), { ...b, products: [{ id: PROD, name: "Rose Mist", facts: "a facial mist spray" }] }), "the product itself is a mist");
+  assert.doesNotThrow(() => adOutlineFrom(shots((x, i) => (i === 2 ? { ...x, action: "the camera swings wide through thin mist on the water as she jogs up and lifts the green bottle" } : x)), b), "mist over water films well: not refused");
   const near = { ...ONE, places: [{ ...ONE.places[0], set: { ...SET, people: [{ ...SET.people[0], at: [0.4, -11] }] } }] };
   assert.throws(() => adOutlineFrom(near, b), /jogs|runs for 3\.4 s but the layout gives only 2\.4 m to go \(0\.7 m\/s\): that films as slow motion\. Start them at least 11 m/);
   const told = adOutlineFrom(near, b, { opened: "note" }); assert.match(told.notes.join(" | "), /Someone runs for 3\.4 seconds with only 2\.4 metres to go/);
   assert.match(editAdOutline(told, { title: "New" }, "Northside").notes.join(" | "), /only 2\.4 metres to go/, "still true after an edit of the title");
   assert.deepEqual(editAdOutline(told, { shots: [{ id: "s3", action: "the camera swings wide as she walks the last steps and lifts the green bottle" }] }, "Northside").notes, [], "the person changed the words: nothing left to tell");
-  assert.deepEqual(editAdOutline(adOutlineFrom(ONE, b), { shots: [{ id: "s1", action: "low over the lake, mist on the water, toward the green bottle" }] }, "Northside").notes, [], "the person's own new words are theirs");
+  assert.deepEqual(editAdOutline(adOutlineFrom(ONE, b), { shots: [{ id: "s1", action: "low over the lake in slow motion toward the green bottle" }] }, "Northside").notes, [], "the person's own new words are theirs");
   // what the director is told, both formats
-  for (const w of [AD_WRITER(b), AD_WRITER(brief())]) { assert.match(w, /REAL SPEED\. Everything is filmed at real speed, never in slow motion/); assert.match(w, /NOTHING THE CAMERA FAKES\. No breath clouds, steam, mist/); }
+  for (const w of [AD_WRITER(b), AD_WRITER(brief())]) { assert.match(w, /REAL SPEED\. Everything is filmed at real speed, never in slow motion/); assert.match(w, /NOTHING THE CAMERA FAKES\. Nobody's breath is ever visible/); }
 });

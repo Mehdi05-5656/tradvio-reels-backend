@@ -146,11 +146,12 @@ export function unseenAtStart(set: any, shape: AdShape, first: { products: strin
 export const SIGHT_NOTE = "Your product is not in view when this shot begins. Until the camera reaches it the film has to draw it from words, so its shape can come out different for a moment. A new storyboard usually puts it in view from the start.";
 export const sightNotes = (o: { one_take?: unknown; places: AdPlace[]; scenes: AdScene[] }, shape: AdShape, hasProduct: boolean): string[] =>
   o.one_take && hasProduct && unseenAtStart(o.places.find((p) => p.id === o.scenes[0]?.place_id)?.set, shape, o.scenes[0]?.shots[0]) ? [SIGHT_NOTE] : [];
-/** Effects the video engine draws as cheap overlays: breath clouds, steam, mist, smoke, sparks, splashes, falling rain or
- *  snow. Both live films (Dec 16 2026) had "a cloud of breath" written into every beat and into the place by the
- *  director, unasked; the owner: "the fog/mist coming from her breath on the cold day is terrible". Cold is shown by
- *  frost, clothes and light. Kept out unless the person's own words ask for it. */
-const FAKED = /\b(breath (?:cloud|fog|mist|vapou?r)s?|(?:cloud|puff|plume|wisp|fog|mist)s? of (?:[\w'’-]+ ){0,2}breath|breath (?:[\w'’-]+ ){0,3}(?:clouds?|fogs?|mists?|steams?|hangs?|drifts?|escap\w+|catches)|(?:light|sunlight|sun|glow|backlight|rays?) (?:[\w'’-]+ ){0,4}breath\b|(?:visible|frosty|steaming|white|foggy|misty) breath\b|breath (?:[\w'’-]+ ){0,3}(?:in|into|against) the (?:cold|freezing|frozen|frosty|icy|winter|morning) air|steam(?:s|ing|y)?\b|vapou?r\b|mist(?:s|y|ing)?\b|fog(?:s|gy|ging)?\b|smok(?:e|es|ing|y)\b|haze\b|sparks?\b|embers?\b|splash(?:es|ed|ing)?\b|spray(?:s|ed|ing)?\b|droplets? (?:fly|flies|flying|burst|scatter)\w*|snow(?:flakes?)? (?:fall|falls|falling|drift|drifts|drifting)\w*|rain (?:fall|falls|falling|pour|pours|pouring)\w*|slow[- ]motion|slo[- ]?mo)/i;
+/** What the video engine draws as a cheap overlay: a person's visible breath, and slow motion. Both live films (Dec 16
+ *  2026) had "a cloud of breath" written into every beat and into the place by the director, unasked; the owner: "the
+ *  fog/mist coming from her breath on the cold day is terrible". Kept out unless the person's own words ask for it.
+ *  Only what was seen to fail is kept out: mist over water filmed well in all seven takes of the realism R&D
+ *  (docs/ad-studio/REALISM_RND.md), so mist, steam, smoke and splashes are not refused. */
+const FAKED = /\b(breath (?:cloud|fog|mist|vapou?r)s?|(?:cloud|puff|plume|wisp|fog|mist)s? of (?:[\w'’-]+ ){0,2}breath|breath (?:[\w'’-]+ ){0,3}(?:clouds?|fogs?|mists?|steams?|hangs?|drifts?|escap\w+|catches)|(?:light|sunlight|sun|glow|backlight|rays?) (?:[\w'’-]+ ){0,4}breath\b|(?:visible|frosty|steaming|white|foggy|misty) breath\b|breath (?:[\w'’-]+ ){0,3}(?:in|into|against) the (?:cold|freezing|frozen|frosty|icy|winter|morning) air|slow[- ]motion|slo[- ]?mo)/i;
 export const fakedEffect = (text: string): string => (String(text ?? "").match(FAKED)?.[0] ?? "");
 /** How fast each person has to move for the plan to be filmed at real speed (a one-take): the metres between where the
  *  layout puts them at the start and at the end, over the seconds of the beats that have them run or jog. Both live
@@ -171,7 +172,7 @@ export function slowRun(set: any, endPeople: Array<{ id: string; at: [number, nu
 }
 /** What the person's own words and their product may bring into the film: a "facial mist" is not a faked effect. */
 export const askedFor = (b: Pick<AdBrief, "idea" | "products" | "brand">) => [b.idea, b.brand.name, ...b.products.map((p) => `${p.name} ${p.facts}`)].join(" ");
-const FX_NOTE = "Breath, steam, mist, smoke and splashes often film as a cheap effect. To leave it out, change the shot's words.", SLOW_NOTE = "That can film as slow motion. A new storyboard usually fixes it.";
+const FX_NOTE = "Visible breath and slow motion often film as a cheap effect. To leave it out, change the shot's words.", SLOW_NOTE = "That can film as slow motion. A new storyboard usually fixes it.";
 export const realNotes = (o: { one_take?: { end_people: Array<{ id: string; at: [number, number] }> }; places: AdPlace[]; scenes: AdScene[] }, asked: string): string[] => {
   const shots = o.scenes.flatMap((sc) => sc.shots), out: string[] = [];
   const fx = fakedEffect(asked) ? "" : fakedEffect([...o.places.map((p) => p.describe), ...shots.map((x) => x.action)].join(" "));
@@ -208,7 +209,7 @@ const RULES = (format: AdFormat) => [
   "THINGS THAT STAY. Anything else seen in more than one shot (a bag, a cup, a bike) is called by the same few words, with its colour, every time; it does not turn into something else.",
   "THE HOOK. Something is already happening in the first 2 seconds, with no set-up shot.",
   "REAL SPEED. Everything is filmed at real speed, never in slow motion, so give everyone enough to do to fill their seconds at that speed. Someone who runs covers 3 to 5 metres every second and someone who walks 1.2 to 1.6: a person who `runs` for 4 seconds starts at least 12 metres from where they stop. With only a few metres to go they are already arriving: they walk the last steps, stop, reach, lift, turn. Never stretch a small action over many seconds.",
-  "NOTHING THE CAMERA FAKES. No breath clouds, steam, mist, fog, smoke, haze, sparks, splashes, spray, falling rain or falling snow, in any shot or in a place's description, unless what the person wants asks for it in words: they film as cheap effects. Cold is shown by frost, clothes and low light; heat and freshness by the product itself.",
+  "NOTHING THE CAMERA FAKES. Nobody's breath is ever visible (no breath clouds, no breath in the cold air, no light catching breath), in any shot or in a place's description, unless what the person wants asks for it in words: it films as a cheap effect. Cold is shown by frost, clothes and low light.",
 ].join("\n");
 const SAY = (voice: boolean) => (voice
   ? `VOICE-OVER. A narrator may speak: at most ${AD_LIMITS.wps} words per second of the shot it is on, at most one short line every 8 seconds, each line about what is on screen at that moment. Leave \`narration\` empty on the other shots.`
@@ -299,7 +300,7 @@ export function adOutlineFrom(out: any, b: AdBrief, o: { /** on these two points
   // filmed at real speed, with nothing the engine fakes: the director is asked once more, then the person is told
   if ((o.opened ?? "ask_again") === "ask_again") {
     const fx = fakedEffect(askedFor(b)) ? "" : fakedEffect([...places.map((p) => p.describe), ...all.map((x) => x.action)].join(" "));
-    if (fx) throw new Error(`the storyboard has "${fx.slice(0, 40)}" in it. No breath clouds, steam, mist, fog, smoke, sparks or splashes in any shot or place description: show cold by frost, clothes and light`);
+    if (fx) throw new Error(`the storyboard has "${fx.slice(0, 40)}" in it. Nobody's breath is visible and nothing is in slow motion, in any shot or place description: show cold by frost, clothes and light`);
     const slow = one_take ? slowRun(places.find((p) => p.id === scenes[0].place_id)?.set, one_take.end_people, all) : null;
     if (slow) throw new Error(`${b.people.find((p) => p.id === slow.id)?.name ?? "someone"} runs for ${slow.seconds} s but the layout gives only ${slow.metres} m to go (${slow.speed} m/s): that films as slow motion. Start them at least ${Math.ceil(slow.seconds * RUN_SPEED.usual)} m from where they stop, or have them walk the last steps and arrive`);
   }
