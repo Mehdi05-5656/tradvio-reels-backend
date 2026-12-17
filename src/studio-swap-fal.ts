@@ -39,6 +39,10 @@ export function swapFalResolution(env: Env = process.env): Res {
 /** Only a 480p render is upscaled; 720p and 1080p go out as drawn. */
 export const needsUpscale = (resolution: Res) => resolution === "480p";
 export const swapFalEnabled = (env: Env = process.env) => /^(1|true|on|yes)$/i.test(String(env.STUDIO_SWAP_FAL_ENABLED ?? "").trim()) && !!env.FAL_KEY;
+/** Dec 17 2026 (owner: Genjutsu Full is premium only; "route eligible non-human characters through the cheaper renderer"):
+ *  a Light Swap or Recast whose character passes (library, approved, or not a realistic human) goes there first, no
+ *  Higgsfield. Its own switch on top of the main one: STUDIO_SWAP_FAL_DIRECT. */
+export const swapFalDirect = (env: Env = process.env) => swapFalEnabled(env) && /^(1|true|on|yes)$/i.test(String(env.STUDIO_SWAP_FAL_DIRECT ?? "").trim());
 
 /** Higgsfield's copyright refusal, whichever way the status reports it: the status word ("ip_detected" on its own
  *  tools) or the message ("Rejected due to copyright restrictions"). A plain failure, a busy renderer or NSFW is not this. */

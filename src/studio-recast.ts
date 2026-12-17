@@ -20,7 +20,8 @@ import { keepOriginalShots, type KeepRange, type KeepSegment, type RedoClip } fr
 import { checkShots, checkClip, MISS_BELOW, MAX_REDO_SHOTS, type ShotCheck, type WhoShot } from "./studio-shot-check.js";
 import { MAX_SECONDS, PIECE_SECONDS, MIN_SECONDS, JOIN_OVERLAP, MAX_SHOT_PIECES, ANCHOR_SECONDS, planPieces, refineJoins, shotPieces, planLongPath, planAnchor, anchorMode, lightPieceMax } from "./studio-longpath.js";
 import { claimJob } from "./studio-leases.js";
-import { isCopyrightRefusal, pollRecastPro, likenessCheck, needsUpscale, recastProBody, recastProPlan, submitRecastPro, submitUpscale, type FalReq } from "./studio-swap-fal.js";
+import { isCopyrightRefusal, pollRecastPro, likenessCheck, needsUpscale, recastProBody, recastProPlan, submitRecastPro, submitUpscale, swapFalDirect, type FalReq } from "./studio-swap-fal.js";
+import { likenessApproved } from "./studio-likeness.js";
 export { MAX_SECONDS, PIECE_SECONDS, MIN_SECONDS, JOIN_OVERLAP, MAX_SHOT_PIECES, ANCHOR_SECONDS, planPieces, refineJoins, shotPieces, planLongPath, planAnchor, anchorMode, lightPieceMax };
 
 export const HF_BASE = "https://api.higgsfield.ai";
@@ -760,32 +761,6 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
       final = out;
       requestId = pieces.map((p) => p.request_id).join(",");
     } else {
-      // 2b. Genjutsu: one request (or the one we already made before a restart).
-      if (!requestId) {
-        let videoUrl = drivingUrl;
-        if (!videoUrl) {
-          // Scale the source to 720p first: Higgsfield bills by the input's resolution, and renders 720p regardless.
-          const scaled = join(dir!, "scaled.mp4");
-          const cutAt = Number(job.progress?.cut_at) || null;
-          const window = cutAt ? Math.min(cutAt, windowSeconds(job.options, MAX_SECONDS[model])) : windowSeconds(job.options, MAX_SECONDS[model]);
-          await (deps.prescale ?? prescaleSource)(original!, scaled, window);
-          const inputKey = `${job.user_id}/${job.id}/${job.lease_token}/input-720p.mp4`;
-          const put = await sb.storage.from("studio-outputs").upload(inputKey, await readFile(scaled), { contentType: "video/mp4", upsert: true });
-          if (put.error) throw put.error;
-          const video = await sb.storage.from("studio-outputs").createSignedUrl(inputKey, 7200);
-          if (video.error || !video.data) throw video.error ?? new RecastError("source_missing");
-          videoUrl = video.data.signedUrl;
-          await renew(sb, job, { note: "Sending your video to the renderer", input_key: inputKey });
-        } else await renew(sb, job, { done: 0, total: 1, note: "Sending the clip to the renderer" });
-        const images = await characterUrls(sb, deps, job, tool === "restyle");
-        const prompt = genjutsuPrompt(tool, job);
-        const sub = await submitRecast(deps, { tool, model, videoUrl, imageUrls: images, prompt, presetId: tool === "restyle" ? String(job.options?.style_id ?? "") : undefined, idempotencyKey: job.attempts ? `${job.id}:${job.attempts}` : job.id, resolution: RECAST_RESOLUTION });
-        requestId = sub.request_id;
-        const sentSeconds = Math.ceil(Math.min(drivingUrl ? sourceSeconds || 15 : windowSeconds(job.options, MAX_SECONDS[model]), sourceSeconds || Infinity) - 1e-6);
-        await renew(sb, job, { request_id: requestId, submitted_at: new Date(now()).toISOString(), note: "In the renderer's queue", ...holdSpend(requestId, sub.estimate_usd ?? sentSeconds * higgsfieldCostPerSecond(model, deps.env), sub.estimate_usd != null ? "estimate" : "table") });
-        log(`[recast] submitted ${JSON.stringify({ job: job.id, tool, model, request: requestId })}`);
-      }
-
       // 2c. The second renderer (studio-swap-fal.ts, Dec 16 2026): a Swap or Recast that Higgsfield refused for copyright
       // (a studio character) is sent once, whole, to the renderer that takes them; behind STUDIO_SWAP_FAL_ENABLED, under the
       // job's cost ceiling, and only when the character picture is not a realistic human. It draws at 480p and is upscaled
@@ -795,7 +770,7 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
         type FalState = FalReq & { submitted_at?: string; usd?: number; render_usd?: number; upscale_usd?: number; resolution?: string; video_url?: string };
         let fr = job.progress?.fal as FalState | undefined;
         if (!fr?.request_id) {
-          if (drivingUrl || !job.progress?.input_key) return null;
+          if (drivingUrl || !job.progress?.input_key || job.progress?.second_renderer?.refused) return null;
           const cutAt = Number(job.progress?.cut_at) || null;
           const window = cutAt ? Math.min(cutAt, windowSeconds(job.options, MAX_SECONDS[model])) : windowSeconds(job.options, MAX_SECONDS[model]);
           const seconds = Math.min(window, sourceSeconds > 0 ? sourceSeconds : Infinity);
@@ -804,14 +779,15 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
           const plan = recastProPlan({ tool, seconds, ceilingUsd: ceiling, env: deps.env ?? process.env });
           if ("why" in plan) { log(`[recast] second renderer not used ${JSON.stringify({ job: job.id, why: plan.why })}`); return null; }
           const images = await characterUrls(sb, deps, job);
-          const check = await likenessCheck(deps, images, job.user_id);
+          // Clone8's library and admin-approved pictures (studio-likeness.ts) skip the check; the rest is looked at
+          const check = (await likenessApproved(sb, job)) ? { blocked: false, reason: "library or approved picture" } : await likenessCheck(deps, images, job.user_id);
           log(`[recast] likeness check ${JSON.stringify({ job: job.id, blocked: check.blocked, reason: check.reason })}`);
           if (check.blocked) { await renew(sb, job, { second_renderer: { refused: "realistic_human" } }); return null; }
           const video = await sb.storage.from("studio-outputs").createSignedUrl(job.progress.input_key, 7200);
           if (video.error || !video.data) throw video.error ?? new RecastError("source_missing");
           const sub = await submitRecastPro(deps, recastProBody(video.data.signedUrl, images, genjutsuPrompt(tool, job), plan.resolution));
           fr = { ...sub, submitted_at: new Date(now()).toISOString(), usd: plan.usd, render_usd: plan.render_usd, upscale_usd: plan.upscale_usd, resolution: plan.resolution };
-          await renew(sb, job, { fal: fr, note: "This character needs our second renderer; rendering it there" });
+          await renew(sb, job, { fal: fr, note: "In the renderer's queue" });
           log(`[recast] second renderer submitted ${JSON.stringify({ job: job.id, tool, seconds, resolution: plan.resolution, usd: plan.usd, request: sub.request_id })}`);
         }
         const book = async (usd: number, product: string, ref: string, extra: Record<string, any>) => {
@@ -863,11 +839,52 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
         }
       };
 
+      // 2b. Genjutsu: one request (or the one we already made before a restart). Not when the job is already with the second
+      // renderer (a restart after 2b' below): that request is picked up in the wait.
+      let direct: { status: string; videoUrl: string | null; raw: any } | null = null;
+      if (!requestId && !job.progress?.fal?.request_id) {
+        let videoUrl = drivingUrl;
+        if (!videoUrl) {
+          // Scale the source to 720p first: Higgsfield bills by the input's resolution, and renders 720p regardless.
+          const scaled = join(dir!, "scaled.mp4");
+          const cutAt = Number(job.progress?.cut_at) || null;
+          const window = cutAt ? Math.min(cutAt, windowSeconds(job.options, MAX_SECONDS[model])) : windowSeconds(job.options, MAX_SECONDS[model]);
+          await (deps.prescale ?? prescaleSource)(original!, scaled, window);
+          const inputKey = `${job.user_id}/${job.id}/${job.lease_token}/input-720p.mp4`;
+          const put = await sb.storage.from("studio-outputs").upload(inputKey, await readFile(scaled), { contentType: "video/mp4", upsert: true });
+          if (put.error) throw put.error;
+          const video = await sb.storage.from("studio-outputs").createSignedUrl(inputKey, 7200);
+          if (video.error || !video.data) throw video.error ?? new RecastError("source_missing");
+          videoUrl = video.data.signedUrl;
+          await renew(sb, job, { note: "Sending your video to the renderer", input_key: inputKey });
+        } else await renew(sb, job, { done: 0, total: 1, note: "Sending the clip to the renderer" });
+        // 2b'. Straight to the second renderer (swapFalDirect, Dec 17 2026): a Light Swap or Recast whose character passes
+        // (library, approved, or not a realistic human); a realistic human or anything it cannot take goes to Higgsfield below.
+        if (!drivingUrl && model === "light" && (tool === "swap" || tool === "recast") && swapFalDirect(deps.env ?? process.env)) {
+          // the second renderer failing (down, refused, timed out) is not the person's problem: Higgsfield takes the job instead
+          try { direct = await secondRenderer(); }
+          catch (e: any) {
+            if (!(e instanceof RecastError) || e.code === "lease_lost") throw e;
+            log(`[recast] second renderer failed, using Higgsfield ${JSON.stringify({ job: job.id, code: e.code, detail: String(e.message).slice(0, 200) })}`);
+            await renew(sb, job, { fal: null, fal_up: null, second_renderer: { refused: `failed: ${e.code}` } });
+          }
+        }
+        if (!direct) {
+          const images = await characterUrls(sb, deps, job, tool === "restyle");
+          const prompt = genjutsuPrompt(tool, job);
+          const sub = await submitRecast(deps, { tool, model, videoUrl, imageUrls: images, prompt, presetId: tool === "restyle" ? String(job.options?.style_id ?? "") : undefined, idempotencyKey: job.attempts ? `${job.id}:${job.attempts}` : job.id, resolution: RECAST_RESOLUTION });
+          requestId = sub.request_id;
+          const sentSeconds = Math.ceil(Math.min(drivingUrl ? sourceSeconds || 15 : windowSeconds(job.options, MAX_SECONDS[model]), sourceSeconds || Infinity) - 1e-6);
+          await renew(sb, job, { request_id: requestId, submitted_at: new Date(now()).toISOString(), note: "In the renderer's queue", ...holdSpend(requestId, sub.estimate_usd ?? sentSeconds * higgsfieldCostPerSecond(model, deps.env), sub.estimate_usd != null ? "estimate" : "table") });
+          log(`[recast] submitted ${JSON.stringify({ job: job.id, tool, model, request: requestId })}`);
+        }
+      }
+
       // Wait. Every poll renews the lease; the job stays ours as long as we are alive.
       const started = Date.parse(job.progress?.submitted_at ?? "") || now();
-      let result: { status: string; videoUrl: string | null; raw: any } | null = null;
+      let result: { status: string; videoUrl: string | null; raw: any } | null = direct;
       // a restart while the second renderer was working: pick it up there, not at Higgsfield
-      if (job.progress?.fal?.request_id) result = await secondRenderer();
+      if (!result && job.progress?.fal?.request_id) result = await secondRenderer();
       for (;;) {
         if (result) break;
         if (now() - started > maxWait) throw new RecastError("recast_timeout");
@@ -878,14 +895,16 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
         // "ip_detected" (a copyright refusal reported as its own status) is final too: before Dec 16 2026 it was polled until the timeout
         if (st.status === "failed" || st.status === "nsfw" || st.status === "canceled" || st.status === "cancelled" || /^ip[_-]?detected$/i.test(st.status)) {
           log(`[recast] ${st.status} ${JSON.stringify({ job: job.id, request: requestId, detail: JSON.stringify(st.raw).slice(0, 300) })}`);
-          if (st.status !== "canceled" && st.status !== "cancelled" && isCopyrightRefusal(st.status, st.raw)) {
+          // a refusal for copyright, or "content safety" (how Higgsfield's API reports a studio character on Full: live job
+          // 3c79eaa8, Dec 16 2026), goes once to the second renderer; a real NSFW render is refused there too (its own check)
+          if (st.status !== "canceled" && st.status !== "cancelled" && (isCopyrightRefusal(st.status, st.raw) || st.status === "nsfw")) {
             // a refused request is not billed: drop what was held for it before trying the second renderer
             const held = { ...(job.progress?.pending_spend ?? {}) }; delete held[requestId];
             await renew(sb, job, { pending_spend: held, copyright_refused: requestId });
             const alt = await secondRenderer();
             if (alt) { result = alt; break; }
             // the same character is refused again on any retry, and the high-capacity route is Higgsfield too: stop, refund
-            throw new RecastError(st.status === "nsfw" ? "recast_nsfw" : failureCode(st.raw), "refused for copyright");
+            throw new RecastError(st.status === "nsfw" ? "recast_nsfw" : failureCode(st.raw), "refused (copyright or content safety)");
           }
           const code = st.status === "nsfw" ? "recast_nsfw" : st.status === "failed" || /^ip[_-]?detected$/i.test(st.status) ? failureCode(st.raw) : "recast_canceled";
           // "Generation failed" with no reason: Genjutsu refuses clips whose shot changes inside the window it uses. A Light
@@ -1114,7 +1133,7 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
     const charged = Math.min(job.credits_reserved, Math.max(billed * per, planCredits));
     const pieceCount = Array.isArray(job.progress?.pieces) ? job.progress.pieces.length : 1;
     const castCount = Array.isArray(job.options?.cast) ? job.options.cast.length : 1;
-    const outputs = [{ index: 1, key, poster_key: up2.error ? undefined : key.replace(/\.mp4$/, ".jpg"), bytes: video.length, duration: Math.round(seconds * 1000) / 1000, model, tool, engine, request_id: requestId, audio: model === "full" || engine === "seedance" ? "muxed_from_source" : "native", input_key: job.progress?.input_key ?? null, ...(castCount > 1 ? { cast: castCount } : {}), ...(engine === "seedance" ? { piece_engine: job.progress?.piece_engine ?? "seedance" } : {}), ...(engine === "seedance" && pieceCount > 1 ? { pieces: pieceCount, note: `Rendered in ${pieceCount} pieces at the camera changes and joined` } : {}), ...(cutAt ? { cut_at: cutAt, note: `Cut at the first shot change (${cutAt} s): the renderer takes one continuous shot` } : {}) }];
+    const outputs = [{ index: 1, key, poster_key: up2.error ? undefined : key.replace(/\.mp4$/, ".jpg"), bytes: video.length, duration: Math.round(seconds * 1000) / 1000, model, tool, engine, request_id: requestId, audio: model === "full" || engine === "seedance" ? "muxed_from_source" : "native", input_key: job.progress?.input_key ?? null, ...(job.progress?.renderer === "second" ? { renderer: "second", request_id: job.progress?.fal?.request_id ?? null } : {}), ...(castCount > 1 ? { cast: castCount } : {}), ...(engine === "seedance" ? { piece_engine: job.progress?.piece_engine ?? "seedance" } : {}), ...(engine === "seedance" && pieceCount > 1 ? { pieces: pieceCount, note: `Rendered in ${pieceCount} pieces at the camera changes and joined` } : {}), ...(cutAt ? { cut_at: cutAt, note: `Cut at the first shot change (${cutAt} s): the renderer takes one continuous shot` } : {}) }];
     try {
       const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: charged });
       if (done.error) throw done.error;

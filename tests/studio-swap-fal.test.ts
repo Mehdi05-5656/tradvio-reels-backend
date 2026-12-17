@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isCopyrightRefusal, recastProPlan, recastProBody, likenessCheck, swapFalEnabled, swapFalResolution, upscaleBody, RECASTPRO_ENDPOINT, UPSCALE_ENDPOINT } from "../src/studio-swap-fal.js";
+import { isCopyrightRefusal, recastProPlan, recastProBody, likenessCheck, swapFalEnabled, swapFalDirect, swapFalResolution, upscaleBody, RECASTPRO_ENDPOINT, UPSCALE_ENDPOINT } from "../src/studio-swap-fal.js";
+import { characterRefs, likenessApproved } from "../src/studio-likeness.js";
 import { runRecastJob, HF_BASE, retryCeilingUsd } from "../src/studio-recast.js";
 import { studioCosts } from "../src/studio-pricing.js";
 import { PLANS } from "../src/studio.js";
@@ -54,13 +55,27 @@ test("the likeness check: a realistic human is blocked, a character passes, no a
 // ---- the runner, end to end with fakes (same shapes as tests/studio-recast.test.ts)
 const ANN = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", JOB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", TOKEN = "cccccccc-cccc-4ccc-8ccc-cccccccccccc", ASSET = "dddddddd-dddd-4ddd-8ddd-dddddddddddd", PHOTO = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
 const ENV = { HIGGSFIELD_API_KEY: "id123:secret456", DASHBOARD_URL: "https://app.clone8.io", ANTHROPIC_API_KEY: "a", ...ON };
-function fakeSb(job: any) {
+function fakeSb(job: any, opts: { approvals?: any[]; seconds?: number; sha?: string } = {}) {
   const calls: any[] = [], uploads: any[] = [];
-  const assets = [{ id: ASSET, user_id: ANN, kind: "video", status: "ready", object_key: `${ANN}/${ASSET}.mp4`, probe: { duration: 20 }, name: "tip.mp4" }, { id: PHOTO, user_id: ANN, kind: "image", status: "ready", object_key: `${ANN}/${PHOTO}.jpg` }];
+  const tables: Record<string, any[]> = {
+    studio_assets: [{ id: ASSET, user_id: ANN, kind: "video", status: "ready", object_key: `${ANN}/${ASSET}.mp4`, probe: { duration: opts.seconds ?? 20 }, name: "tip.mp4" },
+      { id: PHOTO, user_id: ANN, kind: "image", status: "ready", object_key: `${ANN}/${PHOTO}.jpg`, sha256: opts.sha ?? "abc", bytes: 1000 }],
+    studio_likeness_approvals: opts.approvals ?? [],
+  };
   const sb: any = {
     calls, uploads,
     rpc: async (name: string, args: any) => { calls.push({ name, args }); if (name === "studio_renew") return { data: true, error: null }; return { data: { ...job, status: name === "studio_complete" ? "done" : "failed" }, error: null }; },
-    from: (table: string) => { const f: any = {}; const q: any = { select: () => q, eq: (k: string, v: any) => { f[k] = v; return q; }, in: () => q, insert: async () => ({ error: null }), maybeSingle: async () => ({ data: (table === "studio_assets" ? assets : []).find((a) => Object.entries(f).every(([k, v]) => (a as any)[k] === v)) ?? null, error: null }) }; return q; },
+    from: (table: string) => {
+      const tests: Array<(r: any) => boolean> = [];
+      const rows = () => (tables[table] ?? []).filter((r) => tests.every((t) => t(r)));
+      const q: any = { select: () => q, insert: async () => ({ error: null }),
+        eq: (k: string, v: any) => { tests.push((r) => r[k] === v); return q; },
+        in: (k: string, v: any[]) => { tests.push((r) => v.includes(r[k])); return q; },
+        is: (k: string, v: any) => { tests.push((r) => (r[k] ?? null) === v); return q; },
+        maybeSingle: async () => ({ data: rows()[0] ?? null, error: null }),
+        then: (ok: any, bad: any) => Promise.resolve({ data: rows(), error: null }).then(ok, bad) };
+      return q;
+    },
     storage: { from: (bucket: string) => ({
       createSignedUrl: async (key: string) => ({ data: { signedUrl: `https://signed/${bucket}/${key}` }, error: null }),
       download: async (key: string) => ({ data: { arrayBuffer: async () => Buffer.from(`source:${key}`) }, error: null }),
@@ -71,7 +86,7 @@ function fakeSb(job: any) {
 }
 /** Higgsfield refuses with `refusal`; the second renderer completes; Claude answers the real-person check with `real`;
  *  the upscale completes unless `upFails`. */
-function world(refusal: any, real = false, upFails = false) {
+function world(refusal: any, real = false, upFails = false, falDown = false) {
   const calls: any[] = [];
   const res = (status: number, body: any, raw = false) => ({ ok: status >= 200 && status < 300, status, text: async () => (raw ? body : JSON.stringify(body)), json: async () => body, arrayBuffer: async () => body });
   const fetchFn: any = async (url: string, init: any = {}) => {
@@ -79,6 +94,9 @@ function world(refusal: any, real = false, upFails = false) {
     if (url.startsWith(`${HF_BASE}/higgsfield/`)) return res(200, { status: "queued", request_id: "req_1", status_url: `${HF_BASE}/requests/req_1/status` });
     if (url.startsWith(`${HF_BASE}/requests/`)) return res(200, refusal);
     if (url === "https://api.anthropic.com/v1/messages") return claudeReply({ realistic_human: real, reason: "test" });
+    if (url === "https://app.clone8.io/presets/santa.jpg") return res(200, "");
+    if (url === "https://cdn.example/hf.mp4") return res(200, Buffer.from("higgsfield-video"), true);
+    if (url === `https://queue.fal.run/${RECASTPRO_ENDPOINT}` && falDown) return res(503, { detail: "down" });
     if (url === `https://queue.fal.run/${RECASTPRO_ENDPOINT}`) return res(200, { request_id: "fal_1", status_url: "https://queue.fal.run/fal-ai/recast-pro/requests/fal_1/status", response_url: "https://queue.fal.run/fal-ai/recast-pro/requests/fal_1" });
     if (url.endsWith("/fal_1/status")) return res(200, { status: "COMPLETED" });
     if (url.endsWith("/fal_1")) return res(200, { video: { url: "https://fal.media/out.mp4" } });
@@ -91,7 +109,7 @@ function world(refusal: any, real = false, upFails = false) {
   };
   return { fetchFn, calls };
 }
-const deps = (fetchFn: any, env: any = ENV) => ({ fetch: fetchFn, env, log: () => undefined, estimateUsd: async () => null, sleep: async () => undefined, prescale: async (_s: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "scaled"); }, mux: async (_r: string, _s: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "muxed"); }, probeSeconds: async () => 20, probeTracks: async () => null, fit: async (_s: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "fit"); }, poster: async (_v: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "jpg"); }, motion: async () => [], frame: async (_v: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "still"); }, sceneCuts: async () => [] });
+const deps = (fetchFn: any, env: any = ENV, secs = 20) => ({ fetch: fetchFn, env, log: () => undefined, estimateUsd: async () => null, sleep: async () => undefined, prescale: async (_s: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "scaled"); }, mux: async (_r: string, _s: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "muxed"); }, probeSeconds: async () => secs, probeTracks: async () => null, fit: async (_s: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "fit"); }, poster: async (_v: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "jpg"); }, motion: async () => [], frame: async (_v: string, t: string) => { await (await import("node:fs/promises")).writeFile(t, "still"); }, sceneCuts: async () => [] });
 const swapJob = (credits = 2400) => ({ id: JOB, user_id: ANN, tool: "swap", lease_token: TOKEN, asset_id: ASSET, options: { model: "full", seconds: 20, character: null, character_asset_id: PHOTO }, credits_reserved: credits, progress: {}, attempts: 1 });
 const COPYRIGHT = { status: "failed", error: "Rejected due to copyright restrictions." };
 
@@ -160,4 +178,83 @@ test("ip_detected is a final status (it used to be polled until the timeout)", a
   const out = await runRecastJob(sb, deps(w.fetchFn, { ...ENV, STUDIO_SWAP_FAL_ENABLED: "" }), swapJob());
   assert.equal(out, "failed");
   assert.equal(w.calls.filter((c) => c.url.startsWith(`${HF_BASE}/requests/`)).length, 1, "one look, then it stops");
+});
+
+// ---- Dec 17 2026: the direct route (Light, no Higgsfield first), the library and admin approvals, the safety fallback
+const DIRECT = { ...ENV, STUDIO_SWAP_FAL_DIRECT: "1" };
+const lightJob = (o: any = {}) => ({ ...swapJob(), credits_reserved: 192, options: { model: "light", seconds: 12, character: null, character_asset_id: PHOTO, ...o } });
+const HF_DONE = { status: "completed", video: { url: "https://cdn.example/hf.mp4" } };
+const hfSubmits = (w: any) => w.calls.filter((c: any) => c.url.startsWith(`${HF_BASE}/higgsfield/`)).length;
+const falSubmits = (w: any) => w.calls.filter((c: any) => c.url === `https://queue.fal.run/${RECASTPRO_ENDPOINT}`).length;
+const lastProgress = (sb: any) => sb.calls.filter((c: any) => c.name === "studio_renew").at(-1).args.p_progress;
+const outputsOf = (sb: any) => sb.calls.find((c: any) => c.name === "studio_complete")?.args.p_outputs?.[0];
+
+test("where a job's characters come from: library presets and the person's own pictures", () => {
+  assert.deepEqual(characterRefs({ character: "santa" }), { presets: ["santa"], assets: [] });
+  assert.deepEqual(characterRefs({ character_asset_id: PHOTO }), { presets: [], assets: [PHOTO] });
+  assert.deepEqual(characterRefs({ clone: { refs: [{ asset_id: PHOTO }, { asset_id: ASSET }] } }), { presets: [], assets: [PHOTO, ASSET] });
+  assert.deepEqual(characterRefs({ cast: [{ character: "elf" }, { character_asset_id: PHOTO }] }), { presets: ["elf"], assets: [PHOTO] });
+  assert.equal(swapFalDirect(ENV), false, "its own switch"); assert.equal(swapFalDirect(DIRECT), true); assert.equal(swapFalDirect({ STUDIO_SWAP_FAL_DIRECT: "1" }), false, "needs the main switch too");
+});
+
+test("approvals: the library passes; a picture passes only while approved, unrevoked and unchanged", async () => {
+  const approval = { asset_id: PHOTO, object_key: `${ANN}/${PHOTO}.jpg`, sha256: "abc", bytes: 1000, revoked_at: null };
+  assert.equal(await likenessApproved(fakeSb({}), { user_id: ANN, options: { character: "santa" } }), true, "Clone8's library");
+  assert.equal(await likenessApproved(fakeSb({}), { user_id: ANN, options: { character_asset_id: PHOTO } }), false, "a new upload: not approved");
+  assert.equal(await likenessApproved(fakeSb({}, { approvals: [approval] }), { user_id: ANN, options: { character_asset_id: PHOTO } }), true, "approved");
+  assert.equal(await likenessApproved(fakeSb({}, { approvals: [{ ...approval, revoked_at: "2026-12-17T00:00:00Z" }] }), { user_id: ANN, options: { character_asset_id: PHOTO } }), false, "revoked");
+  assert.equal(await likenessApproved(fakeSb({}, { approvals: [approval], sha: "changed" }), { user_id: ANN, options: { character_asset_id: PHOTO } }), false, "the picture's file changed");
+  assert.equal(await likenessApproved(fakeSb({}, { approvals: [approval] }), { user_id: "someone-else", options: { character_asset_id: PHOTO } }), false, "another person's job");
+  assert.equal(await likenessApproved(fakeSb({}, { approvals: [approval] }), { user_id: ANN, options: { cast: [{ character: "elf" }, { character_asset_id: PHOTO }] } }), true, "library + approved");
+  const broken: any = { from: () => { throw new Error("db down"); } };
+  assert.equal(await likenessApproved(broken, { user_id: ANN, options: { character_asset_id: PHOTO } }), false, "a read error is 'not approved' (the check runs)");
+});
+
+test("direct: a Light swap of a non-human character goes straight to the second renderer, Higgsfield never sees it", async () => {
+  const w = world(HF_DONE), job = lightJob(), sb = fakeSb(job, { seconds: 12 });
+  assert.equal(await runRecastJob(sb, deps(w.fetchFn, DIRECT, 12), job), "done");
+  assert.equal(hfSubmits(w), 0, "no Higgsfield request"); assert.equal(falSubmits(w), 1);
+  assert.ok(w.calls.some((c: any) => c.url.includes("anthropic")), "a new upload is looked at");
+  const p = lastProgress(sb); assert.equal(p.renderer, "second"); assert.equal(p.upscaled, true); assert.equal(p.spend_usd, 1.5264, "12 s x ($0.12 + $0.0072)");
+  assert.equal(outputsOf(sb).renderer, "second"); assert.equal(outputsOf(sb).request_id, "fal_1");
+});
+
+test("direct: a realistic human (new upload) renders on Higgsfield as before, at once and without a second look", async () => {
+  const w = world(HF_DONE, true), job = lightJob(), sb = fakeSb(job, { seconds: 12 });
+  assert.equal(await runRecastJob(sb, deps(w.fetchFn, DIRECT, 12), job), "done");
+  assert.equal(falSubmits(w), 0); assert.equal(hfSubmits(w), 1, "Higgsfield takes it");
+  assert.equal(w.calls.filter((c: any) => c.url.includes("anthropic")).length, 1, "the check runs once");
+  assert.equal(lastProgress(sb).second_renderer.refused, "realistic_human");
+});
+
+test("direct: Clone8's library and an approved picture skip the check; a revoked one does not", async () => {
+  const lib = world(HF_DONE, true), job1 = lightJob({ character: "santa", character_asset_id: null }), sb1 = fakeSb(job1, { seconds: 12 });
+  assert.equal(await runRecastJob(sb1, deps(lib.fetchFn, DIRECT, 12), job1), "done");
+  assert.ok(!lib.calls.some((c: any) => c.url.includes("anthropic")), "library: no check"); assert.equal(falSubmits(lib), 1); assert.equal(hfSubmits(lib), 0);
+  const approval = { asset_id: PHOTO, object_key: `${ANN}/${PHOTO}.jpg`, sha256: "abc", bytes: 1000, revoked_at: null };
+  const ok = world(HF_DONE, true), job2 = lightJob(), sb2 = fakeSb(job2, { seconds: 12, approvals: [approval] });
+  assert.equal(await runRecastJob(sb2, deps(ok.fetchFn, DIRECT, 12), job2), "done");
+  assert.ok(!ok.calls.some((c: any) => c.url.includes("anthropic")), "approved: no check"); assert.equal(falSubmits(ok), 1); assert.equal(hfSubmits(ok), 0);
+  const gone = world(HF_DONE, true), job3 = lightJob(), sb3 = fakeSb(job3, { seconds: 12, approvals: [{ ...approval, revoked_at: "2026-12-17T00:00:00Z" }] });
+  assert.equal(await runRecastJob(sb3, deps(gone.fetchFn, DIRECT, 12), job3), "done");
+  assert.equal(falSubmits(gone), 0, "revoked: the check runs and keeps a realistic human on Higgsfield"); assert.equal(hfSubmits(gone), 1);
+});
+
+test("direct: the second renderer down -> Higgsfield takes the job; the direct switch off -> Higgsfield as before", async () => {
+  const down = world(HF_DONE, false, false, true), job = lightJob(), sb = fakeSb(job, { seconds: 12 });
+  assert.equal(await runRecastJob(sb, deps(down.fetchFn, DIRECT, 12), job), "done");
+  assert.equal(falSubmits(down), 1); assert.equal(hfSubmits(down), 1, "fell back"); assert.match(lastProgress(sb).second_renderer.refused, /^failed/);
+  const off = world(HF_DONE), job2 = lightJob(), sb2 = fakeSb(job2, { seconds: 12 });
+  assert.equal(await runRecastJob(sb2, deps(off.fetchFn, ENV, 12), job2), "done");
+  assert.equal(falSubmits(off), 0); assert.equal(hfSubmits(off), 1);
+});
+
+test("Full stays on Higgsfield (premium); its content-safety refusal of a character goes to the second renderer", async () => {
+  const w = world({ status: "nsfw", error: "The generated result was blocked by content safety checks. Try a different prompt or reference media." });
+  const sb = fakeSb(swapJob());
+  assert.equal(await runRecastJob(sb, deps(w.fetchFn, DIRECT), swapJob()), "done");
+  assert.equal(hfSubmits(w), 1, "Full went to Higgsfield first"); assert.equal(falSubmits(w), 1, "then the second renderer");
+  const human = world({ status: "nsfw", error: "blocked by content safety checks" }, true), sb2 = fakeSb(swapJob());
+  assert.equal(await runRecastJob(sb2, deps(human.fetchFn, DIRECT), swapJob()), "failed", "a realistic human: refunded as before");
+  assert.equal(falSubmits(human), 0);
 });

@@ -1,0 +1,46 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { registerLikenessApprovals } from "../src/studio-likeness.js";
+import { clearAdminCacheForTests } from "../src/studio-admin-auth.js";
+
+const ADMIN = "11111111-1111-4111-8111-111111111111", PIC = "22222222-2222-4222-8222-222222222222", OWNER = "33333333-3333-4333-8333-333333333333";
+const ENV = { STUDIO_ADMIN_EMAILS: "boss@clone8.io" };
+function setup() {
+  const rows: any[] = [], asset = { id: PIC, user_id: OWNER, object_key: `${OWNER}/${PIC}.jpg`, sha256: "abc", bytes: 1000, kind: "image", status: "ready" };
+  const sb: any = {
+    auth: { admin: { getUserById: async (id: string) => ({ data: { user: id === ADMIN ? { email: "boss@clone8.io", email_confirmed_at: "2026-01-01" } : null } }) } },
+    from: (table: string) => {
+      const f: Array<(r: any) => boolean> = []; let patch: any = null, ins: any = null;
+      const run = () => {
+        if (table === "studio_assets") return [asset].filter((r) => f.every((t) => t(r)));
+        if (ins) { const r = { id: `a${rows.length}`, revoked_at: null, ...ins }; rows.push(r); return [r]; }
+        const hit = rows.filter((r) => f.every((t) => t(r))); if (patch) hit.forEach((r) => Object.assign(r, patch)); return hit;
+      };
+      const q: any = { select: () => q, order: () => q, limit: () => q, update: (p: any) => { patch = p; return q; }, insert: (r: any) => { ins = r; return q; },
+        eq: (k: string, v: any) => { f.push((r) => r[k] === v); return q; }, is: (k: string, v: any) => { f.push((r) => (r[k] ?? null) === v); return q; },
+        maybeSingle: async () => ({ data: run()[0] ?? null, error: null }), then: (ok: any, bad: any) => Promise.resolve({ data: run(), error: null }).then(ok, bad) };
+      return q;
+    },
+  };
+  const routes: Record<string, any> = {};
+  const app: any = { get: (p: string, h: any) => { routes[`GET ${p}`] = h; }, post: (p: string, h: any) => { routes[`POST ${p}`] = h; }, delete: (p: string, h: any) => { routes[`DELETE ${p}`] = h; } };
+  registerLikenessApprovals(app, () => sb, { env: ENV });
+  const call = async (key: string, req: any) => { let code = 200, body: any; const res: any = { setHeader: () => undefined, status: (c: number) => { code = c; return res; }, json: (b: any) => { body = b; return res; } }; await routes[key](req, res); return { code, body }; };
+  return { rows, call };
+}
+const admin = (extra: any = {}) => ({ auth: { user_id: ADMIN, email: "boss@clone8.io" }, body: {}, params: {}, query: {}, ...extra });
+
+test("likeness approvals: the owner approves, lists and revokes; anyone else gets 404", async () => {
+  clearAdminCacheForTests();
+  const { rows, call } = setup();
+  assert.equal((await call("POST /api/studio/admin/likeness", { auth: { user_id: OWNER, email: "x@y.z" }, body: { asset_id: PIC } })).code, 404, "not an admin");
+  const ok = await call("POST /api/studio/admin/likeness", admin({ body: { asset_id: PIC, note: "creator partner, release on file" } }));
+  assert.equal(ok.code, 200); assert.equal(rows.length, 1);
+  assert.deepEqual([rows[0].asset_id, rows[0].user_id, rows[0].object_key, rows[0].sha256, rows[0].bytes, rows[0].approved_by], [PIC, OWNER, `${OWNER}/${PIC}.jpg`, "abc", 1000, "boss@clone8.io"], "the file's identity is kept");
+  assert.equal((await call("GET /api/studio/admin/likeness", admin())).body.approvals.length, 1);
+  await call("POST /api/studio/admin/likeness", admin({ body: { asset_id: PIC } }));
+  assert.equal(rows.filter((r) => !r.revoked_at).length, 1, "approving again replaces, never two live rows");
+  const gone = await call("DELETE /api/studio/admin/likeness/:asset_id", admin({ params: { asset_id: PIC } }));
+  assert.equal(gone.body.revoked, 1); assert.equal(rows.filter((r) => !r.revoked_at).length, 0, "revoked");
+  assert.equal((await call("POST /api/studio/admin/likeness", admin({ body: { asset_id: "nope" } }))).code, 400);
+});
