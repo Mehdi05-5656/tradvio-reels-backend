@@ -29,8 +29,14 @@ export type ProductSpecs = {
   /** anything else */
   notes?: string;
   at?: string;
+  /** what the check against the product's photo found when they were saved (null: nothing to check, or it could not run) */
+  check?: SpecCheck | null;
 };
-export const SPEC_LIMITS = { field: 300, notes: 1500, size_max_cm: 400, sheet_bytes: 3_500_000, reads_per_hour: 20 } as const;
+export type SpecField = "size" | "label" | "inside" | "colours" | "material" | "opens" | "weight";
+export type SpecIssue = { field: SpecField; problem: string; /** a corrected value the person can take with one tap */ fix?: string | null; fix_size?: { h?: number; w?: number; d?: number; unit: SpecUnit } | null };
+/** `kept`: the person said their values are right ("it really is 1 cm"), so they are used as written */
+export type SpecCheck = { at: string; issues: SpecIssue[]; kept?: boolean; failed?: boolean };
+export const SPEC_LIMITS = { field: 300, notes: 1500, size_max_cm: 400, sheet_bytes: 3_500_000, reads_per_hour: 20, checks_per_hour: 40, /** the worker keeps a product's description to 1,200 characters (film.ts) */ worker_describe: 1200 } as const;
 const CM: Record<SpecUnit, number> = { cm: 1, mm: 0.1, in: 2.54 };
 const words = (v: unknown, n: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 const dim = (v: unknown, unit: SpecUnit) => { const n = Number(v); return Number.isFinite(n) && n > 0 && n * CM[unit] <= SPEC_LIMITS.size_max_cm ? Math.round(n * 100) / 100 : undefined; };
@@ -45,23 +51,32 @@ export function cleanSpecs(raw: any): ProductSpecs {
   const notes = String(raw?.notes ?? "").replace(/[ \t]+/g, " ").trim().slice(0, SPEC_LIMITS.notes); if (notes) s.notes = notes;
   return s;
 }
-export const hasSpecs = (s: ProductSpecs | null | undefined) => !!s && Object.keys(s).some((k) => k !== "at");
+export const hasSpecs = (s: ProductSpecs | null | undefined) => !!s && Object.keys(s).some((k) => k !== "at" && k !== "check");
+/** A size the check doubted and the person has not confirmed: not used (the director's own estimate is), until it is. */
+export const sizeDoubted = (s: ProductSpecs | null | undefined) => !!s?.check && !s.check.kept && (s.check.issues ?? []).some((i) => i.field === "size");
 
 /** Height, width and depth in metres for the 3D layout (width and depth fall back on each other; null without a height). */
 export function sizeMetres(s: ProductSpecs | null | undefined): [number, number, number] | null {
-  const z = s?.size; if (!z?.h) return null;
+  const z = s?.size; if (!z?.h || sizeDoubted(s)) return null;
   const m = (v: number) => Math.round(v * CM[z.unit] * 10) / 1000; // centimetres to metres, to the millimetre
   const w = z.w ?? z.d ?? z.h * 0.4, d = z.d ?? z.w ?? z.h * 0.4;
   return [m(w), m(z.h), m(d)];
 }
 const sizeWords = (s: ProductSpecs) => { const z = s.size!; const p = [z.h ? `${z.h} ${z.unit} tall` : "", z.w ? `${z.w} ${z.unit} wide` : "", z.d ? `${z.d} ${z.unit} deep` : ""].filter(Boolean); return p.join(", "); };
 
-/** The specs as facts (for the director's brief and the worker's description of the product). */
-export function specsWords(s: ProductSpecs | null | undefined): string {
+/** The specs as facts (for the director's brief and the worker's description of the product), most important first,
+ *  within `max` characters: what does not fit is left off from the end, never cut through the middle (the worker keeps
+ *  a product's description to 1,200 characters, so long specs used to lose "never show" and "also" silently). A size
+ *  the check doubted and the person has not confirmed is left out (the director's own estimate stands). */
+export function specsWords(s: ProductSpecs | null | undefined, max = 2400): string {
   if (!s || !hasSpecs(s)) return "";
-  return [s.size ? `real size: ${sizeWords(s)}` : "", s.weight ? `weight: ${s.weight}` : "", s.material ? `material and finish: ${s.material}` : "",
-    s.colours ? `colours: ${s.colours}` : "", s.inside ? `inside, and how it looks when it comes out: ${s.inside}` : "", s.opens ? `how it opens or is used: ${s.opens}` : "",
-    s.label ? `the words on it, exactly: "${s.label}"` : "", s.never ? `never show: ${s.never}` : "", s.notes ? `also: ${s.notes}` : ""].filter(Boolean).join("; ");
+  const items = [s.size && !sizeDoubted(s) ? `real size: ${sizeWords(s)}` : "", s.inside ? `inside, and how it looks when it comes out: ${s.inside}` : "", s.opens ? `how it opens or is used: ${s.opens}` : "",
+    s.label ? `the words on it, exactly: "${s.label}"` : "", s.never ? `never show: ${s.never}` : "", s.colours ? `colours: ${s.colours}` : "", s.material ? `material and finish: ${s.material}` : "",
+    s.weight ? `weight: ${s.weight}` : ""].filter(Boolean);
+  const out: string[] = []; let len = 0;
+  for (const x of items) { if (len + x.length + 2 > max) break; out.push(x); len += x.length + 2; }
+  if (s.notes && out.length === items.length) { const room = max - len - 8; if (room > 40) out.push(`also: ${s.notes.length > room ? s.notes.slice(0, s.notes.lastIndexOf(" ", room)).trim() : s.notes}`); }
+  return out.join("; ");
 }
 /** What the director is told about specs it must keep (added to its rules when any product has them). */
 export const SPECS_RULE = "THE SPECIFICATIONS. A product's \"specs\" are the maker's own facts: keep every one exactly. Its real size sets how big it is against people and things (say it in `products[].look`, and the layout's product part takes that size). What is inside it is exactly that colour and look when it is poured, dropped or squeezed. It opens only the way the specs say (and not at all when they say it does not open). Never show anything the specs say never to show.";
@@ -102,4 +117,44 @@ export async function readSpecSheet(d: ShortsDeps, u: string, file: { type: stri
   const specs = cleanSpecs(out);
   if (!hasSpecs(specs)) throw new ShortsError("specs_empty", "No product facts could be read from that file. Type them in instead.", 422);
   return specs;
+}
+
+export const CHECK_SCHEMA = { type: "object", additionalProperties: false, required: ["issues"], properties: { issues: { type: "array", items: { type: "object", additionalProperties: false, required: ["field", "problem", "fix", "fix_size"],
+  properties: { field: { type: "string", enum: ["size", "label", "inside", "colours", "material", "opens", "weight"] }, problem: S, fix: { type: ["string", "null"] },
+    fix_size: { anyOf: [{ type: "null" }, { type: "object", additionalProperties: false, required: ["h", "w", "d", "unit"], properties: { h: N, w: N, d: N, unit: { type: "string", enum: ["cm", "mm", "in"] } } }] } } } } } } as const;
+export const CHECK_READER = [
+  "You check a product's specifications, typed by a person, against a photo of the product and what it is, before a film is made from them. People make typing mistakes; catch the ones that would make the film wrong.",
+  "Report an issue only when you are confident it is a mistake:",
+  "- size: impossible or far off for this kind of product (a basketball 1 cm across; a can 2 m tall), a likely unit slip (millimetres typed as centimetres), or height and width swapped against the photo's shape. Give fix_size with the corrected numbers (the person's unit when it fits), or null.",
+  "- label: the words do not match what is printed on the product in the photo. Give the corrected words as fix, or null.",
+  "- inside / colours / material / opens / weight: clearly contradicts the photo or the kind of product (a clear glass bottle said to be matte black; a can said to open with a pump).",
+  "Never flag a choice the person may really mean: an unusual flavour, a colour the photo cannot show, a miniature or giant version when the words say so. Each problem in one short plain sentence the person reads, e.g. \"A basketball is usually about 24 cm across; you wrote 1 cm.\" No issues: an empty list.",
+].join("\n");
+const checks = new Map<string, number[]>();
+export function forgetSpecChecks() { checks.clear(); }
+/** Is anything checkable different from what was saved (a check runs only then: it costs a model call) */
+export function needsCheck(next: ProductSpecs, before: ProductSpecs | null | undefined): boolean {
+  const key = (s: ProductSpecs | null | undefined) => JSON.stringify([s?.size ?? null, s?.label ?? "", s?.inside ?? "", s?.colours ?? "", s?.material ?? "", s?.opens ?? "", s?.weight ?? ""]);
+  return hasSpecs(next) && key(next) !== key(before);
+}
+/** The specs checked against the product's photo and facts. Never blocks a save: when the check cannot run, the specs
+ *  are kept with `failed` and used as written. */
+export async function checkSpecs(d: ShortsDeps, u: string, photo: { bytes: Buffer; mediaType: string }, product: { name: string; category?: string | null }, specs: ProductSpecs, now = Date.now()): Promise<SpecCheck> {
+  const at = new Date(now).toISOString();
+  const recent = (checks.get(u) ?? []).filter((t) => now - t < 3600_000);
+  if (recent.length >= SPEC_LIMITS.checks_per_hour) return { at, issues: [], failed: true };
+  checks.set(u, [...recent, now]);
+  try {
+    const env = d.env ?? process.env;
+    const { check: _c, at: _a, ...typed } = specs;
+    const out: any = await askModel(d, { model: env.STUDIO_ADSTUDIO_READER_MODEL || "claude-sonnet-5-5", max_tokens: 900, system: CHECK_READER, output_config: { format: { type: "json_schema", schema: CHECK_SCHEMA } },
+      messages: [{ role: "user", content: [{ type: "image", source: { type: "base64", media_type: photo.mediaType, data: photo.bytes.toString("base64") } },
+        { type: "text", text: `The product: ${product.name}${product.category ? ` (${product.category})` : ""}.\nThe specifications the person typed: ${JSON.stringify(typed)}` }] }] }, "adstudio_spec_check", u, { attempt_ms: 60_000 });
+    const fields = new Set(["size", "label", "inside", "colours", "material", "opens", "weight"]);
+    const issues: SpecIssue[] = (Array.isArray(out?.issues) ? out.issues : []).filter((i: any) => fields.has(i?.field) && words(i?.problem, 300)).slice(0, 6).map((i: any) => {
+      const fs = i.fix_size && typeof i.fix_size === "object" ? cleanSpecs({ size: i.fix_size }).size ?? null : null;
+      return { field: i.field, problem: words(i.problem, 300), fix: words(i.fix, SPEC_LIMITS.field) || null, ...(i.field === "size" ? { fix_size: fs } : {}) };
+    });
+    return { at, issues };
+  } catch { return { at, issues: [], failed: true }; }
 }

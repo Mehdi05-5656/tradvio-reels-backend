@@ -10,9 +10,9 @@
 import type { Express } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { adFilmCredits, adFilmUsd, adGuided, adGuideOn, adGuideRes, adGuideTakes, adTakeCredits, adTakeUsd, AD_VIEWS, HUSH_SAYS, type AdView, adFormat, adFormatOpen, adLook, adPrices, adShape, adstudioEnabled, adstudioOpen, AD_FORMATS, AD_LIMITS, AD_LOOKS, editAdOutline, screenAdText, words, writeAdFilm,
-  type AdBrief, type AdFormat, type AdOutline, type AdShape, type AdTier } from "./studio-adstudio.js";
+  realSize, type AdBrief, type AdFormat, type AdOutline, type AdShape, type AdTier } from "./studio-adstudio.js";
 import { readAdReference } from "./studio-adstudio-reference.js";
-import { cleanSpecs, hasSpecs, readSpecSheet, sizeMetres, specsWords, type ProductSpecs } from "./studio-adstudio-specs.js";
+import { checkSpecs, cleanSpecs, hasSpecs, needsCheck, readSpecSheet, sizeMetres, specsWords, SPEC_LIMITS, type ProductSpecs } from "./studio-adstudio-specs.js";
 import { castById, castFor, publicCast } from "./studio-cast.js";
 import { productOf } from "./studio-products.js";
 import { castAsset } from "./studio-shop-reference.js";
@@ -94,7 +94,8 @@ export async function brandFilmInput(sb: SupabaseClient, u: string, brand: Brand
     if (a.error) throw a.error; if (!a.data?.object_key || a.data.status !== "ready") throw new ShortsError("brand_picture_gone", `${what} is missing from your library. Add it to the brand again.`, 400); return a.data.object_key as string; };
   const cast = await Promise.all(brand.presenters.filter((p) => usedPeople.has(p.id)).map(async (p) => ({ id: p.id, name: p.name, describe: castById(p.cast_id)?.look ?? p.name, photo_key: await key(p.asset_id, `${p.name}'s picture`) })));
   const specRows = usedProducts.size ? ((((await sb.from("studio_assets").select("id,probe").eq("user_id", u).in("id", [...usedProducts])).data) ?? []) as any[]) : [];
-  const lookOf = (id: string, look: string) => { const w = specsWords(specRows.find((r) => r.id === id)?.probe?.specs); return w ? `${look} The maker's specifications, to keep exactly: ${w}.` : look; };
+  // the worker keeps 1,200 characters of a product's description: the specs fill what the director's words leave, most important first
+  const lookOf = (id: string, look: string) => { const head = `${look} The maker's specifications, to keep exactly: `, w = specsWords(specRows.find((r) => r.id === id)?.probe?.specs, SPEC_LIMITS.worker_describe - head.length - 2); return w ? `${head}${w}.` : look; };
   const products = await Promise.all(brand.products.filter((p) => usedProducts.has(p.asset_id)).map(async (p) => ({ id: p.asset_id, name: p.name, look: lookOf(p.asset_id, o.products.find((x) => x.id === p.asset_id)?.look ?? p.name), photo_key: await key(p.asset_id, `The photo of ${p.name}`),
     // (a side whose photo is gone is left out: the film is made from what there is)
     ...(p.views?.length ? { views: (await Promise.all(p.views.map(async (v) => ({ view: v.view, photo_key: await key(v.asset_id, "").catch(() => null) })))).filter((v) => v.photo_key) } : {}) })));
@@ -103,7 +104,10 @@ export async function brandFilmInput(sb: SupabaseClient, u: string, brand: Brand
   const logo_key = brand.logo_asset_id ? await key(brand.logo_asset_id, "The logo").catch(() => null) : null;
   let one_take: any;
   if (film.format === "one_take" && o.one_take) {
-    const set = o.places.find((p) => p.id === o.one_take!.place_id)?.set;
+    const set0 = o.places.find((p) => p.id === o.one_take!.place_id)?.set;
+    // the real size as the specs say NOW (specs saved after the storyboard was written count too), on a copy
+    const set = set0 ? JSON.parse(JSON.stringify(set0)) : set0;
+    if (set) realSize(set, o.products.map((x) => { const m = sizeMetres(specRows.find((r) => r.id === x.id)?.probe?.specs); return { id: x.id, name: "", facts: "", ...(m ? { size: m } : {}) }; }));
     // the layout as things stand at the end: the same parts and cameras, the people where the director put them last
     const end_people = (Array.isArray(set?.people) ? set.people : []).map((p: any) => { const e = o.one_take!.end_people.find((x) => x.id === String(p?.id)); return e ? { ...p, at: e.at, ...(e.yaw != null ? { yaw: e.yaw } : {}) } : p; });
     one_take = { place_id: o.one_take.place_id, start_camera: o.one_take.start_camera, end_camera: o.one_take.end_camera, end_set: { ...set, people: end_people },
@@ -287,10 +291,23 @@ export function registerAdStudio(app: Express, sbFn: () => SupabaseClient, deps:
     const u = await gate(req, res); if (!u) return;
     try {
       const sb = sbFn(), id = String(req.params.asset ?? "");
-      const a = await sb.from("studio_assets").select("id,probe").eq("id", id).eq("user_id", u).maybeSingle(); if (a.error) throw a.error;
+      const a = await sb.from("studio_assets").select("id,kind,name,object_key,status,probe").eq("id", id).eq("user_id", u).maybeSingle(); if (a.error) throw a.error;
       if (!a.data?.probe?.product) throw new ShortsError("product_unknown", "That product is not in your products.", 404);
-      const specs = cleanSpecs(req.body?.specs ?? {}), probe = { ...(a.data.probe ?? {}) };
-      if (hasSpecs(specs)) probe.specs = { ...specs, at: new Date().toISOString() }; else delete probe.specs;
+      const before: ProductSpecs | null = a.data.probe.specs ?? null, specs = cleanSpecs(req.body?.specs ?? {}), probe = { ...(a.data.probe ?? {}) };
+      if (!hasSpecs(specs)) delete probe.specs;
+      else {
+        let check = before?.check ?? null;
+        // "it really is 1 cm": the person confirms what the check doubted (no new model call)
+        if (req.body?.keep === true && check && !needsCheck(specs, before)) check = { ...check, kept: true };
+        // a check against the product's photo, only when something checkable changed (a model call; never blocks the save)
+        else if (needsCheck(specs, before)) {
+          const dl = a.data.object_key ? await sb.storage.from("studio-uploads").download(a.data.object_key) : null;
+          const mediaType = /\.png$/i.test(a.data.object_key) ? "image/png" : /\.webp$/i.test(a.data.object_key) ? "image/webp" : "image/jpeg";
+          check = dl?.data ? await checkSpecs(d(), u, { bytes: Buffer.from(await dl.data.arrayBuffer()), mediaType }, { name: productOf(a.data).name, category: productOf(a.data).facts.category }, specs)
+            : { at: new Date().toISOString(), issues: [], failed: true };
+        }
+        probe.specs = { ...specs, at: new Date().toISOString(), check };
+      }
       const up = await sb.from("studio_assets").update({ probe, updated_at: new Date().toISOString() }).eq("id", id).eq("user_id", u); if (up.error) throw up.error;
       res.json({ specs: probe.specs ?? null });
     } catch (e) { fail(res, e, "specs"); }

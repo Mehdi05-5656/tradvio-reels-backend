@@ -130,10 +130,10 @@ test("storyboard edits are free: a shot's action or line, the titles; lengths an
 });
 
 // ---------------------------------------------------------------------------------------------------
-function db(o: { film?: any; jobs?: any[]; brand?: any; assets?: any[] } = {}) {
+function db(o: { film?: any; jobs?: any[]; brand?: any; assets?: any[]; specs?: any } = {}) {
   const updates: any[] = [];
   const tables: Record<string, any[]> = { studio_brands: [o.brand ?? brandRow()], studio_brand_films: [o.film].filter(Boolean), studio_jobs: o.jobs ?? [], studio_customers: [{ plan_id: "creator", status: "active" }],
-    studio_assets: [{ id: PROD, object_key: "u1/bottle.png", status: "ready", kind: "image" }, { id: LOGO, object_key: "u1/logo.png", status: "ready", kind: "image" }, { id: FACE, object_key: "u1/face.png", status: "ready", kind: "image" }, ...(o.assets ?? [])] };
+    studio_assets: [{ id: PROD, object_key: "u1/bottle.png", status: "ready", kind: "image", ...(o.specs ? { probe: { specs: o.specs } } : {}) }, { id: LOGO, object_key: "u1/logo.png", status: "ready", kind: "image" }, { id: FACE, object_key: "u1/face.png", status: "ready", kind: "image" }, ...(o.assets ?? [])] };
   const sb: any = { storage: { from: (b: string) => ({ createSignedUrl: async (k: string) => ({ data: { signedUrl: `https://s/${b}/${k}` } }) }) },
     from: (t: string) => { let rows = [...(tables[t] ?? [])]; const q: any = {
       select: () => q, eq: (c: string, v: any) => { if (c.includes("->")) { const [, a, b] = c.split(/->>?/); rows = rows.filter((r) => r.options?.[a]?.[b] === v); } else if (c !== "user_id") rows = rows.filter((r) => r[c] === undefined || r[c] === v); return q; },
@@ -146,6 +146,22 @@ const brandRow = (extra: any = {}) => ({ id: BRAND, user_id: "u1", name: "Norths
   presenters: [{ id: presenter.id, asset_id: FACE, name: presenter.name, cast_id: presenter.id }], voice_id: null, state: "live", created_at: "c", updated_at: "u", ...extra });
 const filmRow = (extra: any = {}) => ({ id: FILM, brand_id: BRAND, user_id: "u1", format: "one_take", title: "The Catch", brief: "b", seconds: 10, aspect: "16:9", tier: "standard", look: "fpv", voice_over: false, music: true, ai_label: false,
   outline: adOutlineFrom(ONE, brief({ format: "one_take", seconds: 10, shape: "16:9", look: "fpv", voice_over: false })), state: "outline", credits_quoted: 151, credits_charged: null, created_at: "c", updated_at: "u", ...extra });
+
+test("specs at film time: the worker's description carries them within its 1,200 characters, most important first, and the layout's product takes the real size (on a copy)", async () => {
+  const specs = { size: { h: 21.5, w: 7.2, unit: "cm" }, inside: "hot coffee, dark brown", opens: "twist cap", label: "NORTHSIDE", never: "shown with a straw", notes: "x ".repeat(700).trim() };
+  const film = filmRow(), before = JSON.stringify(film.outline);
+  const { sb } = db({ film, specs });
+  const f: any = (await quoteBrandFilm(sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: ENV, plan: "starter" as any })).options.brand_film;
+  const look: string = f.products[0].look;
+  assert.ok(look.length <= 1200, `the worker keeps 1,200 characters: ${look.length}`); assert.match(look, /^a matte forest-green steel bottle/); assert.match(look, /real size: 21\.5 cm tall, 7\.2 cm wide; inside, and how it looks when it comes out: hot coffee/);
+  assert.match(look, /never show: shown with a straw/, "the important fields all fit; only the free notes give way");
+  const part = f.one_take.end_set.parts.find((x: any) => /product/i.test(x.label)); assert.deepEqual(part.size, [0.072, 0.215, 0.072]);
+  assert.equal(JSON.stringify(film.outline), before, "the stored storyboard is not changed");
+  // a size the check doubted and the person has not confirmed: not used
+  const { sb: sb2 } = db({ film: filmRow(), specs: { ...specs, check: { at: "t", issues: [{ field: "size", problem: "far off" }] } } });
+  const g: any = (await quoteBrandFilm(sb2, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: ENV, plan: "starter" as any })).options.brand_film;
+  assert.doesNotMatch(g.products[0].look, /real size/); assert.notDeepEqual(g.one_take.end_set.parts.find((x: any) => /product/i.test(x.label)).size, [0.072, 0.215, 0.072]);
+});
 
 test("order: the worker gets the contract (photos, the storyboard, the layout as it stands at the end, the titles); tool kage_motion; priced", async () => {
   const { sb } = db({ film: filmRow() });

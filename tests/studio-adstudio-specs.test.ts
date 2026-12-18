@@ -3,7 +3,7 @@
 // No model, engine or database is called.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cleanSpecs, forgetSheetReads, hasSpecs, readSpecSheet, sizeMetres, specsWords, SPECS_RULE } from "../src/studio-adstudio-specs.js";
+import { checkSpecs, cleanSpecs, forgetSheetReads, forgetSpecChecks, hasSpecs, needsCheck, readSpecSheet, sizeDoubted, sizeMetres, specsWords, SPECS_RULE } from "../src/studio-adstudio-specs.js";
 import { realSize, writeAdFilm, forgetAdBriefs, type AdBrief } from "../src/studio-adstudio.js";
 import { specsOfRow } from "../src/studio-adstudio-routes.js";
 
@@ -60,4 +60,33 @@ test("a brief with specs: the director hears them and the rule to keep them", as
     people: [], products: [{ id: "p1", name: "the can", facts: "drink; colour: pink", specs: specsWords(cleanSpecs(CAN)), size: [0.066, 0.122, 0.066] }] };
   await writeAdFilm({ env: ENV, fetch: (async (_u: string, init: any) => { asked.push(JSON.parse(init.body).messages.at(-1).content); return claude({}); }) as any, log: () => undefined }, "u-specs", brief).catch(() => undefined);
   assert.match(asked[0], /specs: real size: 12\.2 cm tall/); assert.ok(asked[0].includes(SPECS_RULE));
+});
+
+test("most important first, within a budget: whole items are left off from the end, never cut through the middle", () => {
+  const s = cleanSpecs({ ...CAN, colours: "lilac", material: "matte aluminium", notes: "a long note ".repeat(100) });
+  const full = specsWords(s), short = specsWords(s, 200);
+  assert.ok(full.indexOf("real size") < full.indexOf("inside") && full.indexOf("inside") < full.indexOf("how it opens") && full.indexOf("never show") < full.indexOf("colours"));
+  assert.ok(short.length <= 200); assert.match(short, /^real size/); assert.doesNotMatch(short, /also:/); assert.ok(!/; $/.test(short));
+});
+
+test("a doubted size is not used until the person confirms it; a check runs only when something checkable changed", () => {
+  const doubted = { ...cleanSpecs(CAN), check: { at: "t", issues: [{ field: "size" as const, problem: "A can is about 12 cm tall" }] } };
+  assert.equal(sizeDoubted(doubted), true); assert.equal(sizeMetres(doubted), null); assert.doesNotMatch(specsWords(doubted), /real size/);
+  assert.equal(sizeDoubted({ ...doubted, check: { ...doubted.check, kept: true } }), false, "it really is that size: used");
+  assert.equal(needsCheck(cleanSpecs(CAN), cleanSpecs(CAN)), false); assert.equal(needsCheck(cleanSpecs({ ...CAN, never: "other" }), cleanSpecs(CAN)), false, "never-show is not checked against the photo");
+  assert.equal(needsCheck(cleanSpecs({ ...CAN, size: { h: 1, unit: "cm" } }), cleanSpecs(CAN)), true); assert.equal(needsCheck(cleanSpecs({}), null), false);
+  assert.equal(cleanSpecs({ ...CAN, check: { kept: true } } as any).check, undefined, "the person cannot write the check themselves");
+});
+
+test("the check against the photo: a basketball 1 cm across is flagged with a one-tap fix; a failed check never blocks", async () => {
+  forgetSpecChecks();
+  const photo = { bytes: Buffer.from("x"), mediaType: "image/png" };
+  const ball = cleanSpecs({ size: { h: 1, w: 1, unit: "cm" }, label: "SPALDING" });
+  const bodies: any[] = [];
+  const d = { env: ENV, fetch: (async (_u: string, init: any) => { bodies.push(JSON.parse(init.body)); return claude({ issues: [{ field: "size", problem: "A basketball is usually about 24 cm across; you wrote 1 cm.", fix: null, fix_size: { h: 24, w: 24, d: 24, unit: "cm" } }, { field: "bogus", problem: "x", fix: null, fix_size: null }] }); }) as any, log: () => undefined };
+  const c = await checkSpecs(d, "u", photo, { name: "Basketball", category: "sports" }, ball);
+  assert.equal(c.issues.length, 1); assert.equal(c.issues[0].field, "size"); assert.deepEqual(c.issues[0].fix_size, { h: 24, w: 24, d: 24, unit: "cm" }); assert.equal(c.failed, undefined);
+  assert.equal(bodies[0].messages[0].content[0].type, "image"); assert.match(bodies[0].messages[0].content[1].text, /Basketball \(sports\)/);
+  const down = await checkSpecs({ ...d, fetch: (async () => new Response("no", { status: 500 })) as any }, "u2", photo, { name: "Ball" }, ball);
+  assert.equal(down.failed, true); assert.deepEqual(down.issues, []);
 });
