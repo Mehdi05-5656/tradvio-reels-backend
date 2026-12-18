@@ -12,6 +12,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { adFilmCredits, adFilmUsd, adGuided, adGuideOn, adGuideRes, adGuideTakes, adTakeCredits, adTakeUsd, AD_VIEWS, HUSH_SAYS, type AdView, adFormat, adFormatOpen, adLook, adPrices, adShape, adstudioEnabled, adstudioOpen, AD_FORMATS, AD_LIMITS, AD_LOOKS, editAdOutline, screenAdText, words, writeAdFilm,
   type AdBrief, type AdFormat, type AdOutline, type AdShape, type AdTier } from "./studio-adstudio.js";
 import { readAdReference } from "./studio-adstudio-reference.js";
+import { cleanSpecs, hasSpecs, readSpecSheet, sizeMetres, specsWords, type ProductSpecs } from "./studio-adstudio-specs.js";
 import { castById, castFor, publicCast } from "./studio-cast.js";
 import { productOf } from "./studio-products.js";
 import { castAsset } from "./studio-shop-reference.js";
@@ -67,6 +68,12 @@ export function factsLine(row: any): string {
   const f = productOf(row).facts as any;
   return [f.category, f.colour ? `colour: ${f.colour}` : "", f.label_text ? `label reads: ${f.label_text}` : "", f.line, f.use ? `use: ${f.use}` : ""].map((x) => words(x, 160)).filter(Boolean).join("; ") || "no facts read yet";
 }
+/** A product's specs for the director's brief: as facts, and its real size in metres for the layout. */
+export function specsOfRow(row: any): { specs?: string; size?: [number, number, number] } {
+  const sp = row?.probe?.specs; if (!sp || !hasSpecs(sp)) return {};
+  const words = specsWords(sp), size = sizeMetres(sp);
+  return { ...(words ? { specs: words } : {}), ...(size ? { size } : {}) };
+}
 /** The narrator's voice: the first presenter's own (each Cast member has one fixed voice), else the brand's, else the house voice. */
 export const narratorOf = (brand: BrandRow, env: Env): string | null =>
   castById(brand.presenters[0]?.cast_id)?.voice.id ?? brand.voice_id ?? (words(env.STUDIO_ADSTUDIO_VOICE_ID, 80) || null);
@@ -86,7 +93,9 @@ export async function brandFilmInput(sb: SupabaseClient, u: string, brand: Brand
   const key = async (assetId: string, what: string) => { const a = await sb.from("studio_assets").select("object_key,status").eq("id", assetId).eq("user_id", u).maybeSingle();
     if (a.error) throw a.error; if (!a.data?.object_key || a.data.status !== "ready") throw new ShortsError("brand_picture_gone", `${what} is missing from your library. Add it to the brand again.`, 400); return a.data.object_key as string; };
   const cast = await Promise.all(brand.presenters.filter((p) => usedPeople.has(p.id)).map(async (p) => ({ id: p.id, name: p.name, describe: castById(p.cast_id)?.look ?? p.name, photo_key: await key(p.asset_id, `${p.name}'s picture`) })));
-  const products = await Promise.all(brand.products.filter((p) => usedProducts.has(p.asset_id)).map(async (p) => ({ id: p.asset_id, name: p.name, look: o.products.find((x) => x.id === p.asset_id)?.look ?? p.name, photo_key: await key(p.asset_id, `The photo of ${p.name}`),
+  const specRows = usedProducts.size ? ((((await sb.from("studio_assets").select("id,probe").eq("user_id", u).in("id", [...usedProducts])).data) ?? []) as any[]) : [];
+  const lookOf = (id: string, look: string) => { const w = specsWords(specRows.find((r) => r.id === id)?.probe?.specs); return w ? `${look} The maker's specifications, to keep exactly: ${w}.` : look; };
+  const products = await Promise.all(brand.products.filter((p) => usedProducts.has(p.asset_id)).map(async (p) => ({ id: p.asset_id, name: p.name, look: lookOf(p.asset_id, o.products.find((x) => x.id === p.asset_id)?.look ?? p.name), photo_key: await key(p.asset_id, `The photo of ${p.name}`),
     // (a side whose photo is gone is left out: the film is made from what there is)
     ...(p.views?.length ? { views: (await Promise.all(p.views.map(async (v) => ({ view: v.view, photo_key: await key(v.asset_id, "").catch(() => null) })))).filter((v) => v.photo_key) } : {}) })));
   if ([...usedProducts].some((id) => !products.some((p) => p.id === id))) throw new ShortsError("brand_picture_gone", "A product in this storyboard is no longer in the brand. Write the storyboard again.", 400);
@@ -187,10 +196,11 @@ export async function brandFilmsOf(sb: SupabaseClient, u: string, brand: BrandRo
 /** A brand as the page gets it: its pictures signed for two hours, its films. */
 export async function viewBrand(sb: SupabaseClient, u: string, brand: BrandRow) {
   const ids = [brand.logo_asset_id, ...brand.products.flatMap((p) => [p.asset_id, ...(p.views ?? []).map((v) => v.asset_id)]), ...brand.presenters.map((p) => p.asset_id)].filter(Boolean) as string[];
-  const assets = ids.length ? (((await sb.from("studio_assets").select("id,object_key,status").eq("user_id", u).in("id", ids)).data ?? []) as any[]) : [];
+  const assets = ids.length ? (((await sb.from("studio_assets").select("id,object_key,status,probe").eq("user_id", u).in("id", ids)).data ?? []) as any[]) : [];
+  const specsOf = (id: string): ProductSpecs | null => { const v = assets.find((x) => x.id === id)?.probe?.specs; return v && hasSpecs(v) ? v : null; };
   const pic = async (id?: string | null) => { const a = assets.find((x) => x.id === id); return a?.object_key && a.status === "ready" ? (await sb.storage.from("studio-uploads").createSignedUrl(a.object_key, 7200)).data?.signedUrl ?? null : null; };
   return { id: brand.id, name: brand.name, line: brand.line ?? "", colors: brand.colors, logo: brand.logo_asset_id ? { asset_id: brand.logo_asset_id, url: await pic(brand.logo_asset_id) } : null,
-    products: await Promise.all(brand.products.map(async (p) => ({ ...p, url: await pic(p.asset_id), views: await Promise.all((p.views ?? []).map(async (v) => ({ ...v, url: await pic(v.asset_id) }))) }))), presenters: await Promise.all(brand.presenters.map(async (p) => ({ id: p.id, name: p.name, cast_id: p.cast_id, url: await pic(p.asset_id) }))),
+    products: await Promise.all(brand.products.map(async (p) => ({ ...p, url: await pic(p.asset_id), specs: specsOf(p.asset_id), views: await Promise.all((p.views ?? []).map(async (v) => ({ ...v, url: await pic(v.asset_id) }))) }))), presenters: await Promise.all(brand.presenters.map(async (p) => ({ id: p.id, name: p.name, cast_id: p.cast_id, url: await pic(p.asset_id) }))),
     created_at: brand.created_at, films: await brandFilmsOf(sb, u, brand) };
 }
 export function adstudioConfig(floor: number, o: { admin: boolean; env: Env }) {
@@ -272,6 +282,25 @@ export function registerAdStudio(app: Express, sbFn: () => SupabaseClient, deps:
       res.status(201).json({ brand: await viewBrand(sb, u, await save(sb, u, brand.id, { products: [...brand.products, { asset_id: row.id, name: words(productOf(row).name, 80) || "the product" }] })) });
     } catch (e) { fail(res, e, "product"); }
   });
+  // a product's specifications (owner, Dec 17 2026): kept on the product itself, so every brand and film of it uses them
+  app.put("/api/studio/adstudio/products/:asset/specs", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try {
+      const sb = sbFn(), id = String(req.params.asset ?? "");
+      const a = await sb.from("studio_assets").select("id,probe").eq("id", id).eq("user_id", u).maybeSingle(); if (a.error) throw a.error;
+      if (!a.data?.probe?.product) throw new ShortsError("product_unknown", "That product is not in your products.", 404);
+      const specs = cleanSpecs(req.body?.specs ?? {}), probe = { ...(a.data.probe ?? {}) };
+      if (hasSpecs(specs)) probe.specs = { ...specs, at: new Date().toISOString() }; else delete probe.specs;
+      const up = await sb.from("studio_assets").update({ probe, updated_at: new Date().toISOString() }).eq("id", id).eq("user_id", u); if (up.error) throw up.error;
+      res.json({ specs: probe.specs ?? null });
+    } catch (e) { fail(res, e, "specs"); }
+  });
+  // a spec sheet, label or product page (a PDF or a picture) read into specs for the person to check before saving
+  app.post("/api/studio/adstudio/products/specs/read", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try { res.json({ specs: await readSpecSheet(d(), u, { type: req.body?.type, data: req.body?.data }) }); }
+    catch (e) { fail(res, e, "spec sheet"); }
+  });
   // another photographed side of a product (its back, its side, from above, a close-up): any library picture of yours
   app.post("/api/studio/adstudio/brands/:id/products/:asset/views", async (req: any, res: any) => {
     const u = await gate(req, res); if (!u) return;
@@ -331,7 +360,7 @@ export function registerAdStudio(app: Express, sbFn: () => SupabaseClient, deps:
       const voice_over = b.voice_over === true && !!narratorOf(brand, env);
       const brief: AdBrief = { ...(adGuided(f.id, tier, env) ? { guided: true } : {}), format: f.id, seconds, shape: adShape(b.shape), look: adLook(b.look).id, voice_over, brand: { name: brand.name, line: brand.line ?? "" }, idea,
         people: brand.presenters.map((x) => ({ id: x.id, name: x.name, describe: castById(x.cast_id)?.look ?? x.name })),
-        products: products.map((x) => ({ id: x.asset_id, name: x.name, facts: factsLine(rows.find((r) => r.id === x.asset_id) ?? { id: x.asset_id, name: x.name }), ...(x.views?.length ? { sides: x.views.map((v) => v.view) } : {}) })) };
+        products: products.map((x) => ({ id: x.asset_id, name: x.name, facts: factsLine(rows.find((r) => r.id === x.asset_id) ?? { id: x.asset_id, name: x.name }), ...specsOfRow(rows.find((r) => r.id === x.asset_id)), ...(x.views?.length ? { sides: x.views.map((v) => v.view) } : {}) })) };
       // an ad to film it like (owner, Dec 17 2026): read once, before the director (a refusal here costs the person nothing)
       if (b.reference_asset_id) brief.reference = await readAdReference(sb, d(), u, b.reference_asset_id);
       const outline = await writeAdFilm(d(), u, brief);

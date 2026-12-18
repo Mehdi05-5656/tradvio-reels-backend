@@ -10,6 +10,7 @@ import { askDirector } from "./studio-anime-director.js";
 import { PART_KINDS, SET_SCHEMA, setOk } from "./studio-anime-art.js";
 import { askModel, ShortsError, type ShortsDeps } from "./studio-shorts.js";
 import { referenceWords, type AdReference } from "./studio-adstudio-reference.js";
+import { SPECS_RULE } from "./studio-adstudio-specs.js";
 import { creditsForCost } from "./studio-pricing.js";
 
 type Env = Record<string, string | undefined>;
@@ -227,7 +228,8 @@ export type AdOutline = { title: string; logline: string; plot: { hook: string; 
 export type AdPerson = { id: string; name: string; describe: string };
 export const AD_VIEWS = ["back", "side", "top", "detail"] as const;
 export type AdView = (typeof AD_VIEWS)[number];
-export type AdProduct = { id: string; name: string; facts: string; /** the sides there is a photo of, besides the front */ sides?: AdView[] };
+export type AdProduct = { id: string; name: string; facts: string; /** the sides there is a photo of, besides the front */ sides?: AdView[];
+  /** the maker's specifications as facts, and its real size in metres [width, height, depth] (studio-adstudio-specs.ts) */ specs?: string; size?: [number, number, number] };
 export type AdCam = { pos: [number, number, number]; look: [number, number, number]; fov: number };
 /** The scene imagined before the beats (owner, Dec 17 2026: from a one-line idea the director decides the exact spot
  *  from its clues, makes the world alive and as loud as it is meant to be, keeps the acting the way a real person in
@@ -454,6 +456,8 @@ export function adOutlineFrom(out: any, b: AdBrief, o: { /** on these two points
     const cams: any[] = place.set.cameras, start = cams.find((c) => String(c?.id).toLowerCase() === "start"), end = cams.find((c) => String(c?.id).toLowerCase() === "end");
     if (!start || !end) throw new Error('the layout needs two cameras with the ids "start" and "end"');
     if (!place.set.parts.some((p: any) => /product/i.test(String(p?.label)))) throw new Error('one part of the layout must be the product, labelled "product"');
+    // the maker's real size (its specs), not the director's guess: the camera's distances are planned against it
+    realSize(place.set, b.products);
     const end_people = (Array.isArray(out?.one_take?.end_people) ? out.one_take.end_people : []).filter((p: any) => people.has(String(p?.id)) && Array.isArray(p.at) && p.at.length >= 2 && p.at.slice(0, 2).every((v: any) => Number.isFinite(Number(v))))
       .map((p: any) => ({ id: String(p.id), at: [Number(p.at[0]), Number(p.at[1])] as [number, number], ...(Number.isFinite(Number(p.yaw)) ? { yaw: Number(p.yaw) } : {}) }));
     // the product is in the first frame: the director is asked once more, then the person is told beside the storyboard
@@ -527,6 +531,12 @@ export const adReadNotes = (r: Omit<AdRead, "rewritten">) => [
 
 const asked = new Map<string, number[]>();
 export function forgetAdBriefs() { asked.clear(); }
+/** The layout's product parts take the products' real sizes (width, height, depth in metres), in the order they come;
+ *  a part's position is its base, so it stays standing where the director put it. */
+export function realSize(set: any, products: readonly AdProduct[]) {
+  const parts = (Array.isArray(set?.parts) ? set.parts : []).filter((p: any) => /product/i.test(String(p?.label)));
+  products.forEach((p, i) => { if (p.size && parts[i]) parts[i].size = [...p.size]; });
+}
 /** Which sides of a product there is a photo of, in words for the director (guided films). */
 export const adSidesWords = (sides: readonly AdView[] = []) => `photographed from: the front${sides.map((v) => (v === "top" ? ", above" : v === "detail" ? "" : `, the ${v}`)).join("")}${sides.some((v) => v !== "detail") ? "" : " only"}`;
 /** The storyboard for a brief: written by the director (asked again once when its answer is not usable), read cold,
@@ -537,7 +547,8 @@ export async function writeAdFilm(d: ShortsDeps, u: string, b: AdBrief, now = Da
   if (recent.length >= AD_LIMITS.per_hour) throw new ShortsError("brand_many", "That is a lot of storyboards for one hour. Try again a little later.", 429);
   asked.set(u, [...recent, now]);
   const user = [`The brand: ${b.brand.name}${b.brand.line ? `. Its line: "${b.brand.line}"` : ""}.`,
-    b.products.length ? `The product${b.products.length > 1 ? "s" : ""}: ${b.products.map((p) => `id "${p.id}", ${p.name}: ${p.facts}${b.guided ? `; ${adSidesWords(p.sides)}` : ""}`).join(" | ")}.` : "There is no product to hold: the film is about the brand.",
+    b.products.length ? `The product${b.products.length > 1 ? "s" : ""}: ${b.products.map((p) => `id "${p.id}", ${p.name}: ${p.facts}${b.guided ? `; ${adSidesWords(p.sides)}` : ""}${p.specs ? `; specs: ${p.specs}` : ""}`).join(" | ")}.` : "There is no product to hold: the film is about the brand.",
+    b.products.some((p) => p.specs) ? SPECS_RULE : "",
     b.people.length ? `The people you may use: ${b.people.map((p) => `id "${p.id}", ${p.name}: ${p.describe}`).join(" | ")}.` : "No presenter was chosen: use hands and the product only, or nobody.",
     `What the person wants: ${b.idea}`, b.reference ? referenceWords(b.reference) : ""].filter(Boolean).join("\n");
   const ask = async (extra: string): Promise<AdOutline | null> => {
