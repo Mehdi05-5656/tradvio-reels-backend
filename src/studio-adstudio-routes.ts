@@ -13,7 +13,7 @@ import { adFilmCredits, adFilmUsd, adGuided, adGuideOn, adGuideRes, adGuideTakes
   realSize, type AdBrief, type AdFormat, type AdOutline, type AdShape, type AdTier } from "./studio-adstudio.js";
 import { readAdReference } from "./studio-adstudio-reference.js";
 import { checkSpecs, cleanSpecs, hasSpecs, needsCheck, readSpecSheet, sizeMetres, specsWords, SPEC_LIMITS, type ProductSpecs } from "./studio-adstudio-specs.js";
-import { castById, castFor, publicCast } from "./studio-cast.js";
+import { castById, ONE_TAKE_CAST, publicCast } from "./studio-cast.js";
 import { productOf } from "./studio-products.js";
 import { castAsset } from "./studio-shop-reference.js";
 import { ShortsError, type ShortsDeps } from "./studio-shorts.js";
@@ -209,7 +209,8 @@ export async function viewBrand(sb: SupabaseClient, u: string, brand: BrandRow) 
 }
 export function adstudioConfig(floor: number, o: { admin: boolean; env: Env }) {
   return { formats: AD_FORMATS.map((f) => ({ ...f, soon: !adFormatOpen(f.id, o.env) })), looks: AD_LOOKS, shapes: ["9:16", "16:9"], prices: adPrices(floor, { guide: adGuideRes(o.env), takes: adGuideTakes(o.env) }), guide: adGuideOn(o.env), ...(adGuideOn(o.env) ? { takes: adGuideTakes(o.env), take_credits: { 10: adTakeCredits(10, floor), 15: adTakeCredits(15, floor) } } : {}), views: [...AD_VIEWS], /** how a film's sound change is said to the person, by its kind */ hush_says: HUSH_SAYS, limits: { ...BRAND_LIMITS, idea_min: AD_LIMITS.idea_min, idea_max: AD_LIMITS.idea_max, action: AD_LIMITS.action, open: AD_LIMITS.open, end_line: AD_LIMITS.end_line },
-    cast: castFor({ admin: o.admin }).map(publicCast), voice: !!words(o.env.STUDIO_ADSTUDIO_VOICE_ID, 80),
+    // One Take's own models (studio-cast.ts ONE_TAKE_CAST); a brand's earlier presenter from the shared cast still works
+    cast: ONE_TAKE_CAST.filter((c) => o.admin || !!c.image).map(publicCast), voice: !!words(o.env.STUDIO_ADSTUDIO_VOICE_ID, 80),
     more: [{ id: "productads", name: "Caught on camera", line: "A problem, your product, the fix: 15-second story ads." }, { id: "kage", name: "Motion promo", line: "Type and graphics, written as code." }] };
 }
 
