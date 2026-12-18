@@ -11,6 +11,7 @@ import type { Express } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { adFilmCredits, adFilmUsd, adGuided, adGuideOn, adGuideRes, adGuideTakes, adTakeCredits, adTakeUsd, AD_VIEWS, HUSH_SAYS, type AdView, adFormat, adFormatOpen, adLook, adPrices, adShape, adstudioEnabled, adstudioOpen, AD_FORMATS, AD_LIMITS, AD_LOOKS, editAdOutline, screenAdText, words, writeAdFilm,
   type AdBrief, type AdFormat, type AdOutline, type AdShape, type AdTier } from "./studio-adstudio.js";
+import { readAdReference } from "./studio-adstudio-reference.js";
 import { castById, castFor, publicCast } from "./studio-cast.js";
 import { productOf } from "./studio-products.js";
 import { castAsset } from "./studio-shop-reference.js";
@@ -331,6 +332,8 @@ export function registerAdStudio(app: Express, sbFn: () => SupabaseClient, deps:
       const brief: AdBrief = { ...(adGuided(f.id, tier, env) ? { guided: true } : {}), format: f.id, seconds, shape: adShape(b.shape), look: adLook(b.look).id, voice_over, brand: { name: brand.name, line: brand.line ?? "" }, idea,
         people: brand.presenters.map((x) => ({ id: x.id, name: x.name, describe: castById(x.cast_id)?.look ?? x.name })),
         products: products.map((x) => ({ id: x.asset_id, name: x.name, facts: factsLine(rows.find((r) => r.id === x.asset_id) ?? { id: x.asset_id, name: x.name }), ...(x.views?.length ? { sides: x.views.map((v) => v.view) } : {}) })) };
+      // an ad to film it like (owner, Dec 17 2026): read once, before the director (a refusal here costs the person nothing)
+      if (b.reference_asset_id) brief.reference = await readAdReference(sb, d(), u, b.reference_asset_id);
       const outline = await writeAdFilm(d(), u, brief);
       const ins = await sb.from("studio_brand_films").insert({ brand_id: brand.id, user_id: u, format: f.id, title: outline.title, brief: idea, seconds, aspect: brief.shape, tier, look: brief.look, voice_over, music: b.music !== false, ai_label: b.ai_label === true,
         outline, state: "outline", credits_quoted: adFilmCredits(f.id, tier, seconds, await floor(), { guide: brief.guided ? adGuideRes(env) : null, takes: brief.guided ? adGuideTakes(env) : 1 }) }).select("id").single(); if (ins.error) throw ins.error;

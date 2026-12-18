@@ -9,6 +9,7 @@
 import { askDirector } from "./studio-anime-director.js";
 import { PART_KINDS, SET_SCHEMA, setOk } from "./studio-anime-art.js";
 import { askModel, ShortsError, type ShortsDeps } from "./studio-shorts.js";
+import { referenceWords, type AdReference } from "./studio-adstudio-reference.js";
 import { creditsForCost } from "./studio-pricing.js";
 
 type Env = Record<string, string | undefined>;
@@ -221,7 +222,8 @@ export type AdPlace = { id: string; name: string; describe: string; set?: any };
 export type AdRead = { score: number; clear: boolean; product_shown: boolean; payoff_shown: boolean; sells: string; confusing: string[]; rewritten: boolean };
 export type AdOutline = { title: string; logline: string; plot: { hook: string; build: string; turn: string; payoff: string }; products: Array<{ id: string; look: string }>; places: AdPlace[]; scenes: AdScene[]; seconds: number;
   one_take?: { place_id: string; start_camera: string; end_camera: string; end_people: Array<{ id: string; at: [number, number]; yaw?: number }>; /** the guided route: where the camera and the people are when each beat ends */ path?: AdPathKey[]; /** the guided route: the scene as the director imagined it before writing the beats */ direction?: AdDirection };
-  titles: { open: string; end_line: string; /** the person asked for text on the film (owner, Dec 17 2026: no text on screen unless the user wants it); off unless true */ show?: boolean }; notes: string[]; read?: AdRead };
+  titles: { open: string; end_line: string; /** the person asked for text on the film (owner, Dec 17 2026: no text on screen unless the user wants it); off unless true */ show?: boolean }; notes: string[]; read?: AdRead;
+  /** the ad the person gave to film it like (its file and what was read from it) */ reference?: { asset_id: string; kind: "video" | "image"; summary: string } };
 export type AdPerson = { id: string; name: string; describe: string };
 export const AD_VIEWS = ["back", "side", "top", "detail"] as const;
 export type AdView = (typeof AD_VIEWS)[number];
@@ -236,7 +238,8 @@ export type AdDirection = { /** who the film follows: the product alone until a 
 export const AD_HUSH_KINDS = ["headphones", "door", "underwater", "other"] as const;
 export type AdHushKind = (typeof AD_HUSH_KINDS)[number];
 export type AdPathKey = { camera: AdCam; people: Array<{ id: string; at: [number, number]; yaw?: number }> };
-export type AdBrief = { /** a Best one-take while the guided route is on: planned as a camera path (adGuided) */ guided?: boolean; format: AdFormat; seconds: number; shape: AdShape; look: string; voice_over: boolean; brand: { name: string; line: string }; people: AdPerson[]; products: AdProduct[]; idea: string };
+export type AdBrief = { /** a Best one-take while the guided route is on: planned as a camera path (adGuided) */ guided?: boolean; format: AdFormat; seconds: number; shape: AdShape; look: string; voice_over: boolean; brand: { name: string; line: string }; people: AdPerson[]; products: AdProduct[]; idea: string;
+  /** an ad the person dropped in to film ours like (their own or a competitor's), as read by studio-adstudio-reference.ts */ reference?: AdReference & { asset_id: string } };
 export const AD_LIMITS = { look: 600, idea_min: 8, /** owner, Dec 17 2026: people can write a lot (a whole page of detail) */ idea_max: 4000, per_hour: 12, shot: [1, 15] as [number, number], tolerance: 0.08, /** a shot's action, as the director writes it and as a person may rewrite it (was 500 and 400: live, Dec 16 2026, the director's shot was 476 and its edit box stopped at 400) */ action: 500, wps: 2.6, title: 80, open: 40, end_line: 60 };
 
 const RULES = (format: AdFormat) => [
@@ -536,7 +539,7 @@ export async function writeAdFilm(d: ShortsDeps, u: string, b: AdBrief, now = Da
   const user = [`The brand: ${b.brand.name}${b.brand.line ? `. Its line: "${b.brand.line}"` : ""}.`,
     b.products.length ? `The product${b.products.length > 1 ? "s" : ""}: ${b.products.map((p) => `id "${p.id}", ${p.name}: ${p.facts}${b.guided ? `; ${adSidesWords(p.sides)}` : ""}`).join(" | ")}.` : "There is no product to hold: the film is about the brand.",
     b.people.length ? `The people you may use: ${b.people.map((p) => `id "${p.id}", ${p.name}: ${p.describe}`).join(" | ")}.` : "No presenter was chosen: use hands and the product only, or nobody.",
-    `What the person wants: ${b.idea}`].join("\n");
+    `What the person wants: ${b.idea}`, b.reference ? referenceWords(b.reference) : ""].filter(Boolean).join("\n");
   const ask = async (extra: string): Promise<AdOutline | null> => {
     let why = "";
     for (let n = 0; n < 2; n++) {
@@ -553,7 +556,8 @@ export async function writeAdFilm(d: ShortsDeps, u: string, b: AdBrief, now = Da
     if (again && second && second.score >= first.score) outline = { ...again, read: { ...second, rewritten: true } };
     else outline = { ...outline, read: { ...first, rewritten: false } };
   } else if (first) outline = { ...outline, read: { ...first, rewritten: false } };
-  return outline;
+  // what the film was asked to look like, shown to the person under their storyboard
+  return b.reference ? { ...outline, reference: { asset_id: b.reference.asset_id, kind: b.reference.kind, summary: b.reference.summary } } : outline;
 }
 
 /** A storyboard changed by the person before making (free): a shot's action or narration, the titles, the film's title.
