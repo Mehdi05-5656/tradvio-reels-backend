@@ -97,3 +97,32 @@ test("lab routes: 404 for anyone but the admin; priced, capped, booked as source
     assert.equal(st.state, "done"); assert.equal(st.result.video.url, "https://v3.fal.media/files/x.mp4");
   } finally { srv.close(); resetCostsForTests(); }
 });
+
+test("lab budget: two calls sent at once cannot both slip under the cap (each cost is written before the next check)", async () => {
+  clearAdminCacheForTests(); resetCostsForTests();
+  const booked: any[] = [];
+  const sb = {
+    auth: { admin: { getUserById: async (id: string) => ({ data: { user: users[id] ?? null } }) } },
+    from: (_t: string) => ({
+      select: () => ({
+        eq: () => ({ limit: async () => ({ data: [{ usd: 28.47 }, ...booked.map((r) => ({ usd: r.usd }))], error: null }) }),
+        not: () => ({ limit: async () => ({ data: [], error: null }) }),
+        in: () => ({ limit: async () => ({ data: [], error: null }) }),
+      }),
+      insert: async (rows: any[]) => { await new Promise((z) => setTimeout(z, 20)); booked.push(...rows); return { error: null }; },
+    }),
+  } as any;
+  initCosts(() => sb);
+  let n = 0;
+  const f = (async () => ({ status: 200, text: async () => JSON.stringify({ request_id: `r${++n}` }) })) as any;
+  const app = express(); app.use(express.json());
+  app.use((req, _res, next) => { (req as any).auth = { user_id: ME, email: "support@clone8.io" }; next(); });
+  registerLab(app, () => sb, { env: { FAL_KEY: "k", STUDIO_LAB: "on" }, fetch: f });
+  const srv = app.listen(0); const port = (srv.address() as any).port;
+  const body = JSON.stringify({ endpoint: "fal-ai/sam-3/video", units: { frames: 241 }, input: { video_url: "https://x.supabase.co/a.mp4" } });
+  try {
+    const both = await Promise.all([1, 2].map(() => fetch(`http://127.0.0.1:${port}/api/studio/admin/lab/fal`, { method: "POST", headers: { "Content-Type": "application/json" }, body })));
+    assert.deepEqual(both.map((r) => r.status).sort(), [200, 402], "28.47 + 0.08 fits, a second 0.08 does not");
+    assert.equal(n, 1, "only one request reached the host");
+  } finally { srv.close(); resetCostsForTests(); }
+});

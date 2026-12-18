@@ -9,7 +9,7 @@ import type { Express } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isStudioAdmin, adminEmails } from "./studio-admin-auth.js";
 import { FAL_QUEUE, falEnabled, falPoll, falSubmit } from "./studio-fal.js";
-import { recordCost } from "./studio-costs.js";
+import { recordCost, flushCosts } from "./studio-costs.js";
 import type { AnchorMode } from "./studio-longpath.js";
 
 type Env = Record<string, string | undefined>;
@@ -88,6 +88,13 @@ export async function labAnchorFor(sb: SupabaseClient, job: { user_id?: string |
   } catch { return null; }
 }
 
+let labQueue: Promise<unknown> = Promise.resolve();
+function labSerial<T>(fn: () => Promise<T>): Promise<T> {
+  const run = labQueue.then(fn, fn);
+  labQueue = run.catch(() => undefined);
+  return run;
+}
+
 export function registerLab(app: Express, sbFn: () => SupabaseClient, deps: { env?: Env; fetch?: Fetch } = {}) {
   const env = deps.env ?? process.env, f = deps.fetch ?? fetch;
   app.post("/api/studio/admin/lab/fal", async (req, res) => {
@@ -102,11 +109,18 @@ export function registerLab(app: Express, sbFn: () => SupabaseClient, deps: { en
       if (usd > LAB_CALL_CAP_USD) return res.status(400).json({ error: "over_call_cap", usd, cap: LAB_CALL_CAP_USD });
       const input = cleanInput(req.body?.input);
       if (!input) return res.status(400).json({ error: "input" });
+      // one submission at a time, and its cost written before the next one is checked: the ledger is buffered for a few
+      // seconds, so calls sent back to back used to see a total that lagged (Dec 17 2026: a batch of 9 read $3.62 of a
+      // real $5.97). The web service runs one instance, so an in-process queue is enough.
+      const out = await labSerial(async () => {
       const spent = await labSpent(sb), cap = labTotalCap(env);
-      if (spent + usd > cap + 1e-9) return res.status(402).json({ error: "over_lab_cap", spent, usd, cap });
+      if (spent + usd > cap + 1e-9) return { status: 402, body: { error: "over_lab_cap", spent, usd, cap } };
       const sub = await falSubmit(f, env, endpoint, input);
       recordCost({ provider: "fal", product: endpoint, source: "lab", tool: "lab", user_id: (req as any).auth?.user_id ?? null, units: Object.fromEntries(Object.entries(units).filter(([, v]) => Number.isFinite(Number(v))).map(([k, v]) => [k, Number(v)])), usd, basis: endpoint.endsWith("-rle") ? "estimated" : "list", note: String(req.body?.note ?? LAB_MODELS[endpoint].what).slice(0, 300), ref: sub.request_id });
-      res.json({ ...sub, usd, spent: spent + usd, cap });
+      await flushCosts();
+      return { status: 200, body: { ...sub, usd, spent: spent + usd, cap } };
+      });
+      res.status(out.status).json(out.body);
     } catch (e: any) { console.log(`[lab] submit: ${String(e?.message ?? e).slice(0, 200)}`); res.status(502).json({ error: "lab_failed", detail: String(e?.message ?? e).slice(0, 300) }); }
   });
   app.post("/api/studio/admin/lab/fal/status", async (req, res) => {
