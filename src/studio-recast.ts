@@ -20,6 +20,7 @@ import { trendById, trendClipUrl } from "./studio-trends.js";
 import { trendjackKeep, trendjackShots, trendjackSwapOptions } from "./studio-trendjack.js";
 import { keepOriginalShots, type KeepRange, type KeepSegment, type RedoClip } from "./studio-keep-shots.js";
 import { checkShots, checkClip, MISS_BELOW, MAX_REDO_SHOTS, type ShotCheck, type WhoShot } from "./studio-shot-check.js";
+import { labAnchorFor } from "./studio-lab.js";
 import { MAX_SECONDS, PIECE_SECONDS, MIN_SECONDS, JOIN_OVERLAP, MAX_SHOT_PIECES, ANCHOR_SECONDS, planPieces, refineJoins, shotPieces, planLongPath, planAnchor, anchorMode, lightPieceMax } from "./studio-longpath.js";
 import { claimJob } from "./studio-leases.js";
 import { cancelFal, directWhoClear, renderPad, RECASTPRO_SEND_MAX, isCopyrightRefusal, pollRecastPro, needsUpscale, recastProBody, recastProPlan, submitRecastPro, submitUpscale, swapFalDirect, type FalReq } from "./studio-swap-fal.js";
@@ -707,7 +708,7 @@ export async function runRecastJob(sb: SupabaseClient, deps: RecastDeps, job: Jo
         // 4 s render of the longest piece's middle, so every piece is sent at once and the job takes about as long as its
         // longest piece. Off with STUDIO_RECAST_ANCHOR=off, and never with several people (each reference is one person).
         // the anchor comes from a part that is rendered (a kept part has no render to take a still from)
-        const anchor0 = renderIdx.length > 1 && !cast ? planAnchor(renderIdx.map((i) => pieces[i]), anchorMode(deps.env)) : null;
+        const anchor0 = renderIdx.length > 1 && !cast ? planAnchor(renderIdx.map((i) => pieces[i]), (await labAnchorFor(sb, job, deps.env ?? process.env)) ?? anchorMode(deps.env)) : null;
         const anchor = anchor0 && anchor0.piece != null ? { piece: renderIdx[anchor0.piece] } : anchor0;
         let anchorKey: string | null = job.progress?.anchor_key ?? null;
         if (anchor && !anchorKey) {

@@ -1533,6 +1533,9 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       const sb = sbFn();
       const owner = await isStudioAdmin(req, sb, env);
       const q = await quoteFor(sb, u, req.body, { owner });
+      // the swap lab's anchor choice (src/studio-lab.ts): kept only on an admin's own Swap/Recast; the run checks again
+      const labAnchor = String(req.body?.options?.lab_anchor ?? "");
+      if (owner && (q.tool === "swap" || q.tool === "recast") && ["off", "longest", "short"].includes(labAnchor)) (q.options as any).lab_anchor = labAnchor;
       const asset = q.tool === "instrument" || q.tool === "captions" ? null : await loadAsset(sb, u, req.body?.asset_id);
       const tools = toolsEnabled(env);
       // Films before they open: the owner's own test films go through on the switch alone
