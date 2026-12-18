@@ -32,8 +32,31 @@ export const LAB_MODELS: Record<string, { what: string; price: (u: LabUnits) => 
   "bytedance/seedream/v5.5/edit": { what: "Seedream 5.5 edit (anchor still)", price: (u) => Math.max(1, Number(u.images) || 1) * 0.03 },
 };
 export const LAB_CALL_CAP_USD = 3;
-/** The owner's experiment budget, Dec 17 2026: $40 in all (masking $25, anchor $12, upscaler $3). */
-export const labTotalCap = (env: Env = process.env) => { const v = Number(env.STUDIO_LAB_CAP_USD); return Number.isFinite(v) && v >= 0 && env.STUDIO_LAB_CAP_USD !== undefined && env.STUDIO_LAB_CAP_USD !== "" ? v : 40; };
+/** The owner's experiment budget for swap round 5 (Dec 17 2026): $40 for the whole round, cumulative. $11.40 was spent
+ *  before the lab existed (6 synthetic clips $5.04, 5 baseline swaps $6.36, in studio_costs), so the lab may spend what
+ *  is left: $28.60. STUDIO_LAB_CAP_USD overrides it. */
+export const LAB_ROUND_CAP_USD = 28.6;
+export const labTotalCap = (env: Env = process.env) => { const raw = env.STUDIO_LAB_CAP_USD, v = Number(raw); return raw !== undefined && raw !== "" && Number.isFinite(v) && v >= 0 ? v : LAB_ROUND_CAP_USD; };
+/** The lab's own switch, independent of every other feature: off unless STUDIO_LAB=on. Off, its routes answer 404 and
+ *  the anchor choice is ignored. */
+export const labEnabled = (env: Env = process.env) => String(env.STUDIO_LAB ?? "").trim().toLowerCase() === "on";
+
+/** What the lab has spent: its own calls (studio_costs source "lab") plus every cost of a job that carried the lab's
+ *  anchor choice (those render through the product, so their costs are booked under the job). */
+export async function labSpent(sb: SupabaseClient): Promise<number> {
+  const own = await sb.from("studio_costs").select("usd").eq("source", "lab").limit(5000);
+  if (own.error) throw own.error;
+  let usd = (own.data ?? []).reduce((a: number, x: any) => a + (Number(x.usd) || 0), 0);
+  const jobs = await (sb.from("studio_jobs").select("id") as any).not("options->>lab_anchor", "is", null).limit(500);
+  if (jobs.error) throw jobs.error;
+  const ids = (jobs.data ?? []).map((j: any) => j.id);
+  if (ids.length) {
+    const c = await sb.from("studio_costs").select("usd").in("job_id", ids).limit(5000);
+    if (c.error) throw c.error;
+    usd += (c.data ?? []).reduce((a: number, x: any) => a + (Number(x.usd) || 0), 0);
+  }
+  return Math.round(usd * 1e6) / 1e6;
+}
 
 export function labPrice(endpoint: string, units: LabUnits): number | null {
   const m = LAB_MODELS[endpoint];
@@ -56,7 +79,7 @@ export function cleanInput(input: any): Record<string, any> | null {
 export async function labAnchorFor(sb: SupabaseClient, job: { user_id?: string | null; options?: any }, env: Env = process.env): Promise<AnchorMode | null> {
   const v = String(job?.options?.lab_anchor ?? "").trim().toLowerCase();
   if (v !== "off" && v !== "longest" && v !== "short") return null;
-  if (!job.user_id) return null;
+  if (!job.user_id || !labEnabled(env)) return null;
   try {
     const r = await (sb as any).auth.admin.getUserById(job.user_id);
     const u = r?.data?.user;
@@ -67,16 +90,11 @@ export async function labAnchorFor(sb: SupabaseClient, job: { user_id?: string |
 
 export function registerLab(app: Express, sbFn: () => SupabaseClient, deps: { env?: Env; fetch?: Fetch } = {}) {
   const env = deps.env ?? process.env, f = deps.fetch ?? fetch;
-  const spentSoFar = async (sb: SupabaseClient) => {
-    const r = await sb.from("studio_costs").select("usd").eq("source", "lab").limit(5000);
-    if (r.error) throw r.error;
-    return (r.data ?? []).reduce((a: number, x: any) => a + (Number(x.usd) || 0), 0);
-  };
   app.post("/api/studio/admin/lab/fal", async (req, res) => {
     res.setHeader("Cache-Control", "private, no-store");
     try {
       const sb = sbFn();
-      if (!(await isStudioAdmin(req, sb, env))) return res.status(404).json({ error: "not_found" });
+      if (!labEnabled(env) || !(await isStudioAdmin(req, sb, env))) return res.status(404).json({ error: "not_found" });
       if (!falEnabled(env)) return res.status(503).json({ error: "host_not_configured" });
       const endpoint = String(req.body?.endpoint ?? ""), units: LabUnits = req.body?.units ?? {};
       const usd = labPrice(endpoint, units);
@@ -84,7 +102,7 @@ export function registerLab(app: Express, sbFn: () => SupabaseClient, deps: { en
       if (usd > LAB_CALL_CAP_USD) return res.status(400).json({ error: "over_call_cap", usd, cap: LAB_CALL_CAP_USD });
       const input = cleanInput(req.body?.input);
       if (!input) return res.status(400).json({ error: "input" });
-      const spent = await spentSoFar(sb), cap = labTotalCap(env);
+      const spent = await labSpent(sb), cap = labTotalCap(env);
       if (spent + usd > cap + 1e-9) return res.status(402).json({ error: "over_lab_cap", spent, usd, cap });
       const sub = await falSubmit(f, env, endpoint, input);
       recordCost({ provider: "fal", product: endpoint, source: "lab", tool: "lab", user_id: (req as any).auth?.user_id ?? null, units: Object.fromEntries(Object.entries(units).filter(([, v]) => Number.isFinite(Number(v))).map(([k, v]) => [k, Number(v)])), usd, basis: endpoint.endsWith("-rle") ? "estimated" : "list", note: String(req.body?.note ?? LAB_MODELS[endpoint].what).slice(0, 300), ref: sub.request_id });
@@ -95,7 +113,7 @@ export function registerLab(app: Express, sbFn: () => SupabaseClient, deps: { en
     res.setHeader("Cache-Control", "private, no-store");
     try {
       const sb = sbFn();
-      if (!(await isStudioAdmin(req, sb, env))) return res.status(404).json({ error: "not_found" });
+      if (!labEnabled(env) || !(await isStudioAdmin(req, sb, env))) return res.status(404).json({ error: "not_found" });
       const status_url = String(req.body?.status_url ?? ""), response_url = String(req.body?.response_url ?? "");
       // only the host's own queue: the key is attached to these calls
       if (!status_url.startsWith(`${FAL_QUEUE}/`) || !response_url.startsWith(`${FAL_QUEUE}/`)) return res.status(400).json({ error: "urls" });

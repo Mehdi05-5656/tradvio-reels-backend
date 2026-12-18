@@ -4,6 +4,7 @@
 // grants credits (studio_apply_subscription, studio_grant). Tools cost credits that are reserved when a
 // job is created and settled by the worker that runs it. Every route here is for the signed-in person
 // themselves; nothing is operator-only except what the access gate already enforces elsewhere.
+import { labEnabled, labSpent, labTotalCap, LAB_CALL_CAP_USD } from "./studio-lab.js";
 import { readAllResult } from "./read-all.js";
 import { hdAllowed } from "./studio-quality.js";
 import { registerBusy } from "./studio-busy.js";
@@ -1535,7 +1536,12 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       const q = await quoteFor(sb, u, req.body, { owner });
       // the swap lab's anchor choice (src/studio-lab.ts): kept only on an admin's own Swap/Recast; the run checks again
       const labAnchor = String(req.body?.options?.lab_anchor ?? "");
-      if (owner && (q.tool === "swap" || q.tool === "recast") && ["off", "longest", "short"].includes(labAnchor)) (q.options as any).lab_anchor = labAnchor;
+      if (owner && labEnabled(env) && (q.tool === "swap" || q.tool === "recast") && ["off", "longest", "short"].includes(labAnchor)) {
+        // the round's budget is enforced here too: a lab render must still fit under the cap at its worst case
+        const spent = await labSpent(sb), cap = labTotalCap(env);
+        if (spent + LAB_CALL_CAP_USD > cap + 1e-9) throw new StudioError("over_lab_cap", `Lab budget: $${spent.toFixed(2)} of $${cap.toFixed(2)} spent`, 402);
+        (q.options as any).lab_anchor = labAnchor;
+      }
       const asset = q.tool === "instrument" || q.tool === "captions" ? null : await loadAsset(sb, u, req.body?.asset_id);
       const tools = toolsEnabled(env);
       // Films before they open: the owner's own test films go through on the switch alone
