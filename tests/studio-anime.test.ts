@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ANIME_GENRES, ANIME_RATING, animeEnabled, animeEpisodeAllowed, animeEpisodeCredits, animeGenre, animeMinuteUsd, animeOpen, screenAnimeText, animeShortCredits } from "../src/studio-anime.js";
+import { ANIME_GENRES, ANIME_RATING, animeEnabled, animeEpisodeAllowed, animeEpisodeCredits, animeGenre, animeMinuteUsd, animeOnerUsd, animeOpen, screenAnimeText, animeShortCredits } from "../src/studio-anime.js";
 import { forgetBibleColumn, readShow, studioOf } from "../src/studio-cartoon.js";
 
 const KEYS = { HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a" };
@@ -56,7 +56,11 @@ test("anime price: the measured method (takes of 4-8 s, checks, voices per langu
   assert.equal(animeEpisodeCredits("narrated", "standard", 10, FLOOR), 7294);
   assert.equal(animeEpisodeCredits("acted", "standard", 3, FLOOR), 2319);
   assert.equal(animeEpisodeCredits("narrated", "best", 3, FLOOR), 6435);
-  assert.deepEqual([15, 30, 60].map((x) => animeShortCredits("acted", "standard", x, FLOOR)), [207, 401, 787]);
+  // shorts are priced on the dearer of the two methods: SEKAI's continuous runs (two takes a run) are dearer (owner, Dec
+  // 17 2026: "Yes, 580 credits" for 30 s standard); a 26 s storyboard is priced at Paper Dragon's measured $3.94
+  assert.deepEqual([15, 30, 60].map((x) => animeShortCredits("acted", "standard", x, FLOOR)), [297, 580, 1132]);
+  assert.ok(Math.abs(animeOnerUsd("standard", 26) - 3.94) < 0.1, `${animeOnerUsd("standard", 26)}`);
+  assert.ok(animeOnerUsd("standard", 30) > animeMinuteUsd("acted", "standard") / 2, "the continuous runs are the dearer method");
   assert.ok(animeEpisodeCredits("narrated", "standard", 3, FLOOR) > 1000, "no episode fits Starter's 1,000 credits: Starter makes shorts");
   assert.ok(animeShortCredits("acted", "standard", 30, FLOOR) < 1000, "a 30 s short fits Starter");
   // at the 50 % floor: the price covers twice our cost

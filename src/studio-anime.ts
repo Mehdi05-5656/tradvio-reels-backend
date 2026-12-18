@@ -139,10 +139,29 @@ export function animeMinuteUsd(mode: AnimeMode, tier: AnimeTier, motion = ANIME_
 export function animeEpisodeCredits(mode: AnimeMode, tier: AnimeTier, minutes: number, floor: number): number {
   return creditsForCost(animeMinuteUsd(mode, tier) * minutes, floor, 0.5);
 }
+/** SEKAI's continuous camera runs (kage-motion worker/anime-oner.ts, switched on by the worker's ANIME_ONER): measured
+ *  on the showcase "Paper Dragon" (Dec 17 2026, docs/anime/SEKAI_SHOWCASE_2026-12-17.md): a 26 s storyboard filmed as
+ *  3 runs of 10-12 s drafts (33 s, 1.27 a storyboard second), TWO takes a run and never more (owner: "~490 cr, cap 2
+ *  takes"), $3.94 in all at the standard tier. */
+export const ANIME_ONER_RATES = {
+  /** draft seconds per storyboard second (each run is drafted 1.5 s long; the last a second more) */ draft_per_second: 1.27,
+  /** takes a run */ takes: 2,
+  /** storyboard seconds a run covers (6-25 s; 8-9 s measured) */ run_seconds: 9,
+  /** per take: the likeness check (metered ~$0.03) and Whisper ($0.01) */ take_checks: 0.045,
+  /** per run: its opening picture */ opening: 0.03,
+  /** per film: the director ($0.04), the prop pictures (~2 at $0.03), the music ($0.15 a minute, in animeOnerUsd) */ film: 0.1,
+};
+/** Our cost of a short made as continuous runs. */
+export function animeOnerUsd(tier: AnimeTier, seconds: number): number {
+  const r = ANIME_ONER_RATES, a = ANIME_RATES, drafted = seconds * r.draft_per_second, runs = Math.max(1, Math.ceil(seconds / r.run_seconds));
+  return drafted * r.takes * a.draft + runs * (r.takes * r.take_checks + r.opening) + r.film + (seconds / 60) * a.music + drafted * (tier === "best" ? a.finalize : a.upscale);
+}
 /** A short (9:16, 15/30/60 s): the same method for its seconds, plus its own writing and a minimum of one look and one
- *  voice design (a short is often a show's first film). */
+ *  voice design (a short is often a show's first film). Priced on whichever of the two methods costs us more (the
+ *  take-by-take path, or the continuous runs when the worker's ANIME_ONER is on), so it clears the 50 % floor on both. */
 export function animeShortCredits(mode: AnimeMode, tier: AnimeTier, seconds: number, floor: number): number {
-  return creditsForCost(animeMinuteUsd(mode, tier) * (seconds / 60) + ANIME_RATES.picture * 2 + 0.05, floor, 0.5);
+  const takeByTake = animeMinuteUsd(mode, tier) * (seconds / 60) + ANIME_RATES.picture * 2 + 0.05;
+  return creditsForCost(Math.max(takeByTake, animeOnerUsd(tier, seconds)), floor, 0.5);
 }
 
 // ---------------------------------------------------------------------------------------------------
