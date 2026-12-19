@@ -8,7 +8,7 @@
 // Off until STUDIO_ANIME_ENABLED; admins only until STUDIO_ANIME_OPEN. NOT yet proven live (Dec 16 2026).
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { readShow, type Show } from "./studio-cartoon.js";
-import { ANIME_GENRES, animeEnabled, animeEpisodeAllowed, animeGenre, animeMinuteUsd, animeOpen, type AnimeKind } from "./studio-anime.js";
+import { ANIME_GENRES, animeEnabled, animeEpisodeAllowed, animeGenre, animeMinuteUsd, animeOpen, animeStyleRefs, STYLE_REFS_MAX, type AnimeKind } from "./studio-anime.js";
 import { fillParts, seriesOf } from "./studio-anime-show.js";
 import { filmCredits, type AnimeOutline, type EpisodeRow } from "./studio-anime-episode.js";
 import { ShortsError } from "./studio-shorts.js";
@@ -96,6 +96,22 @@ export async function filmInput(sb: SupabaseClient, u: string, show: Show, ep: E
     cast, places, scenes: outline.scenes, narrator, props: outline.props ?? [] };
 }
 
+/** The person's own style reference for a film (`style_refs`: up to four of their uploads, pictures or clips, in
+ *  order): the worker studies them and makes the film in their look (kage-motion worker/anime-seq.ts). Each must be the
+ *  person's own, finished uploading, and a picture or a video. */
+export async function styleRefs(sb: SupabaseClient, u: string, raw: unknown): Promise<{ ids: string[]; keys: string[] }> {
+  const ids = Array.isArray(raw) ? [...new Set(raw.map((x) => String(x ?? "")).filter(Boolean))] : [];
+  if (!ids.length) return { ids: [], keys: [] };
+  if (ids.length > STYLE_REFS_MAX) throw new ShortsError("style_refs_too_many", `At most ${STYLE_REFS_MAX} reference pictures or clips.`, 400);
+  const gone = () => new ShortsError("style_ref_unknown", "A reference picture or clip is missing or still uploading. Add it again.", 400);
+  if (!ids.every((id) => UUID.test(id))) throw gone();
+  const r = await sb.from("studio_assets").select("id,object_key,status,kind").eq("user_id", u).in("id", ids);
+  if (r.error) throw r.error;
+  const rows = (r.data ?? []) as any[];
+  const keys = ids.map((id) => { const a = rows.find((x) => x.id === id); if (!a?.object_key || a.status !== "ready" || !["image", "video"].includes(String(a.kind))) throw gone(); return String(a.object_key); });
+  return { ids, keys };
+}
+
 /** The price and request of making a film: `{ show_id, episode_id }`. Refused before any charge when the plan does not
  *  make it, the film is already being made or made, or its pictures are missing. */
 export async function quoteAnimeEpisode(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env; plan?: PlanId | null }) {
@@ -107,7 +123,9 @@ export async function quoteAnimeEpisode(sb: SupabaseClient, u: string, raw: any,
   if (jobs.some((j) => LIVE.includes(j.status) && j.options?.anime_episode?.episode_id === ep.id)) throw new ShortsError("episode_making", "This film is being made already. You can leave the page; it carries on.", 409);
   const kind = kindOf(ep), plan = o.plan !== undefined ? o.plan : await planOf(sb, u);
   if (kind === "episode" && plan) { const ok = animeEpisodeAllowed(plan, ep.mode, Number(ep.minutes)); if ("needs" in ok) throw new ShortsError("episode_plan", ok.why, 403); }
-  const input = await filmInput(sb, u, show, ep, jobs);
+  // (the person's own look: refused before any charge when it is not offered, or a reference is not theirs or not ready)
+  const refs = Array.isArray(raw?.style_refs) && raw.style_refs.length ? (animeStyleRefs(env) ? await styleRefs(sb, u, raw.style_refs) : (() => { throw new ShortsError("style_refs_off", "Making a film in your own reference's look is not open yet.", 400); })()) : { ids: [], keys: [] };
+  const input = { ...(await filmInput(sb, u, show, ep, jobs)), ...(refs.keys.length ? { style_ref_keys: refs.keys, style_ref_ids: refs.ids } : {}) };
   const floor = creditValueFloor(plans), credits = filmCredits(kind, ep.mode, ep.tier, ep.minutes, ep.seconds ?? null, floor);
   const usd = Math.round(animeMinuteUsd(ep.mode, ep.tier) * (input.seconds / 60) * 100) / 100;
   // an episode's number counts episodes only (a show's shorts are numbered apart; studio_episodes.number spans both)
@@ -116,7 +134,7 @@ export async function quoteAnimeEpisode(sb: SupabaseClient, u: string, raw: any,
   const what = kind === "short" ? `a ${input.seconds} s short` : `episode ${nth}, ${ep.minutes} min`;
   return { tool: "kage_motion" as const, credits,
     options: { anime_episode: input, look_title: `${ep.title} · ${show.name}`, usd, cost_usd: usd, priced_by: "table" as const },
-    summary: `${show.name}: ${what} · ${input.language === "ja" ? "Japanese, English subtitles" : "English dub"} · ${ep.tier === "best" ? "1080p best" : "standard"} · not charged if it cannot be made` };
+    summary: `${show.name}: ${what} · ${input.language === "ja" ? "Japanese, English subtitles" : "English dub"} · ${ep.tier === "best" ? "1080p best" : "standard"}${refs.keys.length ? ` · in the look of your ${refs.keys.length === 1 ? "reference" : `${refs.keys.length} references`}` : ""} · not charged if it cannot be made` };
 }
 
 /** A film as the page gets it: the row, and its state read from its newest job. A state that changed is written back

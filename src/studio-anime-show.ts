@@ -18,7 +18,7 @@ import { randomUUID } from "node:crypto";
 import type { Express } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { CAST_ENDPOINT, CARTOON_LIMITS, addDrawnMember, addOwnMember, episodesOf, makeVoice, memberDescribe, memberName, pickVoice, readShow, showJobs, showName, studioOf, viewShow, writeCast, type Show } from "./studio-cartoon.js";
-import { ANIME_EPISODE_MINUTES, ANIME_GENRES, ANIME_LANGUAGES, ANIME_RATING, ANIME_SHORT_SECONDS, animeEnabled, animeEpisodeAllowed, animeEpisodeCredits, animeGenre, animeOpen, animeShortCredits, screenAnimeText, type AnimeGenre, type AnimeMode, type AnimeTier } from "./studio-anime.js";
+import { ANIME_EPISODE_MINUTES, ANIME_GENRES, ANIME_LANGUAGES, ANIME_RATING, ANIME_SHORT_SECONDS, animeEnabled, animeEpisodeAllowed, animeEpisodeCredits, animeGenre, animeOpen, animeShortCredits, animeStyleRefs, STYLE_REFS_MAX, screenAnimeText, type AnimeGenre, type AnimeMode, type AnimeTier } from "./studio-anime.js";
 import { CHARACTER_USD, ShortsError, askModel, type BibleCharacter, type ShortsDeps, type ShowBible } from "./studio-shorts.js";
 import { creditValueFloor, creditsForCost, type PlanLike } from "./studio-pricing.js";
 import type { PlanId } from "./studio.js";
@@ -206,7 +206,7 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
 
   app.get("/api/studio/anime", async (req: any, res: any) => {
     const u = await gate(req, res); if (!u) return;
-    try { const sb = sbFn(), shows = await live(sb, u); res.json({ ...animeConfig(await planOf(sb, u), await floor()), open: animeOpen(env), shows: await Promise.all(shows.map((s) => viewAnime(sb, fillParts(s)))) }); }
+    try { const sb = sbFn(), shows = await live(sb, u); res.json({ ...animeConfig(await planOf(sb, u), await floor()), open: animeOpen(env), style_refs: animeStyleRefs(env) ? { max: STYLE_REFS_MAX } : null, shows: await Promise.all(shows.map((s) => viewAnime(sb, fillParts(s)))) }); }
     catch (e) { fail(res, e, "list"); }
   });
 

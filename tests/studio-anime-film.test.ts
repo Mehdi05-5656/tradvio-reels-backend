@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { askDirector, astraAnswer, astraBody, ASTRA_URL } from "../src/studio-anime-director.js";
 import { EPISODE_WRITER, editOutline, episodeSchema, forgetEpisodes, outlineFrom, writeEpisode } from "../src/studio-anime-episode.js";
-import { filmInput, filmsOf, quoteAnimeEpisode, SEX_VOICE, voiceSex } from "../src/studio-anime-order.js";
+import { filmInput, filmsOf, quoteAnimeEpisode, SEX_VOICE, styleRefs, voiceSex } from "../src/studio-anime-order.js";
 import { forgetBibleColumn } from "../src/studio-cartoon.js";
 import { PLANS } from "../src/studio.js";
 
@@ -101,11 +101,14 @@ test("storyboard: change a shot's action, narration or line, take shots out; scr
   assert.throws(() => editOutline(o, { remove: [a.id, b.id, c.id] }), /at least one shot/);
 });
 
+const R1 = "11111111-1111-4111-8111-111111111111", R2 = "22222222-2222-4222-8222-222222222222", R3 = "33333333-3333-4333-8333-333333333333", R4 = "44444444-4444-4444-8444-444444444444";
+const REFS = [{ id: R1, object_key: "u1/ref-a.jpg", status: "ready", kind: "image" }, { id: R2, object_key: "u1/ref-clip.mp4", status: "ready", kind: "video" },
+  { id: R3, object_key: "u1/ref-up.jpg", status: "uploading", kind: "image" }, { id: R4, object_key: "u1/voice.mp3", status: "ready", kind: "audio" }];
 /** A database with the show, its film row, cast pictures and jobs. */
 function db(o: { episode?: any; jobs?: any[]; customer?: any } = {}) {
   const updates: any[] = [];
   const tables: Record<string, any[]> = { studio_shows: [show], studio_episodes: [o.episode].filter(Boolean), studio_jobs: o.jobs ?? [],
-    studio_assets: [{ id: "a1", object_key: "u1/sora.png", status: "ready" }, { id: "a2", object_key: "u1/mika.png", status: "ready" }], studio_customers: [o.customer ?? { plan_id: "creator", status: "active" }] };
+    studio_assets: [{ id: "a1", object_key: "u1/sora.png", status: "ready" }, { id: "a2", object_key: "u1/mika.png", status: "ready" }, ...REFS], studio_customers: [o.customer ?? { plan_id: "creator", status: "active" }] };
   const sb: any = { storage: { from: () => ({ createSignedUrl: async (k: string) => ({ data: { signedUrl: `https://s/${k}` } }) }) },
     from: (t: string) => { let rows = [...(tables[t] ?? [])]; const q: any = {
       select: () => q, eq: (c: string, v: any) => { if (c.includes("->")) { const [, a, b] = c.split(/->>?/); rows = rows.filter((r) => r.options?.[a]?.[b] === v); } else if (!["user_id"].includes(c)) rows = rows.filter((r) => r[c] === undefined || r[c] === v); return q; },
@@ -188,4 +191,23 @@ test("a voice is designed as a woman's or a man's, from how the character is wri
   assert.equal(voiceSex(["Lean and springy, with uneven black hair. He wears a sunflower-yellow rain cape; his boots are brown."]), "male");
   assert.equal(voiceSex(["A tall figure in a grey cloak, a lantern in hand."]), null, "nothing to tell from: left to the voice writer");
   assert.equal(SEX_VOICE.female, "A woman's voice");
+});
+
+test("order: the person's own style reference (pictures or a clip) goes to the worker, checked, only where it is offered", async () => {
+  forgetBibleColumn();
+  const ON = { ...ENV, STUDIO_ANIME_STYLE_REFS: "on" };
+  const q = await quoteAnimeEpisode(db({ episode: row() }).sb, "u1", { show_id: SHOW, episode_id: EP, style_refs: [R2, R1, R1] }, PLANS as any, { admin: true, env: ON, plan: "starter" });
+  assert.deepEqual(q.options.anime_episode.style_ref_keys, ["u1/ref-clip.mp4", "u1/ref-a.jpg"], "in order, each once");
+  assert.deepEqual(q.options.anime_episode.style_ref_ids, [R2, R1]);
+  assert.match(q.summary, /in the look of your 2 references/);
+  const plain = await quoteAnimeEpisode(db({ episode: row() }).sb, "u1", { show_id: SHOW, episode_id: EP }, PLANS as any, { admin: true, env: ON, plan: "starter" });
+  assert.equal(plain.options.anime_episode.style_ref_keys, undefined); assert.equal(plain.credits, q.credits, "the same price");
+  await assert.rejects(quoteAnimeEpisode(db({ episode: row() }).sb, "u1", { show_id: SHOW, episode_id: EP, style_refs: [R1] }, PLANS as any, { admin: true, env: ENV, plan: "starter" }), /not open yet/);
+  const { sb } = db();
+  await assert.rejects(styleRefs(sb, "u1", [R3]), /still uploading/);
+  await assert.rejects(styleRefs(sb, "u1", [R4]), /missing or still uploading/, "a sound file is not a look");
+  await assert.rejects(styleRefs(sb, "u1", ["not-an-id"]), /missing/);
+  await assert.rejects(styleRefs(sb, "u1", ["55555555-5555-4555-8555-555555555555"]), /missing/, "not the person's");
+  await assert.rejects(styleRefs(sb, "u1", [R1, R2, R3, R4, "66666666-6666-4666-8666-666666666666"]), /At most 4/);
+  assert.deepEqual(await styleRefs(sb, "u1", undefined), { ids: [], keys: [] });
 });

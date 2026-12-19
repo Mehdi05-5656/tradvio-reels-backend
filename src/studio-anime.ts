@@ -19,6 +19,10 @@ const on = (v: unknown) => /^(1|true|yes|on|open)$/i.test(String(v ?? ""));
 export const animeEnabled = (env: Env = process.env) => on(env.STUDIO_ANIME_ENABLED) && !!env.HIGGSFIELD_API_KEY && !!env.ANTHROPIC_API_KEY;
 /** Open to everyone (making needs a plan: the usual subscribe prompt). Until then only Studio admins. */
 export const animeOpen = (env: Env = process.env) => animeEnabled(env) && on(env.STUDIO_ANIME_OPEN);
+/** A film made in the look of the person's own reference pictures or clip (SEKAI shot lists, Dec 18 2026): only the
+ *  worker's shot-list engine (ANIME_SEQ on the worker) reads them, so the page offers it only when this says so. */
+export const animeStyleRefs = (env: Env = process.env) => animeEnabled(env) && on(env.STUDIO_ANIME_STYLE_REFS);
+export const STYLE_REFS_MAX = 4;
 
 // ---------------------------------------------------------------------------------------------------
 // Genres (owner, Dec 14 2026: shonen action, isekai, slice-of-life, romance-comedy)
