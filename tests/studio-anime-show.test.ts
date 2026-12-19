@@ -196,3 +196,73 @@ test("lobby pose: a cutout that does not come back keeps the drawing as it came;
   assert.deepEqual(r, { key: "u1/poses/s/m1.jpg", cutout: false }); assert.deepEqual(kept, ["u1/poses/s/m1.jpg"]);
   assert.equal(await trimToFigure(Buffer.from("not a png")), null, "a file ffmpeg cannot read is used untrimmed");
 });
+
+// ---------------------------------------------------------------------------------------------------
+// Named characters (owner, Dec 19 2026: allowed, a heads-up first, an inspired version when an engine refuses)
+// ---------------------------------------------------------------------------------------------------
+import { FAN_CHARACTER_USD, FAN_DRAW_ENDPOINT, FAN_EDIT_ENDPOINT, fanSheetPrompt, inspiredVersion, knownCharacter } from "../src/studio-anime-fan.js";
+import { animeRating, screenAnimeText as screen2 } from "../src/studio-anime.js";
+
+test("named characters: recognised by our list or a short model check; allowed past our screen only when switched on", async () => {
+  assert.equal(await knownCharacter("A character that looks like the grinch"), "Grinch");
+  assert.equal(await knownCharacter("naruto in his orange jumpsuit"), "Naruto");
+  const asked: any[] = [];
+  const claude: any = async (_u: string, init: any) => { asked.push(JSON.parse(init.body)); return new Response(JSON.stringify({ model: "m", stop_reason: "end_turn", content: [{ type: "text", text: '{"character": "Jack Frost (DreamWorks)"}' }], usage: {} }), { status: 200 }); };
+  assert.equal(await knownCharacter("a winter spirit from that movie with a staff and frost", { env: { ANTHROPIC_API_KEY: "a" }, fetch: claude }), "Jack Frost (DreamWorks)");
+  assert.equal(asked[0].model, "claude-haiku-5-5"); assert.match(asked[0].system, /Santa Claus, an elf, a reindeer/);
+  const none: any = async () => new Response(JSON.stringify({ model: "m", stop_reason: "end_turn", content: [{ type: "text", text: '{"character": null}' }], usage: {} }), { status: 200 });
+  assert.equal(await knownCharacter("a grumpy snowman who hates summer", { env: { ANTHROPIC_API_KEY: "a" }, fetch: none }), null);
+  const before = process.env.STUDIO_ANIME_FAN_CHARACTERS;
+  try {
+    delete process.env.STUDIO_ANIME_FAN_CHARACTERS;
+    assert.match(screen2("Naruto fights Sasuke") ?? "", /belongs to someone else/); assert.doesNotMatch(animeRating(), /ONLY when the person named them/);
+    process.env.STUDIO_ANIME_FAN_CHARACTERS = "on";
+    assert.equal(screen2("Naruto fights Sasuke"), null, "allowed: the heads-up and the engines decide");
+    assert.match(screen2("a hentai scene") ?? "", /cannot be made here/, "the rating itself still holds");
+    assert.match(animeRating(), /ONLY when the person named them/); assert.match(animeRating(), /never add another existing character/);
+  } finally { if (before == null) delete process.env.STUDIO_ANIME_FAN_CHARACTERS; else process.env.STUDIO_ANIME_FAN_CHARACTERS = before; }
+});
+
+test("named characters: a heads-up before the price; then drawn on the engine that accepts them (sheet and pose), dearer", async () => {
+  const row = { id: SHOW, user_id: "u1", name: "Lantern Courier", look: "anime", studio: "anime", cast: [], bible: null };
+  const sb: any = { from: () => { const q: any = { select: () => q, eq: () => q, maybeSingle: async () => ({ data: row, error: null }) }; return q; } };
+  const FAN = { ...ENV, STUDIO_ANIME_FAN_CHARACTERS: "on" };
+  await assert.rejects(quoteAnimeCast(sb, "u1", { show_id: SHOW, name: "Grinch", describe: "A character that looks like the grinch" }, PLANS, { admin: true, env: FAN }), (e: any) => e.code === "fan_notice" && e.status === 409 && e.message === "Grinch");
+  const q: any = await quoteAnimeCast(sb, "u1", { show_id: SHOW, name: "Grinch", describe: "A character that looks like the grinch", fan_ok: true }, PLANS, { admin: true, env: FAN });
+  assert.equal(q.options.cartoon_cast.fan, "Grinch"); assert.equal(q.options.usd, FAN_CHARACTER_USD); assert.ok(q.credits > 8, `${q.credits} credits: the dearer engine, twice`);
+  const original: any = async () => new Response(JSON.stringify({ model: "m", stop_reason: "end_turn", content: [{ type: "text", text: '{"character": null}' }], usage: {} }), { status: 200 });
+  const plain: any = await quoteAnimeCast(sb, "u1", { show_id: SHOW, name: "Grumble", describe: "a shaggy frost-blue mountain hermit with a lantern" }, PLANS, { admin: true, env: FAN, deps: { fetch: original } });
+  assert.equal(plain.options.cartoon_cast.fan, undefined); assert.equal(plain.credits, 8);
+  // the job: sheet and pose on Seedream 5.0 Pro (Higgsfield), plain prompts with the real name
+  const posted: Array<{ url: string; body: any }> = [];
+  const fx: any = async (url: string, init: any) => {
+    const u = String(url);
+    if (u.startsWith("https://api.higgsfield.ai/") && init?.method === "POST") { posted.push({ url: u, body: JSON.parse(init.body) }); return new Response(JSON.stringify({ request_id: `h${posted.length}` }), { status: 200 }); }
+    if (/api\.higgsfield\.ai\/requests\/h\d\/status/.test(u)) return new Response(JSON.stringify({ status: "completed", images: [{ url: "https://cdn/fan.jpg" }] }), { status: 200 });
+    if (/queue\.fal\.run/.test(u) && init?.method === "POST") return new Response(JSON.stringify({ request_id: "cut", status_url: "https://queue.fal.run/x/requests/cut/status", response_url: "https://queue.fal.run/x/requests/cut" }), { status: 200 });
+    if (/\/status$/.test(u)) return new Response(JSON.stringify({ status: "COMPLETED" }), { status: 200 });
+    if (/requests\/cut$/.test(u)) return new Response(JSON.stringify({ image: { url: "https://cdn/cut.png" } }), { status: 200 });
+    return new Response(Buffer.from("pic"), { status: 200 });
+  };
+  const completed: any[] = [];
+  const jsb: any = { storage: { from: () => ({ upload: async () => ({ error: null }), createSignedUrl: async (k: string) => ({ data: { signedUrl: `https://s/${k}` } }) }) }, rpc: async (_n: string, a: any) => { completed.push(a.p_outputs); return { error: null }; },
+    from: () => { const qq: any = { select: () => qq, eq: () => qq, neq: () => qq, maybeSingle: async () => ({ data: null, error: null }) }; return qq; } };
+  const job = { id: "j", user_id: "u1", lease_token: "t", credits_reserved: q.credits, options: q.options, progress: {} };
+  assert.equal(await runCastJob(jsb, { env: { FAL_KEY: "k", HIGGSFIELD_API_KEY: "h" }, fetch: fx, sleep: async () => undefined, join: async (...a: any[]) => a[2], trim: async (b: Buffer) => b } as any, job, { renew: async () => undefined, fail: async (c: string) => { throw new Error(c); } }), "done");
+  assert.deepEqual(posted.map((p) => p.url.replace("https://api.higgsfield.ai", "")), [FAN_DRAW_ENDPOINT, FAN_EDIT_ENDPOINT]);
+  assert.equal(posted[0].body.prompt, fanSheetPrompt("Grinch", "A character that looks like the grinch")); assert.match(posted[0].body.prompt, /Grinch, as the person described/);
+  assert.match(posted[1].body.prompt, /^Grinch\. The same character as in the image/); assert.deepEqual(posted[1].body.image_urls, ["https://s/u1/j/t/1.jpg"]);
+  assert.deepEqual(completed[0].map((o: any) => [o.index, o.key.split("/").pop(), !!o.pose]), [[1, "1.jpg", false], [2, "2.png", true]]);
+  // an engine that refuses: the drawing fails as fan_refused (refunded; the page offers an inspired version)
+  const no: any = async (url: string, init: any) => (String(url).startsWith("https://api.higgsfield.ai/") && init?.method === "POST" ? new Response(JSON.stringify({ detail: "content policy" }), { status: 422 }) : fx(url, init));
+  const failed: string[] = [];
+  await runCastJob(jsb, { env: { FAL_KEY: "k", HIGGSFIELD_API_KEY: "h" }, fetch: no, sleep: async () => undefined, join: async (...a: any[]) => a[2] } as any, { ...job, id: "j2" }, { renew: async () => undefined, fail: async (c: string) => { failed.push(c); return "failed"; } });
+  assert.deepEqual(failed, ["fan_refused"]);
+});
+
+test("named characters: the inspired version keeps the archetype, changes every signature, and names nobody's character", async () => {
+  const answer = (t: string): any => async () => new Response(JSON.stringify({ model: "m", stop_reason: "end_turn", content: [{ type: "text", text: t }], usage: {} }), { status: 200 });
+  const v = await inspiredVersion({ env: { ANTHROPIC_API_KEY: "a" }, fetch: answer('{"name": "Grumble Frost", "describe": "A tall, thin frost-blue mountain hermit with a long icicle beard, a patched grey coat and a swinging lantern; narrow amber eyes; he scowls at the valley town\'s bells.", "why": "the holiday grump who hates the festivities"}') }, { character: "Grinch", describe: "a character that looks like the grinch" });
+  assert.equal(v.name, "Grumble Frost"); assert.match(v.why, /holiday grump/);
+  await assert.rejects(inspiredVersion({ env: { ANTHROPIC_API_KEY: "a" }, fetch: answer('{"name": "Grinch Two", "describe": "The Grinch again, green and furry, in a Santa suit with his dog.", "why": "x"}') }, { character: "Grinch", describe: "x" }), /could not be written/, "a version that still names the original is not given");
+});

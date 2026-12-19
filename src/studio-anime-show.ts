@@ -18,13 +18,14 @@ import { randomUUID } from "node:crypto";
 import type { Express } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { CAST_ENDPOINT, CARTOON_LIMITS, addDrawnMember, addOwnMember, episodesOf, makeVoice, memberDescribe, memberName, pickVoice, readShow, showJobs, showName, studioOf, viewShow, writeCast, type Show } from "./studio-cartoon.js";
-import { ANIME_EPISODE_MINUTES, ANIME_GENRES, ANIME_LANGUAGES, ANIME_RATING, ANIME_SHORT_SECONDS, animeEnabled, animeEpisodeAllowed, animeEpisodeCredits, animeGenre, animeOpen, animeShortCredits, animeStyleRefs, STYLE_REFS_MAX, screenAnimeText, type AnimeGenre, type AnimeMode, type AnimeTier } from "./studio-anime.js";
+import { ANIME_EPISODE_MINUTES, ANIME_GENRES, ANIME_LANGUAGES, ANIME_RATING, animeRating, ANIME_SHORT_SECONDS, animeEnabled, animeEpisodeAllowed, animeEpisodeCredits, animeGenre, animeOpen, animeShortCredits, animeStyleRefs, STYLE_REFS_MAX, screenAnimeText, type AnimeGenre, type AnimeMode, type AnimeTier } from "./studio-anime.js";
 import { CHARACTER_USD, ShortsError, askModel, type BibleCharacter, type ShortsDeps, type ShowBible } from "./studio-shorts.js";
 import { creditValueFloor, creditsForCost, type PlanLike } from "./studio-pricing.js";
 import type { PlanId } from "./studio.js";
 import { animeStyleOf, learnOwnStyle, presetStyle, stylesForPage, type ShowStyle } from "./studio-anime-styles.js";
 import { recordCost } from "./studio-costs.js";
 import { CUTOUT_USD, POSE_USD } from "./studio-anime-pose.js";
+import { FAN_CHARACTER_USD, animeFanOn, inspiredVersion, knownCharacter } from "./studio-anime-fan.js";
 /** A SEKAI character: its sheet and its lobby pose (owner, Dec 19 2026: "8 credits, pose included"). */
 export const ANIME_CHARACTER_USD = CHARACTER_USD + POSE_USD + CUTOUT_USD;
 
@@ -57,7 +58,7 @@ export const SERIES_WRITER = (g: AnimeGenre) => [
   "`arc`: the season in four to eight beats, one short sentence each, from the first episode's hook to the finale. Each beat changes something for the hero.",
   "`places`: three to five places the series keeps returning to. For each: `name`; `describe` (how it looks and feels in anime: light, colours, two or three details a painter needs, at most 40 words); `layout` (what stands where, for building it as a simple 3D set: the ground, the main buildings or objects with rough sizes in metres and where they are, where people stand; at most 60 words).",
   "`cast`: three to five characters who clearly contrast. For each: `name` (original); `voice_of` (woman, man, or neither for a creature: whose voice they speak with); `describe` (the look only, for a character sheet: build, hair, eyes, clothes, colours, one signature item; at most 45 words; never an age under 18 for anyone in a romance); `personality` (one trait shown by what they do); `role` (hero, rival, mentor, friend, enemy, love interest...); `want`; `flaw` (as behaviour); `fear`; `filter` (how they see the world, in a few words); `voice` (three short rules for how they talk); `samples` (two lines they might say); `poses` (two or three poses or faces they are known for); `never` (two things they never do).",
-  ANIME_RATING,
+  animeRating(),
 ].join("\n");
 const S = { type: "string" } as const, L = { type: "array", items: { type: "string" } } as const;
 export const SERIES_SCHEMA = { type: "object", additionalProperties: false, required: ["title", "logline", "world", "rules", "tone", "relationships", "banned", "arc", "places", "cast"],
@@ -132,17 +133,21 @@ export function fillParts(show: Show): Show {
 // ---------------------------------------------------------------------------------------------------
 /** The price and request of a drawn Anime character: `{ studio: "anime", show_id, name, describe }`. Rated by Anime's
  *  rules (fights and drawn blood allowed), not Cartoon's. Runs as Cartoon's cast job (studio-instruments.ts). */
-export async function quoteAnimeCast(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env }) {
+export async function quoteAnimeCast(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env; deps?: ShortsDeps }) {
   const env = o.env ?? process.env;
   if (!animeEnabled(env) || (!animeOpen(env) && !o.admin)) throw new ShortsError("anime_unknown", "Anime Studio is not open yet", 404);
   const show = await readShow(sb, u, raw?.show_id, "anime");
   if (show.cast.length >= CARTOON_LIMITS.cast_max) throw new ShortsError("cast_full", `A show can have up to ${CARTOON_LIMITS.cast_max} characters. Take one out to add another.`, 400);
   const name = memberName(raw?.name, show.cast), describe = memberDescribe(raw?.describe);
   const refused = screenAnimeText(`${name} ${describe}`); if (refused) throw new ShortsError("anime_refused", refused, 422);
-  const usd = ANIME_CHARACTER_USD, floor = creditValueFloor(plans), credits = creditsForCost(usd, floor);
+  // someone else's character (owner, Dec 19 2026): with named characters allowed, a heads-up first (409 fan_notice, the
+  // page shows it and asks again with fan_ok), then drawn on the engine that accepts a plain request for it
+  const fan = animeFanOn(env) ? await knownCharacter(`${name}: ${describe}`, { ...(o.deps ?? {}), env, user: u }) : null;
+  if (fan && raw?.fan_ok !== true) throw new ShortsError("fan_notice", fan, 409);
+  const usd = fan ? FAN_CHARACTER_USD : ANIME_CHARACTER_USD, floor = creditValueFloor(plans), credits = creditsForCost(usd, floor);
   const st = (show.bible as AnimeBible | null)?.anime?.style;
   return { tool: "instrument" as const, credits,
-    options: { endpoint: CAST_ENDPOINT, cartoon_cast: { studio: "anime", show_id: show.id, look: "anime", name, describe, ...styleForCast(show), pose_n: show.cast.length, ...(st ? { style_frame: st.frame } : {}) }, look_title: `${name} · ${show.name}`, usd, cost_usd: usd, priced_by: "table" as const, units: 1, output: "image" as const, params: {}, inputs: {} },
+    options: { endpoint: CAST_ENDPOINT, cartoon_cast: { studio: "anime", show_id: show.id, look: "anime", name, describe, ...styleForCast(show), pose_n: show.cast.length, ...(st ? { style_frame: st.frame } : {}), ...(fan ? { fan } : {}) }, look_title: `${name} · ${show.name}`, usd, cost_usd: usd, priced_by: "table" as const, units: 1, output: "image" as const, params: {}, inputs: {} },
     summary: `${name}, drawn for ${show.name} · about a minute · not charged if it cannot be drawn`, floor };
 }
 
@@ -241,6 +246,7 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
       if (idea.length < ANIME_LIMITS.idea_min) throw new ShortsError("anime_idea_short", "Tell us your idea in a sentence or two: who it is about and what happens to them.", 400);
       const typed = words(req.body?.name, CARTOON_LIMITS.name_max), refused = screenAnimeText(`${typed} ${idea}`); if (refused) throw new ShortsError("anime_refused", refused, 422);
       if ((await live(sb, u)).length >= CARTOON_LIMITS.shows_max) throw new ShortsError("shows_full", `You can keep up to ${CARTOON_LIMITS.shows_max} shows. Delete one to start another.`, 400);
+      if (animeFanOn(env) && req.body?.fan_ok !== true) { const fan = await knownCharacter(`${typed} ${idea}`, { ...d(), user: u }); if (fan) throw new ShortsError("fan_notice", fan, 409); }
       let style: ShowStyle | undefined = preset ? presetStyle(preset) : undefined;
       if (own) { const l = await learnOwnStyle(sb, u, req.body?.style_refs, { env, fetch: deps.fetch, log }); const { short: _s, usd, ...kept } = l; style = kept;
         recordCost({ job_id: null, user_id: u, tool: "instrument", provider: "fal", product: "openrouter google/gemini-4-hydrogen", source: "anime_own_look", units: { calls: 1, images: (l.refs ?? []).length }, usd, basis: usd === 0.03 ? "list" : "metered", note: "SEKAI: the person's own look learned" } as any); }
@@ -351,6 +357,17 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
       const up = await sb.from("studio_episodes").update({ outline: { ...outline, title }, title, updated_at: new Date().toISOString() }).eq("id", ep.id).eq("user_id", u); if (up.error) throw up.error;
       res.json({ show: await viewAnime(sb, show) });
     } catch (e) { fail(res, e, "storyboard"); }
+  });
+
+  // an inspired version of someone else's character (the fallback when an engine refuses it; free)
+  app.post("/api/studio/anime/shows/:id/inspired", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try {
+      await readShow(sbFn(), u, req.params.id, "anime");
+      const character = words(req.body?.character, 60), describe = words(req.body?.describe, 400);
+      if (character.length < 2) throw new ShortsError("anime_inspired_what", "Which character should it be inspired by?", 400);
+      res.json(await inspiredVersion({ ...d(), user: u }, { character, describe: describe || character }));
+    } catch (e) { fail(res, e, "inspired"); }
   });
 
   // a lobby pose for a character drawn before poses existed (Dec 19 2026): made once, at our cost, when the page asks

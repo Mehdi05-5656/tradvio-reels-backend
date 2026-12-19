@@ -76,12 +76,19 @@ const MINOR_ROMANCE_RE = /(^|[^a-z])(loli|shota|child bride|underage)(?![a-z])/i
 /** The quick screen for Anime Studio, before any model or price: a refusal that says what to do instead, or null. */
 export function screenAnimeText(text: string): string | null {
   const t = String(text ?? "");
-  const own = OURS_RE.exec(t);
+  // (named characters are allowed when STUDIO_ANIME_FAN_CHARACTERS is on: the page shows a heads-up first, and an
+  //  engine's refusal is met with an inspired version; studio-anime-fan.ts, owner Dec 19 2026)
+  const own = /^(1|true|yes|on|open)$/i.test(String(process.env.STUDIO_ANIME_FAN_CHARACTERS ?? "")) ? null : OURS_RE.exec(t);
   if (own) return `"${own[2]}" belongs to someone else, so it cannot be made here. Make your own hero instead: describe the look, the power and what they want.`;
   if (MINOR_ROMANCE_RE.test(t)) return "That cannot be made here.";
   if (ANIME_HARM_RE.test(t)) return "That cannot be made here. Anime Studio allows fights, monsters, peril and drawn blood, but no gore close-ups and nothing sexual. Try the moment before the blow, or the stare-down after it.";
   return null;
 }
+/** The rating as the writers get it: with named characters allowed, the person's own named characters may appear (the
+ *  writers still never add someone else's character on their own). */
+export const animeRating = (env: Record<string, string | undefined> = process.env) => !/^(1|true|yes|on|open)$/i.test(String(env.STUDIO_ANIME_FAN_CHARACTERS ?? "")) ? ANIME_RATING
+  : ANIME_RATING.replace("Never a real person, living or dead, and never a character, show, film, game, studio, brand or named artist's style that belongs to someone else: describe the look by genre instead.",
+    "Never a real person, living or dead. Characters from existing works appear ONLY when the person named them: keep them as the person asked, by their real names; never add another existing character, show or brand of your own.");
 /** What the model screen and the writer are told about the anime rating (replaces Cartoon's "safe for a small child"). */
 export const ANIME_RATING = [
   "The anime rating: fights, sword and power battles, monsters, peril, injuries and drawn blood are allowed, as in TV anime for teenagers.",

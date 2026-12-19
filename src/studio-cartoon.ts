@@ -54,6 +54,7 @@ export type CastMember = { id: string; name: string; /** the character alone, in
    *  "consistent voice with each character"); absent until it is made */ voice?: CastVoice | null;
   /** the other voices made with it, to pick from instead */ voice_options?: CastVoice[];
   /** SEKAI's lobby: the character full body in its own pose on a dark stage (studio-outputs; studio-anime-pose.ts) */ pose_key?: string | null;
+  /** someone else's character the person named (SEKAI, studio-anime-fan.ts): its usual name */ fan?: string | null;
   /** how it acts: one trait shown by what it does, its running gag, maybe a catchphrase. Written for the whole cast at
    *  once so the characters are opposites (owner, Dec 11 2026, the story design), or the person's own words; absent
    *  until written */ personality?: string | null };
@@ -606,7 +607,7 @@ export async function addDrawnMember(sb: SupabaseClient, u: string, show: Show, 
   // the name may have been taken while it was being drawn: the drawing still joins, numbered
   let name = String(c.name); for (let n = 2; show.cast.some((m) => m.name.toLowerCase() === name.toLowerCase()); n++) name = `${c.name} ${n}`.slice(0, CARTOON_LIMITS.member_name_max);
   const pose = ((job?.outputs ?? []) as any[]).find((o) => o?.pose === true && o?.key)?.key ?? null;
-  return writeCast(sb, show, [...show.cast, { id: randomUUID(), name, describe: String(c.describe), asset_id, drawn: true, job_id: job.id, added_at: new Date().toISOString(), ...(pose ? { pose_key: String(pose) } : {}) }]);
+  return writeCast(sb, show, [...show.cast, { id: randomUUID(), name, describe: String(c.describe), asset_id, drawn: true, job_id: job.id, added_at: new Date().toISOString(), ...(pose ? { pose_key: String(pose) } : {}), ...(c.fan ? { fan: String(c.fan) } : {}) }]);
 }
 
 type Hooks = { renew: (p: Record<string, any>) => Promise<void>; fail: (code: string, retry: boolean, detail?: unknown) => Promise<string> };
@@ -623,30 +624,42 @@ export async function runCastJob(sb: SupabaseClient, deps: CastDeps, job: any, h
     let q: { request_id: string; status_url: string; response_url: string } | null = p.request ?? null;
     // (an Anime show drawn in a look, Dec 19 2026: its look's sheet wording; the person's own look is drawn from their
     //  picture with Seedream's edit, which takes the style from it)
-    if (!q) {
+    // someone else's character the person named (studio-anime-fan.ts): drawn on the engine that accepts a plain request
+    // for it, sheet and pose; a refusal there fails the drawing as "fan_refused" (refunded; the page offers an inspired
+    // version)
+    const fanDraw = typeof c.fan === "string" && c.fan ? await import("./studio-anime-fan.js") : null;
+    let fanSheet: Buffer | null = null;
+    if (fanDraw && !q) fanSheet = await fanDraw.higgsPicture({ env, fetch: fx, sleep }, { prompt: fanDraw.fanSheetPrompt(String(c.fan), String(c.describe), typeof c.style_sheet === "string" ? c.style_sheet : undefined), aspect: "1:1" });
+    if (!q && !fanSheet) {
       const sheet = typeof c.style_sheet === "string" && c.style_sheet ? `${c.style_sheet.slice(0, 400)}, plain light grey background. One character, full body, front view, standing: ${String(c.describe)}. An original character. No text, no labels, no logos.` : null;
       let refUrl: string | null = null;
       if (sheet && typeof c.style_ref_key === "string" && c.style_ref_key) { const s = await sb.storage.from("studio-uploads").createSignedUrl(c.style_ref_key, 3600); refUrl = s.data?.signedUrl ?? null; }
       q = refUrl ? await falSubmit(fx, env, CAST_STYLE_EDIT_ENDPOINT, { ...characterBody(`Draw a new original character in exactly the drawing style of this image: only its style (line, colour, shading), never its people, place or story. ${sheet}`), image_urls: [refUrl] })
         : await falSubmit(fx, env, CHARACTER_ENDPOINT, characterBody(sheet ?? characterPrompt(f, c.describe)));
       await h.renew({ request: q }); }
-    let res: any = null; const t0 = now();
-    for (;;) { if (now() - t0 > 10 * 60_000) throw new RecastError("recast_timeout"); const r = await falPoll(fx, env, q); if (r.state === "done") { res = r.result; break; } await sleep(3000); }
-    const url = res?.images?.[0]?.url; if (!url) throw new RecastError("recast_failed", "no character picture came back");
-    const img = await fx(url); if (!img.ok) throw new RecastError("recast_failed", `character download ${img.status}`, true);
+    let picture: Buffer;
+    if (fanSheet) picture = fanSheet;
+    else {
+      let res: any = null; const t0 = now();
+      for (;;) { if (now() - t0 > 10 * 60_000) throw new RecastError("recast_timeout"); const r = await falPoll(fx, env, q!); if (r.state === "done") { res = r.result; break; } await sleep(3000); }
+      const url = res?.images?.[0]?.url; if (!url) throw new RecastError("recast_failed", "no character picture came back");
+      const img = await fx(url); if (!img.ok) throw new RecastError("recast_failed", `character download ${img.status}`, true);
+      picture = Buffer.from(await img.arrayBuffer());
+    }
     const key = `${job.user_id}/${job.id}/${job.lease_token}/1.jpg`;
-    const up = await sb.storage.from("studio-outputs").upload(key, Buffer.from(await img.arrayBuffer()), { contentType: "image/jpeg", upsert: true });
+    const up = await sb.storage.from("studio-outputs").upload(key, picture, { contentType: "image/jpeg", upsert: true });
     if (up.error) throw up.error;
-    recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "fal", product: CHARACTER_ENDPOINT, source: "cartoon_cast", units: { images: 1 }, usd: CHARACTER_USD, basis: "list", ref: `fal:${q.request_id}`, note: "Cartoon Channel Studio cast member" });
+    if (fanSheet && fanDraw) recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "higgsfield", product: fanDraw.FAN_DRAW_ENDPOINT, source: "anime_fan_character", units: { images: 1 }, usd: fanDraw.FAN_PICTURE_USD, basis: "list", ref: `fan:${job.id}`, note: `SEKAI named character: ${String(c.fan)}` } as any);
+    else recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "fal", product: CHARACTER_ENDPOINT, source: "cartoon_cast", units: { images: 1 }, usd: CHARACTER_USD, basis: "list", ref: `fal:${q.request_id}`, note: "Cartoon Channel Studio cast member" });
     const outputs: any[] = [{ index: 1, key, poster_key: key, kind: "image", tool: "instrument", endpoint: CAST_ENDPOINT, title: c.name, character: c.describe, show_id: c.show_id }];
     // an Anime character also stands in the lobby in its own pose (studio-anime-pose.ts): one more picture from the sheet;
     // a pose that does not come back never fails the character (the page asks for one later)
     if (c.studio === "anime") {
       try { const { makePose, bookPose } = await import("./studio-anime-pose.js"), s = await sb.storage.from("studio-outputs").createSignedUrl(key, 3600);
         if (s.data?.signedUrl) {
-          const made = await makePose(sb, { env, fetch: fx, sleep, now, ...((deps as any).trim ? { trim: (deps as any).trim } : {}) }, { sheetUrl: s.data.signedUrl, n: Number(c.pose_n) || 0, frame: typeof c.style_frame === "string" ? c.style_frame : undefined, key: `${job.user_id}/${job.id}/${job.lease_token}/2`, request: p.pose_request ?? null, onRequest: async (pq) => { await h.renew({ pose_request: pq }); } });
+          const made = await makePose(sb, { env, fetch: fx, sleep, now, ...((deps as any).trim ? { trim: (deps as any).trim } : {}), ...(fanDraw ? { draw: (prompt: string, sheetUrl: string) => fanDraw.higgsPicture({ env, fetch: fx, sleep }, { prompt: `${String(c.fan)}. ${prompt}`, image: sheetUrl, aspect: "2:3" }) } : {}) }, { sheetUrl: s.data.signedUrl, n: Number(c.pose_n) || 0, frame: typeof c.style_frame === "string" ? c.style_frame : undefined, key: `${job.user_id}/${job.id}/${job.lease_token}/2`, request: p.pose_request ?? null, onRequest: async (pq) => { await h.renew({ pose_request: pq }); } });
           const poseKey = made.key;
-          bookPose({ job_id: job.id, user_id: job.user_id, ref: `fal:${(job.progress?.pose_request ?? p.pose_request)?.request_id ?? ""}`, note: `SEKAI lobby pose: ${c.name}`, cutout: made.cutout });
+          bookPose({ job_id: job.id, user_id: job.user_id, ref: `fal:${(job.progress?.pose_request ?? p.pose_request)?.request_id ?? ""}`, note: `SEKAI lobby pose: ${c.name}`, cutout: made.cutout, ...(fanDraw ? { usd: fanDraw.FAN_PICTURE_USD, product: fanDraw.FAN_EDIT_ENDPOINT, provider: "higgsfield" } : {}) });
           outputs.push({ index: 2, key: poseKey, poster_key: poseKey, kind: "image", pose: true, tool: "instrument", endpoint: CAST_ENDPOINT, title: `${c.name} (pose)`, show_id: c.show_id }); } }
       catch (e: any) { log(`[cartoon] pose not made ${JSON.stringify({ job: job.id, error: String(e?.message ?? e).slice(0, 160) })}`); } }
     const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: job.credits_reserved });

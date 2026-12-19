@@ -224,3 +224,16 @@ test("order: a show's look goes to the worker with every film (its description; 
     assert.deepEqual(q.options.anime_episode.style_ref_keys, ["u1/ref-a.jpg", "u1/ref-clip.mp4"]); assert.equal(q.options.anime_episode.style_id, "own");
   } finally { show.bible.anime.style = before; }
 });
+
+test("order: a film with someone else's character gets the heads-up first; a refusal by the film engine says so and names them", async () => {
+  forgetBibleColumn();
+  const before = show.cast[0].fan;
+  try {
+    show.cast[0].fan = "Naruto";
+    await assert.rejects(quoteAnimeEpisode(db({ episode: row() }).sb, "u1", { show_id: SHOW, episode_id: EP }, PLANS as any, { admin: true, env: ENV, plan: "starter" }), (e: any) => e.code === "fan_notice" && e.message === "Naruto");
+    const q = await quoteAnimeEpisode(db({ episode: row() }).sb, "u1", { show_id: SHOW, episode_id: EP, fan_ok: true }, PLANS as any, { admin: true, env: ENV, plan: "starter" });
+    assert.equal(q.tool, "kage_motion");
+    const films = await filmsOf(db({ episode: row(), jobs: [{ id: "j1", status: "failed", error_code: "anime_engine_refused", options: { anime_episode: { show_id: SHOW, episode_id: EP } }, outputs: [] }] }).sb, "u1", show);
+    assert.match(films[0].job.error, /refused a character that belongs to someone else/); assert.deepEqual(films[0].job.refused, [{ id: "m1", name: "Sora Ito", fan: "Naruto" }]);
+  } finally { show.cast[0].fan = before; }
+});

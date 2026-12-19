@@ -13,7 +13,7 @@
 import { randomUUID } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Show } from "./studio-cartoon.js";
-import { ANIME_EPISODE_MINUTES, ANIME_MOTION_PER_MIN, ANIME_RATING, ANIME_SHAPE, ANIME_SHORT_SECONDS, animeEpisodeAllowed, animeEpisodeCredits, animeGenre, animeLanguage, animeShortCredits, screenAnimeText, type AnimeKind, type AnimeLanguage, type AnimeMode, type AnimeTier } from "./studio-anime.js";
+import { ANIME_EPISODE_MINUTES, ANIME_MOTION_PER_MIN, ANIME_RATING, animeRating, ANIME_SHAPE, ANIME_SHORT_SECONDS, animeEpisodeAllowed, animeEpisodeCredits, animeGenre, animeLanguage, animeShortCredits, screenAnimeText, type AnimeKind, type AnimeLanguage, type AnimeMode, type AnimeTier } from "./studio-anime.js";
 import { seriesOf } from "./studio-anime-show.js";
 import { askDirector } from "./studio-anime-director.js";
 import { ShortsError, askModel, type ShortsDeps } from "./studio-shorts.js";
@@ -77,7 +77,7 @@ export const EPISODE_WRITER = (genre: string, mode: AnimeMode, minutes: number, 
     kind === "short"
       ? "Also: `title`; `logline` (one sentence a stranger understands); `previously` (empty); `cliffhanger` (the PAYOFF the short ends on, shown on screen: never an open question); `hook` (what the first 2 seconds show). Use only the show's places and characters. A short STANDS ALONE: someone who has never seen the show understands all of it; it may use the season's world and people, never needs an earlier film, and never repeats one."
       : `Also: \`title\`; \`logline\` (one sentence); \`previously\` (one or two sentences recalling the last episode, empty for episode 1); \`cliffhanger\` (the last beat, after this episode's own story is resolved, that makes the next one a must-watch); \`hook\` (what the first 2 seconds show). Use only the show's places and characters. Continue the story so far and the season arc; never repeat an earlier episode.`,
-    ANIME_RATING,
+    animeRating(),
   ].filter(Boolean).join("\n");
 };
 /** A short is a whole story in seconds, in the four beats of Japanese four-panel manga (yonkoma: 起承転結), with the

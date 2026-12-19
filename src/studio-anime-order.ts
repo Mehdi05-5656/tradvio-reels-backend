@@ -128,6 +128,8 @@ export async function quoteAnimeEpisode(sb: SupabaseClient, u: string, raw: any,
   // (the person's own look: refused before any charge when it is not offered, or a reference is not theirs or not ready)
   const refs = Array.isArray(raw?.style_refs) && raw.style_refs.length ? (animeStyleRefs(env) ? await styleRefs(sb, u, raw.style_refs) : (() => { throw new ShortsError("style_refs_off", "Making a film in your own reference's look is not open yet.", 400); })()) : { ids: [], keys: [] };
   const input = { ...(await filmInput(sb, u, show, ep, jobs)), ...(refs.keys.length ? { style_ref_keys: refs.keys, style_ref_ids: refs.ids } : {}) };
+  const fans = input.cast.map((c: any) => show.cast.find((m) => m.id === c.id)?.fan).filter(Boolean) as string[];
+  if (fans.length && raw?.fan_ok !== true) throw new ShortsError("fan_notice", fans.join(", "), 409);
   const floor = creditValueFloor(plans), credits = filmCredits(kind, ep.mode, ep.tier, ep.minutes, ep.seconds ?? null, floor);
   const usd = Math.round(animeMinuteUsd(ep.mode, ep.tier) * (input.seconds / 60) * 100) / 100;
   // an episode's number counts episodes only (a show's shorts are numbered apart; studio_episodes.number spans both)
@@ -156,7 +158,10 @@ export async function filmsOf(sb: SupabaseClient, u: string, show: Show) {
     return { id: e.id, number: e.number, kind: kindOf(e), title: e.title, logline: e.logline, mode: e.mode, minutes: e.minutes, seconds: e.seconds ?? e.outline?.seconds ?? null,
       aspect: e.aspect ?? (kindOf(e) === "short" ? "9:16" : "16:9"), language: e.language === "en" ? "en" : "ja", tier: e.tier, state, credits_quoted: e.credits_quoted,
       outline: e.outline, created_at: e.created_at,
-      job: job ? { id: job.id, status: job.status, note: job.progress?.note ?? null, error: job.status === "failed" ? "It could not be made. Nothing was charged." : null } : null,
+      job: job ? { id: job.id, status: job.status, note: job.progress?.note ?? null,
+        // (a film engine that refused someone else's character: the page offers inspired versions of the named ones)
+        error: job.status === "failed" ? (job.error_code === "anime_engine_refused" ? "The film engine refused a character that belongs to someone else. Nothing was charged." : "It could not be made. Nothing was charged.") : null,
+        ...(job.status === "failed" && job.error_code === "anime_engine_refused" ? { refused: show.cast.filter((m) => m.fan).map((m) => ({ id: m.id, name: m.name, fan: m.fan })) } : {}) } : null,
       film: film ? { url: await sign(film.key), poster: await sign(film.poster_key), seconds: film.duration ?? null, width: film.width ?? null, height: film.height ?? null } : null,
       subtitles: subs ? await sign(subs.key) : null };
   }));

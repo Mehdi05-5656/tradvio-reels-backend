@@ -1,0 +1,102 @@
+// SEKAI named characters (owner, Dec 19 2026: "let's go with option 3 with option 2 being the fallback, and users would
+// be informed via a pop-up before it attempts it ... really work for the user to get it by as best as we can").
+// Before, a character that belongs to someone else (the Grinch, Naruto) was refused: by our own name list, or by the
+// drawing engine when our list missed it (fal Seedream 5.5: "flagged by a content checker", shown as "nsfw").
+// Now, when STUDIO_ANIME_FAN_CHARACTERS is on:
+//   - a named character is recognised (our list of well-known names, then a short model check for the rest);
+//   - the person sees a heads-up first (409 fan_notice with the text below) and goes on with fan_ok;
+//   - it is drawn on the engine that accepts a plain request for it (measured Dec 19 2026, anime-rnd/fan-test: Seedream
+//     5.0 Pro on Higgsfield drew the Grinch and Naruto accurately; fal's Seedream 5.5 refused both), sheet and pose;
+//   - when an engine still refuses (Kling filmed the Grinch, refused Naruto), nothing is charged and the person is offered
+//     an INSPIRED version in one tap: the same archetype and energy, a new design and name (the fallback).
+// Requests are always plain: the character's real name and look. Never disguised to slip past an engine's own filter
+// (that breaks the hosts' terms and puts every Clone8 tool at risk).
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { ShortsError, askModel, type ShortsDeps } from "./studio-shorts.js";
+import { NOT_OURS } from "./studio-shorts.js";
+import { NOT_OURS_ANIME } from "./studio-anime.js";
+
+type Env = Record<string, string | undefined>;
+const on = (v: unknown) => /^(1|true|yes|on|open)$/i.test(String(v ?? ""));
+export const animeFanOn = (env: Env = process.env) => on(env.STUDIO_ANIME_FAN_CHARACTERS);
+/** Characters people name around the holidays and in anime fandom that our older lists did not have. */
+export const FAN_EXTRA = ["grinch", "rudolph", "frosty the snowman", "jack skellington", "olaf", "buddy the elf", "kevin mccallister", "luffy", "monkey d\\.? luffy", "naruto", "goku", "pikachu", "totoro", "spirited away", "howl", "sailor moon", "astro boy", "doraemon"];
+const KNOWN_RE = new RegExp(`(^|[^a-z0-9])(${[...NOT_OURS, ...NOT_OURS_ANIME, ...FAN_EXTRA].join("|")})(?![a-z0-9])`, "i");
+
+/** The heads-up the person reads before anything is made with someone else's character. */
+export const fanNotice = (character: string) => ({
+  title: `${character} belongs to someone else`,
+  lines: [
+    "You can still make it. You are responsible for how you use and post it.",
+    "Some engines refuse famous characters. If one does, nothing is charged and we offer an inspired version: same energy, a new design.",
+  ],
+  character,
+});
+
+/** Who a name or description is, when it is someone else's character: our list first, then a short model check (a few
+ *  hundredths of a cent) for names the list does not have. Null when it is the person's own. */
+export async function knownCharacter(text: string, d: ShortsDeps & { user?: string | null } = {}): Promise<string | null> {
+  const t = String(text ?? "").slice(0, 600);
+  const hit = KNOWN_RE.exec(t); if (hit) return hit[2].replace(/\b\w/g, (c) => c.toUpperCase());
+  if (!(d.env ?? process.env).ANTHROPIC_API_KEY) return null;
+  try {
+    const out = await askModel(d, { model: "claude-haiku-5-5", max_tokens: 120, system: "You tell whether a description names or clearly is an existing copyrighted or trademarked character (from a film, show, anime, game, book, comic or brand). Answer only JSON: {\"character\": \"<the character's usual name>\"} or {\"character\": null} when it is an original character or a generic type (a knight, a snowman, Santa Claus, an elf, a reindeer, a ninja).",
+      messages: [{ role: "user", content: t }] }, "anime_fan_check", d.user ?? null, { attempt_ms: 15_000 });
+    const j = out; // askModel hands back the answer's JSON
+    return typeof j?.character === "string" && j.character.trim() ? j.character.trim().slice(0, 60) : null;
+  } catch { return null; }
+}
+
+/** The fallback: an original character with the named one's archetype and energy, a new design and name (owner's
+ *  option 2). Keeps role, personality, powers and story job; changes silhouette, palette, costume, name and catchphrases. */
+export async function inspiredVersion(d: ShortsDeps & { user?: string | null }, o: { character: string; describe: string }): Promise<{ name: string; describe: string; why: string }> {
+  const out = await askModel(d, { model: "claude-sonnet-5-5", max_tokens: 700,
+    system: [
+      "You design an ORIGINAL anime character inspired by an existing one, for a person whose engine refused the original.",
+      "Keep the archetype and energy: the role in a story, the personality, the kind of power or skill, the season or setting if it matters (a holiday grump stays a holiday grump).",
+      "Change every signature of the original: the silhouette, the colour palette, the costume, the hair, the name, any catchphrase, any marks or symbols, the home town. Nobody should mistake it for the original.",
+      "Adults only. No real people. Answer only JSON: {\"name\": \"<a new two-word name>\", \"describe\": \"<one paragraph, 40 to 90 words, the full look for a character sheet>\", \"why\": \"<one sentence: what it keeps from the original>\"}.",
+    ].join("\n"),
+    messages: [{ role: "user", content: `The original: ${o.character}. What the person wrote: ${o.describe}` }] }, "anime_fan_inspired", d.user ?? null, { attempt_ms: 40_000 });
+  try {
+    const j = out; // askModel hands back the answer's JSON
+    const name = String(j.name ?? "").trim().slice(0, 40), describe = String(j.describe ?? "").trim().slice(0, 600);
+    if (name.length >= 2 && describe.length >= 30 && !KNOWN_RE.test(`${name} ${describe}`)) return { name, describe, why: String(j.why ?? "").slice(0, 200) };
+  } catch { /* below */ }
+  throw new ShortsError("anime_inspired_failed", "An inspired version could not be written just now. Try again.", 502, true);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Drawing a named character: Seedream 5.0 Pro on Higgsfield (accepts a plain request; measured Dec 19 2026)
+// ---------------------------------------------------------------------------------------------------
+export const FAN_DRAW_ENDPOINT = "/bytedance/seedream/v5.0/pro/text-to-image";
+export const FAN_EDIT_ENDPOINT = "/bytedance/seedream/v5.0/pro/edit";
+/** Seedream 5.0 Pro at 1k on Higgsfield (list, studio-instruments.ts). */
+export const FAN_PICTURE_USD = 0.054;
+/** A named character: its sheet and its lobby pose on Seedream 5.0 Pro, the cutout, the name check. */
+export const FAN_CHARACTER_USD = FAN_PICTURE_USD * 2 + 0.002 + 0.003;
+type Fetch = typeof fetch;
+const hfAuth = (k: string) => (k.includes(":") ? `Key ${k}` : `Bearer ${k}`);
+/** One picture from Higgsfield (text, or an edit of `image`), downloaded; throws "fan_refused" when the host refuses. */
+export async function higgsPicture(d: { env: Env; fetch?: Fetch; sleep?: (ms: number) => Promise<void> }, o: { prompt: string; image?: string; aspect: "1:1" | "2:3" }): Promise<Buffer> {
+  const key = d.env.HIGGSFIELD_API_KEY; if (!key) throw new ShortsError("anime_not_set_up", "Drawing is not set up yet.", 503);
+  const fx = d.fetch ?? fetch, sleep = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const call = async (p: string, init: any = {}) => { const r = await fx(`https://api.higgsfield.ai${p}`, { ...init, headers: { authorization: hfAuth(key), "content-type": "application/json", accept: "application/json" } }); const t = await r.text(); let b: any = null; try { b = JSON.parse(t); } catch { /* text */ } return { status: r.status, b, t }; };
+  const s = await call(o.image ? FAN_EDIT_ENDPOINT : FAN_DRAW_ENDPOINT, { method: "POST", body: JSON.stringify({ prompt: o.prompt, aspect_ratio: o.aspect, ...(o.image ? { image_urls: [o.image] } : {}) }) });
+  if (s.status === 422 || /content|policy|safety|nsfw|ip_detected/i.test(s.t) && s.status >= 400) throw new ShortsError("fan_refused", "The drawing engine refused this character.", 422);
+  if (s.status >= 300 || !s.b?.request_id) throw new ShortsError("anime_engine_busy", `drawing host ${s.status}`, 503, true);
+  for (let i = 0; i < 160; i++) {
+    const r = await call(`/requests/${encodeURIComponent(s.b.request_id)}/status`); const st = String(r.b?.status ?? "");
+    if (st === "completed") { const url = r.b?.images?.[0]?.url ?? (r.t.match(/https:[^"]+\.(png|jpe?g|webp)[^"]*/)?.[0]); if (!url) throw new ShortsError("anime_engine", "no picture came back", 502, true);
+      const img = await fx(url); if (!img.ok) throw new ShortsError("anime_engine", `picture download ${img.status}`, 502, true); return Buffer.from(await img.arrayBuffer()); }
+    if (["nsfw", "ip_detected"].includes(st)) throw new ShortsError("fan_refused", "The drawing engine refused this character.", 422);
+    if (["failed", "canceled", "cancelled"].includes(st)) throw new ShortsError("anime_engine", `drawing ${st}`, 502, true);
+    await sleep(2500);
+  }
+  throw new ShortsError("anime_engine_busy", "the drawing took too long", 503, true);
+}
+/** The sheet prompt for a named character: the real name, the person's words, the show's look. Plain, never disguised. */
+export const fanSheetPrompt = (character: string, describe: string, sheet?: string) =>
+  `${sheet ? `${sheet.slice(0, 300)}. ` : "Character sheet in 2D anime style. "}${character}, as the person described: ${describe.slice(0, 400)}. One character, full body, front view, standing, plain light grey background. No text, no labels, no logos.`;
+/** Used for the person's own data only: the user id is passed to the model check's cost line. */
+export type FanSb = SupabaseClient;
