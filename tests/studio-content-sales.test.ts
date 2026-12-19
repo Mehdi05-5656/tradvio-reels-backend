@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyCharge, loadSales, themeOfVideo, themesOfBuyer, themeFit, accountThemes, summarizeSales, sanitizeCreatorPay, recentViews, type BuyerInfo, type SaleRow, type AttrVideo } from "../src/studio-content-sales.js";
+import { classifyCharge, refineSubscriptionKinds, loadSales, themeOfVideo, themesOfBuyer, themeFit, accountThemes, summarizeSales, sanitizeCreatorPay, recentViews, type BuyerInfo, type SaleRow, type AttrVideo } from "../src/studio-content-sales.js";
 import { summarize, HOUR, DAY, type AccountRow, type VideoRow, type SnapshotRow, type SignupRow } from "../src/studio-content-perf.js";
 
 const T0 = Date.UTC(2026, 11, 10, 8); // Dec 10 2026 00:00 PT
@@ -73,7 +73,7 @@ test("revenue, refunds, new customers, RPM and the kinds of sale over the range"
   assert.equal(s.count, 4);
   assert.equal(s.new_customers, 3); // u1, u2, u3 (u4 renewed)
   assert.equal(s.new_usd, 29 + 288 + 0);
-  assert.ok(Math.abs(s.rpm_usd! - ((29 + 288 + 29) / 100_000) * 1000) < 1e-9);
+  assert.ok(Math.abs(s.rpm_usd! - ((29 + 288) / 100_000) * 1000) < 1e-9); // u4's renewal is not money the range's views brought
   assert.ok(Math.abs(s.rpm_prev! - (29 / 50_000) * 1000) < 1e-9);
   assert.equal(s.new_customers_prev, 1);
   assert.deepEqual(s.kinds.map((k) => [k.kind, k.count, k.usd]), [["new", 2, 317], ["renewal", 1, 29], ["topup", 1, 0]]);
@@ -274,4 +274,26 @@ test("recentViews: counts read at the slice edges give the same weight as slice 
   const a = recentViews(gained, "x", signed), b = recentViews(gained, "x", signed, viewsAt);
   assert.ok(a > 0 && Math.abs(a - b) < 1e-6, `${a} vs ${b}`);
   assert.equal(recentViews(() => 0, "still", signed, () => [500, 500]), 0);
+});
+
+test("a renewal is told by the customer's payments, not Stripe's words (Stripe calls a monthly renewal \"Subscription update\")", () => {
+  const D = (d: number, h = 0) => iso(Date.UTC(2026, 10, 19) + d * DAY + h * HOUR);
+  const rows = refineSubscriptionKinds([
+    // the real case, Dec 19 2026: first payment Nov 19 ("creation"), $29 again Dec 19 described as "Subscription update"
+    sale({ id: "r2", customer: "cus_A", usd: 29, kind: "upgrade", at: D(30) }),
+    sale({ id: "r1", customer: "cus_A", usd: 29, kind: "new", at: D(0) }),
+    // a real upgrade: Starter, then Creator three days later (prorated)
+    sale({ id: "u1", customer: "cus_B", usd: 29, kind: "new", at: D(1) }),
+    sale({ id: "u2", customer: "cus_B", usd: 41.07, kind: "upgrade", at: D(4) }),
+    // a yearly renewal described as "Subscription cycle"
+    sale({ id: "y1", customer: "cus_C", usd: 288, kind: "renewal", at: D(-2) }),
+    sale({ id: "y2", customer: "cus_C", usd: 288, kind: "renewal", at: D(363) }),
+    // a subscription payment with no earlier one we know of is a new plan
+    sale({ id: "n1", customer: "cus_D", usd: 79, kind: "upgrade", at: D(5) }),
+    // top-ups keep their kind and do not move the clock
+    sale({ id: "t1", customer: "cus_A", usd: 25, kind: "topup", at: D(20) }),
+  ]);
+  const kind = (id: string) => rows.find((r) => r.id === id)!.kind;
+  assert.deepEqual(["r1", "r2", "u1", "u2", "y1", "y2", "n1", "t1"].map(kind), ["new", "renewal", "new", "upgrade", "new", "renewal", "new", "topup"]);
+  assert.equal(rows[0].id, "r2"); // the order given is kept
 });
