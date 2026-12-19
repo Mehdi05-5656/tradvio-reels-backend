@@ -70,3 +70,16 @@ test("the price of a named-character film: the dearest film engine, at the 50 % 
   assert.equal(filmCredits("short", "acted", "standard", null, 30, f, true), animeShortCredits("acted", "standard", 30, f, ANIME_FAN_RATES));
   assert.equal(filmCredits("short", "acted", "standard", null, 30, f), animeShortCredits("acted", "standard", 30, f), "other films unchanged");
 });
+
+test("the show's fan wiki: the character's own page first, then its list of techniques; nothing for a wiki that is not there", async () => {
+  const { fanWikiPages } = await import("../src/studio-anime-fan.js");
+  const asked: string[] = [];
+  const fetch = (async (url: string) => { const u = new URL(url); asked.push(u.host);
+    if (u.host !== "dragonball.fandom.com") return new Response("no", { status: 404 });
+    if (u.searchParams.get("list") === "search") return new Response(JSON.stringify({ query: { search: /techniques/.test(u.searchParams.get("srsearch") ?? "") ? [{ title: "Goku" }, { title: "List of techniques used by Goku" }] : [{ title: "List of techniques used by Goku" }, { title: "Goku" }] } }));
+    const page = u.searchParams.get("page"); return new Response(JSON.stringify({ parse: { title: page, wikitext: { "*": page === "Goku" ? "'''Goku''' uses the [[Kamehameha]]. {{Quote|x}}" : "[[Instant Transmission|Instant Transmission]] and [[Super Saiyan Blue]]" } } })); }) as any;
+  const p = await fanWikiPages("Goku", "dragonball", fetch);
+  assert.equal(p?.title, "Goku + List of techniques used by Goku (dragonball.fandom.com)", "the exact page first, the list second");
+  assert.match(p!.text, /Goku uses the Kamehameha\./); assert.match(p!.text, /Instant Transmission and Super Saiyan Blue/);
+  assert.equal(await fanWikiPages("Goku", "nowiki", fetch), null);
+});
