@@ -1,3 +1,7 @@
+// Version 6 (Dec 18 2026): three screens, one tap each (owner: "analyse where users are coming from upon sign up ...
+// without a lot of clutter"): came_for (the one feature that brought them), role (seven kinds, version-5 ids) and heard
+// (with heard_video, the account or video they saw, optional). The app also saves the same answer the version-4 way
+// (goals, goal, wants), so the emails and the assistant read it unchanged. docs/onboarding/PLAN_V6.md.
 // Version 5 (Dec 2 2026): a business track: business roles get their own goals, a team screen (team, clients, ad spend,
 // what is in the way) and an optional "Also interested in" row; saved with track. docs/onboarding/PLAN_V3_BUSINESS.md.
 // Version 4 (Dec 2 2026): nine broad goals and, under the ones that cover different tools, "Which ones?" chips (wants),
@@ -13,6 +17,12 @@ type Spec = { multi?: boolean; max?: number; values: Record<string, string> };
 
 /** Every question, its allowed answers and how each reads in a sentence. */
 export const QUESTIONS: Record<string, Spec> = {
+  // version 6 (Dec 18 2026): what brought them, one feature
+  came_for: { values: { clipping: "Clipping (clips from streams and long videos)", sekai: "SEKAI (their idea made into an anime series)", town: "In This Town (blocky town stories)",
+    faceless: "Faceless videos (narrated 3D story shorts)", cartoon: "Cartoon Channel (their own cartoon show)", shorts: "AI Shorts (a Short from one line)", motivation: "Motivation videos",
+    films: "long YouTube films (Films)", shop: "TikTok Shop videos (TikTok Shop Studio)", commercial: "Commercial Studio (a commercial of their real product)",
+    trendjack: "Trendjack (starring in viral videos)", influencer: "an AI influencer (AI Influencer)", edit: "editing their own videos (Editing Studios, Captions, Reshoot)",
+    create: "AI images and video (any model)", other: "something else (in their own words)" } },
   role: { values: { personal_brand: "a personal brand: the face of their own content (Blueprint, posting and auto-replies matter most)", creator: "a creator growing their own audience", clipper: "a clipper paid to clip streams, podcasts and campaigns", yt_automation: "running faceless YouTube channels (YouTube automation)", pages: "a theme page owner (faceless, meme or niche pages on short-form)", ugc: "a UGC creator or affiliate (brand deals, TikTok Shop, affiliate links)", ai_influencer: "an AI influencer builder", business: "an online store or brand selling its own products (Products, ads, Editing Studios)", marketplace: "a TikTok Shop, Amazon or Etsy seller", marketing_team: "an in-house marketing team for one company", app: "an app, game or software company (installs and sign-ups)", studio: "a production or creative studio (films, shoots, effects)", media: "a media or entertainment company (publisher, network, label or sports)", local: "a local business (shop, restaurant, salon, gym)", services: "a real estate or professional services business", enterprise: "a large company (many teams, brands and approvals)", education: "a school, course or nonprofit", other_business: "another kind of business", agency: "a marketing or ad agency making content and ads for clients", exploring: "just exploring" } },
   niche: { multi: true, max: 3, values: { money: "business and money", fitness: "fitness and health", beauty: "beauty and fashion", gaming: "gaming and streaming", comedy: "comedy and entertainment", education: "education and how-to", tech: "tech and AI", food: "food", travel: "travel and lifestyle", music: "music", podcast: "podcasts and interviews", sports: "sports", motivation: "motivation and mindset", news: "news and commentary", other: "something else" } },
   sells: { values: { ecommerce: "physical products", app: "an app or software", services: "coaching, courses or services", local: "a local business", media: "media, music or entertainment", other: "something else" } },
@@ -69,9 +79,9 @@ const V1 = new Set(["intent", "source", "recast_reason", "length", "character", 
   "heard_account"]); // Nov 18 2026: the tracked content account they saw (an id from content_accounts, or "unsure"); studio-content-perf.ts reads it
 /** Free text: first_make (the older flow) and goal_other (what "Other" on the goals screen means, asked since Nov 10 2026). */
 const TEXT_KEYS: Record<string, number> = { first_make: 400, goal_other: 160, heard_video: 120 };
-const STEP_IDS = new Set(["role", "about", "goals", "goal", "team", "channels", "volume", "blocker", "stack", "heard", "first", "heard_account"]);
+const STEP_IDS = new Set(["came_for", "role", "about", "goals", "goal", "team", "channels", "volume", "blocker", "stack", "heard", "first", "heard_account"]);
 /** The five screens asked today, in order, and how each reads in the admin panel. */
-export const STEPS: Array<[string, string]> = [["role", "Who they are"], ["goals", "What they want to do"], ["team", "Their team (businesses)"], ["channels", "Where they post"], ["blocker", "What holds them back"], ["heard", "How they found us"]];
+export const STEPS: Array<[string, string]> = [["came_for", "What brought them"], ["role", "Who they are"], ["goals", "What they want to do"], ["team", "Their team (businesses)"], ["channels", "Where they post"], ["blocker", "What holds them back"], ["heard", "How they found us"]];
 const ATTRIBUTION = ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "ref", "landing", "at", "aff"];
 
 const word = (v: unknown, max = 40) => (typeof v === "string" ? v.replace(/[^\w-]/g, "").slice(0, max) : "");
@@ -102,7 +112,7 @@ export function sanitizeAnswers(input: Record<string, any>): Record<string, any>
   }
   // v1 used the same names with other values; keep them as they came if v2 did not recognise them
   for (const k of ["library", "accounts"]) if (out[k] == null && word(input[k])) out[k] = word(input[k]);
-  if (input.version === 2 || input.version === 3 || input.version === 4 || input.version === 5) out.version = input.version;
+  if (input.version === 2 || input.version === 3 || input.version === 4 || input.version === 5 || input.version === 6) out.version = input.version;
   // version 5: which questions they were asked (a business or someone making their own content)
   if (input.track === "business" || input.track === "creator") out.track = input.track;
   // Editing Studios' edits only with "Edit with AI", TikTok Shop's role only with the TikTok Shop chip
@@ -145,8 +155,9 @@ export function profileLines(ob: Record<string, any> | null | undefined): string
     const more = [said("sells", ob.sells) && `sells ${said("sells", ob.sells)}`, said("clients", ob.clients), said("team", ob.team) && `content made by ${said("team", ob.team)}`, saidAll("niche", ob.niche).length && `about ${saidAll("niche", ob.niche).join(", ")}`].filter(Boolean);
     lines.push(`They are ${who}${more.length ? ` (${more.join("; ")})` : ""}.`);
   }
+  if (said("came_for", ob.came_for)) lines.push(`Came to Clone8 for ${said("came_for", ob.came_for)}.`);
   const goals = saidAll("goals", ob.goals);
-  if (goals.length) lines.push(`Wants: ${goals.join("; ")}${said("goals", ob.goal) && goals.length > 1 ? `. First priority: ${said("goals", ob.goal)}` : ""}.`);
+  if (goals.length && !ob.came_for) lines.push(`Wants: ${goals.join("; ")}${said("goals", ob.goal) && goals.length > 1 ? `. First priority: ${said("goals", ob.goal)}` : ""}.`);
   const wants = saidAll("wants", ob.wants);
   if (wants.length) lines.push(`Tools they named: ${wants.join("; ")}${saidAll("edits", ob.edits).length ? `; in Editing Studios they want to ${saidAll("edits", ob.edits).join(", ")}` : ""}${said("shop", ob.shop) ? `; they are ${said("shop", ob.shop)}` : ""}.`);
   if (typeof ob.goal_other === "string" && ob.goal_other.trim()) lines.push(`In their own words, they are here to: "${ob.goal_other.trim().slice(0, 160)}"`);
@@ -204,6 +215,17 @@ export function profileSuggestions(ob: Record<string, any> | null | undefined): 
     b_social: ["Plan a week of posts", "Plan and schedule a week of posts across our accounts."], b_clips: ["Clip our latest long video", "Clip our latest long video into shorts."],
     b_visuals: ["A brand visual from a prompt", "Make a brand visual from a prompt."], b_shop: ["A TikTok Shop video", "Make a TikTok Shop video for one of our products."],
   };
+  // version 6: the feature they came for leads
+  const CAME: Record<string, [string, string]> = {
+    sekai: ["An anime episode from my idea", "Make the first episode of an anime series from my idea."], cartoon: ["My own cartoon show", "Start my own cartoon show with a first episode."],
+    shorts: ["A Short from one line", "Make a Short from one line."], commercial: ["A commercial for my product", "Make a commercial of my product."],
+    trendjack: ["Put me in a viral video", "Put me in a viral video that is working this week."], town: ["A blocky town story", "Make an In This Town story short."],
+    clipping: ["Clip a streamer", "Clip the best moments from a streamer's last broadcast."], faceless: ["A story short from one idea", "Make a narrated 3D story short."],
+    motivation: ["A motivation video", "Make a motivation video for today."], films: ["A 10-minute YouTube film", "Make a 10-minute YouTube film, with its thumbnail and title."],
+    shop: ["A TikTok Shop video", "Make a TikTok Shop video for my product."], influencer: ["Create my AI influencer", "Create an AI influencer with a face that stays the same."],
+    edit: ["Caption my newest video", "Add animated captions to my newest video."], create: ["A clip from a prompt", "Make a 10-second clip from a prompt."],
+  };
+  if (CAME[ob.came_for]) out.push({ label: CAME[ob.came_for][0], prompt: CAME[ob.came_for][1] });
   // the tools they named first (version 4), then their goals
   const goals = [...(Array.isArray(ob.wants) ? ob.wants : []), ob.goal, ...(Array.isArray(ob.goals) ? ob.goals : [])].filter((g, i, all) => typeof g === "string" && by[g] && all.indexOf(g) === i);
   for (const g of goals) out.push({ label: by[g][0], prompt: by[g][1] });
@@ -241,7 +263,7 @@ export function signupInsights(rows: Array<{ onboarding: any; status?: string | 
     }
     return [...counts.entries()].map(([id, c]) => ({ id, label: spec.values[id].replace(/ \([^)]*\)$/, ""), n: c.n, paying: c.paying })).sort((a, b) => b.n - a.n || a.id.localeCompare(b.id));
   };
-  const keys = ["role", "goal", "goals", "blocker", "platforms", "accounts", "posts_goal", "library", "tools", "spend", "heard", "sells", "niche", "clients", "team", "ad_spend", "interest", "track", "wants", "edits", "shop"];
+  const keys = ["came_for", "role", "goal", "goals", "blocker", "platforms", "accounts", "posts_goal", "library", "tools", "spend", "heard", "sells", "niche", "clients", "team", "ad_spend", "interest", "track", "wants", "edits", "shop"];
   const sources = new Map<string, number>();
   for (const r of answered) { const a = r.onboarding.attribution; const s = a?.utm_source || a?.ref; if (s) sources.set(String(s), (sources.get(String(s)) ?? 0) + 1); }
   // people who answered at least one screen and have not finished, by the screen they stopped on
@@ -259,6 +281,29 @@ export function signupInsights(rows: Array<{ onboarding: any; status?: string | 
     by: Object.fromEntries(keys.map((k) => [k, tally(k)])),
     sources: [...sources.entries()].map(([source, n]) => ({ source, n })).sort((a, b) => b.n - a.n || a.source.localeCompare(b.source)).slice(0, 12),
     /** what people who picked "Other" wrote, newest first */
+    /** version 6: what brought them, by where they found us (today's questions only) */
+    came_by_heard: (() => {
+      const m = new Map<string, { came_for: string; heard: string; n: number; paying: number }>();
+      for (const r of answered) {
+        const c = r.onboarding.came_for, h = r.onboarding.heard;
+        if (!QUESTIONS.came_for.values[c] || !QUESTIONS.heard.values[h]) continue;
+        const k = `${c}|${h}`; const x = m.get(k) ?? { came_for: c, heard: h, n: 0, paying: 0 };
+        x.n++; if (paying(r)) x.paying++; m.set(k, x);
+      }
+      return [...m.values()].sort((a, b) => b.n - a.n);
+    })(),
+    /** the accounts or videos they named (version 6), the same words counted together however they were typed */
+    heard_videos: (() => {
+      const m = new Map<string, { text: string; n: number; heard: string | null }>();
+      for (const r of answered) {
+        const t = typeof r.onboarding.heard_video === "string" ? r.onboarding.heard_video.trim() : "";
+        if (!t) continue;
+        const key = t.toLowerCase().replace(/^@+/, "").replace(/\s+/g, " ");
+        const x = m.get(key) ?? { text: t, n: 0, heard: typeof r.onboarding.heard === "string" ? r.onboarding.heard : null };
+        x.n++; m.set(key, x);
+      }
+      return [...m.values()].sort((a, b) => b.n - a.n || a.text.localeCompare(b.text)).slice(0, 30);
+    })(),
     goal_others: answered.filter((r) => typeof r.onboarding.goal_other === "string" && r.onboarding.goal_other.trim()).sort((a, b) => String(b.onboarding.completed_at).localeCompare(String(a.onboarding.completed_at))).slice(0, 40).map((r) => String(r.onboarding.goal_other)),
     first_makes: answered.filter((r) => typeof r.onboarding.first_make === "string").sort((a, b) => String(b.onboarding.completed_at).localeCompare(String(a.onboarding.completed_at))).slice(0, 12).map((r) => String(r.onboarding.first_make)),
   };

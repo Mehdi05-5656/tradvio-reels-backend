@@ -188,3 +188,10 @@ test("with more claimed steps than one read returns, a pass still sees its own p
   assert.equal(db.nudges.filter((n) => n.step === "plan_day1" && n.status === "sent").length, 1);
   assert.equal(r.sent.length, 1);
 });
+
+test("version 6: the first email follows the feature they came for", () => {
+  assert.equal(goalOf({ version: 6, came_for: "sekai", goals: ["ai"], goal: "ai" })?.page, "anime");
+  assert.equal(goalOf({ version: 6, came_for: "commercial", goals: ["sell"], goal: "sell" })?.page, "brand");
+  assert.equal(goalOf({ version: 6, came_for: "town", goals: ["faceless"], wants: ["town"], goal: "faceless" })?.page, "stories");
+  assert.equal(goalOf({ version: 6, came_for: "clipping", goals: ["clips"], goal: "clips" })?.page, "clips");
+});
