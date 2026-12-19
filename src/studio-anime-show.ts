@@ -22,6 +22,11 @@ import { ANIME_EPISODE_MINUTES, ANIME_GENRES, ANIME_LANGUAGES, ANIME_RATING, ANI
 import { CHARACTER_USD, ShortsError, askModel, type BibleCharacter, type ShortsDeps, type ShowBible } from "./studio-shorts.js";
 import { creditValueFloor, creditsForCost, type PlanLike } from "./studio-pricing.js";
 import type { PlanId } from "./studio.js";
+import { animeStyleOf, learnOwnStyle, presetStyle, stylesForPage, type ShowStyle } from "./studio-anime-styles.js";
+import { recordCost } from "./studio-costs.js";
+import { POSE_USD } from "./studio-anime-pose.js";
+/** A SEKAI character: its sheet and its lobby pose (owner, Dec 19 2026: "8 credits, pose included"). */
+export const ANIME_CHARACTER_USD = CHARACTER_USD + POSE_USD;
 
 type Env = Record<string, string | undefined>;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -37,7 +42,8 @@ export type AnimePlace = { id: string; name: string; /** how it looks, for the p
 export type AnimeProposed = { name: string; /** the look, in words a picture model can draw */ describe: string; personality: string; role: string; part: Omit<BibleCharacter, "id">;
   /** whose voice it is, so a designed voice is right (live re-test Dec 16 2026: Iro was given a man's voice) */ voice_of?: "woman" | "man" | "neither" };
 /** What Anime keeps in the show bible beside Cartoon's fields. */
-export type AnimeSeries = { genre: AnimeGenre["id"]; idea: string; arc: string[]; places: AnimePlace[]; proposed: AnimeProposed[]; written_at?: string };
+export type AnimeSeries = { genre: AnimeGenre["id"]; idea: string; arc: string[]; places: AnimePlace[]; proposed: AnimeProposed[]; written_at?: string;
+  /** the look the show is made in (studio-anime-styles.ts; Dec 19 2026): kept through every rewrite of the series */ style?: ShowStyle };
 export type AnimeBible = ShowBible & { anime?: AnimeSeries };
 export const seriesOf = (show: Pick<Show, "bible">): AnimeSeries | null => ((show.bible as AnimeBible | null | undefined)?.anime ?? null);
 
@@ -74,13 +80,13 @@ export function seriesFrom(out: any, genre: AnimeGenre, idea: string, keep: Show
     places: places.map((p) => `${p.name}: ${p.describe}`), running_gags: [] as ShowBible["running_gags"], banned: list(out?.banned, 6) };
   if (!top.logline || !top.world || places.length < 2 || proposed.length < 2 || screenAnimeText(`${title} ${top.logline} ${top.world}`)) return null;
   return { title, bible: { ...top, characters: keep?.characters ?? [], written_at: new Date(now).toISOString(),
-    anime: { genre: genre.id, idea, arc: list(out?.arc, ANIME_LIMITS.arc_max, 240), places, proposed, written_at: new Date(now).toISOString() } } };
+    anime: { genre: genre.id, idea, arc: list(out?.arc, ANIME_LIMITS.arc_max, 240), places, proposed, written_at: new Date(now).toISOString(), ...((keep as AnimeBible | null)?.anime?.style ? { style: (keep as AnimeBible).anime!.style } : {}) } } };
 }
 
 const seriesAsked = new Map<string, number[]>();
 export function forgetSeries() { seriesAsked.clear(); }
 /** The director writes (or rewrites) the series of a show. The cast already drawn keeps its parts. */
-export async function writeSeries(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show, raw: { genre?: unknown; idea?: unknown; note?: unknown } = {}, now = Date.now()): Promise<Show> {
+export async function writeSeries(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show, raw: { genre?: unknown; idea?: unknown; note?: unknown; style?: ShowStyle } = {}, now = Date.now()): Promise<Show> {
   const had = seriesOf(show), genre = animeGenre(raw.genre ?? had?.genre);
   if (!genre) throw new ShortsError("anime_genre", `Pick a genre: ${ANIME_GENRES.map((g) => g.name).join(", ")}.`, 400);
   const idea = words(raw.idea ?? had?.idea, ANIME_LIMITS.idea_max), note = words(raw.note, ANIME_LIMITS.note_max);
@@ -92,10 +98,12 @@ export async function writeSeries(sb: SupabaseClient, d: ShortsDeps, u: string, 
   const drawn = show.cast.map((c) => `${c.name}: ${c.describe}`);
   // the director: GPT-6.3 Astra (owner, Dec 15 2026), Claude when Astra does not answer (studio-anime-director.ts)
   const out = await (await import("./studio-anime-director.js")).askDirector(d, { system: SERIES_WRITER(genre), schema: SERIES_SCHEMA as any, max_tokens: 8000, attempt_ms: 150_000,
-    user: [`The person's idea: ${idea}`, show.name && !/^New show/i.test(show.name) ? `The show is called "${show.name}" (keep the name).` : null,
+    user: [`The person's idea: ${idea}`, raw.style ? `The series is drawn in this look, so write a world, places and characters that suit it: ${raw.style.name}. ${raw.style.bible.slice(0, 600)}` : (show.bible as AnimeBible | null)?.anime?.style ? `The series is drawn in this look: ${(show.bible as AnimeBible).anime!.style!.name}.` : null, show.name && !/^New show/i.test(show.name) ? `The show is called "${show.name}" (keep the name).` : null,
       drawn.length ? `These characters are already drawn and must stay in the cast exactly as they are: ${drawn.join("; ")}.` : null,
       note ? `What the person wants changed this time: ${note}` : null].filter(Boolean).join("\n\n") }, "anime_series", u);
-  const made = seriesFrom(out, genre, idea, show.bible ?? null, now);
+  // (a new show's look rides in on its first series; a rewrite keeps the look already kept)
+  const keep = raw.style ? ({ ...(show.bible ?? {}), anime: { ...((show.bible as AnimeBible | null)?.anime ?? {}), style: raw.style } } as any) : show.bible ?? null;
+  const made = seriesFrom(out, genre, idea, keep, now);
   if (!made) throw new ShortsError("anime_series_failed", "The series did not come out right. Try again, or say a little more about your idea.", 502, true);
   const name = show.name && !/^New show/i.test(show.name) ? show.name : showName(made.title);
   const r = await sb.from("studio_shows").update({ name, bible: made.bible, updated_at: new Date(now).toISOString() }).eq("id", show.id).eq("user_id", u);
@@ -131,10 +139,19 @@ export async function quoteAnimeCast(sb: SupabaseClient, u: string, raw: any, pl
   if (show.cast.length >= CARTOON_LIMITS.cast_max) throw new ShortsError("cast_full", `A show can have up to ${CARTOON_LIMITS.cast_max} characters. Take one out to add another.`, 400);
   const name = memberName(raw?.name, show.cast), describe = memberDescribe(raw?.describe);
   const refused = screenAnimeText(`${name} ${describe}`); if (refused) throw new ShortsError("anime_refused", refused, 422);
-  const usd = CHARACTER_USD, floor = creditValueFloor(plans), credits = creditsForCost(usd, floor);
+  const usd = ANIME_CHARACTER_USD, floor = creditValueFloor(plans), credits = creditsForCost(usd, floor);
+  const st = (show.bible as AnimeBible | null)?.anime?.style;
   return { tool: "instrument" as const, credits,
-    options: { endpoint: CAST_ENDPOINT, cartoon_cast: { studio: "anime", show_id: show.id, look: "anime", name, describe }, look_title: `${name} · ${show.name}`, usd, cost_usd: usd, priced_by: "table" as const, units: 1, output: "image" as const, params: {}, inputs: {} },
+    options: { endpoint: CAST_ENDPOINT, cartoon_cast: { studio: "anime", show_id: show.id, look: "anime", name, describe, ...styleForCast(show), pose_n: show.cast.length, ...(st ? { style_frame: st.frame } : {}) }, look_title: `${name} · ${show.name}`, usd, cost_usd: usd, priced_by: "table" as const, units: 1, output: "image" as const, params: {}, inputs: {} },
     summary: `${name}, drawn for ${show.name} · about a minute · not charged if it cannot be drawn`, floor };
+}
+
+/** How a show's characters are drawn: its look's sheet wording, and for the person's own look the first of their
+ *  pictures as the style reference (Dec 19 2026). Shows made before looks existed are drawn as before. */
+export function styleForCast(show: Show): { style_sheet?: string; style_ref_key?: string } {
+  const st = (show.bible as AnimeBible | null)?.anime?.style; if (!st) return {};
+  const ref = st.id === "own" ? (st.refs ?? []).find((r) => r.kind === "image")?.key : undefined;
+  return { style_sheet: st.sheet, ...(ref ? { style_ref_key: ref } : {}) };
 }
 
 /** The voice writer for an Anime show: its genre's wording, never "an animated comedy". */
@@ -167,13 +184,14 @@ export function animeShortOptions(floor: number) {
 }
 export function animeConfig(plan: PlanId | null, floor: number) {
   return { genres: ANIME_GENRES.map(({ id, name, jp, line }) => ({ id, name, jp, line })), episode_minutes: ANIME_EPISODE_MINUTES, short_seconds: ANIME_SHORT_SECONDS,
-    episodes: animeEpisodeOptions(plan, floor), shorts: animeShortOptions(floor), languages: ANIME_LANGUAGES, default_language: "ja" as const, plan, character_credits: creditsForCost(CHARACTER_USD, floor),
-    limits: { idea_min: ANIME_LIMITS.idea_min, idea_max: ANIME_LIMITS.idea_max, cast_max: CARTOON_LIMITS.cast_max, shows_max: CARTOON_LIMITS.shows_max, note_max: 400 } };
+    episodes: animeEpisodeOptions(plan, floor), shorts: animeShortOptions(floor), languages: ANIME_LANGUAGES, default_language: "ja" as const, plan, character_credits: creditsForCost(ANIME_CHARACTER_USD, floor),
+    limits: { idea_min: ANIME_LIMITS.idea_min, idea_max: ANIME_LIMITS.idea_max, cast_max: CARTOON_LIMITS.cast_max, shows_max: CARTOON_LIMITS.shows_max, note_max: 400 }, styles: stylesForPage() };
 }
 async function viewAnime(sb: SupabaseClient, show: Show) {
   const [v, films] = await Promise.all([viewShow(sb, show, await showJobs(sb, show.user_id, [show.id])), (await import("./studio-anime-order.js")).filmsOf(sb, show.user_id, show).catch((e: any) => { console.log(`[anime] films not read ${JSON.stringify({ show: show.id, error: String(e?.message ?? e).slice(0, 200) })}`); return []; })]);
   const s = seriesOf(show);
   return { ...v, bible: show.bible ? { logline: show.bible.logline, world: show.bible.world, rules: show.bible.rules, tone: show.bible.tone } : null,
+    style: s?.style ? { id: s.style.id, jp: s.style.jp, name: s.style.name, ...(s.style.id === "own" ? { learned: s.style.frame.replace(/^a frame in exactly this look: /, ""), refs: (s.style.refs ?? []).length } : {}) } : null,
     series: s ? { genre: s.genre, idea: s.idea, arc: s.arc, places: s.places.map(({ set, ...p }: any) => ({ ...p, built: !!set })), proposed: s.proposed.map(({ part: _p, ...p }) => ({ ...p, drawn: show.cast.some((c) => c.name.toLowerCase() === p.name.toLowerCase()) })) } : null,
     films };
 }
@@ -213,15 +231,23 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
   app.post("/api/studio/anime/shows", async (req: any, res: any) => {
     const u = await gate(req, res); if (!u) return;
     try {
-      const sb = sbFn(), genre = animeGenre(req.body?.genre), idea = words(req.body?.idea, ANIME_LIMITS.idea_max);
+      const sb = sbFn(), idea = words(req.body?.idea, ANIME_LIMITS.idea_max);
+      // the look first (Dec 19 2026): a preset, or the person's own pictures learned now; the genre is the look's
+      // unless the person chose one
+      const preset = animeStyleOf(req.body?.style), own = req.body?.style === "own";
+      if (req.body?.style != null && !preset && !own) throw new ShortsError("anime_style", "Pick a look for your series.", 400);
+      const genre = animeGenre(req.body?.genre) ?? animeGenre(preset?.genre) ?? (req.body?.style != null ? ANIME_GENRES[0] : null);
       if (!genre) throw new ShortsError("anime_genre", `Pick a genre: ${ANIME_GENRES.map((g) => g.name).join(", ")}.`, 400);
       if (idea.length < ANIME_LIMITS.idea_min) throw new ShortsError("anime_idea_short", "Tell us your idea in a sentence or two: who it is about and what happens to them.", 400);
       const typed = words(req.body?.name, CARTOON_LIMITS.name_max), refused = screenAnimeText(`${typed} ${idea}`); if (refused) throw new ShortsError("anime_refused", refused, 422);
       if ((await live(sb, u)).length >= CARTOON_LIMITS.shows_max) throw new ShortsError("shows_full", `You can keep up to ${CARTOON_LIMITS.shows_max} shows. Delete one to start another.`, 400);
+      let style: ShowStyle | undefined = preset ? presetStyle(preset) : undefined;
+      if (own) { const l = await learnOwnStyle(sb, u, req.body?.style_refs, { env, fetch: deps.fetch, log }); const { short: _s, usd, ...kept } = l; style = kept;
+        recordCost({ job_id: null, user_id: u, tool: "instrument", provider: "fal", product: "openrouter google/gemini-4-hydrogen", source: "anime_own_look", units: { calls: 1, images: (l.refs ?? []).length }, usd, basis: usd === 0.03 ? "list" : "metered", note: "SEKAI: the person's own look learned" } as any); }
       const name = typed.length >= CARTOON_LIMITS.name_min ? showName(typed) : `New show ${new Date().toISOString().slice(0, 10)}`;
       const ins = await sb.from("studio_shows").insert({ user_id: u, name, look: "anime", studio: "anime", cast: [], bible: null }).select("id,user_id,name,look,cast,created_at,updated_at,bible,studio").maybeSingle();
       if (ins.error || !ins.data) throw ins.error ?? new Error("show not made");
-      const show = await writeSeries(sb, d(), u, { ...(ins.data as any), cast: [] }, { genre: genre.id, idea });
+      const show = await writeSeries(sb, d(), u, { ...(ins.data as any), cast: [] }, { genre: genre.id, idea, ...(style ? { style } : {}) });
       res.status(201).json({ show: await viewAnime(sb, show) });
     } catch (e) { fail(res, e, "make"); }
   });
@@ -325,6 +351,31 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
       const up = await sb.from("studio_episodes").update({ outline: { ...outline, title }, title, updated_at: new Date().toISOString() }).eq("id", ep.id).eq("user_id", u); if (up.error) throw up.error;
       res.json({ show: await viewAnime(sb, show) });
     } catch (e) { fail(res, e, "storyboard"); }
+  });
+
+  // a lobby pose for a character drawn before poses existed (Dec 19 2026): made once, at our cost, when the page asks
+  const posing = new Set<string>();
+  app.post("/api/studio/anime/shows/:id/cast/:member/pose", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try {
+      const sb = sbFn(), show = await readShow(sb, u, req.params.id, "anime"), m = show.cast.find((c) => c.id === req.params.member);
+      if (!m) throw new ShortsError("member_unknown", "That character is no longer in the show", 404);
+      if (m.pose_key || posing.has(m.id)) return res.json({ show: await viewAnime(sb, fillParts(show)) });
+      const a = await sb.from("studio_assets").select("object_key,status").eq("id", m.asset_id).eq("user_id", u).maybeSingle();
+      if (a.error) throw a.error;
+      if (!(a.data as any)?.object_key || (a.data as any).status !== "ready") throw new ShortsError("cast_picture_gone", `${m.name}'s picture is missing.`, 400);
+      const url = (await sb.storage.from("studio-uploads").createSignedUrl((a.data as any).object_key, 3600)).data?.signedUrl;
+      if (!url) throw new ShortsError("cast_picture_gone", `${m.name}'s picture could not be read.`, 400);
+      posing.add(m.id);
+      try {
+        const { makePose, bookPose } = await import("./studio-anime-pose.js"), key = `${u}/poses/${show.id}/${m.id}.jpg`, st = seriesOf(show)?.style;
+        await makePose(sb, { env, fetch: deps.fetch, sleep: deps.sleep }, { sheetUrl: url, n: show.cast.findIndex((c) => c.id === m.id), frame: st?.frame, key });
+        bookPose({ user_id: u, ref: `pose:${m.id}`, note: `SEKAI lobby pose for a character drawn before poses: ${m.name}` });
+        const fresh = await readShow(sb, u, show.id, "anime");
+        const saved = await writeCast(sb, fresh, fresh.cast.map((c) => (c.id === m.id ? { ...c, pose_key: key } : c)));
+        res.json({ show: await viewAnime(sb, fillParts(saved)) });
+      } finally { posing.delete(m.id); }
+    } catch (e) { fail(res, e, "pose"); }
   });
 
   app.post("/api/studio/anime/shows/:id/cast/:member/voice/pick", async (req: any, res: any) => {

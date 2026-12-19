@@ -211,3 +211,16 @@ test("order: the person's own style reference (pictures or a clip) goes to the w
   await assert.rejects(styleRefs(sb, "u1", [R1, R2, R3, R4, "66666666-6666-4666-8666-666666666666"]), /At most 4/);
   assert.deepEqual(await styleRefs(sb, "u1", undefined), { ids: [], keys: [] });
 });
+
+test("order: a show's look goes to the worker with every film (its description; the person's own files when it is theirs)", async () => {
+  forgetBibleColumn();
+  const before = show.bible.anime.style;
+  try {
+    show.bible.anime.style = { id: "ronin", jp: "浪人シネマ", name: "Ronin Cinema", bible: "STYLE: a cinematic film. never 3D", sheet: "s", frame: "f" };
+    let q = await quoteAnimeEpisode(db({ episode: row() }).sb, "u1", { show_id: SHOW, episode_id: EP }, PLANS as any, { admin: true, env: ENV, plan: "starter" });
+    assert.deepEqual([q.options.anime_episode.style_id, q.options.anime_episode.style_name, q.options.anime_episode.style_bible, q.options.anime_episode.style_ref_keys], ["ronin", "Ronin Cinema", "STYLE: a cinematic film. never 3D", undefined]);
+    show.bible.anime.style = { id: "own", jp: "自分のスタイル", name: "Your own look", bible: "STYLE (the person's own reference): thin lines", sheet: "s", frame: "f", refs: [{ id: R1, key: "u1/ref-a.jpg", kind: "image" }, { id: R2, key: "u1/ref-clip.mp4", kind: "video" }] };
+    q = await quoteAnimeEpisode(db({ episode: row() }).sb, "u1", { show_id: SHOW, episode_id: EP }, PLANS as any, { admin: true, env: ENV, plan: "starter" });
+    assert.deepEqual(q.options.anime_episode.style_ref_keys, ["u1/ref-a.jpg", "u1/ref-clip.mp4"]); assert.equal(q.options.anime_episode.style_id, "own");
+  } finally { show.bible.anime.style = before; }
+});

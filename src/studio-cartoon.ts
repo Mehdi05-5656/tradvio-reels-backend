@@ -38,6 +38,8 @@ export const cartoonOpen = (env: Env = process.env) => cartoonEnabled(env) && on
 export const CARTOON_LOOKS = ["animated_story", "sing_along", "anime"] as const;
 export type CartoonLook = (typeof CARTOON_LOOKS)[number];
 export const CAST_ENDPOINT = "clone8/cartoon-cast";
+/** A cast member drawn in the look of the person's own picture (SEKAI own look): Seedream 5.5 edit, the same list price. */
+export const CAST_STYLE_EDIT_ENDPOINT = "bytedance/seedream/v5.5/edit";
 /** A scene's lengths and shapes (owner, Dec 10 2026: "default to 15 seconds, and in addition, offer 30"; "two options,
  *  the 9:16 ... or horizontal ... to make a full episode ... for long form content. Default will be 9:16"). The first of
  *  each is the default. The engine films up to 30 s in one take, in either shape. */
@@ -51,6 +53,7 @@ export type CastMember = { id: string; name: string; /** the character alone, in
   /** how it sounds: a voice designed from its description, kept so it is the same in every scene (owner, Dec 11 2026:
    *  "consistent voice with each character"); absent until it is made */ voice?: CastVoice | null;
   /** the other voices made with it, to pick from instead */ voice_options?: CastVoice[];
+  /** SEKAI's lobby: the character full body in its own pose on a dark stage (studio-outputs; studio-anime-pose.ts) */ pose_key?: string | null;
   /** how it acts: one trait shown by what it does, its running gag, maybe a catchphrase. Written for the whole cast at
    *  once so the characters are opposites (owner, Dec 11 2026, the story design), or the person's own words; absent
    *  until written */ personality?: string | null };
@@ -602,7 +605,8 @@ export async function addDrawnMember(sb: SupabaseClient, u: string, show: Show, 
   }
   // the name may have been taken while it was being drawn: the drawing still joins, numbered
   let name = String(c.name); for (let n = 2; show.cast.some((m) => m.name.toLowerCase() === name.toLowerCase()); n++) name = `${c.name} ${n}`.slice(0, CARTOON_LIMITS.member_name_max);
-  return writeCast(sb, show, [...show.cast, { id: randomUUID(), name, describe: String(c.describe), asset_id, drawn: true, job_id: job.id, added_at: new Date().toISOString() }]);
+  const pose = ((job?.outputs ?? []) as any[]).find((o) => o?.pose === true && o?.key)?.key ?? null;
+  return writeCast(sb, show, [...show.cast, { id: randomUUID(), name, describe: String(c.describe), asset_id, drawn: true, job_id: job.id, added_at: new Date().toISOString(), ...(pose ? { pose_key: String(pose) } : {}) }]);
 }
 
 type Hooks = { renew: (p: Record<string, any>) => Promise<void>; fail: (code: string, retry: boolean, detail?: unknown) => Promise<string> };
@@ -617,7 +621,15 @@ export async function runCastJob(sb: SupabaseClient, deps: CastDeps, job: any, h
     const p: any = job.progress ?? {};
     await h.renew({ stage: "character", note: `Drawing ${c.name}` });
     let q: { request_id: string; status_url: string; response_url: string } | null = p.request ?? null;
-    if (!q) { q = await falSubmit(fx, env, CHARACTER_ENDPOINT, characterBody(characterPrompt(f, c.describe))); await h.renew({ request: q }); }
+    // (an Anime show drawn in a look, Dec 19 2026: its look's sheet wording; the person's own look is drawn from their
+    //  picture with Seedream's edit, which takes the style from it)
+    if (!q) {
+      const sheet = typeof c.style_sheet === "string" && c.style_sheet ? `${c.style_sheet.slice(0, 400)}, plain light grey background. One character, full body, front view, standing: ${String(c.describe)}. An original character. No text, no labels, no logos.` : null;
+      let refUrl: string | null = null;
+      if (sheet && typeof c.style_ref_key === "string" && c.style_ref_key) { const s = await sb.storage.from("studio-uploads").createSignedUrl(c.style_ref_key, 3600); refUrl = s.data?.signedUrl ?? null; }
+      q = refUrl ? await falSubmit(fx, env, CAST_STYLE_EDIT_ENDPOINT, { ...characterBody(`Draw a new original character in exactly the drawing style of this image: only its style (line, colour, shading), never its people, place or story. ${sheet}`), image_urls: [refUrl] })
+        : await falSubmit(fx, env, CHARACTER_ENDPOINT, characterBody(sheet ?? characterPrompt(f, c.describe)));
+      await h.renew({ request: q }); }
     let res: any = null; const t0 = now();
     for (;;) { if (now() - t0 > 10 * 60_000) throw new RecastError("recast_timeout"); const r = await falPoll(fx, env, q); if (r.state === "done") { res = r.result; break; } await sleep(3000); }
     const url = res?.images?.[0]?.url; if (!url) throw new RecastError("recast_failed", "no character picture came back");
@@ -626,7 +638,16 @@ export async function runCastJob(sb: SupabaseClient, deps: CastDeps, job: any, h
     const up = await sb.storage.from("studio-outputs").upload(key, Buffer.from(await img.arrayBuffer()), { contentType: "image/jpeg", upsert: true });
     if (up.error) throw up.error;
     recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "fal", product: CHARACTER_ENDPOINT, source: "cartoon_cast", units: { images: 1 }, usd: CHARACTER_USD, basis: "list", ref: `fal:${q.request_id}`, note: "Cartoon Channel Studio cast member" });
-    const outputs = [{ index: 1, key, poster_key: key, kind: "image", tool: "instrument", endpoint: CAST_ENDPOINT, title: c.name, character: c.describe, show_id: c.show_id }];
+    const outputs: any[] = [{ index: 1, key, poster_key: key, kind: "image", tool: "instrument", endpoint: CAST_ENDPOINT, title: c.name, character: c.describe, show_id: c.show_id }];
+    // an Anime character also stands in the lobby in its own pose (studio-anime-pose.ts): one more picture from the sheet;
+    // a pose that does not come back never fails the character (the page asks for one later)
+    if (c.studio === "anime") {
+      try { const { makePose, bookPose } = await import("./studio-anime-pose.js"), s = await sb.storage.from("studio-outputs").createSignedUrl(key, 3600);
+        if (s.data?.signedUrl) { const poseKey = `${job.user_id}/${job.id}/${job.lease_token}/2.jpg`;
+          await makePose(sb, { env, fetch: fx, sleep, now }, { sheetUrl: s.data.signedUrl, n: Number(c.pose_n) || 0, frame: typeof c.style_frame === "string" ? c.style_frame : undefined, key: poseKey, request: p.pose_request ?? null, onRequest: async (pq) => { await h.renew({ pose_request: pq }); } });
+          bookPose({ job_id: job.id, user_id: job.user_id, ref: `fal:${(job.progress?.pose_request ?? p.pose_request)?.request_id ?? ""}`, note: `SEKAI lobby pose: ${c.name}` });
+          outputs.push({ index: 2, key: poseKey, poster_key: poseKey, kind: "image", pose: true, tool: "instrument", endpoint: CAST_ENDPOINT, title: `${c.name} (pose)`, show_id: c.show_id }); } }
+      catch (e: any) { log(`[cartoon] pose not made ${JSON.stringify({ job: job.id, error: String(e?.message ?? e).slice(0, 160) })}`); } }
     const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: job.credits_reserved });
     if (done.error) return "completion_unconfirmed";
     // into the cast. A miss here loses nothing: the page adds a finished drawing itself (POST .../cast { job_id })
@@ -796,8 +817,8 @@ export async function viewShow(sb: SupabaseClient, show: Show, jobs: any[]) {
     const sign = async (k?: string) => (k ? (await sb.storage.from("studio-outputs").createSignedUrl(k, 7200)).data?.signedUrl ?? null : null);
     const voice = c.voice ? { url: await sign(c.voice.key), seconds: c.voice.seconds, describe: c.voice.describe, n: Math.max(0, (c.voice_options ?? []).findIndex((o) => o.key === c.voice!.key)) } : null;
     const voice_options = await Promise.all((c.voice_options ?? []).map(async (o) => ({ url: await sign(o.key), seconds: o.seconds })));
-    const { voice: _v, voice_options: _o, ...rest } = c;
-    return { ...rest, picture: s?.data?.signedUrl ?? null, gone: !ok, voice, voice_options };
+    const { voice: _v, voice_options: _o, pose_key: _p, ...rest } = c;
+    return { ...rest, picture: s?.data?.signedUrl ?? null, pose: await sign(c.pose_key ?? undefined), gone: !ok, voice, voice_options };
   }));
   return { id: show.id, name: show.name, look: show.look, cast, bible: show.bible ?? null, episodes: episodesOf(jobs.filter((j) => showOf(j)?.id === show.id)), created_at: show.created_at, updated_at: show.updated_at };
 }

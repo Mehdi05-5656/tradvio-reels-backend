@@ -113,8 +113,8 @@ export const PANELS_MAX = 6;
 
 /** What the painter is told. `look` is the place's description; `cast` the characters in the picture and the colour of
  *  their stand-in; `panels` a page's panels in order. */
-export function paintPrompt(kind: PaintKind, o: { genre: string; look?: string; note?: string; cast?: Array<{ name: string; describe: string; color?: string }>; panels?: string[]; shape: "16:9" | "9:16" }): string {
-  const style = `a frame from a hand-drawn ${o.genre} TV anime: clean line work, cel shading, painted backgrounds, cinematic light`;
+export function paintPrompt(kind: PaintKind, o: { genre: string; look?: string; note?: string; cast?: Array<{ name: string; describe: string; color?: string }>; panels?: string[]; shape: "16:9" | "9:16"; /** the show's look (studio-anime-styles.ts) */ frame?: string }): string {
+  const style = o.frame ? o.frame : `a frame from a hand-drawn ${o.genre} TV anime: clean line work, cel shading, painted backgrounds, cinematic light`;
   if (kind === "page") return [
     `A black-and-white manga page with ${o.panels!.length} panels, read right to left, top to bottom, with screentone shading, speed lines and strong blacks. No colour, no speech bubbles, no lettering, no sound-effect text.`,
     ...o.panels!.map((p, i) => `Panel ${i + 1}: ${p}`),
@@ -154,7 +154,7 @@ export async function quoteAnimePaint(sb: SupabaseClient, u: string, raw: any, p
   } else if (panels.length < 1) throw new ShortsError("paint_panels", "A page needs at least one panel.", 400);
   const place = render?.place_id ? s?.places.find((p) => p.id === render!.place_id) ?? null : null;
   const shape = raw?.shape === "9:16" ? "9:16" : "16:9";
-  const prompt = paintPrompt(kind, { genre, look: place?.describe, note, shape, panels, cast: cast.map((c) => ({ name: c.name, describe: c.describe, color: render?.colors[c.name.toLowerCase()] })) });
+  const prompt = paintPrompt(kind, { genre, look: place?.describe, note, shape, panels, ...((show.bible as any)?.anime?.style?.frame ? { frame: String((show.bible as any).anime.style.frame) } : {}), cast: cast.map((c) => ({ name: c.name, describe: c.describe, color: render?.colors[c.name.toLowerCase()] })) });
   const usd = PAINT_USD[kind], floor = creditValueFloor(plans);
   return { tool: "instrument" as const, credits: creditsForCost(usd, floor),
     options: { endpoint: PAINT_ENDPOINT[kind], anime_paint: { show_id: show.id, kind, shape, prompt, render, place_id: place?.id ?? null, cast: cast.map((c) => ({ id: c.id, name: c.name, asset_id: c.asset_id })) },

@@ -67,8 +67,9 @@ test("anime cast: priced as Cartoon's cast job, rated by Anime's rules, and the 
   const sb: any = { from: () => { const q: any = { select: () => q, eq: () => q, maybeSingle: async () => ({ data: row, error: null }) }; return q; } };
   const q = await quoteCast(sb, "u1", { studio: "anime", show_id: SHOW, name: "Ren", describe: "a rival courier with a long black coat and a scar over one eye, holding a bloody sword" }, PLANS, { admin: true, env: ENV });
   assert.equal(q.options.endpoint, CAST_ENDPOINT);
-  assert.deepEqual(q.options.cartoon_cast, { studio: "anime", show_id: SHOW, look: "anime", name: "Ren", describe: "a rival courier with a long black coat and a scar over one eye, holding a bloody sword" });
-  assert.ok(q.credits > 0);
+  assert.deepEqual(q.options.cartoon_cast, { studio: "anime", show_id: SHOW, look: "anime", name: "Ren", describe: "a rival courier with a long black coat and a scar over one eye, holding a bloody sword", pose_n: 0 });
+  // the sheet and the lobby pose: $0.06, 8 credits at the Studio-annual floor (owner, Dec 19 2026: "8 credits, pose included")
+  assert.equal(q.options.usd, 0.06); assert.equal(animeConfig("creator", 0.01609).character_credits, q.credits);
   await assert.rejects(quoteAnimeCast(sb, "u1", { show_id: SHOW, name: "Levi Ackerman", describe: "a short soldier with two blades and a green cloak" }, PLANS, { admin: true, env: ENV }), /belongs to someone else/);
   await assert.rejects(quoteAnimeCast(sb, "u1", { show_id: SHOW, name: "Ren", describe: "a rival courier with a long black coat" }, PLANS, { admin: false, env: ENV }), /not open yet/);
   await assert.rejects(quoteAnimeCast(sb, "u1", { show_id: SHOW, name: "Ren", describe: "a rival courier with a long black coat" }, PLANS, { admin: true, env: { ...ENV, STUDIO_ANIME_ENABLED: "" } }), /not open yet/);
@@ -93,4 +94,86 @@ test("anime voices: written in the genre's words, never as an animated comedy", 
   assert.match(w, /original anime series/);
   assert.match(w, /romance-comedy anime voice/);
   assert.doesNotMatch(w, /animated comedy|cartoon voice/);
+});
+
+// ---------------------------------------------------------------------------------------------------
+// Looks (SEKAI style-first, Dec 19 2026): docs/anime/SEKAI_UX_PLAN_2026-12-19.md
+// ---------------------------------------------------------------------------------------------------
+import { ANIME_STYLES, OWN_REFS_MAX, animeStyleOf, learnOwnStyle, presetStyle, stylesForPage } from "../src/studio-anime-styles.js";
+import { screenAnimeText } from "../src/studio-anime.js";
+import { styleForCast } from "../src/studio-anime-show.js";
+import { runCastJob } from "../src/studio-cartoon.js";
+
+test("looks: seven presets and the person's own; each says how it is drawn in 2D and names nobody's work", () => {
+  const page = stylesForPage();
+  assert.deepEqual(page.map((s) => s.id), ["sakuga", "ronin", "dark", "hero", "moonlit", "watercolor", "retro90s", "own"]);
+  assert.deepEqual(page.map((s) => s.jp), ["作画バトル", "浪人シネマ", "闇バトル", "ヒーロー", "月夜", "水彩", "90年代", "自分のスタイル"]);
+  assert.equal((page[7] as any).max, OWN_REFS_MAX);
+  for (const s of ANIME_STYLES) {
+    assert.match(s.bible, /^STYLE: /); assert.match(s.bible, /never 3D/); assert.ok(s.sheet.startsWith("Character sheet"), s.id); assert.ok(ANIME_GENRES.some((g) => g.id === s.genre), s.id);
+    assert.equal(screenAnimeText(`${s.bible} ${s.sheet} ${s.frame}`), null, `${s.id} passes the screen`);
+  }
+  assert.equal(animeStyleOf("own"), null, "own is learned, never a preset"); assert.equal(animeStyleOf("ghibli"), null);
+});
+
+test("looks: the show keeps its look through a rewrite of the series; its cast is drawn in it", () => {
+  const style = presetStyle(animeStyleOf("watercolor")!);
+  const first = seriesFrom(DIRECTOR, shonen, "a courier who fights lantern spirits", { anime: { style } } as any)!;
+  assert.equal(first.bible.anime!.style!.id, "watercolor");
+  const again = seriesFrom(DIRECTOR, shonen, "a courier who fights lantern spirits", first.bible)!;
+  assert.deepEqual(again.bible.anime!.style, style, "a rewrite keeps the look");
+  const show: any = { id: SHOW, cast: [], bible: again.bible };
+  assert.deepEqual(styleForCast(show), { style_sheet: style.sheet });
+  const own: any = { id: SHOW, cast: [], bible: { anime: { style: { ...style, id: "own", refs: [{ id: "v", key: "u1/clip.mp4", kind: "video" }, { id: "p", key: "u1/look.jpg", kind: "image" }] } } } };
+  assert.deepEqual(styleForCast(own), { style_sheet: style.sheet, style_ref_key: "u1/look.jpg" }, "drawn from the first picture");
+  assert.deepEqual(styleForCast({ id: SHOW, cast: [], bible: null } as any), {}, "a show from before looks is drawn as before");
+});
+
+test("looks: the person's own look is learned once from their pictures (a clip by its poster), refused when not usable", async () => {
+  const P = "11111111-1111-4111-8111-111111111111", V = "22222222-2222-4222-8222-222222222222", U = "33333333-3333-4333-8333-333333333333", A = "44444444-4444-4444-8444-444444444444";
+  const rows = [{ id: P, object_key: "u1/look.jpg", status: "ready", kind: "image", probe: {} }, { id: V, object_key: "u1/clip.mp4", status: "ready", kind: "video", probe: { poster_key: "posters/clip.jpg" } },
+    { id: U, object_key: "u1/up.jpg", status: "uploading", kind: "image", probe: {} }, { id: A, object_key: "u1/a.mp3", status: "ready", kind: "audio", probe: {} }];
+  const signed: string[] = [];
+  const sb: any = { from: () => { let r = [...rows]; const q: any = { select: () => q, eq: () => q, in: (_c: string, v: string[]) => { r = r.filter((x) => v.includes(x.id)); return q; }, then: (res: any) => res({ data: r, error: null }) }; return q; },
+    storage: { from: (b: string) => ({ createSignedUrl: async (k: string) => { signed.push(`${b}/${k}`); return { data: { signedUrl: `https://s/${b}/${k}` } }; } }) } };
+  const sent: any[] = [];
+  const fetch: any = async (url: string, init: any) => { sent.push({ url, body: JSON.parse(init.body) }); return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ bible: "LINE ART: thin pale lines. COLOUR: muted slate blues and lantern orange. ".repeat(2), short: "thin pale lines, muted slate blues" }) } }], usage: { cost: 0.021 } }), { status: 200 }); };
+  const l = await learnOwnStyle(sb, "u1", [P, V, P], { env: { FAL_KEY: "k" }, fetch });
+  assert.deepEqual(signed, ["studio-uploads/u1/look.jpg", "studio-outputs/posters/clip.jpg"], "the picture, and the clip's poster frame");
+  assert.equal(sent.length, 1); assert.equal(sent[0].body.messages[0].content.filter((c: any) => c.type === "image_url").length, 2);
+  assert.match(sent[0].body.messages[0].content[0].text, /Never name a show, studio, franchise, artist or character/);
+  assert.equal(l.id, "own"); assert.match(l.bible, /^STYLE \(the person's own reference\): LINE ART: thin pale lines/); assert.equal(l.short, "thin pale lines, muted slate blues");
+  assert.match(l.sheet, /thin pale lines, muted slate blues/); assert.deepEqual(l.refs!.map((r) => r.kind), ["image", "video"]); assert.equal(l.usd, 0.021);
+  await assert.rejects(learnOwnStyle(sb, "u1", [], { env: { FAL_KEY: "k" }, fetch }), /Drop in a picture/);
+  await assert.rejects(learnOwnStyle(sb, "u1", [U], { env: { FAL_KEY: "k" }, fetch }), /still uploading/);
+  await assert.rejects(learnOwnStyle(sb, "u1", [A], { env: { FAL_KEY: "k" }, fetch }), /missing or still uploading/, "a sound file is not a look");
+  await assert.rejects(learnOwnStyle(sb, "u1", [P, V, U, A, "55555555-5555-4555-8555-555555555555"], { env: { FAL_KEY: "k" }, fetch }), /At most 4/);
+  const vague: any = async () => new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ bible: "nice", short: "" }) } }] }), { status: 200 });
+  await assert.rejects(learnOwnStyle(sb, "u1", [P], { env: { FAL_KEY: "k" }, fetch: vague }), /could not be learned/);
+});
+
+test("looks: a cast member is drawn in the show's look; the person's own look is drawn from their picture", async () => {
+  const submitted: Array<{ url: string; body: any }> = [];
+  const fal: any = async (url: string, init: any) => {
+    if (/queue\.fal\.run/.test(url) && init?.method === "POST") { submitted.push({ url, body: JSON.parse(init.body) }); return new Response(JSON.stringify({ request_id: "r1", status_url: "https://queue.fal.run/x/requests/r1/status", response_url: "https://queue.fal.run/x/requests/r1" }), { status: 200 }); }
+    if (/\/status/.test(url)) return new Response(JSON.stringify({ status: "COMPLETED" }), { status: 200 });
+    if (/requests\/r1$/.test(url)) return new Response(JSON.stringify({ images: [{ url: "https://cdn/c.jpg" }] }), { status: 200 });
+    if (url === "https://cdn/c.jpg") return new Response(Buffer.from("pic"), { status: 200 });
+    throw new Error(`unexpected ${url}`);
+  };
+  const completed: any[] = [];
+  const sb: any = { storage: { from: () => ({ upload: async () => ({ error: null }), createSignedUrl: async (k: string) => ({ data: { signedUrl: `https://s/${k}` } }) }) }, rpc: async (_n: string, a: any) => { completed.push(a.p_outputs); return { error: null }; },
+    from: () => { const q: any = { select: () => q, eq: () => q, neq: () => q, maybeSingle: async () => ({ data: null, error: null }) }; return q; } };
+  const run = (extra: any) => runCastJob(sb, { env: { FAL_KEY: "k" }, fetch: fal, sleep: async () => undefined, join: async (...a: any[]) => a[2] } as any,
+    { id: "j", user_id: "u1", lease_token: "t", credits_reserved: 4, options: { cartoon_cast: { studio: "anime", show_id: SHOW, look: "anime", name: "Kai", describe: "a lean courier in a red scarf", ...extra } }, progress: {} },
+    { renew: async () => undefined, fail: async (c: string) => { throw new Error(c); } });
+  // each anime character is two pictures: the sheet, then its lobby pose from the sheet (studio-anime-pose.ts)
+  assert.equal(await run({ style_sheet: ANIME_STYLES[5].sheet, pose_n: 2, style_frame: ANIME_STYLES[5].frame }), "done");
+  assert.match(submitted[0].url, /seedream\/v5\.5\/text-to-image/); assert.match(submitted[0].body.prompt, /^Character sheet in painterly watercolor animation style[\s\S]*a lean courier in a red scarf/);
+  assert.match(submitted[1].url, /seedream\/v5\.5\/edit/); assert.deepEqual(submitted[1].body.image_urls, ["https://s/u1/j/t/1.jpg"], "the pose is drawn from the sheet");
+  assert.match(submitted[1].body.prompt, /Full body from head to feet, crouched low on one knee[\s\S]*Plain pure black background/); assert.match(submitted[1].body.prompt, /painterly watercolor/);
+  assert.deepEqual(completed[0].map((o: any) => [o.index, o.key, !!o.pose]), [[1, "u1/j/t/1.jpg", false], [2, "u1/j/t/2.jpg", true]], "the pose is the job's second picture, so the cast member keeps it");
+  assert.equal(await run({ style_sheet: "Character sheet drawn exactly in this look: thin pale lines", style_ref_key: "u1/look.jpg" }), "done");
+  assert.match(submitted[2].url, /seedream\/v5\.5\/edit/); assert.deepEqual(submitted[2].body.image_urls, ["https://s/u1/look.jpg"]); assert.match(submitted[2].body.prompt, /only its style[\s\S]*never its people/);
+  assert.equal(await run({}), "done"); assert.match(submitted[4].body.prompt, /hand-drawn 2D Japanese anime style/, "a show from before looks is drawn as before");
 });
