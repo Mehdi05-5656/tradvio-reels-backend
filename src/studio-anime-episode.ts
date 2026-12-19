@@ -307,7 +307,8 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
     (d.log ?? console.log)(`[anime] cold read ${JSON.stringify({ kind, score: outline.read?.score, complete: outline.read?.complete, rewritten: outline.read?.rewritten, first: first.score, fact_breaks: outline.read?.fact_breaks?.length ?? 0, first_fact_breaks: first.fact_breaks?.length ?? 0 })}`);
   }
   const row = { user_id: u, show_id: show.id, number, title: outline.title, logline: outline.logline, mode, minutes, tier, outline, state: "outline", kind, seconds: kind === "short" ? seconds : Number(minutes) * 60, aspect: ANIME_SHAPE[kind], language,
-    credits_quoted: filmCredits(kind, mode, tier, minutes, seconds, floor) };
+    // a named character's film is priced on its engines (the order charges that: live Dec 19 2026 the storyboard said 297, the order reserved 326)
+    credits_quoted: filmCredits(kind, mode, tier, minutes, seconds, floor, fans.length > 0) };
   const ins = await sb.from("studio_episodes").insert(row).select("*").maybeSingle();
   if (ins.error || !ins.data) throw ins.error ?? new Error("episode not kept");
   return ins.data as EpisodeRow;

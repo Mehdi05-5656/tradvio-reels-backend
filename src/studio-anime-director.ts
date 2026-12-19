@@ -18,7 +18,11 @@ export type DirectorAsk = { system: string; user: string; schema: Record<string,
 
 /** Astra's request body: the system and the person's part, the answer held to the schema. */
 export function astraBody(a: DirectorAsk, model = ASTRA_MODEL) {
-  return { model, max_tokens: a.max_tokens, temperature: 0.7,
+  // Gemini thinks first and its thinking counts against max_tokens (live, Dec 19 2026: a named-character short's
+  // storyboard stopped at exactly 8,000 tokens twice and was lost): its answer gets its own room, its thinking a cap,
+  // as the worker gives it (kage-motion anime-fan.ts ask)
+  const gemini = model === FAN_DIRECTOR_MODEL;
+  return { model, max_tokens: gemini ? a.max_tokens + 10000 : a.max_tokens, ...(gemini ? { reasoning: { max_tokens: 4000 } } : {}), temperature: 0.7,
     messages: [{ role: "system", content: a.system }, { role: "user", content: a.user }],
     response_format: { type: "json_schema", json_schema: { name: "answer", strict: true, schema: a.schema } } };
 }

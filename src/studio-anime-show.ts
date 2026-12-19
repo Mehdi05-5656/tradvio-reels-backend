@@ -191,7 +191,7 @@ export function animeShortOptions(floor: number) {
 }
 export function animeConfig(plan: PlanId | null, floor: number) {
   return { genres: ANIME_GENRES.map(({ id, name, jp, line }) => ({ id, name, jp, line })), episode_minutes: ANIME_EPISODE_MINUTES, short_seconds: ANIME_SHORT_SECONDS,
-    episodes: animeEpisodeOptions(plan, floor), shorts: animeShortOptions(floor), languages: ANIME_LANGUAGES, default_language: "ja" as const, plan, character_credits: creditsForCost(ANIME_CHARACTER_USD, floor),
+    episodes: animeEpisodeOptions(plan, floor), shorts: animeShortOptions(floor), languages: ANIME_LANGUAGES, default_language: "ja" as const, plan, character_credits: creditsForCost(ANIME_CHARACTER_USD, floor), ...(animeFanOn() ? { fan_character_credits: creditsForCost(FAN_CHARACTER_USD, floor) } : {}),
     limits: { idea_min: ANIME_LIMITS.idea_min, idea_max: ANIME_LIMITS.idea_max, cast_max: CARTOON_LIMITS.cast_max, shows_max: CARTOON_LIMITS.shows_max, note_max: 400 }, styles: stylesForPage() };
 }
 async function viewAnime(sb: SupabaseClient, show: Show) {

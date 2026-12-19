@@ -83,3 +83,14 @@ test("the show's fan wiki: the character's own page first, then its list of tech
   assert.match(p!.text, /Goku uses the Kamehameha\./); assert.match(p!.text, /Instant Transmission and Super Saiyan Blue/);
   assert.equal(await fanWikiPages("Goku", "nowiki", fetch), null);
 });
+
+test("live fixes, Dec 19: Gemini gets room past its thinking; a named-character storyboard is quoted at the price the order charges", async () => {
+  const { astraBody, FAN_DIRECTOR_MODEL, ASTRA_MODEL } = await import("../src/studio-anime-director.js");
+  const g: any = astraBody({ system: "s", user: "u", schema: {}, max_tokens: 8000 }, FAN_DIRECTOR_MODEL), a: any = astraBody({ system: "s", user: "u", schema: {}, max_tokens: 8000 }, ASTRA_MODEL);
+  assert.equal(g.max_tokens, 18000); assert.deepEqual(g.reasoning, { max_tokens: 4000 }); assert.equal(a.max_tokens, 8000); assert.equal(a.reasoning, undefined);
+  const { animeConfig } = await import("../src/studio-anime-show.js");
+  const before = process.env.STUDIO_ANIME_FAN_CHARACTERS;
+  try { process.env.STUDIO_ANIME_FAN_CHARACTERS = "on"; const c: any = animeConfig("studio" as any, 0.01609); assert.ok(c.fan_character_credits > c.character_credits, `${c.fan_character_credits} vs ${c.character_credits}`);
+    delete process.env.STUDIO_ANIME_FAN_CHARACTERS; assert.equal((animeConfig("studio" as any, 0.01609) as any).fan_character_credits, undefined); }
+  finally { if (before === undefined) delete process.env.STUDIO_ANIME_FAN_CHARACTERS; else process.env.STUDIO_ANIME_FAN_CHARACTERS = before; }
+});
