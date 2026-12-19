@@ -1,6 +1,6 @@
 // Sales on the Content accounts page (owner, Dec 11 2026): "99% of our sales come from organic marketing and all of our
 // creators are linked", so the page shows the money that came in over the range next to the views that brought it:
-// revenue, revenue per 1,000 views gained (RPM), new paying customers, what each sale was (a new plan, an upgrade, a
+// revenue, revenue per 1,000 views gained (RPM; renewals left out), new paying customers, what each sale was (a new plan, an upgrade, a
 // renewal, a top-up), what the owner paid creators that month (one figure a month, entered on the page) and what is
 // left, and which videos most likely brought each new buyer.
 //
@@ -72,6 +72,27 @@ export function classifyCharge(c: any): SaleKind {
   return "other";
 }
 
+/** A renewal is told by the customer's payments, not by Stripe's words (Dec 19 2026: Stripe describes a monthly renewal
+ *  as "Subscription update", so 11 renewals ($419, Dec 11-19) showed as upgrades; each was the same plan and price
+ *  exactly 30 days after the customer's first payment). A subscription payment that is not a "Subscription creation":
+ *  the customer's first subscription payment we have = new; 25 days or more after their previous one = renewal (monthly
+ *  or yearly); sooner = an upgrade (a mid-cycle plan change). Top-ups keep their kind. Rows in any order. */
+export const RENEWAL_GAP_MS = 25 * DAY;
+export function refineSubscriptionKinds(rows: SaleRow[]): SaleRow[] {
+  const sub = (k: SaleKind) => k === "new" || k === "upgrade" || k === "renewal";
+  const last = new Map<string, number>();
+  const order = rows.map((r, i) => i).sort((i, j) => Date.parse(rows[i].at) - Date.parse(rows[j].at));
+  const out = rows.slice();
+  for (const i of order) {
+    const r = rows[i]; const key = r.customer ?? r.user_id;
+    if (!sub(r.kind) || !key) continue;
+    const t = Date.parse(r.at), prev = last.get(key);
+    if (r.kind !== "new") out[i] = { ...r, kind: prev == null ? "new" : t - prev >= RENEWAL_GAP_MS ? "renewal" : "upgrade" };
+    last.set(key, t);
+  }
+  return out;
+}
+
 /** Every successful charge from SALES_START to now, as sale rows. The user comes from our metadata or the customer. */
 export async function loadSales(deps: { env?: Record<string, string | undefined>; fetch?: typeof fetch; now?: () => number }, userOfCustomer: (c: string | null) => string | null): Promise<SaleRow[]> {
   const env = deps.env ?? process.env, f = deps.fetch ?? fetch;
@@ -95,7 +116,7 @@ export async function loadSales(deps: { env?: Record<string, string | undefined>
     if (!j?.has_more || !data.length) break;
     after = data[data.length - 1].id;
   }
-  return out;
+  return refineSubscriptionKinds(out);
 }
 
 /** The creator pay entered per month; an empty list when the table is not there yet. */
@@ -225,9 +246,13 @@ export function summarizeSales(input: {
   const newSales = S.filter((s) => isFirst(s));
   const newPrev = Sprev.filter((s) => isFirst(s));
   const newUsd = newSales.reduce((a, s) => a + paidOf(s), 0);
-  const rpm = input.views > 0 ? (kept / input.views) * 1000 : null;
+  // revenue per 1,000 views leaves renewals out (owner, Dec 19 2026: "is it fair to count revenue per 1k views through
+  // renewals"): a renewal is paid by someone won months ago, not by the views gained in the range; new plans, upgrades
+  // and top-ups stay in
+  const notRenewal = (s: SaleRow) => s.kind !== "renewal";
+  const rpm = input.views > 0 ? (S.filter(notRenewal).reduce((a, s) => a + paidOf(s), 0) / input.views) * 1000 : null;
   const keptPrev = Sprev.reduce((a, s) => a + paidOf(s), 0);
-  const rpmPrev = input.views_prev && input.views_prev > 0 ? (keptPrev / input.views_prev) * 1000 : null;
+  const rpmPrev = input.views_prev && input.views_prev > 0 ? (Sprev.filter(notRenewal).reduce((a, s) => a + paidOf(s), 0) / input.views_prev) * 1000 : null;
 
   // creator pay: each month's figure, shared by the part of the month the range covers
   const payBy = new Map(input.creatorPay.rows.map((r) => [r.month, r.usd]));
