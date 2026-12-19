@@ -12,7 +12,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { adFilmCredits, adFilmUsd, adGuided, adGuideOn, adGuideRes, adGuideTakes, adTakeCredits, adTakeUsd, AD_VIEWS, HUSH_SAYS, type AdView, adFormat, adFormatOpen, adLook, adPrices, adShape, adstudioEnabled, adstudioOpen, AD_FORMATS, AD_LIMITS, AD_LOOKS, editAdOutline, screenAdText, words, writeAdFilm,
   realSize, type AdBrief, type AdFormat, type AdOutline, type AdShape, type AdTier } from "./studio-adstudio.js";
 import { readAdReference } from "./studio-adstudio-reference.js";
-import { checkSpecs, cleanSpecs, hasSpecs, needsCheck, readSpecSheet, sizeMetres, specsWords, SPEC_LIMITS, type ProductSpecs } from "./studio-adstudio-specs.js";
+import { checkSpecs, cleanSpecs, hasSpecs, needsCheck, readSpecSheet, sizeMetres, specsWords, SPEC_LIMITS, withSense, type ProductSpecs } from "./studio-adstudio-specs.js";
 import { castById, ONE_TAKE_CAST, publicCast } from "./studio-cast.js";
 import { productOf } from "./studio-products.js";
 import { castAsset } from "./studio-shop-reference.js";
@@ -306,6 +306,8 @@ export function registerAdStudio(app: Express, sbFn: () => SupabaseClient, deps:
           const mediaType = /\.png$/i.test(a.data.object_key) ? "image/png" : /\.webp$/i.test(a.data.object_key) ? "image/webp" : "image/jpeg";
           check = dl?.data ? await checkSpecs(d(), u, { bytes: Buffer.from(await dl.data.arrayBuffer()), mediaType }, { name: productOf(a.data).name, category: productOf(a.data).facts.category }, specs)
             : { at: new Date().toISOString(), issues: [], failed: true };
+          // a size no product of its kind can be is doubted in code too, whatever the model said or if it could not run
+          check = withSense(check, specs, productOf(a.data).facts.category);
         }
         probe.specs = { ...specs, at: new Date().toISOString(), check };
       }

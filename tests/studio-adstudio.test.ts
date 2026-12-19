@@ -38,8 +38,9 @@ test("switches: off by default, admins while only ENABLED, everyone with OPEN; n
 });
 
 test("prices: from the proofs' measured rates, at the 50 % floor; Best is the same take finished at 1080p", () => {
+  // (Dec 18 2026: the director may answer three times, $0.35 a storyboard; a guided take's sound is made from its picture, $0.015 a second)
   const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 0.006, `${a} vs ${b}`);
-  near(adFilmUsd("one_take", "standard", 10), 1.208); near(adFilmUsd("one_take", "best", 10), 3.106); near(adFilmUsd("launch_film", "standard", 30), 3.316); near(adFilmUsd("launch_film", "best", 45), 13.345);
+  near(adFilmUsd("one_take", "standard", 10), 1.308); near(adFilmUsd("one_take", "best", 10), 3.206); near(adFilmUsd("launch_film", "standard", 30), 3.416); near(adFilmUsd("launch_film", "best", 45), 13.445);
   // proof B measured $2.43 for this film without the director: the price must cover it with room
   assert.ok(adFilmUsd("launch_film", "standard", 30) > 2.43 + 0.25);
   for (const [f, t, s] of [["one_take", "standard", 10], ["one_take", "best", 15], ["launch_film", "standard", 30], ["launch_film", "best", 45]] as const) {
@@ -113,7 +114,8 @@ test("the cold read: a stranger reads only the screen; a storyboard they cannot 
   const o = await writeAdFilm({ env: ENV, fetch: fetch as any, log: () => undefined }, "u1", brief());
   assert.equal(o.title, "First Light, again"); assert.deepEqual(o.read, { score: 8, clear: true, product_shown: true, payoff_shown: true, sells: "a bottle that keeps coffee hot", confusing: [], rewritten: true });
   assert.equal(asked.length, 4); assert.match(asked[0], /The brand: Northside\. Its line: "Warm till the last mile\."/); assert.match(asked[0], new RegExp(`id "${PROD}", the green bottle`)); assert.match(asked[2], /could not tell what the product is/); assert.match(asked[1], /^Shot 1/);
-  await assert.rejects(writeAdFilm({ env: ENV, fetch: (async () => claude({})) as any, log: () => undefined }, "u1", brief({ idea: "make it like the Nike ad" })), (e: any) => e.code === "brand_refused" && e.status === 422, "refused before any model is asked");
+  // another brand named as a STYLE is the style itself (owner, Dec 18 2026); showing it is still refused before any model
+  await assert.rejects(writeAdFilm({ env: ENV, fetch: (async () => claude({})) as any, log: () => undefined }, "u1", brief({ idea: "she drinks it next to a Nike shoe" })), (e: any) => e.code === "brand_refused" && e.status === 422, "refused before any model is asked");
   // an answer that is not usable twice: the person is told, nothing is kept
   forgetAdBriefs();
   await assert.rejects(writeAdFilm({ env: ENV, fetch: (async () => claude({ title: "x" })) as any, log: () => undefined }, "u2", brief()), (e: any) => e.code === "brand_film_failed" && e.status === 502);
@@ -153,7 +155,7 @@ test("specs at film time: the worker's description carries them within its 1,200
   const { sb } = db({ film, specs });
   const f: any = (await quoteBrandFilm(sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: ENV, plan: "starter" as any })).options.brand_film;
   const look: string = f.products[0].look;
-  assert.ok(look.length <= 1200, `the worker keeps 1,200 characters: ${look.length}`); assert.match(look, /^a matte forest-green steel bottle/); assert.match(look, /real size: 21\.5 cm tall, 7\.2 cm wide; inside, and how it looks when it comes out: hot coffee/);
+  assert.ok(look.length <= 1200, `the worker keeps 1,200 characters: ${look.length}`); assert.match(look, /^a matte forest-green steel bottle/); assert.match(look, /real size: 21\.5 cm tall, 7\.2 cm wide \(in an adult's hand: [^)]*\); inside, and how it looks when it comes out: hot coffee/);
   assert.match(look, /never show: shown with a straw/, "the important fields all fit; only the free notes give way");
   const part = f.one_take.end_set.parts.find((x: any) => /product/i.test(x.label)); assert.deepEqual(part.size, [0.072, 0.215, 0.072]);
   assert.equal(JSON.stringify(film.outline), before, "the stored storyboard is not changed");
@@ -166,7 +168,7 @@ test("specs at film time: the worker's description carries them within its 1,200
 test("order: the worker gets the contract (photos, the storyboard, the layout as it stands at the end, the titles); tool kage_motion; priced", async () => {
   const { sb } = db({ film: filmRow() });
   const q = await quoteBrandFilm(sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: ENV, plan: "starter" as any });
-  assert.equal(q.tool, "kage_motion"); assert.equal(q.credits, adFilmCredits("one_take", "standard", 10, floor)); assert.equal(q.options.usd, 1.21); assert.match(q.summary, /Northside: One-take product shot, 10 s · standard · not charged if it cannot be made/);
+  assert.equal(q.tool, "kage_motion"); assert.equal(q.credits, adFilmCredits("one_take", "standard", 10, floor)); assert.equal(q.options.usd, 1.31); assert.match(q.summary, /Northside: One-take product shot, 10 s · standard · not charged if it cannot be made/);
   const f: any = q.options.brand_film;
   assert.equal(f.format, "one_take"); assert.equal(f.shape, "16:9"); assert.equal(f.look, "fpv"); assert.deepEqual(f.brand, { name: "Northside", line: "Warm till the last mile.", colors: ["#2f6b4f"], logo_key: "u1/logo.png" });
   assert.deepEqual(f.products, [{ id: PROD, name: "the green bottle", look: LOOK, photo_key: "u1/bottle.png" }]); assert.deepEqual(f.cast, [{ id: presenter.id, name: presenter.name, describe: presenter.look, photo_key: "u1/face.png" }]);
@@ -235,7 +237,7 @@ test("one-take first: the launch film stays on the page as opening soon and is r
   assert.ok((await quoteBrandFilm(db({ film: filmRow() }).sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: ENV, plan: "creator" as any })).credits > 0);
 });
 
-test("the product stays as in its photo: a storyboard that opens it is asked for again once, then told to the person; never when the idea asked for it (first live storyboard, Dec 16 2026)", async () => {
+test("the product stays as in its photo: a storyboard that opens it is asked for again twice, then told to the person; never when the idea asked for it (first live storyboard, Dec 16 2026)", async () => {
   for (const t of ["Maya steadies the bottle with one hand and twists off its cream lid with the other.", "Maya takes a slow sip from the bottle, tipping it gently.", "The detached cream lid stays in her other hand below the frame.", "Coffee pours into the green bottle on the rail", "She opens her Northside bottle", "He cracks open the can", "She bites into the bar", "He drinks from the can", "The lid comes off"]) assert.equal(opensProduct(t), true, t);
   for (const t of ["Maya lifts the bottle off the post with one hand, its cream lid on, and turns it so the orange dot faces the camera.", "The camera rises up the post to the bottle's lid", "She opens the door with the bottle in her hand", "Rain pours down on the pier around the bottle", "A bottle that keeps drinks hot stands on the post", "A biting cold wind crosses the lake", "The camera peels away from the pier", "Her open mouth, a cloud of breath"]) assert.equal(opensProduct(t), false, t);
   assert.match(AD_WRITER(brief()), /closed and whole, its lid or cap on/); assert.match(AD_WRITER(brief()), /ONLY when what the person wants says so in words/); assert.doesNotMatch(AD_WRITER(brief({ format: "one_take", seconds: 10 })), /the product in use/);
@@ -254,9 +256,9 @@ test("the product stays as in its photo: a storyboard that opens it is asked for
   const answers: unknown[] = [opened, LAUNCH, read], asked: string[] = [];
   const o = await writeAdFilm({ env: ENV, fetch: (async (_u: string, init: any) => { asked.push(JSON.parse(init.body).messages.at(-1).content); return claude(answers.shift()); }) as any, log: () => undefined }, "u-open", brief());
   assert.equal(asked.length, 3); assert.match(asked[1], /Your last answer was not usable: a shot opens or uses up the product \("twists off"\)/); assert.deepEqual(o.notes, []);
-  // it opens it twice: the storyboard is kept and the person is told (inform, never block)
+  // it opens it three times: the storyboard is kept and the person is told (inform, never block)
   forgetAdBriefs();
-  const twice: unknown[] = [opened, opened, read];
+  const twice: unknown[] = [opened, opened, opened, read];
   const o2 = await writeAdFilm({ env: ENV, fetch: (async () => claude(twice.shift())) as any, log: () => undefined }, "u-open2", brief());
   assert.match(o2.notes[0], /^Shot 7 opens or uses up your product/);
 });
@@ -269,7 +271,8 @@ test("one limit for a shot's words: the director's and the person's are both 500
   const kept = "x".repeat(0) + "She laces her shoes on the porch steps, slowly, one loop at a time. ".repeat(7).trim(); assert.ok(kept.length > 400 && kept.length <= 500);
   assert.equal(editAdOutline(o, { shots: [{ id: "s2", action: kept }] }, "Northside").scenes[0].shots[1].action, kept, "a 476-character shot can be rewritten at its own length");
   const big = JSON.parse(JSON.stringify(LAUNCH)); big.scenes[0].shots[1].action = long;
-  assert.match(adOutlineFrom(big, brief()).scenes[0].shots[1].action, /on the post\.$/);
+  // (Dec 18 2026) the director's long beat is asked again first: its cut-off end is often what happens last; the last answer is cut
+  assert.throws(() => adOutlineFrom(big, brief()), /beat 2's `action` is longer than 500 characters/); assert.match(adOutlineFrom(big, brief(), { opened: "note" }).scenes[0].shots[1].action, /on the post\.$/);
 });
 
 test("an edited shot drops what was written about the old words: the logline and the stranger's read; a title or end line keeps them (live, Dec 16 2026)", () => {
@@ -348,8 +351,8 @@ test("the guided route (a Best one-take filmed from a camera plan): off until it
   assert.equal(adGuided("one_take", "standard", G), false, "Standard stays today's route"); assert.equal(adGuided("launch_film", "best", G), false); assert.equal(adGuided("one_take", "best", ENV), false);
   assert.equal(adGuideRes(ENV), null); assert.equal(adGuideRes(G), "720p"); assert.equal(adGuideRes({ STUDIO_ADSTUDIO_GUIDE: "720p" }), "720p"); assert.equal(adGuideRes({ STUDIO_ADSTUDIO_GUIDE: "480p" }), "480p"); assert.equal(adGuideRes({ STUDIO_ADSTUDIO_GUIDE: "off" }), null);
   // the price: ONE take from the greybox at its resolution (1.3 made per kept), checked, made 1080p
-  near(adFilmUsd("one_take", "best", 10, { guide: true }), 4.814); near(adFilmUsd("one_take", "best", 10, { guide: "720p" }), 4.814); near(adFilmUsd("one_take", "best", 10, { guide: "480p" }), 2.374); near(adFilmUsd("one_take", "best", 10, { guide: null }), 3.106); near(adFilmUsd("one_take", "best", 10), 3.106); near(adFilmUsd("one_take", "standard", 10, { guide: true }), 1.208); near(adFilmUsd("launch_film", "best", 30, { guide: true }), adFilmUsd("launch_film", "best", 30));
-  assert.ok(adFilmCredits("one_take", "best", 10, floor, { guide: true }) * floor * 0.5 >= 4.814 - 0.02, "at the 50 % floor");
+  near(adFilmUsd("one_take", "best", 10, { guide: true }), 5.214); near(adFilmUsd("one_take", "best", 10, { guide: "720p" }), 5.214); near(adFilmUsd("one_take", "best", 10, { guide: "480p" }), 2.774); near(adFilmUsd("one_take", "best", 10, { guide: null }), 3.206); near(adFilmUsd("one_take", "best", 10), 3.206); near(adFilmUsd("one_take", "standard", 10, { guide: true }), 1.308); near(adFilmUsd("launch_film", "best", 30, { guide: true }), adFilmUsd("launch_film", "best", 30));
+  assert.ok(adFilmCredits("one_take", "best", 10, floor, { guide: true }) * floor * 0.5 >= 5.214 - 0.02, "at the 50 % floor");
   const cfgOff: any = adstudioConfig(floor, { admin: true, env: ENV }), cfgOn: any = adstudioConfig(floor, { admin: true, env: G });
   assert.equal(cfgOff.guide, false); assert.equal(cfgOn.guide, true); assert.equal(cfgOff.prices.one_take[10].best, adFilmCredits("one_take", "best", 10, floor)); assert.equal(cfgOn.prices.one_take[10].best, adFilmCredits("one_take", "best", 10, floor, { guide: true, takes: 2 }), "two takes unless the switch says otherwise (owner's pick, Dec 17 2026)"); assert.equal(cfgOn.prices.one_take[10].standard, cfgOff.prices.one_take[10].standard);
   // what the director is told
@@ -386,13 +389,13 @@ test("the guided route (a Best one-take filmed from a camera plan): off until it
   assert.equal(filmGuided(row as any, G), true); assert.equal(filmGuided(row as any, ENV), false); assert.equal(filmGuided(filmRow({ tier: "best" }) as any, G), false, "a Best storyboard written before the route has no path: today's route and price"); assert.equal(filmGuided({ ...row, tier: "standard" } as any, G), false);
   const { sb } = db({ film: row });
   const q = await quoteBrandFilm(sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: G, plan: "studio" as any }), f: any = q.options.brand_film;
-  assert.equal(q.credits, adFilmCredits("one_take", "best", 10, floor, { guide: true, takes: 2 })); assert.equal(q.options.usd, 7.2); assert.match(q.summary, /10 s · best, filmed from a camera plan · not charged/);
+  assert.equal(q.credits, adFilmCredits("one_take", "best", 10, floor, { guide: true, takes: 2 })); assert.equal(q.options.usd, 7.6); assert.match(q.summary, /10 s · best, filmed from a camera plan · not charged/);
   assert.equal(f.one_take.route, "guide"); assert.equal(f.one_take.res, "720p"); assert.equal(f.one_take.path.length, 3); assert.equal(f.tier, "best");
   // the page is told the film has a camera plan, never its numbers
   const shown: any = (await brandFilmsOf(db({ film: row }).sb, "u1", { id: BRAND } as any))[0];
   assert.equal(shown.planned, true); assert.equal("path" in shown.outline.one_take, false); assert.equal(shown.outline.one_take.end_camera, "end"); assert.equal((await brandFilmsOf(db({ film: filmRow() }).sb, "u1", { id: BRAND } as any) as any)[0].planned, undefined);
   const q4 = await quoteBrandFilm(db({ film: row }).sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: { ...ENV, STUDIO_ADSTUDIO_GUIDE: "480p" }, plan: "studio" as any });
-  assert.equal((q4.options.brand_film as any).one_take.res, "480p"); assert.equal(q4.options.usd, 3.45); assert.equal(q4.credits, adFilmCredits("one_take", "best", 10, floor, { guide: "480p", takes: 2 }));
+  assert.equal((q4.options.brand_film as any).one_take.res, "480p"); assert.equal(q4.options.usd, 3.85); assert.equal(q4.credits, adFilmCredits("one_take", "best", 10, floor, { guide: "480p", takes: 2 }));
   const q0 = await quoteBrandFilm(db({ film: row }).sb, "u1", { brand_id: BRAND, film_id: FILM }, PLANS as any, { admin: true, env: ENV, plan: "studio" as any });
   assert.equal(q0.credits, adFilmCredits("one_take", "best", 10, floor)); assert.equal((q0.options.brand_film as any).one_take.route, undefined); assert.equal((q0.options.brand_film as any).one_take.path, undefined);
 });
@@ -402,13 +405,13 @@ test("the product is 1 of 1 of its photos, and there are takes to choose from: e
   const near = (x: number, y: number) => assert.ok(Math.abs(x - y) < 0.006, `${x} vs ${y}`);
   // the switch and the prices: two takes unless set (the owner's pick, 720p x 2)
   assert.equal(adGuideTakes(G), 2); assert.equal(adGuideTakes(G3), 3); assert.equal(adGuideTakes(G1), 1); assert.equal(adGuideTakes({ STUDIO_ADSTUDIO_GUIDE_TAKES: "9" }), 2); assert.equal(adGuideTakes({ STUDIO_ADSTUDIO_GUIDE_TAKES: "x" }), 2);
-  assert.equal(adFilmCredits("one_take", "best", 10, floor, { guide: "720p", takes: 2 }), 896); assert.equal(adFilmCredits("one_take", "best", 15, floor, { guide: "720p", takes: 2 }), 1332);
-  near(adFilmUsd("one_take", "best", 10, { guide: "720p", takes: 1 }), 4.814); const one = adFilmUsd("one_take", "best", 10, { guide: "720p" });
+  assert.equal(adFilmCredits("one_take", "best", 10, floor, { guide: "720p", takes: 2 }), 945); assert.equal(adFilmCredits("one_take", "best", 15, floor, { guide: "720p", takes: 2 }), 1391);
+  near(adFilmUsd("one_take", "best", 10, { guide: "720p", takes: 1 }), 5.214); const one = adFilmUsd("one_take", "best", 10, { guide: "720p" });
   near(adFilmUsd("one_take", "best", 10, { guide: "720p", takes: 3 }), one - 1.3 * 3.264 - 1.3 * 0.06 + 3 * 3.264 + 4 * 0.06); // three takes, each checked, and the chain's own check of the one that goes on
   near(adFilmUsd("one_take", "best", 10, { guide: "480p", takes: 3 }), adFilmUsd("one_take", "best", 10, { guide: "480p" }) - 1.3 * 1.387 - 1.3 * 0.06 + 3 * 1.387 + 4 * 0.06);
   assert.ok(adFilmUsd("one_take", "best", 10, { guide: "480p", takes: 3 }) < adFilmUsd("one_take", "best", 10, { guide: "720p", takes: 2 }));
   for (const [res, n] of [["480p", 3], ["720p", 2], ["720p", 3]] as const) assert.ok(adFilmCredits("one_take", "best", 10, floor, { guide: res, takes: n }) * floor * 0.5 >= adFilmUsd("one_take", "best", 10, { guide: res, takes: n }) - 0.02, "at the 50 % floor");
-  near(adTakeUsd(10), one - 1.3 * 3.264 - 2 * 1.3 * 0.042 - 1.3 * 0.06 - 0.25 + 2 * 0.042 + 0.06); assert.ok(adTakeUsd(10) < 0.5, "finishing a take that exists costs cents, not a film"); assert.ok(adTakeCredits(10, floor) * floor * 0.5 >= adTakeUsd(10) - 0.02);
+  near(adTakeUsd(10), one - 1.3 * 3.264 - 2 * 1.3 * 0.042 - 1.3 * 0.06 - 0.35 - 0.15 + 2 * 0.042 + 0.06); assert.ok(adTakeUsd(10) < 0.5, "finishing a take that exists costs cents, not a film"); assert.ok(adTakeCredits(10, floor) * floor * 0.5 >= adTakeUsd(10) - 0.02);
   const c1: any = adstudioConfig(floor, { admin: true, env: G1 }), c3: any = adstudioConfig(floor, { admin: true, env: G3 }), c0: any = adstudioConfig(floor, { admin: true, env: ENV });
   assert.equal(c1.takes, 1); assert.equal(c3.takes, 3); assert.equal(c0.takes, undefined); assert.deepEqual(c0.views, ["back", "side", "top", "detail"]); assert.equal(c0.limits.views, 3);
   assert.equal(c3.prices.one_take[10].best, adFilmCredits("one_take", "best", 10, floor, { guide: "720p", takes: 3 })); assert.equal(c1.prices.one_take[10].best, adFilmCredits("one_take", "best", 10, floor, { guide: true })); assert.equal(c3.take_credits[10], adTakeCredits(10, floor));
@@ -471,10 +474,10 @@ test("the director imagines the scene before the beats: the exact spot, a living
   for (const re of [/IMAGINE IT FIRST \(`one_take\.direction`\), before you write a beat/, /Everything they wrote is kept exactly/, /Everything they did NOT write, you decide from the clues/, /`where`: the exact spot, as a location scout would name it, never a kind of place/, /Choose the spot where what the film is about is at its STRONGEST: inside or outside/,
     /`around`: the world alive\. How many people, how close, and what five or six of them are DOING/, /Adults only/, /These people are extras: they need no id, are not listed in any `cast`/, /Never clear a public place to make the shot easier: the crowd IS the shot/, /at least two of the sounds are theirs/, /`bed`: the place's sound as a sound-effects library would label it, in 10 to 18 plain words/, /`extras`: where those people ARE, so the camera's rough layout has bodies in it/, /NO LIGHT EFFECTS ON THE PRODUCT/, /In the CLOSE beats too: name one or two of the people who are in the frame beside or behind the person/, /`sounds`: 3 to 6 sounds, each with the person or thing that makes it, and that source is SEEN in a beat/, /A place that is meant to be loud is loud because of what is in the picture: people talking over each other/,
     /`acting`: how the person shows what they feel, the way a real person in public does: mostly kept in/, /Never a pulled face, never eyes screwed shut for seconds, never hands clapped to the head/, /`filled`: one short line for each thing you decided that the person did not say/, /`hush`: when the film turns on the SOUND changing/, /`headphones` \(noise cancelling does NOT make silence: the low rumble goes and the people around are still heard, muffled and far quieter/, /never \\"silence\\"|never "silence"/,
-    /WHO LEADS \(`one_take\.direction\.lead`\)\. `person` when the idea is about what someone feels, does or goes through with the product/, /WHEN A PERSON LEADS\. The product is ON or WITH them from the first frame/, /They stay in ONE spot for the whole shot/, /the camera starts 6 to 20 metres away and comes to them through the place/, /The face may be held to the camera: the acting carries the film/,
+    /WHO LEADS \(`one_take\.direction\.lead`\)\. `action` when a person does something that needs their body and hands[^"]*`person` when the idea is about what someone feels, does or goes through with the product/, /WHEN A PERSON LEADS\. The product is ON or WITH them from the first frame/, /They stay in ONE spot for the whole shot/, /the camera starts 6 to 20 metres away and comes to them through the place/, /The face may be held to the camera: the acting carries the film/,
     /or the spot has its own light \(indoors, underground, at night\)/]) assert.match(w, re);
   assert.doesNotMatch(AD_WRITER(b0), /IMAGINE IT FIRST|WHO LEADS|one_take\.direction/, "today's route is told nothing new");
-  const s1: any = adSchema("one_take", true); assert.deepEqual(s1.properties.one_take.properties.direction.required, ["lead", "where", "around", "extras", "sounds", "bed", "acting", "filled", "hush"]); assert.deepEqual(s1.properties.one_take.properties.direction.properties.lead.enum, ["product", "person"]); assert.equal("direction" in (adSchema("one_take") as any).properties.one_take.properties, false);
+  const s1: any = adSchema("one_take", true); assert.deepEqual(s1.properties.one_take.properties.direction.required, ["lead", "where", "around", "extras", "sounds", "bed", "acting", "filled", "hush"]); assert.deepEqual(s1.properties.one_take.properties.direction.properties.lead.enum, ["product", "person", "action"]); assert.equal("direction" in (adSchema("one_take") as any).properties.one_take.properties, false);
   // the answer, cleaned: what carries the film must be there on the first answer; a second answer is taken as it is
   const PD = { lead: "person", where: "the middle of a packed subway car at evening rush hour, standing, one hand on the pole between the doors", around: "Forty people shoulder to shoulder: a man shouting into his phone, two friends laughing at a video with the sound on, a woman arguing on speakerphone, a busker with a speaker by the door",
     sounds: ["the man shouting into his phone", "tinny music from the friends' phone", "the car's brakes screeching into the station", "a door chime", "x"], acting: "His jaw works once, his eyes drop to the floor and close for one breath, his hand tightens on the pole; with the headphones on, one slow breath out and his shoulders come down",

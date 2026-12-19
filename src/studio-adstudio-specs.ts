@@ -62,7 +62,44 @@ export function sizeMetres(s: ProductSpecs | null | undefined): [number, number,
   const w = z.w ?? z.d ?? z.h * 0.4, d = z.d ?? z.w ?? z.h * 0.4;
   return [m(w), m(z.h), m(d)];
 }
-const sizeWords = (s: ProductSpecs) => { const z = s.size!; const p = [z.h ? `${z.h} ${z.unit} tall` : "", z.w ? `${z.w} ${z.unit} wide` : "", z.d ? `${z.d} ${z.unit} deep` : ""].filter(Boolean); return p.join(", "); };
+const sizeWords = (s: ProductSpecs) => { const z = s.size!; const p = [z.h ? `${z.h} ${z.unit} tall` : "", z.w ? `${z.w} ${z.unit} wide` : "", z.d ? `${z.d} ${z.unit} deep` : ""].filter(Boolean); const scale = scaleWords(s); return `${p.join(", ")}${scale ? ` (${scale})` : ""}`; };
+/** An adult's hand, for scale: what a camera can see (Bloom test, Dec 18 2026: given "15.7 cm tall, 5.8 cm wide", the
+ *  engine filmed a slim 12 oz can as a full-size one; the owner: "the can size looks bigger than it should ... they are
+ *  like skinny cans"). Numbers alone do not reach a picture; a shape and a hand do. */
+export const HAND_CM = { length: 18.5, palm: 8.5 };
+export function scaleWords(s: ProductSpecs | null | undefined): string {
+  const z = s?.size; if (!z?.h) return "";
+  const h = z.h * CM[z.unit], w = (z.w ?? z.d ?? 0) * CM[z.unit], out: string[] = [];
+  const r = Math.round((h / (w || h)) * 10) / 10;
+  if (w && r >= 2.3) out.push(`slim and tall: ${r} times as tall as it is wide, visibly narrower than an ordinary one of its kind`); else if (w && r <= 0.5) out.push(`low and wide: ${Math.round((w / h) * 10) / 10} times as wide as it is tall`);
+  const lh = h / HAND_CM.length;
+  out.push(lh < 0.35 ? "smaller than the palm of a hand, it hides in a closed fist" : lh < 0.65 ? "about the size of a palm" : lh < 0.85 ? "a little shorter than a hand from wrist to fingertips" : lh < 1.15 ? "about as tall as a hand from wrist to fingertips" : lh < 1.6 ? "a little taller than a hand from wrist to fingertips" : lh < 3 ? "about as long as a forearm" : `about ${Math.round(lh)} hand-lengths tall`);
+  if (w) out.push(w < 4 ? "thin: the fingers close all the way round it with room to spare" : w < 7 ? "the fingers wrap all the way round it and the fingertips reach the thumb" : w < 10 ? "one hand only just goes round it" : "too wide to grip in one hand: held with two hands or by a handle");
+  return `in an adult's hand: ${out.join("; ")}`;
+}
+/** What no product of its kind can be: a size off by a slipped decimal or a wrong unit (Bloom test, Dec 18 2026: a
+ *  "1.57 cm" can was used as written when the photo check could not run). Free, in code, before any model: the person
+ *  is shown the doubt with a one-tap fix, as for the model's doubts, and can keep their value. Largest side, cm. */
+export const KIND_CM: Record<string, [number, number]> = { beverage: [5, 50], drink: [5, 50], beauty: [2, 40], skincare: [2, 40], fragrance: [3, 30], supplements: [3, 35], food: [2, 60], snack: [2, 60],
+  footwear: [12, 45], shoes: [12, 45], tech: [2, 120], electronics: [2, 120], fashion: [3, 150], apparel: [3, 150], home: [2, 250], accessories: [1, 80], jewelry: [0.5, 30], jewellery: [0.5, 30], pet: [2, 150], toys: [2, 120], fitness: [3, 250], sports: [3, 250] };
+export function sizeSense(s: ProductSpecs | null | undefined, category?: string | null): SpecIssue | null {
+  const z = s?.size; if (!z) return null;
+  const sides = [z.h, z.w, z.d].filter((v): v is number => !!v); if (!sides.length) return null;
+  const big = Math.max(...sides) * CM[z.unit], kind = String(category ?? "").toLowerCase().trim(), range = KIND_CM[kind] ?? [0.5, SPEC_LIMITS.size_max_cm];
+  if (big >= range[0] && big <= range[1]) return null;
+  const say = (v: number) => `${Math.round(v * 100) / 100} ${z.unit}`;
+  const scaled = (k: number) => ({ ...(z.h ? { h: Math.round(z.h * k * 100) / 100 } : {}), ...(z.w ? { w: Math.round(z.w * k * 100) / 100 } : {}), ...(z.d ? { d: Math.round(z.d * k * 100) / 100 } : {}), unit: z.unit });
+  const k = [10, 0.1, 100, 0.01, 2.54, 1 / 2.54].find((f) => big * f >= range[0] && big * f <= range[1]);
+  const what = kind ? `a ${kind} product` : "a product";
+  const problem = big < range[0] ? `${say(Math.max(...sides))} is very small for ${what}${big < 2.5 ? " (smaller than a coin)" : ""}.` : `${say(Math.max(...sides))} is very big for ${what}.`;
+  return { field: "size", problem: k ? `${problem} Did you mean ${[z.h, z.w, z.d].filter(Boolean).map((v) => say(v! * k)).join(" x ")}?` : `${problem} Check the numbers and the unit.`, fix: null, fix_size: k ? scaled(k) : null };
+}
+/** The check as saved: the code's own size check first (free), then the model's doubts (it may have doubted the size too). */
+export function withSense(check: SpecCheck | null, s: ProductSpecs, category?: string | null): SpecCheck | null {
+  const sense = sizeSense(s, category); if (!sense) return check;
+  const issues = [sense, ...(check?.issues ?? []).filter((i) => i.field !== "size")];
+  return { ...(check ?? {}), at: check?.at ?? new Date().toISOString(), issues };
+}
 
 /** The specs as facts (for the director's brief and the worker's description of the product), most important first,
  *  within `max` characters: what does not fit is left off from the end, never cut through the middle (the worker keeps
