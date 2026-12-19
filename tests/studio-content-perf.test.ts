@@ -88,6 +88,11 @@ test("summarize: sign-ups named at sign-up count as stated, a link's utm_source 
   assert.ok(s.notes.every((n) => !/No account has a cost/.test(n)));
 });
 
+test("version 6 sign-up: a tracked handle typed in \"Which account or video?\" counts as stated; other words do not", () => {
+  const signups = [signup(1, { heard_video: "@bty.clips" }), signup(2, { heard_video: "your video about clipping bty.clips." }), signup(3, { heard_video: "the SEKAI dragon video" }), signup(4, { heard_video: "bt" })];
+  const s = summarize({ accounts: [account({})], videos: [], snapshots: [], account_snapshots: [], signups, range: rangeFor(7, PT, NOW) } as any);
+  assert.equal(s.kpis.signups_stated, 2, "@bty.clips and bty.clips in a sentence"); assert.equal(s.kpis.signups_unknown, 2);
+});
 test("rangeFor: whole local days back from now; 'all' starts at tracking", () => {
   const r = rangeFor(7, PT, NOW);
   assert.equal(new Date(r.since).toISOString(), "2026-11-13T08:00:00.000Z", "7 days back to midnight PT");

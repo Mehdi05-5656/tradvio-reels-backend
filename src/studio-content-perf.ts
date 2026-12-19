@@ -619,7 +619,15 @@ export function summarize(input: { accounts: AccountRow[]; videos: VideoRow[]; s
   const accountById = (s: SignupRow): AccountRow | null => {
     if (s.heard_account && byAccount.has(s.heard_account)) return byAccount.get(s.heard_account)!;
     if (s.heard_account && s.heard_account.includes(":")) { const [p, h] = s.heard_account.split(":"); return accountByKey.get(handleKey(p, h)) ?? null; }
-    return null;
+    return typedAccount(s);
+  };
+  // version 6 sign-up (Dec 18 2026): "Which account or video?" is typed, not picked. A word in it that is one of our
+  // tracked handles counts as stated, on the network they said they found us on when the handle is on several.
+  const typedAccount = (s: SignupRow): AccountRow | null => {
+    const words = String(s.heard_video ?? "").toLowerCase().match(/@?[a-z0-9._]{3,}/g) ?? [];
+    const handles = new Set(words.map((w) => w.replace(/^@/, "").replace(/\.+$/, "")));
+    const hits = accounts.filter((a) => handles.has(a.handle.toLowerCase().replace(/^@/, "")));
+    return hits.find((a) => a.platform === s.heard) ?? hits[0] ?? null;
   };
   const linkAccount = (s: SignupRow): AccountRow | null => {
     if (!s.utm_source) return null;
