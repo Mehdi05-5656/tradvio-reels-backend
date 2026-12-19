@@ -196,3 +196,25 @@ test("version 5: the admin totals count the business answers and the tools named
   assert.equal(s.by.blocker.find((r) => r.id === "b_shoots")!.label, "shoots cost too much");
   assert.equal(s.by.role.find((r) => r.id === "agency")!.label, "a marketing or ad agency making content and ads for clients");
 });
+
+// ---- version 6 (Dec 18 2026): three screens; came_for, the seven roles, heard with heard_video ----
+test("version 6: the feature they came for, the account they saw, and the version-4 way of saying it are kept", () => {
+  const out = sanitizeAnswers({ version: 6, track: "creator", came_for: "sekai", role: "creator", heard: "tiktok", heard_video: "  @clone8.anime  ", goals: ["ai"], goal: "ai", attribution: { ref: "google.com" } });
+  assert.equal(out.version, 6); assert.equal(out.came_for, "sekai"); assert.equal(out.heard_video, "@clone8.anime"); assert.deepEqual(out.goals, ["ai"]);
+  assert.equal(sanitizeAnswers({ came_for: "not-a-feature" }).came_for, undefined, "an unknown feature is dropped");
+  for (const id of ["clipping", "sekai", "town", "faceless", "cartoon", "shorts", "motivation", "films", "shop", "commercial", "trendjack", "influencer", "edit", "create", "other"]) assert.ok(QUESTIONS.came_for.values[id], id);
+  for (const id of ["clipper", "creator", "yt_automation", "ai_influencer", "business", "agency", "exploring"]) assert.ok(QUESTIONS.role.values[id], id);
+});
+test("version 6: a sign-up stopped on the first screen is counted on it", () => {
+  const rec = partialRecord(null, { came_for: "town" }, "came_for", "2026-12-18T00:00:00.000Z");
+  assert.equal(rec?.stopped_at, "came_for");
+});
+test("version 6: the admin totals count the feature, the feature by source, and the accounts named", () => {
+  const done = (o: any, status = "inactive") => ({ onboarding: { ...o, completed_at: "2026-12-18" }, status });
+  const s = signupInsights([done({ came_for: "sekai", heard: "tiktok", heard_video: "@clone8" }, "active"), done({ came_for: "sekai", heard: "tiktok", heard_video: "clone8 " }), done({ came_for: "town", heard: "instagram" })]);
+  assert.deepEqual(s.by.came_for.map((r: any) => [r.id, r.n, r.paying]), [["sekai", 2, 1], ["town", 1, 0]]);
+  assert.deepEqual(s.came_by_heard.map((r: any) => [r.came_for, r.heard, r.n]), [["sekai", "tiktok", 2], ["town", "instagram", 1]]);
+  assert.equal(s.heard_videos[0].n, 2, "@clone8 and clone8 count together");
+  assert.ok(profileLines({ came_for: "commercial", role: "business" }).some((l) => l.includes("Commercial Studio")));
+  assert.equal(profileSuggestions({ came_for: "sekai" })[0].label, "An anime episode from my idea");
+});

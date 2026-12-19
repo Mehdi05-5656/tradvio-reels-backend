@@ -35,7 +35,7 @@ export const SIM_LAUNCH = "2026-11-24T06:35:00Z";
 export const TRACKER_START = "2026-11-12";
 export const RECOMPUTE_DAYS = 7;
 
-export type Person = { user_id: string; created_at: string; country: string | null; role: string | null; heard: string | null; /** where the sign-up came from (blind-spots.ts sourceOf / campaignOf) */ source?: string | null; campaign?: string | null };
+export type Person = { user_id: string; created_at: string; country: string | null; role: string | null; heard: string | null; /** the feature that brought them (sign-up version 6, Dec 18 2026) */ came_for?: string | null; /** where the sign-up came from (blind-spots.ts sourceOf / campaignOf) */ source?: string | null; campaign?: string | null };
 export type Visit = { event: string; entry: boolean; path: string; country: string | null; ref: string | null; utm_source: string | null; utm_campaign: string | null; utm_content: string | null };
 export type Ev = { user_id: string | null; kind: string; name: string; created_at: string; props?: any };
 export type DayInput = {
@@ -72,11 +72,11 @@ export function computeDay(inp: DayInput, env: Env = process.env): Row[] {
   const put = (cut: string, value: string | null, f: (typeof facts)[number]) => { if (value == null) return; const k = `${cut}\u0000${value}`; const l = groups.get(k) ?? []; l.push(f); groups.set(k, l); };
   for (const f of facts) {
     put("all", "", f); put("valued", VALUED.has(f.p.country ?? "") ? "yes" : "no", f); put("geo", geoOf(f.p.country), f);
-    put("role", f.p.role ?? "?", f); put("heard", f.p.heard ?? "?", f); put("first_tool", f.first_tool, f); put("ab", abOf(f.p), f);
+    put("role", f.p.role ?? "?", f); put("heard", f.p.heard ?? "?", f); put("came_for", f.p.came_for ?? null, f); put("first_tool", f.first_tool, f); put("ab", abOf(f.p), f);
     put("source", f.p.source ?? null, f); put("campaign", f.p.campaign ?? null, f);
     // the cuts that matter most, inside the countries that buy
     for (const [cut, value] of testCuts(inp.tests ?? [], f.p, { valued: VALUED.has(f.p.country ?? ""), role: f.p.role ?? "?", first_tool: f.first_tool })) put(cut, value, f);
-    if (VALUED.has(f.p.country ?? "")) { put("valued_role", f.p.role ?? "?", f); put("valued_first_tool", f.first_tool, f); put("valued_ab", abOf(f.p), f); put("valued_heard", f.p.heard ?? "?", f); put("valued_source", f.p.source ?? null, f); put("valued_campaign", f.p.campaign ?? null, f); }
+    if (VALUED.has(f.p.country ?? "")) { put("valued_role", f.p.role ?? "?", f); put("valued_first_tool", f.first_tool, f); put("valued_ab", abOf(f.p), f); put("valued_heard", f.p.heard ?? "?", f); put("valued_came_for", f.p.came_for ?? null, f); put("valued_source", f.p.source ?? null, f); put("valued_campaign", f.p.campaign ?? null, f); }
   }
   const rows: Row[] = [];
   const n = (l: typeof facts, k: "opened_tool" | "saw_plans" | "checkout" | "declined" | "paid" | "paid_15m" | "paid_day0" | "back_next_day") => l.filter((f) => f[k]).length;
@@ -167,7 +167,7 @@ export async function internalIds(sb: SupabaseClient, env: Env): Promise<Set<str
 export async function loadDay(sb: SupabaseClient, day: string, internal: Set<string>, o: { latest?: boolean; env?: Env } = {}): Promise<DayInput> {
   const { from, to } = ptDayBounds(day);
   const cust = await all<any>((a, b) => sb.from("studio_customers").select("user_id,created_at,country,onboarding,owner_pass").gte("created_at", from).lt("created_at", to).order("created_at").range(a, b));
-  const people: Person[] = cust.filter((c) => !internal.has(c.user_id) && !c.owner_pass).map((c) => ({ user_id: c.user_id, created_at: c.created_at, country: c.country ?? null, role: c.onboarding?.role ?? null, heard: c.onboarding?.heard ?? null,
+  const people: Person[] = cust.filter((c) => !internal.has(c.user_id) && !c.owner_pass).map((c) => ({ user_id: c.user_id, created_at: c.created_at, country: c.country ?? null, role: c.onboarding?.role ?? null, came_for: typeof c.onboarding?.came_for === "string" ? c.onboarding.came_for : null, heard: c.onboarding?.heard ?? null,
     source: sourceOf(c.onboarding?.attribution), campaign: campaignOf(c.onboarding?.attribution) }));
   const ids = people.map((p) => p.user_id); const events: Ev[] = []; const paidAt = new Map<string, string>();
   for (let i = 0; i < ids.length; i += 80) {

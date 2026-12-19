@@ -26,6 +26,14 @@ test("the funnel of a day's sign-ups, by group; a payment counts whenever it com
   assert.equal(geoOf("KE"), "south"); assert.equal(geoOf("BR"), "other"); assert.equal(geoOf(null), "other");
 });
 
+test("sign-up version 6: sign-ups and payments split by the feature that brought them; older answers are left out of it", () => {
+  const a = { ...person("1", "US", "clipper"), came_for: "sekai" }, b = { ...person("2", "US", "creator"), came_for: "sekai" }, c = person("3", "US", "creator");
+  const rows = computeDay({ day: "2026-11-26", people: [a, b, c], paidAt: new Map([[a.user_id, at(9)]]), events: [] });
+  const get = (cut: string, value: string) => rows.find((r) => r.cut === cut && r.value === value)?.metrics;
+  assert.equal(get("came_for", "sekai")!.signups, 2); assert.equal(get("came_for", "sekai")!.paid, 1);
+  assert.equal(get("valued_came_for", "sekai")!.paid, 1);
+  assert.equal(rows.filter((r) => r.cut === "came_for").length, 1, "a person with no came_for adds no group");
+});
 test("the day's activity sits on the all row: sales, cancels with reasons, runs, failures, cost", () => {
   const a = person("1", "US", "clipper");
   const rows = computeDay({ day: "2026-11-26", people: [a], events: [], paidAt: new Map(), activity: {

@@ -63,8 +63,18 @@ const CHIP_GOAL: Record<string, string> = { live_streams: "clips", long_videos: 
   captions: "captions", prompt: "generate", character: "character", swap: "swap", restyle: "swap", trends: "trends", brand_ads: "ads", ugc_ads: "ads", originals: "multiply", schedule: "publish",
   motion_ads: "ads", ad_versions: "multiply", trend_ads: "trends", product_shots: "generate", product_motion: "ads", presenter: "character", brand_character: "character", recast: "swap" };
 
+// version 6 (Dec 18 2026): the feature they came for leads; features with no goal of their own above get theirs here
+const CAME: Record<string, Goal> = {
+  sekai: { tool: "SEKAI", ready: "Your first anime episode is one step away", makes: "Type your idea and get the first episode of your own anime series.", page: "anime" },
+  cartoon: { tool: "Cartoon Channel", ready: "Your first cartoon episode is one step away", makes: "Start your own cartoon show: a new episode from one line.", page: "cartoon" },
+  shorts: { tool: "AI Shorts", ready: "Your first Short is one step away", makes: "Type one line and get a finished Short, in the format you pick.", page: "shorts" },
+  commercial: { tool: "Commercial Studio", ready: "Your first commercial is one step away", makes: "Show us your real product and get a commercial filmed like a real production.", page: "brand" },
+  trendjack: { tool: "Trendjack", ready: "Your first viral remake is one step away", makes: "Pick a viral video that is working and get it with you in it.", page: "trendjack" },
+};
+const CAME_GOAL: Record<string, string> = { clipping: "clips", town: "stories", faceless: "stories", motivation: "stories", films: "films", shop: "shop", influencer: "character", edit: "captions", create: "generate" };
 export function goalOf(onboarding: any): Goal | null {
   const ob = onboarding && typeof onboarding === "object" ? onboarding : {};
+  if (typeof ob.came_for === "string") { const g = CAME[ob.came_for] ?? GOALS[CAME_GOAL[ob.came_for] ?? ""]; if (g) return g; }
   const order = [...(Array.isArray(ob.wants) ? ob.wants.map((w: unknown) => CHIP_GOAL[String(w)]) : []), ob.goal, ...(Array.isArray(ob.goals) ? ob.goals : [])].filter((g) => typeof g === "string");
   for (const g of order) if (GOALS[g]) return GOALS[g];
   return null;
@@ -76,7 +86,7 @@ export function isClipper(onboarding: any): boolean {
   // version 4: getting paid for views counts as clipping only with a clipping chip (stories and films earn too)
   if (ob.track === "business") return false;
   if (ob.version >= 4 && ob.goal === "earn") return ob.role === "clipper" || wants.includes("live_streams") || wants.includes("long_videos");
-  return ob.role === "clipper" || ob.goal === "clips" || ob.goal === "earn";
+  return ob.role === "clipper" || ob.goal === "clips" || ob.goal === "earn" || ob.came_for === "clipping";
 }
 /** How clippers get paid, told briefly (owner, Nov 23 2026). No sums are promised: agencies set their own rates. */
 const CLIPPER_STEPS = { title: "How clippers get paid", items: [

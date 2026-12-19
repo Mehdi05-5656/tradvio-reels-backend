@@ -70,9 +70,11 @@ export const AD_RATES = {
   take_seconds: 6,      // what one start picture covers in a launch film
   places: 0.09,         // up to three places painted once
   sound: 0.0062,        // $/s: music, voice-over, speech removal, the worker's time (proof B: $0.19 for 30 s)
-  writing: 0.25,        // the director, its one rewrite and the cold read
+  writing: 0.35,        // the director (up to three answers since Dec 18 2026: measured $0.15 to $0.58 a storyboard on the Bloom test), its rewrite and the cold read
   guide_480: 0.1387,    // $/s, Seedance 2.5 with a guide video at 480p (Higgsfield rate card, read Dec 16 2026)
   guide_720: 0.3264,    // $/s, the same at true 720p (measured: $3.264 for 10 s, the realism R&D)
+  action_sound: 0.015,  // $/s, a guided take's sound made from its picture (Mirelo SFX 2.0 list price; Bloom test Dec 18 2026: $0.225 for 15 s)
+  moment: 0.15,         // a guided film: the product's opening found on the film (two checks, $0.12) and its own sound laid there (Bloom test Dec 18 2026)
 };
 export type AdGuide = boolean | "480p" | "720p" | null;
 export function adFilmUsd(format: AdFormat, tier: AdTier, seconds: number, o: { /** the guided route's resolution (adGuideRes); true is 720p */ guide?: AdGuide; /** takes made to choose from (adGuideTakes); 1 when not given */ takes?: number } = {}): number {
@@ -81,7 +83,7 @@ export function adFilmUsd(format: AdFormat, tier: AdTier, seconds: number, o: { 
     const rate = o.guide === "480p" ? R.guide_480 : R.guide_720, n = Math.min(4, Math.max(1, Math.round(o.takes ?? 1)));
     // (one take: a retake in 3 of 10; several: a take found wrong is replaced by the next best, already made)
     const made = n > 1 ? n : R.retake, checks = Math.ceil(s / 12) * R.drift_call * (n > 1 ? n + 1 : R.retake);
-    return rate * made * s + 2 * R.retake * (R.picture + R.picture_check) + checks + R.upscale * s + R.sound * s + R.writing;
+    return rate * made * s + 2 * R.retake * (R.picture + R.picture_check) + checks + R.upscale * s + (R.sound + R.action_sound) * s + R.writing + R.moment;
   }
   if (format === "one_take") // one take, a painted first and last frame, a check for every 12 s
     return R.draft * R.retake * s + 2 * R.retake * (R.picture + R.picture_check) + Math.ceil(s / 12) * R.drift_call * R.retake + finish + R.sound * s + R.writing;
@@ -90,7 +92,7 @@ export function adFilmUsd(format: AdFormat, tier: AdTier, seconds: number, o: { 
 }
 export const adFilmCredits = (format: AdFormat, tier: AdTier, seconds: number, floor: number, o: { guide?: AdGuide; takes?: number } = {}) => creditsForCost(adFilmUsd(format, tier, seconds, o), floor);
 /** Our cost of finishing ANOTHER take of a film that is already made (the take exists: nothing is filmed again). */
-export const adTakeUsd = (seconds: number) => { const R = AD_RATES; return 2 * (R.picture + R.picture_check) + Math.ceil(seconds / 12) * R.drift_call + R.upscale * seconds + R.sound * seconds; };
+export const adTakeUsd = (seconds: number) => { const R = AD_RATES; return 2 * (R.picture + R.picture_check) + Math.ceil(seconds / 12) * R.drift_call + R.upscale * seconds + (R.sound + R.action_sound) * seconds; };
 export const adTakeCredits = (seconds: number, floor: number) => creditsForCost(adTakeUsd(seconds), floor);
 /** Every price the page shows: format x length x tier. */
 export function adPrices(floor: number, o: { guide?: AdGuide; takes?: number } = {}) {
@@ -118,6 +120,35 @@ export function screenAdText(text: string, own = ""): string | null {
   if (other) return "A film can show your own brand only. Take the other brand's name out.";
   return null;
 }
+/** What another brand's STYLE is, in plain words: a film can be made in a brand's style without that brand being in it.
+ *  Owner's Bloom test (Dec 18 2026): "an insane RED BULL style commercial" was refused ("A film can show your own brand
+ *  only"), though the person only wanted the style. */
+const STYLE_OF: Record<string, string> = { "red ?bull": "high-octane extreme-sports", nike: "bold, gritty athletic", adidas: "bold street-athletic", apple: "minimal, premium product",
+  "coca[- ]?cola": "warm, feel-good summer", pepsi: "loud, bright pop", samsung: "sleek tech", gucci: "lavish high-fashion", "louis vuitton": "lavish high-fashion", chanel: "elegant luxury",
+  rolex: "prestige luxury", ferrari: "high-speed supercar", lamborghini: "high-speed supercar", porsche: "precision supercar", bmw: "precision driving", mercedes: "polished luxury", tesla: "clean futuristic",
+  disney: "magical family", marvel: "superhero blockbuster", pixar: "warm animated-feel", netflix: "cinematic streaming-trailer", lego: "playful build", nintendo: "playful game", playstation: "epic game-trailer",
+  xbox: "epic game-trailer", dyson: "engineered close-up", stanley: "rugged outdoor", yeti: "rugged outdoor", ikea: "bright home", zara: "clean fashion", sephora: "glossy beauty", starbucks: "cosy coffee-shop", spotify: "music-video" };
+const STYLE_WORDS = "(?:style|styled|esque|ish|like|vibes?|feel|energy|look|aesthetic|type)";
+/** Another brand named only as a style ("Red Bull-style", "in the style of Nike", "like an Apple ad", "Gucci vibes"):
+ *  the name is replaced by what the style is, so the director never sees it; `styles` says which were. Anything else
+ *  that names another brand still goes to screenAdText and is refused. */
+export function styleOnly(text: string, own = ""): { text: string; styles: string[] } {
+  let t = String(text ?? ""); const styles: string[] = [], mine = own.toLowerCase();
+  for (const b of NOT_OURS_BRANDS) {
+    if (new RegExp(b, "i").test(mine)) continue;
+    const desc = Object.entries(STYLE_OF).find(([k]) => k === b)?.[1] ?? "big-brand", name = `(?:an? |the )?${b}(?:'s)?`, kind = "(?:ads?|adverts?|commercials?|spots?|videos?|films?|campaigns?|marketing)";
+    const forms: Array<[RegExp, string]> = [
+      [new RegExp(`\\b(?:in|with) the (?:style|spirit|vibe|energy|feel|look) of ${name}(?: ${kind})?`, "gi"), `in a ${desc} style`],
+      [new RegExp(`\\b(?:just )?like ${name} ${kind}`, "gi"), `like a ${desc} ad`],
+      [new RegExp(`\\b${b} ${kind}[- ]${STYLE_WORDS}\\b`, "gi"), `${desc}-style`],
+      [new RegExp(`\\b${b}[- ]${STYLE_WORDS}\\b`, "gi"), `${desc}-style`],
+      [new RegExp(`\\b${b} ${kind}\\b(?= (?:but|for|of|about|with|style)\\b)`, "gi"), `${desc} ad`],
+    ];
+    for (const [re, to] of forms) if (re.test(t)) { t = t.replace(re, to); const shown = (b.match(/[a-z]+/gi) ?? []).join(" "); if (!styles.includes(shown)) styles.push(shown); }
+  }
+  return { text: t, styles };
+}
+export const styleNote = (styles: string[]) => (styles.length ? `You asked for the style of ${styles.map((s) => s.replace(/\b\w/g, (c) => c.toUpperCase())).join(" and ")}: the film is made in that style and never shows that brand.` : "");
 /** Claims an ad platform or the FTC asks proof for: shown beside the storyboard, never a block (owner: inform, don't block). */
 const CLAIMS: Array<[RegExp, string]> = [
   [/\b(before (and|&) after|before\/after)\b/i, "Before-and-after results need proof on TikTok and Meta."],
@@ -172,7 +203,7 @@ export function unseenAtStart(set: any, shape: AdShape, first: { products: strin
 /** Said beside the storyboard, never a block: a one-take whose product is not in its first frame. */
 export const SIGHT_NOTE = "Your product is not in view when this shot begins. Until the camera reaches it the film has to draw it from words, so its shape can come out different for a moment. A new storyboard usually puts it in view from the start.";
 export const sightNotes = (o: { one_take?: unknown; places: AdPlace[]; scenes: AdScene[] }, shape: AdShape, hasProduct: boolean): string[] =>
-  o.one_take && hasProduct && unseenAtStart(o.places.find((p) => p.id === o.scenes[0]?.place_id)?.set, shape, o.scenes[0]?.shots[0], Array.isArray((o.one_take as any).path)) ? [SIGHT_NOTE] : [];
+  o.one_take && hasProduct && (o.one_take as any).direction?.lead !== "action" && unseenAtStart(o.places.find((p) => p.id === o.scenes[0]?.place_id)?.set, shape, o.scenes[0]?.shots[0], Array.isArray((o.one_take as any).path)) ? [SIGHT_NOTE] : [];
 /** What the video engine draws as a cheap overlay: a person's visible breath, and slow motion. Both live films (Dec 16
  *  2026) had "a cloud of breath" written into every beat and into the place by the director, unasked; the owner: "the
  *  fog/mist coming from her breath on the cold day is terrible". Kept out unless the person's own words ask for it.
@@ -189,6 +220,22 @@ const RUNS = /\b(runs?|running|jogs?|jogging|sprints?|sprinting|races?|racing|da
 /** a thing that runs or races ("the train races through", "a fence runs along the track") is nobody running */
 const THING_RUNS = /\b(?:trains?|trams?|bus(?:es)?|cars?|trucks?|bikes?|camera|river|stream|water|waves?|light|shadows?|reflections?|traffic|wind|roads?|tracks?|rails?|lines?|strips?|paths?|pier|fence|wall|crowd)\s+(?:\w+ly\s+|still\s+|keeps?\s+|continues?\s+(?:to\s+)?)?(?:runs?|running|races?|racing|dash(?:es|ing)?)\b/gi;
 export const RUN_SPEED = { least: 2, usual: 3 };
+/** someone on a board, wheels, a bike or skis: faster than a sprint (PATH_LIMITS.rider) */
+export const RIDES = /\b(skat(?:e|es|ed|er|ers|ing|eboard\w*)|ollie\w*|kickflip\w*|powerslid\w*|longboard\w*|board(?:s|ing)? down|bomb(?:s|ed|ing) (?:the |a |down )|rid(?:e|es|ing)|rode|cycl(?:e|es|ing|ist)|bik(?:e|es|ing|er)|bmx|scooter\w*|rollerblad\w*|roller[- ]?skat\w*|ski(?:s|ing|er)?|snowboard\w*|surf(?:s|ing|er)?|sled\w*|wheelchair)\b/i;
+/** the product carried where nobody carries it (Bloom test, Dec 18 2026: "Bloom held against the outside of his khaki cargo
+ *  pocket" came out as a can stuck flat on his thigh for the whole run) */
+const PINNED = /\b(?:(?:in|into|from|out of|inside) (?:his|her|their|a|the) (?:[\w-]+ ){0,2}(?:pocket|waistband|belt|holster|bra|sock)s?|(?:clipped|strapped|tucked|buckled|wedged|pressed|held|pinned) (?:\w+ ){0,3}(?:against|to|into|under|in) (?:his|her|their|the) (?:[\w-]+ ){0,5}(?:thigh|hip|leg|pocket|pants|trousers|shorts|waist|belt|chest|side)s?)\b/i;
+export const pinnedProduct = (text: string): string => PINNED.exec(text)?.[0] ?? "";
+/** the product changed with no hand seen doing it (Bloom test: "cracks the ring-pull" filmed as the can opening by itself) */
+const HAND = /\b(hands?|fingers?|thumb|fingertips?|palm|grip\w*|twist(?:s|ed|ing)?|unscrew\w*|pulls? (?:it|the)|lifts? (?:the )?(?:tab|ring)|hooks?)\b/i;
+/** using the product up: drinking, eating, applying */
+const USES = /\b(drinks?|drinking|drank|sips?|sipping|swigs?|gulps?|takes? a (?:long |big |slow )?(?:drink|sip|swig|gulp)|eats?|eating|bites? into|applies|applying|sprays?|spraying)\b/i;
+/** a beat that shows it used, in the other words a director writes for it */
+const USED = /\b(swallow\w*|to (?:his|her|their) (?:lips|mouth)|tips? (?:it|the \w+) back|tilts? (?:it|the \w+) (?:back|up)|heads? tips? back|a long pull|pulls? from (?:it|the \w+)|chugs?|downs? (?:it|the \w+))\b/i;
+/** opening it, and only that (opensProduct also counts using it up: a drink is not an opening) */
+const OPENING = /\b(ring[- ]?pull|pull[- ]?tab|(?:the |its )tab\b|crack(?:s|ed|ing)? (?:it |the \w+ )?open|cracks? the|pops? (?:it |the \w+ )?(?:open|off)|pops? the (?:tab|top|cap|lid)|twist(?:s|ed|ing)? (?:it |the \w+ )?(?:off|open)|twists off|unscrew\w*|uncap\w*|unseal\w*|uncork\w*|peel\w* (?:back |off )?the (?:lid|seal|foil)|opens? (?:it|the \w+)|(?:lid|cap|cork|top|tab|seal) (?:comes|pops|flips|springs|snaps) (?:off|open|up))/i;
+export const opensIt = (text: string) => OPENING.test(text);
+export const openedByItself = (shots: Array<{ products: string[]; action: string }>): number => shots.findIndex((x) => x.products.length && OPENING.test(x.action) && !HAND.test(x.action));
 export function slowRun(set: any, endPeople: Array<{ id: string; at: [number, number] }>, shots: Array<{ seconds: number; cast: string[]; action: string }>): { id: string; metres: number; seconds: number; speed: number } | null {
   for (const e of endPeople) {
     const a = (Array.isArray(set?.people) ? set.people : []).find((p: any) => String(p?.id) === e.id)?.at;
@@ -234,7 +281,9 @@ export type AdCam = { pos: [number, number, number]; look: [number, number, numb
 /** The scene imagined before the beats (owner, Dec 17 2026: from a one-line idea the director decides the exact spot
  *  from its clues, makes the world alive and as loud as it is meant to be, keeps the acting the way a real person in
  *  public shows a feeling, fills every gap the person left and says what it filled). */
-export type AdDirection = { /** who the film follows: the product alone until a person arrives, or a person with the product on or with them */ lead: "product" | "person";
+export type AdDirection = { /** who the film follows: the product alone until a person arrives, a person with the product on or with them, or a person
+  *  in ACTION (a sport, a ride, a run) whose product waits where the action ends (owner, Dec 18 2026 Bloom test: "no one puts their energy
+  *  drink buckled to their pants ... it could be waiting on the side with his stuff ... after he does a trick, and he drinks it and feels refreshed") */ lead: "product" | "person" | "action";
   where: string; around: string; /** where the people around are when the shot begins and ends, in the layout's metres (grey stand-ins in the camera's rough layout) */ extras: Array<{ at: [number, number]; to?: [number, number]; seated?: boolean }>; /** each with what makes it, seen in a beat */ sounds: string[]; /** the place's sound as a sound library would label it: plain sound words, no sentences (the sound-effects model is given this; given sentences, it read them aloud) */ bed: string; acting: string; /** what the person did not say and what was decided */ filled: string[];
   /** the film turns on the sound changing (noise cancelled, a door shut, under water): at the END of this beat (1-based), when this is seen */ hush?: { beat: number; seen: string; /** what shuts the sound out, which decides how it changes (the worker's kinds) */ kind: AdHushKind; /** the person's settings (absent: the kind's own, the realistic ones) */ level?: "quieter" | "near_silent"; chime?: boolean } };
 export const AD_HUSH_KINDS = ["headphones", "door", "underwater", "other"] as const;
@@ -252,7 +301,12 @@ const RULES = (format: AdFormat) => [
   "ONLY THIS BRAND. No other brand, shop, logo or product name. No real or famous people. No children. Only the product itself carries the brand: no bag, clothing, sign or vehicle with the brand's name or colours on it.",
   "THINGS THAT STAY. Anything else seen in more than one shot (a bag, a cup, a bike) is called by the same few words, with its colour, every time; it does not turn into something else.",
   "THE HOOK. Something is already happening in the first 2 seconds, with no set-up shot.",
-  "REAL SPEED. Everything is filmed at real speed, never in slow motion, so give everyone enough to do to fill their seconds at that speed. Someone who runs covers 3 to 5 metres every second and someone who walks 1.2 to 1.6: a person who `runs` for 4 seconds starts at least 12 metres from where they stop. With only a few metres to go they are already arriving: they walk the last steps, stop, reach, lift, turn. Never stretch a small action over many seconds.",
+  "REAL SPEED. Everything is filmed at real speed, never in slow motion, so give everyone enough to do to fill their seconds at that speed. Someone who runs covers 3 to 5 metres every second and someone who walks 1.2 to 1.6: a person who `runs` for 4 seconds starts at least 12 metres from where they stop. On wheels, a board or a bike they go faster: a skater rolling 4 to 8 metres a second and bombing a hill up to 12, a cyclist 6 to 12, a skier or snowboarder up to 14. With only a few metres to go they are already arriving: they walk the last steps, stop, reach, lift, turn. Never stretch a small action over many seconds.",
+  "REAL BODIES. Write every movement the way that body really does it, step by step, with the time it really takes: the weight shifts first, the feet carry the body, the hands move things, and nothing moves without a body moving it. A skater builds speed by pushing off the ground with the back foot, two or three long pushes, then plants that foot on the board and crouches; turns by leaning; ollies by snapping the tail down with the back foot and sliding the front foot up; slows by dragging a foot or a powerslide; picks the board up by stepping on the tail so the nose pops up into the hand, or by stopping and bending down for it. A runner swings their arms and their feet strike the ground; a cyclist pedals; a swimmer's arms pull. Nobody glides without pushing, floats, stops dead, or has a thing jump into their hand. Picking something up is a reach, a grip, a lift.",
+  "HANDS DO IT. Nothing happens to the product by itself. Whatever changes on it (a ring-pull, a cap, a lid, a switch, a pour, a spray) is done by a hand you SEE doing it, in that beat, spelled out move by move: one hand holds it, the fingers or thumb of the other do the change (\"his left hand holds the can at chest height; his right index finger hooks the ring-pull and pulls it up and back: a crack and a hiss\"). It takes about a second, framed close enough to see the fingers; it never happens only as a sound, off screen, or between two beats. A drink is drunk the way people drink: lifted to the mouth, head tipped back, a few swallows, lowered, a breath out.",
+  "WHERE IT WAITS. The product is only ever where a real person keeps it at that moment. Nobody carries a drink, a bottle or a jar while they ride, run, climb, fight, dance, lift or do a trick, and nothing is ever tucked, clipped, strapped, buckled or pressed against clothes, and never in a pocket, a waistband or a bag that is moving. While the hands and body are busy, it WAITS where they left it, the way people really do: on the ledge beside their backpack, on the bench by their towel and keys, on the step next to their phone, in the cooler by the court. They come back to it when the action is done.",
+  "THE RIGHT WAY ROUND. Things face the way people really use them, and stay that way. A can or a bottle is opened and drunk from on the side toward the person's mouth: with its label to the camera, the drinking opening is on the far side of the top, toward the person, so the ring of a can's tab points at the camera and they pull it up and back toward themselves; they drink from that same side, and turn it back label-out after. A spray points away from the face toward where it sprays; a phone's screen faces its user; a lid is lifted toward them; a cup's handle is on the side of the hand that holds it. Write which way it faces whenever it is opened or used.",
+  "TRUE SIZE. When a person holds the product, it is seen at its real size against them: held at their own distance from the camera (beside the face, at the chest), never pushed toward the lens, and the camera frames them from 0.9 metres or more, so their face and hand show how big it really is. A close-up that puts the product much nearer the camera than the person makes it look far bigger than it is.",
   "NOTHING THE CAMERA FAKES. Nobody's breath is ever visible (no breath clouds, no breath in the cold air, no light catching breath), in any shot or in a place's description, unless what the person wants asks for it in words: it films as a cheap effect. Cold is shown by frost, clothes and low light.",
 ].join("\n");
 const SAY = (voice: boolean) => (voice
@@ -260,24 +314,25 @@ const SAY = (voice: boolean) => (voice
   : "NO VOICE. Leave every `narration` empty: the film carries on picture, music and sound.");
 export const AD_WRITER = (b: AdBrief) => (b.format === "one_take" ? [
   `You are the director of a ${b.seconds}-second product film for a brand, filmed as ONE continuous shot with no cuts (${b.shape === "9:16" ? "upright 9:16 for phones" : "wide 16:9"}; look: ${adLook(b.look).name}).`,
-  `Write it as 3 to 5 BEATS of that one shot, in ONE place: \`scenes\` has exactly one scene whose \`shots\` are the beats, in order, with \`seconds\` that add up to exactly ${b.seconds}. Each beat's \`action\` says what the camera does and what is seen ("the camera rises up the post to the bottle's lid"). \`camera\` is one of: wide, mid, close, low, high, pov.`,
+  `Write it as 3 to 5 BEATS of that one shot, in ONE place: \`scenes\` has exactly one scene whose \`shots\` are the beats, in order, with \`seconds\` that add up to exactly ${b.seconds}. Each beat's \`action\` says what the camera does and what is seen ("the camera rises up the post to the bottle's lid"), in at most ${AD_LIMITS.action - 40} characters: the camera first, then every action in the order it happens; describe a person's looks once, in \`people\`, never again in a beat. \`camera\` is one of: wide, mid, close, low, high, pov.`,
   ...(b.guided ? [
     "IMAGINE IT FIRST (`one_take.direction`), before you write a beat. The person may have written one line or a whole page. Everything they wrote is kept exactly: a place, a person, an action, a mood, an order of events is never changed, softened or dropped. Everything they did NOT write, you decide from the clues in what they did write, as a director who has to make it work on the day:",
     "  `where`: the exact spot, as a location scout would name it, never a kind of place. Not \"a train station\" but \"the middle of a packed subway car at evening rush hour, standing, one hand on the pole between the doors\". Choose the spot where what the film is about is at its STRONGEST: inside or outside, which part of the place, standing or sitting, what time, what weather. Ask what the idea needs (noise at its closest? room to run? one beam of light?) and put the person or the product there.",
     "  `around`: the world alive. How many people, how close, and what five or six of them are DOING in words a camera can film (\"a man shouting into his phone\", \"two friends laughing at a video with the sound on\", \"a woman arguing with someone on speakerphone\"), and what moves (doors, a train, traffic, rain, a flag). Adults only. These people are extras: they need no id, are not listed in any `cast`, and never do the film's action. A place the idea calls public, busy, loud, crowded or names as one (a station, a street, a market, a cafe, a gym, a party) is FULL of them: a dozen or more within a few metres, some brushing past the person, the camera threading between them. Never clear a public place to make the shot easier: the crowd IS the shot. A place is empty only when the idea wants it empty, and then says so.",
     "  `extras`: where those people ARE, so the camera's rough layout has bodies in it and the place films as full as you wrote it: 10 to 16 entries for a busy place, none for an empty one. Each has `at` [x, z] (where they are when the shot begins, in the layout's metres), `to` [x, z] (where they are when it ends: the same spot for someone who stays; someone walking covers 1.2 to 1.6 metres every second) and `seated` (true on a seat or a bench). Most are within 3 metres of the person, on both sides and behind them; three or four are between the start camera and the person, to the sides of the camera's line, which stays clear about 0.7 metres wide. Nobody stands on the person's spot or on the camera's path.",
-    "  `sounds`: 3 to 6 sounds, each with the person or thing that makes it, and that source is SEEN in a beat. A place that is meant to be loud is loud because of what is in the picture: people talking over each other, a machine, brakes, a loudspeaker, someone's music. Where there are people around, at least two of the sounds are theirs (voices over each other, a phone call, laughter, a bag's wheels). A place that is meant to be quiet names its two or three small sounds.",
+    "  `sounds`: 3 to 6 sounds, each with the person or thing that makes it, and that source is SEEN in a beat. When the person DOES something physical, the sounds of what they do come first, in the order they happen (wheels roaring on asphalt, the board's pop and landing clack, a metal rail's grind, the ring-pull's crack and fizz, a swallow): the film's sound is made to match the picture moment by moment, so every action that makes a noise is named. A place that is meant to be loud is loud because of what is in the picture: people talking over each other, a machine, brakes, a loudspeaker, someone's music. Where there are people around, at least two of the sounds are theirs (voices over each other, a phone call, laughter, a bag's wheels). A place that is meant to be quiet names its two or three small sounds.",
     "  `bed`: the place's sound as a sound-effects library would label it, in 10 to 18 plain words: the kind of place, then its sounds as nouns, no sentences, no people described, no names (\"crowded subway car interior, loud crowd chatter, overlapping phone conversations, laughter, suitcase wheels rattling, brakes squealing, door chimes\"). The place's whole sound is made from this line.",
     "  `acting`: how the person shows what they feel, the way a real person in public does: mostly kept in. Two or three small, true things in the order they happen (the jaw working, eyes that drop and close for one breath, a hand tightening on a strap, shoulders creeping up, then one slow breath out and the shoulders coming down). Never a pulled face, never eyes screwed shut for seconds, never hands clapped to the head, never a mouth hanging open, never a look into the lens, unless the person asked for a big reaction. With no person in the film, leave it empty.",
     "  `filled`: one short line for each thing you decided that the person did not say (\"Inside the subway car, not on the platform: the noise is closest there\"). Empty when they said everything.",
     "  `hush`: when the film turns on the SOUND changing (noise cancelled by headphones, a door shutting the street out, going under water), `beat` is the number of the beat at whose END it changes (so that beat ends on that instant, and what follows is the next beat) and `seen` is ONE plain visible fact, under 12 words, the first thing that shows it has happened (\"the headphones are on his head over both ears\"); it is never the last beat. `kind` is what shuts the sound out, because each really sounds different and the film must sound like the real thing: `headphones` (noise cancelling does NOT make silence: the low rumble goes and the people around are still heard, muffled and far quieter, and it comes on over a moment with a soft chime), `door` (a door or a window closes on the noise: at once, with a thud, and the street stays as a dull murmur), `underwater` (everything turns to a deep blur, hardly quieter), `other`. Write the beats after it to match: the people keep talking and are still faintly heard, never \"silence\". Otherwise `beat` 0, `seen` empty and `kind` other.",
     "Then every beat's `action` carries what you imagined: what the camera does, what the person does (from `acting`, in its order), and at least one thing from `around` or `sounds` that is seen in that beat. In the CLOSE beats too: name one or two of the people who are in the frame beside or behind the person and what they are doing, so the place stays as full close up as it was from far away. Each place's `describe` is that exact spot with nobody in it.",
-    "WHO LEADS (`one_take.direction.lead`). `person` when the idea is about what someone feels, does or goes through with the product (it is worn, carried or used through the film). `product` when the idea is about the product itself or says nothing of a person's experience.",
+    "WHO LEADS (`one_take.direction.lead`). `action` when a person does something that needs their body and hands (a sport, a trick, a ride, a run, a climb, a workout, a dance) and the product is for after or during a break: a drink, a snack, a towel, a balm. `person` when the idea is about what someone feels, does or goes through with the product ON or WITH them the whole time (worn, held, used through the film). `product` when the idea is about the product itself or says nothing of a person's experience.",
+    `WHEN A PERSON IS IN ACTION. They do the action for real, at its real speed, through the place, and the camera goes with them the way a real action operator would: low and close behind, beside or ahead of them, never losing them: they are in the frame in every second of the action, and the camera only turns to the product once they are heading for it, with them still in the shot. Their board, bike or gear never moves without them. The product is NOT on them and NOT in their hands during the action: it WAITS standing where they left it, at the spot where the action ends (on the ledge beside their bag, the bench by their towel), and the layout's "product" part is there, standing on that surface (its \`at\` height is the surface's top). The product is in sight from the beat in which they head for it, at least the last 40 % of the film; the beats before do not list it in \`products\`. Then, in the last beats: they come to a real stop and walk the last steps to it, pick it up, open it with their own hands (HANDS DO IT), use it (a drink: lifted, head back, a few swallows, lowered), and show how it feels the way a real person does after effort: a breath out, the shoulders dropping, a small closed-mouth smile (never a wide-open mouth, wide eyes or a big face to the camera). The payoff is them with it beside their face or chest, label to the camera, held at least 3 seconds, the camera 0.9 to 1.4 metres from them (TRUE SIZE). No cut, no teleport, never faster than 14 metres a second.`,
     `WHEN THE PRODUCT LEADS. THE MOVE. One flowing camera path, planned like a real FPV or crane shot. Give the camera's position at the END of every beat in \`one_take.path\`. It STARTS FAR AND FAST: in the first beat the camera flies 12 to 30 metres toward the product, low over the ground or the water. Then it is CLOSE ON THE PRODUCT: the product fills at least a third of the frame's height for about half the film, and the camera travels ${arcOf(b)} at the height of its label, 0.4 to 0.8 metres away. Then it OPENS OUT and settles for the last beat with the product large in the frame. No cut, no teleport, nothing a small flying camera could not do: it never goes through anything and never faster than 12 metres a second.`,
     "THE PRODUCT IS THE SUBJECT. A person, if there is one, comes into view only in the last third of the film: arriving at real speed, seen from the side or from behind, then their hand on the product. A face may pass through the frame; it is never held to the camera and it is not the last picture. Until then the product is alone.",
     `WHEN A PERSON LEADS. The product is ON or WITH them from the first frame: worn the way it is made to be worn (headphones round the neck or on the ears, shoes on the feet, a watch on the wrist) or in their hand; that counts wherever the rules below say held or standing, and the payoff is the person with the product on them, large and clear, held at least 3 seconds. They stay in ONE spot for the whole shot, standing or sitting (within a metre and a half), and the layout's "product" part is at that spot at the height the product is worn or held. THE MOVE: the camera starts 6 to 20 metres away and comes to them through the place in the first beat, past what is going on in it; it then stays 0.5 to 2 metres from them, on their face and upper body while the feeling builds; for at least one middle beat it is CLOSE ON THE PRODUCT where it is worn or held (the product fills at least a quarter of the frame's height, the camera 0.4 to 0.8 metres from it, travelling ${arcOf(b).replace(/^AROUND it/, "around it").replace(/^ACROSS/, "across").replace(/^AROUND/, "around")}); then it eases back and settles on them. The face may be held to the camera: the acting carries the film. No cut, no teleport, never through anything, never faster than 12 metres a second.`,
     "THE LIGHT. Low sun, early or late in the day, from behind or beside the product: write that light into the place's description, unless what the person wants names another time or light, or the spot has its own light (indoors, underground, at night): then write THAT light, from its real sources.",
-    "IN SIGHT. The product stands in its place inside the START camera's view from the first frame (it may be tiny and far there), with nothing in front of it, and EVERY beat lists it in `products`.",
+    "IN SIGHT. The product stands in its place inside the START camera's view from the first frame (it may be tiny and far there), with nothing in front of it, and EVERY beat lists it in `products`. (When a person is in ACTION, it is in sight from the beat they head for it instead, as said above.)",
     "NO LIGHT EFFECTS ON THE PRODUCT. Never write light doing something to the product (light sliding, travelling or sweeping across it, a glow, a gleam, a glint, a shine, catching the light): it films as a coloured glow painted on the product, and the product is no longer the one in its photos. The light belongs in the place's description, from its real sources; in a beat, say only where the product is and how near the camera is.",
     "ONLY WHAT WAS PHOTOGRAPHED. The product is a real one: the film may only show the sides of it there is a photo of (the brief says which), exactly as photographed. Its FRONT is the side the camera first comes close to. From there a close view never goes round to a side that was not photographed, and never looks down on it from high above unless it was photographed from above.",
   ] : [
@@ -307,7 +362,7 @@ export const adSchema = (format: AdFormat, guided = false) => ({ type: "object",
     scenes: { type: "array", items: { type: "object", additionalProperties: false, required: ["place_id", "summary", "shots"], properties: { place_id: S, summary: S, shots: { type: "array", items: SHOT } } } },
     titles: { type: "object", additionalProperties: false, required: ["open", "end_line"], properties: { open: S, end_line: S } },
     ...(format === "one_take" ? { one_take: { type: "object", additionalProperties: false, required: ["end_people", ...(guided ? ["path", "direction"] : [])], properties: { end_people: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "at"], properties: { id: S, at: { type: "array", items: N }, yaw: N } } },
-      ...(guided ? { direction: { type: "object", additionalProperties: false, required: ["lead", "where", "around", "extras", "sounds", "bed", "acting", "filled", "hush"], properties: { lead: { type: "string", enum: ["product", "person"] }, where: S, around: S, sounds: L, bed: S, acting: S, filled: L,
+      ...(guided ? { direction: { type: "object", additionalProperties: false, required: ["lead", "where", "around", "extras", "sounds", "bed", "acting", "filled", "hush"], properties: { lead: { type: "string", enum: ["product", "person", "action"] }, where: S, around: S, sounds: L, bed: S, acting: S, filled: L,
         extras: { type: "array", items: { type: "object", additionalProperties: false, required: ["at", "to", "seated"], properties: { at: { type: "array", items: N }, to: { type: "array", items: N }, seated: { type: "boolean" } } } },
         hush: { type: "object", additionalProperties: false, required: ["beat", "seen", "kind"], properties: { beat: N, seen: S, kind: { type: "string", enum: [...AD_HUSH_KINDS] } } } } } } : {}),
       ...(guided ? { path: { type: "array", items: { type: "object", additionalProperties: false, required: ["camera", "people"], properties: { camera: { type: "object", additionalProperties: false, required: ["pos", "look", "fov"], properties: { pos: V3S, look: V3S, fov: N } }, people: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "at"], properties: { id: S, at: { type: "array", items: N }, yaw: N } } } } } } } : {}) } } } : {}) } });
@@ -324,10 +379,10 @@ const safeId = (v: unknown, d: string) => words(v, 40).replace(/[^\w-]/g, "_") |
 const wordCount = (t: string) => (t.match(/[\p{L}\p{N}'’-]+/gu) ?? []).length;
 const camOf = (c: any): AdCam | null => { const v = (a: any) => (Array.isArray(a) && a.length >= 3 && a.slice(0, 3).every((n: any) => Number.isFinite(Number(n)) && Math.abs(Number(n)) <= 200) ? (a.slice(0, 3).map((n: any) => Math.round(Number(n) * 1000) / 1000) as [number, number, number]) : null);
   const pos = v(c?.pos), look = v(c?.look), fov = Number(c?.fov); return pos && look && Math.hypot(pos[0] - look[0], pos[1] - look[1], pos[2] - look[2]) >= 0.2 ? { pos, look, fov: fov >= 15 && fov <= 90 ? Math.round(fov) : 45 } : null; };
-export const PATH_LIMITS = { /** a small flying camera's top speed, m/s, between two keys */ camera: 14, /** a sprint, m/s */ person: 7.5, /** the whole path, metres: under this the camera hardly moves (the dull take of the realism R&D travelled 4.9 m) */ travel: 12, /** the product's share of the frame's height at its closest key */ close: 0.3, /** when a person leads: the camera comes to them from nearer, and the product worn on them is smaller in the frame */ travel_person: 6, close_person: 0.2, /** a person who leads stays in one spot (the product is on them): metres */ stay: 2, /** the layout's product part is where they wear or hold it: metres from where they stand */ on_them: 0.7 };
+export const PATH_LIMITS = { /** a small flying camera's top speed, m/s, between two keys */ camera: 14, /** a sprint, m/s */ person: 7.5, /** on a board, wheels, a bike, skis: a skater bombing a hill, a cyclist (Bloom test, Dec 18 2026: a downhill skater was held to a sprint and slowed to 5.2 m/s) */ rider: 14, /** the whole path, metres: under this the camera hardly moves (the dull take of the realism R&D travelled 4.9 m) */ travel: 12, /** the product's share of the frame's height at its closest key */ close: 0.3, /** when a person leads: the camera comes to them from nearer, and the product worn on them is smaller in the frame */ travel_person: 6, close_person: 0.2, /** a person who leads stays in one spot (the product is on them): metres */ stay: 2, /** the layout's product part is where they wear or hold it: metres from where they stand */ on_them: 0.7, /** in action: where they stop is within reach of where the product waits */ reach: 1.2, /** a held product's payoff: the end camera at least this far from the person, metres (TRUE SIZE) */ held: 0.85 };
 /** The camera path of a guided one-take: one key per beat (where the camera and the people are when the beat ends).
  *  The last key is the end camera and the people's end places, whatever was written there. Throws what the director is told. */
-export function adPathFrom(raw: any, beats: Array<{ seconds: number }>, o: { start: any; end: any; startPeople: any[]; end_people: Array<{ id: string; at: [number, number]; yaw?: number }>; people: Set<string> }): AdPathKey[] {
+export function adPathFrom(raw: any, beats: Array<{ seconds: number; action?: string }>, o: { start: any; end: any; startPeople: any[]; end_people: Array<{ id: string; at: [number, number]; yaw?: number }>; people: Set<string>; /** the film has a rider in it (a board, a bike): a beat that only says "carves" is still one */ rides?: boolean }): AdPathKey[] {
   const list: any[] = Array.isArray(raw) ? raw : [];
   if (list.length !== beats.length) throw new Error(`\`one_take.path\` needs exactly one entry per beat (${beats.length}), it has ${list.length}`);
   const start = camOf(o.start), end = camOf(o.end); if (!start || !end) throw new Error("the start and end cameras need `pos`, `look` and `fov`");
@@ -338,7 +393,8 @@ export function adPathFrom(raw: any, beats: Array<{ seconds: number }>, o: { sta
     if (speed > PATH_LIMITS.camera) throw new Error(`in beat ${i + 1} the camera would fly ${Math.round(speed)} m/s: at most 12 metres a second. Shorten the flight or give it more seconds`);
     const ppl = last ? o.end_people : (Array.isArray(k?.people) ? k.people : []).filter((p: any) => o.people.has(String(p?.id)) && Array.isArray(p.at) && p.at.length >= 2 && p.at.slice(0, 2).every((v: any) => Number.isFinite(Number(v))))
       .map((p: any) => ({ id: String(p.id), at: [Number(p.at[0]), Number(p.at[1])] as [number, number], ...(Number.isFinite(Number(p.yaw)) ? { yaw: Number(p.yaw) } : {}) }));
-    for (const p of ppl) { const from = at.get(p.id); if (from) { const v = Math.hypot(p.at[0] - from[0], p.at[1] - from[1]) / beats[i].seconds; if (v > PATH_LIMITS.person) throw new Error(`in beat ${i + 1} a person would cover ${Math.round(v * beats[i].seconds)} m in ${beats[i].seconds} s: nobody moves faster than a sprint (about 6 m/s)`); } at.set(p.id, p.at); }
+    const rides = !!o.rides || RIDES.test(beats[i].action ?? ""), top = rides ? PATH_LIMITS.rider : PATH_LIMITS.person;
+    for (const p of ppl) { const from = at.get(p.id); if (from) { const v = Math.hypot(p.at[0] - from[0], p.at[1] - from[1]) / beats[i].seconds; if (v > top) throw new Error(rides ? `in beat ${i + 1} a rider would cover ${Math.round(v * beats[i].seconds)} m in ${beats[i].seconds} s: even downhill nobody rides faster than about 12 m/s` : `in beat ${i + 1} a person would cover ${Math.round(v * beats[i].seconds)} m in ${beats[i].seconds} s: nobody moves faster than a sprint (about 6 m/s)`); } at.set(p.id, p.at); }
     cam = c; return { camera: c, people: ppl };
   });
 }
@@ -372,7 +428,7 @@ export const HUSH_SAYS: Record<AdHushKind, string> = { headphones: "When the hea
 /** The scene the director imagined, cleaned; throws a short reason when a part that carries the film is missing
  *  (`strict`: the first answer; a second answer is taken as it is, with what it has). */
 export function adDirectionFrom(raw: any, beats: number, hasPeople: boolean, strict = true): AdDirection {
-  const lead: AdDirection["lead"] = raw?.lead === "person" && hasPeople ? "person" : "product";
+  const lead: AdDirection["lead"] = (raw?.lead === "person" || raw?.lead === "action") && hasPeople ? raw.lead : "product";
   const where = words(raw?.where, 400), around = words(raw?.around, 700), acting = hasPeople ? words(raw?.acting, 500) : "";
   const bed = words(raw?.bed, 220).replace(/["“”]/g, "");
 
@@ -413,9 +469,10 @@ export const bigActing = (text: string): string => BIG.exec(text)?.[0] ?? "";
 export function dullPath(path: AdPathKey[], beats: Array<{ seconds: number }>, start: any, set: any, shape: AdShape, hasProduct: boolean, lead: AdDirection["lead"] = "product"): string {
   const s0 = camOf(start); if (!s0 || !path.length) return "";
   let travel = 0, prev = s0.pos; for (const k of path) { travel += Math.hypot(k.camera.pos[0] - prev[0], k.camera.pos[1] - prev[1], k.camera.pos[2] - prev[2]); prev = k.camera.pos; }
-  if (lead === "person" ? travel < PATH_LIMITS.travel_person : travel < PATH_LIMITS.travel) return lead === "person" ? `the camera only travels ${Math.round(travel)} m in the whole shot: that films as a slow drift. Start it 6 to 20 metres from the person and come to them through the place, then move around them` : `the camera only travels ${Math.round(travel)} m in the whole shot: that films as a slow drift. Start it 12 to 30 metres from the product and fly in, then go around the product`;
-  if (hasProduct) { const close = Math.max(0, ...path.slice(0, -1).map((k) => { const v = productInStartView(set, shape, k.camera); return v?.ahead && Math.abs(v.x) <= 1 && Math.abs(v.y) <= 1 ? v.tall : 0; }));
-    if (path.length > 1 && close < (lead === "person" ? PATH_LIMITS.close_person : PATH_LIMITS.close)) return `the camera never comes close on the product (at its closest the product is ${Math.round(close * 100)} % of the frame's height): at the end of one of the middle beats it fills at least a ${lead === "person" ? "quarter" : "third"} of the frame, with the camera 0.4 to 0.8 m from it and looking at it`; }
+  if (lead !== "product" ? travel < PATH_LIMITS.travel_person : travel < PATH_LIMITS.travel) return lead !== "product" ? `the camera only travels ${Math.round(travel)} m in the whole shot: that films as a slow drift. Start it 6 to 20 metres from the person and come to them through the place, then move around them` : `the camera only travels ${Math.round(travel)} m in the whole shot: that films as a slow drift. Start it 12 to 30 metres from the product and fly in, then go around the product`;
+  // (in action the product's part waits on its surface while the payoff has it in their hand, so the layout cannot measure the payoff)
+  if (hasProduct && lead !== "action") { const close = Math.max(0, ...path.slice(0, -1).map((k) => { const v = productInStartView(set, shape, k.camera); return v?.ahead && Math.abs(v.x) <= 1 && Math.abs(v.y) <= 1 ? v.tall : 0; }));
+    if (path.length > 1 && close < (lead !== "product" ? PATH_LIMITS.close_person : PATH_LIMITS.close)) return `the camera never comes close on the product (at its closest the product is ${Math.round(close * 100)} % of the frame's height): at the end of one of the middle beats it fills at least a ${lead === "person" ? "quarter" : "third"} of the frame, with the camera 0.4 to 0.8 m from it and looking at it`; }
   return "";
 }
 /** The director's answer, checked against the brief. Throws a short reason the director is given when it is not usable. */
@@ -429,6 +486,10 @@ export function adOutlineFrom(out: any, b: AdBrief, o: { /** on these two points
       cast: [...new Set((Array.isArray(h?.cast) ? h.cast : []).map(String).filter((x: string) => people.has(x)))] as string[], products: [...new Set((Array.isArray(h?.products) ? h.products : []).map(String).filter((x: string) => prods.has(x)))] as string[],
       action: wholeWords(h?.action, AD_LIMITS.action), narration: b.voice_over ? words(h?.narration, 240) : "" })) })).filter((sc: AdScene) => sc.shots.length);
   if (!scenes.length) throw new Error("no shots");
+  // a beat longer than the limit loses its last sentences, and with them what happens last (Bloom run 3, Dec 18 2026: "His
+  // left index finger hooks the ring-pull and lifts it" was the sentence cut, so the can was drunk unopened): asked again
+  if ((o.opened ?? "ask_again") === "ask_again") { const long = (Array.isArray(out?.scenes) ? out.scenes : []).flatMap((sc: any) => (Array.isArray(sc?.shots) ? sc.shots : [])).findIndex((h: any) => words(h?.action, 10_000).length > AD_LIMITS.action);
+    if (long >= 0) throw new Error(`beat ${long + 1}'s \`action\` is longer than ${AD_LIMITS.action} characters, so its end would be cut off: say it in fewer words (the camera, then the actions in order), keeping every action`); }
   for (const sc of scenes) if (!places.some((p) => p.id === sc.place_id)) throw new Error(`a scene is in a place that is not in \`places\` (${sc.place_id})`);
   const all = scenes.flatMap((sc) => sc.shots), seconds = Math.round(all.reduce((a, x) => a + x.seconds, 0) * 10) / 10;
   if (all.some((x) => !(x.seconds >= AD_LIMITS.shot[0] && x.seconds <= AD_LIMITS.shot[1]) || !x.action)) throw new Error(`every shot needs an action and ${AD_LIMITS.shot[0]} to ${AD_LIMITS.shot[1]} seconds`);
@@ -436,8 +497,24 @@ export function adOutlineFrom(out: any, b: AdBrief, o: { /** on these two points
   // (rounding only: the last shot takes the difference, so the film is the length that was priced)
   if (seconds !== b.seconds) { const last = all[all.length - 1]; last.seconds = Math.round((last.seconds + (b.seconds - seconds)) * 10) / 10; if (last.seconds < AD_LIMITS.shot[0]) throw new Error("the last shot is too short"); }
   for (const x of all) if (x.narration && wordCount(x.narration) > Math.ceil(x.seconds * AD_LIMITS.wps)) throw new Error(`a narration line is too long for its ${x.seconds} s shot: "${x.narration.slice(0, 60)}"`);
+  // a person in ACTION: the product waits where the action ends, so it comes into the film late (WHERE IT WAITS)
+  const inAction = b.format === "one_take" && !!b.guided && b.people.length > 0 && out?.one_take?.direction?.lead === "action";
+  const strictNow = (o.opened ?? "ask_again") === "ask_again";
   if (b.products.length) {
-    if (!all.slice(0, 2).some((x) => x.products.length)) throw new Error("the product must be in the film by the second shot");
+    if (inAction ? !all.slice(-2).every((x) => x.products.length) : !all.slice(0, 2).some((x) => x.products.length)) throw new Error(inAction ? "when a person is in action, the product is in the last two beats at least (it waits where the action ends, and they come to it)" : "the product must be in the film by the second shot");
+    if (strictNow) {
+      const pinned = all.map((x) => pinnedProduct(x.action)).find(Boolean);
+      if (pinned) throw new Error(`a beat has the product "${pinned}": nobody carries it like that. While their hands and body are busy it waits where they left it (on a ledge beside their bag, on the bench by their towel), and they come back to it (WHERE IT WAITS)`);
+      const self = openedByItself(all);
+      if (self >= 0) throw new Error(`in beat ${self + 1} the product is opened but no hand is seen doing it: say which hand holds it and which fingers open it, move by move (HANDS DO IT)`);
+      // what the person asked to see done with it is done (Bloom test, Dec 18 2026: "takes a long drink" in the idea; the storyboard ended on the can held up, never drunk)
+      const use = USES.exec(b.idea)?.[0];
+      if (use && !all.some((x) => x.products.length && (USES.test(x.action) || USED.test(x.action)))) throw new Error(`what the person wants has the product used ("${use}"), and no beat shows it: show it done, move by move, in a beat before the last hold`);
+      // drunk before anyone opened it (Bloom run 3, Dec 18 2026: lifted from the ledge in beat 4, drunk in beat 5, never opened)
+      const sealed = opensProduct(b.idea) || b.products.some((p) => /\b(ring[- ]?pull|pull[- ]?tab|tab|cap|lid|seal\w*|cork|screw)\b/i.test(p.specs ?? ""));
+      const firstOpen = all.findIndex((x) => x.products.length && OPENING.test(x.action)), firstUse = all.findIndex((x, i) => x.products.length && (USES.test(x.action) || USED.test(x.action)) && !(i === firstOpen));
+      if (sealed && firstUse >= 0 && (firstOpen < 0 || firstOpen > firstUse)) throw new Error(`in beat ${firstUse + 1} the product is used, but no beat before it shows it being opened: show the hands opening it, move by move, before anyone drinks or uses it (HANDS DO IT)`);
+    }
     if (!all[all.length - 1].products.length) throw new Error("the last shot must be the product's payoff shot");
     // the product stays as in its photo unless the person asked to open it: the director is asked once more, then told to the person
     const open = (o.opened ?? "ask_again") === "ask_again" && !opensProduct(b.idea) ? all.find((x) => x.products.length && opensProduct(x.action)) : undefined;
@@ -461,11 +538,11 @@ export function adOutlineFrom(out: any, b: AdBrief, o: { /** on these two points
     const end_people = (Array.isArray(out?.one_take?.end_people) ? out.one_take.end_people : []).filter((p: any) => people.has(String(p?.id)) && Array.isArray(p.at) && p.at.length >= 2 && p.at.slice(0, 2).every((v: any) => Number.isFinite(Number(v))))
       .map((p: any) => ({ id: String(p.id), at: [Number(p.at[0]), Number(p.at[1])] as [number, number], ...(Number.isFinite(Number(p.yaw)) ? { yaw: Number(p.yaw) } : {}) }));
     // the product is in the first frame: the director is asked once more, then the person is told beside the storyboard
-    const unseen = b.products.length && (o.opened ?? "ask_again") === "ask_again" ? unseenAtStart(place.set, b.shape, all[0], !!b.guided) : "";
+    const unseen = b.products.length && (o.opened ?? "ask_again") === "ask_again" && !inAction ? unseenAtStart(place.set, b.shape, all[0], !!b.guided) : "";
     if (unseen) throw new Error(`the product is not in sight when the shot begins: ${unseen}. Put it inside the start camera's view from the first frame, at least a twentieth of the frame's height, and list it in the first beat's \`products\``);
     one_take = { place_id: place.id, start_camera: "start", end_camera: "end", end_people };
     if (b.guided) {
-      const path = adPathFrom(out?.one_take?.path, all, { start, end, startPeople: Array.isArray(place.set.people) ? place.set.people : [], end_people, people });
+      const path = adPathFrom(out?.one_take?.path, all, { start, end, startPeople: Array.isArray(place.set.people) ? place.set.people : [], end_people, people, rides: RIDES.test([b.idea, ...all.map((x) => x.action)].join(" ")) });
       const strict = (o.opened ?? "ask_again") === "ask_again", direction = adDirectionFrom(out?.one_take?.direction, all.length, b.people.length > 0, strict);
       if (strict) {
         if (direction.lead === "person") {
@@ -476,11 +553,22 @@ export function adOutlineFrom(out: any, b: AdBrief, o: { /** on these two points
           if (moved > PATH_LIMITS.stay) throw new Error(`${b.people[0].name} leads the film with the product on them, but moves ${Math.round(moved)} m: keep them in one spot (within a metre and a half), standing or sitting, and let the camera and the world move`);
           if (part && Array.isArray(part.at) && Math.hypot(Number(part.at[0]) - Number(at0[0]), Number(part.at[2]) - Number(at0[1])) > PATH_LIMITS.on_them) throw new Error(`the layout's "product" part is ${Math.round(Math.hypot(Number(part.at[0]) - Number(at0[0]), Number(part.at[2]) - Number(at0[1])) * 10) / 10} m from ${b.people[0].name}: when a person leads, the product is on them, so put the part where they stand, at the height it is worn or held`);
         }
+        if (direction.lead === "action" && b.products.length) {
+          // the product waits where the action ends: they come to it, so it is within reach of where they stop
+          const who = b.people[0].id, endAt = end_people.find((p) => p.id === who)?.at, part = place.set.parts.find((p: any) => /product/i.test(String(p?.label)));
+          if (endAt && part && Array.isArray(part.at)) { const gap = Math.hypot(Number(part.at[0]) - endAt[0], Number(part.at[2]) - endAt[1]);
+            if (gap > PATH_LIMITS.reach) throw new Error(`the product waits ${Math.round(gap * 10) / 10} m from where ${b.people[0].name} stops: when a person is in action, it waits where the action ends, so they stop within arm's reach of it (under a metre) and pick it up`); }
+          // the payoff at true size: the end camera frames them, it is not pushed onto the product (Bloom v3, Dec 18 2026: the end camera 0.42 m from the can made it look as big as his face)
+          const cam = path[path.length - 1]?.camera; if (endAt && cam) { const away = Math.hypot(cam.pos[0] - endAt[0], cam.pos[2] - endAt[1]);
+            if (away < PATH_LIMITS.held) throw new Error(`the end camera is ${Math.round(away * 100) / 100} m from ${b.people[0].name}: a held product pushed that close to the lens looks far bigger than it is. Frame them with it beside their face from 0.9 to 1.4 metres (TRUE SIZE)`); }
+        }
         const dull = dullPath(path, all, start, place.set, b.shape, b.products.length > 0, direction.lead) || (b.products.length ? offSides(path, place.set, b.shape, sidesOf(b)) : ""); if (dull) throw new Error(dull);
         const gone = emptiedPlace(askedFor(b), direction.around);
         if (gone) throw new Error(`\`one_take.direction.around\` says "${gone}", but the idea is a public, busy or loud place: it is full of people (a dozen or more within a few metres, some brushing past, several talking), and the camera threads between them. They are extras with no id. Do not clear the place`);
-        if (gone === "" && direction.lead === "person" && PUBLIC.test(askedFor(b)) && !/\b(empty|alone|deserted|nobody|no one)\b/i.test(askedFor(b)) && direction.extras.length < 6) throw new Error(`\`one_take.direction.extras\` has ${direction.extras.length} people in it, but the place is public and busy: give 10 to 16, each with \`at\`, \`to\` and \`seated\`, most within 3 metres of ${b.people[0].name}, three or four between the start camera and them (beside the camera's line)`);
-        const lit = b.products.length ? litProduct(all.filter((x) => x.products.length).map((x) => x.action).join(" ")) : "";
+        if (gone === "" && direction.lead !== "product" && PUBLIC.test(askedFor(b)) && !/\b(empty|alone|deserted|nobody|no one)\b/i.test(askedFor(b)) && direction.extras.length < 6) throw new Error(`\`one_take.direction.extras\` has ${direction.extras.length} people in it, but the place is public and busy: give 10 to 16, each with \`at\`, \`to\` and \`seated\`, most within 3 metres of ${b.people[0].name}, three or four between the start camera and them (beside the camera's line)`);
+        // (a product's own name is not light: "Bloom Sparkling Energy" read as "sparkling" light, Bloom test, Dec 18 2026)
+        const names = new RegExp(b.products.map((p) => p.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).filter(Boolean).join("|") || "(?!)", "gi");
+        const lit = b.products.length ? litProduct(all.filter((x) => x.products.length).map((x) => x.action.replace(names, "the product")).join(" ")) : "";
         if (lit) throw new Error(`a beat has "${lit}" in it: light written onto the product films as a coloured glow painted on it. Say where the product is and how near the camera is; keep the light in the place's description`);
         const big = bigActing(askedFor(b)) ? "" : bigActing([direction.acting, ...all.map((x) => x.action)].join(" "));
         if (big) throw new Error(`the acting has "${big}" in it: that films as a pulled face. A real person in public keeps it in: show the feeling by two or three small things (the jaw, the eyes dropping, a hand tightening, the breath), never by a big face or hands to the head`);
@@ -541,7 +629,9 @@ export function realSize(set: any, products: readonly AdProduct[]) {
 export const adSidesWords = (sides: readonly AdView[] = []) => `photographed from: the front${sides.map((v) => (v === "top" ? ", above" : v === "detail" ? "" : `, the ${v}`)).join("")}${sides.some((v) => v !== "detail") ? "" : " only"}`;
 /** The storyboard for a brief: written by the director (asked again once when its answer is not usable), read cold,
  *  and written again once when a stranger could not follow it; the better read is kept. Free for the person. */
-export async function writeAdFilm(d: ShortsDeps, u: string, b: AdBrief, now = Date.now()): Promise<AdOutline> {
+export async function writeAdFilm(d: ShortsDeps, u: string, b0: AdBrief, now = Date.now()): Promise<AdOutline> {
+  // another brand asked for as a STYLE is turned into the style itself; any other mention of it is still refused
+  const style = styleOnly(b0.idea, b0.brand.name), b: AdBrief = style.styles.length ? { ...b0, idea: style.text } : b0;
   const refused = screenAdText(b.idea, b.brand.name); if (refused) throw new ShortsError("brand_refused", refused, 422);
   const recent = (asked.get(u) ?? []).filter((t) => now - t < 3600_000);
   if (recent.length >= AD_LIMITS.per_hour) throw new ShortsError("brand_many", "That is a lot of storyboards for one hour. Try again a little later.", 429);
@@ -553,9 +643,11 @@ export async function writeAdFilm(d: ShortsDeps, u: string, b: AdBrief, now = Da
     `What the person wants: ${b.idea}`, b.reference ? referenceWords(b.reference) : ""].filter(Boolean).join("\n");
   const ask = async (extra: string): Promise<AdOutline | null> => {
     let why = "";
-    for (let n = 0; n < 2; n++) {
+    // two strict answers, then a third taken as it is (Bloom test, Dec 18 2026: the second answer was taken as it is,
+    // so a "stay in one spot" film had its rider travel 21 m and the can ride on his thigh, unchecked)
+    for (let n = 0; n < 3; n++) {
       const out = await askDirector(d, { system: AD_WRITER(b), schema: adSchema(b.format, !!b.guided), max_tokens: b.format === "one_take" ? 10000 : 9000, user: [user, extra, n ? `Your last answer was not usable: ${why}. Write it again.` : ""].filter(Boolean).join("\n\n") }, `adstudio_${b.format}`, u);
-      try { return adOutlineFrom(out, b, { opened: n ? "note" : "ask_again" }); } catch (e: any) { why = String(e?.message ?? e).slice(0, 200); (d.log ?? console.log)(`[brand] storyboard not usable: ${why}`); }
+      try { return adOutlineFrom(out, b, { opened: n < 2 ? "ask_again" : "note" }); } catch (e: any) { why = String(e?.message ?? e).slice(0, 200); (d.log ?? console.log)(`[brand] storyboard not usable: ${why}`); }
     }
     return null;
   };
@@ -567,6 +659,7 @@ export async function writeAdFilm(d: ShortsDeps, u: string, b: AdBrief, now = Da
     if (again && second && second.score >= first.score) outline = { ...again, read: { ...second, rewritten: true } };
     else outline = { ...outline, read: { ...first, rewritten: false } };
   } else if (first) outline = { ...outline, read: { ...first, rewritten: false } };
+  if (style.styles.length) outline = { ...outline, notes: [styleNote(style.styles), ...outline.notes] };
   // what the film was asked to look like, shown to the person under their storyboard
   return b.reference ? { ...outline, reference: { asset_id: b.reference.asset_id, kind: b.reference.kind, summary: b.reference.summary } } : outline;
 }
