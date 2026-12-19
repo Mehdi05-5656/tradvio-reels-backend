@@ -13,10 +13,11 @@
 import { randomUUID } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Show } from "./studio-cartoon.js";
-import { ANIME_EPISODE_MINUTES, ANIME_MOTION_PER_MIN, ANIME_RATING, animeRating, ANIME_SHAPE, ANIME_SHORT_SECONDS, animeEpisodeAllowed, animeEpisodeCredits, animeGenre, animeLanguage, animeShortCredits, screenAnimeText, type AnimeKind, type AnimeLanguage, type AnimeMode, type AnimeTier } from "./studio-anime.js";
+import { ANIME_EPISODE_MINUTES, ANIME_FAN_RATES, ANIME_RATES, ANIME_MOTION_PER_MIN, ANIME_RATING, animeRating, ANIME_SHAPE, ANIME_SHORT_SECONDS, animeEpisodeAllowed, animeEpisodeCredits, animeGenre, animeLanguage, animeShortCredits, screenAnimeText, type AnimeKind, type AnimeLanguage, type AnimeMode, type AnimeTier } from "./studio-anime.js";
 import { seriesOf } from "./studio-anime-show.js";
 import { askDirector } from "./studio-anime-director.js";
 import { ShortsError, askModel, type ShortsDeps } from "./studio-shorts.js";
+import { FAN_STORY_RULE, canonText, fanOutlineFaults } from "./studio-anime-fan.js";
 import type { PlanId } from "./studio.js";
 
 const words = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
@@ -186,8 +187,10 @@ export function outlineFrom(out: any, show: Show, minutes: number, o: { kind?: A
 const asked = new Map<string, number[]>();
 export function forgetEpisodes() { asked.clear(); }
 /** The price of a film. */
-export function filmCredits(kind: AnimeKind, mode: AnimeMode, tier: AnimeTier, minutes: number | null, seconds: number | null, floor: number) {
-  return kind === "short" ? animeShortCredits(mode, tier, Number(seconds), floor) : animeEpisodeCredits(mode, tier, Number(minutes), floor);
+/** `fan`: the film has named characters (priced on their engines, ANIME_FAN_RATES). */
+export function filmCredits(kind: AnimeKind, mode: AnimeMode, tier: AnimeTier, minutes: number | null, seconds: number | null, floor: number, fan = false) {
+  const r = fan ? ANIME_FAN_RATES : ANIME_RATES;
+  return kind === "short" ? animeShortCredits(mode, tier, Number(seconds), floor, r) : animeEpisodeCredits(mode, tier, Number(minutes), floor, r);
 }
 /** The cold read: a second model, not the director, reads ONLY what will be on screen (each shot's picture, who
  *  speaks and what, how long), as someone who has never seen the show, and says what they understood. A storyboard a
@@ -272,15 +275,19 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
   const genre = animeGenre(s.genre)?.name ?? "anime";
   const user = [`The series: ${show.bible?.logline ?? ""} ${show.bible?.world ?? ""}`, `Rules: ${(show.bible?.rules ?? []).join("; ")}.`, `The season arc: ${s.arc.map((b, i) => `${i + 1}. ${b}`).join(" ")}`,
     `The places: ${s.places.map((p) => `${p.name} (${p.describe})`).join("; ")}.`,
-    `The characters: ${show.cast.map((c) => { const b = show.bible?.characters?.find((x) => x.id === c.id); return `${c.name}: ${c.describe}${c.personality ? `; acts: ${c.personality}` : ""}${b ? `; wants ${b.want}; flaw: ${b.flaw}; talks: ${b.voice.join(", ")}` : ""}`; }).join(" | ")}.`,
+    `The characters: ${show.cast.map((c) => { const b = show.bible?.characters?.find((x) => x.id === c.id); return `${c.name}${(c as any).fan ? ` (NAMED CHARACTER: ${(c as any).fan} from their own work, written as themself. ${canonText((c as any).canon)})` : ""}: ${c.describe}${c.personality ? `; acts: ${c.personality}` : ""}${b ? `; wants ${b.want}; flaw: ${b.flaw}; talks: ${b.voice.join(", ")}` : ""}`; }).join(" | ")}.`,
     past.length ? `Films so far: ${past.map((e) => `${e.number}. ${(e.kind ?? "episode") === "short" ? "(short) " : ""}${e.title}: ${e.logline}`).join(" ")}` : "This is the show's first film.",
     kind === "episode" && last?.outline?.cliffhanger ? `The last episode (${last.number}) ended on: ${last.outline.cliffhanger}` : null,
     kind === "short" ? "Write a short." : `Write episode ${past.filter((e) => (e.kind ?? "episode") === "episode").length + 1}.`, note ? `What the person wants in it: ${note}` : null].filter(Boolean).join("\n");
+  const fans = show.cast.filter((c) => (c as any).fan && !(c as any).gone);
+  const fanRule = fans.length ? `\n${FAN_STORY_RULE}` : "";
   let outline: AnimeOutline | null = null, why = "";
   for (let n = 0; n < 2 && !outline; n++) {
-    const out = await askDirector(d, { system: EPISODE_WRITER(genre, mode, Number(minutes ?? 0), { kind, seconds: seconds ?? undefined, language }), schema: episodeSchema(language === "ja"), max_tokens: kind === "short" ? 8000 : 16000,
+    const out = await askDirector(d, { system: EPISODE_WRITER(genre, mode, Number(minutes ?? 0), { kind, seconds: seconds ?? undefined, language }) + fanRule, fan: fans.length > 0, schema: episodeSchema(language === "ja"), max_tokens: kind === "short" ? 8000 : 16000,
       user: n ? `${user}\n\nYour last table was not usable: ${why}. Write it again.` : user }, kind === "short" ? "anime_short" : "anime_episode", u);
     try { outline = outlineFrom(out, show, Number(minutes ?? 0), { kind, seconds: seconds ?? undefined, language }); } catch (e: any) { why = String(e?.message ?? e).slice(0, 200); }
+    // a named character renamed or replaced by an invented one (the R&D's "Mara" for Naruto) is written again
+    if (outline && fans.length) { const f = fanOutlineFaults(screenOnly(outline, show), fans); if (f.length) { why = f.join("; "); outline = null; (d.log ?? console.log)(`[anime] storyboard lost a named character: ${why}`); } }
   }
   if (!outline) throw new ShortsError("episode_failed", `The ${kind === "short" ? "short" : "episode"} did not come out right. Try again, or say a little more about what happens.`, 502, true);
   // the cold read; one rewrite with the stranger's notes when they could not follow it, and the better one is kept
@@ -289,9 +296,10 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
     outline.read = { ...first, rewritten: false };
     if (!readPasses(first)) {
       try {
-        const out = await askDirector(d, { system: EPISODE_WRITER(genre, mode, Number(minutes ?? 0), { kind, seconds: seconds ?? undefined, language }), schema: episodeSchema(language === "ja"), max_tokens: kind === "short" ? 8000 : 16000,
+        const out = await askDirector(d, { system: EPISODE_WRITER(genre, mode, Number(minutes ?? 0), { kind, seconds: seconds ?? undefined, language }) + fanRule, fan: fans.length > 0, schema: episodeSchema(language === "ja"), max_tokens: kind === "short" ? 8000 : 16000,
           user: `${user}\n\nYour storyboard was:\n${screenOnly(outline, show)}\n\n${readNotes(first)}` }, kind === "short" ? "anime_short" : "anime_episode", u);
         const again = outlineFrom(out, show, Number(minutes ?? 0), { kind, seconds: seconds ?? undefined, language });
+        if (fans.length && fanOutlineFaults(screenOnly(again, show), fans).length) throw new Error("the rewrite lost a named character");
         const second = await coldRead(d, again, show, kind, u);
         if (!second || readRank(second) >= readRank(first)) { again.read = second ? { ...second, rewritten: true } : { ...first, rewritten: true }; outline = again; }
       } catch (e: any) { (d.log ?? console.log)(`[anime] rewrite after the cold read not used: ${String(e?.message ?? e).slice(0, 120)}`); }

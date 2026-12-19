@@ -8,9 +8,10 @@
 // Off until STUDIO_ANIME_ENABLED; admins only until STUDIO_ANIME_OPEN. NOT yet proven live (Dec 16 2026).
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { readShow, type Show } from "./studio-cartoon.js";
-import { ANIME_GENRES, animeEnabled, animeEpisodeAllowed, animeGenre, animeMinuteUsd, animeOpen, animeStyleRefs, STYLE_REFS_MAX, type AnimeKind } from "./studio-anime.js";
+import { ANIME_FAN_RATES, ANIME_GENRES, ANIME_RATES, animeEnabled, animeEpisodeAllowed, animeGenre, animeMinuteUsd, animeOpen, animeStyleRefs, STYLE_REFS_MAX, type AnimeKind } from "./studio-anime.js";
 import { fillParts, seriesOf } from "./studio-anime-show.js";
 import { filmCredits, type AnimeOutline, type EpisodeRow } from "./studio-anime-episode.js";
+import { canonText } from "./studio-anime-fan.js";
 import { ShortsError } from "./studio-shorts.js";
 import { creditValueFloor, type PlanLike } from "./studio-pricing.js";
 import type { PlanId } from "./studio.js";
@@ -74,7 +75,9 @@ export async function filmInput(sb: SupabaseClient, u: string, show: Show, ep: E
     // the look and personality first (they are about this character only); the series' notes may name others
     const sex = p?.voice_of === "woman" ? "female" : p?.voice_of === "man" ? "male" : p?.voice_of === "neither" ? null
       : voiceSex([c.describe, c.personality, p?.describe, p?.personality]) ?? voiceSex([part?.want, part?.flaw, ...(part?.never ?? [])]);
-    return { id: c.id, name: c.name, describe: c.describe, personality: c.personality ?? "", sheet_key: a.object_key,
+    // a named character (studio-anime-fan.ts): who it is and its own moves go to the worker (worker/anime-fan.ts)
+    const fan = (c as any).fan ? { fan: String((c as any).fan), canon: canonText((c as any).canon) } : {};
+    return { id: c.id, name: c.name, describe: c.describe, personality: c.personality ?? "", sheet_key: a.object_key, ...fan,
       voice: { describe: c.voice?.describe ?? `${sex ? `${SEX_VOICE[sex]}: ` : ""}${genre.voice}${part?.voice?.length ? `; ${part.voice.join("; ")}` : ""}`, ...(c.voice?.key ? { sample_key: c.voice.key } : {}), ...(own.en ? { en: own.en } : {}), ...(own.ja ? { ja: own.ja } : {}) } };
   });
   const placeIds = new Set(outline.scenes.map((x) => x.place_id));
@@ -130,8 +133,9 @@ export async function quoteAnimeEpisode(sb: SupabaseClient, u: string, raw: any,
   const input = { ...(await filmInput(sb, u, show, ep, jobs)), ...(refs.keys.length ? { style_ref_keys: refs.keys, style_ref_ids: refs.ids } : {}) };
   const fans = input.cast.map((c: any) => show.cast.find((m) => m.id === c.id)?.fan).filter(Boolean) as string[];
   if (fans.length && raw?.fan_ok !== true) throw new ShortsError("fan_notice", fans.join(", "), 409);
-  const floor = creditValueFloor(plans), credits = filmCredits(kind, ep.mode, ep.tier, ep.minutes, ep.seconds ?? null, floor);
-  const usd = Math.round(animeMinuteUsd(ep.mode, ep.tier) * (input.seconds / 60) * 100) / 100;
+  // a film with named characters is made on their engines (worker/anime-fan.ts) and priced on the dearest of them
+  const floor = creditValueFloor(plans), credits = filmCredits(kind, ep.mode, ep.tier, ep.minutes, ep.seconds ?? null, floor, fans.length > 0);
+  const usd = Math.round(animeMinuteUsd(ep.mode, ep.tier, undefined, fans.length ? ANIME_FAN_RATES : ANIME_RATES) * (input.seconds / 60) * 100) / 100;
   // an episode's number counts episodes only (a show's shorts are numbered apart; studio_episodes.number spans both)
   const rows = ((await sb.from("studio_episodes").select("number,kind").eq("show_id", show.id).eq("user_id", u).neq("state", "removed")).data ?? []) as any[];
   const nth = rows.filter((r) => (r.kind ?? "episode") === kind && Number(r.number) <= ep.number).length || 1;

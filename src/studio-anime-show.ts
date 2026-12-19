@@ -25,7 +25,7 @@ import type { PlanId } from "./studio.js";
 import { animeStyleOf, learnOwnStyle, presetStyle, stylesForPage, type ShowStyle } from "./studio-anime-styles.js";
 import { recordCost } from "./studio-costs.js";
 import { CUTOUT_USD, POSE_USD } from "./studio-anime-pose.js";
-import { FAN_CHARACTER_USD, animeFanOn, inspiredVersion, knownCharacter } from "./studio-anime-fan.js";
+import { FAN_CHARACTER_USD, FAN_STORY_RULE, animeFanOn, inspiredVersion, knownCharacter } from "./studio-anime-fan.js";
 /** A SEKAI character: its sheet and its lobby pose (owner, Dec 19 2026: "8 credits, pose included"). */
 export const ANIME_CHARACTER_USD = CHARACTER_USD + POSE_USD + CUTOUT_USD;
 
@@ -87,7 +87,7 @@ export function seriesFrom(out: any, genre: AnimeGenre, idea: string, keep: Show
 const seriesAsked = new Map<string, number[]>();
 export function forgetSeries() { seriesAsked.clear(); }
 /** The director writes (or rewrites) the series of a show. The cast already drawn keeps its parts. */
-export async function writeSeries(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show, raw: { genre?: unknown; idea?: unknown; note?: unknown; style?: ShowStyle } = {}, now = Date.now()): Promise<Show> {
+export async function writeSeries(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show, raw: { genre?: unknown; idea?: unknown; note?: unknown; style?: ShowStyle; /** the idea names someone else's character (the person went on past the heads-up) */ fan?: boolean } = {}, now = Date.now()): Promise<Show> {
   const had = seriesOf(show), genre = animeGenre(raw.genre ?? had?.genre);
   if (!genre) throw new ShortsError("anime_genre", `Pick a genre: ${ANIME_GENRES.map((g) => g.name).join(", ")}.`, 400);
   const idea = words(raw.idea ?? had?.idea, ANIME_LIMITS.idea_max), note = words(raw.note, ANIME_LIMITS.note_max);
@@ -97,8 +97,10 @@ export async function writeSeries(sb: SupabaseClient, d: ShortsDeps, u: string, 
   if (asked.length >= ANIME_LIMITS.series_per_hour) throw new ShortsError("anime_series_many", "That is a lot of rewrites for one hour. Try again a little later.", 429);
   seriesAsked.set(u, [...asked, now]);
   const drawn = show.cast.map((c) => `${c.name}: ${c.describe}`);
+  // a show with named characters is written by the director that keeps them (studio-anime-director.ts fan)
+  const fanShow = raw.fan === true || show.cast.some((c) => (c as any).fan);
   // the director: GPT-6.3 Astra (owner, Dec 15 2026), Claude when Astra does not answer (studio-anime-director.ts)
-  const out = await (await import("./studio-anime-director.js")).askDirector(d, { system: SERIES_WRITER(genre), schema: SERIES_SCHEMA as any, max_tokens: 8000, attempt_ms: 150_000,
+  const out = await (await import("./studio-anime-director.js")).askDirector(d, { system: SERIES_WRITER(genre) + (fanShow ? `\n${FAN_STORY_RULE}` : ""), fan: fanShow, schema: SERIES_SCHEMA as any, max_tokens: 8000, attempt_ms: 150_000,
     user: [`The person's idea: ${idea}`, raw.style ? `The series is drawn in this look, so write a world, places and characters that suit it: ${raw.style.name}. ${raw.style.bible.slice(0, 600)}` : (show.bible as AnimeBible | null)?.anime?.style ? `The series is drawn in this look: ${(show.bible as AnimeBible).anime!.style!.name}.` : null, show.name && !/^New show/i.test(show.name) ? `The show is called "${show.name}" (keep the name).` : null,
       drawn.length ? `These characters are already drawn and must stay in the cast exactly as they are: ${drawn.join("; ")}.` : null,
       note ? `What the person wants changed this time: ${note}` : null].filter(Boolean).join("\n\n") }, "anime_series", u);
@@ -253,7 +255,7 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
       const name = typed.length >= CARTOON_LIMITS.name_min ? showName(typed) : `New show ${new Date().toISOString().slice(0, 10)}`;
       const ins = await sb.from("studio_shows").insert({ user_id: u, name, look: "anime", studio: "anime", cast: [], bible: null }).select("id,user_id,name,look,cast,created_at,updated_at,bible,studio").maybeSingle();
       if (ins.error || !ins.data) throw ins.error ?? new Error("show not made");
-      const show = await writeSeries(sb, d(), u, { ...(ins.data as any), cast: [] }, { genre: genre.id, idea, ...(style ? { style } : {}) });
+      const show = await writeSeries(sb, d(), u, { ...(ins.data as any), cast: [] }, { genre: genre.id, idea, ...(style ? { style } : {}), ...(animeFanOn(env) && req.body?.fan_ok === true ? { fan: true } : {}) });
       res.status(201).json({ show: await viewAnime(sb, show) });
     } catch (e) { fail(res, e, "make"); }
   });

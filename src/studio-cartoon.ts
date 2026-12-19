@@ -55,6 +55,7 @@ export type CastMember = { id: string; name: string; /** the character alone, in
   /** the other voices made with it, to pick from instead */ voice_options?: CastVoice[];
   /** SEKAI's lobby: the character full body in its own pose on a dark stage (studio-outputs; studio-anime-pose.ts) */ pose_key?: string | null;
   /** someone else's character the person named (SEKAI, studio-anime-fan.ts): its usual name */ fan?: string | null;
+  /** that character's own moves and forms, from its article (studio-anime-fan.ts canonCard) */ canon?: import("./studio-anime-fan.js").CanonCard | null;
   /** how it acts: one trait shown by what it does, its running gag, maybe a catchphrase. Written for the whole cast at
    *  once so the characters are opposites (owner, Dec 11 2026, the story design), or the person's own words; absent
    *  until written */ personality?: string | null };
@@ -607,7 +608,8 @@ export async function addDrawnMember(sb: SupabaseClient, u: string, show: Show, 
   // the name may have been taken while it was being drawn: the drawing still joins, numbered
   let name = String(c.name); for (let n = 2; show.cast.some((m) => m.name.toLowerCase() === name.toLowerCase()); n++) name = `${c.name} ${n}`.slice(0, CARTOON_LIMITS.member_name_max);
   const pose = ((job?.outputs ?? []) as any[]).find((o) => o?.pose === true && o?.key)?.key ?? null;
-  return writeCast(sb, show, [...show.cast, { id: randomUUID(), name, describe: String(c.describe), asset_id, drawn: true, job_id: job.id, added_at: new Date().toISOString(), ...(pose ? { pose_key: String(pose) } : {}), ...(c.fan ? { fan: String(c.fan) } : {}) }]);
+  const canon = ((job?.outputs ?? []) as any[]).find((o) => o?.canon && typeof o.canon === "object")?.canon ?? null;
+  return writeCast(sb, show, [...show.cast, { id: randomUUID(), name, describe: String(c.describe), asset_id, drawn: true, job_id: job.id, added_at: new Date().toISOString(), ...(pose ? { pose_key: String(pose) } : {}), ...(c.fan ? { fan: String(c.fan) } : {}), ...(canon ? { canon } : {}) }]);
 }
 
 type Hooks = { renew: (p: Record<string, any>) => Promise<void>; fail: (code: string, retry: boolean, detail?: unknown) => Promise<string> };
@@ -662,6 +664,11 @@ export async function runCastJob(sb: SupabaseClient, deps: CastDeps, job: any, h
           bookPose({ job_id: job.id, user_id: job.user_id, ref: `fal:${(job.progress?.pose_request ?? p.pose_request)?.request_id ?? ""}`, note: `SEKAI lobby pose: ${c.name}`, cutout: made.cutout, ...(fanDraw ? { usd: fanDraw.FAN_PICTURE_USD, product: fanDraw.FAN_EDIT_ENDPOINT, provider: "higgsfield" } : {}) });
           outputs.push({ index: 2, key: poseKey, poster_key: poseKey, kind: "image", pose: true, tool: "instrument", endpoint: CAST_ENDPOINT, title: `${c.name} (pose)`, show_id: c.show_id }); } }
       catch (e: any) { log(`[cartoon] pose not made ${JSON.stringify({ job: job.id, error: String(e?.message ?? e).slice(0, 160) })}`); } }
+    // a named character's own moves, from its article (studio-anime-fan.ts canonCard): kept on the drawing's output and
+    // then on the member; a card that cannot be made never fails the character (the writers are told to invent nothing)
+    if (fanDraw && outputs[0]) {
+      try { const card = await fanDraw.canonCard({ env, fetch: fx, log, user: job.user_id ?? null } as any, String(c.fan)); if (card) outputs[0] = { ...outputs[0], canon: card }; }
+      catch (e: any) { log(`[cartoon] canon card not made ${JSON.stringify({ job: job.id, error: String(e?.message ?? e).slice(0, 160) })}`); } }
     const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: job.credits_reserved });
     if (done.error) return "completion_unconfirmed";
     // into the cast. A miss here loses nothing: the page adds a finished drawing itself (POST .../cast { job_id })

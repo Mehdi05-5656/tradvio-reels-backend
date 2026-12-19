@@ -100,3 +100,66 @@ export const fanSheetPrompt = (character: string, describe: string, sheet?: stri
   `${sheet ? `${sheet.slice(0, 300)}. ` : "Character sheet in 2D anime style. "}${character}, as the person described: ${describe.slice(0, 400)}. One character, full body, front view, standing, plain light grey background. No text, no labels, no logos.`;
 /** Used for the person's own data only: the user id is passed to the model check's cost line. */
 export type FanSb = SupabaseClient;
+
+// ---------------------------------------------------------------------------------------------------
+// Their own moves (owner, Dec 19 2026: "when Naruto fights Goku ... they use their same superhero powers and special
+// moves when they fight each other instead of inventing new moves for them"). A card per named character, made once
+// when it is drawn, from the character's own encyclopedia article: from a model's memory alone Naruto's card came back
+// invented ("Spiral Gust Palm", "Echo Step"; the model itself said low confidence); built from the article it was
+// right (Rasengan, Rasenshuriken, Shadow Clones, Sage Mode). Every move must be named in the article, or it is dropped.
+// The writer, the director and the film prompt get the card (the worker's FAN_RULE: only these moves, by name).
+// ---------------------------------------------------------------------------------------------------
+export type CanonMove = { name: string; looks: string };
+export type CanonCard = { source: string; moves: CanonMove[]; forms: CanonMove[]; style: string; personality: string; catchphrases: string[] };
+const WIKI = "https://en.wikipedia.org/w/api.php?format=json";
+/** The character's own article (Wikipedia's public API): the exact title first, else a search hit whose title holds
+ *  the name and whose categories say it is a fictional character. Measured right for Naruto, Goku, Luffy, the Grinch,
+ *  Pikachu and Gojo (anime-rnd/fan-test/research.mts; a plain search had picked a game and a film). */
+export async function characterArticle(name: string, fx: Fetch = fetch): Promise<{ title: string; text: string } | null> {
+  const get = async (q: string) => { const r = await fx(`${WIKI}&${q}`, { headers: { "user-agent": "clone8-sekai/1.0 (character research)" }, signal: AbortSignal.timeout(15_000) }); return r.ok ? r.json() as Promise<any> : null; };
+  const page = async (t: string) => { const p = await get(`action=query&prop=extracts|categories&cllimit=50&explaintext=1&redirects=1&titles=${encodeURIComponent(t)}`); const pg: any = Object.values(p?.query?.pages ?? {})[0];
+    return pg && !("missing" in pg) ? { title: String(pg.title), text: String(pg.extract ?? ""), cats: (pg.categories ?? []).map((c: any) => String(c.title)).join(" ") } : null; };
+  const isChar = (a: { cats: string } | null) => !!a && /character|fictional/i.test(a.cats) && !/disambiguation/i.test(a.cats);
+  const clean = String(name).replace(/\s+from\s+.*$/i, "").trim(); if (!clean) return null;
+  const first = await page(clean); if (isChar(first)) return { title: first!.title, text: first!.text.slice(0, 60000) };
+  const s = await get(`action=query&list=search&srlimit=8&srsearch=${encodeURIComponent(`${clean} fictional character`)}`);
+  const words = clean.toLowerCase().split(/\s+/).filter((w) => w.length > 2 && !["the", "from"].includes(w));
+  for (const h of s?.query?.search ?? []) { if (!words.some((w) => String(h.title).toLowerCase().includes(w))) continue; const a = await page(h.title); if (isChar(a)) return { title: a!.title, text: a!.text.slice(0, 60000) }; }
+  return null;
+}
+const CARD_SCHEMA = { type: "object", additionalProperties: false, required: ["moves", "forms", "style", "personality", "catchphrases"], properties: {
+  moves: { type: "array", items: { type: "object", additionalProperties: false, required: ["name", "looks"], properties: { name: { type: "string" }, looks: { type: "string" } } } },
+  forms: { type: "array", items: { type: "object", additionalProperties: false, required: ["name", "looks"], properties: { name: { type: "string" }, looks: { type: "string" } } } },
+  style: { type: "string" }, personality: { type: "string" }, catchphrases: { type: "array", items: { type: "string" } } } };
+export const CARD_WRITER = "You are an anime and cartoon encyclopedia. From the SOURCE article only, list what the named character REALLY does in their own work, so an animated short can show them faithfully. Every move and form name must appear in the source word for word; leave out anything the source does not name. For each signature move: its real name, and how it LOOKS on screen as plain physical shapes, colours and body movements (the hand position, the colour and shape of the energy, what it does when it hits), because a video engine draws it from that description; the look may come from the source and your knowledge of the show. Also: transformations or power-ups (each with how it looks), the fighting style, the personality in a fight, and at most three very short catchphrases (a few words each). At most 6 moves and 4 forms, the best known first.";
+/** The card, or null when there is no article or nothing could be read (the film is still made; the writer is told to
+ *  invent nothing). Every name not in the article is dropped. */
+export async function canonCard(d: ShortsDeps & { user?: string | null }, character: string): Promise<CanonCard | null> {
+  const fx = d.fetch ?? fetch, log = d.log ?? (() => undefined);
+  const a = await characterArticle(character, fx).catch(() => null);
+  if (!a || a.text.length < 500) { log(`[anime] no article for ${JSON.stringify(character)}: no card`); return null; }
+  const out: any = await askModel(d, { model: "claude-sonnet-5-5", max_tokens: 2500, system: CARD_WRITER, output_config: { format: { type: "json_schema", schema: CARD_SCHEMA } },
+    messages: [{ role: "user", content: `CHARACTER: ${character}\nSOURCE (${a.title}, Wikipedia):\n${a.text}` }] }, "anime_fan_canon", d.user ?? null, { attempt_ms: 90_000 });
+  const low = a.text.toLowerCase(), named = (m: any) => typeof m?.name === "string" && m.name.trim() && low.includes(m.name.toLowerCase().replace(/\s*\(.*\)$/, "").trim());
+  const tidy = (xs: any[], n: number) => (Array.isArray(xs) ? xs : []).filter(named).slice(0, n).map((m: any) => ({ name: String(m.name).trim().slice(0, 60), looks: String(m.looks ?? "").trim().slice(0, 300) }));
+  const card: CanonCard = { source: a.title, moves: tidy(out?.moves, 6), forms: tidy(out?.forms, 4), style: String(out?.style ?? "").slice(0, 300), personality: String(out?.personality ?? "").slice(0, 300),
+    catchphrases: (Array.isArray(out?.catchphrases) ? out.catchphrases : []).map(String).filter((x: string) => x.split(/\s+/).length <= 6).slice(0, 3) };
+  log(`[anime] canon card ${JSON.stringify({ character, source: a.title, moves: card.moves.map((m) => m.name), forms: card.forms.map((f) => f.name) })}`);
+  return card;
+}
+/** The card as the writer, the director and the film prompt read it. */
+export function canonText(c: CanonCard | null | undefined): string {
+  if (!c) return "Their own moves (use ONLY moves from their own work; never invent a move, power or form for them).";
+  return [c.moves.length ? `Their own moves (use ONLY these, by their real names; never invent one): ${c.moves.map((m) => `${m.name}: ${m.looks}`).join(" | ")}.` : "Their own moves: only ones from their own work; never invent one.",
+    c.forms.length ? `Forms: ${c.forms.map((f) => `${f.name}: ${f.looks}`).join(" | ")}.` : "", c.style ? `Fighting style: ${c.style}` : "", c.personality ? `In a fight: ${c.personality}` : ""].filter(Boolean).join(" ").slice(0, 2800);
+}
+/** A storyboard that lost a named character (renamed or replaced: the R&D's "Mara" and "Brannoch"): what is wrong. */
+export function fanOutlineFaults(text: string, fans: Array<{ name: string }>): string[] {
+  const t = text.toLowerCase();
+  return fans.filter((f) => !f.name.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !["the", "son"].includes(w)).some((w) => t.includes(w)))
+    .map((f) => `${f.name} must be in it by name, themself: never renamed or replaced by an invented character`);
+}
+/** The writer for named-character storyboards (Gemini kept Naruto and Goku 4 of 4; Claude replaced them 6 of 6). */
+export const FAN_WRITER_MODEL = "google/gemini-4-hydrogen";
+/** The writers' rule for named characters (the worker's FAN_RULE, for the storyboard). */
+export const FAN_STORY_RULE = "NAMED CHARACTERS: a character marked NAMED CHARACTER IS that existing character: write them as themself, by their real name, in every shot they are in; never rename them and never replace them with an invented character. They act and fight ONLY with the moves and forms on their card, called by their real names; never a move, power or form that is not on their card.";

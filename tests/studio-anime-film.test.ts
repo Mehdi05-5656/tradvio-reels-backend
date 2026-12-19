@@ -233,6 +233,15 @@ test("order: a film with someone else's character gets the heads-up first; a ref
     await assert.rejects(quoteAnimeEpisode(db({ episode: row() }).sb, "u1", { show_id: SHOW, episode_id: EP }, PLANS as any, { admin: true, env: ENV, plan: "starter" }), (e: any) => e.code === "fan_notice" && e.message === "Naruto");
     const q = await quoteAnimeEpisode(db({ episode: row() }).sb, "u1", { show_id: SHOW, episode_id: EP, fan_ok: true }, PLANS as any, { admin: true, env: ENV, plan: "starter" });
     assert.equal(q.tool, "kage_motion");
+    // who it is and its own moves go to the worker; the film is priced on the named-character engines
+    const c0 = (q.options.anime_episode as any).cast.find((c: any) => c.id === "m1");
+    assert.equal(c0.fan, "Naruto"); assert.match(c0.canon, /never invent/);
+    (show.cast[0] as any).canon = { source: "Naruto Uzumaki", moves: [{ name: "Rasengan", looks: "a blue sphere" }], forms: [], style: "", personality: "", catchphrases: [] };
+    const q2 = await quoteAnimeEpisode(db({ episode: row() }).sb, "u1", { show_id: SHOW, episode_id: EP, fan_ok: true }, PLANS as any, { admin: true, env: ENV, plan: "starter" });
+    assert.match((q2.options.anime_episode as any).cast.find((c: any) => c.id === "m1").canon, /Rasengan: a blue sphere/);
+    delete (show.cast[0] as any).canon; show.cast[0].fan = before;
+    const normal = await quoteAnimeEpisode(db({ episode: row() }).sb, "u1", { show_id: SHOW, episode_id: EP }, PLANS as any, { admin: true, env: ENV, plan: "starter" });
+    assert.ok(q.credits > normal.credits, `${q.credits} credits with a named character, ${normal.credits} without`); show.cast[0].fan = "Naruto";
     const films = await filmsOf(db({ episode: row(), jobs: [{ id: "j1", status: "failed", error_code: "anime_engine_refused", options: { anime_episode: { show_id: SHOW, episode_id: EP } }, outputs: [] }] }).sb, "u1", show);
     assert.match(films[0].job.error, /refused a character that belongs to someone else/); assert.deepEqual(films[0].job.refused, [{ id: "m1", name: "Sora Ito", fan: "Naruto" }]);
   } finally { show.cast[0].fan = before; }

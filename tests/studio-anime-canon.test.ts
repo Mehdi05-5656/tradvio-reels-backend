@@ -1,0 +1,72 @@
+// SEKAI named characters, their own moves and the writer that keeps them (studio-anime-fan.ts, studio-anime-director.ts):
+// the article lookup (exact title, else a search hit that is a fictional character: a plain search had picked a video
+// game), the card built ONLY from the article (a move the article does not name is dropped: from memory alone Naruto's
+// card came back invented), the card as text, the guard on a storyboard that renamed a named character, the director
+// order for a named-character show (Gemini, then Astra, never Claude), and the price on the dearest film engine.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { canonCard, canonText, characterArticle, fanOutlineFaults, FAN_STORY_RULE } from "../src/studio-anime-fan.js";
+import { askDirector, FAN_DIRECTOR_MODEL, ASTRA_MODEL } from "../src/studio-anime-director.js";
+import { ANIME_FAN_RATES, animeShortCredits } from "../src/studio-anime.js";
+import { filmCredits } from "../src/studio-anime-episode.js";
+
+const ARTICLE = "Naruto Uzumaki is a fictional character ... " + "He uses the Rasengan, a sphere of chakra, and the Multi-Shadow Clone Jutsu. Later he masters Sage Mode. ".repeat(20);
+const wiki = (pages: Record<string, { cats: string[]; text: string }>, search: string[] = []) => async (url: string) => {
+  const u = new URL(url);
+  if (u.searchParams.get("list") === "search") return new Response(JSON.stringify({ query: { search: search.map((title) => ({ title })) } }));
+  const t = u.searchParams.get("titles") ?? ""; const p = pages[t];
+  return new Response(JSON.stringify({ query: { pages: { 1: p ? { title: t, extract: p.text, categories: p.cats.map((c) => ({ title: `Category:${c}` })) } : { title: t, missing: "" } } } }));
+};
+
+test("the article: the exact title when it is a character, else a search hit that is one", async () => {
+  const a = await characterArticle("Naruto Uzumaki", wiki({ "Naruto Uzumaki": { cats: ["Fictional ninja", "Anime and manga characters"], text: ARTICLE } }) as any);
+  assert.equal(a?.title, "Naruto Uzumaki");
+  const b = await characterArticle("Naruto Uzumaki from Naruto", wiki({ "Naruto Uzumaki": { cats: ["Fictional ninja"], text: ARTICLE } }) as any);
+  assert.equal(b?.title, "Naruto Uzumaki", "\"from <work>\" is left out of the lookup");
+  const c = await characterArticle("Goku", wiki({ Goku: { cats: ["Disambiguation pages"], text: "x" }, "Dragon Ball Z: Bardock": { cats: ["Films"], text: "x" }, "Goku (Dragon Ball)": { cats: ["Dragon Ball characters"], text: ARTICLE } }, ["Dragon Ball Z: Bardock", "Goku (Dragon Ball)"]) as any);
+  assert.equal(c?.title, "Goku (Dragon Ball)", "the film is passed over for the character");
+  assert.equal(await characterArticle("Nobody Atall", wiki({}) as any), null);
+});
+
+test("the card: only moves the article names; nothing at all without an article", async () => {
+  const claude = { content: [{ type: "text", text: JSON.stringify({ moves: [{ name: "Rasengan", looks: "a blue sphere in his palm" }, { name: "Spiral Gust Palm", looks: "invented" }],
+    forms: [{ name: "Sage Mode", looks: "orange marks around his eyes" }], style: "relentless", personality: "loud, never gives up", catchphrases: ["Believe it!", "a catchphrase far too long to be one at all"] }) }], usage: { input_tokens: 10, output_tokens: 10 }, stop_reason: "end_turn", model: "claude-sonnet-5-5" };
+  const w = wiki({ "Naruto Uzumaki": { cats: ["Fictional ninja"], text: ARTICLE } });
+  const fetch = (async (url: string, init?: any) => (/anthropic/.test(url) ? new Response(JSON.stringify(claude)) : w(url))) as any;
+  const card = await canonCard({ env: { ANTHROPIC_API_KEY: "a" }, fetch, log: () => undefined }, "Naruto Uzumaki");
+  assert.deepEqual(card?.moves.map((m) => m.name), ["Rasengan"], "the invented move is dropped");
+  assert.deepEqual(card?.forms.map((f) => f.name), ["Sage Mode"]); assert.deepEqual(card?.catchphrases, ["Believe it!"]); assert.equal(card?.source, "Naruto Uzumaki");
+  assert.match(canonText(card), /^Their own moves \(use ONLY these, by their real names; never invent one\): Rasengan: a blue sphere in his palm\. Forms: Sage Mode/);
+  assert.match(canonText(null), /never invent a move/);
+  assert.equal(await canonCard({ env: { ANTHROPIC_API_KEY: "a" }, fetch: wiki({}) as any, log: () => undefined }, "Nobody Atall"), null);
+});
+
+test("the guard: a storyboard that renamed a named character is refused", () => {
+  const fans = [{ name: "Naruto Uzumaki" }, { name: "Son Goku" }];
+  assert.deepEqual(fanOutlineFaults("Shot 1: Naruto grins. Shot 2: Goku fires the Kamehameha.", fans), []);
+  assert.equal(fanOutlineFaults("Shot 1: Mara grins. Shot 2: Brannoch strikes.", fans).length, 2);
+  assert.match(FAN_STORY_RULE, /never rename them/);
+});
+
+test("a named-character show: Gemini writes it, then Astra, never Claude", async () => {
+  const asked: string[] = [];
+  const fetch = (async (url: string, init?: any) => { const b = JSON.parse(init.body); asked.push(b.model ?? "claude");
+    if (/anthropic/.test(url)) return new Response(JSON.stringify({ content: [{ type: "text", text: "{\"ok\":1}" }], usage: {}, stop_reason: "end_turn" }));
+    return b.model === ASTRA_MODEL ? new Response(JSON.stringify({ choices: [{ message: { content: "{\"ok\":2}" } }], usage: { cost: 0.01 } })) : new Response("busy", { status: 503 }); }) as any;
+  const out = await askDirector({ env: { FAL_KEY: "f", ANTHROPIC_API_KEY: "a" }, fetch, log: () => undefined }, { system: "s", user: "u", schema: {}, max_tokens: 100, fan: true }, "anime_episode", "u1");
+  assert.deepEqual(out, { ok: 2 }); assert.deepEqual(asked, [FAN_DIRECTOR_MODEL, FAN_DIRECTOR_MODEL, ASTRA_MODEL]);
+  const none = (async () => new Response("busy", { status: 503 })) as any;
+  await assert.rejects(askDirector({ env: { FAL_KEY: "f", ANTHROPIC_API_KEY: "a" }, fetch: none, log: () => undefined }, { system: "s", user: "u", schema: {}, max_tokens: 100, fan: true }, "anime_episode", "u1"), (e: any) => e.code === "anime_director_busy");
+  const plain: string[] = [];
+  const fetch2 = (async (url: string, init?: any) => { plain.push(JSON.parse(init.body).model); return new Response(JSON.stringify({ choices: [{ message: { content: "{\"ok\":3}" } }] })); }) as any;
+  await askDirector({ env: { FAL_KEY: "f" }, fetch: fetch2, log: () => undefined }, { system: "s", user: "u", schema: {}, max_tokens: 100 }, "anime_episode", "u1");
+  assert.deepEqual(plain, [ASTRA_MODEL], "a show without named characters is unchanged");
+});
+
+test("the price of a named-character film: the dearest film engine, at the 50 % floor", () => {
+  assert.equal(ANIME_FAN_RATES.draft, 0.1); assert.equal(ANIME_FAN_RATES.picture, 0.054);
+  const f = 0.01609;
+  assert.ok(filmCredits("short", "acted", "standard", null, 30, f, true) > filmCredits("short", "acted", "standard", null, 30, f));
+  assert.equal(filmCredits("short", "acted", "standard", null, 30, f, true), animeShortCredits("acted", "standard", 30, f, ANIME_FAN_RATES));
+  assert.equal(filmCredits("short", "acted", "standard", null, 30, f), animeShortCredits("acted", "standard", 30, f), "other films unchanged");
+});

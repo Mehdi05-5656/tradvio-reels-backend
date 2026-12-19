@@ -138,17 +138,22 @@ export const ANIME_RATES = {
   /** a first voice for each character in a new language, once per show, spread over the episode */ voice_design: 0.05,
   /** one score cue per film, ElevenLabs Music at $0.15 a minute (live test Dec 16 2026: the short had no music) */ music: 0.15,
 };
+/** A film with named characters (studio-anime-fan.ts; the kage-motion worker's anime-fan.ts): filmed on Grok Imagine,
+ *  else Wan 2.7, Veo 3.1 Lite or MiniMax, priced on the dearest of them ($0.10 a second, Wan 2.7) so the 50 % floor
+ *  holds whichever films it; pictures on Seedream 5.0 Pro ($0.054); the best tier is drawn at 1080p (no Kling finalize),
+ *  costed like the upscale. */
+export const ANIME_FAN_RATES = { ...ANIME_RATES, draft: 0.1, finalize: ANIME_RATES.upscale, picture: 0.054 };
 /** Our cost of one finished minute. */
-export function animeMinuteUsd(mode: AnimeMode, tier: AnimeTier, motion = ANIME_MOTION_PER_MIN[mode]): number {
-  const r = ANIME_RATES;
+export function animeMinuteUsd(mode: AnimeMode, tier: AnimeTier, motion = ANIME_MOTION_PER_MIN[mode], rates: typeof ANIME_RATES = ANIME_RATES): number {
+  const r = rates;
   const takes = motion / r.take_seconds;
   const base = r.draft * r.retake * motion + takes * r.retake * (r.picture + r.picture_check) + r.drift_check * motion * r.retake
     + (mode === "acted" ? r.acted_voice : r.narration) + r.writing + r.voice_design + r.music;
   return base + (tier === "best" ? r.finalize : r.upscale) * motion;
 }
 /** The episode price in credits at the 50 % floor, quoted before anything is charged. */
-export function animeEpisodeCredits(mode: AnimeMode, tier: AnimeTier, minutes: number, floor: number): number {
-  return creditsForCost(animeMinuteUsd(mode, tier) * minutes, floor, 0.5);
+export function animeEpisodeCredits(mode: AnimeMode, tier: AnimeTier, minutes: number, floor: number, rates: typeof ANIME_RATES = ANIME_RATES): number {
+  return creditsForCost(animeMinuteUsd(mode, tier, undefined, rates) * minutes, floor, 0.5);
 }
 /** SEKAI's continuous camera runs (kage-motion worker/anime-oner.ts, switched on by the worker's ANIME_ONER): measured
  *  on the showcase "Paper Dragon" (Dec 17 2026, docs/anime/SEKAI_SHOWCASE_2026-12-17.md): a 26 s storyboard filmed as
@@ -163,16 +168,16 @@ export const ANIME_ONER_RATES = {
   /** per film: the director ($0.04), the prop pictures (~2 at $0.03), the music ($0.15 a minute, in animeOnerUsd) */ film: 0.1,
 };
 /** Our cost of a short made as continuous runs. */
-export function animeOnerUsd(tier: AnimeTier, seconds: number): number {
-  const r = ANIME_ONER_RATES, a = ANIME_RATES, drafted = seconds * r.draft_per_second, runs = Math.max(1, Math.ceil(seconds / r.run_seconds));
+export function animeOnerUsd(tier: AnimeTier, seconds: number, rates: typeof ANIME_RATES = ANIME_RATES): number {
+  const r = ANIME_ONER_RATES, a = rates, drafted = seconds * r.draft_per_second, runs = Math.max(1, Math.ceil(seconds / r.run_seconds));
   return drafted * r.takes * a.draft + runs * (r.takes * r.take_checks + r.opening) + r.film + (seconds / 60) * a.music + drafted * (tier === "best" ? a.finalize : a.upscale);
 }
 /** A short (9:16, 15/30/60 s): the same method for its seconds, plus its own writing and a minimum of one look and one
  *  voice design (a short is often a show's first film). Priced on whichever of the two methods costs us more (the
  *  take-by-take path, or the continuous runs when the worker's ANIME_ONER is on), so it clears the 50 % floor on both. */
-export function animeShortCredits(mode: AnimeMode, tier: AnimeTier, seconds: number, floor: number): number {
-  const takeByTake = animeMinuteUsd(mode, tier) * (seconds / 60) + ANIME_RATES.picture * 2 + 0.05;
-  return creditsForCost(Math.max(takeByTake, animeOnerUsd(tier, seconds)), floor, 0.5);
+export function animeShortCredits(mode: AnimeMode, tier: AnimeTier, seconds: number, floor: number, rates: typeof ANIME_RATES = ANIME_RATES): number {
+  const takeByTake = animeMinuteUsd(mode, tier, undefined, rates) * (seconds / 60) + rates.picture * 2 + 0.05;
+  return creditsForCost(Math.max(takeByTake, animeOnerUsd(tier, seconds, rates)), floor, 0.5);
 }
 
 // ---------------------------------------------------------------------------------------------------
