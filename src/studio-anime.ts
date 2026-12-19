@@ -138,11 +138,10 @@ export const ANIME_RATES = {
   /** a first voice for each character in a new language, once per show, spread over the episode */ voice_design: 0.05,
   /** one score cue per film, ElevenLabs Music at $0.15 a minute (live test Dec 16 2026: the short had no music) */ music: 0.15,
 };
-/** A film with named characters (studio-anime-fan.ts; the kage-motion worker's anime-fan.ts): filmed on Grok Imagine,
- *  else Wan 2.7, Veo 3.1 Lite or MiniMax, priced on the dearest of them ($0.10 a second, Wan 2.7) so the 50 % floor
- *  holds whichever films it; pictures on Seedream 5.0 Pro ($0.054); the best tier is drawn at 1080p (no Kling finalize),
- *  costed like the upscale. */
-export const ANIME_FAN_RATES = { ...ANIME_RATES, draft: 0.1, finalize: ANIME_RATES.upscale, picture: 0.054 };
+/** A film with named characters (studio-anime-fan.ts; the kage-motion worker's anime-fan.ts, 0d11948): filmed on Kling
+ *  like every SEKAI film (a refused take is sent again, refusals cost nothing), its key frames painted on Nano Banana Pro
+ *  ($0.15 a picture; the owner's pick, Dec 19 2026). Everything else is priced as any film. */
+export const ANIME_FAN_RATES = { ...ANIME_RATES, picture: 0.15 };
 /** Our cost of one finished minute. */
 export function animeMinuteUsd(mode: AnimeMode, tier: AnimeTier, motion = ANIME_MOTION_PER_MIN[mode], rates: typeof ANIME_RATES = ANIME_RATES): number {
   const r = rates;
@@ -170,7 +169,8 @@ export const ANIME_ONER_RATES = {
 /** Our cost of a short made as continuous runs. */
 export function animeOnerUsd(tier: AnimeTier, seconds: number, rates: typeof ANIME_RATES = ANIME_RATES): number {
   const r = ANIME_ONER_RATES, a = rates, drafted = seconds * r.draft_per_second, runs = Math.max(1, Math.ceil(seconds / r.run_seconds));
-  return drafted * r.takes * a.draft + runs * (r.takes * r.take_checks + r.opening) + r.film + (seconds / 60) * a.music + drafted * (tier === "best" ? a.finalize : a.upscale);
+  // (the opening picture at its painter's price: Nano Banana Pro for named characters, Seedream 5.5 otherwise)
+  return drafted * r.takes * a.draft + runs * (r.takes * r.take_checks + r.opening * (a.picture / ANIME_RATES.picture)) + r.film + (seconds / 60) * a.music + drafted * (tier === "best" ? a.finalize : a.upscale);
 }
 /** A short (9:16, 15/30/60 s): the same method for its seconds, plus its own writing and a minimum of one look and one
  *  voice design (a short is often a show's first film). Priced on whichever of the two methods costs us more (the

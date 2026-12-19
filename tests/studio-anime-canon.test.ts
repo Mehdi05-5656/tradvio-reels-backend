@@ -63,8 +63,8 @@ test("a named-character show: Gemini writes it, then Astra, never Claude", async
   assert.deepEqual(plain, [ASTRA_MODEL], "a show without named characters is unchanged");
 });
 
-test("the price of a named-character film: the dearest film engine, at the 50 % floor", () => {
-  assert.equal(ANIME_FAN_RATES.draft, 0.1); assert.equal(ANIME_FAN_RATES.picture, 0.054);
+test("the price of a named-character film: Kling as any film, its key frames on Nano Banana Pro, at the 50 % floor", () => {
+  assert.equal(ANIME_FAN_RATES.draft, 0.049); assert.equal(ANIME_FAN_RATES.finalize, 0.197); assert.equal(ANIME_FAN_RATES.picture, 0.15);
   const f = 0.01609;
   assert.ok(filmCredits("short", "acted", "standard", null, 30, f, true) > filmCredits("short", "acted", "standard", null, 30, f));
   assert.equal(filmCredits("short", "acted", "standard", null, 30, f, true), animeShortCredits("acted", "standard", 30, f, ANIME_FAN_RATES));
