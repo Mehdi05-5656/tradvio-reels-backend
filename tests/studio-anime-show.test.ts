@@ -69,7 +69,7 @@ test("anime cast: priced as Cartoon's cast job, rated by Anime's rules, and the 
   assert.equal(q.options.endpoint, CAST_ENDPOINT);
   assert.deepEqual(q.options.cartoon_cast, { studio: "anime", show_id: SHOW, look: "anime", name: "Ren", describe: "a rival courier with a long black coat and a scar over one eye, holding a bloody sword", pose_n: 0 });
   // the sheet and the lobby pose: $0.06, 8 credits at the Studio-annual floor (owner, Dec 19 2026: "8 credits, pose included")
-  assert.equal(q.options.usd, 0.06); assert.equal(animeConfig("creator", 0.01609).character_credits, q.credits);
+  assert.equal(q.options.usd, 0.062); assert.equal(q.credits, 8, "still 8 credits with the cutout"); assert.equal(animeConfig("creator", 0.01609).character_credits, q.credits);
   await assert.rejects(quoteAnimeCast(sb, "u1", { show_id: SHOW, name: "Levi Ackerman", describe: "a short soldier with two blades and a green cloak" }, PLANS, { admin: true, env: ENV }), /belongs to someone else/);
   await assert.rejects(quoteAnimeCast(sb, "u1", { show_id: SHOW, name: "Ren", describe: "a rival courier with a long black coat" }, PLANS, { admin: false, env: ENV }), /not open yet/);
   await assert.rejects(quoteAnimeCast(sb, "u1", { show_id: SHOW, name: "Ren", describe: "a rival courier with a long black coat" }, PLANS, { admin: true, env: { ...ENV, STUDIO_ANIME_ENABLED: "" } }), /not open yet/);
@@ -155,25 +155,44 @@ test("looks: the person's own look is learned once from their pictures (a clip b
 test("looks: a cast member is drawn in the show's look; the person's own look is drawn from their picture", async () => {
   const submitted: Array<{ url: string; body: any }> = [];
   const fal: any = async (url: string, init: any) => {
-    if (/queue\.fal\.run/.test(url) && init?.method === "POST") { submitted.push({ url, body: JSON.parse(init.body) }); return new Response(JSON.stringify({ request_id: "r1", status_url: "https://queue.fal.run/x/requests/r1/status", response_url: "https://queue.fal.run/x/requests/r1" }), { status: 200 }); }
+    if (/queue\.fal\.run/.test(url) && init?.method === "POST") { submitted.push({ url, body: JSON.parse(init.body) }); const id = /birefnet/.test(url) ? "cut" : "r1"; return new Response(JSON.stringify({ request_id: id, status_url: `https://queue.fal.run/x/requests/${id}/status`, response_url: `https://queue.fal.run/x/requests/${id}` }), { status: 200 }); }
     if (/\/status/.test(url)) return new Response(JSON.stringify({ status: "COMPLETED" }), { status: 200 });
     if (/requests\/r1$/.test(url)) return new Response(JSON.stringify({ images: [{ url: "https://cdn/c.jpg" }] }), { status: 200 });
+    if (/requests\/cut$/.test(url)) return new Response(JSON.stringify({ image: { url: "https://cdn/cut.png" } }), { status: 200 });
     if (url === "https://cdn/c.jpg") return new Response(Buffer.from("pic"), { status: 200 });
+    if (url === "https://cdn/cut.png") return new Response(Buffer.from("png"), { status: 200 });
     throw new Error(`unexpected ${url}`);
   };
   const completed: any[] = [];
   const sb: any = { storage: { from: () => ({ upload: async () => ({ error: null }), createSignedUrl: async (k: string) => ({ data: { signedUrl: `https://s/${k}` } }) }) }, rpc: async (_n: string, a: any) => { completed.push(a.p_outputs); return { error: null }; },
     from: () => { const q: any = { select: () => q, eq: () => q, neq: () => q, maybeSingle: async () => ({ data: null, error: null }) }; return q; } };
-  const run = (extra: any) => runCastJob(sb, { env: { FAL_KEY: "k" }, fetch: fal, sleep: async () => undefined, join: async (...a: any[]) => a[2] } as any,
+  const run = (extra: any) => runCastJob(sb, { env: { FAL_KEY: "k" }, fetch: fal, sleep: async () => undefined, join: async (...a: any[]) => a[2], trim: async (b: Buffer) => Buffer.concat([b, Buffer.from("-trimmed")]) } as any,
     { id: "j", user_id: "u1", lease_token: "t", credits_reserved: 4, options: { cartoon_cast: { studio: "anime", show_id: SHOW, look: "anime", name: "Kai", describe: "a lean courier in a red scarf", ...extra } }, progress: {} },
     { renew: async () => undefined, fail: async (c: string) => { throw new Error(c); } });
   // each anime character is two pictures: the sheet, then its lobby pose from the sheet (studio-anime-pose.ts)
   assert.equal(await run({ style_sheet: ANIME_STYLES[5].sheet, pose_n: 2, style_frame: ANIME_STYLES[5].frame }), "done");
   assert.match(submitted[0].url, /seedream\/v5\.5\/text-to-image/); assert.match(submitted[0].body.prompt, /^Character sheet in painterly watercolor animation style[\s\S]*a lean courier in a red scarf/);
   assert.match(submitted[1].url, /seedream\/v5\.5\/edit/); assert.deepEqual(submitted[1].body.image_urls, ["https://s/u1/j/t/1.jpg"], "the pose is drawn from the sheet");
-  assert.match(submitted[1].body.prompt, /Full body from head to feet, crouched low on one knee[\s\S]*Plain pure black background/); assert.match(submitted[1].body.prompt, /painterly watercolor/);
-  assert.deepEqual(completed[0].map((o: any) => [o.index, o.key, !!o.pose]), [[1, "u1/j/t/1.jpg", false], [2, "u1/j/t/2.jpg", true]], "the pose is the job's second picture, so the cast member keeps it");
+  assert.match(submitted[1].body.prompt, /Full body from head to feet, crouched low on one knee[\s\S]*Plain flat light grey background/); assert.match(submitted[1].body.prompt, /painterly watercolor/);
+  // then cut out of its background (polish pass, Dec 19 2026: the figures stood in dark boxes) and trimmed to the figure
+  assert.match(submitted[2].url, /birefnet\/v2/); assert.equal(submitted[2].body.image_url, "https://cdn/c.jpg"); assert.equal(submitted[2].body.output_format, "png");
+  assert.deepEqual(completed[0].map((o: any) => [o.index, o.key, !!o.pose]), [[1, "u1/j/t/1.jpg", false], [2, "u1/j/t/2.png", true]], "the pose is the job's second picture, so the cast member keeps it");
   assert.equal(await run({ style_sheet: "Character sheet drawn exactly in this look: thin pale lines", style_ref_key: "u1/look.jpg" }), "done");
-  assert.match(submitted[2].url, /seedream\/v5\.5\/edit/); assert.deepEqual(submitted[2].body.image_urls, ["https://s/u1/look.jpg"]); assert.match(submitted[2].body.prompt, /only its style[\s\S]*never its people/);
-  assert.equal(await run({}), "done"); assert.match(submitted[4].body.prompt, /hand-drawn 2D Japanese anime style/, "a show from before looks is drawn as before");
+  assert.match(submitted[3].url, /seedream\/v5\.5\/edit/); assert.deepEqual(submitted[3].body.image_urls, ["https://s/u1/look.jpg"]); assert.match(submitted[3].body.prompt, /only its style[\s\S]*never its people/);
+  assert.equal(await run({}), "done"); assert.match(submitted[6].body.prompt, /hand-drawn 2D Japanese anime style/, "a show from before looks is drawn as before");
+});
+
+test("lobby pose: a cutout that does not come back keeps the drawing as it came; ffmpeg trims a cutout to its figure", async () => {
+  const { makePose, trimToFigure } = await import("../src/studio-anime-pose.js");
+  const kept: string[] = [];
+  const sb: any = { storage: { from: () => ({ upload: async (k: string) => { kept.push(k); return { error: null }; } }) } };
+  const fal: any = async (url: string, init: any) => {
+    if (init?.method === "POST") return /birefnet/.test(url) ? new Response("{}", { status: 500 }) : new Response(JSON.stringify({ request_id: "r1", status_url: "https://queue.fal.run/x/requests/r1/status", response_url: "https://queue.fal.run/x/requests/r1" }), { status: 200 });
+    if (/\/status/.test(url)) return new Response(JSON.stringify({ status: "COMPLETED" }), { status: 200 });
+    if (/requests\/r1$/.test(url)) return new Response(JSON.stringify({ images: [{ url: "https://cdn/c.jpg" }] }), { status: 200 });
+    return new Response(Buffer.from("pic"), { status: 200 });
+  };
+  const r = await makePose(sb, { env: { FAL_KEY: "k" }, fetch: fal, sleep: async () => undefined }, { sheetUrl: "https://s/sheet.jpg", n: 0, key: "u1/poses/s/m1" });
+  assert.deepEqual(r, { key: "u1/poses/s/m1.jpg", cutout: false }); assert.deepEqual(kept, ["u1/poses/s/m1.jpg"]);
+  assert.equal(await trimToFigure(Buffer.from("not a png")), null, "a file ffmpeg cannot read is used untrimmed");
 });

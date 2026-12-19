@@ -643,9 +643,10 @@ export async function runCastJob(sb: SupabaseClient, deps: CastDeps, job: any, h
     // a pose that does not come back never fails the character (the page asks for one later)
     if (c.studio === "anime") {
       try { const { makePose, bookPose } = await import("./studio-anime-pose.js"), s = await sb.storage.from("studio-outputs").createSignedUrl(key, 3600);
-        if (s.data?.signedUrl) { const poseKey = `${job.user_id}/${job.id}/${job.lease_token}/2.jpg`;
-          await makePose(sb, { env, fetch: fx, sleep, now }, { sheetUrl: s.data.signedUrl, n: Number(c.pose_n) || 0, frame: typeof c.style_frame === "string" ? c.style_frame : undefined, key: poseKey, request: p.pose_request ?? null, onRequest: async (pq) => { await h.renew({ pose_request: pq }); } });
-          bookPose({ job_id: job.id, user_id: job.user_id, ref: `fal:${(job.progress?.pose_request ?? p.pose_request)?.request_id ?? ""}`, note: `SEKAI lobby pose: ${c.name}` });
+        if (s.data?.signedUrl) {
+          const made = await makePose(sb, { env, fetch: fx, sleep, now, ...((deps as any).trim ? { trim: (deps as any).trim } : {}) }, { sheetUrl: s.data.signedUrl, n: Number(c.pose_n) || 0, frame: typeof c.style_frame === "string" ? c.style_frame : undefined, key: `${job.user_id}/${job.id}/${job.lease_token}/2`, request: p.pose_request ?? null, onRequest: async (pq) => { await h.renew({ pose_request: pq }); } });
+          const poseKey = made.key;
+          bookPose({ job_id: job.id, user_id: job.user_id, ref: `fal:${(job.progress?.pose_request ?? p.pose_request)?.request_id ?? ""}`, note: `SEKAI lobby pose: ${c.name}`, cutout: made.cutout });
           outputs.push({ index: 2, key: poseKey, poster_key: poseKey, kind: "image", pose: true, tool: "instrument", endpoint: CAST_ENDPOINT, title: `${c.name} (pose)`, show_id: c.show_id }); } }
       catch (e: any) { log(`[cartoon] pose not made ${JSON.stringify({ job: job.id, error: String(e?.message ?? e).slice(0, 160) })}`); } }
     const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: job.credits_reserved });

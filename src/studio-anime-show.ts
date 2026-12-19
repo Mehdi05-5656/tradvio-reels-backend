@@ -24,9 +24,9 @@ import { creditValueFloor, creditsForCost, type PlanLike } from "./studio-pricin
 import type { PlanId } from "./studio.js";
 import { animeStyleOf, learnOwnStyle, presetStyle, stylesForPage, type ShowStyle } from "./studio-anime-styles.js";
 import { recordCost } from "./studio-costs.js";
-import { POSE_USD } from "./studio-anime-pose.js";
+import { CUTOUT_USD, POSE_USD } from "./studio-anime-pose.js";
 /** A SEKAI character: its sheet and its lobby pose (owner, Dec 19 2026: "8 credits, pose included"). */
-export const ANIME_CHARACTER_USD = CHARACTER_USD + POSE_USD;
+export const ANIME_CHARACTER_USD = CHARACTER_USD + POSE_USD + CUTOUT_USD;
 
 type Env = Record<string, string | undefined>;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -368,9 +368,9 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
       if (!url) throw new ShortsError("cast_picture_gone", `${m.name}'s picture could not be read.`, 400);
       posing.add(m.id);
       try {
-        const { makePose, bookPose } = await import("./studio-anime-pose.js"), key = `${u}/poses/${show.id}/${m.id}.jpg`, st = seriesOf(show)?.style;
-        await makePose(sb, { env, fetch: deps.fetch, sleep: deps.sleep }, { sheetUrl: url, n: show.cast.findIndex((c) => c.id === m.id), frame: st?.frame, key });
-        bookPose({ user_id: u, ref: `pose:${m.id}`, note: `SEKAI lobby pose for a character drawn before poses: ${m.name}` });
+        const { makePose, bookPose } = await import("./studio-anime-pose.js"), st = seriesOf(show)?.style;
+        const { key, cutout } = await makePose(sb, { env, fetch: deps.fetch, sleep: deps.sleep }, { sheetUrl: url, n: show.cast.findIndex((c) => c.id === m.id), frame: st?.frame, key: `${u}/poses/${show.id}/${m.id}` });
+        bookPose({ user_id: u, ref: `pose:${m.id}`, note: `SEKAI lobby pose for a character drawn before poses: ${m.name}`, cutout });
         const fresh = await readShow(sb, u, show.id, "anime");
         const saved = await writeCast(sb, fresh, fresh.cast.map((c) => (c.id === m.id ? { ...c, pose_key: key } : c)));
         res.json({ show: await viewAnime(sb, fillParts(saved)) });
