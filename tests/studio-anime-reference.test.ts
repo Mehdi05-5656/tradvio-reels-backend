@@ -37,7 +37,7 @@ test("the read: unusable answers are null; the writer is told to follow it with 
   assert.equal(animeReferenceFrom({ ...ANSWER, style: "" }, "video", 10), null);
   assert.equal(animeReferenceFrom({ ...ANSWER, shots: [] }, "video", 10), null);
   const r = animeReferenceFrom(ANSWER, "video", 60)!;
-  assert.match(animeReferenceWords(r, true, 2, 30), /CASTING: the person's characters play these roles[\s\S]*It runs 60 s and this film is 30 s: keep its shape/);
+  assert.match(animeReferenceWords(r, true, 2, 30), /CASTING: the person's characters play these roles: give each role to the character who fits it best[\s\S]*THEIR OWN looks AND THEIR OWN POWERS[\s\S]*uses THEIR OWN closest move instead[\s\S]*The clip's own powers \(its fire, lightning, auras\) are used only by a character who has no powers of their own[\s\S]*It runs 60 s and this film is 30 s: keep its shape/);
   assert.match(animeReferenceWords(r, true, 0, 60), /THE CLIP'S OWN PEOPLE LOOK LIKE THIS \(for you only[\s\S]*the calm one: grey hair bun with a pencil, green hoodie[\s\S]*clearly DIFFERENT from the clip's people above: another hair colour AND hairstyle[\s\S]*follow it beat for beat, at its timing/);
   assert.match(animeReferenceWords({ ...r, seconds: 10 }, true, 0, 30), /fill the extra time with DETAIL in its style/);
   assert.match(ANIME_REF_READER("image", null), /^Study this anime picture/);
