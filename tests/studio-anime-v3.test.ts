@@ -294,6 +294,8 @@ test("one-off films: written on the one-off show's id with the characters picked
   assert.match(calls[0].messages[0].content, /THE REFERENCE CLIP comes with the request[\s\S]*it IS the plan[\s\S]*Its characters are never copied/);
   assert.match(calls[0].messages[1].content, /THE REFERENCE CLIP: the person gave a clip and wants THIS FILM TO FOLLOW IT[\s\S]*CASTING: the person's characters play these roles[\s\S]*Never copy the clip's characters' looks or names[\s\S]*0-3 s \| camera: static close-up \| the challenger's fist[\s\S]*What the person wants \(changes to the reference win over it\): a rooftop chase at dusk/);
   assert.match(inserted[0].outline.screenplay.art, /^STYLE \(copied from the person's reference clip\): crisp modern cel shading/);
+  // the clip's look leads: none of the house look (two-tone cel, thick brush outlines, "No CG") that would fight it
+  assert.match(inserted[0].outline.screenplay.art, /Every frame drawn EXACTLY in the look described above, the reference clip's own/); assert.doesNotMatch(inserted[0].outline.screenplay.art, /two-tone cel shading|No CG/);
   // no words: the clip is the plan; its look only: words are needed
   await writeEpisode(wsb, d, "u1", one, "starter", { kind: "short", seconds: 30, ref_ids: [R1] }, FLOOR);
   assert.match(calls[1].messages[1].content, /THE REFERENCE CLIP/); assert.doesNotMatch(calls[1].messages[1].content, /What the person wants/);

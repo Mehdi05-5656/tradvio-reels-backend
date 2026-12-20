@@ -21,7 +21,7 @@ test("a clip is watched from a small inline copy, its read kept on the upload, a
   const r = await readAnimeReference(sb, d, "u1", ID);
   assert.equal(sent.length, 1); assert.equal(sent[0].model, "google/gemini-4-hydrogen");
   const part = sent[0].messages[0].content[1]; assert.equal(part.type, "video_url"); assert.equal(part.video_url.url, `data:video/mp4;base64,${Buffer.from("small-copy").toString("base64")}`, "the small copy, inline");
-  assert.match(sent[0].messages[0].content[0].text, /Watch this 59\.6 s anime clip[\s\S]*never a person's hair, face, clothes or anything worn[\s\S]*In `avoid`, list ONLY their most recognisable visible traits[\s\S]*Never write the name of any character/);
+  assert.match(sent[0].messages[0].content[0].text, /Watch this 59\.6 s anime clip[\s\S]*never a person's hair, face, clothes or anything worn[\s\S]*In `avoid`, list ONLY their most recognisable visible traits[\s\S]*TEXTURE and finish \(film grain, paper or canvas texture, glow and bloom[\s\S]*Never write the name of any character/);
   assert.deepEqual([r.seconds, r.shots.length, r.shots[1].to, r.roles[0].role], [59.6, 2, 6, "the challenger"]);
   assert.deepEqual(read, ["https://store/u1/clip.mp4?sig", "https://store/u1/clip.mp4?sig"], "ffmpeg reads the clip from a signed link");
   assert.equal(updates.length, 1); assert.equal(updates[0].probe.poster_key, "p.jpg", "the upload's own probe kept"); assert.equal(updates[0].probe.animeref.v, 1);

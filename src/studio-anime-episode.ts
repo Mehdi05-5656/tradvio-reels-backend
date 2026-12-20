@@ -309,7 +309,7 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
   const R = read ? await import("./studio-anime-reference.js") : null;
   const system = SCREENPLAY_WRITER({ seconds: total, shape, mode, language, genre: g?.name ?? "anime", recipe: g?.recipe, script: !!script, follow: !!read && follow });
   const user = screenplayAsk({ cast, series, note, script, seconds: total, only: !!pick && members.length > 0, ...(read && R ? { reference: R.animeReferenceWords(read, follow, cast.length, total) } : {}), past: oneoff ? [] : past.map((e) => `${e.number}. ${e.title}: ${e.logline}`) });
-  const art = screenplayArt(read && R ? R.animeReferenceStyle(read) : s?.style?.bible);
+  const art = read && R ? screenplayArt(R.animeReferenceStyle(read), "action", true) : screenplayArt(s?.style?.bible);
   let got: ReturnType<typeof screenplayFrom> | null = null, why = "";
   // the writer of named-character storyboards (Gemini, then Astra; never Claude, which renamed famous characters):
   // written again once when it names someone or its beats do not cover the length
