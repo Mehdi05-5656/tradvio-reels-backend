@@ -174,7 +174,7 @@ test("looks: a cast member is drawn in the show's look; the person's own look is
   assert.equal(await run({ style_sheet: ANIME_STYLES[5].sheet, pose_n: 2, style_frame: ANIME_STYLES[5].frame }), "done");
   assert.match(submitted[0].url, /seedream\/v5\.5\/text-to-image/); assert.match(submitted[0].body.prompt, /^Character sheet in painterly watercolor animation style[\s\S]*a lean courier in a red scarf/);
   assert.match(submitted[1].url, /nano-banana-pro\/edit/); assert.deepEqual(submitted[1].body.image_urls, ["https://s/u1/j/t/1.jpg"], "the pose is drawn from the sheet (no look frames given here)");
-  assert.match(submitted[1].body.prompt, /Full body from head to feet, crouched low on one knee[\s\S]*Plain flat light grey background/); assert.match(submitted[1].body.prompt, /painterly watercolor/);
+  assert.match(submitted[1].body.prompt, /Full body from head to feet, standing in a fighting stance, feet apart[\s\S]*Plain flat light grey background/); assert.match(submitted[1].body.prompt, /painterly watercolor/);
   // then cut out of its background (polish pass, Dec 19 2026: the figures stood in dark boxes) and trimmed to the figure
   assert.match(submitted[2].url, /birefnet\/v2/); assert.equal(submitted[2].body.image_url, "https://cdn/c.jpg"); assert.equal(submitted[2].body.output_format, "png");
   assert.deepEqual(completed[0].map((o: any) => [o.index, o.key, !!o.pose]), [[1, "u1/j/t/1.jpg", false], [2, "u1/j/t/2.png", true]], "the pose is the job's second picture, so the cast member keeps it");

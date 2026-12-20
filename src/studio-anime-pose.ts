@@ -25,7 +25,9 @@ export const CUTOUT_USD = 0.002;
 export const POSES = [
   "standing tall with arms crossed and chin raised, confident",
   "one hand on the hip, the other raised in a clenched fist, grinning",
-  "crouched low on one knee, ready to spring forward",
+  // (owner, Dec 20 2026: Luffy, the third member, got "crouched low on one knee" and looked bigger than the others: the
+  //  lobby trims each figure and fits it to the same box, so a shorter figure is scaled up. Every pose stands.)
+  "standing in a fighting stance, feet apart, fists raised, ready to spring forward",
   "leaning back with hands in the pockets, a sideways smirk",
   "mid-stride, coat and hair flaring, looking back over the shoulder",
   "holding their signature item forward toward the viewer",
