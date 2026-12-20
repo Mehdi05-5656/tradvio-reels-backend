@@ -30,7 +30,9 @@ export type ScreenplayLine = { who: string; text: string; text_ja?: string; how?
 /** after: what is now true for good because of this beat (a mask in two halves, a wall gone, a man down); every later beat
  *  keeps it (owner, Dec 20 2026: a man cut in two then just fell down; a cut head was whole again a second later).
  *  soft: the same beat at a lower intensity, used when the engine refuses the full one (the planned fallback). */
-export type ScreenplayBeat = { from: number; to: number; camera: string; what: string; sound: string; hit: boolean; line?: ScreenplayLine; after?: string; soft?: string };
+export type ScreenplayBeat = { from: number; to: number; camera: string; what: string; sound: string; hit: boolean; line?: ScreenplayLine; after?: string; soft?: string;
+  /** a character whose look changed for good in this beat: their whole look from now on (the std60 film, Dec 20 2026:
+   *  a mask cut off at 30 s came back at 45 s while the cast notes still described it) */ looks?: Array<{ who: string; look: string }> };
 export type Screenplay = { v: 1; premise: string; cast: Array<{ id: string; label: string; look: string }>; world: string; art: string; sound: string; beats: ScreenplayBeat[] };
 
 export const SCREENPLAY_LIMITS = { script_max: 4000, beat_min: 0.5, beat_max: 6, snap: 0.3, premise_max: 400, look_max: 1500, fan_look_max: 200, label_max: 60, what_max: 600, camera_max: 100, sound_max: 160, line_max: 200, refs_max: 4 };
@@ -75,6 +77,7 @@ export const SCREENPLAY_WRITER = (o: { seconds: number; shape: AnimeShape; mode:
     //  and a killing blow were made on original characters. SEKAI's rating: no gore close-ups, nothing sexual)
     "INTENSITY: as hard as a top studio's action anime. Drawn blood is allowed (a cut line, a red spray in the rain, a split lip), decisive cuts and real defeats too (a blade cutting clean through, a body falling, an enemy finished). Show the worst moment through craft: a black silhouette, ink or negative impact frames, a smear, the aftermath; NEVER a lingering close-up of a wound, organs or a cut-off part, nothing sexual, no child hurt. The power comes from suspended beats, impact frames, shockwaves, craters, debris past the lens, flung bodies, camera shake and big sound.",
     "CONSEQUENCES STAY: when a beat changes something for good (a mask split in two, a body cut down, an arm gone, a wall smashed, someone out cold), write it in that beat's `after` (one short line of what is now true) and every later beat shows it exactly so: a split mask stays in two halves, a fallen body stays down, a cut body stays in two parts. Never undo it unless a beat shows how. `after` is \"\" when nothing lasting changes.",
+    "LOOKS THAT CHANGE: when a character's look changes for good (a mask cut off, a coat torn away, a weapon broken, hair cut, a wound that stays), give that beat's `looks` an entry: who (their id) and their WHOLE look from now on, written without the thing that is gone (\"a hulking man with a bare, scarred face and short black hair, iron gauntlets, a tattered indigo coat\", never \"without his mask\"). `looks` is [] when nobody's look changes.",
     "THE FALLBACK: for every beat with blood, a cut or a defeat, write `soft`: the same beat with the same outcome, at a lower intensity (no blood shown, the cut and the fall in silhouette or off-frame, the result seen after). `soft` is \"\" for a beat that needs no softening.",
     o.mode === "action" ? "WORDS: NONE. No lines, no narration, no shouted names or attack calls: every `line` is null. Sound design only (impacts, wind, ground, crackle). Never music."
       : o.mode === "narrated" ? `WORDS: a narrator carries it: on some beats a \`line\` with who "narrator" (short, about 2.5 words a second of its beat at most, about what is on screen); a character speaks (who = their id) only at the biggest moment. Never music.`
@@ -104,8 +107,9 @@ export const screenplaySchema = (ja = false) => ({ type: "object", additionalPro
   title: Str, logline: Str, plot: { type: "object", additionalProperties: false, required: ["setup", "development", "turn", "payoff"], properties: { setup: Str, development: Str, turn: Str, payoff: Str } },
   premise: Str, world: Str,
   cast: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "label", "look"], properties: { id: Str, label: Str, look: Str } } },
-  beats: { type: "array", items: { type: "object", additionalProperties: false, required: ["from", "to", "camera", "what", "sound", "hit", "line", "after", "soft"], properties: {
-    from: { type: "number" }, to: { type: "number" }, camera: Str, what: Str, sound: Str, hit: { type: "boolean" }, line: lineSchema(ja), after: Str, soft: Str } } } } });
+  beats: { type: "array", items: { type: "object", additionalProperties: false, required: ["from", "to", "camera", "what", "sound", "hit", "line", "after", "soft", "looks"], properties: {
+    from: { type: "number" }, to: { type: "number" }, camera: Str, what: Str, sound: Str, hit: { type: "boolean" }, line: lineSchema(ja), after: Str, soft: Str,
+    looks: { type: "array", items: { type: "object", additionalProperties: false, required: ["who", "look"], properties: { who: Str, look: Str } } } } } } } });
 
 // ---------------------------------------------------------------------------------------------------
 // Names the engine must never read
@@ -186,7 +190,8 @@ export function screenplayFrom(out: any, o: { seconds: number; mode: AnimeMode; 
       if (!text || !(ids.has(who) || (o.mode === "narrated" && who === "narrator"))) return undefined;
       return { who, text, ...(ja && words(b.line.text_ja, L.line_max) ? { text_ja: words(b.line.text_ja, L.line_max) } : {}), ...(words(b.line.how, 60) ? { how: words(b.line.how, 60).replace(/[[\]]/g, "") } : {}) };
     })() : undefined;
-    return { from: r1(Number(b?.from) || 0), to: r1(Number(b?.to) || 0), camera: words(b?.camera, L.camera_max), what: sentences(b?.what, L.what_max), sound: words(b?.sound, L.sound_max), hit: b?.hit === true, ...(line ? { line } : {}), ...(words(b?.after, 300) ? { after: words(b?.after, 300) } : {}), ...(sentences(b?.soft, L.what_max) ? { soft: sentences(b?.soft, L.what_max) } : {}) };
+    return { from: r1(Number(b?.from) || 0), to: r1(Number(b?.to) || 0), camera: words(b?.camera, L.camera_max), what: sentences(b?.what, L.what_max), sound: words(b?.sound, L.sound_max), hit: b?.hit === true, ...(line ? { line } : {}), ...(words(b?.after, 300) ? { after: words(b?.after, 300) } : {}), ...(sentences(b?.soft, L.what_max) ? { soft: sentences(b?.soft, L.what_max) } : {}),
+      ...((() => { const ls = (Array.isArray(b?.looks) ? b.looks : []).map((x: any) => ({ who: words(x?.who, 40), look: sentences(x?.look, L.look_max) })).filter((x: any) => x.who && x.look && (given.has(x.who) || cast.some((c) => c.id === x.who))); return ls.length ? { looks: ls } : {}; })()) };
   }).filter((b: ScreenplayBeat) => b.what).sort((a: ScreenplayBeat, b: ScreenplayBeat) => a.from - b.from);
   faults.push(...beatTimingFaults(beats, o.seconds));
   const screenplay: Screenplay = { v: 1, premise: words(out?.premise, L.premise_max), cast, world: words(out?.world, 600), art: o.art, sound: screenplaySound(o.mode, o.language), beats };

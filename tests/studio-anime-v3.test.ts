@@ -300,10 +300,12 @@ test("consequences and intensity: each beat's lasting change and its softer fall
   const item = (screenplaySchema(false) as any).properties.beats.items;
   assert.ok(item.required.includes("after") && item.required.includes("soft"));
   const beats = [0, 3, 6].map((from, i) => ({ from, to: from + 3, camera: "orbit", what: i === 1 ? "Her blade cuts clean through his mask; it falls in two halves." : "Rain hammers the roof as they circle.", sound: "rain", hit: i === 1, line: null,
-    after: i === 1 ? "his mask lies in two halves on the roof" : "", soft: i === 1 ? "Her blade flashes in silhouette; the mask is seen after, in two halves on the roof." : "" }));
+    after: i === 1 ? "his mask lies in two halves on the roof" : "", looks: i === 1 ? [{ who: "m1", look: "silver bob, crimson haori, a thin cut on her lip" }, { who: "nobody", look: "x" }] : [], soft: i === 1 ? "Her blade flashes in silhouette; the mask is seen after, in two halves on the roof." : "" }));
   const r = screenplayFrom({ title: "Split", logline: "A cut in the rain.", plot: { setup: "a", development: "b", turn: "c", payoff: "d" }, premise: "two fighters on a roof", world: "a rainy roof at night",
     cast: [{ id: "m1", label: "the swordswoman", look: "silver bob, crimson haori" }], beats }, { seconds: 9, mode: "acted", language: "en", cast: [{ id: "m1", name: "Ren", describe: "silver bob" }], art: "anime" });
   assert.equal(r.screenplay.beats[1].after, "his mask lies in two halves on the roof");
+  assert.deepEqual(r.screenplay.beats[1].looks, [{ who: "m1", look: "silver bob, crimson haori, a thin cut on her lip" }], "a changed look is kept for a known character only"); assert.equal(r.screenplay.beats[0].looks, undefined);
+  assert.match(sys, /LOOKS THAT CHANGE: .*WHOLE look from now on, written without the thing that is gone/); assert.ok(item.required.includes("looks"));
   assert.match(r.screenplay.beats[1].soft!, /in silhouette/);
   assert.equal(r.screenplay.beats[0].after, undefined); assert.equal(r.screenplay.beats[0].soft, undefined);
   const edited = editScreenplay(r.screenplay, { beats: [{ i: 1, what: "Her blade cuts the mask clean in two and it drops." }] }, { mode: "acted", cast: [{ id: "m1", name: "Ren", describe: "silver bob" }] as any });
