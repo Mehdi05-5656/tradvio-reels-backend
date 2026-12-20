@@ -48,18 +48,20 @@ test("anime plan rule: Starter makes shorts only; every episode needs Creator or
 });
 
 test("anime price: the measured method (takes of 4-8 s, checks, voices per language) at the Studio-annual floor", () => {
-  // Dec 16 2026 (docs/anime/RND_REFILM2.md): about $17 a finished minute at 1080p best, about $6 standard
-  assert.equal(Number(animeMinuteUsd("narrated", "standard").toFixed(2)), 5.87);
-  assert.equal(Number(animeMinuteUsd("acted", "best").toFixed(2)), 17.61);
-  assert.equal(animeEpisodeCredits("narrated", "standard", 3, FLOOR), 2189);
-  assert.equal(animeEpisodeCredits("narrated", "standard", 5, FLOOR), 3647);
-  assert.equal(animeEpisodeCredits("narrated", "standard", 10, FLOOR), 7294);
-  assert.equal(animeEpisodeCredits("acted", "standard", 3, FLOOR), 2319);
-  assert.equal(animeEpisodeCredits("narrated", "best", 3, FLOOR), 6435);
+  // Dec 16 2026 (docs/anime/RND_REFILM2.md): about $17 a finished minute at 1080p best, about $6 standard; Dec 19 2026:
+  // every picture on Nano Banana Pro ($0.15, the look's own frames) adds about $1.56 a minute
+  assert.equal(Number(animeMinuteUsd("narrated", "standard").toFixed(2)), 7.43);
+  assert.equal(Number(animeMinuteUsd("acted", "best").toFixed(2)), 19.17);
+  assert.equal(animeEpisodeCredits("narrated", "standard", 3, FLOOR), 2770);
+  assert.equal(animeEpisodeCredits("narrated", "standard", 5, FLOOR), 4617);
+  assert.equal(animeEpisodeCredits("narrated", "standard", 10, FLOOR), 9234);
+  assert.equal(animeEpisodeCredits("acted", "standard", 3, FLOOR), 2901);
+  assert.equal(animeEpisodeCredits("narrated", "best", 3, FLOOR), 7017);
   // shorts are priced on the dearer of the two methods: SEKAI's continuous runs (two takes a run) are dearer (owner, Dec
   // 17 2026: "Yes, 580 credits" for 30 s standard); a 26 s storyboard is priced at Paper Dragon's measured $3.94
-  assert.deepEqual([15, 30, 60].map((x) => animeShortCredits("acted", "standard", x, FLOOR)), [297, 580, 1132]);
-  assert.ok(Math.abs(animeOnerUsd("standard", 26) - 3.94) < 0.1, `${animeOnerUsd("standard", 26)}`);
+  assert.deepEqual([15, 30, 60].map((x) => animeShortCredits("acted", "standard", x, FLOOR)), [326, 640, 1237]);
+  // (Paper Dragon's measured $3.94, plus its 3 openings on Nano Banana Pro at $0.15 instead of $0.03, Dec 19 2026)
+  assert.ok(Math.abs(animeOnerUsd("standard", 26) - 4.36) < 0.1, `${animeOnerUsd("standard", 26)}`);
   assert.ok(animeOnerUsd("standard", 30) > animeMinuteUsd("acted", "standard") / 2, "the continuous runs are the dearer method");
   assert.ok(animeEpisodeCredits("narrated", "standard", 3, FLOOR) > 1000, "no episode fits Starter's 1,000 credits: Starter makes shorts");
   assert.ok(animeShortCredits("acted", "standard", 30, FLOOR) < 1000, "a 30 s short fits Starter");

@@ -69,7 +69,7 @@ test("anime cast: priced as Cartoon's cast job, rated by Anime's rules, and the 
   assert.equal(q.options.endpoint, CAST_ENDPOINT);
   assert.deepEqual(q.options.cartoon_cast, { studio: "anime", show_id: SHOW, look: "anime", name: "Ren", describe: "a rival courier with a long black coat and a scar over one eye, holding a bloody sword", pose_n: 0 });
   // the sheet and the lobby pose: $0.06, 8 credits at the Studio-annual floor (owner, Dec 19 2026: "8 credits, pose included")
-  assert.equal(q.options.usd, 0.062); assert.equal(q.credits, 8, "still 8 credits with the cutout"); assert.equal(animeConfig("creator", 0.01609).character_credits, q.credits);
+  assert.equal(q.options.usd, 0.182); assert.equal(q.credits, 23, "23 credits: the pose on Nano Banana Pro in the show's look (owner, Dec 19 2026)"); assert.equal(animeConfig("creator", 0.01609).character_credits, q.credits);
   await assert.rejects(quoteAnimeCast(sb, "u1", { show_id: SHOW, name: "Levi Ackerman", describe: "a short soldier with two blades and a green cloak" }, PLANS, { admin: true, env: ENV }), /belongs to someone else/);
   await assert.rejects(quoteAnimeCast(sb, "u1", { show_id: SHOW, name: "Ren", describe: "a rival courier with a long black coat" }, PLANS, { admin: false, env: ENV }), /not open yet/);
   await assert.rejects(quoteAnimeCast(sb, "u1", { show_id: SHOW, name: "Ren", describe: "a rival courier with a long black coat" }, PLANS, { admin: true, env: { ...ENV, STUDIO_ANIME_ENABLED: "" } }), /not open yet/);
@@ -80,7 +80,7 @@ test("anime config: every episode option is shown with its price; Starter sees w
   assert.deepEqual(c.genres.map((g) => g.id), ["shonen_action", "isekai", "slice_of_life", "romance_comedy"]);
   assert.equal(c.episodes.length, 12);
   const n3 = c.episodes.find((e) => e.mode === "narrated" && e.minutes === 3 && e.tier === "standard")!;
-  assert.deepEqual([n3.credits, n3.ok, n3.needs], [2189, false, "creator"]);
+  assert.deepEqual([n3.credits, n3.ok, n3.needs], [2770, false, "creator"]);
   assert.equal(c.shorts.length, 12, "every short option is priced too");
   assert.deepEqual(c.languages.map((l) => l.id), ["ja", "en"]);
   assert.equal(c.default_language, "ja");
@@ -123,7 +123,7 @@ test("looks: the show keeps its look through a rewrite of the series; its cast i
   const again = seriesFrom(DIRECTOR, shonen, "a courier who fights lantern spirits", first.bible)!;
   assert.deepEqual(again.bible.anime!.style, style, "a rewrite keeps the look");
   const show: any = { id: SHOW, cast: [], bible: again.bible };
-  assert.deepEqual(styleForCast(show), { style_sheet: style.sheet });
+  assert.deepEqual(styleForCast(show), { style_sheet: style.sheet, style_ref_urls: [`https://app.clone8.io/anime/style-${style.id}-ref-1.jpg`, `https://app.clone8.io/anime/style-${style.id}-ref-2.jpg`] }, "a preset look sends its own frames");
   const own: any = { id: SHOW, cast: [], bible: { anime: { style: { ...style, id: "own", refs: [{ id: "v", key: "u1/clip.mp4", kind: "video" }, { id: "p", key: "u1/look.jpg", kind: "image" }] } } } };
   assert.deepEqual(styleForCast(own), { style_sheet: style.sheet, style_ref_key: "u1/look.jpg" }, "drawn from the first picture");
   assert.deepEqual(styleForCast({ id: SHOW, cast: [], bible: null } as any), {}, "a show from before looks is drawn as before");
@@ -172,7 +172,7 @@ test("looks: a cast member is drawn in the show's look; the person's own look is
   // each anime character is two pictures: the sheet, then its lobby pose from the sheet (studio-anime-pose.ts)
   assert.equal(await run({ style_sheet: ANIME_STYLES[5].sheet, pose_n: 2, style_frame: ANIME_STYLES[5].frame }), "done");
   assert.match(submitted[0].url, /seedream\/v5\.5\/text-to-image/); assert.match(submitted[0].body.prompt, /^Character sheet in painterly watercolor animation style[\s\S]*a lean courier in a red scarf/);
-  assert.match(submitted[1].url, /seedream\/v5\.5\/edit/); assert.deepEqual(submitted[1].body.image_urls, ["https://s/u1/j/t/1.jpg"], "the pose is drawn from the sheet");
+  assert.match(submitted[1].url, /nano-banana-pro\/edit/); assert.deepEqual(submitted[1].body.image_urls, ["https://s/u1/j/t/1.jpg"], "the pose is drawn from the sheet (no look frames given here)");
   assert.match(submitted[1].body.prompt, /Full body from head to feet, crouched low on one knee[\s\S]*Plain flat light grey background/); assert.match(submitted[1].body.prompt, /painterly watercolor/);
   // then cut out of its background (polish pass, Dec 19 2026: the figures stood in dark boxes) and trimmed to the figure
   assert.match(submitted[2].url, /birefnet\/v2/); assert.equal(submitted[2].body.image_url, "https://cdn/c.jpg"); assert.equal(submitted[2].body.output_format, "png");
@@ -180,6 +180,10 @@ test("looks: a cast member is drawn in the show's look; the person's own look is
   assert.equal(await run({ style_sheet: "Character sheet drawn exactly in this look: thin pale lines", style_ref_key: "u1/look.jpg" }), "done");
   assert.match(submitted[3].url, /seedream\/v5\.5\/edit/); assert.deepEqual(submitted[3].body.image_urls, ["https://s/u1/look.jpg"]); assert.match(submitted[3].body.prompt, /only its style[\s\S]*never its people/);
   assert.equal(await run({}), "done"); assert.match(submitted[6].body.prompt, /hand-drawn 2D Japanese anime style/, "a show from before looks is drawn as before");
+  // a preset look's frames ride with the drawing: the pose is drawn in them (Dec 19 2026)
+  assert.equal(await run({ style_sheet: ANIME_STYLES[3].sheet, style_ref_urls: ["https://app/ref-1.jpg", "https://app/ref-2.jpg"] }), "done");
+  const pose = submitted.filter((x: any) => /nano-banana-pro\/edit/.test(x.url)).at(-1);
+  assert.deepEqual(pose.body.image_urls, ["https://s/u1/j/t/1.jpg", "https://app/ref-1.jpg", "https://app/ref-2.jpg"]); assert.match(pose.body.prompt, /DRAW IT EXACTLY in the drawing style[\s\S]*last 2 images/);
 });
 
 test("lobby pose: a cutout that does not come back keeps the drawing as it came; ffmpeg trims a cutout to its figure", async () => {
@@ -193,7 +197,7 @@ test("lobby pose: a cutout that does not come back keeps the drawing as it came;
     return new Response(Buffer.from("pic"), { status: 200 });
   };
   const r = await makePose(sb, { env: { FAL_KEY: "k" }, fetch: fal, sleep: async () => undefined }, { sheetUrl: "https://s/sheet.jpg", n: 0, key: "u1/poses/s/m1" });
-  assert.deepEqual(r, { key: "u1/poses/s/m1.jpg", cutout: false }); assert.deepEqual(kept, ["u1/poses/s/m1.jpg"]);
+  assert.deepEqual(r, { key: "u1/poses/s/m1.jpg", cutout: false, drawn: "nano" }); assert.deepEqual(kept, ["u1/poses/s/m1.jpg"]);
   assert.equal(await trimToFigure(Buffer.from("not a png")), null, "a file ffmpeg cannot read is used untrimmed");
 });
 
@@ -232,7 +236,7 @@ test("named characters: a heads-up before the price; then drawn on the engine th
   assert.equal(q.options.cartoon_cast.fan, "Grinch"); assert.equal(q.options.usd, FAN_CHARACTER_USD); assert.ok(q.credits > 8, `${q.credits} credits: the dearer engine, twice`);
   const original: any = async () => new Response(JSON.stringify({ model: "m", stop_reason: "end_turn", content: [{ type: "text", text: '{"character": null}' }], usage: {} }), { status: 200 });
   const plain: any = await quoteAnimeCast(sb, "u1", { show_id: SHOW, name: "Grumble", describe: "a shaggy frost-blue mountain hermit with a lantern" }, PLANS, { admin: true, env: FAN, deps: { fetch: original } });
-  assert.equal(plain.options.cartoon_cast.fan, undefined); assert.equal(plain.credits, 8);
+  assert.equal(plain.options.cartoon_cast.fan, undefined); assert.equal(plain.credits, 23);
   // the job: sheet and pose on Seedream 5.0 Pro (Higgsfield), plain prompts with the real name
   const posted: Array<{ url: string; body: any }> = [];
   const fx: any = async (url: string, init: any) => {

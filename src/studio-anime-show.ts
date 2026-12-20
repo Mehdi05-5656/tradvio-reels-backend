@@ -22,7 +22,7 @@ import { ANIME_EPISODE_MINUTES, ANIME_GENRES, ANIME_LANGUAGES, ANIME_RATING, ani
 import { CHARACTER_USD, ShortsError, askModel, type BibleCharacter, type ShortsDeps, type ShowBible } from "./studio-shorts.js";
 import { creditValueFloor, creditsForCost, type PlanLike } from "./studio-pricing.js";
 import type { PlanId } from "./studio.js";
-import { animeStyleOf, learnOwnStyle, presetStyle, stylesForPage, type ShowStyle } from "./studio-anime-styles.js";
+import { animeStyleOf, learnOwnStyle, presetStyle, stylesForPage, type ShowStyle, lookRefUrls } from "./studio-anime-styles.js";
 import { recordCost } from "./studio-costs.js";
 import { CUTOUT_USD, POSE_USD } from "./studio-anime-pose.js";
 import { FAN_CHARACTER_USD, FAN_STORY_RULE, animeFanOn, inspiredVersion, knownCharacter } from "./studio-anime-fan.js";
@@ -155,10 +155,11 @@ export async function quoteAnimeCast(sb: SupabaseClient, u: string, raw: any, pl
 
 /** How a show's characters are drawn: its look's sheet wording, and for the person's own look the first of their
  *  pictures as the style reference (Dec 19 2026). Shows made before looks existed are drawn as before. */
-export function styleForCast(show: Show): { style_sheet?: string; style_ref_key?: string } {
+export function styleForCast(show: Show): { style_sheet?: string; style_ref_key?: string; style_ref_urls?: string[] } {
   const st = (show.bible as AnimeBible | null)?.anime?.style; if (!st) return {};
   const ref = st.id === "own" ? (st.refs ?? []).find((r) => r.kind === "image")?.key : undefined;
-  return { style_sheet: st.sheet, ...(ref ? { style_ref_key: ref } : {}) };
+  const urls = st.id !== "own" ? lookRefUrls(st.id) : [];
+  return { style_sheet: st.sheet, ...(ref ? { style_ref_key: ref } : {}), ...(urls.length ? { style_ref_urls: urls } : {}) };
 }
 
 /** The voice writer for an Anime show: its genre's wording, never "an animated comedy". */

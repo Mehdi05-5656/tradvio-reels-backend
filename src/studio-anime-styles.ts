@@ -49,6 +49,14 @@ export const ANIME_STYLES: AnimeStyle[] = [
     frame: "a frame from a 1990s TV anime: hand-painted cels, soft VHS magenta, orange and teal palette, film grain, sunset light" },
 ];
 export const OWN_STYLE = { id: "own" as const, jp: "自分のスタイル", name: "Your own look" };
+/** A preset look's own frames (two stills of its tile, Kling's own rendering of the look; served by the app): the film's
+ *  openings and the lobby poses are drawn in them (Dec 19 2026: Kling keeps the look of the picture it starts on, and
+ *  only a painter shown the look's frames draws in it). */
+export function lookRefUrls(id: string, env: Record<string, string | undefined> = process.env): string[] {
+  if (!ANIME_STYLES.some((x) => x.id === id)) return [];
+  const app = String(env.STUDIO_APP_URL || "https://app.clone8.io").replace(/\/+$/, "");
+  return [1, 2].map((n) => `${app}/anime/style-${id}-ref-${n}.jpg`);
+}
 export const OWN_REFS_MAX = 4;
 export const animeStyleOf = (id: unknown): AnimeStyle | null => ANIME_STYLES.find((s) => s.id === id) ?? null;
 

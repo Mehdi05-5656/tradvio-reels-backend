@@ -659,9 +659,10 @@ export async function runCastJob(sb: SupabaseClient, deps: CastDeps, job: any, h
     if (c.studio === "anime") {
       try { const { makePose, bookPose } = await import("./studio-anime-pose.js"), s = await sb.storage.from("studio-outputs").createSignedUrl(key, 3600);
         if (s.data?.signedUrl) {
-          const made = await makePose(sb, { env, fetch: fx, sleep, now, ...((deps as any).trim ? { trim: (deps as any).trim } : {}), ...(fanDraw ? { draw: (prompt: string, sheetUrl: string) => fanDraw.higgsPicture({ env, fetch: fx, sleep }, { prompt: `${String(c.fan)}. ${prompt}`, image: sheetUrl, aspect: "2:3" }) } : {}) }, { sheetUrl: s.data.signedUrl, n: Number(c.pose_n) || 0, frame: typeof c.style_frame === "string" ? c.style_frame : undefined, key: `${job.user_id}/${job.id}/${job.lease_token}/2`, request: p.pose_request ?? null, onRequest: async (pq) => { await h.renew({ pose_request: pq }); } });
+          const made = await makePose(sb, { env, fetch: fx, sleep, now, ...((deps as any).trim ? { trim: (deps as any).trim } : {}), ...(fanDraw ? { draw: (prompt: string, sheetUrl: string) => fanDraw.higgsPicture({ env, fetch: fx, sleep }, { prompt: `${String(c.fan)}. ${prompt}`, image: sheetUrl, aspect: "2:3" }) } : {}) }, { sheetUrl: s.data.signedUrl, n: Number(c.pose_n) || 0, frame: typeof c.style_frame === "string" ? c.style_frame : undefined, key: `${job.user_id}/${job.id}/${job.lease_token}/2`, request: p.pose_request ?? null, onRequest: async (pq) => { await h.renew({ pose_request: pq }); },
+            styleUrls: await poseStyleUrls(sb, c), ...(fanDraw ? { who: String(c.fan) } : {}) });
           const poseKey = made.key;
-          bookPose({ job_id: job.id, user_id: job.user_id, ref: `fal:${(job.progress?.pose_request ?? p.pose_request)?.request_id ?? ""}`, note: `SEKAI lobby pose: ${c.name}`, cutout: made.cutout, ...(fanDraw ? { usd: fanDraw.FAN_PICTURE_USD, product: fanDraw.FAN_EDIT_ENDPOINT, provider: "higgsfield" } : {}) });
+          bookPose({ job_id: job.id, user_id: job.user_id, ref: `fal:${(job.progress?.pose_request ?? p.pose_request)?.request_id ?? ""}`, note: `SEKAI lobby pose: ${c.name}`, cutout: made.cutout, ...(made.drawn === "other" && fanDraw ? { usd: fanDraw.FAN_PICTURE_USD, product: fanDraw.FAN_EDIT_ENDPOINT, provider: "higgsfield" } : {}) });
           outputs.push({ index: 2, key: poseKey, poster_key: poseKey, kind: "image", pose: true, tool: "instrument", endpoint: CAST_ENDPOINT, title: `${c.name} (pose)`, show_id: c.show_id }); } }
       catch (e: any) { log(`[cartoon] pose not made ${JSON.stringify({ job: job.id, error: String(e?.message ?? e).slice(0, 160) })}`); } }
     // a named character's own moves, from its article (studio-anime-fan.ts canonCard): kept on the drawing's output and
@@ -682,6 +683,14 @@ export async function runCastJob(sb: SupabaseClient, deps: CastDeps, job: any, h
     log(`[cartoon] cast failed ${JSON.stringify({ job: job.id, code, error: String(e?.message ?? e).slice(0, 300) })}`);
     return h.fail(code, retry, e);
   }
+}
+
+/** The look's own frames for a SEKAI lobby pose (Dec 19 2026): a preset look's public stills, or the person's own
+ *  reference picture signed for an hour. None when the show has no look. */
+async function poseStyleUrls(sb: SupabaseClient, c: any): Promise<string[]> {
+  if (Array.isArray(c?.style_ref_urls)) return c.style_ref_urls.filter((u: unknown) => typeof u === "string" && /^https:\/\//.test(u)).slice(0, 2);
+  if (typeof c?.style_ref_key === "string" && c.style_ref_key) { const g = await sb.storage.from("studio-uploads").createSignedUrl(c.style_ref_key, 3600); return g.data?.signedUrl ? [g.data.signedUrl] : []; }
+  return [];
 }
 
 // ---------------------------------------------------------------------------------------------------

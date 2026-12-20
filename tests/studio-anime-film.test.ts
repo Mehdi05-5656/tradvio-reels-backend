@@ -83,7 +83,7 @@ test("writer: a short is allowed on Starter; an episode is not; nothing is asked
   const ep = await writeEpisode(sb, d, "u1", show, "starter", { kind: "short", seconds: 15, mode: "acted", language: "ja" }, 0.01609);
   assert.equal(calls[0].model, "openai/gpt-6.3-astra", "the director is Astra");
   assert.match(calls[0].messages[1].content, /Write a short/);
-  assert.deepEqual([inserted[0].kind, inserted[0].seconds, inserted[0].aspect, inserted[0].language, inserted[0].minutes, ep.credits_quoted], ["short", 15, "9:16", "ja", null, 297]);
+  assert.deepEqual([inserted[0].kind, inserted[0].seconds, inserted[0].aspect, inserted[0].language, inserted[0].minutes, ep.credits_quoted], ["short", 15, "9:16", "ja", null, 326]);
 });
 
 test("storyboard: change a shot's action, narration or line, take shots out; screened; what is said must fit the shot", () => {
@@ -241,7 +241,7 @@ test("order: a film with someone else's character gets the heads-up first; a ref
     assert.match((q2.options.anime_episode as any).cast.find((c: any) => c.id === "m1").canon, /Rasengan: a blue sphere/);
     delete (show.cast[0] as any).canon; show.cast[0].fan = before;
     const normal = await quoteAnimeEpisode(db({ episode: row() }).sb, "u1", { show_id: SHOW, episode_id: EP }, PLANS as any, { admin: true, env: ENV, plan: "starter" });
-    assert.ok(q.credits > normal.credits, `${q.credits} credits with a named character, ${normal.credits} without`); show.cast[0].fan = "Naruto";
+    assert.equal(q.credits, normal.credits, "every film's pictures are on Nano Banana Pro now: a named character costs no more to film"); show.cast[0].fan = "Naruto";
     const films = await filmsOf(db({ episode: row(), jobs: [{ id: "j1", status: "failed", error_code: "anime_engine_refused", options: { anime_episode: { show_id: SHOW, episode_id: EP } }, outputs: [] }] }).sb, "u1", show);
     assert.match(films[0].job.error, /refused a character that belongs to someone else/); assert.deepEqual(films[0].job.refused, [{ id: "m1", name: "Sora Ito", fan: "Naruto" }]);
   } finally { show.cast[0].fan = before; }

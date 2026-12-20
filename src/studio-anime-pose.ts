@@ -13,8 +13,10 @@ import { recordCost } from "./studio-costs.js";
 
 type Env = Record<string, string | undefined>;
 type Fetch = typeof fetch;
-export const POSE_ENDPOINT = "bytedance/seedream/v5.5/edit";
-export const POSE_USD = 0.03;
+/** Nano Banana Pro (owner, Dec 19 2026: the lobby drawn in the show's look, "Pose only, 23 credits"): it draws in the
+ *  look's own frames; Seedream 5.5 did not. */
+export const POSE_ENDPOINT = "fal-ai/nano-banana-pro/edit";
+export const POSE_USD = 0.15;
 /** The pose cut out of its background (Dec 19 2026, polish pass: the drawings come back on near-black, not black, so each
  *  stood in a dark box on the stage). BiRefNet v2 on fal, about $0.000575 per compute second, about 2 s a picture. */
 export const CUTOUT_ENDPOINT = "fal-ai/birefnet/v2";
@@ -31,10 +33,11 @@ export const POSES = [
   "back to back stance, glancing to the side, calm and guarded",
 ];
 export const poseOf = (n: number) => POSES[((n % POSES.length) + POSES.length) % POSES.length];
-export function posePrompt(n: number, frame?: string): string {
+export function posePrompt(n: number, frame?: string, styleRefs = 0): string {
+  if (styleRefs) return `The same character as in image 1, exactly: the same face, hair, outfit and colours. DRAW IT EXACTLY in the drawing style, line work, colour palette, light and shading of the last ${styleRefs === 1 ? 'image' : `${styleRefs} images`} (frames of this show's look${frame ? `: ${frame}` : ''}); copy nothing else from ${styleRefs === 1 ? 'it' : 'them'}. Full body from head to feet, ${poseOf(n)}. Plain flat light grey background with no shadow and no floor line, nothing else in the picture, no text.`;
   return `The same character as in the image, exactly: the same face, hair, outfit, colours and drawing style${frame ? ` (${frame})` : ""}. Full body from head to feet, ${poseOf(n)}. Plain flat light grey background with no shadow and no floor line, nothing else in the picture (it is cut out afterwards). Portrait 2:3. One character only. No text, no logos.`;
 }
-export const poseBody = (prompt: string, sheetUrl: string) => ({ prompt, image_urls: [sheetUrl], image_size: { width: 1024, height: 1536 }, num_images: 1, output_format: "jpeg", enable_safety_checker: true, sync_mode: false });
+export const poseBody = (prompt: string, sheetUrl: string, styleUrls: string[] = []) => ({ prompt, image_urls: [sheetUrl, ...styleUrls.slice(0, 2)], aspect_ratio: "2:3", resolution: "2K", num_images: 1, output_format: "jpeg" });
 
 /** The figure trimmed to itself (a little room around it), so every character stands the same way in the lobby: feet on
  *  the floor, the head near the top. Null when ffmpeg cannot do it (the untrimmed cutout is used then). */
@@ -54,22 +57,29 @@ export async function trimToFigure(png: Buffer, ffmpeg = process.env.FFMPEG_PATH
  *  background and trims it to the figure, and keeps it at `key` + ".png" in studio-outputs (".jpg", the drawing as it
  *  came, when the cutout does not come back). Returns the key kept and what the cutout cost. */
 export async function makePose(sb: SupabaseClient, d: { env: Env; fetch?: Fetch; sleep?: (ms: number) => Promise<void>; now?: () => number; trim?: (png: Buffer) => Promise<Buffer | null>;
-  /** someone else's character: the pose drawn by this instead (the engine that accepts it; studio-anime-fan.ts) */ draw?: (prompt: string, sheetUrl: string) => Promise<Buffer> }, o: { sheetUrl: string; n: number; frame?: string; key: string; request?: any; onRequest?: (q: any) => Promise<void> }): Promise<{ key: string; cutout: boolean }> {
+  /** someone else's character: the pose drawn by this instead (the engine that accepts it; studio-anime-fan.ts) */ draw?: (prompt: string, sheetUrl: string) => Promise<Buffer> }, o: { sheetUrl: string; n: number; frame?: string; key: string; request?: any; onRequest?: (q: any) => Promise<void>;
+  /** the look's own frames (studio-anime-styles.ts lookRefUrls, or the person's own reference) */ styleUrls?: string[];
+  /** someone else's character: its name leads the request (plain, never disguised) */ who?: string }): Promise<{ key: string; cutout: boolean; drawn: "nano" | "other" }> {
   const fx = d.fetch ?? fetch, sleep = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))), now = d.now ?? Date.now;
   const wait = async (q: any) => { const t0 = now(); for (;;) { if (now() - t0 > 5 * 60_000) throw new Error("pose timeout"); const r = await falPoll(fx, d.env, q); if (r.state === "done") return r.result; await sleep(2500); } };
   const base = o.key.replace(/\.(jpe?g|png)$/i, "");
-  let url: string;
-  if (d.draw) {
-    // drawn elsewhere: kept as it came first (the fallback), and handed to the cutout by a signed link
-    const drawn = await d.draw(posePrompt(o.n, o.frame), o.sheetUrl);
-    const up = await sb.storage.from("studio-outputs").upload(`${base}.jpg`, drawn, { contentType: "image/jpeg", upsert: true }); if (up.error) throw up.error;
-    const sg = await sb.storage.from("studio-outputs").createSignedUrl(`${base}.jpg`, 3600); if (!sg.data?.signedUrl) return { key: `${base}.jpg`, cutout: false };
-    url = sg.data.signedUrl;
-  } else {
+  let url: string; const by: { drawn: "nano" | "other" } = { drawn: "nano" };
+  const styleUrls = (o.styleUrls ?? []).slice(0, 2), prompt = `${o.who ? `${o.who}. ` : ""}${posePrompt(o.n, o.frame, styleUrls.length)}`;
+  const viaOther = async () => {
+    // drawn elsewhere (a named character Nano refused: the engine that accepts it): kept as it came first (the fallback)
+    const pic = await d.draw!(posePrompt(o.n, o.frame), o.sheetUrl); by.drawn = "other";
+    const up = await sb.storage.from("studio-outputs").upload(`${base}.jpg`, pic, { contentType: "image/jpeg", upsert: true }); if (up.error) throw up.error;
+    const sg = await sb.storage.from("studio-outputs").createSignedUrl(`${base}.jpg`, 3600); return sg.data?.signedUrl ?? null;
+  };
+  try {
     let q = o.request ?? null;
-    if (!q) { q = await falSubmit(fx, d.env, POSE_ENDPOINT, poseBody(posePrompt(o.n, o.frame), o.sheetUrl)); await o.onRequest?.(q); }
+    if (!q) { q = await falSubmit(fx, d.env, POSE_ENDPOINT, poseBody(prompt, o.sheetUrl, styleUrls)); await o.onRequest?.(q); }
     const got = (await wait(q))?.images?.[0]?.url; if (!got) throw new Error("no pose came back");
     url = got;
+  } catch (e) {
+    if (!d.draw) throw e;
+    const u = await viaOther(); if (!u) return { key: `${base}.jpg`, cutout: false, drawn: by.drawn };
+    url = u;
   }
   try {
     const c = await falSubmit(fx, d.env, CUTOUT_ENDPOINT, { image_url: url, model: "General Use (Heavy)", operating_resolution: "1024x1024", output_format: "png" });
@@ -78,13 +88,13 @@ export async function makePose(sb: SupabaseClient, d: { env: Env; fetch?: Fetch;
     const png = Buffer.from(await r.arrayBuffer()), trimmed = (await (d.trim ?? ((b: Buffer) => trimToFigure(b)))(png)) ?? png;
     const up = await sb.storage.from("studio-outputs").upload(`${base}.png`, trimmed, { contentType: "image/png", upsert: true });
     if (up.error) throw up.error;
-    return { key: `${base}.png`, cutout: true };
+    return { key: `${base}.png`, cutout: true, drawn: by.drawn };
   } catch {
-    if (d.draw) return { key: `${base}.jpg`, cutout: false };
+    if (by.drawn === "other") return { key: `${base}.jpg`, cutout: false, drawn: by.drawn };
     const img = await fx(url); if (!img.ok) throw new Error(`pose download ${img.status}`);
     const up = await sb.storage.from("studio-outputs").upload(`${base}.jpg`, Buffer.from(await img.arrayBuffer()), { contentType: "image/jpeg", upsert: true });
     if (up.error) throw up.error;
-    return { key: `${base}.jpg`, cutout: false };
+    return { key: `${base}.jpg`, cutout: false, drawn: by.drawn };
   }
 }
 export const bookPose = (o: { job_id?: string | null; user_id: string; ref: string; note: string; cutout?: boolean; usd?: number; product?: string; provider?: string }) => {

@@ -74,7 +74,8 @@ export const FAN_EDIT_ENDPOINT = "/bytedance/seedream/v5.0/pro/edit";
 /** Seedream 5.0 Pro at 1k on Higgsfield (list, studio-instruments.ts). */
 export const FAN_PICTURE_USD = 0.054;
 /** A named character: its sheet and its lobby pose on Seedream 5.0 Pro, the cutout, the name check. */
-export const FAN_CHARACTER_USD = FAN_PICTURE_USD * 2 + 0.002 + 0.003;
+/** (Dec 19 2026: the pose on Nano Banana Pro in the show's look, $0.15; the sheet stays on Seedream 5.0 Pro.) */
+export const FAN_CHARACTER_USD = FAN_PICTURE_USD + 0.15 + 0.002 + 0.003;
 type Fetch = typeof fetch;
 const hfAuth = (k: string) => (k.includes(":") ? `Key ${k}` : `Bearer ${k}`);
 /** One picture from Higgsfield (text, or an edit of `image`), downloaded; throws "fan_refused" when the host refuses. */

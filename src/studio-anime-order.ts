@@ -13,6 +13,7 @@ import { fillParts, seriesOf } from "./studio-anime-show.js";
 import { filmCredits, type AnimeOutline, type EpisodeRow } from "./studio-anime-episode.js";
 import { canonText } from "./studio-anime-fan.js";
 import { ShortsError } from "./studio-shorts.js";
+import { lookRefUrls } from "./studio-anime-styles.js";
 import { creditValueFloor, type PlanLike } from "./studio-pricing.js";
 import type { PlanId } from "./studio.js";
 
@@ -95,7 +96,7 @@ export async function filmInput(sb: SupabaseClient, u: string, show: Show, ep: E
   const places = s.places.filter((p) => placeIds.has(p.id)).map((p) => { const look = lookOf(p.id); return { id: p.id, name: p.name, describe: p.describe, layout: p.layout, ...((p as any).set ? { set: (p as any).set } : {}), ...(look ? { look_key: look.key, ...(look.set ? { look_set: true } : {}) } : {}) }; });
   const kind = kindOf(ep);
   // the show's look (Dec 19 2026): its description for every generation, and the person's own files when it is theirs
-  const st = s.style, look = st ? { style_id: st.id, style_name: st.name, style_bible: st.bible, ...(st.id === "own" && st.refs?.length ? { style_ref_keys: st.refs.map((r) => r.key) } : {}) } : {};
+  const st = s.style, look = st ? { style_id: st.id, style_name: st.name, style_bible: st.bible, ...(st.id === "own" && st.refs?.length ? { style_ref_keys: st.refs.map((r) => r.key) } : {}), ...(st.id !== "own" && lookRefUrls(st.id).length ? { style_ref_urls: lookRefUrls(st.id) } : {}) } : {};
   return { ...look, show_id: show.id, episode_id: ep.id, number: ep.number, title: ep.title, genre: genre.name, genre_id: genre.id, mode: ep.mode, tier: ep.tier,
     shape: (ep.aspect ?? (kind === "short" ? "9:16" : "16:9")) as "16:9" | "9:16", language: ep.language === "en" ? "en" : "ja", kind, seconds: Number(ep.seconds ?? outline.seconds),
     cast, places, scenes: outline.scenes, narrator, props: outline.props ?? [] };

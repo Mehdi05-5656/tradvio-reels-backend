@@ -128,7 +128,7 @@ export const ANIME_RATES = {
   /** Kling 4.5 Preview finalize-draft at 1080p, per second */ finalize: 0.197,
   /** ByteDance video upscaler, per second (fal) */ upscale: 0.0072,
   /** draft seconds made per second kept: one retake when the drift check fails (re-film 2: 1.16 without the test take) */ retake: 1.3,
-  /** Seedream 5.5 picture (fal, flat): start pictures and place looks */ picture: 0.03,
+  /** a film's pictures: Nano Banana Pro (fal, 2K) since Dec 19 2026 (the look's own frames; was Seedream 5.5 $0.03) */ picture: 0.15,
   /** seconds of film one start picture covers (a take is 4-8 s) */ take_seconds: 6,
   /** the vision check of a start picture (gemini-4-hydrogen, measured ~$0.01) */ picture_check: 0.012,
   /** the drift check of a take's frames, per second of film (measured ~$0.06 a call of 12 frames at 1 a second) */ drift_check: 0.006,
@@ -141,7 +141,9 @@ export const ANIME_RATES = {
 /** A film with named characters (studio-anime-fan.ts; the kage-motion worker's anime-fan.ts, 0d11948): filmed on Kling
  *  like every SEKAI film (a refused take is sent again, refusals cost nothing), its key frames painted on Nano Banana Pro
  *  ($0.15 a picture; the owner's pick, Dec 19 2026). Everything else is priced as any film. */
-export const ANIME_FAN_RATES = { ...ANIME_RATES, picture: 0.15 };
+export const ANIME_FAN_RATES = { ...ANIME_RATES };
+/** The Seedream 5.5 opening the short formula's `opening` was measured with; a dearer painter scales it. */
+export const OPENING_BASE_USD = 0.03;
 /** Our cost of one finished minute. */
 export function animeMinuteUsd(mode: AnimeMode, tier: AnimeTier, motion = ANIME_MOTION_PER_MIN[mode], rates: typeof ANIME_RATES = ANIME_RATES): number {
   const r = rates;
@@ -170,7 +172,7 @@ export const ANIME_ONER_RATES = {
 export function animeOnerUsd(tier: AnimeTier, seconds: number, rates: typeof ANIME_RATES = ANIME_RATES): number {
   const r = ANIME_ONER_RATES, a = rates, drafted = seconds * r.draft_per_second, runs = Math.max(1, Math.ceil(seconds / r.run_seconds));
   // (the opening picture at its painter's price: Nano Banana Pro for named characters, Seedream 5.5 otherwise)
-  return drafted * r.takes * a.draft + runs * (r.takes * r.take_checks + r.opening * (a.picture / ANIME_RATES.picture)) + r.film + (seconds / 60) * a.music + drafted * (tier === "best" ? a.finalize : a.upscale);
+  return drafted * r.takes * a.draft + runs * (r.takes * r.take_checks + r.opening * (a.picture / OPENING_BASE_USD)) + r.film + (seconds / 60) * a.music + drafted * (tier === "best" ? a.finalize : a.upscale);
 }
 /** A short (9:16, 15/30/60 s): the same method for its seconds, plus its own writing and a minimum of one look and one
  *  voice design (a short is often a show's first film). Priced on whichever of the two methods costs us more (the
