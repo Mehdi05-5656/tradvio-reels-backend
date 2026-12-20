@@ -2,13 +2,13 @@
 // I watched on TikTok and say use the reference, and it'll automatically follow the style and everything with the
 // characters fighting, and make the script for it according to the reference").
 // The clip is watched ONCE by Gemini (the writer's own model, through our fal account's OpenRouter route): a small copy
-// (480p, made here with ffmpeg; Google blocks the large originals, measured Dec 20 2026: 105 MB refused, 14 MB read) goes
-// inline, and the read comes back as timed shots (what happens, the camera, the effects, the sound), the world, the
+// (480p, made here with ffmpeg from a signed link; 14 MB and 5.6 MB copies were read, Dec 20 2026; a whole phone clip of
+// 100 MB+ cannot go inline in a request) goes inline, and the read comes back as timed shots (what happens, the camera, the effects, the sound), the world, the
 // drawing style and the ROLES (what each person does, never what they look like). The read is kept on the upload
 // (probe.animeref), so the next storyboard from the same clip costs nothing.
 // What is copied: the look, the moves, the camera, the timing, the place. What is NOT: the clip's characters (names or
 // designs). The person's characters play the roles; with none, the writer invents new ones.
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -17,7 +17,8 @@ import { probeSeconds } from "./studio-recast.js";
 import { recordCost } from "./studio-costs.js";
 import { ShortsError, type ShortsDeps } from "./studio-shorts.js";
 
-export const ANIME_REF_LIMITS = { max_seconds: 180, inline_bytes: 16_000_000, shots: 60, field: 500, style: 1400 } as const;
+// (the clip is read by ffmpeg from a signed link, never held whole in the web service's memory; a picture is downloaded)
+export const ANIME_REF_LIMITS = { max_seconds: 180, inline_bytes: 16_000_000, video_bytes: 500_000_000, image_bytes: 20_000_000, shots: 60, field: 500, style: 1400 } as const;
 export const ANIME_REF_MODEL = "google/gemini-4-hydrogen";
 const OPENROUTER = "https://fal.run/openrouter/router/openai/v1/chat/completions";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -98,7 +99,7 @@ async function lightCopy(file: string, out: string, seconds: number) {
 export async function readAnimeReference(sb: SupabaseClient, d: AnimeRefDeps, u: string, assetId: unknown): Promise<AnimeReference & { asset_id: string }> {
   const id = String(assetId ?? "");
   if (!UUID_RE.test(id)) throw new ShortsError("anime_reference", "That reference is not in your library.", 400);
-  const a = await sb.from("studio_assets").select("id,kind,object_key,status,probe").eq("id", id).eq("user_id", u).maybeSingle();
+  const a = await sb.from("studio_assets").select("id,kind,object_key,status,probe,bytes").eq("id", id).eq("user_id", u).maybeSingle();
   if (a.error) throw a.error;
   const row: any = a.data;
   if (!row || row.status !== "ready" || !["video", "image"].includes(row.kind)) throw new ShortsError("anime_reference", "That reference is not ready yet. Wait for it to finish uploading.", 409);
@@ -106,15 +107,19 @@ export async function readAnimeReference(sb: SupabaseClient, d: AnimeRefDeps, u:
   const env = d.env ?? process.env, key = String(env.FAL_KEY ?? "").trim();
   if (!key) throw new ShortsError("anime_not_set_up", "Reading a reference is not set up yet.", 503);
   const kind: "video" | "image" = row.kind === "video" ? "video" : "image";
-  const dl = await sb.storage.from("studio-uploads").download(row.object_key);
-  if (dl.error || !dl.data) throw new ShortsError("anime_reference", "That reference could not be read. Try another file.", 422);
-  const bytes = Buffer.from(await dl.data.arrayBuffer());
+  const size = Number(row.bytes) || 0;
+  if (kind === "video" && size > ANIME_REF_LIMITS.video_bytes) throw new ShortsError("anime_reference", "That clip is too big to read (over 500 MB). Use a shorter part of it, or a phone-size copy.", 422);
+  if (kind === "image" && size > ANIME_REF_LIMITS.image_bytes) throw new ShortsError("anime_reference", "That picture is too big to read (over 20 MB). Try a smaller copy.", 422);
   let part: any, seconds: number | null = null;
-  if (kind === "image") part = { type: "image_url", image_url: { url: `data:${/\.png$/i.test(row.object_key) ? "image/png" : /\.webp$/i.test(row.object_key) ? "image/webp" : "image/jpeg"};base64,${bytes.toString("base64")}` } };
+  if (kind === "image") { const dl = await sb.storage.from("studio-uploads").download(row.object_key);
+    if (dl.error || !dl.data) throw new ShortsError("anime_reference", "That reference could not be read. Try another file.", 422);
+    const bytes = Buffer.from(await dl.data.arrayBuffer()); part = { type: "image_url", image_url: { url: `data:${/\.png$/i.test(row.object_key) ? "image/png" : /\.webp$/i.test(row.object_key) ? "image/webp" : "image/jpeg"};base64,${bytes.toString("base64")}` } }; }
   else {
     const dir = await mkdtemp(join(tmpdir(), "c8-animeref-"));
     try {
-      const f = join(dir, "ref"), small = join(dir, "small.mp4"); await writeFile(f, bytes);
+      const link = await sb.storage.from("studio-uploads").createSignedUrl(row.object_key, 900);
+      const f = link.data?.signedUrl; if (link.error || !f) throw new ShortsError("anime_reference", "That reference could not be read. Try another file.", 422);
+      const small = join(dir, "small.mp4");
       seconds = r1((await (d.probe ?? probeSeconds)(f).catch(() => 0)) || 0);
       if (!(seconds > 0.5)) throw new ShortsError("anime_reference", "That video could not be read. Try an MP4 or MOV.", 422);
       if (seconds > ANIME_REF_LIMITS.max_seconds) throw new ShortsError("anime_reference", `That clip is ${Math.round(seconds)} seconds. Use one of up to ${ANIME_REF_LIMITS.max_seconds / 60} minutes, or the part you want.`, 422);

@@ -10,18 +10,20 @@ const ANSWER = { story: "the challenger punches the calm one, who flicks him thr
   shots: [{ from: 0, to: 2, camera: "static close-up", what: "a fist on a cheek", effects: "smoke", sound: "thud" }, { from: 2, to: 6.04, camera: "whip-pan", what: "a flick sends the challenger through a mesa", effects: "shockwave", sound: "boom" }] };
 const db = (row: any) => { const updates: any[] = []; const sb: any = {
   from: () => { const q: any = { select: () => q, eq: () => q, maybeSingle: async () => ({ data: row, error: null }), update: (v: any) => { updates.push(v); row.probe = v.probe; return { eq: () => ({ eq: async () => ({ error: null }) }) }; } }; return q; },
-  storage: { from: () => ({ download: async () => ({ data: new Blob([Buffer.from("video-bytes")]), error: null }) }) } }; return { sb, updates }; };
+  storage: { from: () => ({ download: async () => { throw new Error("a clip is never downloaded whole"); }, createSignedUrl: async (k: string) => ({ data: { signedUrl: `https://store/${k}?sig` }, error: null }) }) } }; return { sb, updates }; };
 
 test("a clip is watched from a small inline copy, its read kept on the upload, and a second plan reads nothing", async () => {
   const row: any = { id: ID, kind: "video", object_key: "u1/clip.mp4", status: "ready", probe: { poster_key: "p.jpg" } };
   const { sb, updates } = db(row); const sent: any[] = [];
-  const d: any = { env: { FAL_KEY: "k" }, log: () => undefined, probe: async () => 59.6, light: async (_f: string, out: string) => { await writeFile(out, Buffer.from("small-copy")); },
+  const read: string[] = [];
+  const d: any = { env: { FAL_KEY: "k" }, log: () => undefined, probe: async (f: string) => { read.push(f); return 59.6; }, light: async (f: string, out: string) => { read.push(f); await writeFile(out, Buffer.from("small-copy")); },
     fetch: async (_u: string, init: any) => { sent.push(JSON.parse(init.body)); return new Response(JSON.stringify({ usage: { cost: 0.05, prompt_tokens: 6000, completion_tokens: 900 }, choices: [{ message: { content: JSON.stringify(ANSWER) } }] }), { status: 200 }); } };
   const r = await readAnimeReference(sb, d, "u1", ID);
   assert.equal(sent.length, 1); assert.equal(sent[0].model, "google/gemini-4-hydrogen");
   const part = sent[0].messages[0].content[1]; assert.equal(part.type, "video_url"); assert.equal(part.video_url.url, `data:video/mp4;base64,${Buffer.from("small-copy").toString("base64")}`, "the small copy, inline");
   assert.match(sent[0].messages[0].content[0].text, /Watch this 59\.6 s anime clip[\s\S]*never a person's hair, face, clothes or anything worn[\s\S]*In `avoid`, list ONLY their most recognisable visible traits[\s\S]*Never write the name of any character/);
   assert.deepEqual([r.seconds, r.shots.length, r.shots[1].to, r.roles[0].role], [59.6, 2, 6, "the challenger"]);
+  assert.deepEqual(read, ["https://store/u1/clip.mp4?sig", "https://store/u1/clip.mp4?sig"], "ffmpeg reads the clip from a signed link");
   assert.equal(updates.length, 1); assert.equal(updates[0].probe.poster_key, "p.jpg", "the upload's own probe kept"); assert.equal(updates[0].probe.animeref.v, 1);
   await readAnimeReference(sb, d, "u1", ID); assert.equal(sent.length, 1, "the kept read is used");
 });
@@ -30,6 +32,7 @@ test("a clip that cannot be used is refused with a plain reason before anything 
   const d: any = { env: { FAL_KEY: "k" }, log: () => undefined, probe: async () => 400, light: async () => undefined, fetch: async () => { throw new Error("asked"); } };
   await assert.rejects(readAnimeReference(db({ id: ID, kind: "video", object_key: "k.mp4", status: "ready", probe: {} }).sb, d, "u1", ID), /That clip is 400 seconds/);
   await assert.rejects(readAnimeReference(db({ id: ID, kind: "video", object_key: "k.mp4", status: "uploading" }).sb, d, "u1", ID), /not ready yet/);
+  await assert.rejects(readAnimeReference(db({ id: ID, kind: "video", object_key: "k.mp4", status: "ready", probe: {}, bytes: 900_000_000 }).sb, d, "u1", ID), /too big to read \(over 500 MB\)/);
   await assert.rejects(readAnimeReference(db(null).sb, d, "u1", "nope"), /not in your library/);
 });
 
