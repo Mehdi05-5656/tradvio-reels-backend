@@ -105,12 +105,14 @@ export const SCREENPLAY_WRITER = (o: { seconds: number; shape: AnimeShape; mode:
 };
 
 /** What the writer is told about the film: who is in it (ids, looks; names for the writer only), the world, the ask. */
-export function screenplayAsk(o: { cast: ScreenplayCastIn[]; series?: string | null; note?: string; script?: string; past?: string[]; seconds: number }): string {
+/** `only`: the person tagged who is in the film (owner, Dec 20 2026: "will it know to ONLY use the ones I connected"):
+ *  the characters not tagged never reach the writer, and it adds no one else unless what they ask for needs it. */
+export function screenplayAsk(o: { cast: ScreenplayCastIn[]; series?: string | null; note?: string; script?: string; past?: string[]; seconds: number; only?: boolean }): string {
   const who = o.cast.map((c) => c.fan
     ? `- id ${c.id}: a FAMOUS character (for you only, never written anywhere: ${c.fan}). Give them a one-line plain look. What they can do, by how it looks (write only the looks, never these names): ${canonText(c.canon)}`
     : `- id ${c.id}: an ORIGINAL character (their name, for you only, never written: ${c.name}). Their look: ${c.describe}.${c.personality ? ` How they act: ${c.personality}.` : ""}`);
   return [o.series ? `The world of the show: ${o.series}` : null,
-    who.length ? `The characters (use exactly these ids):\n${who.join("\n")}` : "No characters are given: invent the ones the film needs as extras (x1, x2...), each with full design notes.",
+    who.length ? `The characters (use exactly these ids):\n${who.join("\n")}${o.only ? `\nThe person chose ${who.length === 1 ? "this character" : `these ${who.length} characters`} for the film: they are its ONLY characters${who.length > 1 ? ", and every one of them appears" : ""}. Add no other character (no extras) unless what the person wants asks for one (a crowd, a stranger, a villain they describe).` : ""}` : "No characters are given: invent the ones the film needs as extras (x1, x2...), each with full design notes.",
     o.past?.length ? `Films already made (never repeat one): ${o.past.join(" ")}` : null,
     o.note ? `What the person wants: ${o.note}` : null,
     o.script ? `THE PERSON'S OWN SCRIPT (keep its events, order and lines; fill it out to ${o.seconds} seconds with detail only):\n${o.script}` : null,

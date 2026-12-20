@@ -302,7 +302,7 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
   const cast: ScreenplayCastIn[] = members.map((c) => ({ id: c.id, name: c.name, describe: c.describe, personality: c.personality ?? null, fan: (c as any).fan ?? null, canon: (c as any).canon ?? null }));
   const series = oneoff ? null : [show.bible?.logline, show.bible?.world, show.bible?.rules?.length ? `Rules: ${show.bible.rules.join("; ")}.` : ""].filter(Boolean).join(" ");
   const system = SCREENPLAY_WRITER({ seconds: total, shape, mode, language, genre: g?.name ?? "anime", recipe: g?.recipe, script: !!script });
-  const user = screenplayAsk({ cast, series, note, script, seconds: total, past: oneoff ? [] : past.map((e) => `${e.number}. ${e.title}: ${e.logline}`) });
+  const user = screenplayAsk({ cast, series, note, script, seconds: total, only: !!pick && members.length > 0, past: oneoff ? [] : past.map((e) => `${e.number}. ${e.title}: ${e.logline}`) });
   const art = screenplayArt(s?.style?.bible);
   let got: ReturnType<typeof screenplayFrom> | null = null, why = "";
   // the writer of named-character storyboards (Gemini, then Astra; never Claude, which renamed famous characters):

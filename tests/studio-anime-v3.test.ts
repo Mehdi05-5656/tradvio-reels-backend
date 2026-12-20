@@ -104,6 +104,7 @@ test("writer: names are never sent to the engine; a screenplay that names someon
   assert.match(calls[1].messages[1].content, /not usable: beat 3 names "Naruto", "Rasengan"/);
   assert.match(calls[0].messages[1].content, /FAMOUS character \(for you only, never written anywhere: Naruto\)/);
   assert.match(calls[0].messages[1].content, /ORIGINAL character \(their name, for you only, never written: Sora Ito\)/);
+  assert.doesNotMatch(calls[0].messages[1].content, /ONLY characters/, "nobody tagged: the writer picks from the whole cast");
   assert.equal(calls[0].response_format.json_schema.schema.properties.beats.items.properties.line.anyOf[1].required.includes("text_ja"), true, "Japanese films carry the Japanese line");
   assert.match(calls[0].messages[0].content, /JAPANESE: write every line's `text` in English/);
   assert.equal(inserted.length, 1);
@@ -150,6 +151,7 @@ test("the person's own script: kept as written and filled to the length; too lon
   assert.match(calls[0].messages[0].content, /THE PERSON'S OWN SCRIPT[\s\S]*keep EVERY event it has, in its order, and every line it gives, word for word[\s\S]*Never add an event[\s\S]*fill exactly 60 seconds by adding DETAIL only/);
   assert.ok(calls[0].messages[1].content.includes(script), "the script reaches the writer as given");
   assert.match(calls[0].messages[1].content, /id m1:[\s\S]*id m3:/); assert.doesNotMatch(calls[0].messages[1].content, /id m2:/, "only the characters picked");
+  assert.match(calls[0].messages[1].content, /The person chose these 2 characters for the film: they are its ONLY characters, and every one of them appears\. Add no other character/, "picked: only them");
   assert.equal(inserted[0].outline.script, script);
 });
 
