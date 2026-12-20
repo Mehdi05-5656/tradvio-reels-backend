@@ -1,0 +1,241 @@
+// SEKAI v3 (docs/anime/SEKAI_V3_PLAN.md, owner's decisions Dec 20 2026; research docs/anime/DARE_RESEARCH_2026-12-19.md):
+// a film is written as ONE timed screenplay that Kling 4.5 makes from words alone (text-to-video, then image-to-video
+// pieces of about 10 s, each from the last frame of the one before; kage-motion worker). Dare's viral anime is made this
+// way, and their recipes on our Kling gave the same film: the engine was never the gap, the writing was.
+//
+// The writer keeps the rules proven in the R&D writer (anime-rnd/dare/ours/write.mts):
+//   - no names of characters, shows, studios or moves anywhere the engine reads (plain labels and looks instead);
+//   - every power written as what it looks like;
+//   - no blood, gore, wounds, throats or thighs: the intensity comes from craft (suspended beats, impact frames,
+//     shockwaves, debris, camera shake, sound);
+//   - a famous character's cast note is ONE short line (a detailed canon design is refused, measured Dec 20 2026);
+//     original characters keep full design notes;
+//   - a hook in the first 2 s, a turn every 10-15 s, a silent beat before the peak, a payoff at the end.
+// A screenplay that names someone, or whose beats do not cover the film's length, is written again once.
+// The person's own script is kept as written (events, order, lines) and filled out with detail to the length.
+import type { Show } from "./studio-cartoon.js";
+import { NOT_OURS, ShortsError } from "./studio-shorts.js";
+import { NOT_OURS_ANIME, screenAnimeText, type AnimeLanguage, type AnimeMode, type AnimeShape } from "./studio-anime.js";
+import { FAN_EXTRA, canonText } from "./studio-anime-fan.js";
+
+const words = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+/** Cut at the last whole sentence within `max` (never mid-word). */
+const sentences = (v: unknown, max: number) => { const t = words(v, 100000); if (t.length <= max) return t;
+  const cut = t.slice(0, max), end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("! "), cut.lastIndexOf("? "));
+  return end >= max * 0.4 ? cut.slice(0, end + 1) : cut.slice(0, Math.max(cut.lastIndexOf(" "), 1)).replace(/[,;:]$/, "") + "."; };
+const r1 = (n: number) => Math.round(n * 10) / 10;
+
+/** The shared data contract with the worker (SEKAI_V3_PLAN.md): kept in `outline.screenplay`. */
+export type ScreenplayLine = { who: string; text: string; text_ja?: string; how?: string };
+export type ScreenplayBeat = { from: number; to: number; camera: string; what: string; sound: string; hit: boolean; line?: ScreenplayLine };
+export type Screenplay = { v: 1; premise: string; cast: Array<{ id: string; label: string; look: string }>; world: string; art: string; sound: string; beats: ScreenplayBeat[] };
+
+export const SCREENPLAY_LIMITS = { script_max: 4000, beat_min: 0.5, beat_max: 6, snap: 0.3, premise_max: 400, look_max: 1500, fan_look_max: 200, label_max: 60, what_max: 600, camera_max: 100, sound_max: 160, line_max: 200, refs_max: 4 };
+
+/** ART AND MOTION: the craft words of the recipes that went viral, under the show's own look when it has one. */
+export const SCREENPLAY_CRAFT = "Hand-drawn Japanese TV anime at top-studio quality, fully animated in rich colour, drawn by hand in 2D. Confident brush outlines thick at the silhouette, fine tapered inner strokes, two-tone cel shading, warm edge light. Fluid changing perspective and extreme foreshortening. Quiet acting on twos, fast sweeps on ones, snap acceleration, stretched smear drawings. Several different drawings at the point of impact: high-contrast black-and-white brush frames, inverted ink silhouettes and rough white-paper drawings, then colour snaps back. Cloth and hair follow by a beat. Dust, debris and effects are hand-drawn effects animation. No CG. No text, panels, subtitles, logos or HUD.";
+export const screenplayArt = (styleBible?: string | null) => [styleBible ? words(styleBible, 1200) : "", SCREENPLAY_CRAFT].filter(Boolean).join(" ");
+/** The film's sound line, from its mode and language (Kling's own sound; never music). */
+export const screenplaySound = (mode: AnimeMode, language: AnimeLanguage) => mode === "action" ? "Sound design only: impacts, wind, ground, cloth and crackle. No words. Never music."
+  : mode === "narrated" ? `A narrator speaks short ${language === "ja" ? "Japanese" : "English"} lines over the picture; sound design under every line: impacts, wind and ground. Never music.`
+  : `Short ${language === "ja" ? "Japanese" : "English"} lines, lip-synced on screen, with impacts and wind under every line. Otherwise sound design only. Never music.`;
+
+/** A short example of the density and craft wanted (original characters; the recipes the R&D measured follow the same
+ *  form: timed beats inside continuous camera moves, impact frames written beat by beat, sound written in). */
+const EXAMPLE = [
+  "AN EXAMPLE OF THE DENSITY WANTED (other characters, other story; match its craft, never its content):",
+  "premise: a bored swordswoman in a red coat and a grinning giant in a fur cloak meet on a frozen river at dawn, and the swordswoman wins.",
+  "0-1.2 s | camera: extreme close-up, slow push | the grinning giant's boot slams down on the ice, a white crack races toward the lens | sound: deep crack, ice groaning | hit",
+  "1.2-3 s | camera: races low along the crack | the crack reaches the red-coated swordswoman's boots on screen RIGHT; she does not look down, coat tails lifting in the wind | sound: wind, ice ticking",
+  "3-4.5 s | camera: whip-pan to a low wide two-shot | the giant on screen LEFT draws a huge iron club off his back, frost falling from it in sheets | sound: chain rattle, heavy breath",
+  "4.5-6 s | camera: holds, then hard cut on contact | suspended beat: snow hangs in the air; the club smears down in one stretched drawing; four inverted ink frames as it meets her raised scabbard | sound: silence, then a giant delayed BOOM | hit",
+  "6-8.5 s | camera: orbits once around them | a white shockwave ring tears across the river; slabs of ice flip past the lens; she has not moved an inch | sound: rolling thunder, ice shattering",
+].join("\n");
+
+export type ScreenplayCastIn = { id: string; name: string; describe: string; personality?: string | null; fan?: string | null; canon?: any };
+/** The writer's instructions. */
+export const SCREENPLAY_WRITER = (o: { seconds: number; shape: AnimeShape; mode: AnimeMode; language: AnimeLanguage; genre: string; recipe?: string; script?: boolean }) => {
+  const S = o.seconds, long = S > 90;
+  return [
+    `You write ONE screenplay for a hand-drawn Japanese TV-anime film as good as a top studio's sakuga. A text-to-video engine makes the film from your words alone, in pieces of about 10 seconds, each piece continuing from the last frame of the one before. The film runs EXACTLY ${S} seconds, ${o.shape === "tall" ? "upright 9:16 for phones: characters large and centred, close-ups on faces and fists, one place" : "widescreen 16:9: fill the wide frame, keep LEFT/RIGHT screen geography"}.`,
+    `The genre: ${o.genre}.${o.recipe ? ` ${o.recipe}` : ""}`,
+    "THE FIELDS:",
+    "- `title` (original, 2 to 40 characters); `logline` (one sentence a stranger understands); `plot`: four plain sentences, `setup` (who, where, what they want, shown in the first image), `development` (they go for it and it builds), `turn` (one surprise that changes everything), `payoff` (the outcome SHOWN on screen, then one held beat).",
+    "- `premise`: one line saying who fights or meets whom, where, and how it ends. Plain labels only, never a name.",
+    "- `cast`: one entry per character in the film, with the id you are given (an extra the story needs: x1, x2...). `label`: a short plain label from their look, used EVERY time they appear in the beats (\"the straw-hat boy\", \"the blindfolded sorcerer\"). `look`: for an ORIGINAL character, on-model design notes precise enough to draw them from memory (build and proportions; hair as shapes, each lock or spike; eyes; face; every garment with its colour; what each hand holds; signature marks; \"Keep on model in extreme foreshortening.\"). For a FAMOUS character: ONE short line of plain look only (hair, outfit colours), never a detailed canon design (the engine refuses those); their power-up looks go in the beats.",
+    "- `world`: one or two sentences: the place, ground, sky, light and time of day, held unchanged.",
+    `- \`beats\`: timed beats covering every second from 0 to ${S}, contiguous (each \`from\` is the last \`to\`; the first \`from\` is 0, the last \`to\` is ${S}), each 1 to 4 seconds, times in steps of 0.1 s. Each beat: \`camera\` (a short camera move: "races alongside", "orbits around him", "hard cut to a low wide"), \`what\` (what happens, by labels: camera + action + consequence, one to three sentences, concrete and drawable), \`sound\` (what we hear: "deep delayed boom", "wind", "silence"), \`hit\` (true on an impact: the ink frames at contact), \`line\` (or null).`,
+    "THE CRAFT: prefer CONTINUOUS camera moves that race, orbit, dive and swing with the action; times inside a continuous shot mark actions, never edits; let movement reveal the next framing; hard cuts only on a hit or a reversal. Every hit: a brief suspended beat before it, the contact with high-contrast brush or ink impact frames (black and white, inverted, white-paper drawings), the consequence (a flung body, a crater, a shockwave, debris past the lens) and an audible sound. Both sides act and answer; it turns. Keep LEFT/RIGHT geography. End on a held vista or pose with the sound dying away.",
+    `THE RHYTHM: a HOOK in the first 2 seconds (the most striking image of the film); a TURN every 10 to 15 seconds (a reversal, a reveal, a new form, a new threat); ONE SILENT BEAT (only wind, or total silence) right before the biggest moment; a PAYOFF at the end, shown on screen, then a held final image.${long ? " This is a longer film: build it in acts of about a minute, each with its own rise and turn, all in one continuous world (move to a nearby place only when a beat shows the move)." : ""}`,
+    "WHAT THE ENGINE REFUSES (measured): NEVER write the NAME of any character, show, studio, franchise or named technique anywhere you write (premise, labels, looks, world, beats, sounds), even the names you are given: those are for you only. Describe every power only as what it looks like (\"his arm stretches like rubber across the field\", \"a small sphere of blue light that drags everything into it\"). NO blood, gore, wounds, injuries, death, throats, thighs or bare skin beyond the outfit: the INTENSITY comes from craft (suspended beats, impact frames, shockwaves, craters, debris past the lens, flung bodies, camera shake, big sound). Make it hit as hard as a top studio's.",
+    o.mode === "action" ? "WORDS: NONE. No lines, no narration, no shouted names or attack calls: every `line` is null. Sound design only (impacts, wind, ground, crackle). Never music."
+      : o.mode === "narrated" ? `WORDS: a narrator carries it: on some beats a \`line\` with who "narrator" (short, about 2.5 words a second of its beat at most, about what is on screen); a character speaks (who = their id) only at the biggest moment. Never music.`
+      : "WORDS: a few short lines where they hit hardest, at most one line every 5 seconds or so, each about 2.2 words a second of its beat at most: `who` is the speaker's id, `how` a short acting note (\"bored, flat\", \"breathless shout\"); the speaker's face is on screen, lip-synced. Impacts and wind under the lines. Never music.",
+    o.mode !== "action" ? (o.language === "ja" ? "LANGUAGE: the film is voiced in JAPANESE: write every line's `text` in English (for the subtitles) AND in natural spoken anime Japanese in `text_ja`, the same meaning and about the same length." : "LANGUAGE: every line in natural spoken English.") : "",
+    o.script ? `THE PERSON'S OWN SCRIPT comes with the request. It is the film: keep EVERY event it has, in its order, and every line it gives, word for word${o.language === "ja" ? " (in `text`; and in Japanese in `text_ja`)" : ""}. Never add an event, cut one, or change what happens, who does it or how it ends. Where it names characters, use their labels instead. When it is shorter than ${S} seconds, fill exactly ${S} seconds by adding DETAIL only: camera moves, motion, reactions, impact frames, held moments, the silent beat, sound.` : "",
+    EXAMPLE,
+  ].filter(Boolean).join("\n");
+};
+
+/** What the writer is told about the film: who is in it (ids, looks; names for the writer only), the world, the ask. */
+export function screenplayAsk(o: { cast: ScreenplayCastIn[]; series?: string | null; note?: string; script?: string; past?: string[]; seconds: number }): string {
+  const who = o.cast.map((c) => c.fan
+    ? `- id ${c.id}: a FAMOUS character (for you only, never written anywhere: ${c.fan}). Give them a one-line plain look. What they can do, by how it looks (write only the looks, never these names): ${canonText(c.canon)}`
+    : `- id ${c.id}: an ORIGINAL character (their name, for you only, never written: ${c.name}). Their look: ${c.describe}.${c.personality ? ` How they act: ${c.personality}.` : ""}`);
+  return [o.series ? `The world of the show: ${o.series}` : null,
+    who.length ? `The characters (use exactly these ids):\n${who.join("\n")}` : "No characters are given: invent the ones the film needs as extras (x1, x2...), each with full design notes.",
+    o.past?.length ? `Films already made (never repeat one): ${o.past.join(" ")}` : null,
+    o.note ? `What the person wants: ${o.note}` : null,
+    o.script ? `THE PERSON'S OWN SCRIPT (keep its events, order and lines; fill it out to ${o.seconds} seconds with detail only):\n${o.script}` : null,
+    `Write the ${o.seconds}-second screenplay.`].filter(Boolean).join("\n\n");
+}
+
+const Str = { type: "string" } as const;
+const lineSchema = (ja: boolean) => ({ anyOf: [{ type: "null" }, { type: "object", additionalProperties: false, required: ja ? ["who", "text", "text_ja", "how"] : ["who", "text", "how"], properties: { who: Str, text: Str, how: Str, ...(ja ? { text_ja: Str } : {}) } }] });
+export const screenplaySchema = (ja = false) => ({ type: "object", additionalProperties: false, required: ["title", "logline", "plot", "premise", "cast", "world", "beats"], properties: {
+  title: Str, logline: Str, plot: { type: "object", additionalProperties: false, required: ["setup", "development", "turn", "payoff"], properties: { setup: Str, development: Str, turn: Str, payoff: Str } },
+  premise: Str, world: Str,
+  cast: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "label", "look"], properties: { id: Str, label: Str, look: Str } } },
+  beats: { type: "array", items: { type: "object", additionalProperties: false, required: ["from", "to", "camera", "what", "sound", "hit", "line"], properties: {
+    from: { type: "number" }, to: { type: "number" }, camera: Str, what: Str, sound: Str, hit: { type: "boolean" }, line: lineSchema(ja) } } } } });
+
+// ---------------------------------------------------------------------------------------------------
+// Names the engine must never read
+// ---------------------------------------------------------------------------------------------------
+const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** Words of a name that are too common to stand for it on their own (they stay checked as part of the whole name). */
+const COMMON = new Set(["the", "from", "son", "and", "of", "mr", "mrs", "miss", "lord", "lady", "king", "queen", "doctor", "captain", "big", "little", "red", "blue", "black", "white", "dark", "monkey"]);
+/** Ordinary words in the well-known names list (a howl of wind is not the castle film). */
+const KNOWN_ORDINARY = new Set(["howl", "olaf"]);
+const KNOWN_RE = new RegExp(`(^|[^a-z0-9])(${[...NOT_OURS, ...NOT_OURS_ANIME, ...FAN_EXTRA.filter((x) => !KNOWN_ORDINARY.has(x))].join("|")})(?![a-z0-9])`, "i");
+/** The names to look for: every cast member's whole name and given name; a famous character's name, the work it is
+ *  from (its articles' titles) and its moves and forms. `spoken` are the names a line may not say: only the famous ones
+ *  (an original character may be called by name in a line; the engine does not know them). */
+export function screenplayNames(cast: ScreenplayCastIn[]): { written: string[]; spoken: string[] } {
+  const parts = (n: string) => { const ws = n.split(/[^\p{L}\p{N}'-]+/u).filter(Boolean); return [n, ...ws.filter((w, i) => w.length >= (i === 0 ? 3 : 4) && !COMMON.has(w.toLowerCase()))]; };
+  const written = new Set<string>(), spoken = new Set<string>();
+  for (const c of cast) {
+    for (const p of parts(words(c.name, 60))) written.add(p);
+    if (c.fan) {
+      const fanNames = [...parts(words(c.fan, 60)), ...String(c.canon?.source ?? "").split(/\s*\+\s*/).map((t) => t.replace(/\(.*?\)/g, "").trim()).filter((t) => t.length >= 3).flatMap(parts),
+        ...[...(c.canon?.moves ?? []), ...(c.canon?.forms ?? [])].map((m: any) => words(m?.name, 60).replace(/\s*\(.*\)$/, "")).filter((t: string) => t.length >= 3)];
+      for (const p of fanNames) { written.add(p); spoken.add(p); }
+    }
+  }
+  const clean = (s: Set<string>) => [...s].map((x) => x.trim()).filter((x) => x.length >= 3);
+  return { written: clean(written), spoken: clean(spoken) };
+}
+const hits = (text: string, names: string[]) => names.filter((n) => new RegExp(`(^|[^\\p{L}\\p{N}])${esc(n)}(?![\\p{L}\\p{N}])`, "iu").test(text));
+/** What names the engine would read: each fault says where. */
+export function screenplayNameFaults(sp: Pick<Screenplay, "premise" | "world" | "cast" | "beats">, names: { written: string[]; spoken: string[] }): string[] {
+  const out: string[] = [];
+  const look = (where: string, text: string, list: string[], known = true) => { const h = hits(text, list); const k = known ? KNOWN_RE.exec(text)?.[2] : null; if (k && !h.some((x) => x.toLowerCase() === k.toLowerCase())) h.push(k); if (h.length) out.push(`${where} names ${[...new Set(h)].map((x) => `"${x}"`).join(", ")}`); };
+  look("the premise", sp.premise, names.written); look("the world", sp.world, names.written);
+  sp.cast.forEach((c) => look(`the cast label "${c.label}"`, `${c.label} ${c.look}`, names.written));
+  sp.beats.forEach((b, i) => { look(`beat ${i + 1}`, `${b.camera} ${b.what} ${b.sound}`, names.written); if (b.line) look(`beat ${i + 1}'s line`, `${b.line.text} ${b.line.text_ja ?? ""}`, names.spoken); });
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The writer's answer, checked
+// ---------------------------------------------------------------------------------------------------
+/** The beats' timing: contiguous from 0 to the length, each within its limits. Small slips (up to 0.3 s) are closed;
+ *  anything else is a fault for the writer. Mutates the beats' times to the snapped values. */
+export function beatTimingFaults(beats: ScreenplayBeat[], seconds: number): string[] {
+  const L = SCREENPLAY_LIMITS, out: string[] = [];
+  if (!beats.length) return ["there are no beats"];
+  if (Math.abs(beats[0].from) <= L.snap) beats[0].from = 0; else out.push(`the first beat starts at ${beats[0].from} s, not 0 s`);
+  for (let i = 1; i < beats.length; i++) {
+    const gap = beats[i].from - beats[i - 1].to;
+    if (Math.abs(gap) <= L.snap) beats[i].from = beats[i - 1].to; else out.push(`beat ${i + 1} starts at ${beats[i].from} s but beat ${i} ends at ${beats[i - 1].to} s`);
+  }
+  const last = beats[beats.length - 1];
+  if (Math.abs(last.to - seconds) <= Math.max(L.snap, seconds * 0.01)) last.to = seconds; else out.push(`the beats end at ${last.to} s, not ${seconds} s`);
+  beats.forEach((b, i) => { const d = r1(b.to - b.from); if (d < L.beat_min || d > L.beat_max) out.push(`beat ${i + 1} lasts ${d} s (each beat is 1 to 4 s)`); });
+  return out;
+}
+
+/** The writer's answer cleaned into the contract, with what is wrong with it (empty when it is usable). */
+export function screenplayFrom(out: any, o: { seconds: number; mode: AnimeMode; language: AnimeLanguage; cast: ScreenplayCastIn[]; art: string }): { screenplay: Screenplay; title: string; logline: string; plot: { setup: string; development: string; turn: string; payoff: string } | null; faults: string[] } {
+  const L = SCREENPLAY_LIMITS, faults: string[] = [], ja = o.language === "ja";
+  const given = new Map(o.cast.map((c) => [c.id, c]));
+  const cast: Screenplay["cast"] = [];
+  for (const c of Array.isArray(out?.cast) ? out.cast : []) {
+    const id = words(c?.id, 40), member = given.get(id);
+    if (!member && !/^x\d{1,2}$/.test(id)) continue;
+    if (cast.some((x) => x.id === id)) continue;
+    const label = words(c?.label, L.label_max).replace(/[.]+$/, "");
+    // a famous character's note is one short line (a detailed canon design is refused; Dec 20 2026)
+    const look = member?.fan ? sentences(String(c?.look ?? "").split(/\n/)[0], L.fan_look_max) : sentences(c?.look, L.look_max);
+    if (!label || !look) { faults.push(`the cast entry ${id} has no label or look`); continue; }
+    cast.push({ id, label, look });
+  }
+  if (new Set(cast.map((c) => c.label.toLowerCase())).size < cast.length) faults.push("two characters share a label");
+  const ids = new Set(cast.map((c) => c.id));
+  const beats: ScreenplayBeat[] = (Array.isArray(out?.beats) ? out.beats : []).map((b: any) => {
+    const line = b?.line && o.mode !== "action" ? (() => {
+      const who = words(b.line.who, 40), text = words(b.line.text, L.line_max);
+      if (!text || !(ids.has(who) || (o.mode === "narrated" && who === "narrator"))) return undefined;
+      return { who, text, ...(ja && words(b.line.text_ja, L.line_max) ? { text_ja: words(b.line.text_ja, L.line_max) } : {}), ...(words(b.line.how, 60) ? { how: words(b.line.how, 60).replace(/[[\]]/g, "") } : {}) };
+    })() : undefined;
+    return { from: r1(Number(b?.from) || 0), to: r1(Number(b?.to) || 0), camera: words(b?.camera, L.camera_max), what: sentences(b?.what, L.what_max), sound: words(b?.sound, L.sound_max), hit: b?.hit === true, ...(line ? { line } : {}) };
+  }).filter((b: ScreenplayBeat) => b.what).sort((a: ScreenplayBeat, b: ScreenplayBeat) => a.from - b.from);
+  faults.push(...beatTimingFaults(beats, o.seconds));
+  const screenplay: Screenplay = { v: 1, premise: words(out?.premise, L.premise_max), cast, world: words(out?.world, 600), art: o.art, sound: screenplaySound(o.mode, o.language), beats };
+  if (!screenplay.premise) faults.push("there is no premise");
+  if (!screenplay.world) faults.push("there is no world");
+  faults.push(...screenplayNameFaults(screenplay, screenplayNames(o.cast)));
+  const title = words(out?.title, 120), logline = words(out?.logline, 600);
+  const all = [title, logline, screenplay.premise, screenplay.world, ...cast.map((c) => `${c.label} ${c.look}`), ...beats.map((b) => `${b.what} ${b.sound} ${b.line?.text ?? ""}`)].join(" ");
+  if (screenAnimeText(all)) faults.push("it breaks the rating (no gore, nothing sexual, nobody else's work by name)");
+  const p = out?.plot && typeof out.plot === "object" ? { setup: words(out.plot.setup, 300), development: words(out.plot.development, 300), turn: words(out.plot.turn, 300), payoff: words(out.plot.payoff, 300) } : null;
+  if (!title) faults.push("there is no title");
+  return { screenplay, title, logline, plot: p && p.setup && p.payoff ? p : null, faults };
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Changes by the person, free, before the film is made
+// ---------------------------------------------------------------------------------------------------
+/** Beats stretched or shrunk in proportion so they stay contiguous from 0 and end exactly at `total`. */
+export function retime(beats: ScreenplayBeat[], total: number): ScreenplayBeat[] {
+  const sum = beats.reduce((a, b) => a + (b.to - b.from), 0);
+  if (!beats.length || sum <= 0) return beats;
+  let at = 0;
+  return beats.map((b, i) => { const from = at, to = i === beats.length - 1 ? total : r1(at + (b.to - b.from) * (total / sum)); at = to; return { ...b, from, to }; });
+}
+/** `{ beats: [{ i, what?, line? }], remove_beats: [i] }`: `i` is the beat's place (from 0) in the screenplay as it is;
+ *  a beat taken out gives its time to the others in proportion (the total stays the same). Every change is screened;
+ *  a line must fit its beat; a film without words takes none; nobody is named where the engine reads. */
+export function editScreenplay(sp: Screenplay, raw: any, o: { mode: AnimeMode; cast: ScreenplayCastIn[] }): Screenplay {
+  const L = SCREENPLAY_LIMITS, total = sp.beats.at(-1)?.to ?? 0;
+  const edits = (Array.isArray(raw?.beats) ? raw.beats : []).slice(0, 600);
+  const out = new Set((Array.isArray(raw?.remove_beats) ? raw.remove_beats : []).map((x: any) => Number(x)).filter((x: number) => Number.isInteger(x)));
+  const fits = (text: string, seconds: number) => text.split(/\s+/).filter(Boolean).length <= Math.max(3, Math.ceil(seconds * 2.8));
+  const names = screenplayNames(o.cast);
+  let beats = sp.beats.map((b) => ({ ...b, ...(b.line ? { line: { ...b.line } } : {}) })) as ScreenplayBeat[];
+  for (const e of edits) {
+    const i = Number(e?.i); if (!Number.isInteger(i) || i < 0 || i >= beats.length) throw new ShortsError("beat_unknown", "That beat is not in the storyboard any more.", 400);
+    const b = beats[i], secs = r1(b.to - b.from);
+    if (e.what != null) { const w = sentences(e.what, L.what_max); if (w.length < 4) throw new ShortsError("beat_empty", "Say what happens in the beat.", 400); b.what = w; }
+    if (e.line !== undefined) {
+      if (e.line === null || !words(e.line?.text, L.line_max)) delete b.line;
+      else {
+        if (o.mode === "action") throw new ShortsError("beat_no_words", "This film has no words: it is told by sound alone.", 400);
+        const who = b.line?.who ?? words(e.line?.who, 40);
+        if (!who || !(sp.cast.some((c) => c.id === who) || (o.mode === "narrated" && who === "narrator"))) throw new ShortsError("beat_no_speaker", "Nobody speaks in this beat. Say who says it.", 400);
+        b.line = { who, text: words(e.line.text, L.line_max), ...(b.line?.how ? { how: b.line.how } : {}) };
+        if (!fits(b.line.text, secs)) throw new ShortsError("beat_long", `That line is too long for a ${secs} s beat. Shorten it.`, 400);
+      }
+    }
+    const refused = screenAnimeText(`${b.what} ${b.line?.text ?? ""}`); if (refused) throw new ShortsError("anime_refused", refused, 422);
+    const named = screenplayNameFaults({ premise: "", world: "", cast: [], beats: [b] }, names);
+    if (named.length) { const lab = sp.cast.map((c) => `"${c.label}"`).slice(0, 3).join(", ");
+      throw new ShortsError("beat_named", `Call the characters by how they look${lab ? ` (${lab})` : ""}, not by name: the film engine only knows them by their looks, and refuses famous names.`, 422); }
+  }
+  if (out.size) {
+    beats = beats.filter((_b, i) => !out.has(i));
+    if (!beats.length) throw new ShortsError("storyboard_empty", "Keep at least one beat.", 400);
+    beats = retime(beats, total);
+  }
+  return { ...sp, beats };
+}

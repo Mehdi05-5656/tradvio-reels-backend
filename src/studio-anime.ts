@@ -100,16 +100,29 @@ export const ANIME_RATING = [
 // ---------------------------------------------------------------------------------------------------
 // Episodes: lengths, modes, tiers and the plan rule
 // ---------------------------------------------------------------------------------------------------
-/** Episode lengths in minutes, 16:9 (owner, Dec 14), and short lengths in seconds, 9:16. */
+/** Episode lengths in minutes, 16:9 (owner, Dec 14), and short lengths in seconds, 9:16. These are the lengths films
+ *  made before SEKAI v3 were written in (a 10-minute episode keeps its price); new films are written in ANIME_FORMATS. */
 export const ANIME_EPISODE_MINUTES = [3, 5, 10] as const;
 export const ANIME_SHORT_SECONDS = [15, 30, 60] as const;
-export type AnimeMode = "narrated" | "acted";
+/** SEKAI v3 lengths by shape (owner, Dec 20 2026; docs/anime/SEKAI_V3_PLAN.md): wide 16:9 is a short of 30/60/90 s or an
+ *  episode of 3/5 minutes (10 minutes came off the main row); tall 9:16 is a short of 15/30/60 s. */
+export const ANIME_FORMATS = { wide: { seconds: [30, 60, 90], minutes: [3, 5] }, tall: { seconds: [15, 30, 60] } } as const;
+export type AnimeShape = "wide" | "tall";
+export const shapeAspect = (s: AnimeShape): "16:9" | "9:16" => (s === "wide" ? "16:9" : "9:16");
+/** The shape a request asks for (`aspect` "16:9"/"9:16" or `shape` "wide"/"tall"); tall when it says nothing (the page
+ *  before v3 made only upright shorts). */
+export const animeShape = (aspect: unknown, shape?: unknown): AnimeShape => (aspect === "16:9" || shape === "wide" ? "wide" : "tall");
+/** acted: the characters speak; narrated: a narrator carries it; action: no words at all, sound design only (the
+ *  Dare viral style, SEKAI v3). */
+export type AnimeMode = "narrated" | "acted" | "action";
+export const ANIME_MODES: AnimeMode[] = ["acted", "narrated", "action"];
+export const animeMode = (v: unknown): AnimeMode => (v === "acted" ? "acted" : v === "action" ? "action" : "narrated");
 /** standard = 480p drafts upscaled to 1080p size; best = Kling 4.5 finalize at 1080p (BAKEOFF.md 3b). */
 export type AnimeTier = "standard" | "best";
 /** Seconds of engine motion in each finished minute: all of it. Owner, Dec 15 2026: "it should be fully animated, no
  *  stillness ever" (after "Mostly animated" earlier the same day). Episodes have no still shots and no still-picture
  *  cut; impact frames come from the engine itself (it draws them, engine test Dec 15). */
-export const ANIME_MOTION_PER_MIN: Record<AnimeMode, number> = { narrated: 60, acted: 60 };
+export const ANIME_MOTION_PER_MIN: Record<AnimeMode, number> = { narrated: 60, acted: 60, action: 60 };
 
 /** The owner's rule (Dec 15 2026, "Shorts only on Starter", once episodes became mostly animated and the cheapest one
  *  passed Starter's 1,000 credits): Starter makes shorts; every episode needs Creator or Studio. Shown to everyone with
@@ -149,7 +162,7 @@ export function animeMinuteUsd(mode: AnimeMode, tier: AnimeTier, motion = ANIME_
   const r = rates;
   const takes = motion / r.take_seconds;
   const base = r.draft * r.retake * motion + takes * r.retake * (r.picture + r.picture_check) + r.drift_check * motion * r.retake
-    + (mode === "acted" ? r.acted_voice : r.narration) + r.writing + r.voice_design + r.music;
+    + (mode === "acted" ? r.acted_voice : mode === "narrated" ? r.narration : 0) + r.writing + r.voice_design + r.music;
   return base + (tier === "best" ? r.finalize : r.upscale) * motion;
 }
 /** The episode price in credits at the 50 % floor, quoted before anything is charged. */
@@ -182,17 +195,34 @@ export function animeShortCredits(mode: AnimeMode, tier: AnimeTier, seconds: num
   return creditsForCost(Math.max(takeByTake, animeOnerUsd(tier, seconds, rates)), floor, 0.5);
 }
 
+/** SEKAI v3 screenplay films (docs/anime/SEKAI_V3_PLAN.md "Prices", proposed; the owner's yes is needed before they are
+ *  charged): Kling 4.5 text-to-video drafts from the screenplay at $0.049 a second (refused pieces are sent again and
+ *  cost nothing), then the 1080p step: the upscale at $0.0072 a second (standard) or Kling's finalize at $0.197 a second
+ *  (best); about $0.30 a film for the writer and its checks. No pictures, voices or music are made by us: the engine's
+ *  own sound. Credits at the 50 % floor. */
+export const SCREENPLAY_RATES = { draft: 0.049, upscale: 0.0072, finalize: 0.197, writing: 0.3 };
+export function screenplayUsd(tier: AnimeTier, seconds: number): number {
+  const r = SCREENPLAY_RATES;
+  return Number(seconds) * (r.draft + (tier === "best" ? r.finalize : r.upscale)) + r.writing;
+}
+export function screenplayCredits(tier: AnimeTier, seconds: number, floor: number): number {
+  return creditsForCost(screenplayUsd(tier, seconds), floor, 0.5);
+}
+
 // ---------------------------------------------------------------------------------------------------
 // Languages (owner, Dec 16 2026: "they both feel right, and we should offer both ... users will be able to choose
 // between the two"). Japanese voices with subtitles is classic anime (docs/anime/RND_VOICES_TEST.md: the "accent" is
 // the Japanese language); the English dub has its own voices and noises. Chosen per film.
 // ---------------------------------------------------------------------------------------------------
 export type AnimeLanguage = "ja" | "en";
+/** SEKAI v3 (owner, Dec 20 2026): English by default, and each language named in English. */
 export const ANIME_LANGUAGES: Array<{ id: AnimeLanguage; name: string; native: string; line: string }> = [
+  { id: "en", name: "English", native: "English", line: "English voices, no subtitles." },
   { id: "ja", name: "Japanese", native: "日本語", line: "Japanese voices, English subtitles. Classic anime." },
-  { id: "en", name: "English dub", native: "英語吹替", line: "English voices, no subtitles." },
 ];
-export const animeLanguage = (v: unknown): AnimeLanguage => (v === "en" ? "en" : "ja");
+/** The language a new film asks for: English unless it asks for Japanese. (A film row kept before v3 with no language
+ *  was Japanese; those rows are read with their own rule in studio-anime-order.ts.) */
+export const animeLanguage = (v: unknown): AnimeLanguage => (v === "ja" ? "ja" : "en");
 /** The two shapes: episodes are wide for YouTube; shorts are upright for TikTok, Reels and YouTube Shorts. */
 export type AnimeKind = "episode" | "short";
 export const ANIME_SHAPE: Record<AnimeKind, "16:9" | "9:16"> = { episode: "16:9", short: "9:16" };

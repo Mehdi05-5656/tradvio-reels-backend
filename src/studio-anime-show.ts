@@ -8,6 +8,7 @@
 //   POST /api/studio/anime/shows/:id/cast   { job_id } a finished drawing, or { asset_id, name, describe? } the person's own
 //   DELETE /api/studio/anime/shows/:id/cast/:member
 //   POST /api/studio/anime/shows/:id/cast/:member/voice { sounds? }, .../voice/pick { n }
+//   POST /api/studio/anime/oneoff/cast      { show_id, member_id }  a character copied into the one-off films (SEKAI v3)
 // A drawn cast member is priced and run as Cartoon's (POST /api/studio/jobs with options.cartoon_cast { studio: "anime" }).
 //
 // The director: one Claude call writes the series as the planner in the owner's references does (world, rules, places,
@@ -18,7 +19,9 @@ import { randomUUID } from "node:crypto";
 import type { Express } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { CAST_ENDPOINT, CARTOON_LIMITS, addDrawnMember, addOwnMember, episodesOf, makeVoice, memberDescribe, memberName, pickVoice, readShow, showJobs, showName, studioOf, viewShow, writeCast, type Show } from "./studio-cartoon.js";
-import { ANIME_EPISODE_MINUTES, ANIME_GENRES, ANIME_LANGUAGES, ANIME_RATING, animeRating, ANIME_SHORT_SECONDS, animeEnabled, animeEpisodeAllowed, animeEpisodeCredits, animeGenre, animeOpen, animeShortCredits, animeStyleRefs, STYLE_REFS_MAX, screenAnimeText, type AnimeGenre, type AnimeMode, type AnimeTier } from "./studio-anime.js";
+import { ANIME_FORMATS, ANIME_GENRES, ANIME_LANGUAGES, ANIME_MODES, ANIME_RATING, animeRating, animeEnabled, animeEpisodeAllowed, animeGenre, animeOpen, animeStyleRefs, screenplayCredits, shapeAspect, STYLE_REFS_MAX, screenAnimeText, type AnimeGenre, type AnimeMode, type AnimeShape, type AnimeTier } from "./studio-anime.js";
+import { copyIntoOneoff, ensureOneoff, isOneoff } from "./studio-anime-oneoff.js";
+import { SCREENPLAY_LIMITS } from "./studio-anime-screenplay.js";
 import { CHARACTER_USD, ShortsError, askModel, type BibleCharacter, type ShortsDeps, type ShowBible } from "./studio-shorts.js";
 import { creditValueFloor, creditsForCost, type PlanLike } from "./studio-pricing.js";
 import type { PlanId } from "./studio.js";
@@ -175,25 +178,35 @@ export const animeVoiceWriter = (g: AnimeGenre) => [
 // ---------------------------------------------------------------------------------------------------
 // What the page is given
 // ---------------------------------------------------------------------------------------------------
-/** Episode prices and what the person's plan allows, shown for every option (memory inform-dont-block). */
-export function animeEpisodeOptions(plan: PlanId | null, floor: number) {
-  const out: Array<{ mode: AnimeMode; minutes: number; tier: AnimeTier; credits: number; ok: boolean; needs?: PlanId; why?: string }> = [];
-  for (const mode of ["narrated", "acted"] as AnimeMode[]) for (const minutes of ANIME_EPISODE_MINUTES) for (const tier of ["standard", "best"] as AnimeTier[]) {
-    const a = animeEpisodeAllowed(plan, mode, minutes);
-    out.push({ mode, minutes, tier, credits: animeEpisodeCredits(mode, tier, minutes, floor), ok: a.ok, ...("needs" in a ? { needs: a.needs, why: a.why } : {}) });
+const TIERS: AnimeTier[] = ["standard", "best"];
+/** Every film the page offers, priced (SEKAI v3 screenplay prices, studio-anime.ts screenplayCredits), with what the
+ *  person's plan allows (memory inform-dont-block: shown to everyone, never hidden). One row per shape, length, mode and
+ *  tier. A wide film of 3 or 5 minutes is an episode (Creator or Studio); every other length is a short. */
+export function animePrices(plan: PlanId | null, floor: number) {
+  const out: Array<{ shape: AnimeShape; aspect: "16:9" | "9:16"; kind: "short" | "episode"; seconds: number; minutes: number | null; mode: AnimeMode; tier: AnimeTier; credits: number; ok: boolean; needs?: PlanId; why?: string }> = [];
+  const lengths: Array<{ shape: AnimeShape; kind: "short" | "episode"; seconds: number; minutes: number | null }> = [
+    ...ANIME_FORMATS.tall.seconds.map((x) => ({ shape: "tall" as const, kind: "short" as const, seconds: x, minutes: null })),
+    ...ANIME_FORMATS.wide.seconds.map((x) => ({ shape: "wide" as const, kind: "short" as const, seconds: x, minutes: null })),
+    ...ANIME_FORMATS.wide.minutes.map((x) => ({ shape: "wide" as const, kind: "episode" as const, seconds: x * 60, minutes: x }))];
+  for (const l of lengths) for (const mode of ANIME_MODES) for (const tier of TIERS) {
+    const a = l.kind === "episode" ? animeEpisodeAllowed(plan, mode, Number(l.minutes)) : plan ? { ok: true as const } : { ok: false as const, needs: "starter" as PlanId, why: "Making films needs a plan." };
+    out.push({ ...l, aspect: shapeAspect(l.shape), mode, tier, credits: screenplayCredits(tier, l.seconds, floor), ok: a.ok, ...("needs" in a ? { needs: a.needs, why: a.why } : {}) });
   }
   return out;
 }
-/** Short prices (every plan makes shorts; a person without a plan gets the usual subscribe prompt when making). */
+/** Episode prices as the page before v3 read them (wide 3 and 5 minutes; 10 minutes came off the main row). */
+export function animeEpisodeOptions(plan: PlanId | null, floor: number) {
+  return animePrices(plan, floor).filter((p) => p.kind === "episode").map(({ mode, minutes, tier, credits, ok, needs, why }) => ({ mode, minutes: Number(minutes), tier, credits, ok, ...(needs ? { needs, why } : {}) }));
+}
+/** Short prices as the page before v3 read them (tall shorts). */
 export function animeShortOptions(floor: number) {
-  const out: Array<{ mode: AnimeMode; seconds: number; tier: AnimeTier; credits: number }> = [];
-  for (const mode of ["narrated", "acted"] as AnimeMode[]) for (const seconds of ANIME_SHORT_SECONDS) for (const tier of ["standard", "best"] as AnimeTier[]) out.push({ mode, seconds, tier, credits: animeShortCredits(mode, tier, seconds, floor) });
-  return out;
+  return animePrices("studio", floor).filter((p) => p.kind === "short" && p.shape === "tall").map(({ mode, seconds, tier, credits }) => ({ mode, seconds, tier, credits }));
 }
 export function animeConfig(plan: PlanId | null, floor: number) {
-  return { genres: ANIME_GENRES.map(({ id, name, jp, line }) => ({ id, name, jp, line })), episode_minutes: ANIME_EPISODE_MINUTES, short_seconds: ANIME_SHORT_SECONDS,
-    episodes: animeEpisodeOptions(plan, floor), shorts: animeShortOptions(floor), languages: ANIME_LANGUAGES, default_language: "ja" as const, plan, character_credits: creditsForCost(ANIME_CHARACTER_USD, floor), ...(animeFanOn() ? { fan_character_credits: creditsForCost(FAN_CHARACTER_USD, floor) } : {}),
-    limits: { idea_min: ANIME_LIMITS.idea_min, idea_max: ANIME_LIMITS.idea_max, cast_max: CARTOON_LIMITS.cast_max, shows_max: CARTOON_LIMITS.shows_max, note_max: 400 }, styles: stylesForPage() };
+  return { genres: ANIME_GENRES.map(({ id, name, jp, line }) => ({ id, name, jp, line })), episode_minutes: ANIME_FORMATS.wide.minutes, short_seconds: ANIME_FORMATS.tall.seconds,
+    formats: ANIME_FORMATS, modes: ANIME_MODES, prices: animePrices(plan, floor),
+    episodes: animeEpisodeOptions(plan, floor), shorts: animeShortOptions(floor), languages: ANIME_LANGUAGES, default_language: "en" as const, plan, character_credits: creditsForCost(ANIME_CHARACTER_USD, floor), ...(animeFanOn() ? { fan_character_credits: creditsForCost(FAN_CHARACTER_USD, floor) } : {}),
+    limits: { idea_min: ANIME_LIMITS.idea_min, idea_max: ANIME_LIMITS.idea_max, cast_max: CARTOON_LIMITS.cast_max, shows_max: CARTOON_LIMITS.shows_max, note_max: 400, script_max: SCREENPLAY_LIMITS.script_max, refs_max: SCREENPLAY_LIMITS.refs_max }, styles: stylesForPage() };
 }
 async function viewAnime(sb: SupabaseClient, show: Show) {
   const [v, films] = await Promise.all([viewShow(sb, show, await showJobs(sb, show.user_id, [show.id])), (await import("./studio-anime-order.js")).filmsOf(sb, show.user_id, show).catch((e: any) => { console.log(`[anime] films not read ${JSON.stringify({ show: show.id, error: String(e?.message ?? e).slice(0, 200) })}`); return []; })]);
@@ -224,16 +237,30 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
   };
   const d = (): ShortsDeps => ({ ...deps, env, log });
   const voiceDeps = (show: Show) => ({ ...d(), voiceWriter: animeVoiceWriter(animeGenre(seriesOf(show)?.genre) ?? ANIME_GENRES[0]) });
+  // (the person's shows; their hidden one-off show is left out and does not count toward the limit)
   const live = async (sb: SupabaseClient, u: string) => {
-    const r = await sb.from("studio_shows").select("id,user_id,name,look,cast,created_at,updated_at,bible,studio").eq("user_id", u).eq("state", "live").eq("studio", "anime").order("updated_at", { ascending: false }).limit(CARTOON_LIMITS.shows_max);
+    const r = await sb.from("studio_shows").select("id,user_id,name,look,cast,created_at,updated_at,bible,studio").eq("user_id", u).eq("state", "live").eq("studio", "anime").order("updated_at", { ascending: false }).limit(CARTOON_LIMITS.shows_max + 2);
     if (r.error) throw r.error;
-    return ((r.data ?? []) as any[]).filter((s) => studioOf(s) === "anime").map((s) => ({ ...s, cast: Array.isArray(s.cast) ? s.cast : [] })) as Show[];
+    return ((r.data ?? []) as any[]).filter((s) => studioOf(s) === "anime" && !isOneoff(s)).slice(0, CARTOON_LIMITS.shows_max).map((s) => ({ ...s, cast: Array.isArray(s.cast) ? s.cast : [] })) as Show[];
   };
+  /** A show's routes that do not apply to the one-off show (it has no series, name or removal of its own). */
+  const notOneoff = (show: Show) => { if (isOneoff(show)) throw new ShortsError("oneoff_show", "That is your one-off films, not a show.", 400); return show; };
 
   app.get("/api/studio/anime", async (req: any, res: any) => {
     const u = await gate(req, res); if (!u) return;
-    try { const sb = sbFn(), shows = await live(sb, u); res.json({ ...animeConfig(await planOf(sb, u), await floor()), open: animeOpen(env), style_refs: animeStyleRefs(env) ? { max: STYLE_REFS_MAX } : null, shows: await Promise.all(shows.map((s) => viewAnime(sb, fillParts(s)))) }); }
-    catch (e) { fail(res, e, "list"); }
+    try {
+      const sb = sbFn(), shows = await live(sb, u);
+      // the one-off films (SEKAI v3): made the first time the page is opened; a failure here never hides the shows
+      const oneoff = await ensureOneoff(sb, u).then((s) => viewAnime(sb, s), (e: any) => { log(`[anime] one-off not read ${JSON.stringify({ error: String(e?.message ?? e).slice(0, 200) })}`); return null; });
+      res.json({ ...animeConfig(await planOf(sb, u), await floor()), open: animeOpen(env), style_refs: animeStyleRefs(env) ? { max: STYLE_REFS_MAX } : null, shows: await Promise.all(shows.map((s) => viewAnime(sb, fillParts(s)))), oneoff });
+    } catch (e) { fail(res, e, "list"); }
+  });
+
+  // a character from another of the person's shows, copied into their one-off films (the same picture and voice)
+  app.post("/api/studio/anime/oneoff/cast", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try { const sb = sbFn(); res.json({ oneoff: await viewAnime(sb, await copyIntoOneoff(sb, u, req.body ?? {})) }); }
+    catch (e) { fail(res, e, "oneoff cast"); }
   });
 
   app.post("/api/studio/anime/shows", async (req: any, res: any) => {
@@ -263,14 +290,14 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
 
   app.post("/api/studio/anime/shows/:id/series", async (req: any, res: any) => {
     const u = await gate(req, res); if (!u) return;
-    try { const sb = sbFn(), show = await writeSeries(sb, d(), u, await readShow(sb, u, req.params.id, "anime"), req.body ?? {}); res.json({ show: await viewAnime(sb, show) }); }
+    try { const sb = sbFn(), show = await writeSeries(sb, d(), u, notOneoff(await readShow(sb, u, req.params.id, "anime")), req.body ?? {}); res.json({ show: await viewAnime(sb, show) }); }
     catch (e) { fail(res, e, "series"); }
   });
 
   app.patch("/api/studio/anime/shows/:id", async (req: any, res: any) => {
     const u = await gate(req, res); if (!u) return;
     try {
-      const sb = sbFn(), show = await readShow(sb, u, req.params.id, "anime"), name = showName(req.body?.name);
+      const sb = sbFn(), show = notOneoff(await readShow(sb, u, req.params.id, "anime")), name = showName(req.body?.name);
       const refused = screenAnimeText(name); if (refused) throw new ShortsError("anime_refused", refused, 422);
       const up = await sb.from("studio_shows").update({ name, updated_at: new Date().toISOString() }).eq("id", show.id).eq("user_id", u); if (up.error) throw up.error;
       res.json({ show: await viewAnime(sb, { ...show, name }) });
@@ -280,7 +307,7 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
   app.delete("/api/studio/anime/shows/:id", async (req: any, res: any) => {
     const u = await gate(req, res); if (!u) return;
     try {
-      const sb = sbFn(), show = await readShow(sb, u, req.params.id, "anime");
+      const sb = sbFn(), show = notOneoff(await readShow(sb, u, req.params.id, "anime"));
       const up = await sb.from("studio_shows").update({ state: "removed", updated_at: new Date().toISOString() }).eq("id", show.id).eq("user_id", u); if (up.error) throw up.error;
       res.json({ ok: true });
     } catch (e) { fail(res, e, "remove"); }
@@ -354,7 +381,7 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
     try {
       const sb = sbFn(), show = await readShow(sb, u, req.params.id, "anime"), order = await import("./studio-anime-order.js"), ep = await order.readEpisode(sb, u, show, req.params.episode);
       if (!["outline", "failed"].includes(ep.state)) throw new ShortsError("episode_made", "This film is made or being made; its storyboard can no longer change.", 409);
-      const outline = (await import("./studio-anime-episode.js")).editOutline(ep.outline, req.body ?? {});
+      const outline = (await import("./studio-anime-episode.js")).editOutline(ep.outline, req.body ?? {}, { mode: ep.mode, show });
       const title = req.body?.title != null ? words(req.body.title, 120) : ep.title;
       const refused = screenAnimeText(title); if (refused) throw new ShortsError("anime_refused", refused, 422);
       const up = await sb.from("studio_episodes").update({ outline: { ...outline, title }, title, updated_at: new Date().toISOString() }).eq("id", ep.id).eq("user_id", u); if (up.error) throw up.error;

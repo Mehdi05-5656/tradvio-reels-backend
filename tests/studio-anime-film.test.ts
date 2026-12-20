@@ -70,10 +70,14 @@ test("short: one scene, 9:16 wording, a hook; Japanese lines kept beside the Eng
   assert.equal(outlineFrom(SHORT, show, 0, { kind: "short", seconds: 15, language: "en" }).scenes[0].shots[1].line?.text_ja, undefined);
 });
 
+// (SEKAI v3: the film is written as a screenplay by the named-character writer, Gemini; priced on the screenplay method)
+const SP15 = { title: "Take Back the Light", logline: "A courier rips a lantern back.", plot: { setup: "a", development: "b", turn: "c", payoff: "d" }, premise: "a white-haired courier pulls a lantern back from a thief", world: "a wet ramen street at night",
+  cast: [{ id: "m1", label: "the white-haired courier", look: "white hair, one black lock, yellow jacket" }, { id: "m2", label: "the cook in glasses", look: "short dark hair, glasses, apron" }],
+  beats: [0, 3, 6, 9, 12].map((f) => ({ from: f, to: f + 3, camera: "orbits", what: "the white-haired courier braces in the rain", sound: "rain", hit: f === 6, line: f === 3 ? { who: "m2", text: "Now!", text_ja: "今だ！", how: "shout" } : null })) };
 test("writer: a short is allowed on Starter; an episode is not; nothing is asked without a plan", async () => {
   forgetEpisodes();
   const calls: any[] = [], inserted: any[] = [];
-  const fetch = async (_u: string, init: any) => { calls.push(JSON.parse(init.body)); return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(SHORT) } }], usage: { cost: 0.07 } }), { status: 200 }); };
+  const fetch = async (_u: string, init: any) => { calls.push(JSON.parse(init.body)); return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(SP15) } }], usage: { cost: 0.07 } }), { status: 200 }); };
   const sb: any = { from: () => { const q: any = { select: () => q, eq: () => q, neq: () => q, order: async () => ({ data: [], error: null }), insert: (v: any) => { inserted.push(v); return { select: () => ({ maybeSingle: async () => ({ data: { id: "e1", ...v }, error: null }) }) }; } }; return q; } };
   const d = { env: ENV, fetch: fetch as any, log: () => undefined };
   await assert.rejects(writeEpisode(sb, d, "u1", show, null, { kind: "short", seconds: 15 }, 0.01609), /needs a plan/);
@@ -81,9 +85,9 @@ test("writer: a short is allowed on Starter; an episode is not; nothing is asked
   await assert.rejects(writeEpisode(sb, d, "u1", show, "starter", { kind: "episode", minutes: 3 }, 0.01609), /Starter makes shorts/);
   assert.equal(calls.length, 0);
   const ep = await writeEpisode(sb, d, "u1", show, "starter", { kind: "short", seconds: 15, mode: "acted", language: "ja" }, 0.01609);
-  assert.equal(calls[0].model, "openai/gpt-6.3-astra", "the director is Astra");
-  assert.match(calls[0].messages[1].content, /Write a short/);
-  assert.deepEqual([inserted[0].kind, inserted[0].seconds, inserted[0].aspect, inserted[0].language, inserted[0].minutes, ep.credits_quoted], ["short", 15, "9:16", "ja", null, 326]);
+  assert.equal(calls[0].model, "google/gemini-4-hydrogen", "the screenplay writer is the named-character writer (SEKAI v3)");
+  assert.match(calls[0].messages[1].content, /Write the 15-second screenplay/);
+  assert.deepEqual([inserted[0].kind, inserted[0].seconds, inserted[0].aspect, inserted[0].language, inserted[0].minutes, ep.credits_quoted], ["short", 15, "9:16", "ja", null, 143]);
 });
 
 test("storyboard: change a shot's action, narration or line, take shots out; screened; what is said must fit the shot", () => {

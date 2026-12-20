@@ -8,7 +8,8 @@
 // Off until STUDIO_ANIME_ENABLED; admins only until STUDIO_ANIME_OPEN. NOT yet proven live (Dec 16 2026).
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { readShow, type Show } from "./studio-cartoon.js";
-import { ANIME_FAN_RATES, ANIME_GENRES, ANIME_RATES, animeEnabled, animeEpisodeAllowed, animeGenre, animeMinuteUsd, animeOpen, animeStyleRefs, STYLE_REFS_MAX, type AnimeKind } from "./studio-anime.js";
+import { ANIME_FAN_RATES, ANIME_GENRES, ANIME_RATES, animeEnabled, animeEpisodeAllowed, animeGenre, animeMinuteUsd, animeOpen, animeStyleRefs, screenplayCredits, screenplayUsd, STYLE_REFS_MAX, type AnimeKind } from "./studio-anime.js";
+import { isOneoff } from "./studio-anime-oneoff.js";
 import { fillParts, seriesOf } from "./studio-anime-show.js";
 import { filmCredits, type AnimeOutline, type EpisodeRow } from "./studio-anime-episode.js";
 import { canonText } from "./studio-anime-fan.js";
@@ -58,6 +59,7 @@ export async function filmInput(sb: SupabaseClient, u: string, show: Show, ep: E
   const s = seriesOf(show); if (!s) throw new ShortsError("episode_series", "Write the series first.", 400);
   const genre = animeGenre(s.genre) ?? ANIME_GENRES[0];
   const outline: AnimeOutline = ep.outline;
+  if (outline.screenplay) return screenplayInput(sb, u, show, ep, genre);
   const shots = outline.scenes.flatMap((x) => x.shots);
   const used = new Set(shots.flatMap((x) => [...x.cast, x.line?.who, x.effort?.who].filter(Boolean) as string[]));
   // the narrator is the hero: the first proposed hero who is drawn, else the first of the cast
@@ -102,6 +104,30 @@ export async function filmInput(sb: SupabaseClient, u: string, show: Show, ep: E
     cast, places, scenes: outline.scenes, narrator, props: outline.props ?? [] };
 }
 
+/** The worker's input for a SEKAI v3 film (docs/anime/SEKAI_V3_PLAN.md): the screenplay is the film; the cast it names
+ *  (by id) go with their sheets and voices, for the worker that uses them; no places (the screenplay holds its world).
+ *  The film's reference pictures or clips (kept with the storyboard when it was written) go as style_ref_keys. */
+async function screenplayInput(sb: SupabaseClient, u: string, show: Show, ep: EpisodeRow, genre: (typeof ANIME_GENRES)[number]) {
+  const outline = ep.outline, sp = outline.screenplay!, s = seriesOf(show);
+  const ids = new Set(sp.cast.map((c) => c.id));
+  const members = show.cast.filter((c) => ids.has(c.id) && !(c as any).gone);
+  const assets = members.length ? ((await sb.from("studio_assets").select("id,object_key,status").eq("user_id", u).in("id", members.map((c) => c.asset_id))).data ?? []) as any[] : [];
+  const cast = members.map((c) => {
+    const a = assets.find((x) => x.id === c.asset_id);
+    if (!a?.object_key) throw new ShortsError("cast_picture_gone", `${c.name}'s picture is missing. Draw ${c.name} again or take them out.`, 400);
+    const own = (c as any).anime_voices ?? {};
+    return { id: c.id, name: c.name, label: sp.cast.find((x) => x.id === c.id)?.label ?? "", describe: c.describe, sheet_key: a.object_key, ...((c as any).fan ? { fan: String((c as any).fan) } : {}),
+      voice: { ...(c.voice?.describe ? { describe: c.voice.describe } : {}), ...(c.voice?.key ? { sample_key: c.voice.key } : {}), ...(own.en ? { en: own.en } : {}), ...(own.ja ? { ja: own.ja } : {}) } };
+  });
+  const st = s?.style, look = st ? { style_id: st.id, style_name: st.name, style_bible: st.bible, ...(st.id === "own" && st.refs?.length ? { style_ref_keys: st.refs.map((r) => r.key) } : {}), ...(st.id !== "own" && lookRefUrls(st.id).length ? { style_ref_urls: lookRefUrls(st.id) } : {}) } : {};
+  const refs = outline.ref_ids?.length ? await styleRefs(sb, u, outline.ref_ids) : { ids: [], keys: [] };
+  const kind = kindOf(ep), shape = (ep.aspect ?? (kind === "short" ? "9:16" : "16:9")) as "16:9" | "9:16";
+  return { ...look, ...(refs.keys.length ? { style_ref_keys: refs.keys, style_ref_ids: refs.ids } : {}),
+    v: 3 as const, show_id: show.id, episode_id: ep.id, number: ep.number, title: ep.title, genre: genre.name, genre_id: genre.id, oneoff: isOneoff(show),
+    mode: ep.mode, tier: ep.tier, shape, language: ep.language === "ja" ? "ja" : "en", kind, seconds: Number(ep.seconds ?? outline.seconds),
+    screenplay: sp, cast, places: [] as any[], scenes: [] as any[], narrator: null, props: [] as any[] };
+}
+
 /** The person's own style reference for a film (`style_refs`: up to four of their uploads, pictures or clips, in
  *  order): the worker studies them and makes the film in their look (kage-motion worker/anime-seq.ts). Each must be the
  *  person's own, finished uploading, and a picture or a video. */
@@ -135,15 +161,17 @@ export async function quoteAnimeEpisode(sb: SupabaseClient, u: string, raw: any,
   const fans = input.cast.map((c: any) => show.cast.find((m) => m.id === c.id)?.fan).filter(Boolean) as string[];
   if (fans.length && raw?.fan_ok !== true) throw new ShortsError("fan_notice", fans.join(", "), 409);
   // a film with named characters is made on their engines (worker/anime-fan.ts) and priced on the dearest of them
-  const floor = creditValueFloor(plans), credits = filmCredits(kind, ep.mode, ep.tier, ep.minutes, ep.seconds ?? null, floor, fans.length > 0);
-  const usd = Math.round(animeMinuteUsd(ep.mode, ep.tier, undefined, fans.length ? ANIME_FAN_RATES : ANIME_RATES) * (input.seconds / 60) * 100) / 100;
+  // (a SEKAI v3 screenplay film is priced on its own method: Kling drafts from words, then the 1080p step)
+  const sp = !!ep.outline?.screenplay, floor = creditValueFloor(plans);
+  const credits = sp ? screenplayCredits(ep.tier, input.seconds, floor) : filmCredits(kind, ep.mode, ep.tier, ep.minutes, ep.seconds ?? null, floor, fans.length > 0);
+  const usd = Math.round((sp ? screenplayUsd(ep.tier, input.seconds) : animeMinuteUsd(ep.mode, ep.tier, undefined, fans.length ? ANIME_FAN_RATES : ANIME_RATES) * (input.seconds / 60)) * 100) / 100;
   // an episode's number counts episodes only (a show's shorts are numbered apart; studio_episodes.number spans both)
   const rows = ((await sb.from("studio_episodes").select("number,kind").eq("show_id", show.id).eq("user_id", u).neq("state", "removed")).data ?? []) as any[];
   const nth = rows.filter((r) => (r.kind ?? "episode") === kind && Number(r.number) <= ep.number).length || 1;
-  const what = kind === "short" ? `a ${input.seconds} s short` : `episode ${nth}, ${ep.minutes} min`;
+  const what = isOneoff(show) ? `a ${input.seconds} s ${input.shape === "16:9" ? "wide" : "tall"} film` : kind === "short" ? `a ${input.seconds} s ${input.shape === "16:9" ? "wide " : ""}short` : `episode ${nth}, ${ep.minutes} min`;
   return { tool: "kage_motion" as const, credits,
     options: { anime_episode: input, look_title: `${ep.title} · ${show.name}`, usd, cost_usd: usd, priced_by: "table" as const },
-    summary: `${show.name}: ${what} · ${input.language === "ja" ? "Japanese, English subtitles" : "English dub"} · ${ep.tier === "best" ? "1080p best" : "standard"}${refs.keys.length ? ` · in the look of your ${refs.keys.length === 1 ? "reference" : `${refs.keys.length} references`}` : ""} · not charged if it cannot be made` };
+    summary: `${isOneoff(show) ? "One-off" : show.name}: ${what} · ${ep.mode === "action" ? "no words, sound only" : input.language === "ja" ? "Japanese, English subtitles" : sp ? "English" : "English dub"} · ${ep.tier === "best" ? "1080p best" : "standard"}${refs.keys.length ? ` · in the look of your ${refs.keys.length === 1 ? "reference" : `${refs.keys.length} references`}` : ""} · not charged if it cannot be made` };
 }
 
 /** A film as the page gets it: the row, and its state read from its newest job. A state that changed is written back

@@ -78,12 +78,13 @@ test("anime cast: priced as Cartoon's cast job, rated by Anime's rules, and the 
 test("anime config: every episode option is shown with its price; Starter sees what needs Creator", () => {
   const c = animeConfig("starter", 0.01609);
   assert.deepEqual(c.genres.map((g) => g.id), ["shonen_action", "isekai", "slice_of_life", "romance_comedy"]);
+  // SEKAI v3: 3 and 5 minutes (10 came off the main row), three modes (action added), screenplay prices
   assert.equal(c.episodes.length, 12);
   const n3 = c.episodes.find((e) => e.mode === "narrated" && e.minutes === 3 && e.tier === "standard")!;
-  assert.deepEqual([n3.credits, n3.ok, n3.needs], [2770, false, "creator"]);
-  assert.equal(c.shorts.length, 12, "every short option is priced too");
-  assert.deepEqual(c.languages.map((l) => l.id), ["ja", "en"]);
-  assert.equal(c.default_language, "ja");
+  assert.deepEqual([n3.credits, n3.ok, n3.needs], [1295, false, "creator"]);
+  assert.equal(c.shorts.length, 18, "every tall short option is priced too");
+  assert.deepEqual(c.languages.map((l) => l.id), ["en", "ja"]);
+  assert.equal(c.default_language, "en");
   assert.deepEqual(c.genres.map((g) => g.jp), ["少年バトル", "異世界", "日常", "ラブコメ"]);
   assert.ok(c.episodes.every((e) => !e.ok), "Starter sees every episode with the plan it needs, and makes shorts");
   assert.ok(animeConfig("studio", 0.01609).episodes.every((e) => e.ok));

@@ -1,0 +1,288 @@
+// SEKAI v3 (docs/anime/SEKAI_V3_PLAN.md, Dec 20 2026): lengths by shape, the action mode, the screenplay writer, the
+// person's own script, beat edits, screenplay prices, one-off films and what the worker gets.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { ANIME_FORMATS, ANIME_LANGUAGES, animeLanguage, screenplayCredits, screenplayUsd } from "../src/studio-anime.js";
+import { animeConfig, animePrices, registerAnime } from "../src/studio-anime-show.js";
+import { editOutline, forgetEpisodes, outlineFrom, writeEpisode } from "../src/studio-anime-episode.js";
+import { beatTimingFaults, editScreenplay, retime, screenplayFrom, screenplayNameFaults, screenplayNames, SCREENPLAY_CRAFT, type Screenplay } from "../src/studio-anime-screenplay.js";
+import { filmInput, quoteAnimeEpisode } from "../src/studio-anime-order.js";
+import { copyIntoOneoff, ensureOneoff, isOneoff } from "../src/studio-anime-oneoff.js";
+import { forgetBibleColumn } from "../src/studio-cartoon.js";
+import { PLANS } from "../src/studio.js";
+import { creditValueFloor } from "../src/studio-pricing.js";
+
+const FLOOR = 0.01609;
+const SHOW = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", EP = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", ONE = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const R1 = "11111111-1111-4111-8111-111111111111", R2 = "22222222-2222-4222-8222-222222222222";
+const ENV = { STUDIO_ANIME_ENABLED: "true", STUDIO_ANIME_OPEN: "true", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a", FAL_KEY: "f" };
+const NARUTO_CANON = { source: "Naruto Uzumaki + Naruto Uzumaki + List of techniques (naruto.fandom.com)", moves: [{ name: "Rasengan", looks: "a spinning blue sphere in his palm" }], forms: [{ name: "Sage Mode", looks: "orange eye shadow, toad eyes" }], style: "", personality: "", catchphrases: [] };
+const mkShow = (): any => ({ id: SHOW, user_id: "u1", name: "Lantern Courier", look: "anime", studio: "anime", state: "live", created_at: "2026-12-01", updated_at: "2026-12-02",
+  cast: [{ id: "m1", name: "Sora Ito", describe: "lean, white hair with one black lock, yellow rain jacket, courier bag", asset_id: "a1", drawn: true, personality: "never stops running", voice: { key: "v/sora.mp3", ref_key: "v/s6.mp3", seconds: 9, describe: "a bright hero voice", made_at: "x" } },
+    { id: "m2", name: "Naruto", describe: "spiky blond hair, orange tracksuit, whisker marks", asset_id: "a2", drawn: true, fan: "Naruto", canon: NARUTO_CANON },
+    { id: "m3", name: "Mika Tan", describe: "short dark hair, glasses, white apron", asset_id: "a3", drawn: true }],
+  bible: { logline: "A courier fights lantern spirits.", world: "A harbour city.", rules: ["Spirits fear running water"], tone: "", relationships: "", places: [], running_gags: [], banned: [], characters: [{ id: "m3", want: "w", flaw: "f", fear: "x", filter: "y", voice: ["quick"], samples: [], poses: [], never: [] }],
+    anime: { genre: "shonen_action", idea: "i", arc: ["a"], places: [{ id: "p1", name: "The harbour gate", describe: "stone arch", layout: "x" }], proposed: [],
+      style: { id: "sakuga", jp: "作画バトル", name: "Sakuga Battle", bible: "STYLE: hand-drawn shonen sakuga.", sheet: "s", frame: "f" } } } });
+const reply = (body: any) => new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(body) } }], usage: { cost: 0.05 } }), { status: 200 });
+const beatsOf = (total: number, len: number, extra: (i: number) => any = () => ({})) => Array.from({ length: Math.round(total / len) }, (_v, i) => ({ from: i * len, to: (i + 1) * len, camera: "races alongside", what: "the white-haired courier dashes across the rooftops", sound: "wind", hit: false, line: null, ...extra(i) }));
+const SP = (total: number, o: { len?: number; extra?: (i: number) => any; cast?: any[]; premise?: string } = {}) => ({ title: "Rooftop Run", logline: "A courier outruns a blond brawler.", plot: { setup: "a", development: "b", turn: "c", payoff: "d" },
+  premise: o.premise ?? "a white-haired courier races a spiky-haired brawler across the rooftops", world: "harbour rooftops at dusk, orange light",
+  cast: o.cast ?? [{ id: "m1", label: "the white-haired courier", look: "Lean build. White hair with one black lock. Yellow rain jacket. Keep on model in extreme foreshortening." }, { id: "m2", label: "the spiky-haired brawler", look: "Spiky blond hair, orange tracksuit.\nMore lines that must go." }],
+  beats: beatsOf(total, o.len ?? 3, o.extra) });
+/** A database the episode writer reads (no earlier films) and writes to. */
+function writerDb(assets: any[] = []) {
+  const inserted: any[] = [];
+  const sb: any = { from: (t: string) => { let rows = t === "studio_assets" ? [...assets] : []; const q: any = { select: () => q, eq: () => q, neq: () => q, in: (_c: string, v: any[]) => { rows = rows.filter((r) => v.includes(r.id)); return q; },
+    order: async () => ({ data: [], error: null }), then: (res: any) => res({ data: rows, error: null }),
+    insert: (v: any) => { inserted.push(v); return { select: () => ({ maybeSingle: async () => ({ data: { id: EP, ...v }, error: null }) }) }; } }; return q; } };
+  return { sb, inserted };
+}
+const writer = (answers: any[]) => { const calls: any[] = []; const fetch = async (_u: string, init: any) => { calls.push(JSON.parse(init.body)); return reply(answers.length > 1 ? answers.shift() : answers[0]); }; return { calls, d: { env: ENV, fetch: fetch as any, log: () => undefined } }; };
+
+test("lengths by shape: tall 15/30/60 s, wide 30/60/90 s and 3/5 min; English first and by default, named in English", () => {
+  assert.deepEqual(ANIME_FORMATS, { wide: { seconds: [30, 60, 90], minutes: [3, 5] }, tall: { seconds: [15, 30, 60] } });
+  assert.deepEqual(ANIME_LANGUAGES.map((l) => [l.id, l.name]), [["en", "English"], ["ja", "Japanese"]]);
+  assert.equal(animeLanguage(undefined), "en"); assert.equal(animeLanguage("ja"), "ja"); assert.equal(animeLanguage("fr"), "en");
+  const c: any = animeConfig("starter", FLOOR);
+  assert.deepEqual(c.formats, { wide: { seconds: [30, 60, 90], minutes: [3, 5] }, tall: { seconds: [15, 30, 60] } });
+  assert.equal(c.default_language, "en");
+  assert.deepEqual(c.modes, ["acted", "narrated", "action"]);
+  assert.deepEqual(c.episode_minutes, [3, 5], "10 minutes is no longer offered");
+  assert.equal(c.limits.script_max, 4000);
+});
+
+test("screenplay prices: seconds x (draft + upscale or finalize) + $0.30, credits at the 50 % floor; every shape, length, mode and tier", () => {
+  assert.equal(Number(screenplayUsd("standard", 60).toFixed(4)), 3.672);
+  assert.equal(Number(screenplayUsd("best", 60).toFixed(4)), 15.06);
+  assert.deepEqual([15, 30, 60].map((s) => screenplayCredits("standard", s, FLOOR)), [143, 247, 457]);
+  assert.deepEqual([15, 30, 60].map((s) => screenplayCredits("best", s, FLOOR)), [496, 955, 1872]);
+  assert.deepEqual([90, 180, 300].map((s) => screenplayCredits("standard", s, FLOOR)), [667, 1295, 2134]);
+  assert.deepEqual([90, 180, 300].map((s) => screenplayCredits("best", s, FLOOR)), [2790, 5542, 9211]);
+  for (const s of [15, 60, 300]) for (const t of ["standard", "best"] as const) assert.ok(screenplayCredits(t, s, FLOOR) * FLOOR >= screenplayUsd(t, s) * 2 - 0.02, "covers twice our cost at the floor");
+  const p = animePrices("starter", FLOOR);
+  assert.equal(p.length, (3 + 3 + 2) * 3 * 2);
+  const w90 = p.find((x) => x.shape === "wide" && x.seconds === 90 && x.mode === "action" && x.tier === "standard")!;
+  assert.deepEqual([w90.kind, w90.aspect, w90.minutes, w90.credits, w90.ok], ["short", "16:9", null, 667, true]);
+  const e5 = p.find((x) => x.kind === "episode" && x.minutes === 5 && x.tier === "best" && x.mode === "acted")!;
+  assert.deepEqual([e5.seconds, e5.credits, e5.ok, e5.needs], [300, 9211, false, "creator"], "Starter sees the episode with the plan it needs");
+  assert.ok(animePrices("studio", FLOOR).every((x) => x.ok));
+  assert.ok(animePrices(null, FLOOR).every((x) => !x.ok), "no plan: every option shows what it needs");
+  assert.equal(new Set(p.filter((x) => x.seconds === 60 && x.tier === "standard").map((x) => x.credits)).size, 1, "the same length costs the same in either shape and mode");
+});
+
+test("writer: a wide 90 s short in the action mode; the screenplay is kept with an empty scene list; no words; the show's look in its art", async () => {
+  forgetEpisodes();
+  const { sb, inserted } = writerDb();
+  const { calls, d } = writer([SP(90, { extra: (i) => (i === 3 ? { line: { who: "m1", text: "Catch me!", how: "laugh" } } : {}) })]);
+  await assert.rejects(writeEpisode(sb, d, "u1", mkShow(), "starter", { kind: "short", aspect: "9:16", seconds: 90 }, FLOOR), /A tall film is 15, 30, 60 seconds/);
+  await assert.rejects(writeEpisode(sb, d, "u1", mkShow(), "starter", { kind: "short", aspect: "16:9", seconds: 15 }, FLOOR), /A wide film is 30, 60, 90 seconds/);
+  assert.equal(calls.length, 0);
+  const ep = await writeEpisode(sb, d, "u1", mkShow(), "starter", { kind: "short", aspect: "16:9", seconds: 90, mode: "action" }, FLOOR);
+  assert.equal(calls[0].model, "google/gemini-4-hydrogen");
+  assert.match(calls[0].messages[0].content, /EXACTLY 90 seconds, widescreen 16:9/);
+  assert.match(calls[0].messages[0].content, /WORDS: NONE/);
+  assert.match(calls[0].messages[0].content, /NEVER write the NAME of any character/); assert.match(calls[0].messages[0].content, /NO blood, gore, wounds, injuries, death, throats, thighs/);
+  assert.match(calls[0].messages[0].content, /HOOK in the first 2 seconds/); assert.match(calls[0].messages[0].content, /TURN every 10 to 15 seconds/); assert.match(calls[0].messages[0].content, /ONE SILENT BEAT/); assert.match(calls[0].messages[0].content, /PAYOFF at the end/);
+  assert.match(calls[0].messages[0].content, /FAMOUS character: ONE short line of plain look only/);
+  const row = inserted[0], sp: Screenplay = row.outline.screenplay;
+  assert.deepEqual([row.kind, row.aspect, row.seconds, row.minutes, row.mode, row.language, row.outline.scenes.length, row.outline.seconds, ep.credits_quoted], ["short", "16:9", 90, null, "action", "en", 0, 90, 667]);
+  assert.equal(sp.v, 1); assert.equal(sp.beats.length, 30); assert.equal(sp.beats[0].from, 0); assert.equal(sp.beats.at(-1)!.to, 90);
+  assert.ok(sp.beats.every((b) => !b.line), "an action film has no words");
+  assert.match(sp.sound, /Sound design only/); assert.match(sp.art, /^STYLE: hand-drawn shonen sakuga\. /); assert.ok(sp.art.endsWith(SCREENPLAY_CRAFT));
+  assert.equal(sp.cast.find((c) => c.id === "m2")!.look, "Spiky blond hair, orange tracksuit.", "a famous character's note is one line");
+  assert.match(sp.cast.find((c) => c.id === "m1")!.look, /Keep on model/, "an original keeps its full notes");
+});
+
+test("writer: names are never sent to the engine; a screenplay that names someone, or whose beats leave a gap, is written once more; twice is a failure", async () => {
+  forgetEpisodes();
+  const named = SP(30, { extra: (i) => (i === 2 ? { what: "Naruto forms a Rasengan" } : {}) });
+  const { sb, inserted } = writerDb();
+  const { calls, d } = writer([named, SP(30)]);
+  await writeEpisode(sb, d, "u1", mkShow(), "creator", { kind: "short", seconds: 30, mode: "acted", language: "ja" }, FLOOR);
+  assert.equal(calls.length, 2);
+  assert.match(calls[1].messages[1].content, /not usable: beat 3 names "Naruto", "Rasengan"/);
+  assert.match(calls[0].messages[1].content, /FAMOUS character \(for you only, never written anywhere: Naruto\)/);
+  assert.match(calls[0].messages[1].content, /ORIGINAL character \(their name, for you only, never written: Sora Ito\)/);
+  assert.equal(calls[0].response_format.json_schema.schema.properties.beats.items.properties.line.anyOf[1].required.includes("text_ja"), true, "Japanese films carry the Japanese line");
+  assert.match(calls[0].messages[0].content, /JAPANESE: write every line's `text` in English/);
+  assert.equal(inserted.length, 1);
+  // twice wrong: nothing is kept
+  forgetEpisodes();
+  const gap = SP(30); gap.beats[4] = { ...gap.beats[4], from: 13 };
+  const w2 = writer([gap, named]), db2 = writerDb();
+  await assert.rejects(writeEpisode(db2.sb, w2.d, "u1", mkShow(), "creator", { kind: "short", seconds: 30 }, FLOOR), /did not come out right/);
+  assert.match(w2.calls[1].messages[1].content, /beat 5 starts at 13 s but beat 4 ends at 12 s/);
+  assert.equal(db2.inserted.length, 0);
+});
+
+test("names: whole names, given names, a famous character's work and moves; originals may be called by name in a line, famous ones never", () => {
+  const show = mkShow(), names = screenplayNames(show.cast);
+  assert.ok(names.written.includes("Sora Ito") && names.written.includes("Sora") && !names.written.includes("Ito"), "a short surname alone is not looked for");
+  assert.ok(names.spoken.includes("Naruto") && names.spoken.includes("Rasengan") && names.spoken.includes("Sage Mode") && !names.spoken.includes("Sora"));
+  const sp: any = { premise: "a courier on a roof", world: "dusk", cast: [{ id: "m1", label: "the white-haired courier", look: "white hair" }], beats: [{ from: 0, to: 3, camera: "orbit", what: "the courier leaps", sound: "wind", hit: false, line: { who: "m1", text: "Mika, now!" } }] };
+  assert.deepEqual(screenplayNameFaults(sp, names), [], "an original's name in a line is fine (the engine does not know them)");
+  assert.match(screenplayNameFaults({ ...sp, beats: [{ ...sp.beats[0], line: { who: "m1", text: "Believe it, Naruto!" } }] }, names)[0], /line names "Naruto"/);
+  assert.match(screenplayNameFaults({ ...sp, premise: "a fight from One Piece" }, names)[0], /premise names "One Piece"/i, "a famous work from our list is caught even when no cast member is from it");
+  assert.match(screenplayNameFaults({ ...sp, cast: [{ id: "m1", label: "Sora the courier", look: "x" }] }, names)[0], /cast label "Sora the courier" names "Sora"/);
+  assert.deepEqual(screenplayNameFaults({ ...sp, beats: [{ ...sp.beats[0], sound: "a wolf's howl" }] }, names), [], "ordinary words in the known list are not names");
+});
+
+test("beats: contiguous from 0 to the length; small slips closed; each 0.5 to 6 s", () => {
+  const b: any[] = [{ from: 0.2, to: 3 }, { from: 3.1, to: 6 }, { from: 6, to: 9.8 }];
+  assert.deepEqual(beatTimingFaults(b, 10), []);
+  assert.deepEqual(b.map((x) => [x.from, x.to]), [[0, 3], [3, 6], [6, 10]]);
+  assert.match(beatTimingFaults([{ from: 0, to: 8 } as any], 8)[0], /lasts 8 s/);
+  assert.match(beatTimingFaults([{ from: 0, to: 3 } as any, { from: 3, to: 6 } as any], 15)[0], /end at 6 s, not 15 s/);
+  const r = retime([{ from: 0, to: 2 }, { from: 4, to: 6 }, { from: 6, to: 10 }] as any, 10);
+  assert.deepEqual(r.map((x) => [x.from, x.to]), [[0, 2.5], [2.5, 5], [5, 10]], "stretched in proportion, the total kept");
+});
+
+test("the person's own script: kept as written and filled to the length; too long is refused before any model call; cast_ids pick who is in it", async () => {
+  forgetEpisodes();
+  const script = "The courier steals the cook's last lantern.\nThe cook chases him over the rooftops.\nCOOK: Give it back!\nHe trips; she catches the lantern.";
+  const { sb, inserted } = writerDb();
+  const { calls, d } = writer([SP(60, { cast: [{ id: "m1", label: "the white-haired courier", look: "white hair" }, { id: "m3", label: "the cook in glasses", look: "glasses, apron" }] })]);
+  await assert.rejects(writeEpisode(sb, d, "u1", mkShow(), "creator", { kind: "short", seconds: 60, script: "x".repeat(4001) }, FLOOR), /up to 4000 characters/);
+  await assert.rejects(writeEpisode(sb, d, "u1", mkShow(), "creator", { kind: "short", seconds: 60, cast_ids: ["nobody"] }, FLOOR), /not in this show/);
+  assert.equal(calls.length, 0);
+  await writeEpisode(sb, d, "u1", mkShow(), "creator", { kind: "short", seconds: 60, mode: "acted", script, cast_ids: ["m1", "m3"] }, FLOOR);
+  assert.match(calls[0].messages[0].content, /THE PERSON'S OWN SCRIPT[\s\S]*keep EVERY event it has, in its order, and every line it gives, word for word[\s\S]*Never add an event[\s\S]*fill exactly 60 seconds by adding DETAIL only/);
+  assert.ok(calls[0].messages[1].content.includes(script), "the script reaches the writer as given");
+  assert.match(calls[0].messages[1].content, /id m1:[\s\S]*id m3:/); assert.doesNotMatch(calls[0].messages[1].content, /id m2:/, "only the characters picked");
+  assert.equal(inserted[0].outline.script, script);
+});
+
+test("storyboard edits: a beat's words or line changed, beats taken out and the rest retimed to the same total; screened; a film without words takes none", () => {
+  const show = mkShow();
+  const sp: Screenplay = { v: 1, premise: "p", world: "w", art: "a", sound: "s", cast: [{ id: "m1", label: "the white-haired courier", look: "x" }, { id: "m3", label: "the cook in glasses", look: "y" }],
+    beats: [0, 3, 6, 9].map((f, i) => ({ from: f, to: f + 3, camera: "c", what: `beat ${i}`, sound: "wind", hit: false, ...(i === 1 ? { line: { who: "m3", text: "Stop!", text_ja: "止まれ！", how: "shout" } } : {}) })) };
+  const o: any = { title: "t", logline: "l", previously: "", cliffhanger: "", props: [], scenes: [], seconds: 12, motion_seconds: 12, screenplay: sp };
+  const e = editOutline(o, { beats: [{ i: 0, what: "the courier vaults the rail" }, { i: 1, line: { text: "Give it back!" } }, { i: 2, line: { who: "m1", text: "Never!" } }], remove_beats: [3] }, { mode: "acted", show }).screenplay!;
+  assert.deepEqual(e.beats.map((b) => [b.from, b.to]), [[0, 4], [4, 8], [8, 12]], "contiguous, the total kept");
+  assert.equal(e.beats[0].what, "the courier vaults the rail");
+  assert.deepEqual(e.beats[1].line, { who: "m3", text: "Give it back!", how: "shout" }, "a changed line loses its old Japanese");
+  assert.deepEqual(e.beats[2].line, { who: "m1", text: "Never!" });
+  assert.equal(sp.beats.length, 4, "the stored screenplay is not changed in place");
+  assert.throws(() => editScreenplay(sp, { beats: [{ i: 0, what: "Sora leaps over the rail" }] }, { mode: "acted", cast: show.cast }), /by how they look \("the white-haired courier"/);
+  assert.throws(() => editScreenplay(sp, { beats: [{ i: 0, what: "Naruto leaps" }] }, { mode: "acted", cast: show.cast }), /belongs to someone else|by how they look/);
+  assert.throws(() => editScreenplay(sp, { beats: [{ i: 0, what: "a close-up of the dismembered arm" }] }, { mode: "acted", cast: show.cast }), /no gore/);
+  assert.throws(() => editScreenplay(sp, { beats: [{ i: 0, line: { who: "m1", text: "Go!" } }] }, { mode: "action", cast: show.cast }), /no words/);
+  assert.throws(() => editScreenplay(sp, { beats: [{ i: 0, line: { text: "Go!" } }] }, { mode: "acted", cast: show.cast }), /Say who says it/);
+  assert.throws(() => editScreenplay(sp, { beats: [{ i: 1, line: { text: "word ".repeat(20) } }] }, { mode: "acted", cast: show.cast }), /too long for a 3 s beat/);
+  assert.throws(() => editScreenplay(sp, { beats: [{ i: 9, what: "x y z w" }] }, { mode: "acted", cast: show.cast }), /not in the storyboard/);
+  assert.throws(() => editScreenplay(sp, { remove_beats: [0, 1, 2, 3] }, { mode: "acted", cast: show.cast }), /at least one beat/);
+  assert.throws(() => editOutline(o, { shots: [{ id: "x", action: "y" }] }), /written in beats/);
+  // a film written before v3 keeps its shot edits and refuses beat edits
+  const old = outlineFrom({ title: "Old", logline: "l", previously: "", cliffhanger: "c", hook: "h", scenes: [{ place: "The harbour gate", summary: "s", shots: [{ seconds: 15, kind: "motion", camera: "mid", cast: ["Sora Ito"], action: "Sora runs", narration: "", line: null, impact: false }] }] }, show, 0, { kind: "short", seconds: 15 });
+  assert.throws(() => editOutline(old, { beats: [{ i: 0, what: "x" }] }), /written in shots/);
+  assert.equal(editOutline(old, { shots: [{ id: old.scenes[0].shots[0].id, action: "Sora sprints hard" }] }).scenes[0].shots[0].action, "Sora sprints hard");
+});
+
+/** A database for the order: the show, the film row, cast pictures, reference uploads. */
+function orderDb(show: any, episode: any) {
+  const tables: Record<string, any[]> = { studio_shows: [show], studio_episodes: [episode], studio_jobs: [],
+    studio_assets: [{ id: "a1", object_key: "u1/sora.png", status: "ready" }, { id: "a2", object_key: "u1/naruto.png", status: "ready" }, { id: "a3", object_key: "u1/mika.png", status: "ready" },
+      { id: R1, object_key: "u1/ref.jpg", status: "ready", kind: "image" }, { id: R2, object_key: "u1/ref.mp4", status: "ready", kind: "video" }] };
+  return { from: (t: string) => { let rows = [...(tables[t] ?? [])]; const q: any = { select: () => q, eq: (c: string, v: any) => { if (c.includes("->")) { const [, a, b] = c.split(/->>?/); rows = rows.filter((r) => r.options?.[a]?.[b] === v); } else if (c !== "user_id") rows = rows.filter((r) => r[c] === undefined || r[c] === v); return q; },
+    neq: () => q, in: (c: string, v: any[]) => { rows = rows.filter((r) => v.includes(r[c])); return q; }, order: () => q, limit: () => q, maybeSingle: async () => ({ data: rows[0] ?? null, error: null }), then: (res: any) => res({ data: rows, error: null }) }; return q; } } as any;
+}
+test("order: the worker gets the screenplay, shape, seconds, mode, language, tier and the film's reference keys; priced on the screenplay method; an old film is made as before", async () => {
+  forgetBibleColumn();
+  const show = mkShow();
+  const sp = screenplayFrom(SP(60), { seconds: 60, mode: "acted", language: "en", cast: show.cast, art: "a" }).screenplay;
+  const ep = { id: EP, user_id: "u1", show_id: SHOW, number: 1, title: "Rooftop Run", logline: "l", mode: "acted", minutes: null, tier: "best", kind: "short", seconds: 60, aspect: "16:9", language: "en", state: "outline",
+    outline: { title: "Rooftop Run", logline: "l", previously: "", cliffhanger: "", props: [], scenes: [], seconds: 60, motion_seconds: 60, screenplay: sp, ref_ids: [R2, R1] }, credits_quoted: 1872, credits_charged: 0, project_id: null, created_at: "c", updated_at: "u" };
+  const a: any = await filmInput(orderDb(show, ep), "u1", show, ep as any);
+  assert.deepEqual([a.v, a.shape, a.seconds, a.mode, a.language, a.tier, a.kind], [3, "16:9", 60, "acted", "en", "best", "short"]);
+  assert.equal(a.screenplay.beats.length, 20);
+  assert.deepEqual(a.style_ref_keys, ["u1/ref.mp4", "u1/ref.jpg"], "the film's references, in order");
+  assert.deepEqual(a.cast.map((c: any) => [c.id, c.label, c.sheet_key]), [["m1", "the white-haired courier", "u1/sora.png"], ["m2", "the spiky-haired brawler", "u1/naruto.png"]]);
+  assert.deepEqual([a.scenes, a.places], [[], []]);
+  const q = await quoteAnimeEpisode(orderDb(show, ep), "u1", { show_id: SHOW, episode_id: EP, fan_ok: true }, PLANS as any, { admin: true, env: ENV, plan: "creator" });
+  assert.equal(q.credits, screenplayCredits("best", 60, creditValueFloor(PLANS as any)));
+  assert.equal(q.options.usd, 15.06); assert.match(q.summary, /a 60 s wide short · English · 1080p best/);
+  await assert.rejects(quoteAnimeEpisode(orderDb(show, ep), "u1", { show_id: SHOW, episode_id: EP }, PLANS as any, { admin: true, env: ENV, plan: "creator" }), /Naruto/, "the heads-up for a famous character still comes first");
+});
+
+// ---------------------------------------------------------------------------------------------------
+// One-off films
+// ---------------------------------------------------------------------------------------------------
+/** An in-memory studio_shows / studio_episodes / studio_jobs / studio_assets with the filters the routes use. */
+function memDb(seed: { shows?: any[] } = {}) {
+  const t: Record<string, any[]> = { studio_shows: [...(seed.shows ?? [])], studio_episodes: [], studio_jobs: [], studio_assets: [{ id: "a1", object_key: "u1/sora.png", status: "ready" }, { id: "a3", object_key: "u1/mika.png", status: "ready" }], studio_customers: [{ plan_id: "creator", status: "active" }] };
+  const val = (r: any, c: string) => { const m = c.match(/^(\w+)->>(\w+)$/); return m ? (r[m[1]]?.[m[2]] === undefined ? undefined : String(r[m[1]][m[2]])) : r[c]; };
+  let n = 0;
+  const sb: any = { storage: { from: () => ({ createSignedUrl: async (k: string) => ({ data: { signedUrl: `https://s/${k}` } }) }) },
+    from: (name: string) => { const table = t[name] ?? (t[name] = []); let rows = [...table]; let up: any = null; let lim = Infinity;
+      const q: any = { select: () => q, eq: (c: string, v: any) => { if (/^\w+->>\w+$/.test(c)) rows = rows.filter((r) => val(r, c) === v); else if (!/->/.test(c)) rows = rows.filter((r) => r[c] === undefined || r[c] === v); return q; },
+        neq: (c: string, v: any) => { rows = rows.filter((r) => r[c] !== v); return q; }, in: (c: string, v: any[]) => { rows = /->/.test(c) ? [] : rows.filter((r) => v.includes(r[c])); return q; },
+        order: (c: string, o: any = {}) => { rows.sort((a, b) => String(a[c]).localeCompare(String(b[c])) * (o.ascending === false ? -1 : 1)); return q; }, limit: (k: number) => { lim = k; return q; },
+        maybeSingle: async () => { if (up) { for (const r of rows) Object.assign(r, up); } return { data: rows[0] ?? null, error: null }; },
+        then: (res: any) => { if (up) { for (const r of rows) Object.assign(r, up); return res({ error: null }); } return res({ data: rows.slice(0, lim), error: null }); },
+        insert: (v: any) => { const row = { id: name === "studio_shows" ? ONE : `id${++n}`, state: "live", created_at: `2026-12-2${n}`, updated_at: "u", ...v }; table.push(row); rows = [row]; return q; },
+        update: (v: any) => { up = v; return q; } };
+      return q; } };
+  return { sb, t };
+}
+/** The routes, called without a server. */
+function routes(sb: any) {
+  const h: Record<string, any> = {}, app: any = {}; for (const m of ["get", "post", "patch", "delete"]) app[m] = (p: string, f: any) => { h[`${m.toUpperCase()} ${p}`] = f; };
+  registerAnime(app, () => sb, { env: ENV, log: () => undefined, planOf: async () => "creator" as any });
+  return async (key: string, o: { params?: any; body?: any } = {}) => { let status = 200, body: any = null; const res: any = { status: (s: number) => { status = s; return res; }, json: (b: any) => { body = b; return res; } };
+    await h[key]({ auth: { user_id: "u1" }, params: o.params ?? {}, body: o.body ?? {} }, res); return { status, body }; };
+}
+test("one-off films: one hidden show per person, made on first open, left out of the shows; GET returns it with its films and cast", async () => {
+  forgetBibleColumn();
+  const { sb, t } = memDb({ shows: [{ ...mkShow(), cast: [mkShow().cast[0]] }] });
+  const call = routes(sb);
+  const first = await call("GET /api/studio/anime");
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.deepEqual(first.body.shows.map((s: any) => s.id), [SHOW], "the one-off show is not one of the shows");
+  assert.equal(first.body.oneoff.id, ONE); assert.deepEqual([first.body.oneoff.cast, first.body.oneoff.films], [[], []]);
+  assert.equal(t.studio_shows.filter((s) => isOneoff(s)).length, 1);
+  await call("GET /api/studio/anime");
+  assert.equal(t.studio_shows.filter((s) => isOneoff(s)).length, 1, "made once");
+  assert.equal(first.body.default_language, "en"); assert.ok(first.body.prices.length > 0);
+  // the one-off show is not a show: no series, name or removal of its own
+  assert.equal((await call("POST /api/studio/anime/shows/:id/series", { params: { id: ONE }, body: { note: "x" } })).body.error, "oneoff_show");
+  assert.equal((await call("DELETE /api/studio/anime/shows/:id", { params: { id: ONE } })).body.error, "oneoff_show");
+});
+
+test("one-off films: a character copied in from another show keeps its picture, voice and part; once only", async () => {
+  forgetBibleColumn();
+  const { sb, t } = memDb({ shows: [mkShow()] });
+  const call = routes(sb);
+  const r = await call("POST /api/studio/anime/oneoff/cast", { body: { show_id: SHOW, member_id: "m3" } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const one = t.studio_shows.find((s) => isOneoff(s))!;
+  assert.equal(one.cast.length, 1);
+  const c = one.cast[0];
+  assert.deepEqual([c.name, c.asset_id, c.describe], ["Mika Tan", "a3", "short dark hair, glasses, white apron"]); assert.notEqual(c.id, "m3", "its own id in the one-off show");
+  assert.deepEqual(one.bible.characters.map((b: any) => [b.id, b.want]), [[c.id, "w"]], "its part goes with it");
+  assert.equal(r.body.oneoff.cast[0].picture, "https://s/u1/mika.png");
+  await call("POST /api/studio/anime/oneoff/cast", { body: { show_id: SHOW, member_id: "m3" } });
+  assert.equal(t.studio_shows.find((s) => isOneoff(s))!.cast.length, 1, "not copied twice");
+  assert.equal((await call("POST /api/studio/anime/oneoff/cast", { body: { show_id: SHOW, member_id: "nope" } })).status, 404);
+  const sora = await copyIntoOneoff(sb, "u1", { show_id: SHOW, member_id: "m1" });
+  assert.equal(sora.cast.at(-1)!.voice?.key, "v/sora.mp3", "the same voice");
+});
+
+test("one-off films: written on the one-off show's id with the characters picked and a reference picture; needs an idea or a script", async () => {
+  forgetEpisodes(); forgetBibleColumn();
+  const { sb } = memDb({ shows: [mkShow()] });
+  const one = await copyIntoOneoff(sb, "u1", { show_id: SHOW, member_id: "m1" }).then(() => ensureOneoff(sb, "u1"));
+  const id = one.cast[0].id;
+  const inserted: any[] = [];
+  const refs = [{ id: R1, object_key: "u1/ref.jpg", status: "ready", kind: "image" }];
+  const wsb: any = { from: (tb: string) => { if (tb === "studio_assets") { let rows = [...refs]; const q: any = { select: () => q, eq: () => q, in: (_c: string, v: any[]) => { rows = rows.filter((r) => v.includes(r.id)); return q; }, then: (res: any) => res({ data: rows, error: null }) }; return q; }
+    const q: any = { select: () => q, eq: () => q, neq: () => q, order: async () => ({ data: [], error: null }), insert: (v: any) => { inserted.push(v); return { select: () => ({ maybeSingle: async () => ({ data: { id: EP, ...v }, error: null }) }) }; } }; return q; } };
+  const { calls, d } = writer([SP(30, { cast: [{ id, label: "the white-haired courier", look: "white hair, yellow jacket" }] })]);
+  await assert.rejects(writeEpisode(wsb, d, "u1", one, "starter", { kind: "short", seconds: 30 }, FLOOR), /Say what you want to see/);
+  await assert.rejects(writeEpisode(wsb, d, "u1", one, "starter", { kind: "short", seconds: 30, note: "a rooftop chase", ref_ids: ["99999999-9999-4999-8999-999999999999"] }, FLOOR), /missing or still uploading/);
+  assert.equal(calls.length, 0, "refused before anything is asked");
+  await writeEpisode(wsb, d, "u1", one, "starter", { kind: "short", seconds: 30, note: "a rooftop chase at dusk", cast_ids: [id], ref_ids: [R1], genre: "isekai" }, FLOOR);
+  assert.match(calls[0].messages[0].content, /The genre: Isekai/);
+  assert.doesNotMatch(calls[0].messages[1].content, /The world of the show/, "a one-off film has no series to keep to");
+  assert.deepEqual([inserted[0].show_id, inserted[0].outline.ref_ids, inserted[0].aspect], [ONE, [R1], "9:16"]);
+});

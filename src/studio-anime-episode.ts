@@ -18,6 +18,9 @@ import { seriesOf } from "./studio-anime-show.js";
 import { askDirector } from "./studio-anime-director.js";
 import { ShortsError, askModel, type ShortsDeps } from "./studio-shorts.js";
 import { FAN_STORY_RULE, canonText, fanOutlineFaults } from "./studio-anime-fan.js";
+import { ANIME_FORMATS, animeMode, animeShape, screenplayCredits, shapeAspect, type AnimeShape } from "./studio-anime.js";
+import { SCREENPLAY_LIMITS, SCREENPLAY_WRITER, editScreenplay, screenplayArt, screenplayAsk, screenplayFrom, screenplaySchema, type Screenplay, type ScreenplayCastIn } from "./studio-anime-screenplay.js";
+import { isOneoff } from "./studio-anime-oneoff.js";
 import type { PlanId } from "./studio.js";
 
 const words = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
@@ -46,7 +49,11 @@ export type AnimeProp = { name: string; look: string };
 export type AnimePlot = { setup: string; development: string; turn: string; payoff: string };
 /** What a first-time viewer understood from the shots alone (the cold read), kept with the storyboard. */
 export type AnimeRead = { score: number; complete: boolean; /** something put on a face or body (the engine paints it there) */ on_face?: boolean; /** positions, states, direction that jump between shots */ continuity?: string[]; /** shots whose action breaks a story fact or moves someone out of a space they must stay in */ fact_breaks?: string[]; /** the ending is its own big shot, not a detail */ payoff_shown?: boolean; who_and_want: string; how_it_ends: string; unexplained: string[]; confusing: string[]; unfilmable: string[]; rewritten: boolean };
-export type AnimeOutline = { title: string; logline: string; previously: string; cliffhanger: string; hook?: string; plot?: AnimePlot; props?: AnimeProp[]; scenes: AnimeScene[]; seconds: number; motion_seconds: number; read?: AnimeRead };
+export type AnimeOutline = { title: string; logline: string; previously: string; cliffhanger: string; hook?: string; plot?: AnimePlot; props?: AnimeProp[]; scenes: AnimeScene[]; seconds: number; motion_seconds: number; read?: AnimeRead;
+  /** SEKAI v3 (studio-anime-screenplay.ts): the film as one timed screenplay; `scenes` is empty. Films written before v3
+   *  have scenes and no screenplay, and are made as before. */ screenplay?: Screenplay;
+  /** the person's own script the screenplay was written from (kept as given) */ script?: string;
+  /** studio_assets ids of reference pictures or clips for the film's look (sent to the worker as style_ref_keys) */ ref_ids?: string[] };
 export type EpisodeRow = { id: string; user_id: string; show_id: string; number: number; title: string; logline: string; mode: AnimeMode; minutes: number | null; tier: AnimeTier; outline: AnimeOutline; state: string; credits_quoted: number | null; credits_charged: number; project_id: string | null; created_at: string; updated_at: string;
   /** episode (16:9) or short (9:16) */ kind?: AnimeKind; /** its length in seconds */ seconds?: number | null; aspect?: "16:9" | "9:16"; language?: AnimeLanguage };
 export const EPISODE_LIMITS = { per_hour: 10, note_max: 400, shot_min: 1, shot_motion_max: 15, shot_still_max: 8, scenes_max: 24, tolerance: 0.06, short_tolerance: 0.12, edit_max: 400 };
@@ -254,61 +261,66 @@ export const readNotes = (r: Omit<AnimeRead, "rewritten">) => [
   "Write it again so a stranger follows every beat: keep what worked, show what the plot depends on, cut what they could not follow, and keep the four plot beats.",
 ].filter(Boolean).join("\n");
 
-/** The next film's outline (an episode or a short), written by the director and kept (state 'outline'). Free; refused
- *  before any model call when the plan does not make it (Starter: shorts only) or the show is not ready (no places, no cast). */
-export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show, plan: PlanId | null, raw: { kind?: unknown; mode?: unknown; minutes?: unknown; seconds?: unknown; tier?: unknown; language?: unknown; note?: unknown }, floor: number, now = Date.now()): Promise<EpisodeRow> {
+/** The next film (an episode or a short), written by the director as one timed screenplay (SEKAI v3) and kept (state
+ *  'outline'). Free; refused before any model call when the plan does not make it (Starter: shorts only), the length is
+ *  not one of its shape's, or the show is not ready (no series or cast; a one-off film needs at least an idea or a
+ *  script). `raw`: kind, aspect ("16:9"/"9:16", or shape "wide"/"tall") for a short, seconds or minutes, mode
+ *  (acted, narrated, action), tier, language (en default, ja), note, script (the person's own, up to 4000 characters),
+ *  cast_ids (which of the show's characters are in it), ref_ids (reference pictures or clips for its look), genre (a
+ *  one-off film; a show's films take the show's). */
+export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show, plan: PlanId | null, raw: { kind?: unknown; mode?: unknown; minutes?: unknown; seconds?: unknown; tier?: unknown; language?: unknown; note?: unknown; aspect?: unknown; shape?: unknown; script?: unknown; cast_ids?: unknown; ref_ids?: unknown; genre?: unknown }, floor: number, now = Date.now()): Promise<EpisodeRow> {
   const kind: AnimeKind = raw.kind === "short" ? "short" : "episode";
-  const mode: AnimeMode = raw.mode === "acted" ? "acted" : "narrated", tier: AnimeTier = raw.tier === "best" ? "best" : "standard", language = animeLanguage(raw.language);
+  const mode = animeMode(raw.mode), tier: AnimeTier = raw.tier === "best" ? "best" : "standard", language = animeLanguage(raw.language);
+  const shape: AnimeShape = kind === "episode" ? "wide" : animeShape(raw.aspect, raw.shape);
   const minutes = kind === "episode" ? Number(raw.minutes) : null, seconds = kind === "short" ? Number(raw.seconds) : null;
-  if (kind === "episode" && !(ANIME_EPISODE_MINUTES as readonly number[]).includes(Number(minutes))) throw new ShortsError("episode_minutes", `An episode is ${ANIME_EPISODE_MINUTES.join(", ")} minutes.`, 400);
-  if (kind === "short" && !(ANIME_SHORT_SECONDS as readonly number[]).includes(Number(seconds))) throw new ShortsError("short_seconds", `A short is ${ANIME_SHORT_SECONDS.join(", ")} seconds.`, 400);
+  const wide = ANIME_FORMATS.wide, tall = ANIME_FORMATS.tall;
+  if (kind === "episode" && !(wide.minutes as readonly number[]).includes(Number(minutes))) throw new ShortsError("episode_minutes", `An episode is ${wide.minutes.join(" or ")} minutes.`, 400);
+  if (kind === "short") { const ok = (shape === "wide" ? wide.seconds : tall.seconds) as readonly number[];
+    if (!ok.includes(Number(seconds))) throw new ShortsError("short_seconds", `A ${shape === "wide" ? "wide" : "tall"} film is ${ok.join(", ")} seconds.`, 400); }
+  const total = kind === "short" ? Number(seconds) : Number(minutes) * 60;
   if (!plan) throw new ShortsError("episode_plan", "Making films needs a plan.", 403);
   if (kind === "episode") { const ok = animeEpisodeAllowed(plan, mode, Number(minutes)); if ("needs" in ok) throw new ShortsError("episode_plan", ok.why, 403); }
-  const s = seriesOf(show); if (!s || s.places.length < 1) throw new ShortsError("episode_series", "Write the series first.", 400);
-  if (!show.cast.length) throw new ShortsError("episode_cast", "Draw at least one character first.", 400);
-  const note = words(raw.note, EPISODE_LIMITS.note_max), refused = note ? screenAnimeText(note) : null; if (refused) throw new ShortsError("anime_refused", refused, 422);
+  const oneoff = isOneoff(show), s = seriesOf(show);
+  if (!oneoff && (!s || s.places.length < 1)) throw new ShortsError("episode_series", "Write the series first.", 400);
+  const live = show.cast.filter((c) => !(c as any).gone);
+  const pick = Array.isArray(raw.cast_ids) ? new Set(raw.cast_ids.map(String)) : null;
+  if (pick && [...pick].some((id) => !live.some((c) => c.id === id))) throw new ShortsError("cast_unknown", "A character you picked is not in this show any more.", 400);
+  const members = pick ? live.filter((c) => pick.has(c.id)) : live;
+  if (!oneoff && !members.length) throw new ShortsError("episode_cast", "Draw at least one character first.", 400);
+  const note = words(raw.note, EPISODE_LIMITS.note_max), script = String(raw.script ?? "").replace(/\r\n?/g, "\n").replace(/[ \t]+/g, " ").trim();
+  if (script.length > SCREENPLAY_LIMITS.script_max) throw new ShortsError("script_long", `A script is up to ${SCREENPLAY_LIMITS.script_max} characters. Shorten it, or keep the part you want filmed.`, 400);
+  const refused = note || script ? screenAnimeText(`${note}\n${script}`) : null; if (refused) throw new ShortsError("anime_refused", refused, 422);
+  if (oneoff && !note && !script) throw new ShortsError("oneoff_what", "Say what you want to see, or paste your script.", 400);
   const recent = (asked.get(u) ?? []).filter((t) => now - t < 3600_000);
   if (recent.length >= EPISODE_LIMITS.per_hour) throw new ShortsError("episodes_many", "That is a lot of outlines for one hour. Try again a little later.", 429);
+  // (references are checked before anything is asked: each the person's own, ready, a picture or a clip)
+  const refs = Array.isArray(raw.ref_ids) && raw.ref_ids.length ? await (await import("./studio-anime-order.js")).styleRefs(sb, u, raw.ref_ids) : { ids: [], keys: [] };
   asked.set(u, [...recent, now]);
   const past = ((await sb.from("studio_episodes").select("number,title,logline,outline,kind").eq("show_id", show.id).eq("user_id", u).neq("state", "removed").order("number", { ascending: true })).data ?? []) as any[];
-  const number = (past.at(-1)?.number ?? 0) + 1, last = [...past].reverse().find((e) => (e.kind ?? "episode") === "episode");
-  const genre = animeGenre(s.genre)?.name ?? "anime";
-  const user = [`The series: ${show.bible?.logline ?? ""} ${show.bible?.world ?? ""}`, `Rules: ${(show.bible?.rules ?? []).join("; ")}.`, `The season arc: ${s.arc.map((b, i) => `${i + 1}. ${b}`).join(" ")}`,
-    `The places: ${s.places.map((p) => `${p.name} (${p.describe})`).join("; ")}.`,
-    `The characters: ${show.cast.map((c) => { const b = show.bible?.characters?.find((x) => x.id === c.id); return `${c.name}${(c as any).fan ? ` (NAMED CHARACTER: ${(c as any).fan} from their own work, written as themself. ${canonText((c as any).canon)})` : ""}: ${c.describe}${c.personality ? `; acts: ${c.personality}` : ""}${b ? `; wants ${b.want}; flaw: ${b.flaw}; talks: ${b.voice.join(", ")}` : ""}`; }).join(" | ")}.`,
-    past.length ? `Films so far: ${past.map((e) => `${e.number}. ${(e.kind ?? "episode") === "short" ? "(short) " : ""}${e.title}: ${e.logline}`).join(" ")}` : "This is the show's first film.",
-    kind === "episode" && last?.outline?.cliffhanger ? `The last episode (${last.number}) ended on: ${last.outline.cliffhanger}` : null,
-    kind === "short" ? "Write a short." : `Write episode ${past.filter((e) => (e.kind ?? "episode") === "episode").length + 1}.`, note ? `What the person wants in it: ${note}` : null].filter(Boolean).join("\n");
-  const fans = show.cast.filter((c) => (c as any).fan && !(c as any).gone);
-  const fanRule = fans.length ? `\n${FAN_STORY_RULE}` : "";
-  let outline: AnimeOutline | null = null, why = "";
-  for (let n = 0; n < 2 && !outline; n++) {
-    const out = await askDirector(d, { system: EPISODE_WRITER(genre, mode, Number(minutes ?? 0), { kind, seconds: seconds ?? undefined, language }) + fanRule, fan: fans.length > 0, schema: episodeSchema(language === "ja"), max_tokens: kind === "short" ? 8000 : 16000,
-      user: n ? `${user}\n\nYour last table was not usable: ${why}. Write it again.` : user }, kind === "short" ? "anime_short" : "anime_episode", u);
-    try { outline = outlineFrom(out, show, Number(minutes ?? 0), { kind, seconds: seconds ?? undefined, language }); } catch (e: any) { why = String(e?.message ?? e).slice(0, 200); }
-    // a named character renamed or replaced by an invented one (the R&D's "Mara" for Naruto) is written again
-    if (outline && fans.length) { const f = fanOutlineFaults(screenOnly(outline, show), fans); if (f.length) { why = f.join("; "); outline = null; (d.log ?? console.log)(`[anime] storyboard lost a named character: ${why}`); } }
+  const number = (past.at(-1)?.number ?? 0) + 1;
+  const g = (oneoff ? animeGenre(raw.genre) : null) ?? animeGenre(s?.genre) ?? (oneoff ? animeGenre("shonen_action") : null);
+  const cast: ScreenplayCastIn[] = members.map((c) => ({ id: c.id, name: c.name, describe: c.describe, personality: c.personality ?? null, fan: (c as any).fan ?? null, canon: (c as any).canon ?? null }));
+  const series = oneoff ? null : [show.bible?.logline, show.bible?.world, show.bible?.rules?.length ? `Rules: ${show.bible.rules.join("; ")}.` : ""].filter(Boolean).join(" ");
+  const system = SCREENPLAY_WRITER({ seconds: total, shape, mode, language, genre: g?.name ?? "anime", recipe: g?.recipe, script: !!script });
+  const user = screenplayAsk({ cast, series, note, script, seconds: total, past: oneoff ? [] : past.map((e) => `${e.number}. ${e.title}: ${e.logline}`) });
+  const art = screenplayArt(s?.style?.bible);
+  let got: ReturnType<typeof screenplayFrom> | null = null, why = "";
+  // the writer of named-character storyboards (Gemini, then Astra; never Claude, which renamed famous characters):
+  // written again once when it names someone or its beats do not cover the length
+  for (let n = 0; n < 2 && !got; n++) {
+    const out = await askDirector(d, { system, fan: true, schema: screenplaySchema(language === "ja"), max_tokens: Math.min(48000, 4000 + total * 110), ...(total > 90 ? { attempt_ms: 420_000 } : {}),
+      user: n ? `${user}\n\nYour last screenplay was not usable: ${why}. Write it again, fixing exactly that.` : user }, "anime_screenplay", u);
+    const r = screenplayFrom(out, { seconds: total, mode, language, cast, art });
+    if (r.faults.length) { why = r.faults.slice(0, 8).join("; ").slice(0, 600); (d.log ?? console.log)(`[anime] screenplay rewritten ${JSON.stringify({ attempt: n + 1, why: why.slice(0, 300) })}`); }
+    else got = r;
   }
-  if (!outline) throw new ShortsError("episode_failed", `The ${kind === "short" ? "short" : "episode"} did not come out right. Try again, or say a little more about what happens.`, 502, true);
-  // the cold read; one rewrite with the stranger's notes when they could not follow it, and the better one is kept
-  const first = await coldRead(d, outline, show, kind, u);
-  if (first) {
-    outline.read = { ...first, rewritten: false };
-    if (!readPasses(first)) {
-      try {
-        const out = await askDirector(d, { system: EPISODE_WRITER(genre, mode, Number(minutes ?? 0), { kind, seconds: seconds ?? undefined, language }) + fanRule, fan: fans.length > 0, schema: episodeSchema(language === "ja"), max_tokens: kind === "short" ? 8000 : 16000,
-          user: `${user}\n\nYour storyboard was:\n${screenOnly(outline, show)}\n\n${readNotes(first)}` }, kind === "short" ? "anime_short" : "anime_episode", u);
-        const again = outlineFrom(out, show, Number(minutes ?? 0), { kind, seconds: seconds ?? undefined, language });
-        if (fans.length && fanOutlineFaults(screenOnly(again, show), fans).length) throw new Error("the rewrite lost a named character");
-        const second = await coldRead(d, again, show, kind, u);
-        if (!second || readRank(second) >= readRank(first)) { again.read = second ? { ...second, rewritten: true } : { ...first, rewritten: true }; outline = again; }
-      } catch (e: any) { (d.log ?? console.log)(`[anime] rewrite after the cold read not used: ${String(e?.message ?? e).slice(0, 120)}`); }
-    }
-    (d.log ?? console.log)(`[anime] cold read ${JSON.stringify({ kind, score: outline.read?.score, complete: outline.read?.complete, rewritten: outline.read?.rewritten, first: first.score, fact_breaks: outline.read?.fact_breaks?.length ?? 0, first_fact_breaks: first.fact_breaks?.length ?? 0 })}`);
-  }
-  const row = { user_id: u, show_id: show.id, number, title: outline.title, logline: outline.logline, mode, minutes, tier, outline, state: "outline", kind, seconds: kind === "short" ? seconds : Number(minutes) * 60, aspect: ANIME_SHAPE[kind], language,
-    // a named character's film is priced on its engines (the order charges that: live Dec 19 2026 the storyboard said 297, the order reserved 326)
-    credits_quoted: filmCredits(kind, mode, tier, minutes, seconds, floor, fans.length > 0) };
+  if (!got) throw new ShortsError("episode_failed", `The film did not come out right. Try again, or say a little more about what happens.`, 502, true);
+  const sp = got.screenplay;
+  const outline: AnimeOutline = { title: got.title, logline: got.logline, previously: "", cliffhanger: "", hook: sp.beats[0]?.what ?? "", ...(got.plot ? { plot: got.plot } : {}), props: [], scenes: [], seconds: total, motion_seconds: total,
+    screenplay: sp, ...(script ? { script } : {}), ...(refs.ids.length ? { ref_ids: refs.ids } : {}) };
+  (d.log ?? console.log)(`[anime] screenplay ${JSON.stringify({ kind, shape, seconds: total, mode, language, beats: sp.beats.length, cast: sp.cast.length, script: !!script, oneoff })}`);
+  const row = { user_id: u, show_id: show.id, number, title: outline.title, logline: outline.logline, mode, minutes, tier, outline, state: "outline", kind, seconds: total, aspect: shapeAspect(shape), language,
+    credits_quoted: screenplayCredits(tier, total, floor) };
   const ins = await sb.from("studio_episodes").insert(row).select("*").maybeSingle();
   if (ins.error || !ins.data) throw ins.error ?? new Error("episode not kept");
   return ins.data as EpisodeRow;
@@ -317,7 +329,14 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
 /** The storyboard changed by the person, free, before the film is made: a shot's action, narration or line, or a shot
  *  taken out. `{ shots: [{ id, action?, narration?, line?: { text } | null }], remove?: [shot ids] }`. Every change is
  *  screened; what is said must stay short enough for its shot. */
-export function editOutline(outline: AnimeOutline, raw: any): AnimeOutline {
+export function editOutline(outline: AnimeOutline, raw: any, o: { mode?: AnimeMode; show?: Show } = {}): AnimeOutline {
+  // a SEKAI v3 film: its beats (`beats: [{ i, what?, line? }]`, `remove_beats: [i]`; studio-anime-screenplay.ts)
+  if (outline.screenplay) {
+    if (raw?.shots != null || raw?.remove != null) throw new ShortsError("storyboard_beats", "This film is written in beats: change its beats.", 400);
+    const cast: ScreenplayCastIn[] = (o.show?.cast ?? []).map((c) => ({ id: c.id, name: c.name, describe: c.describe, fan: (c as any).fan ?? null, canon: (c as any).canon ?? null }));
+    return { ...outline, screenplay: editScreenplay(outline.screenplay, raw, { mode: o.mode ?? "acted", cast }) };
+  }
+  if (raw?.beats != null || raw?.remove_beats != null) throw new ShortsError("storyboard_shots", "This film is written in shots: change its shots.", 400);
   const edits = new Map<string, any>((Array.isArray(raw?.shots) ? raw.shots : []).slice(0, EPISODE_LIMITS.edit_max).map((x: any) => [String(x?.id ?? ""), x]));
   const out = new Set((Array.isArray(raw?.remove) ? raw.remove : []).map(String));
   const fits = (text: string, seconds: number) => text.split(/\s+/).filter(Boolean).length <= Math.max(3, Math.ceil(seconds * 2.8));
