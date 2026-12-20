@@ -61,13 +61,15 @@ export const SCREENPLAY_WRITER = (o: { seconds: number; shape: AnimeShape; mode:
     `The genre: ${o.genre}.${o.recipe ? ` ${o.recipe}` : ""}`,
     "THE FIELDS:",
     "- `title` (original, 2 to 40 characters); `logline` (one sentence a stranger understands); `plot`: four plain sentences, `setup` (who, where, what they want, shown in the first image), `development` (they go for it and it builds), `turn` (one surprise that changes everything), `payoff` (the outcome SHOWN on screen, then one held beat).",
-    "- `premise`: one line saying who fights or meets whom, where, and how it ends. Plain labels only, never a name.",
-    "- `cast`: one entry per character in the film, with the id you are given (an extra the story needs: x1, x2...). `label`: a short plain label from their look, used EVERY time they appear in the beats (\"the straw-hat boy\", \"the blindfolded sorcerer\"). `look`: for an ORIGINAL character, on-model design notes precise enough to draw them from memory (build and proportions; hair as shapes, each lock or spike; eyes; face; every garment with its colour; what each hand holds; signature marks; \"Keep on model in extreme foreshortening.\"). For a FAMOUS character: ONE short line of plain look only (hair, outfit colours), never a detailed canon design (the engine refuses those); their power-up looks go in the beats.",
+    "- `premise`: one line saying who fights or meets whom, where, and how it ends, by the characters' names.",
+    "- `cast`: one entry per character in the film, with the id you are given (an extra the story needs: x1, x2...). `label`: the character's NAME as they are known (a famous character by their real name), used EVERY time they appear in the beats. `look`: for an ORIGINAL character, on-model design notes precise enough to draw them from memory (build and proportions; hair as shapes, each lock or spike; eyes; face; every garment with its colour; what each hand holds; signature marks; \"Keep on model in extreme foreshortening.\"). For a FAMOUS character: their canon design as their own show draws them, on model.",
     "- `world`: one or two sentences: the place, ground, sky, light and time of day, held unchanged.",
     `- \`beats\`: timed beats covering every second from 0 to ${S}, contiguous (each \`from\` is the last \`to\`; the first \`from\` is 0, the last \`to\` is ${S}), each 1 to 4 seconds, times in steps of 0.1 s. Each beat: \`camera\` (a short camera move: "races alongside", "orbits around him", "hard cut to a low wide"), \`what\` (what happens, by labels: camera + action + consequence, one to three sentences, concrete and drawable), \`sound\` (what we hear: "deep delayed boom", "wind", "silence"), \`hit\` (true on an impact: the ink frames at contact), \`line\` (or null).`,
     "THE CRAFT: prefer CONTINUOUS camera moves that race, orbit, dive and swing with the action; times inside a continuous shot mark actions, never edits; let movement reveal the next framing; hard cuts only on a hit or a reversal. Every hit: a brief suspended beat before it, the contact with high-contrast brush or ink impact frames (black and white, inverted, white-paper drawings), the consequence (a flung body, a crater, a shockwave, debris past the lens) and an audible sound. Both sides act and answer; it turns. Keep LEFT/RIGHT geography. End on a held vista or pose with the sound dying away.",
     `THE RHYTHM: a HOOK in the first 2 seconds (the most striking image of the film); a TURN every 10 to 15 seconds (a reversal, a reveal, a new form, a new threat); ONE SILENT BEAT (only wind, or total silence) right before the biggest moment; a PAYOFF at the end, shown on screen, then a held final image.${long ? " This is a longer film: build it in acts of about a minute, each with its own rise and turn, all in one continuous world (move to a nearby place only when a beat shows the move)." : ""}`,
-    "WHAT THE ENGINE REFUSES (measured): NEVER write the NAME of any character, show, studio, franchise or named technique anywhere you write (premise, labels, looks, world, beats, sounds), even the names you are given: those are for you only. Describe every power only as what it looks like (\"his arm stretches like rubber across the field\", \"a small sphere of blue light that drags everything into it\"). NO blood, gore, wounds, injuries, death, throats, thighs or bare skin beyond the outfit: the INTENSITY comes from craft (suspended beats, impact frames, shockwaves, craters, debris past the lens, flung bodies, camera shake, big sound). Make it hit as hard as a top studio's.",
+    // (owner, Dec 20 2026: named characters are asked for plainly, by name, a few tries each; nothing is disguised to get
+    //  past the engine's copyright check: docs/anime/DARE_RESEARCH_2026-12-19.md)
+    "NAMES: write each character's name, and name their moves plainly as their fans know them, saying what each looks like too. NO blood, gore, wounds, injuries, death, throats, thighs or bare skin beyond the outfit: the INTENSITY comes from craft (suspended beats, impact frames, shockwaves, craters, debris past the lens, flung bodies, camera shake, big sound). Make it hit as hard as a top studio's.",
     o.mode === "action" ? "WORDS: NONE. No lines, no narration, no shouted names or attack calls: every `line` is null. Sound design only (impacts, wind, ground, crackle). Never music."
       : o.mode === "narrated" ? `WORDS: a narrator carries it: on some beats a \`line\` with who "narrator" (short, about 2.5 words a second of its beat at most, about what is on screen); a character speaks (who = their id) only at the biggest moment. Never music.`
       : "WORDS: a few short lines where they hit hardest, at most one line every 5 seconds or so, each about 2.2 words a second of its beat at most: `who` is the speaker's id, `how` a short acting note (\"bored, flat\", \"breathless shout\"); the speaker's face is on screen, lip-synced. Impacts and wind under the lines. Never music.",
@@ -80,8 +82,8 @@ export const SCREENPLAY_WRITER = (o: { seconds: number; shape: AnimeShape; mode:
 /** What the writer is told about the film: who is in it (ids, looks; names for the writer only), the world, the ask. */
 export function screenplayAsk(o: { cast: ScreenplayCastIn[]; series?: string | null; note?: string; script?: string; past?: string[]; seconds: number }): string {
   const who = o.cast.map((c) => c.fan
-    ? `- id ${c.id}: a FAMOUS character (for you only, never written anywhere: ${c.fan}). Give them a one-line plain look. What they can do, by how it looks (write only the looks, never these names): ${canonText(c.canon)}`
-    : `- id ${c.id}: an ORIGINAL character (their name, for you only, never written: ${c.name}). Their look: ${c.describe}.${c.personality ? ` How they act: ${c.personality}.` : ""}`);
+    ? `- id ${c.id}: a FAMOUS character: ${c.fan}. Use their name and draw them on model. Their moves, by name and how each looks: ${canonText(c.canon)}`
+    : `- id ${c.id}: an ORIGINAL character named ${c.name}. Their look: ${c.describe}.${c.personality ? ` How they act: ${c.personality}.` : ""}`);
   return [o.series ? `The world of the show: ${o.series}` : null,
     who.length ? `The characters (use exactly these ids):\n${who.join("\n")}` : "No characters are given: invent the ones the film needs as extras (x1, x2...), each with full design notes.",
     o.past?.length ? `Films already made (never repeat one): ${o.past.join(" ")}` : null,
@@ -166,7 +168,7 @@ export function screenplayFrom(out: any, o: { seconds: number; mode: AnimeMode; 
     if (cast.some((x) => x.id === id)) continue;
     const label = words(c?.label, L.label_max).replace(/[.]+$/, "");
     // a famous character's note is one short line (a detailed canon design is refused; Dec 20 2026)
-    const look = member?.fan ? sentences(String(c?.look ?? "").split(/\n/)[0], L.fan_look_max) : sentences(c?.look, L.look_max);
+    const look = sentences(c?.look, L.look_max);
     if (!label || !look) { faults.push(`the cast entry ${id} has no label or look`); continue; }
     cast.push({ id, label, look });
   }
@@ -184,7 +186,6 @@ export function screenplayFrom(out: any, o: { seconds: number; mode: AnimeMode; 
   const screenplay: Screenplay = { v: 1, premise: words(out?.premise, L.premise_max), cast, world: words(out?.world, 600), art: o.art, sound: screenplaySound(o.mode, o.language), beats };
   if (!screenplay.premise) faults.push("there is no premise");
   if (!screenplay.world) faults.push("there is no world");
-  faults.push(...screenplayNameFaults(screenplay, screenplayNames(o.cast)));
   const title = words(out?.title, 120), logline = words(out?.logline, 600);
   const all = [title, logline, screenplay.premise, screenplay.world, ...cast.map((c) => `${c.label} ${c.look}`), ...beats.map((b) => `${b.what} ${b.sound} ${b.line?.text ?? ""}`)].join(" ");
   if (screenAnimeText(all)) faults.push("it breaks the rating (no gore, nothing sexual, nobody else's work by name)");
@@ -228,9 +229,6 @@ export function editScreenplay(sp: Screenplay, raw: any, o: { mode: AnimeMode; c
       }
     }
     const refused = screenAnimeText(`${b.what} ${b.line?.text ?? ""}`); if (refused) throw new ShortsError("anime_refused", refused, 422);
-    const named = screenplayNameFaults({ premise: "", world: "", cast: [], beats: [b] }, names);
-    if (named.length) { const lab = sp.cast.map((c) => `"${c.label}"`).slice(0, 3).join(", ");
-      throw new ShortsError("beat_named", `Call the characters by how they look${lab ? ` (${lab})` : ""}, not by name: the film engine only knows them by their looks, and refuses famous names.`, 422); }
   }
   if (out.size) {
     beats = beats.filter((_b, i) => !out.has(i));

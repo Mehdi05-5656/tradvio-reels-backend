@@ -82,28 +82,30 @@ test("writer: a wide 90 s short in the action mode; the screenplay is kept with 
   assert.equal(calls[0].model, "google/gemini-4-hydrogen");
   assert.match(calls[0].messages[0].content, /EXACTLY 90 seconds, widescreen 16:9/);
   assert.match(calls[0].messages[0].content, /WORDS: NONE/);
-  assert.match(calls[0].messages[0].content, /NEVER write the NAME of any character/); assert.match(calls[0].messages[0].content, /NO blood, gore, wounds, injuries, death, throats, thighs/);
+  assert.match(calls[0].messages[0].content, /NAMES: write each character's name, and name their moves plainly/); assert.match(calls[0].messages[0].content, /NO blood, gore, wounds, injuries, death, throats, thighs/);
   assert.match(calls[0].messages[0].content, /HOOK in the first 2 seconds/); assert.match(calls[0].messages[0].content, /TURN every 10 to 15 seconds/); assert.match(calls[0].messages[0].content, /ONE SILENT BEAT/); assert.match(calls[0].messages[0].content, /PAYOFF at the end/);
-  assert.match(calls[0].messages[0].content, /FAMOUS character: ONE short line of plain look only/);
+  assert.match(calls[0].messages[0].content, /FAMOUS character: their canon design as their own show draws them/);
   const row = inserted[0], sp: Screenplay = row.outline.screenplay;
   assert.deepEqual([row.kind, row.aspect, row.seconds, row.minutes, row.mode, row.language, row.outline.scenes.length, row.outline.seconds, ep.credits_quoted], ["short", "16:9", 90, null, "action", "en", 0, 90, 667]);
   assert.equal(sp.v, 1); assert.equal(sp.beats.length, 30); assert.equal(sp.beats[0].from, 0); assert.equal(sp.beats.at(-1)!.to, 90);
   assert.ok(sp.beats.every((b) => !b.line), "an action film has no words");
   assert.match(sp.sound, /Sound design only/); assert.match(sp.art, /^STYLE: hand-drawn shonen sakuga\. /); assert.ok(sp.art.endsWith(SCREENPLAY_CRAFT));
-  assert.equal(sp.cast.find((c) => c.id === "m2")!.look, "Spiky blond hair, orange tracksuit.", "a famous character's note is one line");
+  assert.equal(sp.cast.find((c) => c.id === "m2")!.look, "Spiky blond hair, orange tracksuit. More lines that must go.", "a famous character's look is kept as written (named plainly, Dec 20 2026)");
   assert.match(sp.cast.find((c) => c.id === "m1")!.look, /Keep on model/, "an original keeps its full notes");
 });
 
-test("writer: names are never sent to the engine; a screenplay that names someone, or whose beats leave a gap, is written once more; twice is a failure", async () => {
+// (owner, Dec 20 2026: named characters are asked for plainly, by name; nothing is disguised)
+test("writer: characters and moves are named plainly; a screenplay whose beats leave a gap is written once more; twice is a failure", async () => {
   forgetEpisodes();
   const named = SP(30, { extra: (i) => (i === 2 ? { what: "Naruto forms a Rasengan" } : {}) });
   const { sb, inserted } = writerDb();
   const { calls, d } = writer([named, SP(30)]);
-  await writeEpisode(sb, d, "u1", mkShow(), "creator", { kind: "short", seconds: 30, mode: "acted", language: "ja" }, FLOOR);
-  assert.equal(calls.length, 2);
-  assert.match(calls[1].messages[1].content, /not usable: beat 3 names "Naruto", "Rasengan"/);
-  assert.match(calls[0].messages[1].content, /FAMOUS character \(for you only, never written anywhere: Naruto\)/);
-  assert.match(calls[0].messages[1].content, /ORIGINAL character \(their name, for you only, never written: Sora Ito\)/);
+  const fanWas = process.env.STUDIO_ANIME_FAN_CHARACTERS; process.env.STUDIO_ANIME_FAN_CHARACTERS = "on";   // named characters open
+  try { await writeEpisode(sb, d, "u1", mkShow(), "creator", { kind: "short", seconds: 30, mode: "acted", language: "ja" }, FLOOR); }
+  finally { if (fanWas === undefined) delete process.env.STUDIO_ANIME_FAN_CHARACTERS; else process.env.STUDIO_ANIME_FAN_CHARACTERS = fanWas; }
+  assert.equal(calls.length, 1, "with named characters open, a name is no fault: written once");
+  assert.match(calls[0].messages[1].content, /FAMOUS character: Naruto\. Use their name/);
+  assert.match(calls[0].messages[1].content, /ORIGINAL character named Sora Ito/);
   assert.equal(calls[0].response_format.json_schema.schema.properties.beats.items.properties.line.anyOf[1].required.includes("text_ja"), true, "Japanese films carry the Japanese line");
   assert.match(calls[0].messages[0].content, /JAPANESE: write every line's `text` in English/);
   assert.equal(inserted.length, 1);
@@ -164,7 +166,7 @@ test("storyboard edits: a beat's words or line changed, beats taken out and the 
   assert.deepEqual(e.beats[1].line, { who: "m3", text: "Give it back!", how: "shout" }, "a changed line loses its old Japanese");
   assert.deepEqual(e.beats[2].line, { who: "m1", text: "Never!" });
   assert.equal(sp.beats.length, 4, "the stored screenplay is not changed in place");
-  assert.throws(() => editScreenplay(sp, { beats: [{ i: 0, what: "Sora leaps over the rail" }] }, { mode: "acted", cast: show.cast }), /by how they look \("the white-haired courier"/);
+  assert.doesNotThrow(() => editScreenplay(sp, { beats: [{ i: 0, what: "Sora leaps over the rail" }] }, { mode: "acted", cast: show.cast }), "a character may be named");
   assert.throws(() => editScreenplay(sp, { beats: [{ i: 0, what: "Naruto leaps" }] }, { mode: "acted", cast: show.cast }), /belongs to someone else|by how they look/);
   assert.throws(() => editScreenplay(sp, { beats: [{ i: 0, what: "a close-up of the dismembered arm" }] }, { mode: "acted", cast: show.cast }), /no gore/);
   assert.throws(() => editScreenplay(sp, { beats: [{ i: 0, line: { who: "m1", text: "Go!" } }] }, { mode: "action", cast: show.cast }), /no words/);
