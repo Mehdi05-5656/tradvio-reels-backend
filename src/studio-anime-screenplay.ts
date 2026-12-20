@@ -45,7 +45,7 @@ export const SCREENPLAY_LIMITS = { script_max: 4000, beat_min: 0.5, beat_max: 6,
 export const SCREENPLAY_CRAFT = "Hand-drawn Japanese TV anime at top-studio quality, fully animated in rich colour, drawn by hand in 2D. Confident brush outlines thick at the silhouette, fine tapered inner strokes, two-tone cel shading, warm edge light. Fluid changing perspective and extreme foreshortening. Quiet acting on twos, fast sweeps on ones, snap acceleration, stretched smear drawings. Several different drawings at the point of impact: high-contrast black-and-white brush frames, inverted ink silhouettes and rough white-paper drawings, then colour snaps back. Cloth and hair follow by a beat. Dust, debris and effects are hand-drawn effects animation. No CG. No text, panels, subtitles, logos or HUD.";
 /** The same hand-drawn quality for a drama: no fight craft (smears, impact frames), the acting and the light instead. */
 export const DRAMA_CRAFT = "Hand-drawn Japanese TV anime at top-studio quality, fully animated in rich colour, drawn by hand in 2D, the tender, painterly-lit drawing of a feature film. Confident brush outlines, fine tapered inner strokes, two-tone cel shading, soft warm or cold edge light that tells the feeling. Subtle acting: eyes that fill, lips that tremble, a breath, a hand that stops; hair and cloth moving gently. Slow, held shots. No CG. No text, panels, subtitles, logos or HUD.";
-export const screenplayArt = (styleBible?: string | null, tone: ScreenplayTone = "action") => [styleBible ? words(styleBible, 1200) : "", tone === "drama" ? DRAMA_CRAFT : SCREENPLAY_CRAFT].filter(Boolean).join(" ");
+export const screenplayArt = (styleBible?: string | null, tone: ScreenplayTone = "action") => [styleBible ? words(styleBible, 1600) : "", tone === "drama" ? DRAMA_CRAFT : SCREENPLAY_CRAFT].filter(Boolean).join(" ");
 /** The film's sound line, from its mode and language (Kling's own sound; never music). */
 export const screenplaySound = (mode: AnimeMode, language: AnimeLanguage, tone: ScreenplayTone = "action") => tone === "drama" ? (mode === "action"
     ? "Small real sounds only (a clock, wind in a curtain, rain on glass, footsteps) and long silences; under them a soft, sparse piano, low and slow. No words."
@@ -68,7 +68,7 @@ const EXAMPLE = [
 
 export type ScreenplayCastIn = { id: string; name: string; describe: string; personality?: string | null; fan?: string | null; canon?: any };
 /** The writer's instructions. */
-export const SCREENPLAY_WRITER = (o: { seconds: number; shape: AnimeShape; mode: AnimeMode; language: AnimeLanguage; genre: string; recipe?: string; script?: boolean }) => {
+export const SCREENPLAY_WRITER = (o: { seconds: number; shape: AnimeShape; mode: AnimeMode; language: AnimeLanguage; genre: string; recipe?: string; script?: boolean; /** a reference clip it follows (one-off, Dec 20 2026) */ follow?: boolean }) => {
   const S = o.seconds, long = S > 90;
   return [
     `You write ONE screenplay for a hand-drawn Japanese TV-anime film as good as a top studio's sakuga. A text-to-video engine makes the film from your words alone, in pieces of about 10 seconds, each piece continuing from the last frame of the one before. The film runs EXACTLY ${S} seconds, ${o.shape === "tall" ? "upright 9:16 for phones: characters large and centred, close-ups on faces and fists, one place" : "widescreen 16:9: fill the wide frame, keep LEFT/RIGHT screen geography"}.`,
@@ -100,6 +100,8 @@ export const SCREENPLAY_WRITER = (o: { seconds: number; shape: AnimeShape; mode:
       : "WORDS: a few short lines where they hit hardest, at most one line every 5 seconds or so, each about 2.2 words a second of its beat at most: `who` is the speaker's id, `how` a short acting note (\"bored, flat\", \"breathless shout\"); the speaker's face is on screen, lip-synced. Impacts and wind under the lines. Never music.",
     o.mode !== "action" ? (o.language === "ja" ? "LANGUAGE: the film is voiced in JAPANESE: write every line's `text` in English (for the subtitles) AND in natural spoken anime Japanese in `text_ja`, the same meaning and about the same length." : "LANGUAGE: every line in natural spoken English.") : "",
     o.script ? `THE PERSON'S OWN SCRIPT comes with the request. It is the film: keep EVERY event it has, in its order, and every line it gives, word for word${o.language === "ja" ? " (in `text`; and in Japanese in `text_ja`)" : ""}. Never add an event, cut one, or change what happens, who does it or how it ends. Where it names characters, use their labels instead. When it is shorter than ${S} seconds, fill exactly ${S} seconds by adding DETAIL only: camera moves, motion, reactions, impact frames, held moments, the silent beat, sound.` : "",
+    // (owner, Dec 20 2026: a TikTok anime clip as the reference, "it'll automatically follow the style and everything")
+    o.follow ? "THE REFERENCE CLIP comes with the request, watched and written down shot by shot: it IS the plan. Its events, choreography, camera moves and timing come first; THE RHYTHM and THE CRAFT above only fill what it leaves open (keep their quality: suspended beats, impact frames, consequences). Its world replaces any you would invent. WHAT DRAWS CLEAN still holds: where the clip has a veil of dust, smoke or haze across the people, keep it BEHIND them. Its characters are never copied: the cast below plays its roles." : "",
     EXAMPLE,
   ].filter(Boolean).join("\n");
 };
@@ -107,14 +109,15 @@ export const SCREENPLAY_WRITER = (o: { seconds: number; shape: AnimeShape; mode:
 /** What the writer is told about the film: who is in it (ids, looks; names for the writer only), the world, the ask. */
 /** `only`: the person tagged who is in the film (owner, Dec 20 2026: "will it know to ONLY use the ones I connected"):
  *  the characters not tagged never reach the writer, and it adds no one else unless what they ask for needs it. */
-export function screenplayAsk(o: { cast: ScreenplayCastIn[]; series?: string | null; note?: string; script?: string; past?: string[]; seconds: number; only?: boolean }): string {
+export function screenplayAsk(o: { cast: ScreenplayCastIn[]; series?: string | null; note?: string; script?: string; past?: string[]; seconds: number; only?: boolean; /** what the writer is told about a reference clip */ reference?: string }): string {
   const who = o.cast.map((c) => c.fan
     ? `- id ${c.id}: a FAMOUS character (for you only, never written anywhere: ${c.fan}). Give them a one-line plain look. What they can do, by how it looks (write only the looks, never these names): ${canonText(c.canon)}`
     : `- id ${c.id}: an ORIGINAL character (their name, for you only, never written: ${c.name}). Their look: ${c.describe}.${c.personality ? ` How they act: ${c.personality}.` : ""}`);
   return [o.series ? `The world of the show: ${o.series}` : null,
     who.length ? `The characters (use exactly these ids):\n${who.join("\n")}${o.only ? `\nThe person chose ${who.length === 1 ? "this character" : `these ${who.length} characters`} for the film: they are its ONLY characters${who.length > 1 ? ", and every one of them appears" : ""}. Add no other character (no extras) unless what the person wants asks for one (a crowd, a stranger, a villain they describe).` : ""}` : "No characters are given: invent the ones the film needs as extras (x1, x2...), each with full design notes.",
     o.past?.length ? `Films already made (never repeat one): ${o.past.join(" ")}` : null,
-    o.note ? `What the person wants: ${o.note}` : null,
+    o.reference ?? null,
+    o.note ? `What the person wants${o.reference ? " (changes to the reference win over it)" : ""}: ${o.note}` : null,
     o.script ? `THE PERSON'S OWN SCRIPT (keep its events, order and lines; fill it out to ${o.seconds} seconds with detail only):\n${o.script}` : null,
     `Write the ${o.seconds}-second screenplay.`].filter(Boolean).join("\n\n");
 }

@@ -1,0 +1,44 @@
+// SEKAI one-off reference clips (owner, Dec 20 2026): watched once by Gemini from a small inline copy, kept on the upload.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { ANIME_REF_READER, animeReferenceFrom, animeReferenceWords, readAnimeReference } from "../src/studio-anime-reference.js";
+
+const ID = "11111111-1111-4111-8111-111111111111";
+const ANSWER = { story: "the challenger punches the calm one, who flicks him through a mesa", world: "a red canyon at sunset", style: "crisp modern cel shading with warm rim light, painted canyon backgrounds, bold glowing effects and heavy smears on impact",
+  roles: [{ role: "the challenger", does: "punches, fire aura", avoid: "flaming red braid, teal tunic" }, { role: "the calm one", does: "one finger flick", avoid: "grey hair bun with a pencil, green hoodie" }],
+  shots: [{ from: 0, to: 2, camera: "static close-up", what: "a fist on a cheek", effects: "smoke", sound: "thud" }, { from: 2, to: 6.04, camera: "whip-pan", what: "a flick sends the challenger through a mesa", effects: "shockwave", sound: "boom" }] };
+const db = (row: any) => { const updates: any[] = []; const sb: any = {
+  from: () => { const q: any = { select: () => q, eq: () => q, maybeSingle: async () => ({ data: row, error: null }), update: (v: any) => { updates.push(v); row.probe = v.probe; return { eq: () => ({ eq: async () => ({ error: null }) }) }; } }; return q; },
+  storage: { from: () => ({ download: async () => ({ data: new Blob([Buffer.from("video-bytes")]), error: null }) }) } }; return { sb, updates }; };
+
+test("a clip is watched from a small inline copy, its read kept on the upload, and a second plan reads nothing", async () => {
+  const row: any = { id: ID, kind: "video", object_key: "u1/clip.mp4", status: "ready", probe: { poster_key: "p.jpg" } };
+  const { sb, updates } = db(row); const sent: any[] = [];
+  const d: any = { env: { FAL_KEY: "k" }, log: () => undefined, probe: async () => 59.6, light: async (_f: string, out: string) => { await writeFile(out, Buffer.from("small-copy")); },
+    fetch: async (_u: string, init: any) => { sent.push(JSON.parse(init.body)); return new Response(JSON.stringify({ usage: { cost: 0.05, prompt_tokens: 6000, completion_tokens: 900 }, choices: [{ message: { content: JSON.stringify(ANSWER) } }] }), { status: 200 }); } };
+  const r = await readAnimeReference(sb, d, "u1", ID);
+  assert.equal(sent.length, 1); assert.equal(sent[0].model, "google/gemini-4-hydrogen");
+  const part = sent[0].messages[0].content[1]; assert.equal(part.type, "video_url"); assert.equal(part.video_url.url, `data:video/mp4;base64,${Buffer.from("small-copy").toString("base64")}`, "the small copy, inline");
+  assert.match(sent[0].messages[0].content[0].text, /Watch this 59\.6 s anime clip[\s\S]*never a person's hair, face, clothes or anything worn[\s\S]*In `avoid`, list ONLY their most recognisable visible traits[\s\S]*Never write the name of any character/);
+  assert.deepEqual([r.seconds, r.shots.length, r.shots[1].to, r.roles[0].role], [59.6, 2, 6, "the challenger"]);
+  assert.equal(updates.length, 1); assert.equal(updates[0].probe.poster_key, "p.jpg", "the upload's own probe kept"); assert.equal(updates[0].probe.animeref.v, 1);
+  await readAnimeReference(sb, d, "u1", ID); assert.equal(sent.length, 1, "the kept read is used");
+});
+
+test("a clip that cannot be used is refused with a plain reason before anything is asked", async () => {
+  const d: any = { env: { FAL_KEY: "k" }, log: () => undefined, probe: async () => 400, light: async () => undefined, fetch: async () => { throw new Error("asked"); } };
+  await assert.rejects(readAnimeReference(db({ id: ID, kind: "video", object_key: "k.mp4", status: "ready", probe: {} }).sb, d, "u1", ID), /That clip is 400 seconds/);
+  await assert.rejects(readAnimeReference(db({ id: ID, kind: "video", object_key: "k.mp4", status: "uploading" }).sb, d, "u1", ID), /not ready yet/);
+  await assert.rejects(readAnimeReference(db(null).sb, d, "u1", "nope"), /not in your library/);
+});
+
+test("the read: unusable answers are null; the writer is told to follow it with the person's cast, or with new originals", () => {
+  assert.equal(animeReferenceFrom({ ...ANSWER, style: "" }, "video", 10), null);
+  assert.equal(animeReferenceFrom({ ...ANSWER, shots: [] }, "video", 10), null);
+  const r = animeReferenceFrom(ANSWER, "video", 60)!;
+  assert.match(animeReferenceWords(r, true, 2, 30), /CASTING: the person's characters play these roles[\s\S]*It runs 60 s and this film is 30 s: keep its shape/);
+  assert.match(animeReferenceWords(r, true, 0, 60), /THE CLIP'S OWN PEOPLE LOOK LIKE THIS \(for you only[\s\S]*the calm one: grey hair bun with a pencil, green hoodie[\s\S]*clearly DIFFERENT from the clip's people above: another hair colour AND hairstyle[\s\S]*follow it beat for beat, at its timing/);
+  assert.match(animeReferenceWords({ ...r, seconds: 10 }, true, 0, 30), /fill the extra time with DETAIL in its style/);
+  assert.match(ANIME_REF_READER("image", null), /^Study this anime picture/);
+});

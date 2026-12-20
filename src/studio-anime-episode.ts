@@ -53,7 +53,8 @@ export type AnimeOutline = { title: string; logline: string; previously: string;
   /** SEKAI v3 (studio-anime-screenplay.ts): the film as one timed screenplay; `scenes` is empty. Films written before v3
    *  have scenes and no screenplay, and are made as before. */ screenplay?: Screenplay;
   /** the person's own script the screenplay was written from (kept as given) */ script?: string;
-  /** studio_assets ids of reference pictures or clips for the film's look (sent to the worker as style_ref_keys) */ ref_ids?: string[] };
+  /** studio_assets ids of reference pictures or clips for the film's look (sent to the worker as style_ref_keys) */ ref_ids?: string[];
+  /** how the reference was used: "follow" (its look, action and timing) or "look" (its look only; Dec 20 2026) */ ref_use?: "follow" | "look" };
 export type EpisodeRow = { id: string; user_id: string; show_id: string; number: number; title: string; logline: string; mode: AnimeMode; minutes: number | null; tier: AnimeTier; outline: AnimeOutline; state: string; credits_quoted: number | null; credits_charged: number; project_id: string | null; created_at: string; updated_at: string;
   /** episode (16:9) or short (9:16) */ kind?: AnimeKind; /** its length in seconds */ seconds?: number | null; aspect?: "16:9" | "9:16"; language?: AnimeLanguage };
 export const EPISODE_LIMITS = { per_hour: 10, note_max: 400, shot_min: 1, shot_motion_max: 15, shot_still_max: 8, scenes_max: 24, tolerance: 0.06, short_tolerance: 0.12, edit_max: 400 };
@@ -268,7 +269,7 @@ export const readNotes = (r: Omit<AnimeRead, "rewritten">) => [
  *  (acted, narrated, action), tier, language (en default, ja), note, script (the person's own, up to 4000 characters),
  *  cast_ids (which of the show's characters are in it), ref_ids (reference pictures or clips for its look), genre (a
  *  one-off film; a show's films take the show's). */
-export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show, plan: PlanId | null, raw: { kind?: unknown; mode?: unknown; minutes?: unknown; seconds?: unknown; tier?: unknown; language?: unknown; note?: unknown; aspect?: unknown; shape?: unknown; script?: unknown; cast_ids?: unknown; ref_ids?: unknown; genre?: unknown }, floor: number, now = Date.now()): Promise<EpisodeRow> {
+export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show, plan: PlanId | null, raw: { kind?: unknown; mode?: unknown; minutes?: unknown; seconds?: unknown; tier?: unknown; language?: unknown; note?: unknown; aspect?: unknown; shape?: unknown; script?: unknown; cast_ids?: unknown; ref_ids?: unknown; ref_use?: unknown; genre?: unknown }, floor: number, now = Date.now()): Promise<EpisodeRow> {
   const kind: AnimeKind = raw.kind === "short" ? "short" : "episode";
   const mode = animeMode(raw.mode), tier: AnimeTier = raw.tier === "best" ? "best" : "standard", language = animeLanguage(raw.language);
   const shape: AnimeShape = kind === "episode" ? "wide" : animeShape(raw.aspect, raw.shape);
@@ -290,20 +291,25 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
   const note = words(raw.note, EPISODE_LIMITS.note_max), script = String(raw.script ?? "").replace(/\r\n?/g, "\n").replace(/[ \t]+/g, " ").trim();
   if (script.length > SCREENPLAY_LIMITS.script_max) throw new ShortsError("script_long", `A script is up to ${SCREENPLAY_LIMITS.script_max} characters. Shorten it, or keep the part you want filmed.`, 400);
   const refused = note || script ? screenAnimeText(`${note}\n${script}`) : null; if (refused) throw new ShortsError("anime_refused", refused, 422);
-  if (oneoff && !note && !script) throw new ShortsError("oneoff_what", "Say what you want to see, or paste your script.", 400);
+  // a reference the film follows needs no words (owner, Dec 20 2026); "look" uses only its look, so it does
+  const follow = Array.isArray(raw.ref_ids) && raw.ref_ids.length > 0 && raw.ref_use !== "look";
+  if (oneoff && !note && !script && !follow) throw new ShortsError("oneoff_what", Array.isArray(raw.ref_ids) && raw.ref_ids.length ? "Say what happens, or let the film follow your clip." : "Say what you want to see, or paste your script.", 400);
   const recent = (asked.get(u) ?? []).filter((t) => now - t < 3600_000);
   if (recent.length >= EPISODE_LIMITS.per_hour) throw new ShortsError("episodes_many", "That is a lot of outlines for one hour. Try again a little later.", 429);
   // (references are checked before anything is asked: each the person's own, ready, a picture or a clip)
   const refs = Array.isArray(raw.ref_ids) && raw.ref_ids.length ? await (await import("./studio-anime-order.js")).styleRefs(sb, u, raw.ref_ids) : { ids: [], keys: [] };
   asked.set(u, [...recent, now]);
+  // the reference, watched once (kept on the upload): its look always; its action and timing when the film follows it
+  const read = refs.ids.length ? await (await import("./studio-anime-reference.js")).readAnimeReference(sb, d, u, refs.ids[0]) : null;
   const past = ((await sb.from("studio_episodes").select("number,title,logline,outline,kind").eq("show_id", show.id).eq("user_id", u).neq("state", "removed").order("number", { ascending: true })).data ?? []) as any[];
   const number = (past.at(-1)?.number ?? 0) + 1;
   const g = (oneoff ? animeGenre(raw.genre) : null) ?? animeGenre(s?.genre) ?? (oneoff ? animeGenre("shonen_action") : null);
   const cast: ScreenplayCastIn[] = members.map((c) => ({ id: c.id, name: c.name, describe: c.describe, personality: c.personality ?? null, fan: (c as any).fan ?? null, canon: (c as any).canon ?? null }));
   const series = oneoff ? null : [show.bible?.logline, show.bible?.world, show.bible?.rules?.length ? `Rules: ${show.bible.rules.join("; ")}.` : ""].filter(Boolean).join(" ");
-  const system = SCREENPLAY_WRITER({ seconds: total, shape, mode, language, genre: g?.name ?? "anime", recipe: g?.recipe, script: !!script });
-  const user = screenplayAsk({ cast, series, note, script, seconds: total, only: !!pick && members.length > 0, past: oneoff ? [] : past.map((e) => `${e.number}. ${e.title}: ${e.logline}`) });
-  const art = screenplayArt(s?.style?.bible);
+  const R = read ? await import("./studio-anime-reference.js") : null;
+  const system = SCREENPLAY_WRITER({ seconds: total, shape, mode, language, genre: g?.name ?? "anime", recipe: g?.recipe, script: !!script, follow: !!read && follow });
+  const user = screenplayAsk({ cast, series, note, script, seconds: total, only: !!pick && members.length > 0, ...(read && R ? { reference: R.animeReferenceWords(read, follow, cast.length, total) } : {}), past: oneoff ? [] : past.map((e) => `${e.number}. ${e.title}: ${e.logline}`) });
+  const art = screenplayArt(read && R ? R.animeReferenceStyle(read) : s?.style?.bible);
   let got: ReturnType<typeof screenplayFrom> | null = null, why = "";
   // the writer of named-character storyboards (Gemini, then Astra; never Claude, which renamed famous characters):
   // written again once when it names someone or its beats do not cover the length
@@ -317,8 +323,8 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
   if (!got) throw new ShortsError("episode_failed", `The film did not come out right. Try again, or say a little more about what happens.`, 502, true);
   const sp = got.screenplay;
   const outline: AnimeOutline = { title: got.title, logline: got.logline, previously: "", cliffhanger: "", hook: sp.beats[0]?.what ?? "", ...(got.plot ? { plot: got.plot } : {}), props: [], scenes: [], seconds: total, motion_seconds: total,
-    screenplay: sp, ...(script ? { script } : {}), ...(refs.ids.length ? { ref_ids: refs.ids } : {}) };
-  (d.log ?? console.log)(`[anime] screenplay ${JSON.stringify({ kind, shape, seconds: total, mode, language, beats: sp.beats.length, cast: sp.cast.length, script: !!script, oneoff })}`);
+    screenplay: sp, ...(script ? { script } : {}), ...(refs.ids.length ? { ref_ids: refs.ids, ref_use: follow ? "follow" as const : "look" as const } : {}) };
+  (d.log ?? console.log)(`[anime] screenplay ${JSON.stringify({ kind, shape, seconds: total, mode, language, beats: sp.beats.length, cast: sp.cast.length, script: !!script, oneoff, ...(read ? { reference: follow ? "follow" : "look", ref_shots: read.shots.length } : {}) })}`);
   const row = { user_id: u, show_id: show.id, number, title: outline.title, logline: outline.logline, mode, minutes, tier, outline, state: "outline", kind, seconds: total, aspect: shapeAspect(shape), language,
     credits_quoted: screenplayCredits(tier, total, floor) };
   const ins = await sb.from("studio_episodes").insert(row).select("*").maybeSingle();

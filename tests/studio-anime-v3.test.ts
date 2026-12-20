@@ -270,14 +270,17 @@ test("one-off films: a character copied in from another show keeps its picture, 
   assert.equal(sora.cast.at(-1)!.voice?.key, "v/sora.mp3", "the same voice");
 });
 
-test("one-off films: written on the one-off show's id with the characters picked and a reference picture; needs an idea or a script", async () => {
+test("one-off films: written on the one-off show's id with the characters picked and a reference clip the film follows (or its look only); needs an idea, a script or a clip to follow", async () => {
   forgetEpisodes(); forgetBibleColumn();
   const { sb } = memDb({ shows: [mkShow()] });
   const one = await copyIntoOneoff(sb, "u1", { show_id: SHOW, member_id: "m1" }).then(() => ensureOneoff(sb, "u1"));
   const id = one.cast[0].id;
   const inserted: any[] = [];
-  const refs = [{ id: R1, object_key: "u1/ref.jpg", status: "ready", kind: "image" }];
-  const wsb: any = { from: (tb: string) => { if (tb === "studio_assets") { let rows = [...refs]; const q: any = { select: () => q, eq: () => q, in: (_c: string, v: any[]) => { rows = rows.filter((r) => v.includes(r.id)); return q; }, then: (res: any) => res({ data: rows, error: null }) }; return q; }
+  // (the reference already watched: its read is kept on the upload, so nothing is fetched here)
+  const animeref = { v: 1, kind: "video", seconds: 12, story: "the challenger punches the calm one, who does not move, then flicks him through a mesa", world: "a red desert canyon at sunset", style: "crisp modern cel shading, warm sunset rim light, painted canyon backgrounds, bold fire and purple lightning effects",
+    roles: [{ role: "the challenger", does: "punches, fire aura", avoid: "red braid" }, { role: "the calm one", does: "holds a cup, one finger flick", avoid: "pencil in grey hair" }], shots: [{ from: 0, to: 3, camera: "static close-up", what: "the challenger's fist on the calm one's cheek", effects: "smoke", sound: "thud" }, { from: 3, to: 12, camera: "whip-pan", what: "a finger flick sends the challenger through a mesa", effects: "shockwave, debris", sound: "boom" }] };
+  const refs = [{ id: R1, object_key: "u1/ref.mp4", status: "ready", kind: "video", probe: { animeref } }];
+  const wsb: any = { from: (tb: string) => { if (tb === "studio_assets") { let rows = [...refs]; const q: any = { select: () => q, eq: () => q, in: (_c: string, v: any[]) => { rows = rows.filter((r) => v.includes(r.id)); return q; }, maybeSingle: async () => ({ data: rows[0] ?? null, error: null }), then: (res: any) => res({ data: rows, error: null }) }; return q; }
     const q: any = { select: () => q, eq: () => q, neq: () => q, order: async () => ({ data: [], error: null }), insert: (v: any) => { inserted.push(v); return { select: () => ({ maybeSingle: async () => ({ data: { id: EP, ...v }, error: null }) }) }; } }; return q; } };
   const { calls, d } = writer([SP(30, { cast: [{ id, label: "the white-haired courier", look: "white hair, yellow jacket" }] })]);
   await assert.rejects(writeEpisode(wsb, d, "u1", one, "starter", { kind: "short", seconds: 30 }, FLOOR), /Say what you want to see/);
@@ -286,7 +289,19 @@ test("one-off films: written on the one-off show's id with the characters picked
   await writeEpisode(wsb, d, "u1", one, "starter", { kind: "short", seconds: 30, note: "a rooftop chase at dusk", cast_ids: [id], ref_ids: [R1], genre: "isekai" }, FLOOR);
   assert.match(calls[0].messages[0].content, /The genre: Isekai/);
   assert.doesNotMatch(calls[0].messages[1].content, /The world of the show/, "a one-off film has no series to keep to");
-  assert.deepEqual([inserted[0].show_id, inserted[0].outline.ref_ids, inserted[0].aspect], [ONE, [R1], "9:16"]);
+  assert.deepEqual([inserted[0].show_id, inserted[0].outline.ref_ids, inserted[0].aspect, inserted[0].outline.ref_use], [ONE, [R1], "9:16", "follow"]);
+  // (owner, Dec 20 2026: the film follows the clip: its look, its action and timing; the person's characters play its roles)
+  assert.match(calls[0].messages[0].content, /THE REFERENCE CLIP comes with the request[\s\S]*it IS the plan[\s\S]*Its characters are never copied/);
+  assert.match(calls[0].messages[1].content, /THE REFERENCE CLIP: the person gave a clip and wants THIS FILM TO FOLLOW IT[\s\S]*CASTING: the person's characters play these roles[\s\S]*Never copy the clip's characters' looks or names[\s\S]*0-3 s \| camera: static close-up \| the challenger's fist[\s\S]*What the person wants \(changes to the reference win over it\): a rooftop chase at dusk/);
+  assert.match(inserted[0].outline.screenplay.art, /^STYLE \(copied from the person's reference clip\): crisp modern cel shading/);
+  // no words: the clip is the plan; its look only: words are needed
+  await writeEpisode(wsb, d, "u1", one, "starter", { kind: "short", seconds: 30, ref_ids: [R1] }, FLOOR);
+  assert.match(calls[1].messages[1].content, /THE REFERENCE CLIP/); assert.doesNotMatch(calls[1].messages[1].content, /What the person wants/);
+  await assert.rejects(writeEpisode(wsb, d, "u1", one, "starter", { kind: "short", seconds: 30, ref_ids: [R1], ref_use: "look" }, FLOOR), /Say what happens, or let the film follow your clip/);
+  await writeEpisode(wsb, d, "u1", one, "starter", { kind: "short", seconds: 30, note: "a duel on a bridge", ref_ids: [R1], ref_use: "look" }, FLOOR);
+  assert.match(calls[2].messages[1].content, /THE REFERENCE \(its LOOK only\)[\s\S]*never the clip's events/); assert.doesNotMatch(calls[2].messages[1].content, /0-3 s \| camera/);
+  assert.doesNotMatch(calls[2].messages[0].content, /THE REFERENCE CLIP comes with the request/);
+  assert.equal(inserted.at(-1).outline.ref_use, "look"); assert.match(inserted.at(-1).outline.screenplay.art, /^STYLE \(copied from the person's reference clip\)/);
 });
 
 // (owner, Dec 20 2026: a man cut in two then just fell down; a cut head was whole again; "as much intensity as goes
