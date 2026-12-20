@@ -27,7 +27,10 @@ const r1 = (n: number) => Math.round(n * 10) / 10;
 
 /** The shared data contract with the worker (SEKAI_V3_PLAN.md): kept in `outline.screenplay`. */
 export type ScreenplayLine = { who: string; text: string; text_ja?: string; how?: string };
-export type ScreenplayBeat = { from: number; to: number; camera: string; what: string; sound: string; hit: boolean; line?: ScreenplayLine };
+/** after: what is now true for good because of this beat (a mask in two halves, a wall gone, a man down); every later beat
+ *  keeps it (owner, Dec 20 2026: a man cut in two then just fell down; a cut head was whole again a second later).
+ *  soft: the same beat at a lower intensity, used when the engine refuses the full one (the planned fallback). */
+export type ScreenplayBeat = { from: number; to: number; camera: string; what: string; sound: string; hit: boolean; line?: ScreenplayLine; after?: string; soft?: string };
 export type Screenplay = { v: 1; premise: string; cast: Array<{ id: string; label: string; look: string }>; world: string; art: string; sound: string; beats: ScreenplayBeat[] };
 
 export const SCREENPLAY_LIMITS = { script_max: 4000, beat_min: 0.5, beat_max: 6, snap: 0.3, premise_max: 400, look_max: 1500, fan_look_max: 200, label_max: 60, what_max: 600, camera_max: 100, sound_max: 160, line_max: 200, refs_max: 4 };
@@ -67,7 +70,12 @@ export const SCREENPLAY_WRITER = (o: { seconds: number; shape: AnimeShape; mode:
     `- \`beats\`: timed beats covering every second from 0 to ${S}, contiguous (each \`from\` is the last \`to\`; the first \`from\` is 0, the last \`to\` is ${S}), each 1 to 4 seconds, times in steps of 0.1 s. Each beat: \`camera\` (a short camera move: "races alongside", "orbits around him", "hard cut to a low wide"), \`what\` (what happens, by labels: camera + action + consequence, one to three sentences, concrete and drawable), \`sound\` (what we hear: "deep delayed boom", "wind", "silence"), \`hit\` (true on an impact: the ink frames at contact), \`line\` (or null).`,
     "THE CRAFT: prefer CONTINUOUS camera moves that race, orbit, dive and swing with the action; times inside a continuous shot mark actions, never edits; let movement reveal the next framing; hard cuts only on a hit or a reversal. Every hit: a brief suspended beat before it, the contact with high-contrast brush or ink impact frames (black and white, inverted, white-paper drawings), the consequence (a flung body, a crater, a shockwave, debris past the lens) and an audible sound. Both sides act and answer; it turns. Keep LEFT/RIGHT geography. End on a held vista or pose with the sound dying away.",
     `THE RHYTHM: a HOOK in the first 2 seconds (the most striking image of the film); a TURN every 10 to 15 seconds (a reversal, a reveal, a new form, a new threat); ONE SILENT BEAT (only wind, or total silence) right before the biggest moment; a PAYOFF at the end, shown on screen, then a held final image.${long ? " This is a longer film: build it in acts of about a minute, each with its own rise and turn, all in one continuous world (move to a nearby place only when a beat shows the move)." : ""}`,
-    "WHAT THE ENGINE REFUSES (measured): NEVER write the NAME of any character, show, studio, franchise or named technique anywhere you write (premise, labels, looks, world, beats, sounds), even the names you are given: those are for you only. Describe every power only as what it looks like (\"his arm stretches like rubber across the field\", \"a small sphere of blue light that drags everything into it\"). NO blood, gore, wounds, injuries, death, throats, thighs or bare skin beyond the outfit: the INTENSITY comes from craft (suspended beats, impact frames, shockwaves, craters, debris past the lens, flung bodies, camera shake, big sound). Make it hit as hard as a top studio's.",
+    "WHAT THE ENGINE REFUSES (measured): NEVER write the NAME of any character, show, studio, franchise or named technique anywhere you write (premise, labels, looks, world, beats, sounds), even the names you are given: those are for you only. Describe every power only as what it looks like (\"his arm stretches like rubber across the field\", \"a small sphere of blue light that drags everything into it\"). ",
+    // (owner, Dec 20 2026: "as much intensity as goes through"; anime-rnd/action: 16 of 16 fight variants up to drawn blood
+    //  and a killing blow were made on original characters. SEKAI's rating: no gore close-ups, nothing sexual)
+    "INTENSITY: as hard as a top studio's action anime. Drawn blood is allowed (a cut line, a red spray in the rain, a split lip), decisive cuts and real defeats too (a blade cutting clean through, a body falling, an enemy finished). Show the worst moment through craft: a black silhouette, ink or negative impact frames, a smear, the aftermath; NEVER a lingering close-up of a wound, organs or a cut-off part, nothing sexual, no child hurt. The power comes from suspended beats, impact frames, shockwaves, craters, debris past the lens, flung bodies, camera shake and big sound.",
+    "CONSEQUENCES STAY: when a beat changes something for good (a mask split in two, a body cut down, an arm gone, a wall smashed, someone out cold), write it in that beat's `after` (one short line of what is now true) and every later beat shows it exactly so: a split mask stays in two halves, a fallen body stays down, a cut body stays in two parts. Never undo it unless a beat shows how. `after` is \"\" when nothing lasting changes.",
+    "THE FALLBACK: for every beat with blood, a cut or a defeat, write `soft`: the same beat with the same outcome, at a lower intensity (no blood shown, the cut and the fall in silhouette or off-frame, the result seen after). `soft` is \"\" for a beat that needs no softening.",
     o.mode === "action" ? "WORDS: NONE. No lines, no narration, no shouted names or attack calls: every `line` is null. Sound design only (impacts, wind, ground, crackle). Never music."
       : o.mode === "narrated" ? `WORDS: a narrator carries it: on some beats a \`line\` with who "narrator" (short, about 2.5 words a second of its beat at most, about what is on screen); a character speaks (who = their id) only at the biggest moment. Never music.`
       : "WORDS: a few short lines where they hit hardest, at most one line every 5 seconds or so, each about 2.2 words a second of its beat at most: `who` is the speaker's id, `how` a short acting note (\"bored, flat\", \"breathless shout\"); the speaker's face is on screen, lip-synced. Impacts and wind under the lines. Never music.",
@@ -96,8 +104,8 @@ export const screenplaySchema = (ja = false) => ({ type: "object", additionalPro
   title: Str, logline: Str, plot: { type: "object", additionalProperties: false, required: ["setup", "development", "turn", "payoff"], properties: { setup: Str, development: Str, turn: Str, payoff: Str } },
   premise: Str, world: Str,
   cast: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "label", "look"], properties: { id: Str, label: Str, look: Str } } },
-  beats: { type: "array", items: { type: "object", additionalProperties: false, required: ["from", "to", "camera", "what", "sound", "hit", "line"], properties: {
-    from: { type: "number" }, to: { type: "number" }, camera: Str, what: Str, sound: Str, hit: { type: "boolean" }, line: lineSchema(ja) } } } } });
+  beats: { type: "array", items: { type: "object", additionalProperties: false, required: ["from", "to", "camera", "what", "sound", "hit", "line", "after", "soft"], properties: {
+    from: { type: "number" }, to: { type: "number" }, camera: Str, what: Str, sound: Str, hit: { type: "boolean" }, line: lineSchema(ja), after: Str, soft: Str } } } } });
 
 // ---------------------------------------------------------------------------------------------------
 // Names the engine must never read
@@ -178,7 +186,7 @@ export function screenplayFrom(out: any, o: { seconds: number; mode: AnimeMode; 
       if (!text || !(ids.has(who) || (o.mode === "narrated" && who === "narrator"))) return undefined;
       return { who, text, ...(ja && words(b.line.text_ja, L.line_max) ? { text_ja: words(b.line.text_ja, L.line_max) } : {}), ...(words(b.line.how, 60) ? { how: words(b.line.how, 60).replace(/[[\]]/g, "") } : {}) };
     })() : undefined;
-    return { from: r1(Number(b?.from) || 0), to: r1(Number(b?.to) || 0), camera: words(b?.camera, L.camera_max), what: sentences(b?.what, L.what_max), sound: words(b?.sound, L.sound_max), hit: b?.hit === true, ...(line ? { line } : {}) };
+    return { from: r1(Number(b?.from) || 0), to: r1(Number(b?.to) || 0), camera: words(b?.camera, L.camera_max), what: sentences(b?.what, L.what_max), sound: words(b?.sound, L.sound_max), hit: b?.hit === true, ...(line ? { line } : {}), ...(words(b?.after, 300) ? { after: words(b?.after, 300) } : {}), ...(sentences(b?.soft, L.what_max) ? { soft: sentences(b?.soft, L.what_max) } : {}) };
   }).filter((b: ScreenplayBeat) => b.what).sort((a: ScreenplayBeat, b: ScreenplayBeat) => a.from - b.from);
   faults.push(...beatTimingFaults(beats, o.seconds));
   const screenplay: Screenplay = { v: 1, premise: words(out?.premise, L.premise_max), cast, world: words(out?.world, 600), art: o.art, sound: screenplaySound(o.mode, o.language), beats };
@@ -216,7 +224,7 @@ export function editScreenplay(sp: Screenplay, raw: any, o: { mode: AnimeMode; c
   for (const e of edits) {
     const i = Number(e?.i); if (!Number.isInteger(i) || i < 0 || i >= beats.length) throw new ShortsError("beat_unknown", "That beat is not in the storyboard any more.", 400);
     const b = beats[i], secs = r1(b.to - b.from);
-    if (e.what != null) { const w = sentences(e.what, L.what_max); if (w.length < 4) throw new ShortsError("beat_empty", "Say what happens in the beat.", 400); b.what = w; }
+    if (e.what != null) { const w = sentences(e.what, L.what_max); if (w.length < 4) throw new ShortsError("beat_empty", "Say what happens in the beat.", 400); if (w !== b.what) delete b.soft; b.what = w; }
     if (e.line !== undefined) {
       if (e.line === null || !words(e.line?.text, L.line_max)) delete b.line;
       else {

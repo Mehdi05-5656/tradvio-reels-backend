@@ -82,7 +82,7 @@ test("writer: a wide 90 s short in the action mode; the screenplay is kept with 
   assert.equal(calls[0].model, "google/gemini-4-hydrogen");
   assert.match(calls[0].messages[0].content, /EXACTLY 90 seconds, widescreen 16:9/);
   assert.match(calls[0].messages[0].content, /WORDS: NONE/);
-  assert.match(calls[0].messages[0].content, /NEVER write the NAME of any character/); assert.match(calls[0].messages[0].content, /NO blood, gore, wounds, injuries, death, throats, thighs/);
+  assert.match(calls[0].messages[0].content, /NEVER write the NAME of any character/); assert.match(calls[0].messages[0].content, /INTENSITY: as hard as a top studio's action anime/); assert.match(calls[0].messages[0].content, /CONSEQUENCES STAY/);
   assert.match(calls[0].messages[0].content, /HOOK in the first 2 seconds/); assert.match(calls[0].messages[0].content, /TURN every 10 to 15 seconds/); assert.match(calls[0].messages[0].content, /ONE SILENT BEAT/); assert.match(calls[0].messages[0].content, /PAYOFF at the end/);
   assert.match(calls[0].messages[0].content, /FAMOUS character: ONE short line of plain look only/);
   const row = inserted[0], sp: Screenplay = row.outline.screenplay;
@@ -285,4 +285,27 @@ test("one-off films: written on the one-off show's id with the characters picked
   assert.match(calls[0].messages[0].content, /The genre: Isekai/);
   assert.doesNotMatch(calls[0].messages[1].content, /The world of the show/, "a one-off film has no series to keep to");
   assert.deepEqual([inserted[0].show_id, inserted[0].outline.ref_ids, inserted[0].aspect], [ONE, [R1], "9:16"]);
+});
+
+// (owner, Dec 20 2026: a man cut in two then just fell down; a cut head was whole again; "as much intensity as goes
+//  through", with planned fallbacks)
+test("consequences and intensity: each beat's lasting change and its softer fallback are asked for, kept, and a changed beat drops its old fallback", async () => {
+  const { SCREENPLAY_WRITER, screenplaySchema, screenplayFrom, editScreenplay } = await import("../src/studio-anime-screenplay.js");
+  const sys = SCREENPLAY_WRITER({ seconds: 30, shape: "wide" as any, mode: "acted", language: "en", genre: "Shonen action" });
+  assert.match(sys, /INTENSITY: as hard as a top studio's action anime\. Drawn blood is allowed/);
+  assert.match(sys, /NEVER a lingering close-up of a wound, organs or a cut-off part, nothing sexual, no child hurt/);
+  assert.match(sys, /CONSEQUENCES STAY: .*a cut body stays in two parts/);
+  assert.match(sys, /THE FALLBACK: for every beat with blood, a cut or a defeat, write `soft`/);
+  assert.doesNotMatch(sys, /NO blood, gore, wounds/);
+  const item = (screenplaySchema(false) as any).properties.beats.items;
+  assert.ok(item.required.includes("after") && item.required.includes("soft"));
+  const beats = [0, 3, 6].map((from, i) => ({ from, to: from + 3, camera: "orbit", what: i === 1 ? "Her blade cuts clean through his mask; it falls in two halves." : "Rain hammers the roof as they circle.", sound: "rain", hit: i === 1, line: null,
+    after: i === 1 ? "his mask lies in two halves on the roof" : "", soft: i === 1 ? "Her blade flashes in silhouette; the mask is seen after, in two halves on the roof." : "" }));
+  const r = screenplayFrom({ title: "Split", logline: "A cut in the rain.", plot: { setup: "a", development: "b", turn: "c", payoff: "d" }, premise: "two fighters on a roof", world: "a rainy roof at night",
+    cast: [{ id: "m1", label: "the swordswoman", look: "silver bob, crimson haori" }], beats }, { seconds: 9, mode: "acted", language: "en", cast: [{ id: "m1", name: "Ren", describe: "silver bob" }], art: "anime" });
+  assert.equal(r.screenplay.beats[1].after, "his mask lies in two halves on the roof");
+  assert.match(r.screenplay.beats[1].soft!, /in silhouette/);
+  assert.equal(r.screenplay.beats[0].after, undefined); assert.equal(r.screenplay.beats[0].soft, undefined);
+  const edited = editScreenplay(r.screenplay, { beats: [{ i: 1, what: "Her blade cuts the mask clean in two and it drops." }] }, { mode: "acted", cast: [{ id: "m1", name: "Ren", describe: "silver bob" }] as any });
+  assert.equal(edited.beats[1].soft, undefined, "a changed beat drops its old fallback"); assert.equal(edited.beats[1].after, "his mask lies in two halves on the roof");
 });
