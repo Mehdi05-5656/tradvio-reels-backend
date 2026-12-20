@@ -87,7 +87,7 @@ test("writer: a short is allowed on Starter; an episode is not; nothing is asked
   const ep = await writeEpisode(sb, d, "u1", show, "starter", { kind: "short", seconds: 15, mode: "acted", language: "ja" }, 0.01609);
   assert.equal(calls[0].model, "google/gemini-4-hydrogen", "the screenplay writer is the named-character writer (SEKAI v3)");
   assert.match(calls[0].messages[1].content, /Write the 15-second screenplay/);
-  assert.deepEqual([inserted[0].kind, inserted[0].seconds, inserted[0].aspect, inserted[0].language, inserted[0].minutes, ep.credits_quoted], ["short", 15, "9:16", "ja", null, 143]);
+  assert.deepEqual([inserted[0].kind, inserted[0].seconds, inserted[0].aspect, inserted[0].language, inserted[0].minutes, ep.credits_quoted], ["short", 15, "9:16", "ja", null, 148]);
 });
 
 test("storyboard: change a shot's action, narration or line, take shots out; screened; what is said must fit the shot", () => {

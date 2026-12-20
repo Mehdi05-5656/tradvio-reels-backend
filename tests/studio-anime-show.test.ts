@@ -81,7 +81,7 @@ test("anime config: every episode option is shown with its price; Starter sees w
   // SEKAI v3: 3 and 5 minutes (10 came off the main row), three modes (action added), screenplay prices
   assert.equal(c.episodes.length, 12);
   const n3 = c.episodes.find((e) => e.mode === "narrated" && e.minutes === 3 && e.tier === "standard")!;
-  assert.deepEqual([n3.credits, n3.ok, n3.needs], [1295, false, "creator"]);
+  assert.deepEqual([n3.credits, n3.ok, n3.needs], [1358, false, "creator"]);
   assert.equal(c.shorts.length, 18, "every tall short option is priced too");
   assert.deepEqual(c.languages.map((l) => l.id), ["en", "ja"]);
   assert.equal(c.default_language, "en");

@@ -197,10 +197,11 @@ export function animeShortCredits(mode: AnimeMode, tier: AnimeTier, seconds: num
 
 /** SEKAI v3 screenplay films (docs/anime/SEKAI_V3_PLAN.md "Prices", proposed; the owner's yes is needed before they are
  *  charged): Kling 4.5 text-to-video drafts from the screenplay at $0.049 a second (refused pieces are sent again and
- *  cost nothing), then the 1080p step: the upscale at $0.0072 a second (standard) or Kling's finalize at $0.197 a second
- *  (best); about $0.30 a film for the writer and its checks. No pictures, voices or music are made by us: the engine's
- *  own sound. Credits at the 50 % floor. */
-export const SCREENPLAY_RATES = { draft: 0.049, upscale: 0.0072, finalize: 0.197, writing: 0.3 };
+ *  cost nothing), then the 1080p step: the upscale at $0.01 a second (standard; Topaz Gaia 2, the animation upscaler, since the
+ *  Dec 20 2026 bake-off, with ByteDance's $0.0072 as its fallback; owner: "Raise ~4%, keep 50%") or Kling's finalize at
+ *  $0.197 a second (best); about $0.30 a film for the writer and its checks. No pictures, voices or music are made by us:
+ *  the engine's own sound. Credits at the 50 % floor. */
+export const SCREENPLAY_RATES = { draft: 0.049, upscale: 0.01, finalize: 0.197, writing: 0.3 };
 export function screenplayUsd(tier: AnimeTier, seconds: number): number {
   const r = SCREENPLAY_RATES;
   return Number(seconds) * (r.draft + (tier === "best" ? r.finalize : r.upscale)) + r.writing;

@@ -53,17 +53,17 @@ test("lengths by shape: tall 15/30/60 s, wide 30/60/90 s and 3/5 min; English fi
 });
 
 test("screenplay prices: seconds x (draft + upscale or finalize) + $0.30, credits at the 50 % floor; every shape, length, mode and tier", () => {
-  assert.equal(Number(screenplayUsd("standard", 60).toFixed(4)), 3.672);
+  assert.equal(Number(screenplayUsd("standard", 60).toFixed(4)), 3.84);
   assert.equal(Number(screenplayUsd("best", 60).toFixed(4)), 15.06);
-  assert.deepEqual([15, 30, 60].map((s) => screenplayCredits("standard", s, FLOOR)), [143, 247, 457]);
+  assert.deepEqual([15, 30, 60].map((s) => screenplayCredits("standard", s, FLOOR)), [148, 258, 478]);
   assert.deepEqual([15, 30, 60].map((s) => screenplayCredits("best", s, FLOOR)), [496, 955, 1872]);
-  assert.deepEqual([90, 180, 300].map((s) => screenplayCredits("standard", s, FLOOR)), [667, 1295, 2134]);
+  assert.deepEqual([90, 180, 300].map((s) => screenplayCredits("standard", s, FLOOR)), [698, 1358, 2238]);
   assert.deepEqual([90, 180, 300].map((s) => screenplayCredits("best", s, FLOOR)), [2790, 5542, 9211]);
   for (const s of [15, 60, 300]) for (const t of ["standard", "best"] as const) assert.ok(screenplayCredits(t, s, FLOOR) * FLOOR >= screenplayUsd(t, s) * 2 - 0.02, "covers twice our cost at the floor");
   const p = animePrices("starter", FLOOR);
   assert.equal(p.length, (3 + 3 + 2) * 3 * 2);
   const w90 = p.find((x) => x.shape === "wide" && x.seconds === 90 && x.mode === "action" && x.tier === "standard")!;
-  assert.deepEqual([w90.kind, w90.aspect, w90.minutes, w90.credits, w90.ok], ["short", "16:9", null, 667, true]);
+  assert.deepEqual([w90.kind, w90.aspect, w90.minutes, w90.credits, w90.ok], ["short", "16:9", null, 698, true]);
   const e5 = p.find((x) => x.kind === "episode" && x.minutes === 5 && x.tier === "best" && x.mode === "acted")!;
   assert.deepEqual([e5.seconds, e5.credits, e5.ok, e5.needs], [300, 9211, false, "creator"], "Starter sees the episode with the plan it needs");
   assert.ok(animePrices("studio", FLOOR).every((x) => x.ok));
@@ -86,7 +86,7 @@ test("writer: a wide 90 s short in the action mode; the screenplay is kept with 
   assert.match(calls[0].messages[0].content, /HOOK in the first 2 seconds/); assert.match(calls[0].messages[0].content, /TURN every 10 to 15 seconds/); assert.match(calls[0].messages[0].content, /ONE SILENT BEAT/); assert.match(calls[0].messages[0].content, /PAYOFF at the end/);
   assert.match(calls[0].messages[0].content, /FAMOUS character: ONE short line of plain look only/);
   const row = inserted[0], sp: Screenplay = row.outline.screenplay;
-  assert.deepEqual([row.kind, row.aspect, row.seconds, row.minutes, row.mode, row.language, row.outline.scenes.length, row.outline.seconds, ep.credits_quoted], ["short", "16:9", 90, null, "action", "en", 0, 90, 667]);
+  assert.deepEqual([row.kind, row.aspect, row.seconds, row.minutes, row.mode, row.language, row.outline.scenes.length, row.outline.seconds, ep.credits_quoted], ["short", "16:9", 90, null, "action", "en", 0, 90, 698]);
   assert.equal(sp.v, 1); assert.equal(sp.beats.length, 30); assert.equal(sp.beats[0].from, 0); assert.equal(sp.beats.at(-1)!.to, 90);
   assert.ok(sp.beats.every((b) => !b.line), "an action film has no words");
   assert.match(sp.sound, /Sound design only/); assert.match(sp.art, /^STYLE: hand-drawn shonen sakuga\. /); assert.ok(sp.art.endsWith(SCREENPLAY_CRAFT));
