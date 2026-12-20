@@ -28,7 +28,7 @@ import type { PlanId } from "./studio.js";
 import { animeStyleOf, learnOwnStyle, presetStyle, stylesForPage, type ShowStyle, lookRefUrls } from "./studio-anime-styles.js";
 import { recordCost } from "./studio-costs.js";
 import { CUTOUT_USD, POSE_USD } from "./studio-anime-pose.js";
-import { FAN_CHARACTER_USD, FAN_STORY_RULE, animeFanOn, inspiredVersion, knownCharacter } from "./studio-anime-fan.js";
+import { FAN_CHARACTER_USD, FAN_STORY_RULE, animeFanOn, canonCard, inspiredVersion, knownCharacter } from "./studio-anime-fan.js";
 /** A SEKAI character: its sheet and its lobby pose (owner, Dec 19 2026: "8 credits, pose included"). */
 export const ANIME_CHARACTER_USD = CHARACTER_USD + POSE_USD + CUTOUT_USD;
 
@@ -323,7 +323,14 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
         return res.json({ show: await viewAnime(sb, await saveParts(sb, await addDrawnMember(sb, u, show, j.data, { env, log }))) });
       }
       const refused = screenAnimeText(`${words(req.body?.name, 60)} ${words(req.body?.describe, 300)}`); if (refused) throw new ShortsError("anime_refused", refused, 422);
-      res.json({ show: await viewAnime(sb, await saveParts(sb, await addOwnMember(sb, { ...d() } as any, u, show, req.body))) });
+      const fanOn = animeFanOn(env);
+      let next = await addOwnMember(sb, { ...d() } as any, u, show, req.body, { fan: fanOn });
+      // a named character from a picture gets its own moves from its article, as a drawn one does
+      const added = next.cast.find((c) => !show.cast.some((x) => x.id === c.id));
+      if (added?.fan && !added.canon) {
+        try { const card = await canonCard({ ...d(), env, user: u } as any, added.fan); if (card) next = await writeCast(sb, next, next.cast.map((c) => (c.id === added.id ? { ...c, canon: card } : c))); }
+        catch (e: any) { log(`[anime] canon card not made ${JSON.stringify({ show: show.id, error: String(e?.message ?? e).slice(0, 160) })}`); } }
+      res.json({ show: await viewAnime(sb, await saveParts(sb, next)) });
     } catch (e) { fail(res, e, "cast"); }
   });
 

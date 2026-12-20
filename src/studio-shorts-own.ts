@@ -66,9 +66,17 @@ export const PICTURES_SYSTEM = [
   "`shows` has one entry per picture, in order: the main subject of that picture ALONE, in 3 to 8 plain words a video model could draw from (for example \"a golden retriever puppy\" or \"a dark blue square perfume bottle\"). Say what the subject itself is and looks like. Leave out everything else in the picture: the background, the room, what it stands or sits on, the things arranged around it, a leash, a hand or a stand that holds it. Never a name, and never the words printed on it.",
   "When you refuse, `reason` is one short plain sentence to the person, 18 words at most: which picture cannot be used and why. No jargon, no policy talk. When you allow, `reason` is empty.",
 ].join("\n");
+/** SEKAI with named characters on (STUDIO_ANIME_FAN_CHARACTERS; owner, Dec 20 2026: "it should still attempt, as we set
+ *  up earlier"): a picture of an existing character is not refused; the character is named instead, so the page can give
+ *  the same heads-up a typed name gets. Everything else is screened as for any picture. */
+export const PICTURES_FAN_SYSTEM = PICTURES_SYSTEM
+  .replace("; or has as its main subject a character, mascot or logo that plainly belongs to a film, a show, a game or a brand", "")
+  .replace("and cartoon characters the person made, cartoon children included.", "cartoon characters the person made, cartoon children included, and characters from films, shows, anime, games and comics.")
+  + "\n`character` is the usual name of the existing character from a film, show, anime, game or comic that is the main subject of the first picture (for example \"Monkey D. Luffy\"), or empty when it is an original character or anything else.";
+export const PICTURES_FAN_SCHEMA = { type: "object", additionalProperties: false, required: ["ok", "reason", "shows", "character"], properties: { ok: { type: "boolean" }, reason: { type: "string" }, shows: { type: "array", items: { type: "string" } }, character: { type: "string" } } } as const;
 export const PICTURES_SCHEMA = { type: "object", additionalProperties: false, required: ["ok", "reason", "shows"], properties: { ok: { type: "boolean" }, reason: { type: "string" }, shows: { type: "array", items: { type: "string" } } } } as const;
 
-type Looked = { at: number; reason: string | null; shows: string[] };
+type Looked = { at: number; reason: string | null; shows: string[]; character?: string };
 // the same pictures are looked at once: the key re-prices as the length changes, and making the job asks once more
 const looked = new Map<string, Looked>();
 const KEEP_MS = 30 * 60_000;
@@ -79,10 +87,10 @@ export type OwnDeps = ShortsDeps & { /** a small JPEG of a stored picture (tests
 
 /** The person's pictures, checked and described: who owns them, that each may be used, and what each shows. Throws the
  *  words for the person when one cannot be used; nothing has been charged at that point. */
-export async function ownReferences(sb: SupabaseClient, d: OwnDeps, u: string, ids: string[], now = Date.now()): Promise<ShortsReference[]> {
+export async function ownReferences(sb: SupabaseClient, d: OwnDeps, u: string, ids: string[], now = Date.now(), o: { fan?: boolean } = {}): Promise<Array<ShortsReference & { character?: string }>> {
   if (!ids.length) return [];
   const rows = await ownRows(sb, u, ids);
-  const key = createHash("sha256").update(`${u}|${ids.join(",")}`).digest("hex"), had = looked.get(key);
+  const key = createHash("sha256").update(`${u}|${ids.join(",")}${o.fan ? "|fan" : ""}`).digest("hex"), had = looked.get(key);
   let answer: Looked | null = had && now - had.at < KEEP_MS ? had : null;
   if (!answer) {
     const env = d.env ?? process.env, small = d.small ?? smallJpeg;
@@ -95,16 +103,17 @@ export async function ownReferences(sb: SupabaseClient, d: OwnDeps, u: string, i
     }
     const content: any[] = [];
     jpgs.forEach((j, i) => content.push({ type: "text", text: `Picture ${i + 1}:` }, { type: "image", source: { type: "base64", media_type: "image/jpeg", data: j.toString("base64") } }));
-    const out = await askModel(d, { model: env.STUDIO_SHORTS_SCREEN_MODEL || "claude-haiku-5-5", max_tokens: 500, system: PICTURES_SYSTEM,
-      output_config: { format: { type: "json_schema", schema: PICTURES_SCHEMA } }, messages: [{ role: "user", content }] }, "shorts_pictures", u);
+    const out = await askModel(d, { model: env.STUDIO_SHORTS_SCREEN_MODEL || "claude-haiku-5-5", max_tokens: 500, system: o.fan ? PICTURES_FAN_SYSTEM : PICTURES_SYSTEM,
+      output_config: { format: { type: "json_schema", schema: o.fan ? PICTURES_FAN_SCHEMA : PICTURES_SCHEMA } }, messages: [{ role: "user", content }] }, "shorts_pictures", u);
     const reason = out?.ok === false ? plain(out?.reason, 240) || "One of your pictures cannot be used here. Take it out and try another." : null;
     const shows = rows.map((_, i) => plain((Array.isArray(out?.shows) ? out.shows : [])[i], 80).replace(/["“”]/g, ""));
-    answer = { at: now, reason, shows };
+    const character = o.fan ? plain(out?.character, 60).replace(/["“”]/g, "") : "";
+    answer = { at: now, reason, shows, ...(character ? { character } : {}) };
     if (looked.size > 5000) looked.clear();
     looked.set(key, answer);
   }
   if (answer.reason) throw new ShortsError("shorts_reference_refused", answer.reason, 422);
-  return rows.map((a, i) => ({ asset_id: a.id, shows: answer!.shows[i] ?? "" }));
+  return rows.map((a, i) => ({ asset_id: a.id, shows: answer!.shows[i] ?? "", ...(i === 0 && answer!.character ? { character: answer!.character } : {}) }));
 }
 
 /** The pictures as links the engine can read for the length of a job (two hours), in order. */

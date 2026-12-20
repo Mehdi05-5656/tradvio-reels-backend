@@ -188,6 +188,31 @@ test("the cast: the person's own picture is looked at once and refused with word
   await assert.rejects(addOwnMember(d.sb, { env: ENV, fetch: c.fetch, small }, U, await readShow(d.sb, U, SHOW), { name: "Seven", asset_id: OWL }), (e: any) => e.code === "cast_full" && /up to 6 characters/.test(e.message));
 });
 
+test("SEKAI with named characters on: a picture of an existing character gets the heads-up, then joins the cast named; without it, refused as before", async () => {
+  forgetLooks();
+  const d = db({ studio_shows: [show()], studio_assets: [picture(FOX), picture(PIP), picture(OWL)] });
+  d.files.set(`studio-uploads/${U}/${OWL}.jpg`, Buffer.from("luffy"));
+  const c = claude({ pictures: { ok: true, reason: "", shows: ["a boy in a straw hat and a red open vest"], character: "Monkey D. Luffy" } });
+  // the fan screen: no refusal for the franchise, the character named
+  await assert.rejects(addOwnMember(d.sb, { env: ENV, fetch: c.fetch, small }, U, await readShow(d.sb, U, SHOW), { name: "Luffy", asset_id: OWL }, { fan: true }), (e: any) => e.code === "fan_notice" && e.message === "Monkey D. Luffy");
+  const sys = c.asked.find((b) => Array.isArray(b.messages[0].content)).system as string;
+  assert.ok(!/plainly belongs to a film/.test(sys) && /characters from films, shows, anime/.test(sys) && /`character`/.test(sys), "the fan screen does not refuse franchise characters");
+  assert.equal(d.tables.studio_shows[0].cast.length, 2, "nothing written before the heads-up");
+  const s = await addOwnMember(d.sb, { env: ENV, fetch: c.fetch, small }, U, await readShow(d.sb, U, SHOW), { name: "Luffy", asset_id: OWL, fan_ok: true }, { fan: true });
+  assert.deepEqual([s.cast[2].name, s.cast[2].fan, s.cast[2].drawn], ["Luffy", "Monkey D. Luffy", false]);
+  assert.equal(c.looks, 1, "the picture is looked at once");
+  // an original character in fan mode: no heads-up, no fan name
+  forgetLooks(); d.tables.studio_shows[0].cast = CAST;
+  const mine = claude({ pictures: { ok: true, reason: "", shows: ["a grey toy owl with yellow eyes"], character: "" } });
+  const s2 = await addOwnMember(d.sb, { env: ENV, fetch: mine.fetch, small }, U, await readShow(d.sb, U, SHOW), { name: "Hoot", asset_id: OWL }, { fan: true });
+  assert.equal(s2.cast[2].fan, undefined);
+  // without fan mode the ordinary screen is used (it refuses franchise characters)
+  forgetLooks(); d.tables.studio_shows[0].cast = CAST;
+  const plainC = claude();
+  await addOwnMember(d.sb, { env: ENV, fetch: plainC.fetch, small }, U, await readShow(d.sb, U, SHOW), { name: "Hoot", asset_id: OWL });
+  assert.match(plainC.asked[0].system, /plainly belongs to a film, a show, a game or a brand/);
+});
+
 test("a drawn cast member: screened and priced, drawn once in the show's look, kept in the library and joined to the cast once", async () => {
   forgetScreens();
   const d = db({ studio_shows: [show({ cast: [CAST[0]] })], studio_assets: [picture(FOX)], studio_jobs: [] });

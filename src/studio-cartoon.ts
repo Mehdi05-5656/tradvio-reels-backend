@@ -562,16 +562,18 @@ export const sceneBible = (show: Show, ids: string[]): ShowBible | null => (show
 // ---------------------------------------------------------------------------------------------------
 /** The person's own picture joins the cast: looked at once by the same check own pictures get in AI Shorts (a real
  *  child, someone else's character and the like are refused with words), which also says what the picture shows. */
-export async function addOwnMember(sb: SupabaseClient, d: OwnDeps, u: string, show: Show, raw: any): Promise<Show> {
+export async function addOwnMember(sb: SupabaseClient, d: OwnDeps, u: string, show: Show, raw: any, o: { fan?: boolean } = {}): Promise<Show> {
   room(show.cast);
   const name = memberName(raw?.name, show.cast), asset_id = String(raw?.asset_id ?? "");
   if (!UUID.test(asset_id)) throw new ShortsError("shorts_reference_unknown", "That picture could not be found. Pick it again.", 400);
   if (show.cast.some((c) => c.asset_id === asset_id)) throw new ShortsError("cast_picture_taken", "That picture is already a character in this show.", 400);
-  const [ref] = await ownReferences(sb, d, u, [asset_id]);
+  const [ref] = await ownReferences(sb, d, u, [asset_id], Date.now(), { fan: o.fan });
+  // (SEKAI with named characters on: a picture of someone else's character gets the same heads-up a typed name gets)
+  if (ref.character && raw?.fan_ok !== true) throw new ShortsError("fan_notice", ref.character, 409);
   const typed = words(raw?.describe, CARTOON_LIMITS.describe_max);
   const describe = typed.length >= CARTOON_LIMITS.describe_min ? typed : ref.shows;
   if (!describe) throw new ShortsError("cast_describe_short", "Describe your character: what they are, their colours, what they wear", 400);
-  return writeCast(sb, show, [...show.cast, { id: randomUUID(), name, describe, asset_id, drawn: false, job_id: null, added_at: new Date().toISOString() }]);
+  return writeCast(sb, show, [...show.cast, { id: randomUUID(), name, describe, asset_id, drawn: false, job_id: null, added_at: new Date().toISOString(), ...(ref.character ? { fan: ref.character } : {}) }]);
 }
 
 /** The price and the request of a drawn cast member: `{ show_id, name, describe }`. Screened before the price. */
