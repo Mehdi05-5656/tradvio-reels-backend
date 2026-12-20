@@ -423,8 +423,15 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
       posing.add(m.id);
       try {
         const { makePose, bookPose } = await import("./studio-anime-pose.js"), st = seriesOf(show)?.style;
-        const { key, cutout } = await makePose(sb, { env, fetch: deps.fetch, sleep: deps.sleep }, { sheetUrl: url, n: show.cast.findIndex((c) => c.id === m.id), frame: st?.frame, key: `${u}/poses/${show.id}/${m.id}` });
-        bookPose({ user_id: u, ref: `pose:${m.id}`, note: `SEKAI lobby pose for a character drawn before poses: ${m.name}`, cutout });
+        // (owner, Dec 20 2026: Hulk stuck "posing" 20+ min: Nano Banana refused his pose as content, 3 times, and this
+        //  route had no other engine; a named character's pose is drawn by the engine that accepts it, as a new
+        //  character's is (studio-cartoon.ts))
+        const fan = typeof (m as any).fan === "string" && (m as any).fan ? String((m as any).fan) : null;
+        const fanDraw = fan ? await import("./studio-anime-fan.js") : null;
+        const made = await makePose(sb, { env, fetch: deps.fetch, sleep: deps.sleep, ...(fanDraw ? { draw: (prompt: string, sheetUrl: string) => fanDraw.higgsPicture({ env, fetch: deps.fetch, sleep: deps.sleep }, { prompt: `${fan}. ${prompt}`, image: sheetUrl, aspect: "2:3" }) } : {}) },
+          { sheetUrl: url, n: show.cast.findIndex((c) => c.id === m.id), frame: st?.frame, key: `${u}/poses/${show.id}/${m.id}`, ...(fan ? { who: fan } : {}) });
+        const { key, cutout } = made;
+        bookPose({ user_id: u, ref: `pose:${m.id}`, note: `SEKAI lobby pose: ${m.name}`, cutout, ...(made.drawn === "other" && fanDraw ? { usd: fanDraw.FAN_PICTURE_USD, product: fanDraw.FAN_EDIT_ENDPOINT, provider: "higgsfield" } : {}) });
         const fresh = await readShow(sb, u, show.id, "anime");
         const saved = await writeCast(sb, fresh, fresh.cast.map((c) => (c.id === m.id ? { ...c, pose_key: key } : c)));
         res.json({ show: await viewAnime(sb, fillParts(saved)) });
