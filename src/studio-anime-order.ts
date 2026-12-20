@@ -174,6 +174,27 @@ export async function quoteAnimeEpisode(sb: SupabaseClient, u: string, raw: any,
     summary: `${isOneoff(show) ? "One-off" : show.name}: ${what} · ${ep.mode === "action" ? "no words, sound only" : input.language === "ja" ? "Japanese, English subtitles" : sp ? "English" : "English dub"} · ${ep.tier === "best" ? "1080p best" : "standard"}${refs.keys.length ? ` · in the look of your ${refs.keys.length === 1 ? "reference" : `${refs.keys.length} references`}` : ""} · not charged if it cannot be made` };
 }
 
+/** Why a film stopped, as the person reads it (owner, Dec 20 2026: "a pop-up or red toaster message that alerts the user
+ *  as to why their run was stopped ... explaining clearly how it's not our fault, how Kling refused it and how their
+ *  credits were refunded"). `detail` is the worker's own reason (studio_failures), e.g. "the engine refused piece 2
+ *  (10-20 s of the film) 4 times". Honest about whose fault: Kling's checks, Kling being busy, or our side. */
+export type FilmWhy = { kind: "refused_character" | "refused_scene" | "busy" | "ours"; title: string; text: string; credits: number; from?: number; to?: number };
+export function filmWhy(o: { code: string | null; detail?: string | null; credits: number; refunded: boolean; named: string[] }): FilmWhy {
+  const back = o.refunded && o.credits > 0 ? `Your ${o.credits.toLocaleString("en-US")} credits are back in your balance.` : "Nothing was charged.";
+  const names = o.named.length > 1 ? `${o.named.slice(0, -1).join(", ")} and ${o.named[o.named.length - 1]}` : o.named[0] ?? "";
+  const part = /piece \d+ \(([\d.]+)-([\d.]+) s/.exec(o.detail ?? ""), at = part ? { from: Number(part[1]), to: Number(part[2]) } : {};
+  const when = part ? ` the part at ${Math.round(Number(part[1]))}-${Math.round(Number(part[2]))} s` : " it";
+  if (o.code === "anime_engine_refused" && o.named.length) return { kind: "refused_character", credits: o.credits, ...at,
+    title: `Kling refused to animate ${names}`,
+    text: `Kling, the video engine, refused${when} four times. It blocks characters owned by other studios when its check spots them (and sometimes a scene its content check flags). That is Kling's rule, not a fault in your film. ${back} Try your own version of ${o.named.length > 1 ? "them" : names}, or soften that part of the storyboard, then make it again.` };
+  if (o.code === "anime_engine_refused") return { kind: "refused_scene", credits: o.credits, ...at,
+    title: "Kling refused part of this film",
+    text: `Kling, the video engine, refused${when} four times: its content check flagged it (usually blood, a weapon held to someone, or a child in danger). That is Kling's check, not a fault in your film. ${back} Soften that part of the storyboard (Change on its beats), then make it again.` };
+  if (o.code === "anime_engine_busy" || o.code === "anime_engine_timeout") return { kind: "busy", credits: o.credits,
+    title: "Kling was too busy to finish it", text: `Kling, the video engine, was overloaded and did not finish in time. ${back} Make it again in a few minutes; it usually goes through.` };
+  return { kind: "ours", credits: o.credits, title: "It stopped on our side", text: `Something went wrong on our side while making it, and we have been told. ${back} Make it again; if it stops twice, write to us.` };
+}
+
 /** A film as the page gets it: the row, and its state read from its newest job. A state that changed is written back
  *  once (best effort), so the row stays right for lists and ordering. */
 export async function filmsOf(sb: SupabaseClient, u: string, show: Show) {
@@ -182,6 +203,10 @@ export async function filmsOf(sb: SupabaseClient, u: string, show: Show) {
     filmJobs(sb, u, show.id)]);
   if (rows.error) throw rows.error;
   const sign = async (k?: string | null) => (k ? (await sb.storage.from("studio-outputs").createSignedUrl(k, 7200)).data?.signedUrl ?? null : null);
+  // a stopped film's own reason (studio_fail keeps it in studio_failures), for the page's explanation
+  const failed = jobs.filter((j) => j.status === "failed").map((j) => j.id), reasons = new Map<string, string>();
+  if (failed.length) try { const f: any = await sb.from("studio_failures").select("job_id,detail,kind").in("job_id", failed);
+    for (const x of (f?.data ?? []) as any[]) if (x?.job_id && x.kind !== "degraded" && x.kind !== "retry" && x.detail) reasons.set(String(x.job_id), String(x.detail)); } catch { /* the plain reason still shows */ }
   return Promise.all(((rows.data ?? []) as EpisodeRow[]).map(async (e) => {
     const job = jobs.find((j) => j.options?.anime_episode?.episode_id === e.id) ?? null;
     const state = !job ? (e.state === "making" ? "outline" : e.state) : LIVE.includes(job.status) ? "making" : job.status === "done" ? "ready" : e.state === "ready" ? "ready" : "failed";
@@ -192,6 +217,9 @@ export async function filmsOf(sb: SupabaseClient, u: string, show: Show) {
       aspect: e.aspect ?? (kindOf(e) === "short" ? "9:16" : "16:9"), language: e.language === "en" ? "en" : "ja", tier: e.tier, state, credits_quoted: e.credits_quoted,
       outline: e.outline, created_at: e.created_at,
       job: job ? { id: job.id, status: job.status, note: job.progress?.note ?? null,
+        // where it is (owner, Dec 20 2026: "step 2 of 4 ... and an estimate that updates"): the worker's own count
+        ...(LIVE.includes(job.status) && Number(job.progress?.steps) > 0 ? { step: Number(job.progress.step) || 1, steps: Number(job.progress.steps), label: String(job.progress.label ?? job.progress.note ?? ""), ...(job.progress.eta_at ? { eta_at: String(job.progress.eta_at) } : {}), ...(job.progress.part ? { part: Number(job.progress.part), parts: Number(job.progress.parts) || null } : {}) } : {}),
+        ...(job.status === "failed" ? { why: filmWhy({ code: job.error_code ?? null, detail: reasons.get(job.id) ?? null, credits: Number(job.credits_reserved ?? 0), refunded: !Number(job.credits_charged ?? 0), named: (e.outline?.screenplay?.cast ?? []).map((c: any) => show.cast.find((m) => m.id === c.id)).filter((m: any) => m?.fan).map((m: any) => String(m.name)) }) } : {}),
         // (a film engine that refused someone else's character: the page offers inspired versions of the named ones)
         error: job.status === "failed" ? (job.error_code === "anime_engine_refused" ? "The film engine refused a character that belongs to someone else. Nothing was charged." : "It could not be made. Nothing was charged.") : null,
         ...(job.status === "failed" && job.error_code === "anime_engine_refused" ? { refused: show.cast.filter((m) => m.fan).map((m) => ({ id: m.id, name: m.name, fan: m.fan })) } : {}) } : null,

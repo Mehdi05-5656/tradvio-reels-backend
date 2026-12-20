@@ -45,3 +45,19 @@ test("the read: unusable answers are null; the writer is told to follow it with 
   assert.match(animeReferenceWords({ ...r, seconds: 10 }, true, 0, 30), /fill the extra time with DETAIL in its style/);
   assert.match(ANIME_REF_READER("image", null), /^Study this anime picture/);
 });
+
+// (owner, Dec 20 2026: "a red toaster message that alerts the user as to why their run was stopped ... how Kling refused
+//  it and how their credits were refunded")
+test("a stopped film says why, whose doing it was, and that the credits came back", async () => {
+  const { filmWhy } = await import("../src/studio-anime-order.js");
+  const named = filmWhy({ code: "anime_engine_refused", detail: "the engine refused piece 2 (10-20 s of the film) 4 times", credits: 478, refunded: true, named: ["Hulk", "Conquest"] });
+  assert.equal(named.kind, "refused_character"); assert.equal(named.title, "Kling refused to animate Hulk and Conquest");
+  assert.match(named.text, /refused the part at 10-20 s four times[\s\S]*That is Kling's rule, not a fault in your film\. Your 478 credits are back in your balance\./);
+  assert.deepEqual([named.from, named.to, named.credits], [10, 20, 478]);
+  const scene = filmWhy({ code: "anime_engine_refused", detail: null, credits: 258, refunded: true, named: [] });
+  assert.equal(scene.title, "Kling refused part of this film"); assert.match(scene.text, /Kling, the video engine, refused it four times: its content check flagged it[\s\S]*Your 258 credits are back/);
+  assert.match(filmWhy({ code: "anime_engine_busy", credits: 100, refunded: true, named: [] }).text, /overloaded[\s\S]*Your 100 credits are back/);
+  const ours = filmWhy({ code: "upload", credits: 100, refunded: true, named: [] });
+  assert.equal(ours.kind, "ours"); assert.match(ours.text, /on our side[\s\S]*we have been told/);
+  assert.match(filmWhy({ code: "upload", credits: 100, refunded: false, named: [] }).text, /Nothing was charged/);
+});
