@@ -232,6 +232,8 @@ export function toolsEnabled(env: Record<string, string | undefined> = process.e
     // Anime Studio (studio-anime*.ts, docs/anime/BUILD.md): admins use it while only STUDIO_ANIME_ENABLED; everyone once STUDIO_ANIME_OPEN too
     anime_on: /^(1|true|yes|on)$/i.test(String(env.STUDIO_ANIME_ENABLED ?? "")),
     anime: /^(1|true|yes|on)$/i.test(String(env.STUDIO_ANIME_ENABLED ?? "")) && /^(1|true|yes|on|open)$/i.test(String(env.STUDIO_ANIME_OPEN ?? "")),
+    /** Copy an animation (Dec 21 2026; studio-anime-copy.ts): open to everyone with STUDIO_ANIME_COPY=open */
+    anime_copy: /^(1|true|yes|on)$/i.test(String(env.STUDIO_ANIME_ENABLED ?? "")) && /^(1|true|yes|on|open)$/i.test(String(env.STUDIO_ANIME_COPY ?? "")),
     // Brand Studio (studio-adstudio*.ts, docs/ad-studio/BUILD.md): admins use it while only STUDIO_ADSTUDIO_ENABLED; everyone once STUDIO_ADSTUDIO_OPEN too
     brand_on: /^(1|true|yes|on)$/i.test(String(env.STUDIO_ADSTUDIO_ENABLED ?? "")),
     brand: /^(1|true|yes|on)$/i.test(String(env.STUDIO_ADSTUDIO_ENABLED ?? "")) && /^(1|true|yes|on|open)$/i.test(String(env.STUDIO_ADSTUDIO_OPEN ?? "")),

@@ -210,7 +210,7 @@ export function animeConfig(plan: PlanId | null, floor: number) {
     // a length of one's own (Dec 21 2026): the range, and the per-second formula the page prices it with (the same as
     // screenplayCredits: credits = ceil(usd / ((1 - margin) x floor)), usd = seconds x (draft + upscale or finalize) + writing)
     custom: { ...ANIME_CUSTOM, rates: SCREENPLAY_RATES, floor, margin: 0.5 },
-    episodes: animeEpisodeOptions(plan, floor), shorts: animeShortOptions(floor), languages: ANIME_LANGUAGES, default_language: "en" as const, plan, character_credits: creditsForCost(ANIME_CHARACTER_USD, floor), ...(animeFanOn() ? { fan_character_credits: creditsForCost(FAN_CHARACTER_USD, floor) } : {}),
+    episodes: animeEpisodeOptions(plan, floor), shorts: animeShortOptions(floor), languages: ANIME_LANGUAGES, default_language: "en" as const, plan, copy_character_credits: creditsForCost(ANIME_CHARACTER_USD - CHARACTER_USD + 0.15, floor), character_credits: creditsForCost(ANIME_CHARACTER_USD, floor), ...(animeFanOn() ? { fan_character_credits: creditsForCost(FAN_CHARACTER_USD, floor) } : {}),
     limits: { idea_min: ANIME_LIMITS.idea_min, idea_max: ANIME_LIMITS.idea_max, cast_max: CARTOON_LIMITS.cast_max, shows_max: CARTOON_LIMITS.shows_max, note_max: 400, script_max: SCREENPLAY_LIMITS.script_max, refs_max: SCREENPLAY_LIMITS.refs_max }, styles: stylesForPage() };
 }
 async function viewAnime(sb: SupabaseClient, show: Show) {
@@ -232,7 +232,7 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
   // who may use named characters, recorded once per request for everything the request runs (studio-anime-scope.ts)
   app.use("/api/studio/anime", (req: any, _res: any, next: any) => {
     (async () => (req.auth && "user_id" in req.auth ? (await import("./studio-admin-auth.js")).isStudioAdmin(req, sbFn(), env) : false))().catch(() => false)
-      .then((admin) => animeScope.run({ admin: !!admin }, next));
+      .then((admin) => animeScope.run({ admin: !!admin, copy: /^\/copy(\/|$)/.test(String(req.path ?? "")) || (req.method === "POST" && req.body?.copy != null && typeof req.body.copy === "object") }, next));
   });
   const gate = async (req: any, res: any): Promise<string | null> => {
     const u = req.auth && "user_id" in req.auth ? req.auth.user_id : null;
@@ -256,6 +256,15 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
   /** A show's routes that do not apply to the one-off show (it has no series, name or removal of its own). */
   const notOneoff = (show: Show) => { if (isOneoff(show)) throw new ShortsError("oneoff_show", "That is your one-off films, not a show.", 400); return show; };
 
+  // Copy an animation (Dec 21 2026; studio-anime-copy.ts): the clip read for copying, its characters with their frames
+  app.post("/api/studio/anime/copy/read", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try {
+      const C = await import("./studio-anime-copy.js");
+      if (!C.animeCopyOpen(env) && !(await (await import("./studio-admin-auth.js")).isStudioAdmin(req, sbFn(), env))) return res.status(503).json({ error: "tool_not_open", detail: "Copy an animation opens soon" });
+      const sb = sbFn(); res.json(await C.copyForPage(sb, await C.readAnimeCopy(sb, d(), u, req.body?.asset_id)));
+    } catch (e) { fail(res, e, "copy read"); }
+  });
   app.get("/api/studio/anime", async (req: any, res: any) => {
     const u = await gate(req, res); if (!u) return;
     try {

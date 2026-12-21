@@ -123,6 +123,8 @@ async function screenplayInput(sb: SupabaseClient, u: string, show: Show, ep: Ep
   const refs = outline.ref_ids?.length ? await styleRefs(sb, u, outline.ref_ids) : { ids: [], keys: [] };
   const kind = kindOf(ep), shape = (ep.aspect ?? (kind === "short" ? "9:16" : "16:9")) as "16:9" | "9:16";
   return { ...look, ...(refs.keys.length ? { style_ref_keys: refs.keys, style_ref_ids: refs.ids } : {}),
+    // a copy of the clip's own characters (Copy an animation, Dec 21 2026): the worker keeps them in the first frame
+    ...((outline as any).copy && ["same", "mix"].includes(String((outline as any).copy.characters)) ? { copy: true } : {}),
     v: 3 as const, show_id: show.id, episode_id: ep.id, number: ep.number, title: ep.title, genre: genre.name, genre_id: genre.id, oneoff: isOneoff(show),
     mode: ep.mode, tier: ep.tier, shape, language: ep.language === "ja" ? "ja" : "en", kind, seconds: Number(ep.seconds ?? outline.seconds),
     screenplay: sp, cast, places: [] as any[], scenes: [] as any[], narrator: null, props: [] as any[] };

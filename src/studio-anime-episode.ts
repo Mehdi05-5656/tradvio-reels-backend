@@ -269,7 +269,7 @@ export const readNotes = (r: Omit<AnimeRead, "rewritten">) => [
  *  (acted, narrated, action), tier, language (en default, ja), note, script (the person's own, up to 4000 characters),
  *  cast_ids (which of the show's characters are in it), ref_ids (reference pictures or clips for its look), genre (a
  *  one-off film; a show's films take the show's). */
-export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show, plan: PlanId | null, raw: { kind?: unknown; mode?: unknown; minutes?: unknown; seconds?: unknown; tier?: unknown; language?: unknown; note?: unknown; aspect?: unknown; shape?: unknown; script?: unknown; cast_ids?: unknown; ref_ids?: unknown; ref_use?: unknown; genre?: unknown }, floor: number, now = Date.now()): Promise<EpisodeRow> {
+export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show, plan: PlanId | null, raw: { kind?: unknown; mode?: unknown; minutes?: unknown; seconds?: unknown; tier?: unknown; language?: unknown; note?: unknown; aspect?: unknown; shape?: unknown; script?: unknown; cast_ids?: unknown; ref_ids?: unknown; ref_use?: unknown; genre?: unknown; /** Copy an animation (Dec 21 2026): the person's choices, and who plays each of the clip's characters (by the read's index) */ copy?: unknown; copy_roles?: unknown }, floor: number, now = Date.now()): Promise<EpisodeRow> {
   const kind: AnimeKind = raw.kind === "short" ? "short" : "episode";
   const mode = animeMode(raw.mode), tier: AnimeTier = raw.tier === "best" ? "best" : "standard", language = animeLanguage(raw.language);
   const shape: AnimeShape = kind === "episode" ? "wide" : animeShape(raw.aspect, raw.shape);
@@ -292,7 +292,10 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
   if (pick && [...pick].some((id) => !live.some((c) => c.id === id))) throw new ShortsError("cast_unknown", "A character you picked is not in this show any more.", 400);
   const members = pick ? live.filter((c) => pick.has(c.id)) : live;
   if (!oneoff && !members.length) throw new ShortsError("episode_cast", "Draw at least one character first.", 400);
-  const note = words(raw.note, EPISODE_LIMITS.note_max), script = String(raw.script ?? "").replace(/\r\n?/g, "\n").replace(/[ \t]+/g, " ").trim();
+  // Copy an animation: a new setting goes to the writer with the person's words (changes to the reference win over it)
+  const copy = (await import("./studio-anime-copy.js")).copyChoiceOf(raw.copy);
+  const setting = copy?.setting === "new" && copy.setting_text ? `THE SETTING (the person's own, instead of the clip's place and world): ${copy.setting_text}.` : "";
+  const note = words([setting, words(raw.note, EPISODE_LIMITS.note_max)].filter(Boolean).join(" "), EPISODE_LIMITS.note_max + 60), script = String(raw.script ?? "").replace(/\r\n?/g, "\n").replace(/[ \t]+/g, " ").trim();
   if (script.length > SCREENPLAY_LIMITS.script_max) throw new ShortsError("script_long", `A script is up to ${SCREENPLAY_LIMITS.script_max} characters. Shorten it, or keep the part you want filmed.`, 400);
   const refused = note || script ? screenAnimeText(`${note}\n${script}`) : null; if (refused) throw new ShortsError("anime_refused", refused, 422);
   // a reference the film follows needs no words (owner, Dec 20 2026); "look" uses only its look, so it does
@@ -311,8 +314,18 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
   const cast: ScreenplayCastIn[] = members.map((c) => ({ id: c.id, name: c.name, describe: c.describe, personality: c.personality ?? null, fan: (c as any).fan ?? null, canon: (c as any).canon ?? null }));
   const series = oneoff ? null : [show.bible?.logline, show.bible?.world, show.bible?.rules?.length ? `Rules: ${show.bible.rules.join("; ")}.` : ""].filter(Boolean).join(" ");
   const R = read ? await import("./studio-anime-reference.js") : null;
+  // who plays whom in a copy (same or mixed characters): each of the clip's characters, by the copy read's order, played
+  // by the person's pick (a copied character, one of theirs) or a new original
+  let casting: string | undefined;
+  if (copy && read && follow && (copy.characters === "same" || copy.characters === "mix")) {
+    const C = await import("./studio-anime-copy.js");
+    const kept: any[] = ((await sb.from("studio_assets").select("probe").eq("id", refs.ids[0]).eq("user_id", u).maybeSingle()).data as any)?.probe?.animecopy?.characters ?? [];
+    const map = Array.isArray(raw.copy_roles) ? raw.copy_roles as any[] : [];
+    if (kept.length) casting = C.copyCasting(kept.map((k, i) => { const id = map.find((m) => Number(m?.index) === i)?.member_id, m = id ? members.find((x) => x.id === String(id)) : undefined;
+      return { role: String(k.role), name: m ? m.name : null, copied: !!m && (m as any).copied?.asset_id === refs.ids[0] && Number((m as any).copied?.index) === i }; }));
+  }
   const system = SCREENPLAY_WRITER({ seconds: total, shape, mode, language, genre: g?.name ?? "anime", recipe: g?.recipe, script: !!script, follow: !!read && follow });
-  const user = screenplayAsk({ cast, series, note, script, seconds: total, only: !!pick && members.length > 0, ...(read && R ? { reference: R.animeReferenceWords(read, follow, cast.length, total) } : s?.style?.id === "own" && s.style.bible ? { look: s.style.bible } : {}), past: oneoff ? [] : past.map((e) => `${e.number}. ${e.title}: ${e.logline}`) });
+  const user = screenplayAsk({ cast, series, note, script, seconds: total, only: !!pick && members.length > 0, ...(read && R ? { reference: R.animeReferenceWords(read, follow, cast.length, total, casting) } : s?.style?.id === "own" && s.style.bible ? { look: s.style.bible } : {}), past: oneoff ? [] : past.map((e) => `${e.number}. ${e.title}: ${e.logline}`) });
   const art = read && R ? screenplayArt(R.animeReferenceStyle(read), "action", true) : screenplayArt(s?.style?.bible);
   let got: ReturnType<typeof screenplayFrom> | null = null, why = "";
   // the writer of named-character storyboards (Gemini, then Astra; never Claude, which renamed famous characters):
@@ -329,7 +342,7 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
   if (!got) throw new ShortsError("episode_failed", `The film did not come out right. Try again, or say a little more about what happens.`, 502, true);
   const sp = got.screenplay;
   const outline: AnimeOutline = { title: got.title, logline: got.logline, previously: "", cliffhanger: "", hook: sp.beats[0]?.what ?? "", ...(got.plot ? { plot: got.plot } : {}), props: [], scenes: [], seconds: total, motion_seconds: total,
-    screenplay: sp, ...(script ? { script } : {}), ...(refs.ids.length ? { ref_ids: refs.ids, ref_use: follow ? "follow" as const : "look" as const } : {}) };
+    screenplay: sp, ...(script ? { script } : {}), ...(refs.ids.length ? { ref_ids: refs.ids, ref_use: follow ? "follow" as const : "look" as const } : {}), ...(copy ? { copy } : {}) };
   (d.log ?? console.log)(`[anime] screenplay ${JSON.stringify({ kind, shape, seconds: total, mode, language, beats: sp.beats.length, cast: sp.cast.length, script: !!script, oneoff, ...(read ? { reference: follow ? "follow" : "look", ref_shots: read.shots.length } : {}) })}`);
   const row = { user_id: u, show_id: show.id, number, title: outline.title, logline: outline.logline, mode, minutes, tier, outline, state: "outline", kind, seconds: total, aspect: shapeAspect(shape), language,
     credits_quoted: screenplayCredits(tier, total, floor, refs.ids.length > 0 || !!s?.style) };

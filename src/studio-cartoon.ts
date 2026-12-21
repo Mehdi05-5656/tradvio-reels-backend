@@ -579,6 +579,8 @@ export async function addOwnMember(sb: SupabaseClient, d: OwnDeps, u: string, sh
 /** The price and the request of a drawn cast member: `{ show_id, name, describe }`. Screened before the price. */
 export async function quoteCast(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env; deps?: ShortsDeps }) {
   const env = o.env ?? process.env, deps: ShortsDeps = { env, ...(o.deps ?? {}) };
+  // a character copied from a clip (Copy an animation, Dec 21 2026): into the person's one-off cast
+  if (raw?.studio === "anime" && raw?.copy) { const C = await import("./studio-anime-copy.js"); if (!C.animeCopyOpen(env) && !o.admin) throw new ShortsError("anime_unknown", "Copy an animation is not open yet", 404); return C.quoteCopyCharacter(sb, u, raw, plans, { env }); }
   if (raw?.studio === "anime") return (await import("./studio-anime-show.js")).quoteAnimeCast(sb, u, raw, plans, o);
   if (!cartoonEnabled(env) || (!cartoonOpen(env) && !o.admin)) throw new ShortsError("cartoon_unknown", "Cartoon Channel Studio is not open yet", 404);
   const show = await readShow(sb, u, raw?.show_id);
@@ -611,7 +613,7 @@ export async function addDrawnMember(sb: SupabaseClient, u: string, show: Show, 
   let name = String(c.name); for (let n = 2; show.cast.some((m) => m.name.toLowerCase() === name.toLowerCase()); n++) name = `${c.name} ${n}`.slice(0, CARTOON_LIMITS.member_name_max);
   const pose = ((job?.outputs ?? []) as any[]).find((o) => o?.pose === true && o?.key)?.key ?? null;
   const canon = ((job?.outputs ?? []) as any[]).find((o) => o?.canon && typeof o.canon === "object")?.canon ?? null;
-  return writeCast(sb, show, [...show.cast, { id: randomUUID(), name, describe: String(c.describe), asset_id, drawn: true, job_id: job.id, added_at: new Date().toISOString(), ...(pose ? { pose_key: String(pose) } : {}), ...(c.fan ? { fan: String(c.fan) } : {}), ...(canon ? { canon } : {}) }]);
+  return writeCast(sb, show, [...show.cast, { id: randomUUID(), name, describe: String(c.describe), asset_id, drawn: true, job_id: job.id, added_at: new Date().toISOString(), ...(pose ? { pose_key: String(pose) } : {}), ...(c.copy?.asset_id ? { copied: { asset_id: String(c.copy.asset_id), index: Number(c.copy.index) || 0, role: String(c.copy.role ?? "") } } : {}), ...(c.fan ? { fan: String(c.fan) } : {}), ...(canon ? { canon } : {}) }]);
 }
 
 type Hooks = { renew: (p: Record<string, any>) => Promise<void>; fail: (code: string, retry: boolean, detail?: unknown) => Promise<string> };
@@ -631,7 +633,15 @@ export async function runCastJob(sb: SupabaseClient, deps: CastDeps, job: any, h
     // someone else's character the person named (studio-anime-fan.ts): drawn on the engine that accepts a plain request
     // for it, sheet and pose; a refusal there fails the drawing as "fan_refused" (refunded; the page offers an inspired
     // version)
-    const fanDraw = typeof c.fan === "string" && c.fan ? await import("./studio-anime-fan.js") : null;
+    // a character copied from a clip (Copy an animation, Dec 21 2026): an exact copy from its frame on Nano Banana Pro's
+    // edit, the crop and its whole frame; a known one too, by a plain request (its name never goes to the engine)
+    const copy = c.copy && typeof c.copy.crop_key === "string" ? c.copy : null;
+    if (copy && !q) {
+      const sign = async (k: string) => { const r = await sb.storage.from("studio-outputs").createSignedUrl(k, 3600); if (r.error || !r.data?.signedUrl) throw new ShortsError("cast_request_unknown", "The frame this character was copied from is gone. Read the clip again.", 400); return r.data.signedUrl; };
+      const C = await import("./studio-anime-copy.js");
+      q = await falSubmit(fx, env, C.COPY_DRAW_ENDPOINT, { prompt: C.copyDrawPrompt(String(c.describe)), image_urls: [await sign(copy.crop_key), await sign(copy.frame_key)], aspect_ratio: "3:4", num_images: 1 });
+      await h.renew({ request: q }); }
+    const fanDraw = !copy && typeof c.fan === "string" && c.fan ? await import("./studio-anime-fan.js") : null;
     let fanSheet: Buffer | null = null;
     if (fanDraw && !q) fanSheet = await fanDraw.higgsPicture({ env, fetch: fx, sleep }, { prompt: fanDraw.fanSheetPrompt(String(c.fan), String(c.describe), typeof c.style_sheet === "string" ? c.style_sheet : undefined), aspect: "1:1" });
     if (!q && !fanSheet) {
@@ -654,6 +664,7 @@ export async function runCastJob(sb: SupabaseClient, deps: CastDeps, job: any, h
     const up = await sb.storage.from("studio-outputs").upload(key, picture, { contentType: "image/jpeg", upsert: true });
     if (up.error) throw up.error;
     if (fanSheet && fanDraw) recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "higgsfield", product: fanDraw.FAN_DRAW_ENDPOINT, source: "anime_fan_character", units: { images: 1 }, usd: fanDraw.FAN_PICTURE_USD, basis: "list", ref: `fan:${job.id}`, note: `SEKAI named character: ${String(c.fan)}` } as any);
+    else if (copy) recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "fal", product: "fal-ai/nano-banana-pro/edit", source: "anime_copy_character", units: { images: 1 }, usd: 0.15, basis: "list", ref: `fal:${q!.request_id}`, note: `Copy an animation: ${String(c.name)}` });
     else recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "fal", product: CHARACTER_ENDPOINT, source: "cartoon_cast", units: { images: 1 }, usd: CHARACTER_USD, basis: "list", ref: `fal:${q.request_id}`, note: "Cartoon Channel Studio cast member" });
     const outputs: any[] = [{ index: 1, key, poster_key: key, kind: "image", tool: "instrument", endpoint: CAST_ENDPOINT, title: c.name, character: c.describe, show_id: c.show_id }];
     // an Anime character also stands in the lobby in its own pose (studio-anime-pose.ts): one more picture from the sheet;

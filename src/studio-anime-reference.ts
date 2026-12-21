@@ -63,7 +63,10 @@ export function animeReferenceFrom(raw: any, kind: "video" | "image", seconds: n
 
 /** What the writer is told about the reference. `follow`: copy its action, camera and timing (the person's words, when
  *  given, change what they say); else only its look and world. `cast`: how many of the person's characters there are. */
-export function animeReferenceWords(r: AnimeReference, follow: boolean, cast: number, seconds: number): string {
+/** `casting` (Copy an animation, Dec 21 2026): who plays each role, as the person chose it (their copies of the clip's
+ *  own characters, characters of theirs, or new ones); it replaces the default casting and the rule against the clip's
+ *  people, because a copy IS the clip's people. */
+export function animeReferenceWords(r: AnimeReference, follow: boolean, cast: number, seconds: number, casting?: string): string {
   if (!follow) return [
     "THE REFERENCE (its LOOK only): the person gave a clip whose look this film copies. The style is already in the art line; use its world and light if the person's idea does not say otherwise. Follow the person's idea or script for what happens, never the clip's events.",
     `Its world: ${r.world}`,
@@ -74,12 +77,12 @@ export function animeReferenceWords(r: AnimeReference, follow: boolean, cast: nu
     `What happens in it: ${r.story}`,
     `Its world (keep it): ${r.world}`,
     `Its people, by role: ${r.roles.map((x) => `${x.role} (${x.does})`).join("; ") || "see the shots"}.`,
-    ...(() => { const av = r.roles.filter((x) => x.avoid).map((x) => `${x.role}: ${x.avoid}`); return av.length ? [`THE CLIP'S OWN PEOPLE LOOK LIKE THIS (for you only, so nobody in this film resembles them; never write these traits): ${av.join("; ")}.`] : []; })(),
+    ...(casting ? [] : (() => { const av = r.roles.filter((x) => x.avoid).map((x) => `${x.role}: ${x.avoid}`); return av.length ? [`THE CLIP'S OWN PEOPLE LOOK LIKE THIS (for you only, so nobody in this film resembles them; never write these traits): ${av.join("; ")}.`] : []; })()),
     // (owner, Dec 20 2026: "use the characters uploaded and their relevant powers, unless otherwise specified (or known,
     //  e.g. Hulk vs Conquest), and it remakes the fight according to the blueprint / structure of the reference")
-    cast ? `CASTING: the person's characters play these roles: give each role to the character who fits it best (who they are, how they act, what they can do), unless the person's words say who plays whom; a role left over is an extra x1, x2 with an ORIGINAL design. They keep THEIR OWN looks AND THEIR OWN POWERS: wherever the clip's person uses a power, the character playing that role uses THEIR OWN closest move instead (a famous character's known moves as listed above; an original's from their description), on the same beat, with the same camera, timing and impact. The clip's own powers (its fire, lightning, auras) are used only by a character who has no powers of their own, or when the person's words ask for them.`
+    casting ? `CASTING (the person's choice; follow it exactly): ${casting}` : cast ? `CASTING: the person's characters play these roles: give each role to the character who fits it best (who they are, how they act, what they can do), unless the person's words say who plays whom; a role left over is an extra x1, x2 with an ORIGINAL design. They keep THEIR OWN looks AND THEIR OWN POWERS: wherever the clip's person uses a power, the character playing that role uses THEIR OWN closest move instead (a famous character's known moves as listed above; an original's from their description), on the same beat, with the same camera, timing and impact. The clip's own powers (its fire, lightning, auras) are used only by a character who has no powers of their own, or when the person's words ask for them.`
       : "CASTING: the person gave no characters: invent ORIGINAL characters for these roles (x1, x2...), each a NEW design of your own that is clearly DIFFERENT from the clip's people above: another hair colour AND hairstyle, another outfit in other colours, none of their accessories or marks, a different age or build where it fits the role. Full design notes.",
-    "Never copy the clip's characters' looks or names.",
+    casting ? "" : "Never copy the clip's characters' looks or names.",
     `Its shots, timed:${len}`,
     ...r.shots.map((s) => `${s.from}-${s.to} s | camera: ${s.camera} | ${s.what}${s.effects ? ` | effects: ${s.effects}` : ""}${s.sound ? ` | sound: ${s.sound}` : ""}`),
   ].join("\n");
@@ -90,7 +93,7 @@ export const animeReferenceStyle = (r: AnimeReference) => `STYLE (copied from th
 
 export type AnimeRefDeps = ShortsDeps & { light?: (file: string, out: string, seconds: number) => Promise<void>; probe?: (file: string) => Promise<number> };
 /** A small copy the model can take inline: 480p (360p for a long clip), low bitrate, quiet sound kept. */
-async function lightCopy(file: string, out: string, seconds: number) {
+export async function lightCopy(file: string, out: string, seconds: number) {
   const h = seconds > 90 ? 360 : 480, crf = seconds > 90 ? 32 : 30;
   await command("ffmpeg", ["-v", "error", "-nostdin", "-y", "-i", file, "-t", String(ANIME_REF_LIMITS.max_seconds), "-vf", `scale=-2:${h}`, "-c:v", "libx264", "-preset", "veryfast", "-crf", String(crf), "-c:a", "aac", "-b:a", "48k", "-ac", "1", "-movflags", "+faststart", out], undefined, 240_000);
 }
