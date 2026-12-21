@@ -160,14 +160,30 @@ test("copy: a look-alike for a refused character is quoted as an ordinary SEKAI 
 test("copy: \"inspire\" (owner, Dec 21 2026: similar, not a 1 to 1 copy) gives the idea, the world and how each fights, never the shots", async () => {
   const w = animeReferenceWords(REF, "inspire", 2, 30, "the challenger is played by Mark Grayson (the clip's own character, copied: keep their look exactly as in the cast)");
   assert.match(w, /INSPIRATION, not a plan to copy/); assert.match(w, /never copy its shots one by one/);
-  assert.match(w, /The idea in one line: The challenger ambushes the calm ruler\./); assert.match(w, /Its overall world \(the same kind of place, not the same shots\): A frozen lake/);
+  assert.match(w, /The idea in one line: The challenger ambushes the calm ruler\./); assert.match(w, /Its overall world \(the same kind of place, season, light and mood, seen from your own angles, not the same shots\): A frozen lake/);
   assert.match(w, /CASTING \(the person's choice; follow it exactly\): the challenger is played by Mark Grayson/);
   assert.match(w, /A FAMOUS character .* uses their real signature moves[\s\S]*An ORIGINAL character gets moves you invent/);
+  assert.match(w, /THE CLIP'S KIND OF FILM WINS[\s\S]*NO fight/, "a quiet clip stays quiet");
   assert.doesNotMatch(w, /Its shots, timed|two figures face off on the ice/, "no shot list to copy");
   assert.equal(animeReferenceWords(REF, true, 0, 30), animeReferenceWords(REF, "follow", 0, 30), "true is follow, as before");
   assert.match(animeReferenceWords(REF, false, 0, 30), /its LOOK only/);
   const { COPY_READER } = await import("../src/studio-anime-copy.js");
   assert.match(COPY_READER("video"), /folklore, myth or a holiday[\s\S]*Krampus/, "folklore figures are named, so they keep their own moves");
+});
+test("copy: New place, New characters and New story keep the clip as the spine (owner, Dec 21 2026: an old woman and a tiger became a rooftop sword duel)", async () => {
+  const QUIET = { ...REF, story: "An elderly host shelters a giant rain-soaked beast in a cabin during a storm.", world: "A wooden cabin in a forest at night, in a storm.",
+    roles: [{ role: "the host", does: "welcomes and dries the guest", avoid: "grey bun, olive vest" }, { role: "the giant beast", does: "seeks shelter, shields the host", avoid: "orange fur, black stripes" }] };
+  const w = animeReferenceWords(QUIET, "inspire", 0, 45, undefined, { setting: "new", story: "new", characters: "new" });
+  assert.match(w, /The idea in one line: An elderly host shelters/, "the clip's idea is still given");
+  assert.match(w, /THE PLACE IS THE PERSON'S[\s\S]*move this same kind of story into it/);
+  assert.doesNotMatch(w, /Its overall world \(/, "the clip's place is not asked for");
+  assert.match(w, /THE STORY IS THE PERSON'S[\s\S]*tell it THE CLIP'S WAY/);
+  assert.match(w, /the host \(welcomes and dries the guest\); the giant beast/, "the same roles");
+  assert.match(w, /invent ORIGINAL characters for these SAME roles: the same kind of being[\s\S]*a giant animal stays a giant creature/);
+  assert.match(w, /never write these traits\): the host: grey bun, olive vest; the giant beast: orange fur, black stripes/, "new designs, not the clip's");
+  assert.match(w, /NO fight, no weapons and no battle/);
+  const same = animeReferenceWords(QUIET, "inspire", 0, 45, undefined, { setting: "same", story: "same", characters: "new" });
+  assert.doesNotMatch(same, /THE PLACE IS THE PERSON'S|THE STORY IS THE PERSON'S/);
 });
 test("copy: a famous character's card keeps its own move names out of the engine's words, never plain words (Krampus's chains, Dec 21 2026)", async () => {
   const { screenplayNames } = await import("../src/studio-anime-screenplay.js");

@@ -312,7 +312,10 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
   const read = refs.ids.length ? await (await import("./studio-anime-reference.js")).readAnimeReference(sb, d, u, refs.ids[0]) : null;
   const past = ((await sb.from("studio_episodes").select("number,title,logline,outline,kind").eq("show_id", show.id).eq("user_id", u).neq("state", "removed").order("number", { ascending: true })).data ?? []) as any[];
   const number = (past.at(-1)?.number ?? 0) + 1;
-  const g = (oneoff ? animeGenre(raw.genre) : null) ?? animeGenre(s?.genre) ?? (oneoff ? animeGenre("shonen_action") : null);
+  // a film inspired by a clip takes the clip's kind of film, not the show's default genre (the one-off show is
+  // "shonen_action": a gentle clip became a duel, Dec 21 2026)
+  const clipLed = hasRef && use === "inspire" && !raw.genre;
+  const g = clipLed ? null : (oneoff ? animeGenre(raw.genre) : null) ?? animeGenre(s?.genre) ?? (oneoff ? animeGenre("shonen_action") : null);
   const cast: ScreenplayCastIn[] = members.map((c) => ({ id: c.id, name: c.name, describe: c.describe, personality: c.personality ?? null, fan: (c as any).fan ?? null, canon: (c as any).canon ?? null, ...((c as any).copied ? { copied: true } : {}) }));
   const series = oneoff ? null : [show.bible?.logline, show.bible?.world, show.bible?.rules?.length ? `Rules: ${show.bible.rules.join("; ")}.` : ""].filter(Boolean).join(" ");
   const R = read ? await import("./studio-anime-reference.js") : null;
@@ -326,8 +329,8 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
     if (kept.length) casting = C.copyCasting(kept.map((k, i) => { const id = map.find((m) => Number(m?.index) === i)?.member_id, m = id ? members.find((x) => x.id === String(id)) : undefined;
       return { role: String(k.role), name: m ? m.name : null, copied: !!m && (m as any).copied?.asset_id === refs.ids[0] && Number((m as any).copied?.index) === i }; }));
   }
-  const system = SCREENPLAY_WRITER({ seconds: total, shape, mode, language, genre: g?.name ?? "anime", recipe: g?.recipe, script: !!script, follow: !!read && follow && use === "follow" });
-  const user = screenplayAsk({ cast, series, note, script, seconds: total, only: !!pick && members.length > 0, ...(read && R ? { reference: R.animeReferenceWords(read, follow ? use : "look", cast.length, total, casting) } : s?.style?.id === "own" && s.style.bible ? { look: s.style.bible } : {}), past: oneoff ? [] : past.map((e) => `${e.number}. ${e.title}: ${e.logline}`) });
+  const system = SCREENPLAY_WRITER({ seconds: total, shape, mode, language, genre: clipLed ? "the reference clip's own kind of film (see THE REFERENCE CLIP)" : g?.name ?? "anime", recipe: g?.recipe, script: !!script, follow: !!read && follow && use === "follow" });
+  const user = screenplayAsk({ cast, series, note, script, seconds: total, only: !!pick && members.length > 0, ...(read && R ? { reference: R.animeReferenceWords(read, follow ? use : "look", cast.length, total, casting, copy ?? undefined) } : s?.style?.id === "own" && s.style.bible ? { look: s.style.bible } : {}), past: oneoff ? [] : past.map((e) => `${e.number}. ${e.title}: ${e.logline}`) });
   const art = read && R ? screenplayArt(R.animeReferenceStyle(read), "action", true) : screenplayArt(s?.style?.bible);
   let got: ReturnType<typeof screenplayFrom> | null = null, why = "";
   // the writer of named-character storyboards (Gemini, then Astra; never Claude, which renamed famous characters):

@@ -71,16 +71,32 @@ export function animeReferenceFrom(raw: any, kind: "video" | "image", seconds: n
  *  ... unique and the same if you will") "inspire": its kind of story, its arc and energy and its overall world, told
  *  its own way, each character fighting in their own manner. */
 export type RefUse = "follow" | "look" | "inspire";
-export function animeReferenceWords(r: AnimeReference, use: boolean | RefUse, cast: number, seconds: number, casting?: string): string {
+/** What the person changed in a copy (UTSUSHI): a "new" part is theirs, the rest stays the clip's. */
+export type RefChoice = { setting?: "same" | "new"; story?: "same" | "new"; characters?: string };
+export function animeReferenceWords(r: AnimeReference, use: boolean | RefUse, cast: number, seconds: number, casting?: string, choice?: RefChoice): string {
   const how: RefUse = use === true ? "follow" : use === false ? "look" : use;
-  if (how === "inspire") return [
-    "THE REFERENCE CLIP is the person's INSPIRATION, not a plan to copy. Make a film that feels like it but is clearly its OWN: the same kind of story and the same arc in spirit (who faces whom, the turn, how it ends), the same genre, energy and pace, and the same OVERALL world (the same kind of place, season, light and mood) seen from your own angles with your own details. Write YOUR OWN shots, camera moves, choreography, effects and timing: never copy its shots one by one or in the same order, never reproduce a framing, a gag or an effect from it beat for beat.",
-    `The idea in one line: ${r.story}`,
-    `Its overall world (the same kind of place, not the same shots): ${r.world}`,
-    `Its people, by role: ${r.roles.map((x) => `${x.role} (${x.does})`).join("; ") || "see its story"}.`,
-    casting ? `CASTING (the person's choice; follow it exactly): ${casting}` : cast ? "CASTING: the person's characters play these roles: give each role to the character who fits it best." : "CASTING: invent ORIGINAL characters for these roles, each clearly different from the clip's people.",
-    "HOW EACH ONE FIGHTS: every character fights in their OWN way, and no two the same. A FAMOUS character (marked so in the cast) uses their real signature moves, powers, props and personality from their own story. An ORIGINAL character gets moves you invent that come from who they are, what they look like and what they carry (claws, horns, a weapon, a cloak, an element), in line with their nature. Show each one's style clearly at least once.",
-  ].join("\n");
+  // (owner, Dec 21 2026, a quiet old-woman-and-tiger clip with New place, New characters and New story came out as a
+  //  rooftop sword duel: "its goal should have been something similar in a different context and setting". Whatever
+  //  the person changes, the clip stays the spine: its kind of film, its roles and their bond, its feeling and arc.)
+  if (how === "inspire") {
+    const place = choice?.setting === "new", story = choice?.story === "new", fresh = !casting && !cast;
+    const av = fresh ? r.roles.filter((x) => x.avoid).map((x) => `${x.role}: ${x.avoid}`) : [];
+    return [
+      "THE REFERENCE CLIP is the person's INSPIRATION, not a plan to copy. Make a film that clearly feels like ITS COUSIN but is its OWN: the same kind of story and the same arc in spirit (who meets or faces whom, the turn, how it ends), the same genre, feeling, energy and pace. Write YOUR OWN shots, camera moves, action, effects and timing: never copy its shots one by one or in the same order, never reproduce a framing, a gag or an effect from it beat for beat.",
+      "THE CLIP'S KIND OF FILM WINS over any genre above: a fight or a chase stays a fight; a quiet, tender, funny, eerie or sad clip with no fight stays that, with NO fight, no weapons and no battle (choose tone \"drama\" for a feeling), whatever else the person changed.",
+      `The idea in one line: ${r.story}`,
+      place ? `THE PLACE IS THE PERSON'S (given with their words below): move this same kind of story into it. Keep the clip's mood, weather and light where they fit the new place (the clip's own world, for reference only: ${r.world}).`
+        : `Its overall world (the same kind of place, season, light and mood, seen from your own angles, not the same shots): ${r.world}`,
+      story ? "THE STORY IS THE PERSON'S (their idea below says WHAT HAPPENS): tell it THE CLIP'S WAY: the same kind of film and feeling, the same roles and the same bond or rivalry between them, the same emotional shape. Where their words say something the clip does not, their words win; never drop the clip's spirit for a generic plot."
+        : "",
+      `Its people, by role: ${r.roles.map((x) => `${x.role} (${x.does})`).join("; ") || "see its story"}.`,
+      casting ? `CASTING (the person's choice; follow it exactly): ${casting}`
+        : cast ? "CASTING: the person's characters play these roles: give each role to the character who fits it best, and keep the roles' bond."
+        : "CASTING: invent ORIGINAL characters for these SAME roles: the same kind of being in each role and the same bond between them (an elder stays an elder or someone as frail, a giant animal stays a giant creature, a child stays a child, a rival stays a rival), each a NEW design clearly different from the clip's own.",
+      av.length ? `THE CLIP'S OWN PEOPLE LOOK LIKE THIS (for you only, so nobody in this film resembles them; never write these traits): ${av.join("; ")}.` : "",
+      "WHEN IT IS A FIGHT, HOW EACH ONE FIGHTS: every character fights in their OWN way, and no two the same. A FAMOUS character (marked so in the cast) uses their real signature moves, powers, props and personality from their own story. An ORIGINAL character gets moves you invent that come from who they are, what they look like and what they carry (claws, horns, a weapon, a cloak, an element), in line with their nature. Show each one's style clearly at least once. When it is not a fight, each one ACTS in their own way, true to their nature, the same way.",
+    ].filter(Boolean).join("\n");
+  }
   if (how === "look") return [
     "THE REFERENCE (its LOOK only): the person gave a clip whose look this film copies. The style is already in the art line; use its world and light if the person's idea does not say otherwise. Follow the person's idea or script for what happens, never the clip's events.",
     `Its world: ${r.world}`,
