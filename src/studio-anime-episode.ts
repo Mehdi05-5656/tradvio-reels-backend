@@ -312,7 +312,7 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
   const series = oneoff ? null : [show.bible?.logline, show.bible?.world, show.bible?.rules?.length ? `Rules: ${show.bible.rules.join("; ")}.` : ""].filter(Boolean).join(" ");
   const R = read ? await import("./studio-anime-reference.js") : null;
   const system = SCREENPLAY_WRITER({ seconds: total, shape, mode, language, genre: g?.name ?? "anime", recipe: g?.recipe, script: !!script, follow: !!read && follow });
-  const user = screenplayAsk({ cast, series, note, script, seconds: total, only: !!pick && members.length > 0, ...(read && R ? { reference: R.animeReferenceWords(read, follow, cast.length, total) } : {}), past: oneoff ? [] : past.map((e) => `${e.number}. ${e.title}: ${e.logline}`) });
+  const user = screenplayAsk({ cast, series, note, script, seconds: total, only: !!pick && members.length > 0, ...(read && R ? { reference: R.animeReferenceWords(read, follow, cast.length, total) } : s?.style?.id === "own" && s.style.bible ? { look: s.style.bible } : {}), past: oneoff ? [] : past.map((e) => `${e.number}. ${e.title}: ${e.logline}`) });
   const art = read && R ? screenplayArt(R.animeReferenceStyle(read), "action", true) : screenplayArt(s?.style?.bible);
   let got: ReturnType<typeof screenplayFrom> | null = null, why = "";
   // the writer of named-character storyboards (Gemini, then Astra; never Claude, which renamed famous characters):

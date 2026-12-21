@@ -124,7 +124,7 @@ test("looks: the show keeps its look through a rewrite of the series; its cast i
   const again = seriesFrom(DIRECTOR, shonen, "a courier who fights lantern spirits", first.bible)!;
   assert.deepEqual(again.bible.anime!.style, style, "a rewrite keeps the look");
   const show: any = { id: SHOW, cast: [], bible: again.bible };
-  assert.deepEqual(styleForCast(show), { style_sheet: style.sheet, style_ref_urls: [`https://app.clone8.io/anime/style-${style.id}-ref-1.jpg`, `https://app.clone8.io/anime/style-${style.id}-ref-2.jpg`] }, "a preset look sends its own frames");
+  assert.deepEqual(styleForCast(show), { style_sheet: style.sheet, style_ref_urls: [`https://app.clone8.io/anime/looks/${style.id}-close.jpg`, `https://app.clone8.io/anime/looks/${style.id}-day.jpg`, `https://app.clone8.io/anime/looks/${style.id}-night.jpg`, `https://app.clone8.io/anime/style-${style.id}-ref-1.jpg`] }, "a preset look sends its own four views (close-up and day first: a sheet takes two)");
   const own: any = { id: SHOW, cast: [], bible: { anime: { style: { ...style, id: "own", refs: [{ id: "v", key: "u1/clip.mp4", kind: "video" }, { id: "p", key: "u1/look.jpg", kind: "image" }] } } } };
   assert.deepEqual(styleForCast(own), { style_sheet: style.sheet, style_ref_key: "u1/look.jpg" }, "drawn from the first picture");
   assert.deepEqual(styleForCast({ id: SHOW, cast: [], bible: null } as any), {}, "a show from before looks is drawn as before");

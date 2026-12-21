@@ -49,13 +49,16 @@ export const ANIME_STYLES: AnimeStyle[] = [
     frame: "a frame from a 1990s TV anime: hand-painted cels, soft VHS magenta, orange and teal palette, film grain, sunset light" },
 ];
 export const OWN_STYLE = { id: "own" as const, jp: "自分のスタイル", name: "Your own look" };
-/** A preset look's own frames (two stills of its tile, Kling's own rendering of the look; served by the app): the film's
+/** A preset look's own frames (four views of it, Kling's own rendering of the look; served by the app): the film's
  *  openings and the lobby poses are drawn in them (Dec 19 2026: Kling keeps the look of the picture it starts on, and
  *  only a painter shown the look's frames draws in it). */
 export function lookRefUrls(id: string, env: Record<string, string | undefined> = process.env): string[] {
   if (!ANIME_STYLES.some((x) => x.id === id)) return [];
   const app = String(env.STUDIO_APP_URL || "https://app.clone8.io").replace(/\/+$/, "");
-  return [1, 2].map((n) => `${app}/anime/style-${id}-ref-${n}.jpg`);
+  // four views of the look (Dec 21 2026): a close-up, by day, by night (public/anime/looks, painted from its own frames)
+  // and one of its own film frames, so a painter sees its line, palette and light in more than one scene (a character
+  // sheet takes the first two: the face and a full scene, studio-cartoon.ts)
+  return [`${app}/anime/looks/${id}-close.jpg`, `${app}/anime/looks/${id}-day.jpg`, `${app}/anime/looks/${id}-night.jpg`, `${app}/anime/style-${id}-ref-1.jpg`];
 }
 export const OWN_REFS_MAX = 4;
 export const animeStyleOf = (id: unknown): AnimeStyle | null => ANIME_STYLES.find((s) => s.id === id) ?? null;
@@ -87,7 +90,9 @@ export async function learnOwnStyle(sb: SupabaseClient, u: string, ids: unknown,
   if (!urls.length) throw new ShortsError("style_ref_unreadable", "Those files could not be read. Try a picture (JPG or PNG).", 400);
   const key = d.env.FAL_KEY; if (!key) throw new ShortsError("anime_not_set_up", "Learning a look is not set up yet.", 503);
   const schema = { type: "object", additionalProperties: false, required: ["bible", "short"], properties: { bible: { type: "string" }, short: { type: "string" } } };
-  const body = { model: "google/gemini-4-hydrogen", messages: [{ role: "user", content: [{ type: "text", text: STUDY_PROMPT(urls.length) }, ...urls.map((url) => ({ type: "image_url", image_url: { url } }))] }], max_tokens: 3000, temperature: 0.2, response_format: { type: "json_schema", json_schema: { name: "r", strict: true, schema } } };
+  const body = { model: "google/gemini-4-hydrogen", messages: [{ role: "user", content: [{ type: "text", text: STUDY_PROMPT(urls.length) }, ...urls.map((url) => ({ type: "image_url", image_url: { url } }))] }], max_tokens: 8000, temperature: 0.2, response_format: { type: "json_schema", json_schema: { name: "r", strict: true, schema } } };
+  // (8000 tokens, Dec 21 2026: Gemini thinks first; at 3000 it spent them all thinking on three pictures and answered
+  // nothing, finish 'length', twice, so the person was told their look could not be learned. 2,223 used at 8000.)
   const fx = d.fetch ?? fetch;
   for (let attempt = 0; attempt < 2; attempt++) {
     const res = await fx("https://fal.run/openrouter/router/openai/v1/chat/completions", { method: "POST", headers: { authorization: `Key ${key}`, "content-type": "application/json" }, body: JSON.stringify(body) });

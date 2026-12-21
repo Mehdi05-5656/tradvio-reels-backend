@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { ANIME_FORMATS, ANIME_LANGUAGES, animeLanguage, screenplayCredits, screenplayUsd } from "../src/studio-anime.js";
 import { animeConfig, animePrices, registerAnime } from "../src/studio-anime-show.js";
 import { editOutline, forgetEpisodes, outlineFrom, writeEpisode } from "../src/studio-anime-episode.js";
-import { beatTimingFaults, editScreenplay, retime, screenplayFrom, screenplayNameFaults, screenplayNames, SCREENPLAY_CRAFT, type Screenplay } from "../src/studio-anime-screenplay.js";
+import { beatTimingFaults, editScreenplay, retime, screenplayFrom, screenplayNameFaults, screenplayNames, SCREENPLAY_CRAFT, LOOK_CRAFT, LOOK_DRAMA_CRAFT, DRAMA_CRAFT, REFERENCE_CRAFT, screenplayArt, screenplayAsk, type Screenplay } from "../src/studio-anime-screenplay.js";
 import { filmInput, quoteAnimeEpisode } from "../src/studio-anime-order.js";
 import { copyIntoOneoff, ensureOneoff, isOneoff } from "../src/studio-anime-oneoff.js";
 import { forgetBibleColumn } from "../src/studio-cartoon.js";
@@ -92,7 +92,7 @@ test("writer: a wide 90 s short in the action mode; the screenplay is kept with 
   assert.deepEqual([row.kind, row.aspect, row.seconds, row.minutes, row.mode, row.language, row.outline.scenes.length, row.outline.seconds, ep.credits_quoted], ["short", "16:9", 90, null, "action", "en", 0, 90, 716]);
   assert.equal(sp.v, 1); assert.equal(sp.beats.length, 30); assert.equal(sp.beats[0].from, 0); assert.equal(sp.beats.at(-1)!.to, 90);
   assert.ok(sp.beats.every((b) => !b.line), "an action film has no words");
-  assert.match(sp.sound, /Sound design only/); assert.match(sp.art, /^STYLE: hand-drawn shonen sakuga\. /); assert.ok(sp.art.endsWith(SCREENPLAY_CRAFT));
+  assert.match(sp.sound, /Sound design only/); assert.match(sp.art, /^STYLE: hand-drawn shonen sakuga\. /); assert.ok(sp.art.endsWith(LOOK_CRAFT), "a show's look leads: the look-led craft, never the house line and shading after it"); assert.ok(!sp.art.includes(SCREENPLAY_CRAFT));
   assert.equal(sp.cast.find((c) => c.id === "m2")!.look, "Spiky blond hair, orange tracksuit.", "a famous character's note is one line");
   assert.match(sp.cast.find((c) => c.id === "m1")!.look, /Keep on model/, "an original keeps its full notes");
 });
@@ -410,4 +410,23 @@ test("a length of one's own: whole seconds in the shape's range, priced per seco
   const on = { STUDIO_ANIME_FAN_CHARACTERS: "on" };
   assert.equal(fanAllowed(on), false, "outside a request: no"); assert.equal(fanAllowed(on, true), true); assert.equal(fanAllowed({}, true), false, "the switch still rules");
   assert.equal(animeScope.run({ admin: true }, () => fanAllowed(on)), true); assert.equal(animeScope.run({ admin: false }, () => fanAllowed(on)), false);
+});
+
+test("art: a look leads its own film (Dec 21 2026): the house line and shading only when there is no look; a drama keeps the look", () => {
+  assert.equal(screenplayArt(undefined), SCREENPLAY_CRAFT, "no look: the house look");
+  assert.equal(screenplayArt(undefined, "drama"), DRAMA_CRAFT);
+  const look = "STYLE: 1990s TV anime cel animation, fine film grain and a faint VHS colour bleed.";
+  assert.equal(screenplayArt(look), `${look} ${LOOK_CRAFT}`, "a preset or own look: its words, then the look-led craft");
+  assert.equal(screenplayArt(look, "drama"), `${look} ${LOOK_DRAMA_CRAFT}`);
+  assert.equal(screenplayArt(`STYLE (copied from the person's reference clip): x`, "action", true), `STYLE (copied from the person's reference clip): x ${REFERENCE_CRAFT}`);
+  for (const c of [LOOK_CRAFT, LOOK_DRAMA_CRAFT]) assert.doesNotMatch(c, /two-tone|thick at the silhouette|warm edge light|No CG/, "nothing that overrides a look's own line, shading or light");
+});
+
+test("writer: told the show's look and to describe people, places and colours in it; a reference clip's own words win", () => {
+  const look = "STYLE: risograph, round faces with dot eyes, three inks.";
+  const ask = screenplayAsk({ cast: [], note: "a chase", seconds: 30, look });
+  assert.match(ask, /THE LOOK every frame of this film is drawn in \(the show's own\): STYLE: risograph/);
+  assert.match(ask, /Use only colours the look uses/);
+  assert.doesNotMatch(screenplayAsk({ cast: [], note: "a chase", seconds: 30 }), /THE LOOK/, "no look: nothing added");
+  assert.doesNotMatch(screenplayAsk({ cast: [], note: "a chase", seconds: 30, look, reference: "THE REFERENCE CLIP: ..." }), /THE LOOK every frame/, "a reference clip's words, not the show's look");
 });

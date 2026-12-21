@@ -56,7 +56,15 @@ export const DRAMA_CRAFT = "Hand-drawn Japanese TV anime at top-studio quality, 
  *  what the animations look like, the texture"): the house look (two-tone cel, thick brush outlines, no CG) would fight
  *  the clip's own (its glow, grain, shading, CG): so the clip's look leads and only the clip-neutral craft stays. */
 export const REFERENCE_CRAFT = "Every frame drawn EXACTLY in the look described above, the reference clip's own: its line weight and colour, its number of shading tones, its palette and colour grade, its textures (grain, paper, glow, bloom) and its effects style come before any default anime look. Motion, timing and effects animated the way the clip animates them (its smears, impact frames, camera shake, or its calm). Fluid perspective. No text, panels, subtitles, logos or HUD.";
-export const screenplayArt = (styleBible?: string | null, tone: ScreenplayTone = "action", reference = false) => [styleBible ? words(styleBible, 1600) : "", reference ? REFERENCE_CRAFT : tone === "drama" ? DRAMA_CRAFT : SCREENPLAY_CRAFT].filter(Boolean).join(" ");
+/** A show's look, a preset or the person's own (owner, Dec 21 2026: "make sure we are doing a 100% solid job of copying
+ *  the style, whether it be from our template options or user uploads"): the look's own words lead, and the house line
+ *  and shading (thick brush outlines, two-tone cel, warm edge light) never sit after them to override them (anime-rnd/
+ *  style: the house words turned Retro 90s grain, Moonlit bloom and Ronin's thin lines into the house look). Only the
+ *  look-neutral motion craft stays. */
+export const LOOK_CRAFT = "Every frame drawn EXACTLY in the look described above, from the first frame to the last: its line weight and line colour, its number of shading tones, its palette and colour grade, its light, its textures (grain, paper, glow, bloom) and its effects style come before any default anime look. Fluid changing perspective and extreme foreshortening. Quiet acting on twos, fast sweeps on ones, snap acceleration, stretched smear drawings. Several different drawings at the point of impact, in the look's own line and palette, then colour snaps back. Cloth and hair follow by a beat. Dust, debris and effects are hand-drawn effects animation in the look's own style. No text, panels, subtitles, logos or HUD.";
+/** The same for a drama in a show's look: the acting and the light, in the look's own drawing. */
+export const LOOK_DRAMA_CRAFT = "Every frame drawn EXACTLY in the look described above, from the first frame to the last: its line weight and line colour, its number of shading tones, its palette and colour grade, its light and its textures (grain, paper, glow, bloom) come before any default anime look. Subtle acting: eyes that fill, lips that tremble, a breath, a hand that stops; hair and cloth moving gently. Slow, held shots, light that tells the feeling. No text, panels, subtitles, logos or HUD.";
+export const screenplayArt = (styleBible?: string | null, tone: ScreenplayTone = "action", reference = false) => [styleBible ? words(styleBible, 2000) : "", reference ? REFERENCE_CRAFT : styleBible ? (tone === "drama" ? LOOK_DRAMA_CRAFT : LOOK_CRAFT) : tone === "drama" ? DRAMA_CRAFT : SCREENPLAY_CRAFT].filter(Boolean).join(" ");
 /** The film's sound line, from its mode and language (Kling's own sound; never music). */
 export const screenplaySound = (mode: AnimeMode, language: AnimeLanguage, tone: ScreenplayTone = "action") => tone === "drama" ? (mode === "action"
     ? "Small real sounds only (a clock, wind in a curtain, rain on glass, footsteps) and long silences; under them a soft, sparse piano, low and slow. No words."
@@ -126,11 +134,18 @@ export const SCREENPLAY_WRITER = (o: { seconds: number; shape: AnimeShape; mode:
 /** What the writer is told about the film: who is in it (ids, looks; names for the writer only), the world, the ask. */
 /** `only`: the person tagged who is in the film (owner, Dec 20 2026: "will it know to ONLY use the ones I connected"):
  *  the characters not tagged never reach the writer, and it adds no one else unless what they ask for needs it. */
-export function screenplayAsk(o: { cast: ScreenplayCastIn[]; series?: string | null; note?: string; script?: string; past?: string[]; seconds: number; only?: boolean; /** what the writer is told about a reference clip */ reference?: string }): string {
+/** What the writer is told of the show's look (Dec 21 2026, anime-rnd/style: an uploaded risograph look with round
+ *  dot-eyed people came out with anime proportions, terracotta roofs and sunset gradients, because the writer never saw
+ *  the look and its words went into every generation; told the look, 4.0 -> 6.0, palette 4.5 -> 8). For the person's own
+ *  look only: a preset's words told to the writer were repeated in every beat and pushed Retro 90s' lines heavier than its
+ *  own frames (7.0 -> 4.5); its four frames carry it better. */
+export const screenplayLook = (bible: string) => `THE LOOK every frame of this film is drawn in (the show's own): ${words(bible, 1400)}\nWrite every character's \`look\`, the \`world\`, the places and the beats in THIS look's own drawing terms: its body proportions, faces and eyes, line and palette (a round, simple face where the look draws round, simple faces). Use only colours the look uses, and say how a sky, sea, fire or light looks in its palette. Never call anything realistic, photographic, 3D or in another drawing style.`;
+export function screenplayAsk(o: { cast: ScreenplayCastIn[]; series?: string | null; note?: string; script?: string; past?: string[]; seconds: number; only?: boolean; /** what the writer is told about a reference clip */ reference?: string; /** the show's look (its style bible) */ look?: string | null }): string {
   const who = o.cast.map((c) => c.fan
     ? `- id ${c.id}: a FAMOUS character (for you only, never written anywhere: ${c.fan}). Give them a one-line plain look. What they can do, by how it looks (write only the looks, never these names): ${canonText(c.canon)}`
     : `- id ${c.id}: an ORIGINAL character (their name, for you only, never written: ${c.name}). Their look: ${c.describe}.${c.personality ? ` How they act: ${c.personality}.` : ""}`);
   return [o.series ? `The world of the show: ${o.series}` : null,
+    o.look && !o.reference ? screenplayLook(o.look) : null,
     who.length ? `The characters (use exactly these ids):\n${who.join("\n")}${o.only ? `\nThe person chose ${who.length === 1 ? "this character" : `these ${who.length} characters`} for the film: they are its ONLY characters${who.length > 1 ? ", and every one of them appears" : ""}. Add no other character (no extras) unless what the person wants asks for one (a crowd, a stranger, a villain they describe).` : ""}` : "No characters are given: invent the ones the film needs as extras (x1, x2...), each with full design notes.",
     o.past?.length ? `Films already made (never repeat one): ${o.past.join(" ")}` : null,
     o.reference ?? null,
@@ -237,7 +252,7 @@ export function screenplayFrom(out: any, o: { seconds: number; mode: AnimeMode; 
   faults.push(...beatTimingFaults(beats, o.seconds));
   const tone: ScreenplayTone = out?.tone === "drama" ? "drama" : "action";
   // (a drama's art loses the fight craft; the look's own words, when the show has a look, stay)
-  const art = tone === "drama" ? o.art.replace(SCREENPLAY_CRAFT, DRAMA_CRAFT) : o.art;
+  const art = tone === "drama" ? o.art.replace(SCREENPLAY_CRAFT, DRAMA_CRAFT).replace(LOOK_CRAFT, LOOK_DRAMA_CRAFT) : o.art;
   const places: ScreenplayPlace[] = []; for (const x of Array.isArray(out?.places) ? out.places : []) { const id = words(x?.id, 40), look = sentences(x?.look, 600); if (id && look && !places.some((q) => q.id === id)) places.push({ id, look }); }
   const screenplay: Screenplay = { v: 1, premise: words(out?.premise, L.premise_max), cast, world: words(out?.world, 600), art, sound: screenplaySound(o.mode, o.language, tone), beats: tone === "drama" ? beats.map((b: ScreenplayBeat) => ({ ...b, hit: false })) : beats, ...(tone === "drama" ? { tone } : {}), ...(places.length ? { places } : {}) };
   if (!screenplay.premise) faults.push("there is no premise");
