@@ -330,3 +330,53 @@ test("consequences and intensity: each beat's lasting change and its softer fall
   const edited = editScreenplay(r.screenplay, { beats: [{ i: 1, what: "Her blade cuts the mask clean in two and it drops." }] }, { mode: "acted", cast: [{ id: "m1", name: "Ren", describe: "silver bob" }] as any });
   assert.equal(edited.beats[1].soft, undefined, "a changed beat drops its old fallback"); assert.equal(edited.beats[1].after, "his mask lies in two halves on the roof");
 });
+
+// (owner, Dec 20 2026, Hulk vs Conquest: "they just show the two characters with nothing happening in the beginning";
+//  every piece was told "a frozen lake" while the fight crossed 8 places; the brute who cannot fly hovered in the sky)
+test("craft: a still opening, too many places and a non-flyer in the sky are caught; one rewrite is asked, a second with only craft slips is kept", async () => {
+  const { SCREENPLAY_WRITER, screenplaySchema, screenplayCraftFaults, maxPlaces } = await import("../src/studio-anime-screenplay.js");
+  const sys = SCREENPLAY_WRITER({ seconds: 60, shape: "wide" as any, mode: "action", language: "en", genre: "Shonen action" });
+  assert.match(sys, /THE OPENING: the film starts IN MOTION\. The first beat already moves[\s\S]*never two still beats/);
+  assert.match(sys, /PLACES: [\s\S]*uses 3 places at most and stays in each for at least 8 seconds\. A move to another place is its OWN beat/);
+  assert.match(sys, /WHO CAN FLY: a character whose `flies` is false is never in the air for more than one leap or fall/);
+  assert.match(sys, /`places`: the film's places, 3 at most/); assert.match(sys, /`world`: [^\n]*The places themselves go in `places`/);
+  assert.match(SCREENPLAY_WRITER({ seconds: 60, shape: "wide" as any, mode: "action", language: "en", genre: "x", follow: true }), /THE OPENING, PLACES and WHO CAN FLY still hold: a still opening in the clip is cut to 1\.5 s at most/);
+  const sch: any = screenplaySchema(false);
+  assert.ok(sch.required.includes("places") && sch.properties.cast.items.required.includes("flies") && sch.properties.beats.items.required.includes("place") && sch.properties.beats.items.required.includes("air"));
+  assert.deepEqual([15, 30, 60, 90, 300].map(maxPlaces), [2, 2, 3, 4, 12]);
+  // the owner's film, as written (its first beats, places and the hovering brute)
+  const cast = [{ id: "hulk", label: "the green brute", look: "green giant", flies: false }, { id: "con", label: "the silver-suited veteran", look: "silver suit", flies: true }];
+  const b = (from: number, to: number, what: string, o: any = {}) => ({ from, to, camera: "wide", what, sound: "wind", hit: false, ...o });
+  const hulk: any = { v: 1, premise: "p", cast, world: "a frozen lake", art: "a", sound: "s", places: [{ id: "lake", look: "a frozen lake" }, { id: "sky", look: "open sky" }, { id: "peak", look: "a mountain" }, { id: "valley", look: "a pine valley" }],
+    beats: [b(0, 2, "The silver-suited veteran on screen LEFT and the green brute on screen RIGHT stand facing each other across the frozen lake, poised in silence as low snow swirls behind their feet.", { place: "lake" }),
+      b(2, 3.6, "The green brute on screen RIGHT hunches forward, glaring toward screen LEFT and clenching both massive fists to charge.", { place: "lake" }),
+      b(3.6, 5, "The green brute plants his bare green feet firmly onto the frozen lake, sending sharp white fracture lines racing across the blue ice.", { place: "lake" }),
+      b(5, 9, "The green brute leaps skyward.", { place: "sky", air: ["hulk"] }), b(9, 12, "Both trade blows in the sky.", { place: "sky", air: ["hulk", "con"] }),
+      b(12, 15, "The green brute hovers in the sky, sustained by momentum, and swings.", { place: "peak", air: ["hulk"] }), b(15, 20, "They crash into the valley.", { place: "valley", hit: true })] };
+  const faults = screenplayCraftFaults(hulk, 20);
+  assert.ok(faults.some((f) => /opens on 3\.6 s with nothing happening \(beats 1 to 2\)/.test(f)), faults.join("\n"));
+  assert.ok(faults.some((f) => /uses 4 places \(2 at most for 20 s\)/.test(f)) && faults.some((f) => /changes place 3 times/.test(f)));
+  assert.ok(faults.some((f) => /the green brute cannot fly but is off the ground for 10 s \(beats 4 to 6\)/.test(f)) && faults.some((f) => /beat 6: the green brute cannot fly but hovers/.test(f)));
+  assert.ok(!faults.some((f) => /silver-suited/.test(f)), "a character who flies may stay up");
+  // a film that opens on a blow, two places with a move beat, a leap of 2 s: nothing to say; a drama may open still
+  const good: any = { ...hulk, places: hulk.places.slice(0, 2), beats: [b(0, 2, "The green brute slams both fists into the ice, shattering it toward the lens.", { place: "lake", hit: true }), b(2, 4, "He leaps at the veteran.", { place: "lake", air: ["hulk"] }), b(4, 10, "They crash down and grapple.", { place: "lake" }), b(10, 20, "The veteran hurls him into the sky; he falls.", { place: "sky", air: ["con"] })] };
+  assert.deepEqual(screenplayCraftFaults(good, 20), []);
+  assert.ok(!screenplayCraftFaults({ ...hulk, tone: "drama" }, 20).some((f: string) => /opens on/.test(f)), "a drama may open still");
+  assert.deepEqual(screenplayCraftFaults({ ...hulk, places: undefined, beats: hulk.beats.slice(2).map((x: any) => ({ ...x, place: undefined, air: undefined })) }, 20).filter((f: string) => /place/.test(f)), [], "an old screenplay without places: no place faults");
+  // in the writer: a still opening asks once more with the reason; a second still one is kept (a film, never an error)
+  forgetEpisodes();
+  const still = SP(30, { extra: (i) => (i === 0 ? { what: "Both stand facing each other in silence, staring." } : i === 1 ? { what: "The courier's calm face in close-up, eyes locked." } : {}) });
+  const w = writer([still, still]), db = writerDb(); const logs: string[] = []; (w.d as any).log = (l: string) => logs.push(l);
+  await writeEpisode(db.sb, w.d, "u1", mkShow(), "creator", { kind: "short", seconds: 30, mode: "action" }, FLOOR);
+  assert.equal(w.calls.length, 2); assert.match(w.calls[1].messages[1].content, /not usable: the film opens on 6 s with nothing happening \(beats 1 to 2\)/);
+  assert.equal(db.inserted.length, 1, "kept"); assert.ok(logs.some((l) => /screenplay kept with craft slips/.test(l)));
+  // the places and who can fly reach the worker in the screenplay
+  forgetEpisodes();
+  const placed = SP(30, { cast: [{ id: "m1", label: "the white-haired courier", look: "white hair", flies: false }, { id: "m2", label: "the spiky-haired brawler", look: "spiky hair", flies: true }], extra: () => ({ place: "roof", air: ["m1", "zz"] }) });
+  (placed as any).places = [{ id: "roof", look: "flat tar rooftops above a harbour" }, { id: "", look: "x" }];
+  const w3 = writer([placed]), db3 = writerDb();
+  await writeEpisode(db3.sb, w3.d, "u1", mkShow(), "creator", { kind: "short", seconds: 30, mode: "action" }, FLOOR);
+  const sp3 = db3.inserted[0].outline.screenplay;
+  assert.deepEqual(sp3.places, [{ id: "roof", look: "flat tar rooftops above a harbour" }]); assert.deepEqual(sp3.cast.map((c: any) => c.flies), [false, true]);
+  assert.equal(sp3.beats[0].place, "roof"); assert.deepEqual(sp3.beats[0].air, ["m1"], "an unknown id is dropped");
+});

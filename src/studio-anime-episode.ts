@@ -312,13 +312,15 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
   const art = read && R ? screenplayArt(R.animeReferenceStyle(read), "action", true) : screenplayArt(s?.style?.bible);
   let got: ReturnType<typeof screenplayFrom> | null = null, why = "";
   // the writer of named-character storyboards (Gemini, then Astra; never Claude, which renamed famous characters):
-  // written again once when it names someone or its beats do not cover the length
+  // written again once when it names someone or its beats do not cover the length, or when its craft slips (a still
+  // opening, too many places, someone who cannot fly in the sky: Dec 21 2026); a second one with only craft slips is used
   for (let n = 0; n < 2 && !got; n++) {
     const out = await askDirector(d, { system, fan: true, schema: screenplaySchema(language === "ja"), max_tokens: Math.min(48000, 4000 + total * 110), ...(total > 90 ? { attempt_ms: 420_000 } : {}),
       user: n ? `${user}\n\nYour last screenplay was not usable: ${why}. Write it again, fixing exactly that.` : user }, "anime_screenplay", u);
     const r = screenplayFrom(out, { seconds: total, mode, language, cast, art });
-    if (r.faults.length) { why = r.faults.slice(0, 8).join("; ").slice(0, 600); (d.log ?? console.log)(`[anime] screenplay rewritten ${JSON.stringify({ attempt: n + 1, why: why.slice(0, 300) })}`); }
-    else got = r;
+    const slips = n === 0 ? [...r.faults, ...r.craft] : r.faults;
+    if (slips.length) { why = slips.slice(0, 8).join("; ").slice(0, 900); (d.log ?? console.log)(`[anime] screenplay rewritten ${JSON.stringify({ attempt: n + 1, why: why.slice(0, 300) })}`); }
+    else { got = r; if (r.craft.length) (d.log ?? console.log)(`[anime] screenplay kept with craft slips ${JSON.stringify(r.craft.slice(0, 6))}`); }
   }
   if (!got) throw new ShortsError("episode_failed", `The film did not come out right. Try again, or say a little more about what happens.`, 502, true);
   const sp = got.screenplay;

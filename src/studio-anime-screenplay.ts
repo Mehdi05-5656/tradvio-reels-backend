@@ -32,12 +32,19 @@ export type ScreenplayLine = { who: string; text: string; text_ja?: string; how?
  *  soft: the same beat at a lower intensity, used when the engine refuses the full one (the planned fallback). */
 export type ScreenplayBeat = { from: number; to: number; camera: string; what: string; sound: string; hit: boolean; line?: ScreenplayLine; after?: string; soft?: string;
   /** a character whose look changed for good in this beat: their whole look from now on (the std60 film, Dec 20 2026:
-   *  a mask cut off at 30 s came back at 45 s while the cast notes still described it) */ looks?: Array<{ who: string; look: string }> };
+   *  a mask cut off at 30 s came back at 45 s while the cast notes still described it) */ looks?: Array<{ who: string; look: string }>;
+  /** the place it happens in (an id of `places`) and who is off the ground in it (owner, Dec 20 2026, Hulk vs Conquest:
+   *  every piece was told "a frozen lake" while the fight crossed 8 places, and the brute hovered in the sky) */ place?: string; air?: string[] };
 /** tone (owner, Dec 20 2026: "a sad / sob story this time, the main emotion is sadness ... not the same format"): action
  *  (a fight or a chase: the proven Dare craft) or drama (a feeling: held shots, faces, silence, no impact frames). Absent
  *  on screenplays written before: action. */
 export type ScreenplayTone = "action" | "drama";
-export type Screenplay = { v: 1; premise: string; cast: Array<{ id: string; label: string; look: string }>; world: string; art: string; sound: string; beats: ScreenplayBeat[]; tone?: ScreenplayTone };
+/** places: each place the film is in, drawable on its own (beats name one by id); cast flies: can fly or hover by their
+ *  own power (false: they leap, fall and land). Both absent on screenplays written before Dec 21 2026. */
+export type ScreenplayPlace = { id: string; look: string };
+export type Screenplay = { v: 1; premise: string; cast: Array<{ id: string; label: string; look: string; flies?: boolean }>; world: string; art: string; sound: string; beats: ScreenplayBeat[]; tone?: ScreenplayTone; places?: ScreenplayPlace[] };
+/** How many places a film of `seconds` may use: about one per 25 s, at least 2 (owner, Dec 20 2026). */
+export const maxPlaces = (seconds: number) => Math.max(2, Math.ceil(seconds / 25));
 
 export const SCREENPLAY_LIMITS = { script_max: 4000, beat_min: 0.5, beat_max: 6, snap: 0.3, premise_max: 400, look_max: 1500, fan_look_max: 200, label_max: 60, what_max: 600, camera_max: 100, sound_max: 160, line_max: 200, refs_max: 4 };
 
@@ -81,10 +88,19 @@ export const SCREENPLAY_WRITER = (o: { seconds: number; shape: AnimeShape; mode:
     "- `title` (original, 2 to 40 characters); `logline` (one sentence a stranger understands); `plot`: four plain sentences, `setup` (who, where, what they want, shown in the first image), `development` (they go for it and it builds), `turn` (one surprise that changes everything), `payoff` (the outcome SHOWN on screen, then one held beat).",
     "- `premise`: one line saying who fights or meets whom, where, and how it ends. Plain labels only, never a name.",
     "- `cast`: one entry per character in the film, with the id you are given (an extra the story needs: x1, x2...). `label`: a short plain label from their look, used EVERY time they appear in the beats (\"the straw-hat boy\", \"the blindfolded sorcerer\"). `look`: for an ORIGINAL character, on-model design notes precise enough to draw them from memory (build and proportions; hair as shapes, each lock or spike; eyes; face; every garment with its colour; what each hand holds; signature marks; \"Keep on model in extreme foreshortening.\"). For a FAMOUS character: ONE short line of plain look only (hair, outfit colours), never a detailed canon design (the engine refuses those); their power-up looks go in the beats.",
-    "- `world`: one or two sentences: the place, ground, sky, CLEAR light and time of day, held unchanged (see WHAT DRAWS CLEAN).",
+    "- `world`: one or two sentences: the wider region, the CLEAR light and the time of day that every place shares, held unchanged (see WHAT DRAWS CLEAN). The places themselves go in `places`.",
+    `- \`places\`: the film's places, ${maxPlaces(S)} at most (see PLACES): each \`id\` a short plain word or two ("lake", "ridge", "pine valley") and \`look\` one or two sentences that draw it on its own (the ground underfoot, the landmarks, what is behind, the light there).`,
     "- `tone`: \"action\" when the film's heart is a fight, a chase or a battle; \"drama\" when its heart is a FEELING the person asked for (sadness, grief, a goodbye, longing, love, regret): then there is no fight, and WHEN THE TONE IS DRAMA below replaces THE CRAFT, THE RHYTHM and INTENSITY. Follow what the person asked for over the genre.",
-    `- \`beats\`: timed beats covering every second from 0 to ${S}, contiguous (each \`from\` is the last \`to\`; the first \`from\` is 0, the last \`to\` is ${S}), each 1 to 4 seconds, times in steps of 0.1 s. Each beat: \`camera\` (a short camera move: "races alongside", "orbits around him", "hard cut to a low wide"), \`what\` (what happens, by labels: camera + action + consequence, one to three sentences, concrete and drawable), \`sound\` (what we hear: "deep delayed boom", "wind", "silence"), \`hit\` (true on an impact: the ink frames at contact), \`line\` (or null).`,
+    `- \`beats\`: timed beats covering every second from 0 to ${S}, contiguous (each \`from\` is the last \`to\`; the first \`from\` is 0, the last \`to\` is ${S}), each 1 to 4 seconds, times in steps of 0.1 s. Each beat: \`camera\` (a short camera move: "races alongside", "orbits around him", "hard cut to a low wide"), \`what\` (what happens, by labels: camera + action + consequence, one to three sentences, concrete and drawable), \`sound\` (what we hear: "deep delayed boom", "wind", "silence"), \`hit\` (true on an impact: the ink frames at contact), \`line\` (or null), \`place\` (the id of the place it happens in), \`air\` (the ids of the characters off the ground in it: leaping, falling, flung or flying; [] when everyone is on the ground).`,
+    "- each `cast` entry also has `flies`: true ONLY when the character can fly or hover by their own power (a famous character: as in their own story; a hulking brute who leaps but cannot fly: false; an original character: as their look and powers say).",
     "THE CRAFT: prefer CONTINUOUS camera moves that race, orbit, dive and swing with the action; times inside a continuous shot mark actions, never edits; let movement reveal the next framing; hard cuts only on a hit or a reversal. Every hit: a brief suspended beat before it, the contact with high-contrast brush or ink impact frames (black and white, inverted, white-paper drawings), the consequence (a flung body, a crater, a shockwave, debris past the lens) and an audible sound. Both sides act and answer; it turns. Keep LEFT/RIGHT geography. End on a held vista or pose with the sound dying away.",
+    // (owner, Dec 20 2026, Hulk vs Conquest: "they just show the two characters with nothing happening in the beginning";
+    //  its first 6.6 s were a stand-off, a hunch, a feet close-up and a face close-up)
+    "THE OPENING: the film starts IN MOTION. The first beat already moves (a strike, a charge, a dash, a crash, a leap, an impact) and the first contact or blow lands within the first 3 seconds. A stand-off, if any, lasts 1.5 s at most and still moves (a step, a coat snapping, ground cracking): never two still beats (staring, standing, glaring, a face close-up) at the start.",
+    // (same film: every piece was told "a frozen lake" while the fight crossed 8 places; Kling went back to the lake)
+    `PLACES: the film is filmed in pieces of about 10 seconds and each piece is told only where it is, so the film uses ${maxPlaces(S)} places at most and stays in each for at least 8 seconds. A move to another place is its OWN beat that shows the move (a leap that carries them over, a fall, a chase, a crash through a wall) and the next beat starts in the new place. Never jump between places without that beat.`,
+    // (same film: "sustained in the sky by collision momentum": the brute hovered and traded punches in mid-air)
+    "WHO CAN FLY: a character whose `flies` is false is never in the air for more than one leap or fall: at most 3 seconds off the ground in a row, then a beat where they land, crash or are caught. They never hover, float, rocket upward, stay in the sky or fight in mid-air for long; their power is shown on the ground (leaps, slams, throws).",
     `THE RHYTHM: a HOOK in the first 2 seconds (the most striking image of the film); a TURN every 10 to 15 seconds (a reversal, a reveal, a new form, a new threat); ONE SILENT BEAT (only wind, or total silence) right before the biggest moment; a PAYOFF at the end, shown on screen, then a held final image.${long ? " This is a longer film: build it in acts of about a minute, each with its own rise and turn, all in one continuous world (move to a nearby place only when a beat shows the move)." : ""}`,
     "WHAT THE ENGINE REFUSES (measured): NEVER write the NAME of any character, show, studio, franchise or named technique anywhere you write (premise, labels, looks, world, beats, sounds), even the names you are given: those are for you only. Describe every power only as what it looks like (\"his arm stretches like rubber across the field\", \"a small sphere of blue light that drags everything into it\"). ",
     // (owner, Dec 20 2026: "as much intensity as goes through"; anime-rnd/action: 16 of 16 fight variants up to drawn blood
@@ -105,7 +121,7 @@ export const SCREENPLAY_WRITER = (o: { seconds: number; shape: AnimeShape; mode:
     o.mode !== "action" ? (o.language === "ja" ? "LANGUAGE: the film is voiced in JAPANESE: write every line's `text` in English (for the subtitles) AND in natural spoken anime Japanese in `text_ja`, the same meaning and about the same length." : "LANGUAGE: every line in natural spoken English.") : "",
     o.script ? `THE PERSON'S OWN SCRIPT comes with the request. It is the film: keep EVERY event it has, in its order, and every line it gives, word for word${o.language === "ja" ? " (in `text`; and in Japanese in `text_ja`)" : ""}. Never add an event, cut one, or change what happens, who does it or how it ends. Where it names characters, use their labels instead. When it is shorter than ${S} seconds, fill exactly ${S} seconds by adding DETAIL only: camera moves, motion, reactions, impact frames, held moments, the silent beat, sound.` : "",
     // (owner, Dec 20 2026: a TikTok anime clip as the reference, "it'll automatically follow the style and everything")
-    o.follow ? "THE REFERENCE CLIP comes with the request, watched and written down shot by shot: it IS the plan. Its events, choreography, camera moves and timing come first; THE RHYTHM and THE CRAFT above only fill what it leaves open (keep their quality: suspended beats, impact frames, consequences). Its world replaces any you would invent. WHAT DRAWS CLEAN still holds: where the clip has a veil of dust, smoke or haze across the people, keep it BEHIND them. Its characters are never copied: the cast below plays its roles." : "",
+    o.follow ? "THE REFERENCE CLIP comes with the request, watched and written down shot by shot: it IS the plan. Its events, choreography, camera moves and timing come first; THE RHYTHM and THE CRAFT above only fill what it leaves open (keep their quality: suspended beats, impact frames, consequences). THE OPENING, PLACES and WHO CAN FLY still hold: a still opening in the clip is cut to 1.5 s at most, and a character who cannot fly does in the air only what a leap can. Its world replaces any you would invent. WHAT DRAWS CLEAN still holds: where the clip has a veil of dust, smoke or haze across the people, keep it BEHIND them. Its characters are never copied: the cast below plays its roles." : "",
     EXAMPLE,
   ].filter(Boolean).join("\n");
 };
@@ -128,13 +144,14 @@ export function screenplayAsk(o: { cast: ScreenplayCastIn[]; series?: string | n
 
 const Str = { type: "string" } as const;
 const lineSchema = (ja: boolean) => ({ anyOf: [{ type: "null" }, { type: "object", additionalProperties: false, required: ja ? ["who", "text", "text_ja", "how"] : ["who", "text", "how"], properties: { who: Str, text: Str, how: Str, ...(ja ? { text_ja: Str } : {}) } }] });
-export const screenplaySchema = (ja = false) => ({ type: "object", additionalProperties: false, required: ["title", "logline", "plot", "premise", "cast", "world", "tone", "beats"], properties: {
+export const screenplaySchema = (ja = false) => ({ type: "object", additionalProperties: false, required: ["title", "logline", "plot", "premise", "cast", "world", "places", "tone", "beats"], properties: {
   tone: { type: "string", enum: ["action", "drama"] },
   title: Str, logline: Str, plot: { type: "object", additionalProperties: false, required: ["setup", "development", "turn", "payoff"], properties: { setup: Str, development: Str, turn: Str, payoff: Str } },
   premise: Str, world: Str,
-  cast: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "label", "look"], properties: { id: Str, label: Str, look: Str } } },
-  beats: { type: "array", items: { type: "object", additionalProperties: false, required: ["from", "to", "camera", "what", "sound", "hit", "line", "after", "soft", "looks"], properties: {
-    from: { type: "number" }, to: { type: "number" }, camera: Str, what: Str, sound: Str, hit: { type: "boolean" }, line: lineSchema(ja), after: Str, soft: Str,
+  places: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "look"], properties: { id: Str, look: Str } } },
+  cast: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "label", "look", "flies"], properties: { id: Str, label: Str, look: Str, flies: { type: "boolean" } } } },
+  beats: { type: "array", items: { type: "object", additionalProperties: false, required: ["from", "to", "camera", "what", "sound", "hit", "line", "after", "soft", "looks", "place", "air"], properties: {
+    from: { type: "number" }, to: { type: "number" }, camera: Str, what: Str, sound: Str, hit: { type: "boolean" }, line: lineSchema(ja), after: Str, soft: Str, place: Str, air: { type: "array", items: Str },
     looks: { type: "array", items: { type: "object", additionalProperties: false, required: ["who", "look"], properties: { who: Str, look: Str } } } } } } } });
 
 // ---------------------------------------------------------------------------------------------------
@@ -194,7 +211,7 @@ export function beatTimingFaults(beats: ScreenplayBeat[], seconds: number): stri
 }
 
 /** The writer's answer cleaned into the contract, with what is wrong with it (empty when it is usable). */
-export function screenplayFrom(out: any, o: { seconds: number; mode: AnimeMode; language: AnimeLanguage; cast: ScreenplayCastIn[]; art: string }): { screenplay: Screenplay; title: string; logline: string; plot: { setup: string; development: string; turn: string; payoff: string } | null; faults: string[] } {
+export function screenplayFrom(out: any, o: { seconds: number; mode: AnimeMode; language: AnimeLanguage; cast: ScreenplayCastIn[]; art: string }): { screenplay: Screenplay; title: string; logline: string; plot: { setup: string; development: string; turn: string; payoff: string } | null; faults: string[]; /** craft slips (screenplayCraftFaults): one rewrite asked, then used anyway */ craft: string[] } {
   const L = SCREENPLAY_LIMITS, faults: string[] = [], ja = o.language === "ja";
   const given = new Map(o.cast.map((c) => [c.id, c]));
   const cast: Screenplay["cast"] = [];
@@ -206,7 +223,7 @@ export function screenplayFrom(out: any, o: { seconds: number; mode: AnimeMode; 
     // a famous character's note is one short line (a detailed canon design is refused; Dec 20 2026)
     const look = member?.fan ? sentences(String(c?.look ?? "").split(/\n/)[0], L.fan_look_max) : sentences(c?.look, L.look_max);
     if (!label || !look) { faults.push(`the cast entry ${id} has no label or look`); continue; }
-    cast.push({ id, label, look });
+    cast.push({ id, label, look, ...(typeof c?.flies === "boolean" ? { flies: c.flies } : {}) });
   }
   if (new Set(cast.map((c) => c.label.toLowerCase())).size < cast.length) faults.push("two characters share a label");
   const ids = new Set(cast.map((c) => c.id));
@@ -217,13 +234,15 @@ export function screenplayFrom(out: any, o: { seconds: number; mode: AnimeMode; 
       return { who, text, ...(ja && words(b.line.text_ja, L.line_max) ? { text_ja: words(b.line.text_ja, L.line_max) } : {}), ...(words(b.line.how, 60) ? { how: words(b.line.how, 60).replace(/[[\]]/g, "") } : {}) };
     })() : undefined;
     return { from: r1(Number(b?.from) || 0), to: r1(Number(b?.to) || 0), camera: words(b?.camera, L.camera_max), what: sentences(b?.what, L.what_max), sound: words(b?.sound, L.sound_max), hit: b?.hit === true, ...(line ? { line } : {}), ...(words(b?.after, 300) ? { after: words(b?.after, 300) } : {}), ...(sentences(b?.soft, L.what_max) ? { soft: sentences(b?.soft, L.what_max) } : {}),
-      ...((() => { const ls = (Array.isArray(b?.looks) ? b.looks : []).map((x: any) => ({ who: words(x?.who, 40), look: sentences(x?.look, L.look_max) })).filter((x: any) => x.who && x.look && (given.has(x.who) || cast.some((c) => c.id === x.who))); return ls.length ? { looks: ls } : {}; })()) };
+      ...((() => { const ls = (Array.isArray(b?.looks) ? b.looks : []).map((x: any) => ({ who: words(x?.who, 40), look: sentences(x?.look, L.look_max) })).filter((x: any) => x.who && x.look && (given.has(x.who) || cast.some((c) => c.id === x.who))); return ls.length ? { looks: ls } : {}; })()),
+      ...(words(b?.place, 40) ? { place: words(b.place, 40) } : {}), ...(Array.isArray(b?.air) ? { air: [...new Set<string>(b.air.map((x: any) => words(x, 40)).filter((x: string) => ids.has(x)))] } : {}) };
   }).filter((b: ScreenplayBeat) => b.what).sort((a: ScreenplayBeat, b: ScreenplayBeat) => a.from - b.from);
   faults.push(...beatTimingFaults(beats, o.seconds));
   const tone: ScreenplayTone = out?.tone === "drama" ? "drama" : "action";
   // (a drama's art loses the fight craft; the look's own words, when the show has a look, stay)
   const art = tone === "drama" ? o.art.replace(SCREENPLAY_CRAFT, DRAMA_CRAFT) : o.art;
-  const screenplay: Screenplay = { v: 1, premise: words(out?.premise, L.premise_max), cast, world: words(out?.world, 600), art, sound: screenplaySound(o.mode, o.language, tone), beats: tone === "drama" ? beats.map((b: ScreenplayBeat) => ({ ...b, hit: false })) : beats, ...(tone === "drama" ? { tone } : {}) };
+  const places: ScreenplayPlace[] = []; for (const x of Array.isArray(out?.places) ? out.places : []) { const id = words(x?.id, 40), look = sentences(x?.look, 600); if (id && look && !places.some((q) => q.id === id)) places.push({ id, look }); }
+  const screenplay: Screenplay = { v: 1, premise: words(out?.premise, L.premise_max), cast, world: words(out?.world, 600), art, sound: screenplaySound(o.mode, o.language, tone), beats: tone === "drama" ? beats.map((b: ScreenplayBeat) => ({ ...b, hit: false })) : beats, ...(tone === "drama" ? { tone } : {}), ...(places.length ? { places } : {}) };
   if (!screenplay.premise) faults.push("there is no premise");
   if (!screenplay.world) faults.push("there is no world");
   faults.push(...screenplayNameFaults(screenplay, screenplayNames(o.cast)));
@@ -232,7 +251,43 @@ export function screenplayFrom(out: any, o: { seconds: number; mode: AnimeMode; 
   if (screenAnimeText(all)) faults.push("it breaks the rating (no gore, nothing sexual, nobody else's work by name)");
   const p = out?.plot && typeof out.plot === "object" ? { setup: words(out.plot.setup, 300), development: words(out.plot.development, 300), turn: words(out.plot.turn, 300), payoff: words(out.plot.payoff, 300) } : null;
   if (!title) faults.push("there is no title");
-  return { screenplay, title, logline, plot: p && p.setup && p.payoff ? p : null, faults };
+  return { screenplay, title, logline, plot: p && p.setup && p.payoff ? p : null, faults, craft: screenplayCraftFaults(screenplay, o.seconds) };
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The story's craft, checked (owner, Dec 20 2026, Hulk vs Conquest: a still opening, a fight that jumped between 8
+// places, a brute who cannot fly hovering in the sky). Craft faults ask for one rewrite; a second screenplay that still
+// has some is used anyway (a film, never an error, for a craft slip).
+// ---------------------------------------------------------------------------------------------------
+const MOVES = /\b(charg|lung|leap|jump|swing|swung|swipe|punch|kick|slam|stamp|stomp|rocket|dash|sprint|runs?\b|running|ran\b|strik|struck|blast|hurl|throw|threw|smash|crash|clash|collid|explod|rac(e|es|ing)\b|div(e|es|ing)\b|whip|snap|launch|attack|grab|slash|slic|shatter|burst|erupt|tackl|spin|flip|plummet|tear|tore|drag|shov|hurtl|fling|flung|kick|heav|yank|cracks? (race|spread|shoot))/i;
+const STILL = /\b(stand|stands|standing|stood|face each other|facing each other|poised|stares?|staring|glar|gaz|silence|silent|motionless|wait|watch|eyes lock|locked eyes|hunch|clench|breath|composed|unbothered|calm|close-up on (his|her|their) (face|eyes))/i;
+/** What is wrong with the story's craft, each with where (empty when it is fine). */
+export function screenplayCraftFaults(sp: Screenplay, seconds: number): string[] {
+  const out: string[] = [];
+  // THE OPENING: still time before the first beat that moves (a drama opens as it likes)
+  if (sp.tone !== "drama") {
+    let still = 0, k = 0;
+    for (; k < sp.beats.length; k++) { const b = sp.beats[k], moves = b.hit || (MOVES.test(b.what) && !(STILL.test(b.what) && !/\b(slam|crash|smash|strik|punch|kick|burst|erupt|shatter|launch|rocket|lung|charg(es|ing)\b)/i.test(b.what))); if (moves) break; still += b.to - b.from; }
+    if (still > 2.05) out.push(`the film opens on ${r1(still)} s with nothing happening (beats 1 to ${k}): the first beat must already move and the first blow land within 3 s`);
+  }
+  // PLACES: known ids, how many, how often it changes
+  if (sp.places?.length) {
+    const known = new Set(sp.places.map((p) => p.id)), used = new Set<string>();
+    sp.beats.forEach((b, i) => { if (b.place && !known.has(b.place)) out.push(`beat ${i + 1}'s place "${b.place}" is not in places`); else if (b.place) used.add(b.place); });
+    if (used.size > maxPlaces(seconds)) out.push(`the film uses ${used.size} places (${maxPlaces(seconds)} at most for ${seconds} s)`);
+    const switches = sp.beats.filter((b, i) => i && b.place && sp.beats[i - 1].place && b.place !== sp.beats[i - 1].place).length;
+    if (switches > maxPlaces(seconds)) out.push(`the film changes place ${switches} times (stay in each place at least 8 s)`);
+  } else if (sp.beats.some((b) => b.place)) out.push("the beats name places but there are no places");
+  // WHO CAN FLY: a non-flyer off the ground more than 3 s in a row, or written hovering
+  for (const c of sp.cast.filter((x) => x.flies === false)) {
+    let run = 0, from = -1;
+    sp.beats.forEach((b, i) => {
+      if (b.air?.includes(c.id)) { if (run === 0) from = i; run += b.to - b.from; if (run > 3.05 && (i + 1 === sp.beats.length || !sp.beats[i + 1].air?.includes(c.id))) out.push(`${c.label} cannot fly but is off the ground for ${r1(run)} s (beats ${from + 1} to ${i + 1}): one leap or fall, then they land`); }
+      else run = 0;
+      if (new RegExp(`${esc(c.label)}[^.]*\\b(hover|hovers|hovering|floats?|floating|levitat|sustained in (the )?(air|sky)|stays? (in|up in) the (air|sky))`, "i").test(b.what)) out.push(`beat ${i + 1}: ${c.label} cannot fly but hovers`);
+    });
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------------------------------
