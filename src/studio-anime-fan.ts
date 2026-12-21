@@ -159,7 +159,8 @@ export async function canonCard(d: ShortsDeps & { user?: string | null }, charac
   const a = await characterArticle(character, fx).catch(() => null);
   // the show's fan wiki: its subdomain from the article's first lines (the work's name), checked by fetching it
   let wikiPages: { title: string; text: string } | null = null;
-  try { const out: any = await askModel(d, { model: "claude-haiku-5-5", max_tokens: 60, system: "Answer only JSON {\"wiki\": \"<subdomain>\"}: the subdomain of the main Fandom wiki (subdomain.fandom.com) of the work this character is from, e.g. naruto, dragonball, onepiece, jujutsu-kaisen; empty when unsure.", output_config: { format: { type: "json_schema", schema: { type: "object", additionalProperties: false, required: ["wiki"], properties: { wiki: { type: "string" } } } } },
+  // (Dec 21 2026: 60 tokens cut every answer short, "unreadable" twice, so no card had its fan wiki; Thragg had no card)
+  try { const out: any = await askModel(d, { model: "claude-haiku-5-5", max_tokens: 400, system: "Answer only JSON {\"wiki\": \"<subdomain>\"}: the subdomain of the main Fandom wiki (subdomain.fandom.com) of the work this character is from, e.g. naruto, dragonball, onepiece, jujutsu-kaisen; empty when unsure.", output_config: { format: { type: "json_schema", schema: { type: "object", additionalProperties: false, required: ["wiki"], properties: { wiki: { type: "string" } } } } },
       messages: [{ role: "user", content: `${character}${a ? `: ${a.text.slice(0, 600)}` : ""}` }] }, "anime_fan_wiki", d.user ?? null, { attempt_ms: 15_000 });
     if (out?.wiki) wikiPages = await fanWikiPages(character, String(out.wiki), fx); } catch { /* the article alone */ }
   if ((!a || a.text.length < 500) && !wikiPages) { log(`[anime] no article for ${JSON.stringify(character)}: no card`); return null; }
