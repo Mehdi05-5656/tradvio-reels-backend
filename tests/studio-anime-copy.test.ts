@@ -1,8 +1,9 @@
 // Copy an animation (Dec 21 2026; src/studio-anime-copy.ts, docs/anime/COPY_ANIMATION_PLAN.md).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { candidateSeconds, copyBox, copyCasting, copyChoiceOf, copyDrawPrompt, copyForPage, copyName, cropOf, quoteCopyCharacter, readAnimeCopy, COPY_CHARACTER_USD, animeCopyOpen } from "../src/studio-anime-copy.js";
+import { copyLabel, candidateSeconds, copyBox, copyCasting, copyChoiceOf, copyDrawPrompt, copyForPage, copyName, cropOf, quoteCopyCharacter, readAnimeCopy, COPY_CHARACTER_USD, animeCopyOpen } from "../src/studio-anime-copy.js";
 import { animeReferenceWords, type AnimeReference } from "../src/studio-anime-reference.js";
+import { screenplayAsk } from "../src/studio-anime-screenplay.js";
 import { fanAllowed, animeScope } from "../src/studio-anime-scope.js";
 import { quoteCast } from "../src/studio-cartoon.js";
 import { PLANS } from "../src/studio.js";
@@ -93,4 +94,12 @@ test("copy: with the switch on \"admin\", a copy request may still use a well-kn
   assert.equal(animeScope.run({ admin: false, copy: true }, () => fanAllowed(env)), true);
   assert.equal(animeScope.run({ admin: true }, () => fanAllowed(env)), true);
   assert.equal(animeScope.run({ admin: false, copy: true }, () => fanAllowed({})), false, "the switch still counts");
+});
+
+test("copy: the writer gets a copy's exact look, never the character's usual costume; a label naming the wrong colours is renamed", () => {
+  const ask = screenplayAsk({ seconds: 30, cast: [{ id: "c1", name: "Mark Grayson", describe: "black hair, a white and teal suit, a long white cape", fan: "Mark Grayson", canon: null, copied: true }] });
+  assert.match(ask, /COPIED EXACTLY from the person's clip/); assert.match(ask, /NEVER their usual costume/); assert.match(ask, /a white and teal suit, a long white cape/);
+  assert.doesNotMatch(ask, /a FAMOUS character \(for you only/, "not the plain famous-character line, which let the writer use the usual costume");
+  assert.equal(copyLabel("the yellow-and-blue goggled flyer", "black hair, white and teal suit, long white cape", "the white-and-teal caped emperor"), "the white-and-teal caped emperor");
+  assert.equal(copyLabel("the white-caped emperor", "black hair, white and teal suit", "the white-and-teal caped emperor"), "the white-caped emperor", "a label true to the copy stays");
 });

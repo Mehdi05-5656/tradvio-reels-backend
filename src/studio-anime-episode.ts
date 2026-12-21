@@ -311,7 +311,7 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
   const past = ((await sb.from("studio_episodes").select("number,title,logline,outline,kind").eq("show_id", show.id).eq("user_id", u).neq("state", "removed").order("number", { ascending: true })).data ?? []) as any[];
   const number = (past.at(-1)?.number ?? 0) + 1;
   const g = (oneoff ? animeGenre(raw.genre) : null) ?? animeGenre(s?.genre) ?? (oneoff ? animeGenre("shonen_action") : null);
-  const cast: ScreenplayCastIn[] = members.map((c) => ({ id: c.id, name: c.name, describe: c.describe, personality: c.personality ?? null, fan: (c as any).fan ?? null, canon: (c as any).canon ?? null }));
+  const cast: ScreenplayCastIn[] = members.map((c) => ({ id: c.id, name: c.name, describe: c.describe, personality: c.personality ?? null, fan: (c as any).fan ?? null, canon: (c as any).canon ?? null, ...((c as any).copied ? { copied: true } : {}) }));
   const series = oneoff ? null : [show.bible?.logline, show.bible?.world, show.bible?.rules?.length ? `Rules: ${show.bible.rules.join("; ")}.` : ""].filter(Boolean).join(" ");
   const R = read ? await import("./studio-anime-reference.js") : null;
   // who plays whom in a copy (same or mixed characters): each of the clip's characters, by the copy read's order, played
@@ -340,6 +340,15 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
     else { got = r; if (r.craft.length) (d.log ?? console.log)(`[anime] screenplay kept with craft slips ${JSON.stringify(r.craft.slice(0, 6))}`); }
   }
   if (!got) throw new ShortsError("episode_failed", `The film did not come out right. Try again, or say a little more about what happens.`, 502, true);
+  // a copied character's look is the copy's, whatever the writer wrote (the costume words go into every part)
+  for (const c of got.screenplay.cast) { const m = cast.find((x) => x.id === c.id && x.copied); if (m) c.look = m.describe; }
+  // and its label: one naming colours the copy does not have is renamed to the copy's own role, in every beat
+  { const C = await import("./studio-anime-copy.js");
+    for (const c of got.screenplay.cast) { const m = members.find((x) => x.id === c.id && (x as any).copied?.role); if (!m) continue;
+      const to = C.copyLabel(c.label, m.describe, String((m as any).copied.role)); if (to === c.label) continue;
+      const swap = (t?: string) => (t ? t.split(c.label).join(to).split(c.label.replace(/^the /i, "The ")).join(to.replace(/^the /i, "The ")) : t);
+      for (const b of got.screenplay.beats) { b.what = swap(b.what)!; b.camera = swap(b.camera)!; if (b.soft) b.soft = swap(b.soft); if (b.after) b.after = swap(b.after); }
+      got.screenplay.premise = swap(got.screenplay.premise)!; c.label = to; } }
   const sp = got.screenplay;
   const outline: AnimeOutline = { title: got.title, logline: got.logline, previously: "", cliffhanger: "", hook: sp.beats[0]?.what ?? "", ...(got.plot ? { plot: got.plot } : {}), props: [], scenes: [], seconds: total, motion_seconds: total,
     screenplay: sp, ...(script ? { script } : {}), ...(refs.ids.length ? { ref_ids: refs.ids, ref_use: follow ? "follow" as const : "look" as const } : {}), ...(copy ? { copy } : {}) };

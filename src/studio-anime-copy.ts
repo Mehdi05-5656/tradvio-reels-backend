@@ -194,3 +194,12 @@ export function copyChoiceOf(v: any): CopyChoice | null {
   const setting = pick(v.setting, ["same", "new"] as const, "same");
   return { characters: pick(v.characters, ["same", "mix", "mine", "new"] as const, "same"), setting, ...(setting === "new" ? { setting_text: clip(v.setting_text, 300) } : {}), story: pick(v.story, ["same", "new"] as const, "same") };
 }
+
+/** A copied character's label, kept to its copied look: a label that names a colour the copy's look does not have
+ *  ("the yellow-and-blue goggled flyer" for a white-and-teal copy) becomes the copy's own role. */
+const COLOURS = ["red", "blue", "yellow", "green", "white", "black", "teal", "orange", "purple", "pink", "grey", "gray", "gold", "golden", "silver", "brown", "navy", "cyan", "violet", "crimson", "scarlet"];
+export function copyLabel(label: string, looks: string, role: string): string {
+  const l = label.toLowerCase(), k = looks.toLowerCase();
+  const wrong = COLOURS.some((c) => new RegExp(`\\b${c}\\b`).test(l) && !new RegExp(`\\b${c}\\b`).test(k));
+  return wrong && role ? (/^(the|a|an) /i.test(role) ? role : `the ${role}`).toLowerCase() : label;
+}

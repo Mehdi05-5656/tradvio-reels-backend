@@ -85,7 +85,7 @@ const EXAMPLE = [
   "6-8.5 s | camera: orbits once around them | a white shockwave ring tears across the river; slabs of ice flip past the lens; she has not moved an inch | sound: rolling thunder, ice shattering",
 ].join("\n");
 
-export type ScreenplayCastIn = { id: string; name: string; describe: string; personality?: string | null; fan?: string | null; canon?: any };
+export type ScreenplayCastIn = { id: string; name: string; describe: string; personality?: string | null; fan?: string | null; canon?: any; /** copied from the person's clip (Copy an animation): drawn exactly as `describe`, never their usual look */ copied?: boolean };
 /** The writer's instructions. */
 export const SCREENPLAY_WRITER = (o: { seconds: number; shape: AnimeShape; mode: AnimeMode; language: AnimeLanguage; genre: string; recipe?: string; script?: boolean; /** a reference clip it follows (one-off, Dec 20 2026) */ follow?: boolean }) => {
   const S = o.seconds, long = S > 90;
@@ -141,7 +141,12 @@ export const SCREENPLAY_WRITER = (o: { seconds: number; shape: AnimeShape; mode:
  *  own frames (7.0 -> 4.5); its four frames carry it better. */
 export const screenplayLook = (bible: string) => `THE LOOK every frame of this film is drawn in (the show's own): ${words(bible, 1400)}\nWrite every character's \`look\`, the \`world\`, the places and the beats in THIS look's own drawing terms: its body proportions, faces and eyes, line and palette (a round, simple face where the look draws round, simple faces). Use only colours the look uses, and say how a sky, sea, fire or light looks in its palette. Never call anything realistic, photographic, 3D or in another drawing style.`;
 export function screenplayAsk(o: { cast: ScreenplayCastIn[]; series?: string | null; note?: string; script?: string; past?: string[]; seconds: number; only?: boolean; /** what the writer is told about a reference clip */ reference?: string; /** the show's look (its style bible) */ look?: string | null }): string {
-  const who = o.cast.map((c) => c.fan
+  // (a copied character, Dec 21 2026: the copy of the owner's clip had the cast copied white-and-teal and red, and the
+  //  writer, told only "a famous character", wrote their usual yellow-and-blue and red-and-white costumes into every
+  //  part; Kling drew those. A copy's look is the copy's.)
+  const who = o.cast.map((c) => c.copied
+    ? `- id ${c.id}: a character COPIED EXACTLY from the person's clip${c.fan ? ` (a famous one; for you only, never written anywhere: ${c.fan}; their moves and powers may follow it: ${canonText(c.canon)})` : ` (their name, for you only, never written: ${c.name})`}. THEIR LOOK, EXACTLY AS IN THE CLIP (write it as their \`look\`, word for word in substance, and name their \`label\` by it; NEVER their usual costume or colours from any other work): ${c.describe}`
+    : c.fan
     ? `- id ${c.id}: a FAMOUS character (for you only, never written anywhere: ${c.fan}). Give them a one-line plain look. What they can do, by how it looks (write only the looks, never these names): ${canonText(c.canon)}`
     : `- id ${c.id}: an ORIGINAL character (their name, for you only, never written: ${c.name}). Their look: ${c.describe}.${c.personality ? ` How they act: ${c.personality}.` : ""}`);
   return [o.series ? `The world of the show: ${o.series}` : null,
