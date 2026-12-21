@@ -39,10 +39,19 @@ export async function monidRun(deps: MonidDeps, provider: string, endpoint: stri
   if (["RUNNING", "PENDING", "QUEUED"].includes(String(j?.status))) throw new MonidError("monid_timeout");
   const http = Number(j?.providerResponse?.httpStatus ?? (j?.status === "COMPLETED" ? 200 : 0));
   if (http === 404) throw new MonidError("account_not_found");
-  if (http !== 200 || j?.status !== "COMPLETED") throw new MonidError(`monid_provider_${http || String(j?.status ?? "failed").toLowerCase()}`);
+  // the provider's own words travel with the error (Dec 21 2026: @berghustles failed 7 of 10 reads as "monid_provider_400"
+  // with no reason kept), cut short; they never hold the key
+  if (http !== 200 || j?.status !== "COMPLETED") throw new MonidError(`monid_provider_${http || String(j?.status ?? "failed").toLowerCase()}`, providerWords(j));
   return j.output;
 }
 
+/** What a failed run says about why, in under 200 characters (the provider's message, error or body). */
+export function providerWords(j: any): string {
+  const pr = j?.providerResponse ?? {}, b = pr.body ?? pr.data ?? j?.output ?? null;
+  const pick = [b?.message, b?.error?.message, b?.error, b?.detail, pr.message, j?.error?.message, j?.error, j?.message].find((x) => typeof x === "string" && x.trim());
+  const txt = pick ?? (b != null ? JSON.stringify(b) : "");
+  return String(txt).replace(/\s+/g, " ").slice(0, 200);
+}
 const num = (v: any) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
 
 /** AnyAPI's reel items as our posts. createdUtc is Unix seconds; the picture is the first media item's url. */
@@ -60,16 +69,16 @@ export function parseMonidReels(output: any): PerfPost[] {
 
 /** Up to `pages` pages of an Instagram account's reels through Monid. Pages can overlap, so a page that adds nothing ends
  *  the walk. An empty page is asked once more before it counts (as with ScrapeCreators). */
-export async function monidInstagramReels(deps: MonidDeps, handle: string, pages: number): Promise<PerfPost[]> {
+export async function monidInstagramReels(deps: MonidDeps, handle: string, pages: number, opts: { route?: string | null; use?: string } = {}): Promise<PerfPost[]> {
   const env = deps.env ?? process.env;
-  const route = env.CONTENT_MONID_ROUTE?.trim() || undefined;
+  const route = opts.route === undefined ? env.CONTENT_MONID_ROUTE?.trim() || undefined : opts.route || undefined;
   const seen = new Map<string, PerfPost>();
   let cursor: string | null = null;
   for (let i = 0; i < pages; i++) {
     const body: Record<string, unknown> = { handle: handle.replace(/^@/, ""), max_cost_usd: MONID_MAX_COST_USD, ...(route ? { route } : {}), ...(cursor ? { cursor } : {}) };
-    let out = await monidRun(deps, "anyapi", "/instagram.user_reels", body);
+    let out = await monidRun(deps, "anyapi", "/instagram.user_reels", body, opts.use);
     let got = parseMonidReels(out);
-    if (!got.length && (i > 0 || seen.size === 0)) { await (deps.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms))))(1500); out = await monidRun(deps, "anyapi", "/instagram.user_reels", body); got = parseMonidReels(out); }
+    if (!got.length && (i > 0 || seen.size === 0)) { await (deps.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms))))(1500); out = await monidRun(deps, "anyapi", "/instagram.user_reels", body, opts.use); got = parseMonidReels(out); }
     let added = 0;
     for (const p of got) if (!seen.has(p.platform_post_id)) { seen.set(p.platform_post_id, p); added++; }
     cursor = out?.data?.nextCursor ? String(out.data.nextCursor) : null;

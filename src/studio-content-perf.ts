@@ -16,7 +16,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { OVERHEAD } from "./studio-pricing.js";
 import { recordEvent } from "./studio-events.js";
-import { noteScrapeCreators } from "./vendor-alerts.js";
+import { noteScrapeCreators, ownerAlert } from "./vendor-alerts.js";
 import { MonidError, monidInstagramReels, monidTikTokIds, ttSources } from "./monid.js";
 import { parseInstagramPosts, parseTikTokPosts, parseYouTubeShorts, tiktokVideosPath, instagramReelsPath, type PerfPost } from "./studio-performance.js";
 import { accountThemes, summarizeSales, type BuyerInfo, type CreatorPayRow, type SaleRow, type SalesSummary } from "./studio-content-sales.js";
@@ -100,15 +100,41 @@ export function igSource(env: Record<string, string | undefined>): "scrapecreato
   const v = String(env.CONTENT_IG_SOURCE ?? "").trim().toLowerCase();
   return v === "monid" || v === "compare" ? (env.MONID_API_KEY ? v : "scrapecreators") : "scrapecreators";
 }
-export async function readVideos(deps: Deps, platform: Platform, handle: string, pages = 1, opts: { retryEmpty?: boolean; retryMs?: number } = {}): Promise<PerfPost[]> {
-  const h = encodeURIComponent(handle.replace(/^@/, ""));
-  if (platform === "instagram" && igSource(deps.env ?? process.env) === "monid") {
-    try { return await monidInstagramReels({ env: deps.env, fetch: deps.fetch, sleep: opts.retryMs != null ? (ms) => new Promise((r) => setTimeout(r, Math.min(ms, opts.retryMs!))) : undefined }, handle, pages); }
-    catch (e: any) {
-      if (e instanceof MonidError && e.code === "account_not_found") throw new Error("account_not_found");
-      (deps.log ?? console.log)(`[content] instagram @${handle.replace(/^@/, "")} monid failed (${String(e?.code ?? e?.message ?? e).slice(0, 80)}); read from scrapecreators`);
+export async function readVideos(deps: Deps, platform: Platform, handle: string, pages = 1, opts: { retryEmpty?: boolean; retryMs?: number; expect?: string[]; onSource?: (n: ReadNote) => void } = {}): Promise<PerfPost[]> {
+  const h = encodeURIComponent(handle.replace(/^@/, "")), bare = handle.replace(/^@/, "").toLowerCase(), env = deps.env ?? process.env, log = deps.log ?? console.log;
+  let fallback: string | null = null, mError: string | null = null, mDetail: string | null = null;
+  const t0 = Date.now();
+  if (platform === "instagram" && igSource(env) === "monid") {
+    try {
+      const got = await monidInstagramReels({ env: deps.env, fetch: deps.fetch, sleep: opts.retryMs != null ? (ms) => new Promise((r) => setTimeout(r, Math.min(ms, opts.retryMs!))) : undefined }, handle, pages);
+      // Monid's read must hold the account's newest tracked reels (the ones ScrapeCreators or Monid found before and that
+      // were not found gone since): a short or empty list never stands as a reading, ScrapeCreators reads instead
+      const ids = new Set(got.map((p) => p.platform_post_id)), gone = goneReels.get(bare) ?? new Set<string>();
+      const expect = (opts.expect ?? []).filter((id) => !gone.has(id));
+      const missing = expect.filter((id) => !ids.has(id));
+      if (!missing.length) { noteMonid(true, env, deps); opts.onSource?.({ kind: "read", source: "monid", route: env.CONTENT_MONID_ROUTE?.trim() || "default", ok: true, videos: got.length, ms: Date.now() - t0 }); return got; }
+      fallback = `monid_incomplete`; mDetail = `missing ${missing.length} of the ${expect.length} newest tracked reels (${missing.slice(0, 3).join(", ")})`;
+      log(`[content] instagram @${bare} monid read ${got.length} reels but ${mDetail}; read from scrapecreators`);
+      const sc = await readVideosSC();
+      // reels ScrapeCreators does not have either are gone (deleted or archived): never asked for again
+      const scIds = new Set(sc.map((p) => p.platform_post_id));
+      for (const id of missing) if (!scIds.has(id)) { gone.add(id); goneReels.set(bare, gone); }
+      noteMonid(false, env, deps);
+      opts.onSource?.({ kind: "read", source: "scrapecreators", ok: true, fallback, detail: mDetail, videos: sc.length, ms: Date.now() - t0 });
+      return sc;
+    } catch (e: any) {
+      if (fallback) throw e; // ScrapeCreators failed after Monid came back short: the read fails as before
+      mError = String(e?.code ?? e?.message ?? e).slice(0, 80);
+      mDetail = e instanceof MonidError && e.message && e.message !== e.code ? e.message.slice(0, 200) : null;
+      // a "not found" from Monid is checked with ScrapeCreators before the account is marked (one call, worth it)
+      fallback = e instanceof MonidError && e.code === "account_not_found" ? "monid_not_found" : "monid_failed";
+      log(`[content] instagram @${bare} monid failed (${mError}${mDetail ? `: ${mDetail.slice(0, 120)}` : ""}); read from scrapecreators`);
+      noteMonid(false, env, deps, mError, mDetail);
     }
   }
+  const finish = (posts: PerfPost[]) => { opts.onSource?.({ kind: "read", source: "scrapecreators", ok: true, fallback, error: mError, detail: mDetail, videos: posts.length, ms: Date.now() - t0 }); return posts; };
+  return finish(await readVideosSC());
+  async function readVideosSC(): Promise<PerfPost[]> {
   const page = async (cursor: string | null): Promise<{ posts: PerfPost[]; next: string | null }> => {
     if (platform === "tiktok") {
       const r = await scGet(deps, tiktokVideosPath(h, cursor));
@@ -137,6 +163,28 @@ export async function readVideos(deps: Deps, platform: Platform, handle: string,
     await new Promise((r) => setTimeout(r, 250));
   }
   return posts;
+  }
+}
+/** Reels a short Monid read missed that ScrapeCreators did not have either (deleted or archived), by handle. */
+const goneReels = new Map<string, Set<string>>();
+export const resetGoneReels = () => goneReels.clear();
+/** The last 6 hours of Instagram reads in Monid mode (true = Monid's read stood), for the fallback alert. */
+let monidReads: Array<[number, boolean]> = [];
+export const resetMonidReads = () => { monidReads = []; };
+/** After each Monid-mode read: the owner hears when the wallet is empty (every 6 hours) and when ScrapeCreators had to read
+ *  for 30 % or more of 6+ reads in the last 6 hours (every 12 hours). The reads go on either way. */
+function noteMonid(ok: boolean, env: Record<string, string | undefined>, deps: Deps, error?: string | null, detail?: string | null): void {
+  const now = deps.now?.() ?? Date.now();
+  monidReads = monidReads.filter(([t]) => now - t < 6 * HOUR);
+  monidReads.push([now, ok]);
+  const mail = { env, log: deps.log, fetch: deps.fetch, now: () => now } as any;
+  if (error && (/402/.test(error) || /balance|insufficient|credit|fund|wallet/i.test(`${error} ${detail ?? ""}`))) {
+    void ownerAlert("monid_wallet", "Monid wallet is empty: Instagram reads went back to ScrapeCreators", `Monid refused a read (${error}${detail ? `: ${detail}` : ""}). Every Instagram read now falls back to ScrapeCreators (about 3.5x the cost) until the wallet is topped up at app.monid.ai. Nothing is lost.`, 6 * HOUR, mail);
+  }
+  const fell = monidReads.filter(([, x]) => !x).length;
+  if (monidReads.length >= 6 && fell / monidReads.length >= 0.3) {
+    void ownerAlert("monid_fallbacks", `Monid fell back to ScrapeCreators on ${fell} of ${monidReads.length} Instagram reads (6 h)`, `In the last 6 hours ScrapeCreators had to read ${fell} of ${monidReads.length} Instagram accounts because Monid failed or came back short. The data is complete (ScrapeCreators read them), but the saving is gone while this lasts. The reasons are in content_reads (fallback, error, detail).`, 12 * HOUR, mail);
+  }
 }
 /** Followers, the display name and the avatar. A failure here never fails the pull: the videos matter more. */
 export async function readProfile(deps: Deps, platform: Platform, handle: string): Promise<{ followers: number | null; display_name: string | null; avatar_url: string | null } | null> {
@@ -176,21 +224,76 @@ export function isDue(a: Pick<AccountRow, "enabled" | "last_pulled_at" | "latest
   return now - Date.parse(a.last_pulled_at) >= (hot ? HOT_INTERVAL_MS : QUIET_INTERVAL_MS);
 }
 
-/** Side by side (CONTENT_IG_SOURCE=compare): what Monid reads for the same full read, logged, never stored. */
-export async function compareMonid(deps: Deps, handle: string, sc: PerfPost[], log: (s: string) => void): Promise<string | null> {
-  try {
-    const m = await monidInstagramReels({ env: deps.env, fetch: deps.fetch, sleep: deps.retryMs != null ? async () => {} : undefined }, handle, DEEP_PAGES);
-    const a = new Map(sc.map((p) => [p.platform_post_id, p])), b = new Map(m.map((p) => [p.platform_post_id, p]));
-    const both = [...a.keys()].filter((k) => b.has(k));
-    const close = both.filter((k) => { const x = a.get(k)!.views ?? 0, y = b.get(k)!.views ?? 0; return Math.abs(x - y) <= Math.max(20, 0.05 * Math.max(x, y)); }).length;
-    const line = `[content] compare instagram @${handle.replace(/^@/, "")}: scrapecreators ${a.size}, monid ${b.size} (monid only ${[...b.keys()].filter((k) => !a.has(k)).length}, scrapecreators only ${[...a.keys()].filter((k) => !b.has(k)).length}); views within 5% on ${close} of ${both.length}`;
-    log(line);
-    return line;
-  } catch (e: any) {
-    const line = `[content] compare instagram @${handle.replace(/^@/, "")}: monid failed (${String(e?.code ?? e?.message ?? e).slice(0, 80)})`;
-    log(line);
-    return line;
+/** Field by field: how a Monid read agrees with ScrapeCreators' read of the same account (Dec 21 2026). Views alone are not
+ *  enough before a switch: the Creators view pairs an Instagram post with its TikTok by length (0.15 s), sales match words
+ *  in captions, days come from the post time, a new video's picture is kept from its thumbnail, and the spike flags read
+ *  likes and comments. */
+export type ReaderAgreement = {
+  sc: number; monid: number; both: number; monid_only: number; sc_only: number;
+  views: number; likes: number; comments: number; caption: number; posted: number; duration: number; duration_monid_whole: number;
+  thumb_sc: number; thumb_monid: number; shares_monid: number; saves_monid: number; shares_sc: number; saves_sc: number;
+  /** up to 3 reels where a field disagreed, for a look */
+  examples: Array<{ id: string; field: string; sc: any; monid: any }>;
+};
+const within = (x: number | null | undefined, y: number | null | undefined, abs: number, rel: number) => x == null || y == null ? x == null && y == null : Math.abs(x - y) <= Math.max(abs, rel * Math.max(Math.abs(x), Math.abs(y)));
+const capKey = (c: string | null | undefined) => String(c ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
+export function agreement(sc: PerfPost[], m: PerfPost[]): ReaderAgreement {
+  const a = new Map(sc.map((p) => [p.platform_post_id, p])), b = new Map(m.map((p) => [p.platform_post_id, p]));
+  const both = [...a.keys()].filter((k) => b.has(k));
+  const out: ReaderAgreement = { sc: a.size, monid: b.size, both: both.length, monid_only: [...b.keys()].filter((k) => !a.has(k)).length, sc_only: [...a.keys()].filter((k) => !b.has(k)).length,
+    views: 0, likes: 0, comments: 0, caption: 0, posted: 0, duration: 0, duration_monid_whole: 0, thumb_sc: 0, thumb_monid: 0, shares_monid: 0, saves_monid: 0, shares_sc: 0, saves_sc: 0, examples: [] };
+  const miss = (id: string, field: string, x: any, y: any) => { if (out.examples.length < 3) out.examples.push({ id, field, sc: x, monid: y }); };
+  for (const k of both) {
+    const x = a.get(k)!, y = b.get(k)!;
+    // counts read seconds apart drift a little: 5 % (at least 20 views, 3 likes, 2 comments)
+    if (within(x.views, y.views, 20, 0.05)) out.views++; else miss(k, "views", x.views, y.views);
+    if (within(x.likes, y.likes, 3, 0.05)) out.likes++; else miss(k, "likes", x.likes, y.likes);
+    if (within(x.comments, y.comments, 2, 0.05)) out.comments++; else miss(k, "comments", x.comments, y.comments);
+    if (capKey(x.caption) === capKey(y.caption)) out.caption++; else miss(k, "caption", capKey(x.caption).slice(0, 40), capKey(y.caption).slice(0, 40));
+    const tx = x.published_at ? Date.parse(x.published_at) : null, ty = y.published_at ? Date.parse(y.published_at) : null;
+    if (tx != null && ty != null ? Math.abs(tx - ty) <= 60_000 : tx == null && ty == null) out.posted++; else miss(k, "posted", x.published_at, y.published_at);
+    if (within(x.duration_s, y.duration_s, 0.05, 0)) out.duration++; else miss(k, "duration", x.duration_s, y.duration_s);
+    if (y.duration_s != null && Number.isInteger(y.duration_s)) out.duration_monid_whole++;
+    if (x.thumb_url) out.thumb_sc++;
+    if (y.thumb_url) out.thumb_monid++;
+    if (x.shares != null) out.shares_sc++;
+    if (y.shares != null) out.shares_monid++;
+    if (x.saves != null) out.saves_sc++;
+    if (y.saves != null) out.saves_monid++;
   }
+  return out;
+}
+/** The Monid routes to read side by side (CONTENT_MONID_COMPARE_ROUTES, e.g. "default,kiwi"; "default" is AnyAPI's own
+ *  choice, quokka today). Unset: the default route only. */
+export const compareRoutes = (env: Record<string, string | undefined>): Array<string | null> => {
+  const xs = String(env.CONTENT_MONID_COMPARE_ROUTES ?? "").split(",").map((s) => s.trim().toLowerCase()).filter((s) => /^[a-z0-9_-]{1,20}$/.test(s));
+  return xs.length ? [...new Set(xs)].map((r) => (r === "default" ? null : r)) : [null];
+};
+/** Side by side (CONTENT_IG_SOURCE=compare): what Monid reads for the same full read, on each route asked, compared field by
+ *  field with ScrapeCreators' read; logged and kept as an event (kind content_compare), never stored as readings. */
+export type ReadNote = { kind: "read" | "compare"; source: "scrapecreators" | "monid"; route?: string | null; ok: boolean; fallback?: string | null; error?: string | null; detail?: string | null; videos?: number | null; ms?: number; stats?: any };
+export async function compareMonid(deps: Deps, handle: string, sc: PerfPost[], log: (s: string) => void, note: (n: ReadNote) => void = () => {}): Promise<string | null> {
+  const h = handle.replace(/^@/, ""), env = deps.env ?? process.env;
+  let last: string | null = null;
+  for (const route of compareRoutes(env)) {
+    const tag = route ?? "default", t0 = Date.now();
+    try {
+      const m = await monidInstagramReels({ env: deps.env, fetch: deps.fetch, sleep: deps.retryMs != null ? async () => {} : undefined }, handle, DEEP_PAGES, { route, use: "content_compare" });
+      const g = agreement(sc, m);
+      const line = `[content] compare instagram @${h}${route ? ` (${route})` : ""}: scrapecreators ${g.sc}, monid ${g.monid} (monid only ${g.monid_only}, scrapecreators only ${g.sc_only}); views within 5% on ${g.views} of ${g.both}`
+        + `; likes ${g.likes}, comments ${g.comments}, caption ${g.caption}, posted ${g.posted}, length ${g.duration} of ${g.both}; pictures sc ${g.thumb_sc} monid ${g.thumb_monid}; saves monid ${g.saves_monid} sc ${g.saves_sc}, shares monid ${g.shares_monid} sc ${g.shares_sc}`;
+      log(line);
+      note({ kind: "compare", source: "monid", route: tag, ok: true, videos: g.monid, ms: Date.now() - t0, stats: g });
+      last = line;
+    } catch (e: any) {
+      const words = e instanceof MonidError && e.message && e.message !== e.code ? `: ${e.message.slice(0, 160)}` : "";
+      const line = `[content] compare instagram @${h}${route ? ` (${route})` : ""}: monid failed (${String(e?.code ?? e?.message ?? e).slice(0, 80)}${words})`;
+      log(line);
+      note({ kind: "compare", source: "monid", route: tag, ok: false, ms: Date.now() - t0, error: String(e?.code ?? e?.message ?? e).slice(0, 80), detail: words.slice(2) || null });
+      last = line;
+    }
+  }
+  return last;
 }
 
 /** TikTok side by side (CONTENT_TT_COMPARE=anyapi,litescrape): what each Monid source finds next to ScrapeCreators' full
@@ -227,12 +330,16 @@ export async function pullContent(sb: SupabaseClient, deps: Deps = {}, opts: { f
   for (const a of due) {
     try {
       const deep = !a.last_deep_at || now - Date.parse(a.last_deep_at) >= DEEP_INTERVAL_MS;
-      const posts = await readVideos(deps, a.platform, a.handle, deep ? DEEP_PAGES : HOT_PAGES, { retryEmpty: !!a.latest_posted_at, retryMs: deps.retryMs });
-      if (deep && a.platform === "instagram" && igSource(deps.env ?? process.env) === "compare") await compareMonid(deps, a.handle, posts, log);
+      const have = await sb.from("content_videos").select("id,platform_post_id,views,likes,comments,shares,saves,thumb_key,posted_at,caption,duration_s,hidden").eq("account_id", a.id);
+      if (have.error) throw have.error;
+      // the reels any read of this account must hold: its 5 newest tracked ones (a Monid read without them is not used)
+      const expect = ((have.data ?? []) as any[]).filter((v) => v.posted_at && !v.hidden).sort((x, y) => String(y.posted_at).localeCompare(String(x.posted_at))).slice(0, 5).map((v) => String(v.platform_post_id));
+      // every read is written down: which reader answered, any fallback and why (content_reads; never fails the read)
+      const record = (n: ReadNote) => { void Promise.resolve(sb.from("content_reads").insert({ at: new Date(now).toISOString(), account_id: a.id, platform: a.platform, handle: a.handle, deep, kind: n.kind, source: n.source, route: n.route ?? null, ok: n.ok, fallback: n.fallback ?? null, error: n.error ?? null, detail: n.detail ?? null, videos: n.videos ?? null, ms: n.ms ?? null, stats: n.stats ?? null })).then((r: any) => { if (r?.error && !/content_reads/.test(String(r.error.message))) log(`[content] reads log: ${String(r.error.message).slice(0, 120)}`); }).catch(() => undefined); };
+      const posts = await readVideos(deps, a.platform, a.handle, deep ? DEEP_PAGES : HOT_PAGES, { retryEmpty: !!a.latest_posted_at, retryMs: deps.retryMs, expect: a.platform === "instagram" ? expect : undefined, onSource: record });
+      if (deep && a.platform === "instagram" && igSource(deps.env ?? process.env) === "compare") await compareMonid(deps, a.handle, posts, log, record);
       if (deep && a.platform === "tiktok" && ttSources(deps.env ?? process.env).length) await compareTikTok(deps, a.handle, posts, log);
       const tracking = a.tracking_since ?? new Date(now).toISOString();
-      const have = await sb.from("content_videos").select("id,platform_post_id,views,likes,comments,shares,saves,thumb_key,posted_at,caption,duration_s").eq("account_id", a.id);
-      if (have.error) throw have.error;
       const byId = new Map(((have.data ?? []) as any[]).map((v) => [v.platform_post_id, v]));
       const uniq = [...new Map(posts.map((p) => [p.platform_post_id, p])).values()];
       let latestPosted = a.latest_posted_at ? Date.parse(a.latest_posted_at) : 0;
