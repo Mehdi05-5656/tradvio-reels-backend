@@ -243,7 +243,11 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
   };
   const fail = (res: any, e: any, where: string) => {
     if (e instanceof ShortsError) return res.status(e.status).json({ error: e.code, detail: e.message });
-    log(`[anime] ${where} ${String(e?.message ?? e).slice(0, 200)}`); res.status(500).json({ error: "internal_error", detail: "That did not work just now. Try again in a moment." });
+    log(`[anime] ${where} ${String(e?.message ?? e).slice(0, 200)}`);
+    // (Dec 21 2026: every Action only film failed to save on a database check, and the person saw only "That did not
+    // work just now"): said plainly as ours, and kept in studio_failures so the owner is emailed (failure-watch.ts)
+    void Promise.resolve(sbFn().from("studio_failures").insert({ kind: "failed", code: "anime_route_error", tool: "anime", stage: where, user_id: res?.req?.auth?.user_id ?? null, detail: `${where}: ${String(e?.message ?? e).slice(0, 600)}` })).catch(() => undefined);
+    res.status(500).json({ error: "internal_error", detail: "It stopped on our side, and we have been told. Nothing was charged. Try again in a few minutes." });
   };
   const d = (): ShortsDeps => ({ ...deps, env, log });
   const voiceDeps = (show: Show) => ({ ...d(), voiceWriter: animeVoiceWriter(animeGenre(seriesOf(show)?.genre) ?? ANIME_GENRES[0]) });

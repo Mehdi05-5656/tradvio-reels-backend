@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS public.studio_episodes (
   number integer NOT NULL CHECK (number >= 1),
   title text NOT NULL DEFAULT '' CHECK (char_length(title) <= 120),
   logline text NOT NULL DEFAULT '' CHECK (char_length(logline) <= 600),
-  mode text NOT NULL CHECK (mode IN ('narrated', 'acted')),
+  mode text NOT NULL CHECK (mode IN ('narrated', 'acted', 'action')), -- 'action' added 2026_12_21_anime_action_mode.sql
   -- an episode (16:9, 3/5/10 minutes) or a short (9:16, 15/30/60 seconds), added Dec 16 2026 (docs/anime/BUILD.md)
   kind text NOT NULL DEFAULT 'episode' CHECK (kind IN ('episode', 'short')),
   minutes integer CHECK (minutes IN (3, 5, 10)),
