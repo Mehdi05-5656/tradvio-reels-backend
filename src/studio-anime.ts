@@ -210,13 +210,15 @@ export function animeShortCredits(mode: AnimeMode, tier: AnimeTier, seconds: num
  *  the engine's own sound. Credits at the 50 % floor. */
 // (writing $0.30 -> $0.45, owner Dec 21 2026 "that's fine", before opening to everyone: the seam checks and the cover
 //  pick, about $0.05 a film, and the free planning (the writer's rewrite, a clip read) had put 60 s films at 50.0 %)
-export const SCREENPLAY_RATES = { draft: 0.049, upscale: 0.01, finalize: 0.197, writing: 0.45 };
-export function screenplayUsd(tier: AnimeTier, seconds: number): number {
+// (look: a film with a look, a show's preset or own look or a clip it follows, has its first frame painted in that look
+//  on Nano Banana Pro, $0.15; owner, Dec 21 2026: "only films with a look". Clip one-offs had not counted it since Dec 20.)
+export const SCREENPLAY_RATES = { draft: 0.049, upscale: 0.01, finalize: 0.197, writing: 0.45, look: 0.15 };
+export function screenplayUsd(tier: AnimeTier, seconds: number, look = false): number {
   const r = SCREENPLAY_RATES;
-  return Number(seconds) * (r.draft + (tier === "best" ? r.finalize : r.upscale)) + r.writing;
+  return Number(seconds) * (r.draft + (tier === "best" ? r.finalize : r.upscale)) + r.writing + (look ? r.look : 0);
 }
-export function screenplayCredits(tier: AnimeTier, seconds: number, floor: number): number {
-  return creditsForCost(screenplayUsd(tier, seconds), floor, 0.5);
+export function screenplayCredits(tier: AnimeTier, seconds: number, floor: number, look = false): number {
+  return creditsForCost(screenplayUsd(tier, seconds, look), floor, 0.5);
 }
 
 // ---------------------------------------------------------------------------------------------------

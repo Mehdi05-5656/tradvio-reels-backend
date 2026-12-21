@@ -184,14 +184,15 @@ const TIERS: AnimeTier[] = ["standard", "best"];
  *  person's plan allows (memory inform-dont-block: shown to everyone, never hidden). One row per shape, length, mode and
  *  tier. A wide film of 3 or 5 minutes is an episode (Creator or Studio); every other length is a short. */
 export function animePrices(plan: PlanId | null, floor: number) {
-  const out: Array<{ shape: AnimeShape; aspect: "16:9" | "9:16"; kind: "short" | "episode"; seconds: number; minutes: number | null; mode: AnimeMode; tier: AnimeTier; credits: number; ok: boolean; needs?: PlanId; why?: string }> = [];
+  // (look_credits: the same film with a look, its first frame painted in it: a show's look or a clip it follows)
+  const out: Array<{ shape: AnimeShape; aspect: "16:9" | "9:16"; kind: "short" | "episode"; seconds: number; minutes: number | null; mode: AnimeMode; tier: AnimeTier; credits: number; look_credits: number; ok: boolean; needs?: PlanId; why?: string }> = [];
   const lengths: Array<{ shape: AnimeShape; kind: "short" | "episode"; seconds: number; minutes: number | null }> = [
     ...ANIME_FORMATS.tall.seconds.map((x) => ({ shape: "tall" as const, kind: "short" as const, seconds: x, minutes: null })),
     ...ANIME_FORMATS.wide.seconds.map((x) => ({ shape: "wide" as const, kind: "short" as const, seconds: x, minutes: null })),
     ...ANIME_FORMATS.wide.minutes.map((x) => ({ shape: "wide" as const, kind: "episode" as const, seconds: x * 60, minutes: x }))];
   for (const l of lengths) for (const mode of ANIME_MODES) for (const tier of TIERS) {
     const a = l.kind === "episode" ? animeEpisodeAllowed(plan, mode, Number(l.minutes)) : plan ? { ok: true as const } : { ok: false as const, needs: "starter" as PlanId, why: "Making films needs a plan." };
-    out.push({ ...l, aspect: shapeAspect(l.shape), mode, tier, credits: screenplayCredits(tier, l.seconds, floor), ok: a.ok, ...("needs" in a ? { needs: a.needs, why: a.why } : {}) });
+    out.push({ ...l, aspect: shapeAspect(l.shape), mode, tier, credits: screenplayCredits(tier, l.seconds, floor), look_credits: screenplayCredits(tier, l.seconds, floor, true), ok: a.ok, ...("needs" in a ? { needs: a.needs, why: a.why } : {}) });
   }
   return out;
 }

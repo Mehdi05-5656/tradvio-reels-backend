@@ -332,7 +332,7 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
     screenplay: sp, ...(script ? { script } : {}), ...(refs.ids.length ? { ref_ids: refs.ids, ref_use: follow ? "follow" as const : "look" as const } : {}) };
   (d.log ?? console.log)(`[anime] screenplay ${JSON.stringify({ kind, shape, seconds: total, mode, language, beats: sp.beats.length, cast: sp.cast.length, script: !!script, oneoff, ...(read ? { reference: follow ? "follow" : "look", ref_shots: read.shots.length } : {}) })}`);
   const row = { user_id: u, show_id: show.id, number, title: outline.title, logline: outline.logline, mode, minutes, tier, outline, state: "outline", kind, seconds: total, aspect: shapeAspect(shape), language,
-    credits_quoted: screenplayCredits(tier, total, floor) };
+    credits_quoted: screenplayCredits(tier, total, floor, refs.ids.length > 0 || !!s?.style) };
   const ins = await sb.from("studio_episodes").insert(row).select("*").maybeSingle();
   if (ins.error || !ins.data) throw ins.error ?? new Error("episode not kept");
   return ins.data as EpisodeRow;

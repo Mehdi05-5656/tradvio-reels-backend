@@ -162,9 +162,10 @@ export async function quoteAnimeEpisode(sb: SupabaseClient, u: string, raw: any,
   if (fans.length && raw?.fan_ok !== true) throw new ShortsError("fan_notice", fans.join(", "), 409);
   // a film with named characters is made on their engines (worker/anime-fan.ts) and priced on the dearest of them
   // (a SEKAI v3 screenplay film is priced on its own method: Kling drafts from words, then the 1080p step)
-  const sp = !!ep.outline?.screenplay, floor = creditValueFloor(plans);
-  const credits = sp ? screenplayCredits(ep.tier, input.seconds, floor) : filmCredits(kind, ep.mode, ep.tier, ep.minutes, ep.seconds ?? null, floor, fans.length > 0);
-  const usd = Math.round((sp ? screenplayUsd(ep.tier, input.seconds) : animeMinuteUsd(ep.mode, ep.tier, undefined, fans.length ? ANIME_FAN_RATES : ANIME_RATES) * (input.seconds / 60)) * 100) / 100;
+  // (a film with a look: its frames go with it, and its first frame is painted in them: priced in)
+  const sp = !!ep.outline?.screenplay, floor = creditValueFloor(plans), look = !!((input as any).style_ref_keys?.length || (input as any).style_ref_urls?.length);
+  const credits = sp ? screenplayCredits(ep.tier, input.seconds, floor, look) : filmCredits(kind, ep.mode, ep.tier, ep.minutes, ep.seconds ?? null, floor, fans.length > 0);
+  const usd = Math.round((sp ? screenplayUsd(ep.tier, input.seconds, look) : animeMinuteUsd(ep.mode, ep.tier, undefined, fans.length ? ANIME_FAN_RATES : ANIME_RATES) * (input.seconds / 60)) * 100) / 100;
   // an episode's number counts episodes only (a show's shorts are numbered apart; studio_episodes.number spans both)
   const rows = ((await sb.from("studio_episodes").select("number,kind").eq("show_id", show.id).eq("user_id", u).neq("state", "removed")).data ?? []) as any[];
   const nth = rows.filter((r) => (r.kind ?? "episode") === kind && Number(r.number) <= ep.number).length || 1;

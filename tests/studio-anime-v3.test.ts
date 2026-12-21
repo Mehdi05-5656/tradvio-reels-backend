@@ -89,7 +89,7 @@ test("writer: a wide 90 s short in the action mode; the screenplay is kept with 
   assert.match(calls[0].messages[0].content, /HOOK in the first 2 seconds/); assert.match(calls[0].messages[0].content, /TURN every 10 to 15 seconds/); assert.match(calls[0].messages[0].content, /ONE SILENT BEAT/); assert.match(calls[0].messages[0].content, /PAYOFF at the end/);
   assert.match(calls[0].messages[0].content, /FAMOUS character: ONE short line of plain look only/);
   const row = inserted[0], sp: Screenplay = row.outline.screenplay;
-  assert.deepEqual([row.kind, row.aspect, row.seconds, row.minutes, row.mode, row.language, row.outline.scenes.length, row.outline.seconds, ep.credits_quoted], ["short", "16:9", 90, null, "action", "en", 0, 90, 716]);
+  assert.deepEqual([row.kind, row.aspect, row.seconds, row.minutes, row.mode, row.language, row.outline.scenes.length, row.outline.seconds, ep.credits_quoted], ["short", "16:9", 90, null, "action", "en", 0, 90, screenplayCredits("standard", 90, FLOOR, true)], "the show has a look: its first frame is priced in");
   assert.equal(sp.v, 1); assert.equal(sp.beats.length, 30); assert.equal(sp.beats[0].from, 0); assert.equal(sp.beats.at(-1)!.to, 90);
   assert.ok(sp.beats.every((b) => !b.line), "an action film has no words");
   assert.match(sp.sound, /Sound design only/); assert.match(sp.art, /^STYLE: hand-drawn shonen sakuga\. /); assert.ok(sp.art.endsWith(LOOK_CRAFT), "a show's look leads: the look-led craft, never the house line and shading after it"); assert.ok(!sp.art.includes(SCREENPLAY_CRAFT));
@@ -205,8 +205,8 @@ test("order: the worker gets the screenplay, shape, seconds, mode, language, tie
   assert.deepEqual(a.cast.map((c: any) => [c.id, c.label, c.sheet_key]), [["m1", "the white-haired courier", "u1/sora.png"], ["m2", "the spiky-haired brawler", "u1/naruto.png"]]);
   assert.deepEqual([a.scenes, a.places], [[], []]);
   const q = await quoteAnimeEpisode(orderDb(show, ep), "u1", { show_id: SHOW, episode_id: EP, fan_ok: true }, PLANS as any, { admin: true, env: ENV, plan: "creator" });
-  assert.equal(q.credits, screenplayCredits("best", 60, creditValueFloor(PLANS as any)));
-  assert.equal(q.options.usd, 15.21); assert.match(q.summary, /a 60 s wide short · English · 1080p best/);
+  assert.equal(q.credits, screenplayCredits("best", 60, creditValueFloor(PLANS as any), true), "a film that follows a clip pays for its painted first frame");
+  assert.equal(q.options.usd, 15.36, "15.21 + 0.15: its first frame painted in the clip's look"); assert.match(q.summary, /a 60 s wide short · English · 1080p best/);
   await assert.rejects(quoteAnimeEpisode(orderDb(show, ep), "u1", { show_id: SHOW, episode_id: EP }, PLANS as any, { admin: true, env: ENV, plan: "creator" }), /Naruto/, "the heads-up for a famous character still comes first");
 });
 
@@ -400,7 +400,7 @@ test("a length of one's own: whole seconds in the shape's range, priced per seco
   const { sb, inserted } = writerDb();
   const { d } = writer([SP(45)]);
   const ep = await writeEpisode(sb, d, "u1", mkShow(), "starter", { kind: "short", aspect: "16:9", seconds: 45 }, FLOOR);
-  assert.deepEqual([inserted[0].seconds, ep.credits_quoted], [45, screenplayCredits("standard", 45, FLOOR)]);
+  assert.deepEqual([inserted[0].seconds, ep.credits_quoted], [45, screenplayCredits("standard", 45, FLOOR, true)]);
   for (const s of [10, 17, 45, 61, 119, 300]) for (const t of ["standard", "best"] as const) assert.ok(screenplayCredits(t, s, FLOOR) * FLOOR * 0.5 >= screenplayUsd(t, s) - 1e-9, `${s} s ${t}: at least 50 % at the floor`);
   const c: any = animeConfig("starter" as any, FLOOR);
   assert.deepEqual([c.custom.tall, c.custom.wide, c.custom.plan_over, c.custom.margin, c.custom.floor], [ANIME_CUSTOM.tall, ANIME_CUSTOM.wide, 90, 0.5, FLOOR]);
@@ -429,4 +429,16 @@ test("writer: told the show's look and to describe people, places and colours in
   assert.match(ask, /Use only colours the look uses/);
   assert.doesNotMatch(screenplayAsk({ cast: [], note: "a chase", seconds: 30 }), /THE LOOK/, "no look: nothing added");
   assert.doesNotMatch(screenplayAsk({ cast: [], note: "a chase", seconds: 30, look, reference: "THE REFERENCE CLIP: ..." }), /THE LOOK every frame/, "a reference clip's words, not the show's look");
+});
+
+test("price: a film with a look pays for its first frame painted in it ($0.15), at the same 50 % floor; one without does not", async () => {
+  const { screenplayUsd, screenplayCredits, SCREENPLAY_RATES } = await import("../src/studio-anime.js");
+  assert.equal(SCREENPLAY_RATES.look, 0.15);
+  assert.equal(Math.round((screenplayUsd("standard", 30, true) - screenplayUsd("standard", 30)) * 100) / 100, 0.15);
+  const floor = 0.01609;
+  for (const s of [10, 30, 60, 90]) for (const t of ["standard", "best"] as const) {
+    const c = screenplayCredits(t, s, floor, true), usd = screenplayUsd(t, s, true);
+    assert.ok(c > screenplayCredits(t, s, floor), `${t} ${s} s: dearer with a look`);
+    assert.ok(1 - usd / (c * floor) >= 0.5 - 1e-9, `${t} ${s} s: at least 50 % margin with a look`);
+  }
 });
