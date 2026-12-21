@@ -32,6 +32,9 @@ const longDate = (d: string | number | Date) => new Date(d).toLocaleDateString("
 const copiesOf = (job: any) => (Array.isArray(job.outputs) && job.outputs.length ? job.outputs.length : Number(job.options?.copies) || 0);
 export function jobNoun(job: any): string {
   const o = job.options ?? {}, count = copiesOf(job);
+  // anime films run as kage_motion jobs (Dec 21 2026: they were called "result")
+  if (o.anime_episode) return "anime film";
+  if (o.cartoon_cast) return o.cartoon_cast.copy ? "character copy" : "character drawing";
   switch (job.tool) {
     case "blueprint": return `${count || ""} Blueprint ${count === 1 ? "copy" : "copies"}`.trim();
     case "blueprint_plus": return `${count || ""} Blueprint+ ${count === 1 ? "copy" : "copies"}`.trim();
@@ -42,7 +45,7 @@ export function jobNoun(job: any): string {
     case "character": return "character";
     case "captions": { const m = Number(job.progress?.made_count ?? (Array.isArray(job.options?.items) ? job.options.items.length : 1)); return m === 1 ? "captioned video" : `${m} captioned videos`; }
     case "clips": { const m = Number(job.progress?.made_count ?? job.progress?.done ?? 0); return `${m || ""} ${m === 1 ? "clip" : "clips"}`.trim(); }
-    case "instrument": return o.anime_episode ? "anime film" : o.cartoon_cast ? (o.cartoon_cast.copy ? "character copy" : "character drawing") : o.output === "image" ? "image" : o.output === "audio" ? "audio" : "video";
+    case "instrument": return o.output === "image" ? "image" : o.output === "audio" ? "audio" : "video";
     default: return "result";
   }
 }

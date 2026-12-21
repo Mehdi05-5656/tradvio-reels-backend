@@ -226,7 +226,9 @@ export async function filmsOf(sb: SupabaseClient, u: string, show: Show) {
         // (a film engine that refused someone else's character: the page offers inspired versions of the named ones)
         error: job.status === "failed" ? (job.error_code === "anime_engine_refused" ? "The film engine refused a character that belongs to someone else. Nothing was charged." : "It could not be made. Nothing was charged.") : null,
         ...(job.status === "failed" && job.error_code === "anime_engine_refused" ? { refused: show.cast.filter((m) => m.fan).map((m) => ({ id: m.id, name: m.name, fan: m.fan })) } : {}) } : null,
-      film: film ? { url: await sign(film.key), poster: await sign(film.poster_key), seconds: film.duration ?? null, width: film.width ?? null, height: film.height ?? null } : null,
+      film: film ? { url: await sign(film.key), poster: await sign(film.poster_key), seconds: film.duration ?? null, width: film.width ?? null, height: film.height ?? null,
+        // what it was made without or made a lesser way (the worker's left_out; owner, Dec 21 2026: "never silently done")
+        left_out: Array.isArray(film.left_out) ? film.left_out.map((x: unknown) => String(x).slice(0, 120)).slice(0, 6) : [] } : null,
       subtitles: subs ? await sign(subs.key) : null };
   }));
 }

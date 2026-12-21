@@ -179,7 +179,11 @@ test("films: state read from the job; the film's address when made; a failed fil
   const ok = db({ episode: row({ state: "making" }), jobs });
   const [f] = await filmsOf(ok.sb, "u1", show);
   assert.equal(f.state, "ready");
-  assert.deepEqual(f.film, { url: "https://s/f/ep.mp4", poster: "https://s/f/ep.jpg", seconds: 15, width: 1080, height: 1920 });
+  assert.deepEqual(f.film, { url: "https://s/f/ep.mp4", poster: "https://s/f/ep.jpg", seconds: 15, width: 1080, height: 1920, left_out: [] });
+  // what a film was made without is said on its page (owner, Dec 21 2026: "never silently done")
+  const lessJobs = [{ ...jobs[0], outputs: [{ ...jobs[0].outputs[0], left_out: ["its music track", "burned-in subtitles"] }, ...jobs[0].outputs.slice(1)] }];
+  const [lf] = await filmsOf(db({ episode: row({ state: "making" }), jobs: lessJobs }).sb, "u1", show);
+  assert.deepEqual(lf.film?.left_out, ["its music track", "burned-in subtitles"]);
   assert.equal(f.subtitles, "https://s/f/ep.srt");
   assert.ok(ok.updates.some((x) => x.t === "studio_episodes" && x.v.state === "ready" && x.v.credits_charged === 203), "the row is brought up to date");
   const running = db({ episode: row(), jobs: [{ ...jobs[0], status: "running", progress: { note: "Filming 3 of 5" }, outputs: [] }] });

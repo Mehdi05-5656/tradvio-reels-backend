@@ -180,7 +180,7 @@ test("a remake on us gets its own email: made again on us, no 'you started', no 
 
 test("notices: a failed anime film or drawing is named and says why (owner, Dec 21 2026: never fail without the person knowing)", async () => {
   const { jobsNotice, failedWhy, jobNoun } = await import("../src/studio-notices.js");
-  const film = { id: "f", tool: "instrument", status: "failed", error_code: "anime_engine_refused", credits_reserved: 400, options: { anime_episode: { show_id: "s", episode_id: "e" } } };
+  const film = { id: "f", tool: "kage_motion", status: "failed", error_code: "anime_engine_refused", credits_reserved: 400, options: { anime_episode: { show_id: "s", episode_id: "e" } } };
   assert.equal(jobNoun(film), "anime film");
   const m = jobsNotice([film], { DASHBOARD_URL: "https://app.clone8.io" });
   assert.equal(m.subject, "Your anime film did not finish");
@@ -189,5 +189,5 @@ test("notices: a failed anime film or drawing is named and says why (owner, Dec 
   assert.equal(jobNoun(copy), "character copy"); assert.match(String(failedWhy(copy)), /refused this character/);
   assert.equal(failedWhy({ options: { output: "video" } }), null, "other tools keep their own words");
   const { message } = await import("../src/studio-push.js");
-  assert.deepEqual(message({ tool: "instrument", status: "failed", options: film.options }), { title: "Your anime film did not finish", body: "Your credits came back. Tap to see why." });
+  assert.deepEqual(message({ tool: "kage_motion", status: "failed", options: film.options }), { title: "Your anime film did not finish", body: "Your credits came back. Tap to see why." });
 });
