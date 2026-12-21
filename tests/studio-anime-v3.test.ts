@@ -340,7 +340,8 @@ test("craft: a still opening, too many places and a non-flyer in the sky are cau
   assert.match(sys, /PLACES: [\s\S]*uses 3 places at most and stays in each for at least 8 seconds\. A move to another place is its OWN beat/);
   assert.match(sys, /WHO CAN FLY: a character whose `flies` is false is never in the air for more than one leap or fall/);
   assert.match(sys, /`places`: the film's places, 3 at most/); assert.match(sys, /`world`: [^\n]*The places themselves go in `places`/);
-  assert.match(SCREENPLAY_WRITER({ seconds: 60, shape: "wide" as any, mode: "action", language: "en", genre: "x", follow: true }), /THE OPENING, PLACES and WHO CAN FLY still hold: a still opening in the clip is cut to 1\.5 s at most/);
+  assert.match(SCREENPLAY_WRITER({ seconds: 60, shape: "wide" as any, mode: "action", language: "en", genre: "x", follow: true }), /THE OPENING, PLACES and WHO CAN FLY still hold: a still opening or a long build-up in the clip is cut so the first blow lands within 3 s/);
+  assert.match(sys, /For a FAMOUS character: ONE short line of plain look only \(skin, hair and outfit with their colours exactly as the person describes them/);
   const sch: any = screenplaySchema(false);
   assert.ok(sch.required.includes("places") && sch.properties.cast.items.required.includes("flies") && sch.properties.beats.items.required.includes("place") && sch.properties.beats.items.required.includes("air"));
   assert.deepEqual([15, 30, 60, 90, 300].map(maxPlaces), [2, 2, 3, 4, 12]);
@@ -357,9 +358,15 @@ test("craft: a still opening, too many places and a non-flyer in the sky are cau
   assert.ok(faults.some((f) => /opens on 3\.6 s with nothing happening \(beats 1 to 2\)/.test(f)), faults.join("\n"));
   assert.ok(faults.some((f) => /uses 4 places \(2 at most for 20 s\)/.test(f)) && faults.some((f) => /changes place 3 times/.test(f)));
   assert.ok(faults.some((f) => /the green brute cannot fly but is off the ground for 10 s \(beats 4 to 6\)/.test(f)) && faults.some((f) => /beat 6: the green brute cannot fly but hovers/.test(f)));
-  assert.ok(!faults.some((f) => /silver-suited/.test(f)), "a character who flies may stay up");
+  assert.ok(!faults.some((f) => /silver-suited veteran cannot fly/.test(f)), "a character who flies may stay up");
+  assert.ok(faults.some((f) => /the first blow between them lands at no point: it must land within the first 3 s/.test(f)), "no beat has both of them in a blow");
+  // a famous character keeps the colours the person gave (a rewrite made the green giant in purple shorts a grey stone giant)
+  const given = [{ id: "hulk", name: "Hulk", describe: "a muscular green giant with purple torn shorts", fan: "Hulk" }, { id: "con", name: "Conquest", describe: "an older man in a silver suit" }];
+  const grey = screenplayCraftFaults({ ...hulk, cast: [{ ...cast[0], label: "the stone-skinned brute", look: "An original grey giant." }, cast[1]] }, 20, given);
+  assert.ok(grey.some((f) => /the stone-skinned brute's look leaves out green and purple: the person describes them as "a muscular green giant with purple torn shorts"/.test(f)), grey.join("\n"));
+  assert.ok(!screenplayCraftFaults({ ...hulk, cast: [{ ...cast[0], label: "the green brute", look: "A green giant in torn purple shorts." }, cast[1]] }, 20, given).some((f) => /leaves out/.test(f)), "colours kept: nothing to say; an original character is not checked");
   // a film that opens on a blow, two places with a move beat, a leap of 2 s: nothing to say; a drama may open still
-  const good: any = { ...hulk, places: hulk.places.slice(0, 2), beats: [b(0, 2, "The green brute slams both fists into the ice, shattering it toward the lens.", { place: "lake", hit: true }), b(2, 4, "He leaps at the veteran.", { place: "lake", air: ["hulk"] }), b(4, 10, "They crash down and grapple.", { place: "lake" }), b(10, 20, "The veteran hurls him into the sky; he falls.", { place: "sky", air: ["con"] })] };
+  const good: any = { ...hulk, places: hulk.places.slice(0, 2), beats: [b(0, 2, "The green brute slams his fist into the silver-suited veteran's guard, shattering the ice toward the lens.", { place: "lake", hit: true }), b(2, 4, "He leaps at the veteran.", { place: "lake", air: ["hulk"] }), b(4, 10, "They crash down and grapple.", { place: "lake" }), b(10, 20, "The veteran hurls him into the sky; he falls.", { place: "sky", air: ["con"] })] };
   assert.deepEqual(screenplayCraftFaults(good, 20), []);
   assert.ok(!screenplayCraftFaults({ ...hulk, tone: "drama" }, 20).some((f: string) => /opens on/.test(f)), "a drama may open still");
   assert.deepEqual(screenplayCraftFaults({ ...hulk, places: undefined, beats: hulk.beats.slice(2).map((x: any) => ({ ...x, place: undefined, air: undefined })) }, 20).filter((f: string) => /place/.test(f)), [], "an old screenplay without places: no place faults");

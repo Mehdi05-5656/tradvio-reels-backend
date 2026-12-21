@@ -87,7 +87,7 @@ export const SCREENPLAY_WRITER = (o: { seconds: number; shape: AnimeShape; mode:
     "THE FIELDS:",
     "- `title` (original, 2 to 40 characters); `logline` (one sentence a stranger understands); `plot`: four plain sentences, `setup` (who, where, what they want, shown in the first image), `development` (they go for it and it builds), `turn` (one surprise that changes everything), `payoff` (the outcome SHOWN on screen, then one held beat).",
     "- `premise`: one line saying who fights or meets whom, where, and how it ends. Plain labels only, never a name.",
-    "- `cast`: one entry per character in the film, with the id you are given (an extra the story needs: x1, x2...). `label`: a short plain label from their look, used EVERY time they appear in the beats (\"the straw-hat boy\", \"the blindfolded sorcerer\"). `look`: for an ORIGINAL character, on-model design notes precise enough to draw them from memory (build and proportions; hair as shapes, each lock or spike; eyes; face; every garment with its colour; what each hand holds; signature marks; \"Keep on model in extreme foreshortening.\"). For a FAMOUS character: ONE short line of plain look only (hair, outfit colours), never a detailed canon design (the engine refuses those); their power-up looks go in the beats.",
+    "- `cast`: one entry per character in the film, with the id you are given (an extra the story needs: x1, x2...). `label`: a short plain label from their look, used EVERY time they appear in the beats (\"the straw-hat boy\", \"the blindfolded sorcerer\"). `look`: for an ORIGINAL character, on-model design notes precise enough to draw them from memory (build and proportions; hair as shapes, each lock or spike; eyes; face; every garment with its colour; what each hand holds; signature marks; \"Keep on model in extreme foreshortening.\"). For a FAMOUS character: ONE short line of plain look only (skin, hair and outfit with their colours exactly as the person describes them, so they are recognisable at a glance), never a detailed canon design (the engine refuses those); their power-up looks go in the beats.",
     "- `world`: one or two sentences: the wider region, the CLEAR light and the time of day that every place shares, held unchanged (see WHAT DRAWS CLEAN). The places themselves go in `places`.",
     `- \`places\`: the film's places, ${maxPlaces(S)} at most (see PLACES): each \`id\` a short plain word or two ("lake", "ridge", "pine valley") and \`look\` one or two sentences that draw it on its own (the ground underfoot, the landmarks, what is behind, the light there).`,
     "- `tone`: \"action\" when the film's heart is a fight, a chase or a battle; \"drama\" when its heart is a FEELING the person asked for (sadness, grief, a goodbye, longing, love, regret): then there is no fight, and WHEN THE TONE IS DRAMA below replaces THE CRAFT, THE RHYTHM and INTENSITY. Follow what the person asked for over the genre.",
@@ -121,7 +121,7 @@ export const SCREENPLAY_WRITER = (o: { seconds: number; shape: AnimeShape; mode:
     o.mode !== "action" ? (o.language === "ja" ? "LANGUAGE: the film is voiced in JAPANESE: write every line's `text` in English (for the subtitles) AND in natural spoken anime Japanese in `text_ja`, the same meaning and about the same length." : "LANGUAGE: every line in natural spoken English.") : "",
     o.script ? `THE PERSON'S OWN SCRIPT comes with the request. It is the film: keep EVERY event it has, in its order, and every line it gives, word for word${o.language === "ja" ? " (in `text`; and in Japanese in `text_ja`)" : ""}. Never add an event, cut one, or change what happens, who does it or how it ends. Where it names characters, use their labels instead. When it is shorter than ${S} seconds, fill exactly ${S} seconds by adding DETAIL only: camera moves, motion, reactions, impact frames, held moments, the silent beat, sound.` : "",
     // (owner, Dec 20 2026: a TikTok anime clip as the reference, "it'll automatically follow the style and everything")
-    o.follow ? "THE REFERENCE CLIP comes with the request, watched and written down shot by shot: it IS the plan. Its events, choreography, camera moves and timing come first; THE RHYTHM and THE CRAFT above only fill what it leaves open (keep their quality: suspended beats, impact frames, consequences). THE OPENING, PLACES and WHO CAN FLY still hold: a still opening in the clip is cut to 1.5 s at most, and a character who cannot fly does in the air only what a leap can. Its world replaces any you would invent. WHAT DRAWS CLEAN still holds: where the clip has a veil of dust, smoke or haze across the people, keep it BEHIND them. Its characters are never copied: the cast below plays its roles." : "",
+    o.follow ? "THE REFERENCE CLIP comes with the request, watched and written down shot by shot: it IS the plan. Its events, choreography, camera moves and timing come first; THE RHYTHM and THE CRAFT above only fill what it leaves open (keep their quality: suspended beats, impact frames, consequences). THE OPENING, PLACES and WHO CAN FLY still hold: a still opening or a long build-up in the clip is cut so the first blow lands within 3 s, and a character who cannot fly does in the air only what a leap can. Its world replaces any you would invent. WHAT DRAWS CLEAN still holds: where the clip has a veil of dust, smoke or haze across the people, keep it BEHIND them. Its characters are never copied: the cast below plays its roles." : "",
     EXAMPLE,
   ].filter(Boolean).join("\n");
 };
@@ -251,7 +251,7 @@ export function screenplayFrom(out: any, o: { seconds: number; mode: AnimeMode; 
   if (screenAnimeText(all)) faults.push("it breaks the rating (no gore, nothing sexual, nobody else's work by name)");
   const p = out?.plot && typeof out.plot === "object" ? { setup: words(out.plot.setup, 300), development: words(out.plot.development, 300), turn: words(out.plot.turn, 300), payoff: words(out.plot.payoff, 300) } : null;
   if (!title) faults.push("there is no title");
-  return { screenplay, title, logline, plot: p && p.setup && p.payoff ? p : null, faults, craft: screenplayCraftFaults(screenplay, o.seconds) };
+  return { screenplay, title, logline, plot: p && p.setup && p.payoff ? p : null, faults, craft: screenplayCraftFaults(screenplay, o.seconds, o.cast) };
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -261,9 +261,26 @@ export function screenplayFrom(out: any, o: { seconds: number; mode: AnimeMode; 
 // ---------------------------------------------------------------------------------------------------
 const MOVES = /\b(charg|lung|leap|jump|swing|swung|swipe|punch|kick|slam|stamp|stomp|rocket|dash|sprint|runs?\b|running|ran\b|strik|struck|blast|hurl|throw|threw|smash|crash|clash|collid|explod|rac(e|es|ing)\b|div(e|es|ing)\b|whip|snap|launch|attack|grab|slash|slic|shatter|burst|erupt|tackl|spin|flip|plummet|tear|tore|drag|shov|hurtl|fling|flung|kick|heav|yank|cracks? (race|spread|shoot))/i;
 const STILL = /\b(stand|stands|standing|stood|face each other|facing each other|poised|stares?|staring|glar|gaz|silence|silent|motionless|wait|watch|eyes lock|locked eyes|hunch|clench|breath|composed|unbothered|calm|close-up on (his|her|their) (face|eyes))/i;
-/** What is wrong with the story's craft, each with where (empty when it is fine). */
-export function screenplayCraftFaults(sp: Screenplay, seconds: number): string[] {
-  const out: string[] = [];
+const CONTACT = /\b(punch|kick|strik|struck|slam|smash|hammer|hits?\b|collid|clash|grab|tackl|rams?\b|headbutt|elbow|knee[sd]? (him|her)|uppercut|hook|blow lands|catches (his|her) (fist|arm|wrist))/i;
+const COLOURS = ["green", "purple", "red", "blue", "black", "white", "silver", "gold", "golden", "orange", "yellow", "grey", "gray", "pink", "brown", "crimson", "violet", "teal", "navy", "blond", "blonde"];
+/** What is wrong with the story's craft, each with where (empty when it is fine). `given`: the person's characters
+ *  (a famous one must keep the colours the person described: Dec 21 2026, a rewrite turned the green giant in purple
+ *  shorts into "an original stone-skinned giant"). */
+export function screenplayCraftFaults(sp: Screenplay, seconds: number, given: ScreenplayCastIn[] = []): string[] {
+  const out: string[] = [], late: string[] = [];
+  for (const g of given.filter((x) => x.fan)) {
+    const c = sp.cast.find((x) => x.id === g.id); if (!c) continue;
+    const want = COLOURS.filter((k) => new RegExp(`\\b${k}`, "i").test(g.describe)), text = `${c.label} ${c.look}`;
+    const missing = want.filter((k) => !new RegExp(`\\b${k === "gray" ? "gr[ae]y" : k === "grey" ? "gr[ae]y" : k}`, "i").test(text));
+    if (missing.length) late.push(`${c.label}'s look leaves out ${missing.join(" and ")}: the person describes them as "${words(g.describe, 120)}"; keep those colours so they are recognisable`);
+  }
+  // the first blow between two characters (owner, Dec 20 2026: the clip's 6 s build-up was kept)
+  const labels = sp.cast.map((c) => c.label.toLowerCase());
+  if (sp.tone !== "drama" && labels.length >= 2 && seconds >= 15) {
+    const two = (t: string) => labels.filter((l) => t.toLowerCase().includes(l)).length >= 2;
+    const first = sp.beats.find((b) => (b.hit || CONTACT.test(b.what)) && two(b.what));
+    if (!first || first.from > 3.5) late.push(`the first blow between them lands at ${first ? `${r1(first.from)} s` : "no point"}: it must land within the first 3 s (cut any build-up to 1.5 s)`);
+  }
   // THE OPENING: still time before the first beat that moves (a drama opens as it likes)
   if (sp.tone !== "drama") {
     let still = 0, k = 0;
@@ -287,7 +304,7 @@ export function screenplayCraftFaults(sp: Screenplay, seconds: number): string[]
       if (new RegExp(`${esc(c.label)}[^.]*\\b(hover|hovers|hovering|floats?|floating|levitat|sustained in (the )?(air|sky)|stays? (in|up in) the (air|sky))`, "i").test(b.what)) out.push(`beat ${i + 1}: ${c.label} cannot fly but hovers`);
     });
   }
-  return out;
+  return [...out, ...late];
 }
 
 // ---------------------------------------------------------------------------------------------------
