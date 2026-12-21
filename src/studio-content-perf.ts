@@ -328,14 +328,16 @@ export async function pullContent(sb: SupabaseClient, deps: Deps = {}, opts: { f
   if (q.error) throw q.error;
   const due = ((q.data ?? []) as AccountRow[]).filter((a) => (opts.accountIds ? opts.accountIds.includes(a.id) : true) && (opts.force || isDue(a, now)));
   for (const a of due) {
+    const deep = !a.last_deep_at || now - Date.parse(a.last_deep_at) >= DEEP_INTERVAL_MS;
+    // every read is written down: which reader answered, any fallback and why, and a read that failed (content_reads;
+    // writing it never fails the read)
+    let readNoted = false;
+    const record = (n: ReadNote) => { if (n.kind === "read") readNoted = true; void Promise.resolve(sb.from("content_reads").insert({ at: new Date(now).toISOString(), account_id: a.id, platform: a.platform, handle: a.handle, deep, kind: n.kind, source: n.source, route: n.route ?? null, ok: n.ok, fallback: n.fallback ?? null, error: n.error ?? null, detail: n.detail ?? null, videos: n.videos ?? null, ms: n.ms ?? null, stats: n.stats ?? null })).then((r: any) => { if (r?.error && !/content_reads/.test(String(r.error.message))) log(`[content] reads log: ${String(r.error.message).slice(0, 120)}`); }).catch(() => undefined); };
     try {
-      const deep = !a.last_deep_at || now - Date.parse(a.last_deep_at) >= DEEP_INTERVAL_MS;
       const have = await sb.from("content_videos").select("id,platform_post_id,views,likes,comments,shares,saves,thumb_key,posted_at,caption,duration_s,hidden").eq("account_id", a.id);
       if (have.error) throw have.error;
       // the reels any read of this account must hold: its 5 newest tracked ones (a Monid read without them is not used)
       const expect = ((have.data ?? []) as any[]).filter((v) => v.posted_at && !v.hidden).sort((x, y) => String(y.posted_at).localeCompare(String(x.posted_at))).slice(0, 5).map((v) => String(v.platform_post_id));
-      // every read is written down: which reader answered, any fallback and why (content_reads; never fails the read)
-      const record = (n: ReadNote) => { void Promise.resolve(sb.from("content_reads").insert({ at: new Date(now).toISOString(), account_id: a.id, platform: a.platform, handle: a.handle, deep, kind: n.kind, source: n.source, route: n.route ?? null, ok: n.ok, fallback: n.fallback ?? null, error: n.error ?? null, detail: n.detail ?? null, videos: n.videos ?? null, ms: n.ms ?? null, stats: n.stats ?? null })).then((r: any) => { if (r?.error && !/content_reads/.test(String(r.error.message))) log(`[content] reads log: ${String(r.error.message).slice(0, 120)}`); }).catch(() => undefined); };
       const posts = await readVideos(deps, a.platform, a.handle, deep ? DEEP_PAGES : HOT_PAGES, { retryEmpty: !!a.latest_posted_at, retryMs: deps.retryMs, expect: a.platform === "instagram" ? expect : undefined, onSource: record });
       if (deep && a.platform === "instagram" && igSource(deps.env ?? process.env) === "compare") await compareMonid(deps, a.handle, posts, log, record);
       if (deep && a.platform === "tiktok" && ttSources(deps.env ?? process.env).length) await compareTikTok(deps, a.handle, posts, log);
@@ -399,6 +401,7 @@ export async function pullContent(sb: SupabaseClient, deps: Deps = {}, opts: { f
       out.accounts++;
     } catch (e: any) {
       const msg = String(e?.message ?? e).slice(0, 160);
+      if (!readNoted) record({ kind: "read", source: a.platform === "instagram" && igSource(deps.env ?? process.env) === "monid" ? "monid" : "scrapecreators", ok: false, error: msg.slice(0, 80) });
       out.errors.push(`${a.platform}:${a.handle}: ${msg}`);
       log(`[content] ${a.platform} @${a.handle} ${msg}`);
       // read again in about 15 minutes instead of an hour (the live stats do the same)

@@ -206,6 +206,10 @@ test("pull: an account that answers 404 is marked and retried in 15 minutes; the
   assert.equal(tables.content_accounts[0].last_status, "error"); assert.equal(tables.content_accounts[0].last_error, "account_not_found");
   assert.equal(NOW - Date.parse(tables.content_accounts[0].last_pulled_at), 45 * 60_000, "due again in 15 minutes");
   assert.equal(tables.content_videos.length, 1); assert.equal(tables.content_videos[0].platform, "instagram");
+  // every read is in content_reads, the failed one too (Dec 21 2026)
+  await new Promise((r) => setTimeout(r, 5));
+  const reads = (tables.content_reads ?? []).map((x: any) => [x.handle, x.kind, x.source, x.ok, x.error ?? null]);
+  assert.deepEqual(reads.sort(), [["gone", "read", "scrapecreators", false, "account_not_found"], ["raycrado", "read", "scrapecreators", true, null]]);
 });
 
 test("routes: the owner's account only; the page's numbers come signed; an account can be added by link; the sign-up list is open to any signed-in person", async () => {
