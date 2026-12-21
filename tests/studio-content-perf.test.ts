@@ -598,3 +598,61 @@ test("summarize: a suspicious spike's extra views come out of the views, the day
   assert.equal(real.accounts[0].spike_flags, 0);
   assert.equal(summarize(input).spikes, null, "no flags read: no bell numbers");
 });
+
+test("banned or under review: three not-found reads in a row mark it, then it is read every 3 hours and the owner hears when it is back", async () => {
+  const { resetAlertsForTests } = await import("../src/vendor-alerts.js");
+  const { MISSING_AFTER, MISSING_INTERVAL_MS } = await import("../src/studio-content-perf.js");
+  resetAlertsForTests();
+  const tables: Record<string, any[]> = { content_accounts: [{ ...account({ last_pulled_at: iso(NOW - 5 * HOUR), last_deep_at: iso(NOW - HOUR), last_profile_at: iso(NOW - HOUR) } as any) }] };
+  const sb = fakeSb(tables), a = tables.content_accounts[0], gone = fakeNet({}, { notFound: ["bty.clips"] });
+  let t = NOW;
+  const logs: string[] = [];
+  for (let i = 1; i <= MISSING_AFTER; i++) {
+    const r = await pullContent(sb, { env: ENV, fetch: gone.f, log: (l) => logs.push(l), now: () => t }, { force: true });
+    assert.equal(r.errors.length, 1);
+    assert.equal(a.missing_reads, i);
+    assert.equal(a.missing_since, iso(NOW), "since the first not-found read");
+    assert.deepEqual(r.missing ?? [], i === MISSING_AFTER ? ["bty.clips"] : [], "announced once, on the read that marks it");
+    if (i < MISSING_AFTER) { assert.equal(a.last_pulled_at, iso(t - HOUR + 15 * 60_000), "before it is marked: tried again in 15 minutes"); t += 15 * 60_000; }
+  }
+  assert.equal(a.last_pulled_at, iso(t), "marked: the next read is 3 hours from now");
+  assert.equal(isDue(a, t + MISSING_INTERVAL_MS - 60_000), false);
+  assert.equal(isDue(a, t + MISSING_INTERVAL_MS), true);
+  // still gone 3 hours later: counted, not announced again
+  t += MISSING_INTERVAL_MS;
+  const r4 = await pullContent(sb, { env: ENV, fetch: gone.f, log: () => {}, now: () => t });
+  assert.deepEqual([a.missing_reads, r4.missing ?? []], [MISSING_AFTER + 1, []]);
+  // the summary shows it as banned or under review
+  const s = summarize({ accounts: [a], videos: [], snapshots: [], account_snapshots: [], signups: [], range: rangeFor(7, PT, NOW) });
+  assert.equal(s.accounts[0].missing, true); assert.equal(s.accounts[0].missing_since, iso(NOW));
+  // back: read fine, cleared, back_at set, one email to the owner
+  t += MISSING_INTERVAL_MS;
+  const r5 = await pullContent(sb, { env: ENV, fetch: fakeNet({ "7000000000000000001": 900 }).f, log: (l) => logs.push(l), now: () => t });
+  assert.deepEqual([r5.accounts, r5.back], [1, ["bty.clips"]]);
+  assert.deepEqual([a.missing_reads, a.missing_since, a.back_at], [0, null, iso(t)]); assert.match(a.last_status, /^ok: 1 videos read/);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(logs.some((l) => /\[alert\] @bty\.clips is back on TikTok/.test(l)), logs.join("\n"));
+  assert.equal(isDue(a, t + 30 * 60_000), false, "back to the usual cadence");
+});
+
+test("banned or under review: one not-found read between good ones is forgotten; other errors never count", async () => {
+  const tables: Record<string, any[]> = { content_accounts: [{ ...account({ last_pulled_at: iso(NOW - 5 * HOUR), last_deep_at: iso(NOW - HOUR), last_profile_at: iso(NOW - HOUR) } as any) }] };
+  const sb = fakeSb(tables), a = tables.content_accounts[0];
+  await pullContent(sb, { env: ENV, fetch: fakeNet({}, { notFound: ["bty.clips"] }).f, log: () => {}, now: () => NOW });
+  assert.equal(a.missing_reads, 1);
+  const err: any = async () => new Response("{}", { status: 500 });
+  await pullContent(sb, { env: ENV, fetch: err, log: () => {}, now: () => NOW + HOUR }, { force: true });
+  assert.equal(a.missing_reads, 1, "a server error is not a not-found");
+  const r = await pullContent(sb, { env: ENV, fetch: fakeNet({ "7000000000000000001": 900 }).f, log: () => {}, now: () => NOW + 2 * HOUR }, { force: true });
+  assert.deepEqual([a.missing_reads, a.missing_since, a.back_at ?? null, r.back ?? null], [0, null, null, null], "never marked, so not 'back'");
+});
+
+test("banned or under review: its videos are never read one by one as movers", async () => {
+  resetLastRead(); resetPicked();
+  const v = { ...video("g1"), id: "g1", views: 5000 };
+  const tables: Record<string, any[]> = { content_accounts: [{ ...account(), id: A1, missing_reads: 3, missing_since: iso(NOW - DAY) }], content_videos: [v], content_snapshots: [snap("g1", NOW - 20 * HOUR, 0), snap("g1", NOW - HOUR, 5000)] };
+  const calls: string[] = [];
+  const r = await pullMovers(fakeSb(tables), { env: ENV, fetch: (async (u: string) => { calls.push(u); return new Response("{}"); }) as any, log: () => {}, now: () => NOW });
+  assert.deepEqual([r.read, calls.length], [0, 0]);
+  resetPicked();
+});

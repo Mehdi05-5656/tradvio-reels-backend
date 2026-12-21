@@ -41,6 +41,11 @@ export const DEEP_INTERVAL_MS = 6 * HOUR, DEEP_PAGES = 25, HOT_PAGES = 2;
 /** A full read that brings back under this share of the videos already stored stopped early (an empty page mid-way):
  *  it is asked again the next hour instead of counting as done. */
 export const DEEP_SHORT_SHARE = 0.8;
+/** An account the platform says does not exist (Dec 21 2026: ten TikTok accounts banned in one morning, under review): after
+ *  MISSING_AFTER not-found reads in a row it is "banned or under review", read every MISSING_INTERVAL_MS to see whether it
+ *  comes back (one call each, about $0.015 a day per account), and the owner hears by email the hour one is back. */
+export const MISSING_AFTER = 3, MISSING_INTERVAL_MS = 3 * HOUR;
+export const isMissing = (a: { missing_reads?: number | null }) => (a.missing_reads ?? 0) >= MISSING_AFTER;
 /** Two readings further apart than this: the gain between them is spread over the gap, not put on the later reading's hour. */
 export const SPREAD_GAP_MS = 6 * HOUR;
 const SC = "https://api.scrapecreators.com";
@@ -56,6 +61,8 @@ export type AccountRow = {
   /** count the views a video already had at our first reading (an account that only ever posted for Clone8): those views
    *  sit on the day the video was posted; off, a video counts from its first reading only (the default) */
   count_history?: boolean | null;
+  /** not-found reads in a row, since when, and when a missing account last came back (migration 20261221000004) */
+  missing_reads?: number | null; missing_since?: string | null; back_at?: string | null;
 };
 export const VIDEO_COLUMNS = "id,account_id,platform,platform_post_id,url,caption,posted_at,duration_s,thumb_key,first_seen_at,pre_tracking,base_views,base_likes,base_comments,base_shares,base_saves,views,likes,comments,shares,saves,latest_at,tags,tag_source,tag_usd,cost_usd,variant_of,hidden,created_at,updated_at,feature_meta";
 export type VideoRow = {
@@ -225,10 +232,12 @@ const safe = (s: string) => s.replace(/[^\w.-]/g, "_").slice(0, 80);
 // ---------------------------------------------------------------------------------------------------
 // The cadence
 // ---------------------------------------------------------------------------------------------------
-/** Whether an account is due: never pulled, or an hour (a fresh video) / four hours (quiet) since the last pull. */
-export function isDue(a: Pick<AccountRow, "enabled" | "last_pulled_at" | "latest_posted_at">, now: number): boolean {
+/** Whether an account is due: never pulled, or an hour (a fresh video) / four hours (quiet) since the last pull; a banned
+ *  or under-review account every 3 hours. */
+export function isDue(a: Pick<AccountRow, "enabled" | "last_pulled_at" | "latest_posted_at" | "missing_reads">, now: number): boolean {
   if (!a.enabled) return false;
   if (!a.last_pulled_at) return true;
+  if (isMissing(a)) return now - Date.parse(a.last_pulled_at) >= MISSING_INTERVAL_MS;
   const hot = a.latest_posted_at ? now - Date.parse(a.latest_posted_at) < FRESH_MS : false;
   return now - Date.parse(a.last_pulled_at) >= (hot ? HOT_INTERVAL_MS : QUIET_INTERVAL_MS);
 }
@@ -327,9 +336,18 @@ export async function compareTikTok(deps: Deps, handle: string, sc: PerfPost[], 
   return lines;
 }
 
-export type PullResult = { accounts: number; videos_new: number; snapshots: number; errors: string[] };
+export type PullResult = { accounts: number; videos_new: number; snapshots: number; errors: string[];
+  /** handles marked banned or under review on this pass, and handles that came back */
+  missing?: string[]; back?: string[] };
 
 /** Pull every due account (or the ones named), write new videos, changed readings and the daily follower row. */
+/** A banned or under-review account read fine again: one email to the owner (per account, at most once a day). */
+function noteBack(a: AccountRow, videos: number, now: number, deps: Deps): void {
+  const days = a.missing_since ? Math.max(0, Math.round((now - Date.parse(a.missing_since)) / DAY)) : null;
+  const where = a.platform === "tiktok" ? "TikTok" : a.platform === "instagram" ? "Instagram" : "YouTube";
+  void ownerAlert(`content_back_${a.id}`, `@${a.handle} is back on ${where}`, `@${a.handle} could not be found on ${where}${a.missing_since ? ` from ${new Date(a.missing_since).toUTCString()}` : ""}${days != null ? ` (${days === 0 ? "under a day" : `${days} day${days === 1 ? "" : "s"}`})` : ""}. It read fine again just now with ${videos} videos, and is tracked as usual from here (every hour while it posts).`, DAY, { env: deps.env ?? process.env, log: deps.log, fetch: deps.fetch, now: () => now } as any).catch(() => undefined);
+}
+
 export async function pullContent(sb: SupabaseClient, deps: Deps = {}, opts: { force?: boolean; accountIds?: string[] } = {}): Promise<PullResult> {
   const now = deps.now?.() ?? Date.now(), f = deps.fetch ?? fetch, log = deps.log ?? ((s: string) => console.log(s));
   const out: PullResult = { accounts: 0, videos_new: 0, snapshots: 0, errors: [] };
@@ -405,6 +423,10 @@ export async function pullContent(sb: SupabaseClient, deps: Deps = {}, opts: { f
         const day = new Date(now).toISOString().slice(0, 10);
         await sb.from("content_account_snapshots").upsert({ account_id: a.id, day, followers, videos: byId.size + uniq.filter((p) => !byId.has(p.platform_post_id)).length, captured_at: new Date(now).toISOString() }, { onConflict: "account_id,day" });
       }
+      if (a.missing_reads || a.missing_since) {
+        Object.assign(patch, { missing_reads: 0, missing_since: null, ...(isMissing(a) ? { back_at: new Date(now).toISOString() } : {}) });
+        if (isMissing(a)) { out.back = [...(out.back ?? []), a.handle]; noteBack(a, uniq.length, now, deps); }
+      }
       const up = await sb.from("content_accounts").update(patch).eq("id", a.id);
       if (up.error) throw up.error;
       out.accounts++;
@@ -413,8 +435,12 @@ export async function pullContent(sb: SupabaseClient, deps: Deps = {}, opts: { f
       if (!readNoted) record({ kind: "read", source: a.platform === "instagram" && igSource(deps.env ?? process.env) === "monid" ? "monid" : "scrapecreators", ok: false, error: msg.slice(0, 80) });
       out.errors.push(`${a.platform}:${a.handle}: ${msg}`);
       log(`[content] ${a.platform} @${a.handle} ${msg}`);
-      // read again in about 15 minutes instead of an hour (the live stats do the same)
-      await sb.from("content_accounts").update({ last_pulled_at: new Date(now - HOT_INTERVAL_MS + 15 * 60_000).toISOString(), last_status: "error", last_error: msg, updated_at: new Date(now).toISOString() }).eq("id", a.id);
+      // read again in about 15 minutes instead of an hour (the live stats do the same); an account the platform says does
+      // not exist counts its not-found reads, and from the third is read every 3 hours (isDue) until it comes back
+      const notFound = msg === "account_not_found", reads = notFound ? (a.missing_reads ?? 0) + 1 : (a.missing_reads ?? 0);
+      const missingNow = notFound && reads >= MISSING_AFTER;
+      if (missingNow && !isMissing(a)) out.missing = [...(out.missing ?? []), a.handle];
+      await sb.from("content_accounts").update({ last_pulled_at: new Date(missingNow ? now : now - HOT_INTERVAL_MS + 15 * 60_000).toISOString(), last_status: "error", last_error: msg, ...(notFound ? { missing_reads: reads, missing_since: a.missing_since ?? new Date(now).toISOString() } : {}), updated_at: new Date(now).toISOString() }).eq("id", a.id);
       if (/content_unconfigured|content_http_402|content_http_401/.test(msg)) break;
     }
   }
@@ -486,9 +512,9 @@ export async function pickMovers(sb: SupabaseClient, now: number, n: number): Pr
   if (!ranked.length) return [];
   const q = await sb.from("content_videos").select("id,account_id,platform,url,hidden,views,likes,comments,shares,saves").in("id", ranked.map((x) => x.id));
   if (q.error) throw q.error;
-  const acc = await sb.from("content_accounts").select("id,enabled").in("id", [...new Set((q.data ?? []).map((v: any) => v.account_id))]);
+  const acc = await sb.from("content_accounts").select("id,enabled,missing_reads").in("id", [...new Set((q.data ?? []).map((v: any) => v.account_id))]);
   if (acc.error) throw acc.error;
-  const on = new Set((acc.data ?? []).filter((a: any) => a.enabled).map((a: any) => a.id));
+  const on = new Set((acc.data ?? []).filter((a: any) => a.enabled && !isMissing(a)).map((a: any) => a.id));
   const byId = new Map((q.data ?? []).map((v: any) => [v.id, v]));
   const videos = ranked.map((x) => byId.get(x.id)).filter((v: any) => v && !v.hidden && on.has(v.account_id)).slice(0, n);
   picked = { at: now, n, videos };
@@ -556,6 +582,8 @@ export type SpikeBrief = { id: string; level: "medium" | "high"; status: "open" 
 export type AccountOut = {
   id: string; platform: string; handle: string; display_name: string | null; url: string | null; owner_kind: string; enabled: boolean; avatar_key: string | null; avatar_url?: string | null;
   tracking_since: string | null; last_pulled_at: string | null; last_status: string | null; last_error: string | null; followers: number | null; followers_delta: number | null;
+  /** banned or under review on its platform (MISSING_AFTER not-found reads in a row): since when; back_at when one came back */
+  missing: boolean; missing_since: string | null; back_at: string | null;
   cost_usd_per_video: number | null; cost_usd_per_month: number | null; default_feature: string | null;
   videos: number; videos_pre: number; gain: Gain; median_views: number | null; best_video_id: string | null; engagement: number | null;
   /** what one of this account's new videos gains a day over its first 3 days (median; videos read from within 12 h of posting); null under 3 such videos */
@@ -841,6 +869,7 @@ export function summarize(input: { accounts: AccountRow[]; videos: VideoRow[]; s
     return {
       id: a.id, platform: a.platform, handle: a.handle, display_name: a.display_name, url: a.url, owner_kind: a.owner_kind, enabled: a.enabled, avatar_key: a.avatar_key,
       tracking_since: a.tracking_since, last_pulled_at: a.last_pulled_at, last_status: a.last_status, last_error: a.last_error,
+      missing: isMissing(a), missing_since: isMissing(a) ? a.missing_since ?? null : null, back_at: a.back_at ?? null,
       followers: a.followers ?? last?.followers ?? null, followers_delta: last && first && first !== last ? (last.followers ?? 0) - (first.followers ?? 0) : null,
       cost_usd_per_video: a.cost_usd_per_video, cost_usd_per_month: a.cost_usd_per_month, default_feature: a.default_feature,
       videos: own.length, videos_pre: input.videos.filter((v) => v.account_id === a.id && v.pre_tracking && !v.hidden).length, gain,
