@@ -312,8 +312,8 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
   const art = read && R ? screenplayArt(R.animeReferenceStyle(read), "action", true) : screenplayArt(s?.style?.bible);
   let got: ReturnType<typeof screenplayFrom> | null = null, why = "";
   // the writer of named-character storyboards (Gemini, then Astra; never Claude, which renamed famous characters):
-  // written again once when it names someone or its beats do not cover the length, or when its craft slips (a still
-  // opening, too many places, someone who cannot fly in the sky: Dec 21 2026); a second one with only craft slips is used
+  // written again once when it names someone or its beats do not cover the length, or when its craft slips (too
+  // many places, someone who cannot fly in the sky, a famous character's colours lost: Dec 21 2026); a second one with only craft slips is used
   for (let n = 0; n < 2 && !got; n++) {
     const out = await askDirector(d, { system, fan: true, schema: screenplaySchema(language === "ja"), max_tokens: Math.min(48000, 4000 + total * 110), ...(total > 90 ? { attempt_ms: 420_000 } : {}),
       user: n ? `${user}\n\nYour last screenplay was not usable: ${why}. Write it again, fixing exactly that.` : user }, "anime_screenplay", u);

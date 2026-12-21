@@ -94,9 +94,6 @@ export const SCREENPLAY_WRITER = (o: { seconds: number; shape: AnimeShape; mode:
     `- \`beats\`: timed beats covering every second from 0 to ${S}, contiguous (each \`from\` is the last \`to\`; the first \`from\` is 0, the last \`to\` is ${S}), each 1 to 4 seconds, times in steps of 0.1 s. Each beat: \`camera\` (a short camera move: "races alongside", "orbits around him", "hard cut to a low wide"), \`what\` (what happens, by labels: camera + action + consequence, one to three sentences, concrete and drawable), \`sound\` (what we hear: "deep delayed boom", "wind", "silence"), \`hit\` (true on an impact: the ink frames at contact), \`line\` (or null), \`place\` (the id of the place it happens in), \`air\` (the ids of the characters off the ground in it: leaping, falling, flung or flying; [] when everyone is on the ground).`,
     "- each `cast` entry also has `flies`: true ONLY when the character can fly or hover by their own power (a famous character: as in their own story; a hulking brute who leaps but cannot fly: false; an original character: as their look and powers say).",
     "THE CRAFT: prefer CONTINUOUS camera moves that race, orbit, dive and swing with the action; times inside a continuous shot mark actions, never edits; let movement reveal the next framing; hard cuts only on a hit or a reversal. Every hit: a brief suspended beat before it, the contact with high-contrast brush or ink impact frames (black and white, inverted, white-paper drawings), the consequence (a flung body, a crater, a shockwave, debris past the lens) and an audible sound. Both sides act and answer; it turns. Keep LEFT/RIGHT geography. End on a held vista or pose with the sound dying away.",
-    // (owner, Dec 20 2026, Hulk vs Conquest: "they just show the two characters with nothing happening in the beginning";
-    //  its first 6.6 s were a stand-off, a hunch, a feet close-up and a face close-up)
-    "THE OPENING: the film starts IN MOTION. The first beat already moves (a strike, a charge, a dash, a crash, a leap, an impact) and the first contact or blow lands within the first 3 seconds. A stand-off, if any, lasts 1.5 s at most and still moves (a step, a coat snapping, ground cracking): never two still beats (staring, standing, glaring, a face close-up) at the start.",
     // (same film: every piece was told "a frozen lake" while the fight crossed 8 places; Kling went back to the lake)
     `PLACES: the film is filmed in pieces of about 10 seconds and each piece is told only where it is, so the film uses ${maxPlaces(S)} places at most and stays in each for at least 8 seconds. A move to another place is its OWN beat that shows the move (a leap that carries them over, a fall, a chase, a crash through a wall) and the next beat starts in the new place. Never jump between places without that beat.`,
     // (same film: "sustained in the sky by collision momentum": the brute hovered and traded punches in mid-air)
@@ -121,7 +118,7 @@ export const SCREENPLAY_WRITER = (o: { seconds: number; shape: AnimeShape; mode:
     o.mode !== "action" ? (o.language === "ja" ? "LANGUAGE: the film is voiced in JAPANESE: write every line's `text` in English (for the subtitles) AND in natural spoken anime Japanese in `text_ja`, the same meaning and about the same length." : "LANGUAGE: every line in natural spoken English.") : "",
     o.script ? `THE PERSON'S OWN SCRIPT comes with the request. It is the film: keep EVERY event it has, in its order, and every line it gives, word for word${o.language === "ja" ? " (in `text`; and in Japanese in `text_ja`)" : ""}. Never add an event, cut one, or change what happens, who does it or how it ends. Where it names characters, use their labels instead. When it is shorter than ${S} seconds, fill exactly ${S} seconds by adding DETAIL only: camera moves, motion, reactions, impact frames, held moments, the silent beat, sound.` : "",
     // (owner, Dec 20 2026: a TikTok anime clip as the reference, "it'll automatically follow the style and everything")
-    o.follow ? "THE REFERENCE CLIP comes with the request, watched and written down shot by shot: it IS the plan. Its events, choreography, camera moves and timing come first; THE RHYTHM and THE CRAFT above only fill what it leaves open (keep their quality: suspended beats, impact frames, consequences). THE OPENING, PLACES and WHO CAN FLY still hold: a still opening or a long build-up in the clip is cut so the first blow lands within 3 s, and a character who cannot fly does in the air only what a leap can. Its world replaces any you would invent. WHAT DRAWS CLEAN still holds: where the clip has a veil of dust, smoke or haze across the people, keep it BEHIND them. Its characters are never copied: the cast below plays its roles." : "",
+    o.follow ? "THE REFERENCE CLIP comes with the request, watched and written down shot by shot: it IS the plan. Its events, choreography, camera moves and timing come first; THE RHYTHM and THE CRAFT above only fill what it leaves open (keep their quality: suspended beats, impact frames, consequences). PLACES and WHO CAN FLY still hold: a character who cannot fly does in the air only what a leap can. Its world replaces any you would invent. WHAT DRAWS CLEAN still holds: where the clip has a veil of dust, smoke or haze across the people, keep it BEHIND them. Its characters are never copied: the cast below plays its roles." : "",
     EXAMPLE,
   ].filter(Boolean).join("\n");
 };
@@ -255,13 +252,11 @@ export function screenplayFrom(out: any, o: { seconds: number; mode: AnimeMode; 
 }
 
 // ---------------------------------------------------------------------------------------------------
-// The story's craft, checked (owner, Dec 20 2026, Hulk vs Conquest: a still opening, a fight that jumped between 8
-// places, a brute who cannot fly hovering in the sky). Craft faults ask for one rewrite; a second screenplay that still
+// The story's craft, checked (owner, Dec 20 2026, Hulk vs Conquest: a fight that jumped between 8 places, a brute who
+// cannot fly hovering in the sky). The opening is left to the writer and the clip: the owner, Dec 21 2026, "the
+// beginning starting the way it does as is is fine ... all viral content for anime style videos all start like that". Craft faults ask for one rewrite; a second screenplay that still
 // has some is used anyway (a film, never an error, for a craft slip).
 // ---------------------------------------------------------------------------------------------------
-const MOVES = /\b(charg|lung|leap|jump|swing|swung|swipe|punch|kick|slam|stamp|stomp|rocket|dash|sprint|runs?\b|running|ran\b|strik|struck|blast|hurl|throw|threw|smash|crash|clash|collid|explod|rac(e|es|ing)\b|div(e|es|ing)\b|whip|snap|launch|attack|grab|slash|slic|shatter|burst|erupt|tackl|spin|flip|plummet|tear|tore|drag|shov|hurtl|fling|flung|kick|heav|yank|cracks? (race|spread|shoot))/i;
-const STILL = /\b(stand|stands|standing|stood|face each other|facing each other|poised|stares?|staring|glar|gaz|silence|silent|motionless|wait|watch|eyes lock|locked eyes|hunch|clench|breath|composed|unbothered|calm|close-up on (his|her|their) (face|eyes))/i;
-const CONTACT = /\b(punch|kick|strik|struck|slam|smash|hammer|hits?\b|collid|clash|grab|tackl|rams?\b|headbutt|elbow|knee[sd]? (him|her)|uppercut|hook|blow lands|catches (his|her) (fist|arm|wrist))/i;
 const COLOURS = ["green", "purple", "red", "blue", "black", "white", "silver", "gold", "golden", "orange", "yellow", "grey", "gray", "pink", "brown", "crimson", "violet", "teal", "navy", "blond", "blonde"];
 /** What is wrong with the story's craft, each with where (empty when it is fine). `given`: the person's characters
  *  (a famous one must keep the colours the person described: Dec 21 2026, a rewrite turned the green giant in purple
@@ -273,19 +268,6 @@ export function screenplayCraftFaults(sp: Screenplay, seconds: number, given: Sc
     const want = COLOURS.filter((k) => new RegExp(`\\b${k}`, "i").test(g.describe)), text = `${c.label} ${c.look}`;
     const missing = want.filter((k) => !new RegExp(`\\b${k === "gray" ? "gr[ae]y" : k === "grey" ? "gr[ae]y" : k}`, "i").test(text));
     if (missing.length) late.push(`${c.label}'s look leaves out ${missing.join(" and ")}: the person describes them as "${words(g.describe, 120)}"; keep those colours so they are recognisable`);
-  }
-  // the first blow between two characters (owner, Dec 20 2026: the clip's 6 s build-up was kept)
-  const labels = sp.cast.map((c) => c.label.toLowerCase());
-  if (sp.tone !== "drama" && labels.length >= 2 && seconds >= 15) {
-    const two = (t: string) => labels.filter((l) => t.toLowerCase().includes(l)).length >= 2;
-    const first = sp.beats.find((b) => (b.hit || CONTACT.test(b.what)) && two(b.what));
-    if (!first || first.from > 3.5) late.push(`the first blow between them lands at ${first ? `${r1(first.from)} s` : "no point"}: it must land within the first 3 s (cut any build-up to 1.5 s)`);
-  }
-  // THE OPENING: still time before the first beat that moves (a drama opens as it likes)
-  if (sp.tone !== "drama") {
-    let still = 0, k = 0;
-    for (; k < sp.beats.length; k++) { const b = sp.beats[k], moves = b.hit || (MOVES.test(b.what) && !(STILL.test(b.what) && !/\b(slam|crash|smash|strik|punch|kick|burst|erupt|shatter|launch|rocket|lung|charg(es|ing)\b)/i.test(b.what))); if (moves) break; still += b.to - b.from; }
-    if (still > 2.05) out.push(`the film opens on ${r1(still)} s with nothing happening (beats 1 to ${k}): the first beat must already move and the first blow land within 3 s`);
   }
   // PLACES: known ids, how many, how often it changes
   if (sp.places?.length) {

@@ -333,14 +333,15 @@ test("consequences and intensity: each beat's lasting change and its softer fall
 
 // (owner, Dec 20 2026, Hulk vs Conquest: "they just show the two characters with nothing happening in the beginning";
 //  every piece was told "a frozen lake" while the fight crossed 8 places; the brute who cannot fly hovered in the sky)
-test("craft: a still opening, too many places and a non-flyer in the sky are caught; one rewrite is asked, a second with only craft slips is kept", async () => {
+test("craft: too many places, a non-flyer in the sky and a famous character's lost colours are caught; one rewrite is asked, a second with only craft slips is kept; the opening is left alone", async () => {
   const { SCREENPLAY_WRITER, screenplaySchema, screenplayCraftFaults, maxPlaces } = await import("../src/studio-anime-screenplay.js");
   const sys = SCREENPLAY_WRITER({ seconds: 60, shape: "wide" as any, mode: "action", language: "en", genre: "Shonen action" });
-  assert.match(sys, /THE OPENING: the film starts IN MOTION\. The first beat already moves[\s\S]*never two still beats/);
+  // (owner, Dec 21 2026: "the beginning starting the way it does as is is fine": no opening rule, no opening check)
+  assert.doesNotMatch(sys, /THE OPENING|first blow|starts IN MOTION/);
   assert.match(sys, /PLACES: [\s\S]*uses 3 places at most and stays in each for at least 8 seconds\. A move to another place is its OWN beat/);
   assert.match(sys, /WHO CAN FLY: a character whose `flies` is false is never in the air for more than one leap or fall/);
   assert.match(sys, /`places`: the film's places, 3 at most/); assert.match(sys, /`world`: [^\n]*The places themselves go in `places`/);
-  assert.match(SCREENPLAY_WRITER({ seconds: 60, shape: "wide" as any, mode: "action", language: "en", genre: "x", follow: true }), /THE OPENING, PLACES and WHO CAN FLY still hold: a still opening or a long build-up in the clip is cut so the first blow lands within 3 s/);
+  assert.match(SCREENPLAY_WRITER({ seconds: 60, shape: "wide" as any, mode: "action", language: "en", genre: "x", follow: true }), /PLACES and WHO CAN FLY still hold: a character who cannot fly does in the air only what a leap can/);
   assert.match(sys, /For a FAMOUS character: ONE short line of plain look only \(skin, hair and outfit with their colours exactly as the person describes them/);
   const sch: any = screenplaySchema(false);
   assert.ok(sch.required.includes("places") && sch.properties.cast.items.required.includes("flies") && sch.properties.beats.items.required.includes("place") && sch.properties.beats.items.required.includes("air"));
@@ -355,11 +356,10 @@ test("craft: a still opening, too many places and a non-flyer in the sky are cau
       b(5, 9, "The green brute leaps skyward.", { place: "sky", air: ["hulk"] }), b(9, 12, "Both trade blows in the sky.", { place: "sky", air: ["hulk", "con"] }),
       b(12, 15, "The green brute hovers in the sky, sustained by momentum, and swings.", { place: "peak", air: ["hulk"] }), b(15, 20, "They crash into the valley.", { place: "valley", hit: true })] };
   const faults = screenplayCraftFaults(hulk, 20);
-  assert.ok(faults.some((f) => /opens on 3\.6 s with nothing happening \(beats 1 to 2\)/.test(f)), faults.join("\n"));
+  assert.ok(!faults.some((f) => /opens on|first blow/.test(f)), "the still opening is fine");
   assert.ok(faults.some((f) => /uses 4 places \(2 at most for 20 s\)/.test(f)) && faults.some((f) => /changes place 3 times/.test(f)));
   assert.ok(faults.some((f) => /the green brute cannot fly but is off the ground for 10 s \(beats 4 to 6\)/.test(f)) && faults.some((f) => /beat 6: the green brute cannot fly but hovers/.test(f)));
   assert.ok(!faults.some((f) => /silver-suited veteran cannot fly/.test(f)), "a character who flies may stay up");
-  assert.ok(faults.some((f) => /the first blow between them lands at no point: it must land within the first 3 s/.test(f)), "no beat has both of them in a blow");
   // a famous character keeps the colours the person gave (a rewrite made the green giant in purple shorts a grey stone giant)
   const given = [{ id: "hulk", name: "Hulk", describe: "a muscular green giant with purple torn shorts", fan: "Hulk" }, { id: "con", name: "Conquest", describe: "an older man in a silver suit" }];
   const grey = screenplayCraftFaults({ ...hulk, cast: [{ ...cast[0], label: "the stone-skinned brute", look: "An original grey giant." }, cast[1]] }, 20, given);
@@ -368,14 +368,13 @@ test("craft: a still opening, too many places and a non-flyer in the sky are cau
   // a film that opens on a blow, two places with a move beat, a leap of 2 s: nothing to say; a drama may open still
   const good: any = { ...hulk, places: hulk.places.slice(0, 2), beats: [b(0, 2, "The green brute slams his fist into the silver-suited veteran's guard, shattering the ice toward the lens.", { place: "lake", hit: true }), b(2, 4, "He leaps at the veteran.", { place: "lake", air: ["hulk"] }), b(4, 10, "They crash down and grapple.", { place: "lake" }), b(10, 20, "The veteran hurls him into the sky; he falls.", { place: "sky", air: ["con"] })] };
   assert.deepEqual(screenplayCraftFaults(good, 20), []);
-  assert.ok(!screenplayCraftFaults({ ...hulk, tone: "drama" }, 20).some((f: string) => /opens on/.test(f)), "a drama may open still");
   assert.deepEqual(screenplayCraftFaults({ ...hulk, places: undefined, beats: hulk.beats.slice(2).map((x: any) => ({ ...x, place: undefined, air: undefined })) }, 20).filter((f: string) => /place/.test(f)), [], "an old screenplay without places: no place faults");
-  // in the writer: a still opening asks once more with the reason; a second still one is kept (a film, never an error)
+  // in the writer: a non-flyer kept in the air asks once more with the reason; a second such one is kept (a film, never an error)
   forgetEpisodes();
-  const still = SP(30, { extra: (i) => (i === 0 ? { what: "Both stand facing each other in silence, staring." } : i === 1 ? { what: "The courier's calm face in close-up, eyes locked." } : {}) });
-  const w = writer([still, still]), db = writerDb(); const logs: string[] = []; (w.d as any).log = (l: string) => logs.push(l);
+  const high = SP(30, { cast: [{ id: "m1", label: "the white-haired courier", look: "white hair", flies: false }, { id: "m2", label: "the spiky-haired brawler", look: "spiky hair", flies: true }], extra: (i) => (i < 3 ? { air: ["m1"] } : {}) });
+  const w = writer([high, high]), db = writerDb(); const logs: string[] = []; (w.d as any).log = (l: string) => logs.push(l);
   await writeEpisode(db.sb, w.d, "u1", mkShow(), "creator", { kind: "short", seconds: 30, mode: "action" }, FLOOR);
-  assert.equal(w.calls.length, 2); assert.match(w.calls[1].messages[1].content, /not usable: the film opens on 6 s with nothing happening \(beats 1 to 2\)/);
+  assert.equal(w.calls.length, 2); assert.match(w.calls[1].messages[1].content, /not usable: the white-haired courier cannot fly but is off the ground for 9 s \(beats 1 to 3\)/);
   assert.equal(db.inserted.length, 1, "kept"); assert.ok(logs.some((l) => /screenplay kept with craft slips/.test(l)));
   // the places and who can fly reach the worker in the screenplay
   forgetEpisodes();
