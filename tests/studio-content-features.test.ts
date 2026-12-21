@@ -1,0 +1,97 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readCaption, templateTags, plainTranscript, labelOne, fetchTranscript, groupOf, hashtagsOf, type Judgement } from "../src/studio-content-features.js";
+import { featureReport, buyerGroups, groupOfVideo } from "../src/studio-content-feature-report.js";
+import { themesOfBuyer, themeOfVideo, toolName } from "../src/studio-content-sales.js";
+
+test("caption: one group named plainly labels; template hashtags say nothing; a lean is not a label", () => {
+  assert.equal(readCaption("Comment “CLIP” for the link #sidehustle").group, "clips");
+  assert.equal(readCaption("Made with Clone8 DM “anime” #sekai").group, "anime");
+  assert.equal(readCaption("my blocky town story #inthistown").group, "stories");
+  assert.equal(readCaption("face swap yourself into any trend").group, "swap");
+  assert.equal(readCaption("Y'all are sleeping on this").group, null);
+  const tpl = templateTags(Array.from({ length: 10 }, (_, i) => `post ${i} #clipping #sidehustle`));
+  assert.deepEqual([...tpl].sort(), ["#clipping", "#sidehustle"]);
+  assert.equal(readCaption("Lock in #clipping #sidehustle", tpl).group, null, "only template hashtags: no label");
+  assert.equal(readCaption("Lock in #clipping #sidehustle").group, "clips", "the same caption from an account without the template");
+  assert.equal(readCaption("clip this story").group, null);
+  assert.equal(readCaption("clip this story").lean, null, "two weak groups: no lean");
+  assert.equal(readCaption("best #sidehustle").lean, "clips");
+  assert.equal(readCaption("#clipping but also #inthistown").group, null, "two strong groups: no label");
+  assert.deepEqual(hashtagsOf("A #Clip and #clip #Money"), ["#clip", "#money"]);
+  assert.equal(templateTags(["#a", "#a"]).size, 0, "under 5 posts: no template");
+});
+
+test("transcripts: WEBVTT and plain text become words; the reader's answers per platform", async () => {
+  assert.equal(plainTranscript("WEBVTT\n\n00:00:00.120 --> 00:00:01.840\nThis is how\n\n00:00:01.840 --> 00:00:03.000\nI clip <b>streams</b>\n"), "This is how I clip streams");
+  assert.equal(plainTranscript("  plain   words "), "plain words");
+  const calls: string[] = [];
+  const f: any = async (url: string) => { calls.push(url); return new Response(JSON.stringify(url.includes("tiktok") ? { success: true, transcript: "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nmake anime with sekai\n" } : { success: true, transcripts: [{ text: "put yourself in the trend" }] }), { status: 200 }); };
+  assert.equal(await fetchTranscript({ env: { SCRAPECREATORS_API_KEY: "k" }, fetch: f }, "tiktok", "https://www.tiktok.com/@a/video/1"), "make anime with sekai");
+  assert.equal(await fetchTranscript({ env: { SCRAPECREATORS_API_KEY: "k" }, fetch: f }, "instagram", "https://www.instagram.com/reel/ABCDE/"), "put yourself in the trend");
+  assert.match(calls[0], /\/v1\/tiktok\/video\/transcript\?url=.*use_ai_as_fallback=true/);
+  assert.match(calls[1], /\/v2\/instagram\/media\/transcript\?url=/);
+  assert.equal(await fetchTranscript({ env: { SCRAPECREATORS_API_KEY: "k" }, fetch: (async () => new Response("{}", { status: 404 })) as any }, "tiktok", "u"), "", "no transcript: no speech");
+  assert.equal(await fetchTranscript({ env: { SCRAPECREATORS_API_KEY: "k" }, fetch: (async () => new Response("{}", { status: 500 })) as any }, "tiktok", "u"), null, "a failure: try again later");
+  assert.equal(await fetchTranscript({ env: {} }, "tiktok", "u"), null);
+});
+
+const base = { platform: "tiktok", url: "u", transcript: null, transcript_at: null, thumb_url: null, handle: "a" };
+const ctx = (judge: Judgement | null, transcript: string | null = "") => ({ template: new Set<string>(), account_hint: null, examples: [], now: Date.UTC(2026, 11, 21), judge: judge ? (async () => judge) : (async () => { throw new Error("judge should not run"); }), transcript: async () => transcript });
+
+test("labelOne: a plain caption decides without a transcript or judge", async () => {
+  const r = await labelOne({}, { ...base, caption: "Comment CLIP for the link" }, ctx(null));
+  assert.equal(r.feature, "clips"); assert.equal(r.meta.method, "caption"); assert.equal(r.meta.status, "sure"); assert.equal(r.transcript, undefined);
+});
+
+test("labelOne: the transcript naming a group and the judge agreeing is sure; the transcript is kept", async () => {
+  const r = await labelOne({}, { ...base, caption: "Y'all are sleeping on this" }, ctx({ feature: "sekai", confidence: 0.7, evidence: "says SEKAI", about_clone8: true }, "make your own ai anime with sekai"));
+  assert.equal(r.feature, "sekai"); assert.equal(r.meta.method, "transcript"); assert.equal(r.meta.status, "sure"); assert.equal(r.meta.group, "anime"); assert.equal(r.transcript, "make your own ai anime with sekai");
+});
+
+test("labelOne: the judge alone: likely counts, unsure waits for review; 'none' on a video naming Clone8 waits for review", async () => {
+  const likely = await labelOne({}, { ...base, caption: "watch this" }, ctx({ feature: "town", confidence: 0.65, evidence: "blocky 3D town", about_clone8: true }));
+  assert.equal(likely.feature, "town"); assert.equal(likely.meta.status, "likely"); assert.equal(likely.meta.method, "judge"); assert.equal(likely.meta.group, "stories");
+  const unsure = await labelOne({}, { ...base, caption: "watch this" }, ctx({ feature: "clips", confidence: 0.4, evidence: "?", about_clone8: false }));
+  assert.equal(unsure.feature, null); assert.equal(unsure.meta.status, "unsure");
+  const misread = await labelOne({}, { ...base, caption: "lock in #clone8" }, ctx({ feature: "none", confidence: 0.8, evidence: "a group at a table", about_clone8: false }));
+  assert.equal(misread.feature, null); assert.equal(misread.meta.status, "unsure");
+  const real = await labelOne({}, { ...base, caption: "my trading week" }, ctx({ feature: "none", confidence: 0.9, evidence: "trading charts", about_clone8: false }));
+  assert.equal(real.feature, "none"); assert.equal(real.meta.status, "sure");
+  const known = await labelOne({}, { ...base, caption: "watch this", transcript: "", transcript_at: "2026-12-20T00:00:00Z" }, { ...ctx({ feature: "clips", confidence: 0.85, evidence: "x", about_clone8: true }), transcript: async () => { throw new Error("read once"); } });
+  assert.equal(known.feature, "clips"); assert.equal(known.transcript, undefined, "a transcript already read is not read again");
+});
+
+test("themes and buyers: came_for leads; SEKAI films are named apart from stories; groups map", () => {
+  assert.deepEqual([...themesOfBuyer({ goals: [], wants: [], role: null, came_for: "sekai" })], ["anime"]);
+  assert.deepEqual([...themesOfBuyer({ goals: ["clips"], wants: ["town"], role: null, came_for: "clipping" })].sort(), ["clips", "stories"]);
+  assert.equal(toolName({ tool: "kage_motion", anime: 3 }), "sekai");
+  assert.equal(toolName({ tool: "kage_motion", anime: null }), "kage_motion");
+  assert.deepEqual(buyerGroups({ came_for: null, first_tools: ["post_captions", "sekai"] }), { said: null, made: "clips" });
+  assert.deepEqual(buyerGroups({ came_for: "town", first_tools: ["account"] }), { said: "stories", made: null });
+  assert.equal(groupOf("town"), "stories"); assert.equal(groupOf("cartoon"), "stories"); assert.equal(groupOf("sekai"), "anime"); assert.equal(groupOf("none"), null);
+  assert.equal(themeOfVideo("sekai", null), "anime"); assert.equal(themeOfVideo("none", "comment clip"), null);
+  assert.equal(groupOfVideo({ feature: "clips", label: { status: "unsure", method: "judge", confidence: 0.3, evidence: "" } }), "unlabelled");
+  assert.equal(groupOfVideo({ feature: "shop", label: null }), "other");
+});
+
+test("featureReport: views, likely sales and buyers by feature; coverage", () => {
+  const v = (id: string, feature: string | null, views: number, label: any = { status: "sure", method: "caption", confidence: 0.9, evidence: "" }) => ({ id, account_id: "a", platform: "instagram", handle: "kayy", url: "u", caption: null, posted_at: "2026-12-10T00:00:00Z", duration_s: 10, thumb_key: null, first_seen_at: "2026-12-10T00:00:00Z", pre_tracking: false, hidden: false, feature, tag_source: null, tags: {}, gain: { views, likes: 0, comments: 0, shares: 0, saves: 0, revised: false }, total_gain: { views, likes: 0, comments: 0, shares: 0, saves: 0, revised: false }, latest: { views, likes: 0, comments: 0, shares: 0, saves: 0 }, velocity_1h: 0, velocity_6h: 0, velocity_24h: 0, engagement: null, signups_stated: 0, signups_link: 0, paid: 0, net_usd: 0, cost_usd: null, cpm_usd: null, label });
+  const summary: any = {
+    range: { days: 30, since: "2026-12-01T08:00:00Z", until: "2026-12-21T08:00:00Z", tracking_since: null },
+    videos: [v("1", "clips", 9000), v("2", "sekai", 1000), v("3", "town", 500, { status: "likely", method: "judge", confidence: 0.6, evidence: "" }), v("4", null, 500, null), v("5", "clips", 200, { status: "unsure", method: "judge", confidence: 0.3, evidence: "" })],
+    sales: { ready: true, videos: [{ id: "1", likely_sales: 2, likely_usd: 58 }, { id: "2", likely_sales: 1, likely_usd: 29 }], buyers: [
+      { kind: "new", usd: 29, came_for: "sekai", first_tools: ["sekai"] }, { kind: "new", usd: 29, came_for: "clipping", first_tools: ["clips"] }, { kind: "new", usd: 29, came_for: null, first_tools: ["clips"] }, { kind: "renewal", usd: 29, came_for: "town", first_tools: [] },
+    ] },
+  };
+  const r = featureReport(summary);
+  const g = Object.fromEntries(r.groups.map((x) => [x.id, x]));
+  assert.equal(g.clips.views, 9000); assert.equal(g.clips.likely_sales, 2); assert.equal(g.clips.rpm_usd, Math.round((58 / 9000) * 1000 * 100) / 100);
+  assert.equal(g.anime.likely_usd, 29); assert.equal(g.stories.views, 500);
+  assert.equal(g.unlabelled.views, 700, "not labelled yet and unsure");
+  assert.equal(g.clips.came_for, 1); assert.equal(g.clips.first_made, 2); assert.equal(g.clips.buyers, 2); assert.equal(g.anime.buyers, 1); assert.equal(g.stories.buyers, 0, "a renewal is not a new buyer");
+  assert.equal(r.totals.new_buyers, 3); assert.deepEqual(r.buyers, { total: 3, said: 2, made: 3, neither: 0 });
+  assert.deepEqual([r.coverage.sure, r.coverage.likely, r.coverage.unsure, r.coverage.pending], [2, 1, 1, 1]);
+  assert.equal(Math.round(r.coverage.views_share_labelled * 1000), Math.round((10500 / 11200) * 1000));
+  assert.equal(g.clips.top[0].id, "1");
+});

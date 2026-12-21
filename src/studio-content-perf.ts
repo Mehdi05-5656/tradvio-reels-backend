@@ -20,12 +20,13 @@ import { noteScrapeCreators, ownerAlert } from "./vendor-alerts.js";
 import { MonidError, monidInstagramReels, monidTikTokIds, ttSources } from "./monid.js";
 import { parseInstagramPosts, parseTikTokPosts, parseYouTubeShorts, tiktokVideosPath, instagramReelsPath, type PerfPost } from "./studio-performance.js";
 import { discountReadings, isExcluded, type SpikeFlagRow } from "./studio-content-spikes.js";
+import type { FeatureMeta } from "./studio-content-features.js";
 import { accountThemes, summarizeSales, type BuyerInfo, type CreatorPayRow, type SaleRow, type SalesSummary } from "./studio-content-sales.js";
 
 export const PLATFORMS = ["tiktok", "instagram", "youtube"] as const;
 export type Platform = (typeof PLATFORMS)[number];
 /** What a video can market. Shown in this order; "none" is a video that sells nothing (a creator's own content). */
-export const FEATURES: Array<[string, string]> = [["stories", "Build Stories"], ["town", "In This Town"], ["clips", "Clips"], ["reshoot", "Reshoot"], ["motivation", "Motivation"], ["signature", "Signature"], ["films", "Films"], ["kage", "Kage"], ["captions", "Captions"], ["blueprint", "Blueprint"], ["influencer", "AI Influencer"], ["other", "Other Clone8"], ["none", "Not Clone8"]];
+export const FEATURES: Array<[string, string]> = [["stories", "Build Stories"], ["town", "In This Town"], ["cartoon", "Cartoon Channel"], ["sekai", "SEKAI"], ["swap", "Swap"], ["clips", "Clips"], ["reshoot", "Reshoot"], ["motivation", "Motivation"], ["signature", "Signature"], ["films", "Films"], ["kage", "Kage"], ["captions", "Captions"], ["blueprint", "Blueprint"], ["influencer", "AI Influencer"], ["other", "Other Clone8"], ["none", "Not Clone8"]];
 export const FEATURE_IDS = new Set(FEATURES.map((f) => f[0]));
 
 export const HOUR = 3600_000, DAY = 86400_000;
@@ -56,21 +57,28 @@ export type AccountRow = {
    *  sit on the day the video was posted; off, a video counts from its first reading only (the default) */
   count_history?: boolean | null;
 };
+export const VIDEO_COLUMNS = "id,account_id,platform,platform_post_id,url,caption,posted_at,duration_s,thumb_key,first_seen_at,pre_tracking,base_views,base_likes,base_comments,base_shares,base_saves,views,likes,comments,shares,saves,latest_at,tags,tag_source,tag_usd,cost_usd,variant_of,hidden,created_at,updated_at,feature_meta";
 export type VideoRow = {
   id: string; account_id: string; platform: string; platform_post_id: string; url: string; caption: string | null; posted_at: string | null; duration_s: number | null;
   thumb_key: string | null; first_seen_at: string; pre_tracking: boolean;
   base_views: number | null; base_likes: number | null; base_comments: number | null; base_shares: number | null; base_saves: number | null;
   views: number | null; likes: number | null; comments: number | null; shares: number | null; saves: number | null; latest_at: string | null;
   tags: Record<string, any>; tag_source: string | null; cost_usd: number | null; variant_of: string | null; hidden: boolean;
+  /** how its feature label was decided (studio-content-features.ts); null before it was labelled */
+  feature_meta?: FeatureMeta | null;
 };
 export type SnapshotRow = { video_id: string; captured_at: string } & Counts;
 export type AccountSnapshotRow = { account_id: string; day: string; followers: number | null };
 /** A sign-up as the summary needs it (studio_customers joined with the user's email on the way in). */
 export type SignupRow = { user_id: string; created_at: string; heard: string | null; heard_account: string | null; heard_video: string | null; utm_source: string | null; country: string | null; paid: boolean; paid_at: string | null; net_usd: number; internal: boolean;
   /** the answers at sign-up (what they want to make), the plan and the Stripe customer, for the sales section */
-  goals?: string[]; wants?: string[]; role?: string | null; plan?: string | null; stripe_customer_id?: string | null; billing_source?: string | null };
+  goals?: string[]; wants?: string[]; role?: string | null; plan?: string | null; stripe_customer_id?: string | null; billing_source?: string | null;
+  /** what they said they came for (sign-up version 6, one answer) */
+  came_for?: string | null };
 /** The sales section's inputs (studio-content-sales.ts): Stripe's charges, the creator pay per month and the tools buyers ran. */
-export type SalesInput = { rows: SaleRow[] | null; error?: string | null; creatorPay: { rows: CreatorPayRow[]; ready: boolean }; tools: Map<string, Array<[string, number]>> };
+export type SalesInput = { rows: SaleRow[] | null; error?: string | null; creatorPay: { rows: CreatorPayRow[]; ready: boolean }; tools: Map<string, Array<[string, number]>>;
+  /** each buyer's tools in the order first run (the Features page: what they bought for) */
+  firstTools?: Map<string, string[]> };
 
 const num = (v: any) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
 const counts = (p: PerfPost): Counts => ({ views: p.views, likes: p.likes, comments: p.comments, shares: p.shares, saves: p.saves });
@@ -539,6 +547,8 @@ export type VideoOut = {
   signups_stated: number; signups_link: number; paid: number; net_usd: number; cost_usd: number | null; cpm_usd: number | null;
   /** the share of new buyers this video most likely brought, and their money (studio-content-sales.ts) */
   likely_sales?: number; likely_usd?: number;
+  /** how its feature was decided: sure / likely / unsure, by caption, transcript, judge or the owner (null: not labelled yet) */
+  label?: { status: string; method: string; confidence: number; evidence: string } | null;
   /** its suspicious view spikes (studio-content-spikes.ts), worst first, and the views left out of this range's gain */
   spikes?: SpikeBrief[]; views_excluded?: number;
 };
@@ -719,7 +729,9 @@ export function pace1h(snaps: SnapshotRow[], until: number, a: Pick<AccountRow, 
   return { views: Math.max(0, Math.round((L.views - P.views) / hours)), at: L.captured_at };
 }
 const hiOf = (a: number | null | undefined, b: number | null | undefined): number | null => (a == null ? b ?? null : b == null ? a : Math.max(a, b));
-export function summarize(input: { accounts: AccountRow[]; videos: VideoRow[]; snapshots: SnapshotRow[]; account_snapshots: AccountSnapshotRow[]; signups: SignupRow[]; pulls?: Array<{ at: string; usd: number }>; range: Range; hide_pre?: boolean; include_internal?: boolean; sales?: SalesInput | null; spike_flags?: SpikeFlagRow[] | null }): Summary {
+export function summarize(input: { accounts: AccountRow[]; videos: VideoRow[]; snapshots: SnapshotRow[]; account_snapshots: AccountSnapshotRow[]; signups: SignupRow[]; pulls?: Array<{ at: string; usd: number }>; range: Range; hide_pre?: boolean; include_internal?: boolean; sales?: SalesInput | null; spike_flags?: SpikeFlagRow[] | null;
+  /** keep every buyer and video in the sales part (the Features page) */
+  full_sales?: boolean }): Summary {
   const { range } = input, off = range.tz_offset_min, until = range.until, since = range.since, prevSince = since - (until - since);
   const accounts = input.accounts, byAccount = new Map(accounts.map((a) => [a.id, a])), videoById = new Map(input.videos.map((v) => [v.id, v]));
   const snapsBy = new Map<string, SnapshotRow[]>();
@@ -788,6 +800,7 @@ export function summarize(input: { accounts: AccountRow[]; videos: VideoRow[]; s
     return {
       id: v.id, account_id: v.account_id, platform: v.platform, handle: a.handle, url: v.url, caption: v.caption, posted_at: v.posted_at, duration_s: v.duration_s, thumb_key: v.thumb_key,
       first_seen_at: v.first_seen_at, pre_tracking: v.pre_tracking, hidden: v.hidden, feature: v.tags?.feature ?? null, tag_source: v.tag_source, tags: v.tags ?? {},
+      label: v.tag_source === "owner" ? { status: "sure", method: "owner", confidence: 1, evidence: "set by you" } : v.feature_meta ? { status: v.feature_meta.status, method: v.feature_meta.method, confidence: v.feature_meta.confidence, evidence: v.feature_meta.evidence } : null,
       gain, total_gain: total, latest: { views: hiOf(v.views, top?.views), likes: hiOf(v.likes, top?.likes), comments: hiOf(v.comments, top?.comments), shares: hiOf(v.shares, top?.shares), saves: hiOf(v.saves, top?.saves) },
       velocity_1h: gainBetween(v, snaps, until - HOUR, until, hist).views, velocity_6h: gainBetween(v, snaps, until - 6 * HOUR, until, hist).views, velocity_24h: gainBetween(v, snaps, until - DAY, until, hist).views,
       velocity_7d: gainBetween(v, snaps, until - 7 * DAY, until, hist).views, ...(() => { const p = pace1h(snaps, until, a); return { pace_1h: p.views, pace_at: p.at }; })(),
@@ -923,7 +936,7 @@ export function summarize(input: { accounts: AccountRow[]; videos: VideoRow[]; s
     const all = input.videos.filter((v) => byAccount.has(v.account_id) && !v.hidden);
     const themes = accountThemes(all.map((v) => ({ account_id: v.account_id, feature: v.tags?.feature ?? null, caption: v.caption })), new Map(accounts.map((a) => [a.id, a.default_feature])));
     const buyers = new Map<string, BuyerInfo>();
-    for (const s of input.signups) buyers.set(s.user_id, { user_id: s.user_id, signed_up_at: s.created_at, heard: s.heard, heard_account: s.heard_account, heard_video: s.heard_video, utm_source: s.utm_source, goals: s.goals ?? [], wants: s.wants ?? [], role: s.role ?? null, country: s.country, plan: s.plan ?? null, tools: si.tools.get(s.user_id) ?? [], internal: s.internal && !input.include_internal });
+    for (const s of input.signups) buyers.set(s.user_id, { user_id: s.user_id, signed_up_at: s.created_at, heard: s.heard, heard_account: s.heard_account, heard_video: s.heard_video, utm_source: s.utm_source, goals: s.goals ?? [], wants: s.wants ?? [], role: s.role ?? null, country: s.country, plan: s.plan ?? null, tools: si.tools.get(s.user_id) ?? [], internal: s.internal && !input.include_internal, came_for: s.came_for ?? null, first_tools: si.firstTools?.get(s.user_id) ?? [] });
     const apple = input.signups.filter((s) => s.billing_source === "apple" && s.paid && !s.internal && inRange(s.paid_at ?? s.created_at, since, until)).length;
     return summarizeSales({
       sales: si.rows, error: si.error ?? null, creatorPay: si.creatorPay, buyers,
@@ -932,7 +945,7 @@ export function summarize(input: { accounts: AccountRow[]; videos: VideoRow[]; s
       videos: all.map((v) => ({ id: v.id, account_id: v.account_id, platform: v.platform, handle: byAccount.get(v.account_id)!.handle, caption: v.caption, feature: v.tags?.feature ?? null, posted_at: v.posted_at, first_seen_at: v.first_seen_at, account_theme: themes.get(v.account_id) ?? null })),
       gained: (id, from, to) => { const v = videoById.get(id); return v ? gainBetween(v, snapsBy.get(id) ?? [], from, to, !!byAccount.get(v.account_id)?.count_history).views : 0; },
       viewsAt: (id, at) => { const v = videoById.get(id); if (!v) return at.map(() => 0); const sn = snapsBy.get(id) ?? [], h = !!byAccount.get(v.account_id)?.count_history; return at.map((t) => readingAtH(v, sn, t, h)?.views ?? 0); },
-      apple_paid: apple,
+      apple_paid: apple, full: !!input.full_sales,
     });
   }
 }
@@ -951,7 +964,8 @@ import { readAll } from "./read-all.js";
 export async function loadContent(sb: SupabaseClient, opts: { since: number; isInternal: (email: string | null | undefined) => boolean }): Promise<Loaded> {
   const [acc, vids, asnaps] = await Promise.all([
     sb.from("content_accounts").select("*").order("created_at"),
-    readAll<VideoRow>((a, b) => sb.from("content_videos").select("*").order("posted_at", { ascending: false }).order("id").range(a, b), 20_000),
+    // every column but the transcript (up to 20 KB a video since the feature labels, Dec 20 2026; the page never shows it)
+    readAll<VideoRow>((a, b) => sb.from("content_videos").select(VIDEO_COLUMNS).order("posted_at", { ascending: false }).order("id").range(a, b), 20_000),
     readAll<AccountSnapshotRow>((a, b) => sb.from("content_account_snapshots").select("account_id,day,followers").order("day").order("account_id").range(a, b)),
   ]);
   if (acc.error) throw acc.error;
@@ -991,7 +1005,7 @@ export async function loadContent(sb: SupabaseClient, opts: { since: number; isI
     const list = (x: any) => (Array.isArray(x) ? x.filter((y) => typeof y === "string").slice(0, 20) : []);
     return { user_id: c.user_id, created_at: c.created_at, heard: ob.heard ?? null, heard_account: ob.heard_account ?? null, heard_video: ob.heard_video ?? null, utm_source: ob.attribution?.utm_source ?? null, country: c.country ?? null,
       paid: real && !c.owner_pass, paid_at: c.stripe_customer_id ? paidAt.get(c.stripe_customer_id) ?? null : null, net_usd: c.stripe_customer_id ? net.get(c.stripe_customer_id) ?? 0 : 0, internal: !!c.owner_pass || opts.isInternal(email),
-      goals: list(ob.goals), wants: list(ob.wants), role: typeof ob.role === "string" ? ob.role : null, plan: c.plan_id ?? null, stripe_customer_id: c.stripe_customer_id ?? null, billing_source: c.billing_source ?? null };
+      goals: list(ob.goals), wants: list(ob.wants), role: typeof ob.role === "string" ? ob.role : null, came_for: typeof ob.came_for === "string" ? ob.came_for.slice(0, 40) : null, plan: c.plan_id ?? null, stripe_customer_id: c.stripe_customer_id ?? null, billing_source: c.billing_source ?? null };
   });
   // what this page's readings cost (every ScrapeCreators call made for it is booked in studio_events with use=content)
   const ev2 = await readAll<any>((a, b) => sb.from("studio_events").select("created_at,usd").eq("kind", "vendor").in("name", ["scrapecreators", "monid"]).eq("props->>use", "content").gte("created_at", new Date(opts.since).toISOString()).order("created_at", { ascending: false }).order("id").range(a, b), 100_000);

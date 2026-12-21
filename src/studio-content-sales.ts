@@ -14,6 +14,7 @@
 // from its tag, its caption or its account) fits what the buyer said they wanted. An account or video they did name, or
 // a link's utm_source, wins outright. It is an estimate and the page says so.
 import { readAll } from "./read-all.js";
+import { GROUPS, groupOf, readCaption, type Group } from "./studio-content-features.js";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 export const HOUR = 3600_000, DAY = 86400_000;
@@ -51,11 +52,16 @@ export type CreatorPayRow = { month: string; usd: number; note: string | null; u
 export type BuyerInfo = {
   user_id: string; signed_up_at: string | null; heard: string | null; heard_account: string | null; heard_video: string | null; utm_source: string | null;
   goals: string[]; wants: string[]; role: string | null; country: string | null; plan: string | null; tools: Array<[string, number]>; internal: boolean;
+  /** what they said they came for (sign-up version 6, Dec 18 2026: one answer, e.g. "clipping", "sekai", "town") */
+  came_for?: string | null;
+  /** their tools in the order first run (studio_jobs), SEKAI films named "sekai" */
+  first_tools?: string[];
 };
 /** A video as the attribution needs it. */
 export type AttrVideo = { id: string; account_id: string; platform: string; handle: string; caption: string | null; feature: string | null; posted_at: string | null; first_seen_at: string; account_theme: Theme | null };
-export type Theme = "clips" | "stories";
-export const THEME_LABELS: Record<Theme, string> = { clips: "Clipping", stories: "Stories & faceless" };
+/** What a video markets and a buyer wanted: the Features page's groups (studio-content-features.ts). */
+export type Theme = Group;
+export const THEME_LABELS: Record<Theme, string> = Object.fromEntries(GROUPS.map((g) => [g.id, g.label])) as Record<Theme, string>;
 
 // ---------------------------------------------------------------------------------------------------
 // Reading Stripe
@@ -127,12 +133,31 @@ export async function loadCreatorPay(sb: SupabaseClient): Promise<{ rows: Creato
 }
 
 /** The tools each person has run, most used first (studio_jobs, in chunks of ids). */
+export const toolName = (j: { tool: string; anime?: any }) => (j.tool === "kage_motion" && j.anime != null && j.anime !== false ? "sekai" : j.tool);
+/** Each buyer's tools in the order they first ran them. */
+export async function loadFirstTools(sb: SupabaseClient, userIds: string[]): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>();
+  const ids = [...new Set(userIds.filter(Boolean))];
+  for (let i = 0; i < ids.length; i += 150) {
+    const r = await readAll<any>((a, b) => sb.from("studio_jobs").select("user_id,tool,anime:options->anime_episode,created_at").in("user_id", ids.slice(i, i + 150)).order("created_at").order("id").range(a, b), 100_000);
+    for (const j of r) { const l = out.get(j.user_id) ?? []; const t = toolName(j); if (!l.includes(t)) l.push(t); out.set(j.user_id, l); }
+  }
+  return out;
+}
+/** The feature group a tool belongs to (null: account, posting and other non-making tools). */
+export const TOOL_GROUP: Record<string, Theme> = {
+  clips: "clips", live_clips: "clips", clip_hook: "clips", captions: "clips", post_captions: "clips", splitscreen: "clips", reshoot: "clips",
+  sekai: "anime", anime: "anime",
+  swap: "swap", recast: "swap", trend: "swap", trendjack: "swap",
+  kage_motion: "stories", cartoon: "stories", motivation: "stories", town: "stories", stories: "stories", films: "stories", shorts: "stories",
+};
 export async function loadTools(sb: SupabaseClient, userIds: string[]): Promise<Map<string, Array<[string, number]>>> {
   const out = new Map<string, Map<string, number>>();
   const ids = [...new Set(userIds.filter(Boolean))];
   for (let i = 0; i < ids.length; i += 150) {
-    const r = await readAll<any>((a, b) => sb.from("studio_jobs").select("user_id,tool").in("user_id", ids.slice(i, i + 150)).order("id").range(a, b), 100_000);
-    for (const j of r) { const m = out.get(j.user_id) ?? new Map<string, number>(); m.set(j.tool, (m.get(j.tool) ?? 0) + 1); out.set(j.user_id, m); }
+    // a SEKAI film runs as kage_motion with anime_episode set: named "sekai" here so it counts for SEKAI, not AI Stories
+    const r = await readAll<any>((a, b) => sb.from("studio_jobs").select("user_id,tool,anime:options->anime_episode").in("user_id", ids.slice(i, i + 150)).order("id").range(a, b), 100_000);
+    for (const j of r) { const t = toolName(j); const m = out.get(j.user_id) ?? new Map<string, number>(); m.set(t, (m.get(t) ?? 0) + 1); out.set(j.user_id, m); }
   }
   return new Map([...out].map(([u, m]) => [u, [...m].sort((a, b) => b[1] - a[1])]));
 }
@@ -140,38 +165,41 @@ export async function loadTools(sb: SupabaseClient, userIds: string[]): Promise<
 // ---------------------------------------------------------------------------------------------------
 // Themes: what a video markets, what a buyer wanted
 // ---------------------------------------------------------------------------------------------------
-const CLIP_FEATURES = new Set(["clips", "captions", "reshoot"]);
-const STORY_FEATURES = new Set(["stories", "town", "motivation", "signature", "films", "kage", "influencer", "blueprint"]);
-const CLIP_WORDS = /\bclip(s|ping|per|pers)?\b|comment\s*["“”']?clip|streamer|side\s*hustle|sidehustle|onlinemoney|online money|whop|kick\.com|twitch/i;
-const STORY_WORDS = /\bstor(y|ies)\b|faceless|animated|animation|cartoon|3d\b|motivation|ai film|ai video/i;
-
-/** A video's theme: its tag first, then its caption. */
+/** A video's theme: its feature label's group first, then what its caption names (one group plainly). */
 export function themeOfVideo(feature: string | null, caption: string | null): Theme | null {
-  if (feature && CLIP_FEATURES.has(feature)) return "clips";
-  if (feature && STORY_FEATURES.has(feature)) return "stories";
-  const c = String(caption ?? "");
-  const clip = CLIP_WORDS.test(c), story = STORY_WORDS.test(c);
-  return clip && !story ? "clips" : story && !clip ? "stories" : null;
+  const g = groupOf(feature);
+  if (g) return g;
+  if (feature === "none" || feature === "other") return null;
+  return readCaption(caption).lean;
 }
 /** An account's theme: the one most of its themed videos share (two thirds or more of at least 3), else none. */
 export function accountThemes(videos: Array<{ account_id: string; feature: string | null; caption: string | null }>, defaults: Map<string, string | null> = new Map()): Map<string, Theme | null> {
-  const tally = new Map<string, { clips: number; stories: number }>();
-  for (const v of videos) { const t = themeOfVideo(v.feature, v.caption); if (!t) continue; const x = tally.get(v.account_id) ?? { clips: 0, stories: 0 }; x[t]++; tally.set(v.account_id, x); }
+  const tally = new Map<string, Map<Theme, number>>();
+  for (const v of videos) { const t = themeOfVideo(v.feature, v.caption); if (!t) continue; const x = tally.get(v.account_id) ?? new Map<Theme, number>(); x.set(t, (x.get(t) ?? 0) + 1); tally.set(v.account_id, x); }
   const out = new Map<string, Theme | null>();
   for (const [id, def] of defaults) { const t = themeOfVideo(def, null); if (t) out.set(id, t); }
   for (const [id, x] of tally) {
     if (out.has(id)) continue;
-    const n = x.clips + x.stories;
-    out.set(id, n >= 3 && x.clips / n >= 2 / 3 ? "clips" : n >= 3 && x.stories / n >= 2 / 3 ? "stories" : null);
+    const n = [...x.values()].reduce((a, b) => a + b, 0);
+    const top = [...x].sort((a, b) => b[1] - a[1])[0];
+    out.set(id, n >= 3 && top && top[1] / n >= 2 / 3 ? top[0] : null);
   }
   return out;
 }
-const CLIP_INTENTS = new Set(["clips", "b_clips", "earn", "long_videos", "live_streams", "splitscreen", "captions", "reshoot"]);
-const STORY_INTENTS = new Set(["stories", "town", "motivation", "films", "faceless", "character", "originals", "prompt", "remake"]);
-/** The themes a buyer's answers point to (goals and wants together). */
-export function themesOfBuyer(b: Pick<BuyerInfo, "goals" | "wants" | "role">): Set<Theme> {
+/** What a buyer's answers point to, by theme. came_for (one answer) is the plainest; goals and wants add to it. */
+const INTENT_THEME: Record<string, Theme> = {
+  clips: "clips", clipping: "clips", b_clips: "clips", earn: "clips", long_videos: "clips", live_streams: "clips", splitscreen: "clips", captions: "clips", reshoot: "clips",
+  sekai: "anime", anime: "anime",
+  swap: "swap", trends: "swap", recast: "swap",
+  stories: "stories", town: "stories", motivation: "stories", films: "stories", faceless: "stories", character: "stories", originals: "stories", prompt: "stories", remake: "stories", cartoon: "stories", shorts: "stories",
+};
+export const themeOfIntent = (x: string | null | undefined): Theme | null => (x ? INTENT_THEME[x] ?? null : null);
+/** The themes a buyer's answers point to (came_for, goals and wants together). */
+export function themesOfBuyer(b: Pick<BuyerInfo, "goals" | "wants" | "role"> & { came_for?: string | null }): Set<Theme> {
   const out = new Set<Theme>();
-  for (const x of [...b.goals, ...b.wants]) { if (CLIP_INTENTS.has(x)) out.add("clips"); if (STORY_INTENTS.has(x)) out.add("stories"); }
+  const cf = themeOfIntent(b.came_for);
+  if (cf) out.add(cf);
+  for (const x of [...b.goals, ...b.wants]) { const t = themeOfIntent(x); if (t) out.add(t); }
   if (b.role === "clipper") out.add("clips");
   return out;
 }
@@ -189,6 +217,8 @@ export type Confidence = "named" | "likely" | "spread" | "none";
 export type BuyerOut = {
   id: string; at: string; signed_up_at: string | null; hours_to_pay: number | null; usd: number; kind: SaleKind; plan: string | null; country: string | null;
   heard: string | null; role: string | null; goals: string[]; wants: string[]; tools: Array<[string, number]>; themes: Theme[];
+  /** what they said they came for, and their making tools in the order first run (the Features page) */
+  came_for?: string | null; first_tools?: string[];
   confidence: Confidence; videos: Array<{ id: string; share: number }>;
 };
 export type SalesVideoOut = { id: string; likely_sales: number; likely_usd: number; buyers: number; wanted: Array<[string, number]>; tools: Array<[string, number]> };
@@ -230,6 +260,8 @@ export function summarizeSales(input: {
   /** a video's views at each instant (one pass over its readings); when given, the recency weighting uses it */
   viewsAt?: (videoId: string, at: number[]) => number[];
   apple_paid?: number;
+  /** every buyer and video, not the page's newest 80 buyers and top 40 videos (the Features page adds them up) */
+  full?: boolean;
 }): SalesSummary {
   const { range } = input, off = range.tz_offset_min, since = range.since, until = range.until, prevSince = since - (until - since);
   const inRange = (t: string, a: number, b: number) => { const x = Date.parse(t); return x >= a && x < b; };
@@ -327,7 +359,7 @@ export function summarizeSales(input: {
     }
     buyersOut.push({
       id: (s.user_id ?? s.customer ?? s.id).slice(0, 8), at: s.at, signed_up_at: b?.signed_up_at ?? null, hours_to_pay: b?.signed_up_at ? Math.max(0, (Date.parse(s.at) - Date.parse(b.signed_up_at)) / HOUR) : null,
-      usd: round2(usd), kind: s.kind, plan: b?.plan ?? null, country: s.country ?? b?.country ?? null, heard: b?.heard ?? null, role: b?.role ?? null, goals: b?.goals ?? [], wants: b?.wants ?? [], tools: (b?.tools ?? []).slice(0, 6), themes: [...themes],
+      usd: round2(usd), kind: s.kind, plan: b?.plan ?? null, country: s.country ?? b?.country ?? null, heard: b?.heard ?? null, role: b?.role ?? null, goals: b?.goals ?? [], wants: b?.wants ?? [], tools: (b?.tools ?? []).slice(0, 6), themes: [...themes], came_for: b?.came_for ?? null, first_tools: (b?.first_tools ?? []).slice(0, 8),
       confidence, videos: top.slice(0, 5).map((x) => ({ id: x.id, share: Math.round(x.share * 1000) / 1000 })),
     });
   }
@@ -364,7 +396,7 @@ export function summarizeSales(input: {
       profit_usd: payUsd != null ? round2(netKept - payUsd) : null, return_x: payUsd ? kept / payUsd : null,
       cost_cpm_usd: payUsd != null && input.views > 0 ? (payUsd / input.views) * 1000 : null, cost_per_new_usd: payUsd != null && newSales.length ? payUsd / newSales.length : null,
     },
-    daily, buyers: buyersOut.slice(0, 80), videos: videos.slice(0, 40),
+    daily, buyers: input.full ? buyersOut : buyersOut.slice(0, 80), videos: input.full ? videos : videos.slice(0, 40),
     accounts: [...accById].map(([id, x]) => ({ id, likely_sales: Math.round(x.likely_sales * 100) / 100, likely_usd: round2(x.likely_usd) })),
     by_heard, by_intent, by_tool, attributed_share: newSales.length ? attributed / newSales.length : null, apple_note: input.apple_paid ?? 0,
   };
