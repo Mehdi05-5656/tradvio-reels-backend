@@ -138,3 +138,42 @@ test("creatorStat: a creator's open high flag shows on them and its extra views 
   assert.equal(r.views, 200_000);
   assert.equal(r.spikes.flags, 0);
 });
+
+test("scanSpikes pages every reading (the database answers 1,000 rows at most) and stores the Dec 20 event once", async () => {
+  const { scanSpikes } = await import("../src/studio-content-spikes.js");
+  const NOW = T0 + 60 * H;
+  // 30 quiet videos read every 15 minutes (7,230 readings) and the spiking one, whose readings come last by id
+  const snaps: any[] = [];
+  for (let v = 0; v < 30; v++) for (let q = 0; q <= 60 * 4; q++) snaps.push({ id: snaps.length + 1, video_id: `q${v}`, captured_at: new Date(T0 + q * 15 * M).toISOString(), views: 1000 + q * 10, likes: 40 + Math.floor(q / 2), comments: 5 });
+  const spike = series(60, (h) => (h > 48 && h <= 51 ? { views: 29_800, likeRate: 1 / 800, commentRate: 1 / 40_000 } : { views: 150, likeRate: 1 / 25 }));
+  for (const r of spike) snaps.push({ id: snaps.length + 1, video_id: "v1", captured_at: new Date(r.t).toISOString(), views: r.views, likes: r.likes, comments: r.comments });
+  const videos = [{ id: "v1", account_id: "a1", posted_at: video.posted_at, hidden: false, views: 190_000, likes: 4_600, comments: 560 }, ...Array.from({ length: 30 }, (_, v) => ({ id: `q${v}`, account_id: "a1", posted_at: video.posted_at, hidden: false, views: 3_400, likes: 160, comments: 5 }))];
+  const flags: any[] = [];
+  const CAP = 1000;
+  const sb: any = { from(table: string) {
+    const f: Array<(r: any) => boolean> = []; let lo = 0, hi = Infinity, op: any = null;
+    const q: any = {
+      select() { return q; }, order() { return q; }, limit() { return q; },
+      gte(k: string, v: any) { f.push((r) => r[k] >= v); return q; }, lte(k: string, v: any) { f.push((r) => r[k] <= v); return q; },
+      eq(k: string, v: any) { f.push((r) => r[k] === v); return q; }, in(k: string, v: any[]) { f.push((r) => v.includes(r[k])); return q; },
+      range(a: number, b: number) { lo = a; hi = b; return q; },
+      insert(v: any) { op = { kind: "insert", v }; return q; }, update(v: any) { op = { kind: "update", v }; return q; },
+      then(res: any, rej: any) {
+        const rows = table === "content_snapshots" ? snaps : table === "content_videos" ? videos : flags;
+        if (op?.kind === "insert") { flags.push({ id: `f${flags.length + 1}`, ...op.v }); return Promise.resolve({ data: null, error: null }).then(res, rej); }
+        if (op?.kind === "update") { for (const r of flags.filter((r) => f.every((g) => g(r)))) Object.assign(r, op.v); return Promise.resolve({ data: null, error: null }).then(res, rej); }
+        const all = rows.filter((r) => f.every((g) => g(r)));
+        const page = all.slice(lo, Math.min(hi + 1, lo + CAP)); // like PostgREST: never more than 1,000 rows
+        return Promise.resolve({ data: page, error: null }).then(res, rej);
+      },
+    };
+    return q;
+  } };
+  const r = await scanSpikes(sb, NOW, { lookbackH: 7 * 24, log: () => {} });
+  assert.equal(r.videos, 31, "every video read in the week, not the first 1,000 rows' worth");
+  assert.equal(r.created, 1);
+  assert.equal(flags[0].level, "high"); assert.equal(flags[0].status, "open"); assert.equal(flags[0].video_id, "v1");
+  const again = await scanSpikes(sb, NOW + 15 * M, { lookbackH: 7 * 24, log: () => {} });
+  assert.equal(again.created, 0, "the same event is never stored twice");
+  assert.equal(flags.length, 1);
+});

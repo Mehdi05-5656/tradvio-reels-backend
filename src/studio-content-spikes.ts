@@ -220,9 +220,16 @@ export const SPIKE_SCAN_LOOKBACK_H = 8, SPIKE_SCAN_HISTORY_H = 72;
  *  ones. A flag that is new, or that rises from medium to high, is unseen (the bell's red dot). */
 export async function scanSpikes(sb: SupabaseClient, now = Date.now(), opts: { lookbackH?: number; log?: (s: string) => void } = {}): Promise<{ videos: number; events: number; created: number; updated: number }> {
   const log = opts.log ?? console.log, lookH = opts.lookbackH ?? SPIKE_SCAN_LOOKBACK_H;
-  const recent = await sb.from("content_snapshots").select("video_id").gte("captured_at", new Date(now - lookH * HOUR).toISOString()).limit(20_000);
-  if (recent.error) throw recent.error;
-  const ids = [...new Set((recent.data ?? []).map((r: any) => r.video_id as string))];
+  // the videos read in the window, paged: the database answers at most 1,000 rows a request (Dec 21 2026: the first live
+  // scan asked once for a week of readings, about 15,000 rows, saw 1,000 of them and missed the Dec 20 reel)
+  const idSet = new Set<string>();
+  for (let from = 0; from < 200_000; from += 1000) {
+    const r = await sb.from("content_snapshots").select("video_id").gte("captured_at", new Date(now - lookH * HOUR).toISOString()).order("id").range(from, from + 999);
+    if (r.error) throw r.error;
+    for (const x of (r.data ?? []) as any[]) idSet.add(x.video_id as string);
+    if ((r.data ?? []).length < 1000) break;
+  }
+  const ids = [...idSet];
   if (!ids.length) return { videos: 0, events: 0, created: 0, updated: 0 };
   const since = new Date(now - (lookH + SPIKE_SCAN_HISTORY_H) * HOUR).toISOString();
   const snaps: any[] = [];
@@ -236,7 +243,7 @@ export async function scanSpikes(sb: SupabaseClient, now = Date.now(), opts: { l
   }
   const vids: any[] = [];
   for (let i = 0; i < ids.length; i += 150) {
-    const r = await sb.from("content_videos").select("id,account_id,posted_at,hidden").in("id", ids.slice(i, i + 150));
+    const r = await sb.from("content_videos").select("id,account_id,posted_at,hidden").in("id", ids.slice(i, i + 150)).range(0, 999);
     if (r.error) throw r.error;
     vids.push(...(r.data ?? []));
   }
