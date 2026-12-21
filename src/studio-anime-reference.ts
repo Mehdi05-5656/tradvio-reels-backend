@@ -66,8 +66,22 @@ export function animeReferenceFrom(raw: any, kind: "video" | "image", seconds: n
 /** `casting` (Copy an animation, Dec 21 2026): who plays each role, as the person chose it (their copies of the clip's
  *  own characters, characters of theirs, or new ones); it replaces the default casting and the rule against the clip's
  *  people, because a copy IS the clip's people. */
-export function animeReferenceWords(r: AnimeReference, follow: boolean, cast: number, seconds: number, casting?: string): string {
-  if (!follow) return [
+/** How a film uses its reference clip: "follow" its events shot by shot, "look" only its look, or (UTSUSHI, owner Dec 21
+ *  2026: "we are way too strict on the whole idea of copying it exactly; it should be similar rather than a 1 to 1 copy
+ *  ... unique and the same if you will") "inspire": its kind of story, its arc and energy and its overall world, told
+ *  its own way, each character fighting in their own manner. */
+export type RefUse = "follow" | "look" | "inspire";
+export function animeReferenceWords(r: AnimeReference, use: boolean | RefUse, cast: number, seconds: number, casting?: string): string {
+  const how: RefUse = use === true ? "follow" : use === false ? "look" : use;
+  if (how === "inspire") return [
+    "THE REFERENCE CLIP is the person's INSPIRATION, not a plan to copy. Make a film that feels like it but is clearly its OWN: the same kind of story and the same arc in spirit (who faces whom, the turn, how it ends), the same genre, energy and pace, and the same OVERALL world (the same kind of place, season, light and mood) seen from your own angles with your own details. Write YOUR OWN shots, camera moves, choreography, effects and timing: never copy its shots one by one or in the same order, never reproduce a framing, a gag or an effect from it beat for beat.",
+    `The idea in one line: ${r.story}`,
+    `Its overall world (the same kind of place, not the same shots): ${r.world}`,
+    `Its people, by role: ${r.roles.map((x) => `${x.role} (${x.does})`).join("; ") || "see its story"}.`,
+    casting ? `CASTING (the person's choice; follow it exactly): ${casting}` : cast ? "CASTING: the person's characters play these roles: give each role to the character who fits it best." : "CASTING: invent ORIGINAL characters for these roles, each clearly different from the clip's people.",
+    "HOW EACH ONE FIGHTS: every character fights in their OWN way, and no two the same. A FAMOUS character (marked so in the cast) uses their real signature moves, powers, props and personality from their own story. An ORIGINAL character gets moves you invent that come from who they are, what they look like and what they carry (claws, horns, a weapon, a cloak, an element), in line with their nature. Show each one's style clearly at least once.",
+  ].join("\n");
+  if (how === "look") return [
     "THE REFERENCE (its LOOK only): the person gave a clip whose look this film copies. The style is already in the art line; use its world and light if the person's idea does not say otherwise. Follow the person's idea or script for what happens, never the clip's events.",
     `Its world: ${r.world}`,
   ].join("\n");

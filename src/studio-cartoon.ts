@@ -698,8 +698,11 @@ export async function runCastJob(sb: SupabaseClient, deps: CastDeps, job: any, h
       catch (e: any) { log(`[cartoon] pose not made ${JSON.stringify({ job: job.id, error: String(e?.message ?? e).slice(0, 160) })}`); } }
     // a named character's own moves, from its article (studio-anime-fan.ts canonCard): kept on the drawing's output and
     // then on the member; a card that cannot be made never fails the character (the writers are told to invent nothing)
-    if (fanDraw && outputs[0]) {
-      try { const card = await fanDraw.canonCard({ env, fetch: fx, log, user: job.user_id ?? null } as any, String(c.fan)); if (card) outputs[0] = { ...outputs[0], canon: card }; }
+    // a copied famous character gets the same card (owner, Dec 21 2026: "fighting style only the same if it's a known
+    // character"): its real moves, from its own sources, for the writer
+    const canonOf = fanDraw ?? (copy && typeof c.fan === "string" && c.fan ? await import("./studio-anime-fan.js") : null);
+    if (canonOf && outputs[0]) {
+      try { const card = await canonOf.canonCard({ env, fetch: fx, log, user: job.user_id ?? null } as any, String(c.fan)); if (card) outputs[0] = { ...outputs[0], canon: card }; }
       catch (e: any) { log(`[cartoon] canon card not made ${JSON.stringify({ job: job.id, error: String(e?.message ?? e).slice(0, 160) })}`); } }
     const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: job.credits_reserved });
     if (done.error) return "completion_unconfirmed";

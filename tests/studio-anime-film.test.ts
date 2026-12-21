@@ -254,3 +254,13 @@ test("order: a film with someone else's character gets the heads-up first; a ref
     assert.match(films[0].job.error, /refused a character that belongs to someone else/); assert.deepEqual(films[0].job.refused, [{ id: "m1", name: "Sora Ito", fan: "Naruto" }]);
   } finally { show.cast[0].fan = before; }
 });
+
+test("films: a film's link stays the same between reads for an hour (owner, Dec 21 2026: the player restarted every few seconds)", async () => {
+  const { signedOnce } = await import("../src/studio-anime-order.js");
+  let n = 0; const sb: any = { storage: { from: () => ({ createSignedUrl: async (k: string) => ({ data: { signedUrl: `https://s/${k}?token=${++n}` } }) }) } };
+  const t0 = 1_000_000_000;
+  const a = await signedOnce(sb, "u/f/once.mp4", t0), b = await signedOnce(sb, "u/f/once.mp4", t0 + 50 * 60_000);
+  assert.equal(a, b, "the same link while it has over an hour left");
+  const c = await signedOnce(sb, "u/f/once.mp4", t0 + 61 * 60_000);
+  assert.notEqual(c, a, "a fresh one before it runs short"); assert.equal(await signedOnce(sb, null), null);
+});

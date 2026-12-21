@@ -54,7 +54,7 @@ export type AnimeOutline = { title: string; logline: string; previously: string;
    *  have scenes and no screenplay, and are made as before. */ screenplay?: Screenplay;
   /** the person's own script the screenplay was written from (kept as given) */ script?: string;
   /** studio_assets ids of reference pictures or clips for the film's look (sent to the worker as style_ref_keys) */ ref_ids?: string[];
-  /** how the reference was used: "follow" (its look, action and timing) or "look" (its look only; Dec 20 2026) */ ref_use?: "follow" | "look" };
+  /** how the reference was used: "follow" (its look, action and timing) or "look" (its look only; Dec 20 2026) */ ref_use?: "follow" | "look" | "inspire" };
 export type EpisodeRow = { id: string; user_id: string; show_id: string; number: number; title: string; logline: string; mode: AnimeMode; minutes: number | null; tier: AnimeTier; outline: AnimeOutline; state: string; credits_quoted: number | null; credits_charged: number; project_id: string | null; created_at: string; updated_at: string;
   /** episode (16:9) or short (9:16) */ kind?: AnimeKind; /** its length in seconds */ seconds?: number | null; aspect?: "16:9" | "9:16"; language?: AnimeLanguage };
 export const EPISODE_LIMITS = { per_hour: 10, note_max: 400, shot_min: 1, shot_motion_max: 15, shot_still_max: 8, scenes_max: 24, tolerance: 0.06, short_tolerance: 0.12, edit_max: 400 };
@@ -299,7 +299,9 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
   if (script.length > SCREENPLAY_LIMITS.script_max) throw new ShortsError("script_long", `A script is up to ${SCREENPLAY_LIMITS.script_max} characters. Shorten it, or keep the part you want filmed.`, 400);
   const refused = note || script ? screenAnimeText(`${note}\n${script}`) : null; if (refused) throw new ShortsError("anime_refused", refused, 422);
   // a reference the film follows needs no words (owner, Dec 20 2026); "look" uses only its look, so it does
-  const follow = Array.isArray(raw.ref_ids) && raw.ref_ids.length > 0 && raw.ref_use !== "look";
+  // "inspire" (UTSUSHI, Dec 21 2026): the clip's idea and world, told its own way; it needs no words either
+  const hasRef = Array.isArray(raw.ref_ids) && raw.ref_ids.length > 0, use = raw.ref_use === "look" ? "look" as const : raw.ref_use === "inspire" ? "inspire" as const : "follow" as const;
+  const follow = hasRef && use !== "look";
   if (oneoff && !note && !script && !follow) throw new ShortsError("oneoff_what", Array.isArray(raw.ref_ids) && raw.ref_ids.length ? "Say what happens, or let the film follow your clip." : "Say what you want to see, or paste your script.", 400);
   const recent = (asked.get(u) ?? []).filter((t) => now - t < 3600_000);
   if (recent.length >= EPISODE_LIMITS.per_hour) throw new ShortsError("episodes_many", "That is a lot of outlines for one hour. Try again a little later.", 429);
@@ -317,15 +319,15 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
   // who plays whom in a copy (same or mixed characters): each of the clip's characters, by the copy read's order, played
   // by the person's pick (a copied character, one of theirs) or a new original
   let casting: string | undefined;
-  if (copy && read && follow && (copy.characters === "same" || copy.characters === "mix")) {
+  if (copy && read && follow && (copy.characters === "same" || copy.characters === "mix")) { // follow or inspire
     const C = await import("./studio-anime-copy.js");
     const kept: any[] = ((await sb.from("studio_assets").select("probe").eq("id", refs.ids[0]).eq("user_id", u).maybeSingle()).data as any)?.probe?.animecopy?.characters ?? [];
     const map = Array.isArray(raw.copy_roles) ? raw.copy_roles as any[] : [];
     if (kept.length) casting = C.copyCasting(kept.map((k, i) => { const id = map.find((m) => Number(m?.index) === i)?.member_id, m = id ? members.find((x) => x.id === String(id)) : undefined;
       return { role: String(k.role), name: m ? m.name : null, copied: !!m && (m as any).copied?.asset_id === refs.ids[0] && Number((m as any).copied?.index) === i }; }));
   }
-  const system = SCREENPLAY_WRITER({ seconds: total, shape, mode, language, genre: g?.name ?? "anime", recipe: g?.recipe, script: !!script, follow: !!read && follow });
-  const user = screenplayAsk({ cast, series, note, script, seconds: total, only: !!pick && members.length > 0, ...(read && R ? { reference: R.animeReferenceWords(read, follow, cast.length, total, casting) } : s?.style?.id === "own" && s.style.bible ? { look: s.style.bible } : {}), past: oneoff ? [] : past.map((e) => `${e.number}. ${e.title}: ${e.logline}`) });
+  const system = SCREENPLAY_WRITER({ seconds: total, shape, mode, language, genre: g?.name ?? "anime", recipe: g?.recipe, script: !!script, follow: !!read && follow && use === "follow" });
+  const user = screenplayAsk({ cast, series, note, script, seconds: total, only: !!pick && members.length > 0, ...(read && R ? { reference: R.animeReferenceWords(read, follow ? use : "look", cast.length, total, casting) } : s?.style?.id === "own" && s.style.bible ? { look: s.style.bible } : {}), past: oneoff ? [] : past.map((e) => `${e.number}. ${e.title}: ${e.logline}`) });
   const art = read && R ? screenplayArt(R.animeReferenceStyle(read), "action", true) : screenplayArt(s?.style?.bible);
   let got: ReturnType<typeof screenplayFrom> | null = null, why = "";
   // the writer of named-character storyboards (Gemini, then Astra; never Claude, which renamed famous characters):
@@ -351,7 +353,7 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
       got.screenplay.premise = swap(got.screenplay.premise)!; c.label = to; } }
   const sp = got.screenplay;
   const outline: AnimeOutline = { title: got.title, logline: got.logline, previously: "", cliffhanger: "", hook: sp.beats[0]?.what ?? "", ...(got.plot ? { plot: got.plot } : {}), props: [], scenes: [], seconds: total, motion_seconds: total,
-    screenplay: sp, ...(script ? { script } : {}), ...(refs.ids.length ? { ref_ids: refs.ids, ref_use: follow ? "follow" as const : "look" as const } : {}), ...(copy ? { copy } : {}) };
+    screenplay: sp, ...(script ? { script } : {}), ...(refs.ids.length ? { ref_ids: refs.ids, ref_use: follow ? use : "look" as const } : {}), ...(copy ? { copy } : {}) };
   (d.log ?? console.log)(`[anime] screenplay ${JSON.stringify({ kind, shape, seconds: total, mode, language, beats: sp.beats.length, cast: sp.cast.length, script: !!script, oneoff, ...(read ? { reference: follow ? "follow" : "look", ref_shots: read.shots.length } : {}) })}`);
   const row = { user_id: u, show_id: show.id, number, title: outline.title, logline: outline.logline, mode, minutes, tier, outline, state: "outline", kind, seconds: total, aspect: shapeAspect(shape), language,
     credits_quoted: screenplayCredits(tier, total, floor, refs.ids.length > 0 || !!s?.style) };

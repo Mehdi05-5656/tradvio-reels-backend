@@ -200,12 +200,24 @@ export function filmWhy(o: { code: string | null; detail?: string | null; credit
 
 /** A film as the page gets it: the row, and its state read from its newest job. A state that changed is written back
  *  once (best effort), so the row stays right for lists and ordering. */
+/** A film's or poster's link, the same one for an hour (owner, Dec 21 2026: the finished film "would play back to the
+ *  beginning without finishing ... consistently": every read of the films signed a new link, the page reads them every
+ *  few seconds while anything runs, and a new link restarts the player). Links last 2 hours; one is reused while it has
+ *  over an hour left. Per instance, in memory; a link is only ever the person's own (the key holds their id). */
+const SIGNED = new Map<string, { url: string; until: number }>();
+export async function signedOnce(sb: SupabaseClient, k?: string | null, now: number = Date.now()): Promise<string | null> {
+  if (!k) return null;
+  const held = SIGNED.get(k); if (held && held.until - now > 3600_000) return held.url;
+  const r = await sb.storage.from("studio-outputs").createSignedUrl(k, 7200); const url = r.data?.signedUrl ?? null;
+  if (url) { SIGNED.set(k, { url, until: now + 7200_000 }); if (SIGNED.size > 5000) for (const [x, v] of SIGNED) if (v.until - now < 3600_000) SIGNED.delete(x); }
+  return url;
+}
 export async function filmsOf(sb: SupabaseClient, u: string, show: Show) {
   const [rows, jobs] = await Promise.all([
     sb.from("studio_episodes").select("*").eq("show_id", show.id).eq("user_id", u).neq("state", "removed").order("number", { ascending: true }),
     filmJobs(sb, u, show.id)]);
   if (rows.error) throw rows.error;
-  const sign = async (k?: string | null) => (k ? (await sb.storage.from("studio-outputs").createSignedUrl(k, 7200)).data?.signedUrl ?? null : null);
+  const sign = (k?: string | null) => signedOnce(sb, k);
   // a stopped film's own reason (studio_fail keeps it in studio_failures), for the page's explanation
   const failed = jobs.filter((j) => j.status === "failed").map((j) => j.id), reasons = new Map<string, string>();
   if (failed.length) try { const f: any = await sb.from("studio_failures").select("job_id,detail,kind").in("job_id", failed);

@@ -157,3 +157,21 @@ test("copy: a look-alike for a refused character is quoted as an ordinary SEKAI 
   assert.equal(c.style_sheet, `Character sheet drawn exactly in this look: ${REF.style}`, "drawn in the clip's look");
   assert.match(q.summary, /a look-alike for Mark Grayson/);
 });
+test("copy: \"inspire\" (owner, Dec 21 2026: similar, not a 1 to 1 copy) gives the idea, the world and how each fights, never the shots", async () => {
+  const w = animeReferenceWords(REF, "inspire", 2, 30, "the challenger is played by Mark Grayson (the clip's own character, copied: keep their look exactly as in the cast)");
+  assert.match(w, /INSPIRATION, not a plan to copy/); assert.match(w, /never copy its shots one by one/);
+  assert.match(w, /The idea in one line: The challenger ambushes the calm ruler\./); assert.match(w, /Its overall world \(the same kind of place, not the same shots\): A frozen lake/);
+  assert.match(w, /CASTING \(the person's choice; follow it exactly\): the challenger is played by Mark Grayson/);
+  assert.match(w, /A FAMOUS character .* uses their real signature moves[\s\S]*An ORIGINAL character gets moves you invent/);
+  assert.doesNotMatch(w, /Its shots, timed|two figures face off on the ice/, "no shot list to copy");
+  assert.equal(animeReferenceWords(REF, true, 0, 30), animeReferenceWords(REF, "follow", 0, 30), "true is follow, as before");
+  assert.match(animeReferenceWords(REF, false, 0, 30), /its LOOK only/);
+  const { COPY_READER } = await import("../src/studio-anime-copy.js");
+  assert.match(COPY_READER("video"), /folklore, myth or a holiday[\s\S]*Krampus/, "folklore figures are named, so they keep their own moves");
+});
+test("copy: a famous character's card keeps its own move names out of the engine's words, never plain words (Krampus's chains, Dec 21 2026)", async () => {
+  const { screenplayNames } = await import("../src/studio-anime-screenplay.js");
+  const n = screenplayNames([{ id: "k", name: "Horned beast", describe: "a horned beast", fan: "Krampus", canon: { source: "Krampus", moves: [{ name: "birch rods", looks: "" }, { name: "chains", looks: "" }, { name: "Krampuslauf", looks: "" }], forms: [{ name: "the strength of ten Grinches plus two", looks: "" }], style: "", personality: "", catchphrases: [] } } as any]);
+  assert.ok(n.written.includes("Krampus") && n.written.includes("Krampuslauf"), "the name and a move's own name stay out");
+  assert.ok(!n.written.includes("chains") && !n.written.includes("birch rods"), "plain words a card lists are allowed");
+});

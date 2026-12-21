@@ -50,7 +50,7 @@ export const COPY_READER = (kind: "video" | "image") => `${kind === "video" ? "W
 - looks: an exact description an artist could redraw them from: face, eyes, hair (colour, length, style), body build, every piece of clothing with its colours, accessories, weapons, markings.
 - at: ${kind === "video" ? "the second (one decimal) of the frame where this character is seen MOST CLEARLY: large, face visible and turned toward the camera, not blurred by motion, not hidden behind effects or other people" : "0"}.
 - box: where they stand in that frame, as [x, y, width, height] fractions of the frame (0-1), the whole character with a little room around.
-- known: if this is a well-known character from an existing anime, manga, game or film, their name and the work ("Naruto Uzumaki, Naruto"); else "".`;
+- known: if this is a well-known character from an existing anime, manga, game or film, their name and the work ("Naruto Uzumaki, Naruto"); or a well-known figure from folklore, myth or a holiday, by their name and where they come from ("Krampus, Alpine Christmas folklore"; "Santa Claus, Christmas folklore"); else "".`;
 
 /** The character's name in the cast: a known one's own name; else its role, without "the". */
 export const copyName = (role: string, known: string | null) => clip(known ? known.split(",")[0] : role.replace(/^(the|a|an)\s+/i, "").replace(/^./, (c) => c.toUpperCase()), 40) || "Character";

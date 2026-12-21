@@ -190,7 +190,9 @@ export function screenplayNames(cast: ScreenplayCastIn[]): { written: string[]; 
     for (const p of parts(words(c.name, 60))) written.add(p);
     if (c.fan) {
       const fanNames = [...parts(words(c.fan, 60)), ...String(c.canon?.source ?? "").split(/\s*\+\s*/).map((t) => t.replace(/\(.*?\)/g, "").trim()).filter((t) => t.length >= 3).flatMap(parts),
-        ...[...(c.canon?.moves ?? []), ...(c.canon?.forms ?? [])].map((m: any) => words(m?.name, 60).replace(/\s*\(.*\)$/, "")).filter((t: string) => t.length >= 3)];
+        // a move's or a form's own name (capitalised: "Rasengan", "Krampuslauf"), never a plain word a card lists as one
+        // (Krampus's "chains" and "birch rods" stopped every beat with a chain in it: Dec 21 2026)
+        ...[...(c.canon?.moves ?? []), ...(c.canon?.forms ?? [])].map((m: any) => words(m?.name, 60).replace(/\s*\(.*\)$/, "")).filter((t: string) => t.length >= 3 && /\p{Lu}/u.test(t))];
       for (const p of fanNames) { written.add(p); spoken.add(p); }
     }
   }
