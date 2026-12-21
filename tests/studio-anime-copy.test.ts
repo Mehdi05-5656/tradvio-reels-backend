@@ -1,7 +1,7 @@
 // Copy an animation (Dec 21 2026; src/studio-anime-copy.ts, docs/anime/COPY_ANIMATION_PLAN.md).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { copyLabel, pickTimes, picksFrom, COPY_PICK_FRAMES, candidateSeconds, copyBox, copyCasting, copyChoiceOf, copyDrawPrompt, copyForPage, copyName, cropOf, quoteCopyCharacter, readAnimeCopy, COPY_CHARACTER_USD, animeCopyOpen, designCopyCharacters } from "../src/studio-anime-copy.js";
+import { copyLabel, pickTimes, picksFrom, COPY_PICK_FRAMES, candidateSeconds, copyBox, copyCasting, copyChoiceOf, copyDrawPrompt, copyForPage, copyName, cropOf, quoteCopyCharacter, readAnimeCopy, COPY_CHARACTER_USD, animeCopyOpen, designCopyCharacters, whole } from "../src/studio-anime-copy.js";
 import { animeReferenceWords, type AnimeReference } from "../src/studio-anime-reference.js";
 import { screenplayAsk } from "../src/studio-anime-screenplay.js";
 import { fanAllowed, animeScope } from "../src/studio-anime-scope.js";
@@ -212,4 +212,10 @@ test("copy: New characters are designed for the clip's roles, in the person's pl
   const cast: any[] = [{ id: "a" }, { id: "b", copied: { asset_id: CLIP, index: 0, role: "r", fresh: true } }];
   assert.deepEqual(counted(cast).map((m) => m.id), ["a"]); assert.ok(filmOnly(cast[1]) && !filmOnly(cast[0])); assert.equal(FILM_ONLY_KEEP, 6);
   assert.equal(copyCasting([{ role: "the host", name: "Moss Ember", copied: false, fresh: true }]), "the host is played by Moss Ember (an ORIGINAL character drawn for this film: keep their look exactly as in the cast).");
+});
+test("copy: a designed look is cut at a sentence or clause, never inside a word", () => {
+  const t = "A small stout elderly woman with round glasses. Short silver hair pinned with a red comb, a yellow rain poncho over an indigo coat, wide trousers and wooden sandals.";
+  assert.equal(whole(t, 400), t);
+  assert.equal(whole(t, 100), "A small stout elderly woman with round glasses. Short silver hair pinned with a red comb.");
+  assert.ok(!/\w$/.test(whole("word ".repeat(80), 50)) || whole("word ".repeat(80), 50).endsWith("word"));
 });

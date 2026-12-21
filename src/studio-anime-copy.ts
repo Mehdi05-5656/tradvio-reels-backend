@@ -258,6 +258,8 @@ export function copyCasting(roles: Array<{ role: string; name: string | null; co
   return roles.map((r) => r.name ? `${r.role} is played by ${r.name}${r.copied ? " (the clip's own character, copied: keep their look exactly as in the cast)" : r.fresh ? " (an ORIGINAL character drawn for this film: keep their look exactly as in the cast)" : ""}` : `${r.role} is played by a NEW ORIGINAL character of your own design`).join("; ") + ".";
 }
 
+/** Text kept under `max` characters, cut at the last sentence or clause end, never inside a word. */
+export const whole = (t: string, max: number) => { if (t.length <= max) return t; const c = t.slice(0, max), at = Math.max(c.lastIndexOf(". "), c.lastIndexOf("; "), c.lastIndexOf(", ")); return (at > max * 0.5 ? c.slice(0, at + 1) : c.slice(0, c.lastIndexOf(" "))).replace(/[,;]$/, ".").trim(); };
 /** UTSUSHI's New characters, designed (owner, Dec 21 2026: "draw each one"): an ORIGINAL character for each of the
  *  clip's roles asked for, the same kind of being with the same bond as the clip's (an old woman's role stays an
  *  elder; a giant tiger's a giant creature), a clearly different design, fit for the person's place and story. One
@@ -277,14 +279,14 @@ export async function designCopyCharacters(sb: SupabaseClient, d: ShortsDeps & {
   const out = await askModel(d, { model: "claude-sonnet-5-5", max_tokens: 1600,
     system: [
       "You design ORIGINAL anime characters for a new short film inspired by a person's clip.",
-      "Each new character plays one of the clip's ROLES: keep the same kind of being, the same age group and build of presence, and the same bond with the others (an elderly host stays an elder, a giant animal stays a giant creature, a child stays a child, a rival stays a rival). Change everything else: a clearly DIFFERENT design from the clip's own (another species or breed where it fits, other colours, hair, clothes, markings), so nobody mistakes them for the clip's.",
+      "Each new character plays one of the clip's ROLES: keep the same kind of being, the same age group and build of presence, and the same bond with the others (an elderly host stays an elder, a giant animal stays a giant creature, a child stays a child, a rival stays a rival). Change everything else: a clearly DIFFERENT design from the clip's own (other colours, hair, clothes, markings), so nobody mistakes them for the clip's. An animal or creature becomes ANOTHER species, or an invented creature, of the same size and nature (a giant tiger might become a giant wolf, bear or moss-covered forest spirit, never another tiger).",
       "They belong together in ONE film and fit its place and story when given. Never a famous or existing character, never a real person.",
-      "Answer only JSON: {\"characters\": [{\"index\": <the role's number>, \"name\": \"<a new one- or two-word name>\", \"describe\": \"<40 to 90 words: the full look for a character sheet: what they are, build, face, hair or fur, colours, clothes, one signature item>\"}]} with one entry per role asked for.",
+      "Answer only JSON: {\"characters\": [{\"index\": <the role's number>, \"name\": \"<a new one- or two-word name>\", \"describe\": \"<30 to 45 words, under 280 characters: the full look for a character sheet: what they are, build, face, hair or fur, colours, clothes, one signature item>\"}]} with one entry per role asked for.",
     ].join("\n"),
     messages: [{ role: "user", content: [`The clip's story: ${clip(ref?.story, 400) || "see the roles"}`, `Its world: ${clip(ref?.world, 300)}`, place ? `THE NEW FILM'S PLACE: ${place}` : "", story ? `THE NEW FILM'S STORY: ${story}` : "", `The roles to design:\n${idx.map(roleOf).join("\n")}`].filter(Boolean).join("\n") }] }, "anime_copy_design", d.user ?? u, { attempt_ms: 45_000 });
   const got = Array.isArray(out?.characters) ? out.characters : [];
   const characters = idx.map((i) => { const g = got.find((x: any) => Number(x?.index) === i) ?? got[idx.indexOf(i)];
-    const name = String(g?.name ?? "").replace(/\s+/g, " ").trim().slice(0, 24), describe = String(g?.describe ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
+    const name = String(g?.name ?? "").replace(/\s+/g, " ").trim().slice(0, 24), describe = whole(String(g?.describe ?? "").replace(/\s+/g, " ").trim(), 300);
     return name.length >= 2 && describe.length >= 30 ? { index: i, name, describe } : null; });
   if (characters.some((x) => !x)) throw new ShortsError("anime_copy_design_failed", "The new characters could not be designed just now. Try again.", 502, true);
   return { characters: characters as Array<{ index: number; name: string; describe: string }> };
