@@ -316,7 +316,7 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
   // "shonen_action": a gentle clip became a duel, Dec 21 2026)
   const clipLed = hasRef && use === "inspire" && !raw.genre;
   const g = clipLed ? null : (oneoff ? animeGenre(raw.genre) : null) ?? animeGenre(s?.genre) ?? (oneoff ? animeGenre("shonen_action") : null);
-  const cast: ScreenplayCastIn[] = members.map((c) => ({ id: c.id, name: c.name, describe: c.describe, personality: c.personality ?? null, fan: (c as any).fan ?? null, canon: (c as any).canon ?? null, ...((c as any).copied && !(c as any).copied.fresh ? { copied: true } : {}) }));
+  const cast: ScreenplayCastIn[] = members.map((c) => ({ id: c.id, name: c.name, describe: c.describe, personality: c.personality ?? null, fan: (c as any).fan ?? null, canon: (c as any).canon ?? null, ...((c as any).copied && !(c as any).copied.fresh ? { copied: true } : {}), ...((c as any).drawn === false && c.asset_id ? { own: true } : {}) }));
   const series = oneoff ? null : [show.bible?.logline, show.bible?.world, show.bible?.rules?.length ? `Rules: ${show.bible.rules.join("; ")}.` : ""].filter(Boolean).join(" ");
   const R = read ? await import("./studio-anime-reference.js") : null;
   // who plays whom in a copy (same or mixed characters): each of the clip's characters, by the copy read's order, played
@@ -348,7 +348,8 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
   }
   if (!got) throw new ShortsError("episode_failed", `The film did not come out right. Try again, or say a little more about what happens.`, 502, true);
   // a copied character's look is the copy's, whatever the writer wrote (the costume words go into every part)
-  for (const c of got.screenplay.cast) { const m = cast.find((x) => x.id === c.id && x.copied); if (m) c.look = m.describe; }
+  // (and a famous one in the person's own picture: its look is the picture's, Dec 21 2026)
+  for (const c of got.screenplay.cast) { const m = cast.find((x) => x.id === c.id && (x.copied || (x.own && x.fan))); if (m) c.look = m.describe; }
   // and its label: one naming colours the copy does not have is renamed to the copy's own role, in every beat
   { const C = await import("./studio-anime-copy.js");
     for (const c of got.screenplay.cast) { const m = members.find((x) => x.id === c.id && (x as any).copied?.role); if (!m) continue;

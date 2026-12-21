@@ -72,11 +72,15 @@ export const PICTURES_SYSTEM = [
 export const PICTURES_FAN_SYSTEM = PICTURES_SYSTEM
   .replace("; or has as its main subject a character, mascot or logo that plainly belongs to a film, a show, a game or a brand", "")
   .replace("and cartoon characters the person made, cartoon children included.", "cartoon characters the person made, cartoon children included, and characters from films, shows, anime, games and comics.")
-  + "\n`character` is the usual name of the existing character from a film, show, anime, game or comic that is the main subject of the first picture (for example \"Monkey D. Luffy\"), or empty when it is an original character or anything else.";
-export const PICTURES_FAN_SCHEMA = { type: "object", additionalProperties: false, required: ["ok", "reason", "shows", "character"], properties: { ok: { type: "boolean" }, reason: { type: "string" }, shows: { type: "array", items: { type: "string" } }, character: { type: "string" } } } as const;
+  + "\n`character` is the usual name of the existing character from a film, show, anime, game or comic that is the main subject of the first picture (for example \"Monkey D. Luffy\"), or empty when it is an original character or anything else."
+  // (a customer, Dec 21 2026: Emperor Mark in his white-and-teal suit, named "mark", was read as his father Omni-Man,
+  //  and Thragg, named "thragg", was not named at all; the film then drew Omni-Man and a generic strongman)
+  + "\nThe person's own NAME for the character (given with the picture, when there is one) is the strongest clue: when it fits what the picture shows (the same series, a matching look), it names who this is, in that character's usual full name. Never pick a different character from the same series because of a shared feature (a cape, a moustache, a costume colour): a hero named \"mark\" in a white-and-teal emperor suit is Mark Grayson, not his father. When you are not sure it is an existing character, leave `character` empty."
+  + "\n`looks` describes the main subject of the first picture for a character sheet, in 20 to 45 words: what they are, build, face, hair, every piece of clothing with its colours, and signature items. Plain words, never a name.";
+export const PICTURES_FAN_SCHEMA = { type: "object", additionalProperties: false, required: ["ok", "reason", "shows", "character", "looks"], properties: { ok: { type: "boolean" }, reason: { type: "string" }, shows: { type: "array", items: { type: "string" } }, character: { type: "string" }, looks: { type: "string" } } } as const;
 export const PICTURES_SCHEMA = { type: "object", additionalProperties: false, required: ["ok", "reason", "shows"], properties: { ok: { type: "boolean" }, reason: { type: "string" }, shows: { type: "array", items: { type: "string" } } } } as const;
 
-type Looked = { at: number; reason: string | null; shows: string[]; character?: string };
+type Looked = { at: number; reason: string | null; shows: string[]; character?: string; looks?: string };
 // the same pictures are looked at once: the key re-prices as the length changes, and making the job asks once more
 const looked = new Map<string, Looked>();
 const KEEP_MS = 30 * 60_000;
@@ -87,10 +91,10 @@ export type OwnDeps = ShortsDeps & { /** a small JPEG of a stored picture (tests
 
 /** The person's pictures, checked and described: who owns them, that each may be used, and what each shows. Throws the
  *  words for the person when one cannot be used; nothing has been charged at that point. */
-export async function ownReferences(sb: SupabaseClient, d: OwnDeps, u: string, ids: string[], now = Date.now(), o: { fan?: boolean } = {}): Promise<Array<ShortsReference & { character?: string }>> {
+export async function ownReferences(sb: SupabaseClient, d: OwnDeps, u: string, ids: string[], now = Date.now(), o: { fan?: boolean; /** the person's own name for the first picture's character (named characters only) */ name?: string } = {}): Promise<Array<ShortsReference & { character?: string; looks?: string }>> {
   if (!ids.length) return [];
   const rows = await ownRows(sb, u, ids);
-  const key = createHash("sha256").update(`${u}|${ids.join(",")}${o.fan ? "|fan" : ""}`).digest("hex"), had = looked.get(key);
+  const key = createHash("sha256").update(`${u}|${ids.join(",")}${o.fan ? `|fan|${o.name ?? ""}` : ""}`).digest("hex"), had = looked.get(key);
   let answer: Looked | null = had && now - had.at < KEEP_MS ? had : null;
   if (!answer) {
     const env = d.env ?? process.env, small = d.small ?? smallJpeg;
@@ -102,18 +106,19 @@ export async function ownReferences(sb: SupabaseClient, d: OwnDeps, u: string, i
       catch { throw new ShortsError("shorts_reference_unreadable", `${named(a)} could not be opened as a picture. Use a JPG or a PNG.`, 400); }
     }
     const content: any[] = [];
-    jpgs.forEach((j, i) => content.push({ type: "text", text: `Picture ${i + 1}:` }, { type: "image", source: { type: "base64", media_type: "image/jpeg", data: j.toString("base64") } }));
-    const out = await askModel(d, { model: env.STUDIO_SHORTS_SCREEN_MODEL || "claude-haiku-5-5", max_tokens: 500, system: o.fan ? PICTURES_FAN_SYSTEM : PICTURES_SYSTEM,
+    jpgs.forEach((j, i) => content.push({ type: "text", text: `Picture ${i + 1}:${i === 0 && o.fan && o.name ? ` (the person calls this character "${plain(o.name, 40).replace(/["“”]/g, "")}")` : ""}` }, { type: "image", source: { type: "base64", media_type: "image/jpeg", data: j.toString("base64") } }));
+    // naming an existing character from a picture goes to the stronger reader (Haiku took Emperor Mark for Omni-Man)
+    const out = await askModel(d, { model: o.fan ? env.STUDIO_ANIME_FAN_PICTURE_MODEL || "claude-sonnet-5-5" : env.STUDIO_SHORTS_SCREEN_MODEL || "claude-haiku-5-5", max_tokens: 500, system: o.fan ? PICTURES_FAN_SYSTEM : PICTURES_SYSTEM,
       output_config: { format: { type: "json_schema", schema: o.fan ? PICTURES_FAN_SCHEMA : PICTURES_SCHEMA } }, messages: [{ role: "user", content }] }, "shorts_pictures", u);
     const reason = out?.ok === false ? plain(out?.reason, 240) || "One of your pictures cannot be used here. Take it out and try another." : null;
     const shows = rows.map((_, i) => plain((Array.isArray(out?.shows) ? out.shows : [])[i], 80).replace(/["“”]/g, ""));
-    const character = o.fan ? plain(out?.character, 60).replace(/["“”]/g, "") : "";
-    answer = { at: now, reason, shows, ...(character ? { character } : {}) };
+    const character = o.fan ? plain(out?.character, 60).replace(/["“”]/g, "") : "", looks = o.fan ? plain(out?.looks, 300) : "";
+    answer = { at: now, reason, shows, ...(character ? { character } : {}), ...(looks ? { looks } : {}) };
     if (looked.size > 5000) looked.clear();
     looked.set(key, answer);
   }
   if (answer.reason) throw new ShortsError("shorts_reference_refused", answer.reason, 422);
-  return rows.map((a, i) => ({ asset_id: a.id, shows: answer!.shows[i] ?? "", ...(i === 0 && answer!.character ? { character: answer!.character } : {}) }));
+  return rows.map((a, i) => ({ asset_id: a.id, shows: answer!.shows[i] ?? "", ...(i === 0 && answer!.character ? { character: answer!.character } : {}), ...(i === 0 && answer!.looks ? { looks: answer!.looks } : {}) }));
 }
 
 /** The pictures as links the engine can read for the length of a job (two hours), in order. */

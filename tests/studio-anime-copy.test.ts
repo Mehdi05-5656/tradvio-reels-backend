@@ -219,3 +219,20 @@ test("copy: a designed look is cut at a sentence or clause, never inside a word"
   assert.equal(whole(t, 100), "A small stout elderly woman with round glasses. Short silver hair pinned with a red comb.");
   assert.ok(!/\w$/.test(whole("word ".repeat(80), 50)) || whole("word ".repeat(80), 50).endsWith("word"));
 });
+
+test("a famous character in the person's own picture is written in the picture's look, and the clip's people are not avoided when the person casts characters (a customer, Dec 21 2026)", async () => {
+  const { screenplayFrom, screenplayArt } = await import("../src/studio-anime-screenplay.js");
+  const own = { id: "m1", name: "mark", fan: "Mark Grayson", own: true, canon: null, describe: "A young muscular hero with short black hair. He wears a white and teal high-collared suit, gold bracers, a teal belt and a long white skirt-cape, white boots." };
+  const ask = screenplayAsk({ cast: [own as any], seconds: 30, only: true, reference: animeReferenceWords(REF, "follow", 1, 30) });
+  assert.match(ask, /FAMOUS character \(for you only, never written anywhere: Mark Grayson\) in the person's OWN picture\. THEIR LOOK IS THE PICTURE'S, not their usual costume[\s\S]*white and teal high-collared suit/);
+  assert.doesNotMatch(ask, /Give them a one-line plain look/);
+  assert.doesNotMatch(animeReferenceWords(REF, "follow", 1, 30), /THE CLIP'S OWN PEOPLE LOOK LIKE THIS/, "their characters play the clip's roles: nobody is pushed away from them");
+  assert.match(animeReferenceWords(REF, "follow", 0, 30), /THE CLIP'S OWN PEOPLE LOOK LIKE THIS/, "originals still never copy the clip's people");
+  // the parser keeps the picture's look in full (a famous one's own canon design stays one short line)
+  const out = { title: "T", premise: "p", world: "w", places: [{ id: "lake", look: "a frozen lake" }], cast: [{ id: "m1", label: "the teal-and-white hero", look: own.describe, flies: true }],
+    beats: [{ from: 0, to: 30, what: "the teal-and-white hero stands on the ice", camera: "wide", sound: "wind", place: "lake", air: [], hit: false }] };
+  const r: any = screenplayFrom(out, { seconds: 30, mode: "action", language: "en", cast: [own as any], art: screenplayArt("x") } as any);
+  assert.equal(r.screenplay.cast[0].look, own.describe);
+  const r2: any = screenplayFrom(out, { seconds: 30, mode: "action", language: "en", cast: [{ ...own, own: false }] as any, art: screenplayArt("x") } as any);
+  assert.ok(r2.screenplay.cast[0].look.length <= 200, "a famous one drawn by us keeps the short line");
+});

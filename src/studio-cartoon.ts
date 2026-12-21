@@ -573,11 +573,12 @@ export async function addOwnMember(sb: SupabaseClient, d: OwnDeps, u: string, sh
   const name = memberName(raw?.name, show.cast), asset_id = String(raw?.asset_id ?? "");
   if (!UUID.test(asset_id)) throw new ShortsError("shorts_reference_unknown", "That picture could not be found. Pick it again.", 400);
   if (show.cast.some((c) => c.asset_id === asset_id)) throw new ShortsError("cast_picture_taken", "That picture is already a character in this show.", 400);
-  const [ref] = await ownReferences(sb, d, u, [asset_id], Date.now(), { fan: o.fan });
+  const [ref] = await ownReferences(sb, d, u, [asset_id], Date.now(), { fan: o.fan, ...(o.fan ? { name } : {}) });
   // (SEKAI with named characters on: a picture of someone else's character gets the same heads-up a typed name gets)
   if (ref.character && raw?.fan_ok !== true) throw new ShortsError("fan_notice", ref.character, 409);
   const typed = words(raw?.describe, CARTOON_LIMITS.describe_max);
-  const describe = typed.length >= CARTOON_LIMITS.describe_min ? typed : ref.shows;
+  // (a picture's own look, in full, when the person typed none: Dec 21 2026, "a muscular cartoon hero in white teal costume" was all the writer had)
+  const describe = typed.length >= CARTOON_LIMITS.describe_min ? typed : words((ref as any).looks || ref.shows, CARTOON_LIMITS.describe_max);
   if (!describe) throw new ShortsError("cast_describe_short", "Describe your character: what they are, their colours, what they wear", 400);
   return writeCast(sb, show, [...show.cast, { id: randomUUID(), name, describe, asset_id, drawn: false, job_id: null, added_at: new Date().toISOString(), ...(ref.character ? { fan: ref.character } : {}) }]);
 }

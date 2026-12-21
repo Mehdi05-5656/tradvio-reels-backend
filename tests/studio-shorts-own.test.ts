@@ -215,3 +215,17 @@ test("after the first live test: a picture is its subject alone; no pictures wit
   assert.equal(lines.filter((l) => l.startsWith("[shorts] quote failed")).length, 0);
 });
 
+
+test("a picture of a named character is read with the person's own name, by the stronger reader, with its full look (a customer, Dec 21 2026: Emperor Mark read as Omni-Man)", async () => {
+  forgetLooks();
+  const { sb } = fakeSb([asset(A)]), c = claude({ pictures: { ok: true, reason: "", shows: ["a dark-haired hero in white and teal"], character: "Mark Grayson", looks: "A young muscular hero with short black hair in a white and teal high-collared suit, gold bracers, a teal belt and a long white skirt-cape." } });
+  const [r] = await ownReferences(sb, { env: ENV, fetch: c.fetch, small } as any, "u1", [A], Date.now(), { fan: true, name: "mark" });
+  assert.equal(r.character, "Mark Grayson"); assert.match((r as any).looks, /white and teal high-collared suit/);
+  const b = c.asked[0]; assert.equal(b.model, "claude-sonnet-5-5");
+  assert.match(b.messages[0].content[0].text, /Picture 1: \(the person calls this character "mark"\)/);
+  assert.match(b.system, /own NAME for the character[\s\S]*Never pick a different character from the same series because of a shared feature/);
+  // without named characters: the usual reader, no name, no look
+  forgetLooks(); const c2 = claude();
+  await ownReferences(sb, { env: ENV, fetch: c2.fetch, small } as any, "u1", [A], Date.now(), {});
+  assert.equal(c2.asked[0].model, "claude-haiku-5-5"); assert.doesNotMatch(c2.asked[0].messages[0].content[0].text, /calls this character/);
+});

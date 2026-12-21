@@ -85,7 +85,7 @@ const EXAMPLE = [
   "6-8.5 s | camera: orbits once around them | a white shockwave ring tears across the river; slabs of ice flip past the lens; she has not moved an inch | sound: rolling thunder, ice shattering",
 ].join("\n");
 
-export type ScreenplayCastIn = { id: string; name: string; describe: string; personality?: string | null; fan?: string | null; canon?: any; /** copied from the person's clip (Copy an animation): drawn exactly as `describe`, never their usual look */ copied?: boolean };
+export type ScreenplayCastIn = { id: string; name: string; describe: string; personality?: string | null; fan?: string | null; canon?: any; /** copied from the person's clip (Copy an animation): drawn exactly as `describe`, never their usual look */ copied?: boolean; /** the person's own picture (not one we drew): a famous one keeps the picture's look */ own?: boolean };
 /** The writer's instructions. */
 export const SCREENPLAY_WRITER = (o: { seconds: number; shape: AnimeShape; mode: AnimeMode; language: AnimeLanguage; genre: string; recipe?: string; script?: boolean; /** a reference clip it follows (one-off, Dec 20 2026) */ follow?: boolean }) => {
   const S = o.seconds, long = S > 90;
@@ -146,6 +146,10 @@ export function screenplayAsk(o: { cast: ScreenplayCastIn[]; series?: string | n
   //  part; Kling drew those. A copy's look is the copy's.)
   const who = o.cast.map((c) => c.copied
     ? `- id ${c.id}: a character COPIED EXACTLY from the person's clip${c.fan ? ` (a famous one; for you only, never written anywhere: ${c.fan}; their moves and powers may follow it: ${canonText(c.canon)})` : ` (their name, for you only, never written: ${c.name})`}. THEIR LOOK, EXACTLY AS IN THE CLIP (write it as their \`look\`, word for word in substance, and name their \`label\` by it; NEVER their usual costume or colours from any other work): ${c.describe}`
+    // (a customer, Dec 21 2026: their own picture of Emperor Mark, taken for a famous character, was written in that
+    //  character's usual costume; the person's picture is the look)
+    : c.fan && c.own
+    ? `- id ${c.id}: a FAMOUS character (for you only, never written anywhere: ${c.fan}) in the person's OWN picture. THEIR LOOK IS THE PICTURE'S, not their usual costume (write it as their \`look\` and name their \`label\` by it): ${c.describe}. What they can do, by how it looks (write only the looks, never these names): ${canonText(c.canon)}`
     : c.fan
     ? `- id ${c.id}: a FAMOUS character (for you only, never written anywhere: ${c.fan}). Give them a one-line plain look. What they can do, by how it looks (write only the looks, never these names): ${canonText(c.canon)}`
     : `- id ${c.id}: an ORIGINAL character (their name, for you only, never written: ${c.name}). Their look: ${c.describe}.${c.personality ? ` How they act: ${c.personality}.` : ""}`);
@@ -240,7 +244,8 @@ export function screenplayFrom(out: any, o: { seconds: number; mode: AnimeMode; 
     if (cast.some((x) => x.id === id)) continue;
     const label = words(c?.label, L.label_max).replace(/[.]+$/, "");
     // a famous character's note is one short line (a detailed canon design is refused; Dec 20 2026)
-    const look = member?.fan ? sentences(String(c?.look ?? "").split(/\n/)[0], L.fan_look_max) : sentences(c?.look, L.look_max);
+    // (the person's own picture of one is its look, in full: Dec 21 2026)
+    const look = member?.fan && !member.own && !member.copied ? sentences(String(c?.look ?? "").split(/\n/)[0], L.fan_look_max) : sentences(c?.look, L.look_max);
     if (!label || !look) { faults.push(`the cast entry ${id} has no label or look`); continue; }
     cast.push({ id, label, look, ...(typeof c?.flies === "boolean" ? { flies: c.flies } : {}) });
   }

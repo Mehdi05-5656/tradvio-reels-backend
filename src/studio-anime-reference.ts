@@ -107,7 +107,9 @@ export function animeReferenceWords(r: AnimeReference, use: boolean | RefUse, ca
     `What happens in it: ${r.story}`,
     `Its world (keep it): ${r.world}`,
     `Its people, by role: ${r.roles.map((x) => `${x.role} (${x.does})`).join("; ") || "see the shots"}.`,
-    ...(casting ? [] : (() => { const av = r.roles.filter((x) => x.avoid).map((x) => `${x.role}: ${x.avoid}`); return av.length ? [`THE CLIP'S OWN PEOPLE LOOK LIKE THIS (for you only, so nobody in this film resembles them; never write these traits): ${av.join("; ")}.`] : []; })()),
+    // (a customer, Dec 21 2026, cast their own Mark and Thragg in a clip of Mark and Thragg: told to look like nobody
+    //  in the clip, the writer pulled them away from themselves) only when no character of the person's plays a role
+    ...(casting || cast ? [] : (() => { const av = r.roles.filter((x) => x.avoid).map((x) => `${x.role}: ${x.avoid}`); return av.length ? [`THE CLIP'S OWN PEOPLE LOOK LIKE THIS (for you only, so nobody in this film resembles them; never write these traits): ${av.join("; ")}.`] : []; })()),
     // (owner, Dec 20 2026: "use the characters uploaded and their relevant powers, unless otherwise specified (or known,
     //  e.g. Hulk vs Conquest), and it remakes the fight according to the blueprint / structure of the reference")
     casting ? `CASTING (the person's choice; follow it exactly): ${casting}` : cast ? `CASTING: the person's characters play these roles: give each role to the character who fits it best (who they are, how they act, what they can do), unless the person's words say who plays whom; a role left over is an extra x1, x2 with an ORIGINAL design. They keep THEIR OWN looks AND THEIR OWN POWERS: wherever the clip's person uses a power, the character playing that role uses THEIR OWN closest move instead (a famous character's known moves as listed above; an original's from their description), on the same beat, with the same camera, timing and impact. The clip's own powers (its fire, lightning, auras) are used only by a character who has no powers of their own, or when the person's words ask for them.`
