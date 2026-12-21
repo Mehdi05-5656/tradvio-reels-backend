@@ -18,7 +18,7 @@ import { seriesOf } from "./studio-anime-show.js";
 import { askDirector } from "./studio-anime-director.js";
 import { ShortsError, askModel, type ShortsDeps } from "./studio-shorts.js";
 import { FAN_STORY_RULE, canonText, fanOutlineFaults } from "./studio-anime-fan.js";
-import { ANIME_FORMATS, animeMode, animeShape, screenplayCredits, shapeAspect, type AnimeShape } from "./studio-anime.js";
+import { ANIME_CUSTOM, ANIME_FORMATS, animeMode, animeShape, screenplayCredits, shapeAspect, type AnimeShape } from "./studio-anime.js";
 import { SCREENPLAY_LIMITS, SCREENPLAY_WRITER, editScreenplay, screenplayArt, screenplayAsk, screenplayFrom, screenplaySchema, type Screenplay, type ScreenplayCastIn } from "./studio-anime-screenplay.js";
 import { isOneoff } from "./studio-anime-oneoff.js";
 import type { PlanId } from "./studio.js";
@@ -276,11 +276,15 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
   const minutes = kind === "episode" ? Number(raw.minutes) : null, seconds = kind === "short" ? Number(raw.seconds) : null;
   const wide = ANIME_FORMATS.wide, tall = ANIME_FORMATS.tall;
   if (kind === "episode" && !(wide.minutes as readonly number[]).includes(Number(minutes))) throw new ShortsError("episode_minutes", `An episode is ${wide.minutes.join(" or ")} minutes.`, 400);
-  if (kind === "short") { const ok = (shape === "wide" ? wide.seconds : tall.seconds) as readonly number[];
-    if (!ok.includes(Number(seconds))) throw new ShortsError("short_seconds", `A ${shape === "wide" ? "wide" : "tall"} film is ${ok.join(", ")} seconds.`, 400); }
+  if (kind === "short") { const ok = (shape === "wide" ? wide.seconds : tall.seconds) as readonly number[], c = ANIME_CUSTOM[shape];
+    // a preset, or a whole number of seconds of the person's own within the shape's range
+    if (!ok.includes(Number(seconds)) && !(Number.isInteger(Number(seconds)) && Number(seconds) >= c.min && Number(seconds) <= c.max))
+      throw new ShortsError("short_seconds", `A ${shape === "wide" ? "wide" : "tall"} film is ${c.min} to ${c.max} seconds.`, 400); }
   const total = kind === "short" ? Number(seconds) : Number(minutes) * 60;
   if (!plan) throw new ShortsError("episode_plan", "Making films needs a plan.", 403);
   if (kind === "episode") { const ok = animeEpisodeAllowed(plan, mode, Number(minutes)); if ("needs" in ok) throw new ShortsError("episode_plan", ok.why, 403); }
+  // a length of one's own past 90 s is treated as an episode for the plan (Creator or Studio)
+  if (kind === "short" && Number(seconds) > ANIME_CUSTOM.plan_over) { const ok = animeEpisodeAllowed(plan, mode, Math.ceil(Number(seconds) / 60)); if ("needs" in ok) throw new ShortsError("episode_plan", ok.why.replace("Starter makes shorts.", `Starter makes films up to ${ANIME_CUSTOM.plan_over} seconds.`), 403); }
   const oneoff = isOneoff(show), s = seriesOf(show);
   if (!oneoff && (!s || s.places.length < 1)) throw new ShortsError("episode_series", "Write the series first.", 400);
   const live = show.cast.filter((c) => !(c as any).gone);

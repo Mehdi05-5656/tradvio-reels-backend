@@ -52,7 +52,7 @@ test("episode writer: refuses Starter and lengths that are not offered (10 minut
   assert.equal(calls.length, 2, "one ask again after beats that did not add up");
   assert.match(calls[1].messages[1].content, /not usable: the beats end at 150 s, not 180 s/);
   assert.match(calls[0].messages[0].content, /EXACTLY 180 seconds/);
-  assert.deepEqual([ep.number, ep.state, ep.credits_quoted, inserted[0].outline.seconds, inserted[0].kind, inserted[0].aspect, inserted[0].language, inserted[0].outline.scenes.length, inserted[0].outline.screenplay.beats.length], [1, "outline", 1358, 180, "episode", "16:9", "en", 0, 60]);
+  assert.deepEqual([ep.number, ep.state, ep.credits_quoted, inserted[0].outline.seconds, inserted[0].kind, inserted[0].aspect, inserted[0].language, inserted[0].outline.scenes.length, inserted[0].outline.screenplay.beats.length], [1, "outline", 1377, 180, "episode", "16:9", "en", 0, 60]);
   // the shot-table writer kept for films written before v3
   const w = EPISODE_WRITER("Shonen action", "narrated", 3);
   assert.match(w, /FULLY ANIMATED/); assert.match(w, /Never a still/); assert.match(w, /NARRATED/); assert.match(w, /SAY-SEE CONTRACT/); assert.match(w, /VOICES ON THE ACTION/);

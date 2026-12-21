@@ -12,6 +12,7 @@
 // Nothing here calls an engine or the database. NOT yet proven live (Dec 15 2026).
 import { NOT_OURS } from "./studio-shorts.js";
 import { creditsForCost } from "./studio-pricing.js";
+import { fanAllowed } from "./studio-anime-scope.js";
 import type { PlanId } from "./studio.js";
 
 type Env = Record<string, string | undefined>;
@@ -78,7 +79,8 @@ export function screenAnimeText(text: string): string | null {
   const t = String(text ?? "");
   // (named characters are allowed when STUDIO_ANIME_FAN_CHARACTERS is on: the page shows a heads-up first, and an
   //  engine's refusal is met with an inspired version; studio-anime-fan.ts, owner Dec 19 2026)
-  const own = /^(1|true|yes|on|open)$/i.test(String(process.env.STUDIO_ANIME_FAN_CHARACTERS ?? "")) ? null : OURS_RE.exec(t);
+  // (and, since Dec 21 2026, only for Studio admins: studio-anime-scope.ts)
+  const own = fanAllowed() ? null : OURS_RE.exec(t);
   if (own) return `"${own[2]}" belongs to someone else, so it cannot be made here. Make your own hero instead: describe the look, the power and what they want.`;
   if (MINOR_ROMANCE_RE.test(t)) return "That cannot be made here.";
   if (ANIME_HARM_RE.test(t)) return "That cannot be made here. Anime Studio allows fights, monsters, peril and drawn blood, but no gore close-ups and nothing sexual. Try the moment before the blow, or the stare-down after it.";
@@ -86,7 +88,7 @@ export function screenAnimeText(text: string): string | null {
 }
 /** The rating as the writers get it: with named characters allowed, the person's own named characters may appear (the
  *  writers still never add someone else's character on their own). */
-export const animeRating = (env: Record<string, string | undefined> = process.env) => !/^(1|true|yes|on|open)$/i.test(String(env.STUDIO_ANIME_FAN_CHARACTERS ?? "")) ? ANIME_RATING
+export const animeRating = (env: Record<string, string | undefined> = process.env) => !fanAllowed(env) ? ANIME_RATING
   : ANIME_RATING.replace("Never a real person, living or dead, and never a character, show, film, game, studio, brand or named artist's style that belongs to someone else: describe the look by genre instead.",
     "Never a real person, living or dead. Characters from existing works appear ONLY when the person named them: keep them as the person asked, by their real names; never add another existing character, show or brand of your own.");
 /** What the model screen and the writer are told about the anime rating (replaces Cartoon's "safe for a small child"). */
@@ -107,6 +109,11 @@ export const ANIME_SHORT_SECONDS = [15, 30, 60] as const;
 /** SEKAI v3 lengths by shape (owner, Dec 20 2026; docs/anime/SEKAI_V3_PLAN.md): wide 16:9 is a short of 30/60/90 s or an
  *  episode of 3/5 minutes (10 minutes came off the main row); tall 9:16 is a short of 15/30/60 s. */
 export const ANIME_FORMATS = { wide: { seconds: [30, 60, 90], minutes: [3, 5] }, tall: { seconds: [15, 30, 60] } } as const;
+/** A length of the person's own (owner, Dec 21 2026: "offer defaults, and a custom length ... calculated properly based
+ *  on the length, making sure we ALWAYS retain our margins"): whole seconds, tall 10 to 60, wide 10 to 300, priced by
+ *  the same per-second formula as the presets (screenplayCredits: the 50 % floor at any length). Over 90 s, as with the
+ *  episodes, it needs Creator or Studio. */
+export const ANIME_CUSTOM = { tall: { min: 10, max: 60 }, wide: { min: 10, max: 300 }, plan_over: 90 } as const;
 export type AnimeShape = "wide" | "tall";
 export const shapeAspect = (s: AnimeShape): "16:9" | "9:16" => (s === "wide" ? "16:9" : "9:16");
 /** The shape a request asks for (`aspect` "16:9"/"9:16" or `shape` "wide"/"tall"); tall when it says nothing (the page
@@ -201,7 +208,9 @@ export function animeShortCredits(mode: AnimeMode, tier: AnimeTier, seconds: num
  *  Dec 20 2026 bake-off, with ByteDance's $0.0072 as its fallback; owner: "Raise ~4%, keep 50%") or Kling's finalize at
  *  $0.197 a second (best); about $0.30 a film for the writer and its checks. No pictures, voices or music are made by us:
  *  the engine's own sound. Credits at the 50 % floor. */
-export const SCREENPLAY_RATES = { draft: 0.049, upscale: 0.01, finalize: 0.197, writing: 0.3 };
+// (writing $0.30 -> $0.45, owner Dec 21 2026 "that's fine", before opening to everyone: the seam checks and the cover
+//  pick, about $0.05 a film, and the free planning (the writer's rewrite, a clip read) had put 60 s films at 50.0 %)
+export const SCREENPLAY_RATES = { draft: 0.049, upscale: 0.01, finalize: 0.197, writing: 0.45 };
 export function screenplayUsd(tier: AnimeTier, seconds: number): number {
   const r = SCREENPLAY_RATES;
   return Number(seconds) * (r.draft + (tier === "best" ? r.finalize : r.upscale)) + r.writing;

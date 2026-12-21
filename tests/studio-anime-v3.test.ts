@@ -52,20 +52,20 @@ test("lengths by shape: tall 15/30/60 s, wide 30/60/90 s and 3/5 min; English fi
   assert.equal(c.limits.script_max, 4000);
 });
 
-test("screenplay prices: seconds x (draft + upscale or finalize) + $0.30, credits at the 50 % floor; every shape, length, mode and tier", () => {
-  assert.equal(Number(screenplayUsd("standard", 60).toFixed(4)), 3.84);
-  assert.equal(Number(screenplayUsd("best", 60).toFixed(4)), 15.06);
-  assert.deepEqual([15, 30, 60].map((s) => screenplayCredits("standard", s, FLOOR)), [148, 258, 478]);
-  assert.deepEqual([15, 30, 60].map((s) => screenplayCredits("best", s, FLOOR)), [496, 955, 1872]);
-  assert.deepEqual([90, 180, 300].map((s) => screenplayCredits("standard", s, FLOOR)), [698, 1358, 2238]);
-  assert.deepEqual([90, 180, 300].map((s) => screenplayCredits("best", s, FLOOR)), [2790, 5542, 9211]);
+test("screenplay prices: seconds x (draft + upscale or finalize) + $0.45, credits at the 50 % floor; every shape, length, mode and tier", () => {
+  assert.equal(Number(screenplayUsd("standard", 60).toFixed(4)), 3.99);
+  assert.equal(Number(screenplayUsd("best", 60).toFixed(4)), 15.21);
+  assert.deepEqual([15, 30, 60].map((s) => screenplayCredits("standard", s, FLOOR)), [166, 276, 496]);
+  assert.deepEqual([15, 30, 60].map((s) => screenplayCredits("best", s, FLOOR)), [515, 974, 1891]);
+  assert.deepEqual([90, 180, 300].map((s) => screenplayCredits("standard", s, FLOOR)), [716, 1377, 2257]);
+  assert.deepEqual([90, 180, 300].map((s) => screenplayCredits("best", s, FLOOR)), [2808, 5560, 9230]);
   for (const s of [15, 60, 300]) for (const t of ["standard", "best"] as const) assert.ok(screenplayCredits(t, s, FLOOR) * FLOOR >= screenplayUsd(t, s) * 2 - 0.02, "covers twice our cost at the floor");
   const p = animePrices("starter", FLOOR);
   assert.equal(p.length, (3 + 3 + 2) * 3 * 2);
   const w90 = p.find((x) => x.shape === "wide" && x.seconds === 90 && x.mode === "action" && x.tier === "standard")!;
-  assert.deepEqual([w90.kind, w90.aspect, w90.minutes, w90.credits, w90.ok], ["short", "16:9", null, 698, true]);
+  assert.deepEqual([w90.kind, w90.aspect, w90.minutes, w90.credits, w90.ok], ["short", "16:9", null, 716, true]);
   const e5 = p.find((x) => x.kind === "episode" && x.minutes === 5 && x.tier === "best" && x.mode === "acted")!;
-  assert.deepEqual([e5.seconds, e5.credits, e5.ok, e5.needs], [300, 9211, false, "creator"], "Starter sees the episode with the plan it needs");
+  assert.deepEqual([e5.seconds, e5.credits, e5.ok, e5.needs], [300, 9230, false, "creator"], "Starter sees the episode with the plan it needs");
   assert.ok(animePrices("studio", FLOOR).every((x) => x.ok));
   assert.ok(animePrices(null, FLOOR).every((x) => !x.ok), "no plan: every option shows what it needs");
   assert.equal(new Set(p.filter((x) => x.seconds === 60 && x.tier === "standard").map((x) => x.credits)).size, 1, "the same length costs the same in either shape and mode");
@@ -75,8 +75,11 @@ test("writer: a wide 90 s short in the action mode; the screenplay is kept with 
   forgetEpisodes();
   const { sb, inserted } = writerDb();
   const { calls, d } = writer([SP(90, { extra: (i) => (i === 3 ? { line: { who: "m1", text: "Catch me!", how: "laugh" } } : {}) })]);
-  await assert.rejects(writeEpisode(sb, d, "u1", mkShow(), "starter", { kind: "short", aspect: "9:16", seconds: 90 }, FLOOR), /A tall film is 15, 30, 60 seconds/);
-  await assert.rejects(writeEpisode(sb, d, "u1", mkShow(), "starter", { kind: "short", aspect: "16:9", seconds: 15 }, FLOOR), /A wide film is 30, 60, 90 seconds/);
+  // (a length of one's own, Dec 21 2026: tall 10-60 s, wide 10-300 s; past 90 s it needs Creator or Studio)
+  await assert.rejects(writeEpisode(sb, d, "u1", mkShow(), "starter", { kind: "short", aspect: "9:16", seconds: 90 }, FLOOR), /A tall film is 10 to 60 seconds/);
+  await assert.rejects(writeEpisode(sb, d, "u1", mkShow(), "starter", { kind: "short", aspect: "16:9", seconds: 5 }, FLOOR), /A wide film is 10 to 300 seconds/);
+  await assert.rejects(writeEpisode(sb, d, "u1", mkShow(), "starter", { kind: "short", aspect: "16:9", seconds: 45.5 }, FLOOR), /A wide film is 10 to 300 seconds/, "whole seconds only");
+  await assert.rejects(writeEpisode(sb, d, "u1", mkShow(), "starter", { kind: "short", aspect: "16:9", seconds: 120 }, FLOOR), /Creator or Studio\. Starter makes films up to 90 seconds/);
   assert.equal(calls.length, 0);
   const ep = await writeEpisode(sb, d, "u1", mkShow(), "starter", { kind: "short", aspect: "16:9", seconds: 90, mode: "action" }, FLOOR);
   assert.equal(calls[0].model, "google/gemini-4-hydrogen");
@@ -86,7 +89,7 @@ test("writer: a wide 90 s short in the action mode; the screenplay is kept with 
   assert.match(calls[0].messages[0].content, /HOOK in the first 2 seconds/); assert.match(calls[0].messages[0].content, /TURN every 10 to 15 seconds/); assert.match(calls[0].messages[0].content, /ONE SILENT BEAT/); assert.match(calls[0].messages[0].content, /PAYOFF at the end/);
   assert.match(calls[0].messages[0].content, /FAMOUS character: ONE short line of plain look only/);
   const row = inserted[0], sp: Screenplay = row.outline.screenplay;
-  assert.deepEqual([row.kind, row.aspect, row.seconds, row.minutes, row.mode, row.language, row.outline.scenes.length, row.outline.seconds, ep.credits_quoted], ["short", "16:9", 90, null, "action", "en", 0, 90, 698]);
+  assert.deepEqual([row.kind, row.aspect, row.seconds, row.minutes, row.mode, row.language, row.outline.scenes.length, row.outline.seconds, ep.credits_quoted], ["short", "16:9", 90, null, "action", "en", 0, 90, 716]);
   assert.equal(sp.v, 1); assert.equal(sp.beats.length, 30); assert.equal(sp.beats[0].from, 0); assert.equal(sp.beats.at(-1)!.to, 90);
   assert.ok(sp.beats.every((b) => !b.line), "an action film has no words");
   assert.match(sp.sound, /Sound design only/); assert.match(sp.art, /^STYLE: hand-drawn shonen sakuga\. /); assert.ok(sp.art.endsWith(SCREENPLAY_CRAFT));
@@ -203,7 +206,7 @@ test("order: the worker gets the screenplay, shape, seconds, mode, language, tie
   assert.deepEqual([a.scenes, a.places], [[], []]);
   const q = await quoteAnimeEpisode(orderDb(show, ep), "u1", { show_id: SHOW, episode_id: EP, fan_ok: true }, PLANS as any, { admin: true, env: ENV, plan: "creator" });
   assert.equal(q.credits, screenplayCredits("best", 60, creditValueFloor(PLANS as any)));
-  assert.equal(q.options.usd, 15.06); assert.match(q.summary, /a 60 s wide short · English · 1080p best/);
+  assert.equal(q.options.usd, 15.21); assert.match(q.summary, /a 60 s wide short · English · 1080p best/);
   await assert.rejects(quoteAnimeEpisode(orderDb(show, ep), "u1", { show_id: SHOW, episode_id: EP }, PLANS as any, { admin: true, env: ENV, plan: "creator" }), /Naruto/, "the heads-up for a famous character still comes first");
 });
 
@@ -229,7 +232,7 @@ function memDb(seed: { shows?: any[] } = {}) {
 }
 /** The routes, called without a server. */
 function routes(sb: any) {
-  const h: Record<string, any> = {}, app: any = {}; for (const m of ["get", "post", "patch", "delete"]) app[m] = (p: string, f: any) => { h[`${m.toUpperCase()} ${p}`] = f; };
+  const h: Record<string, any> = {}, app: any = { use: () => undefined }; for (const m of ["get", "post", "patch", "delete"]) app[m] = (p: string, f: any) => { h[`${m.toUpperCase()} ${p}`] = f; };
   registerAnime(app, () => sb, { env: ENV, log: () => undefined, planOf: async () => "creator" as any });
   return async (key: string, o: { params?: any; body?: any } = {}) => { let status = 200, body: any = null; const res: any = { status: (s: number) => { status = s; return res; }, json: (b: any) => { body = b; return res; } };
     await h[key]({ auth: { user_id: "u1" }, params: o.params ?? {}, body: o.body ?? {} }, res); return { status, body }; };
@@ -385,4 +388,26 @@ test("craft: too many places, a non-flyer in the sky and a famous character's lo
   const sp3 = db3.inserted[0].outline.screenplay;
   assert.deepEqual(sp3.places, [{ id: "roof", look: "flat tar rooftops above a harbour" }]); assert.deepEqual(sp3.cast.map((c: any) => c.flies), [false, true]);
   assert.equal(sp3.beats[0].place, "roof"); assert.deepEqual(sp3.beats[0].air, ["m1"], "an unknown id is dropped");
+});
+
+// (owner, Dec 21 2026: "offer defaults, and a custom length ... calculated properly based on the length, making sure we
+//  ALWAYS retain our margins"; named characters admin-only before opening SEKAI to everyone)
+test("a length of one's own: whole seconds in the shape's range, priced per second at the floor; the page gets the range and the formula; named characters only for admins", async () => {
+  const { ANIME_CUSTOM } = await import("../src/studio-anime.js");
+  const { animeConfig } = await import("../src/studio-anime-show.js");
+  const { fanAllowed, animeScope } = await import("../src/studio-anime-scope.js");
+  forgetEpisodes();
+  const { sb, inserted } = writerDb();
+  const { d } = writer([SP(45)]);
+  const ep = await writeEpisode(sb, d, "u1", mkShow(), "starter", { kind: "short", aspect: "16:9", seconds: 45 }, FLOOR);
+  assert.deepEqual([inserted[0].seconds, ep.credits_quoted], [45, screenplayCredits("standard", 45, FLOOR)]);
+  for (const s of [10, 17, 45, 61, 119, 300]) for (const t of ["standard", "best"] as const) assert.ok(screenplayCredits(t, s, FLOOR) * FLOOR * 0.5 >= screenplayUsd(t, s) - 1e-9, `${s} s ${t}: at least 50 % at the floor`);
+  const c: any = animeConfig("starter" as any, FLOOR);
+  assert.deepEqual([c.custom.tall, c.custom.wide, c.custom.plan_over, c.custom.margin, c.custom.floor], [ANIME_CUSTOM.tall, ANIME_CUSTOM.wide, 90, 0.5, FLOOR]);
+  // the page's formula gives the server's price
+  const page = (s: number, t: "standard" | "best") => Math.max(1, Math.ceil((s * (c.custom.rates.draft + (t === "best" ? c.custom.rates.finalize : c.custom.rates.upscale)) + c.custom.rates.writing) / ((1 - c.custom.margin) * c.custom.floor)));
+  for (const s of [10, 45, 75, 150, 300]) for (const t of ["standard", "best"] as const) assert.equal(page(s, t), screenplayCredits(t, s, FLOOR));
+  const on = { STUDIO_ANIME_FAN_CHARACTERS: "on" };
+  assert.equal(fanAllowed(on), false, "outside a request: no"); assert.equal(fanAllowed(on, true), true); assert.equal(fanAllowed({}, true), false, "the switch still rules");
+  assert.equal(animeScope.run({ admin: true }, () => fanAllowed(on)), true); assert.equal(animeScope.run({ admin: false }, () => fanAllowed(on)), false);
 });

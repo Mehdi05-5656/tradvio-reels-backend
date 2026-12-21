@@ -90,7 +90,9 @@ test("live fixes, Dec 19: Gemini gets room past its thinking; a named-character 
   assert.equal(g.max_tokens, 18000); assert.deepEqual(g.reasoning, { max_tokens: 4000 }); assert.equal(a.max_tokens, 8000); assert.equal(a.reasoning, undefined);
   const { animeConfig } = await import("../src/studio-anime-show.js");
   const before = process.env.STUDIO_ANIME_FAN_CHARACTERS;
-  try { process.env.STUDIO_ANIME_FAN_CHARACTERS = "on"; const c: any = animeConfig("studio" as any, 0.01609); assert.ok(c.fan_character_credits > c.character_credits, `${c.fan_character_credits} vs ${c.character_credits}`);
+  const { animeScope } = await import("../src/studio-anime-scope.js");
+  try { process.env.STUDIO_ANIME_FAN_CHARACTERS = "on"; const c: any = animeScope.run({ admin: true }, () => animeConfig("studio" as any, 0.01609)); assert.ok(c.fan_character_credits > c.character_credits, `${c.fan_character_credits} vs ${c.character_credits}`);
+    assert.equal((animeScope.run({ admin: false }, () => animeConfig("studio" as any, 0.01609)) as any).fan_character_credits, undefined, "a customer never sees the named-character price");
     delete process.env.STUDIO_ANIME_FAN_CHARACTERS; assert.equal((animeConfig("studio" as any, 0.01609) as any).fan_character_credits, undefined); }
   finally { if (before === undefined) delete process.env.STUDIO_ANIME_FAN_CHARACTERS; else process.env.STUDIO_ANIME_FAN_CHARACTERS = before; }
 });

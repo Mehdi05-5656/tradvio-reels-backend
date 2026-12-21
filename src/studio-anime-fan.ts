@@ -15,10 +15,11 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { ShortsError, askModel, type ShortsDeps } from "./studio-shorts.js";
 import { NOT_OURS } from "./studio-shorts.js";
 import { NOT_OURS_ANIME } from "./studio-anime.js";
+import { fanAllowed } from "./studio-anime-scope.js";
 
 type Env = Record<string, string | undefined>;
-const on = (v: unknown) => /^(1|true|yes|on|open)$/i.test(String(v ?? ""));
-export const animeFanOn = (env: Env = process.env) => on(env.STUDIO_ANIME_FAN_CHARACTERS);
+/** Named characters for this request: the switch, and only for Studio admins (studio-anime-scope.ts, Dec 21 2026). */
+export const animeFanOn = (env: Env = process.env, admin?: boolean) => fanAllowed(env, admin);
 /** Characters people name around the holidays and in anime fandom that our older lists did not have. */
 export const FAN_EXTRA = ["grinch", "rudolph", "frosty the snowman", "jack skellington", "olaf", "buddy the elf", "kevin mccallister", "luffy", "monkey d\\.? luffy", "naruto", "goku", "pikachu", "totoro", "spirited away", "howl", "sailor moon", "astro boy", "doraemon"];
 const KNOWN_RE = new RegExp(`(^|[^a-z0-9])(${[...NOT_OURS, ...NOT_OURS_ANIME, ...FAN_EXTRA].join("|")})(?![a-z0-9])`, "i");

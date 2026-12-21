@@ -81,7 +81,7 @@ test("anime config: every episode option is shown with its price; Starter sees w
   // SEKAI v3: 3 and 5 minutes (10 came off the main row), three modes (action added), screenplay prices
   assert.equal(c.episodes.length, 12);
   const n3 = c.episodes.find((e) => e.mode === "narrated" && e.minutes === 3 && e.tier === "standard")!;
-  assert.deepEqual([n3.credits, n3.ok, n3.needs], [1358, false, "creator"]);
+  assert.deepEqual([n3.credits, n3.ok, n3.needs], [1377, false, "creator"]);
   assert.equal(c.shorts.length, 18, "every tall short option is priced too");
   assert.deepEqual(c.languages.map((l) => l.id), ["en", "ja"]);
   assert.equal(c.default_language, "en");
@@ -222,9 +222,14 @@ test("named characters: recognised by our list or a short model check; allowed p
     delete process.env.STUDIO_ANIME_FAN_CHARACTERS;
     assert.match(screen2("Naruto fights Sasuke") ?? "", /belongs to someone else/); assert.doesNotMatch(animeRating(), /ONLY when the person named them/);
     process.env.STUDIO_ANIME_FAN_CHARACTERS = "on";
-    assert.equal(screen2("Naruto fights Sasuke"), null, "allowed: the heads-up and the engines decide");
-    assert.match(screen2("a hentai scene") ?? "", /cannot be made here/, "the rating itself still holds");
-    assert.match(animeRating(), /ONLY when the person named them/); assert.match(animeRating(), /never add another existing character/);
+    // (Dec 21 2026: the switch counts only for Studio admins, recorded per request; elsewhere the answer is no)
+    const { animeScope } = await import("../src/studio-anime-scope.js");
+    assert.match(screen2("Naruto fights Sasuke") ?? "", /belongs to someone else/, "outside a request: refused");
+    animeScope.run({ admin: false }, () => { assert.match(screen2("Naruto fights Sasuke") ?? "", /belongs to someone else/, "a customer: refused"); assert.doesNotMatch(animeRating(), /ONLY when the person named them/); });
+    animeScope.run({ admin: true }, () => {
+      assert.equal(screen2("Naruto fights Sasuke"), null, "an admin: allowed: the heads-up and the engines decide");
+      assert.match(screen2("a hentai scene") ?? "", /cannot be made here/, "the rating itself still holds");
+      assert.match(animeRating(), /ONLY when the person named them/); assert.match(animeRating(), /never add another existing character/); });
   } finally { if (before == null) delete process.env.STUDIO_ANIME_FAN_CHARACTERS; else process.env.STUDIO_ANIME_FAN_CHARACTERS = before; }
 });
 

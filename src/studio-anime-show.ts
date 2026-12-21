@@ -19,7 +19,7 @@ import { randomUUID } from "node:crypto";
 import type { Express } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { CAST_ENDPOINT, CARTOON_LIMITS, addDrawnMember, addOwnMember, episodesOf, makeVoice, memberDescribe, memberName, pickVoice, readShow, showJobs, showName, studioOf, viewShow, writeCast, type Show } from "./studio-cartoon.js";
-import { ANIME_FORMATS, ANIME_GENRES, ANIME_LANGUAGES, ANIME_MODES, ANIME_RATING, animeRating, animeEnabled, animeEpisodeAllowed, animeGenre, animeOpen, animeStyleRefs, screenplayCredits, shapeAspect, STYLE_REFS_MAX, screenAnimeText, type AnimeGenre, type AnimeMode, type AnimeShape, type AnimeTier } from "./studio-anime.js";
+import { ANIME_CUSTOM, SCREENPLAY_RATES, ANIME_FORMATS, ANIME_GENRES, ANIME_LANGUAGES, ANIME_MODES, ANIME_RATING, animeRating, animeEnabled, animeEpisodeAllowed, animeGenre, animeOpen, animeStyleRefs, screenplayCredits, shapeAspect, STYLE_REFS_MAX, screenAnimeText, type AnimeGenre, type AnimeMode, type AnimeShape, type AnimeTier } from "./studio-anime.js";
 import { copyIntoOneoff, ensureOneoff, isOneoff } from "./studio-anime-oneoff.js";
 import { SCREENPLAY_LIMITS } from "./studio-anime-screenplay.js";
 import { CHARACTER_USD, ShortsError, askModel, type BibleCharacter, type ShortsDeps, type ShowBible } from "./studio-shorts.js";
@@ -29,6 +29,7 @@ import { animeStyleOf, learnOwnStyle, presetStyle, stylesForPage, type ShowStyle
 import { recordCost } from "./studio-costs.js";
 import { CUTOUT_USD, POSE_USD } from "./studio-anime-pose.js";
 import { FAN_CHARACTER_USD, FAN_STORY_RULE, animeFanOn, canonCard, inspiredVersion, knownCharacter } from "./studio-anime-fan.js";
+import { animeScope } from "./studio-anime-scope.js";
 /** A SEKAI character: its sheet and its lobby pose (owner, Dec 19 2026: "8 credits, pose included"). */
 export const ANIME_CHARACTER_USD = CHARACTER_USD + POSE_USD + CUTOUT_USD;
 
@@ -147,7 +148,7 @@ export async function quoteAnimeCast(sb: SupabaseClient, u: string, raw: any, pl
   const refused = screenAnimeText(`${name} ${describe}`); if (refused) throw new ShortsError("anime_refused", refused, 422);
   // someone else's character (owner, Dec 19 2026): with named characters allowed, a heads-up first (409 fan_notice, the
   // page shows it and asks again with fan_ok), then drawn on the engine that accepts a plain request for it
-  const fan = animeFanOn(env) ? await knownCharacter(`${name}: ${describe}`, { ...(o.deps ?? {}), env, user: u }) : null;
+  const fan = animeFanOn(env, o.admin) ? await knownCharacter(`${name}: ${describe}`, { ...(o.deps ?? {}), env, user: u }) : null;
   if (fan && raw?.fan_ok !== true) throw new ShortsError("fan_notice", fan, 409);
   const usd = fan ? FAN_CHARACTER_USD : ANIME_CHARACTER_USD, floor = creditValueFloor(plans), credits = creditsForCost(usd, floor);
   const st = (show.bible as AnimeBible | null)?.anime?.style;
@@ -205,6 +206,9 @@ export function animeShortOptions(floor: number) {
 export function animeConfig(plan: PlanId | null, floor: number) {
   return { genres: ANIME_GENRES.map(({ id, name, jp, line }) => ({ id, name, jp, line })), episode_minutes: ANIME_FORMATS.wide.minutes, short_seconds: ANIME_FORMATS.tall.seconds,
     formats: ANIME_FORMATS, modes: ANIME_MODES, prices: animePrices(plan, floor),
+    // a length of one's own (Dec 21 2026): the range, and the per-second formula the page prices it with (the same as
+    // screenplayCredits: credits = ceil(usd / ((1 - margin) x floor)), usd = seconds x (draft + upscale or finalize) + writing)
+    custom: { ...ANIME_CUSTOM, rates: SCREENPLAY_RATES, floor, margin: 0.5 },
     episodes: animeEpisodeOptions(plan, floor), shorts: animeShortOptions(floor), languages: ANIME_LANGUAGES, default_language: "en" as const, plan, character_credits: creditsForCost(ANIME_CHARACTER_USD, floor), ...(animeFanOn() ? { fan_character_credits: creditsForCost(FAN_CHARACTER_USD, floor) } : {}),
     limits: { idea_min: ANIME_LIMITS.idea_min, idea_max: ANIME_LIMITS.idea_max, cast_max: CARTOON_LIMITS.cast_max, shows_max: CARTOON_LIMITS.shows_max, note_max: 400, script_max: SCREENPLAY_LIMITS.script_max, refs_max: SCREENPLAY_LIMITS.refs_max }, styles: stylesForPage() };
 }
@@ -224,6 +228,11 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
   const env = deps.env ?? process.env, log = deps.log ?? ((s: string) => console.log(s));
   const floor = async () => creditValueFloor((await import("./studio.js")).PLANS);
   const planOf = deps.planOf ?? (async (sb: SupabaseClient, u: string) => { const r = await sb.from("studio_customers").select("plan_id,status").eq("user_id", u).maybeSingle(); const c = r.data as any; return (c && ["active", "trialing"].includes(String(c.status)) ? c.plan_id ?? null : null) as PlanId | null; });
+  // who may use named characters, recorded once per request for everything the request runs (studio-anime-scope.ts)
+  app.use("/api/studio/anime", (req: any, _res: any, next: any) => {
+    (async () => (req.auth && "user_id" in req.auth ? (await import("./studio-admin-auth.js")).isStudioAdmin(req, sbFn(), env) : false))().catch(() => false)
+      .then((admin) => animeScope.run({ admin: !!admin }, next));
+  });
   const gate = async (req: any, res: any): Promise<string | null> => {
     const u = req.auth && "user_id" in req.auth ? req.auth.user_id : null;
     if (!u) { res.status(401).json({ error: "unauthorized" }); return null; }
