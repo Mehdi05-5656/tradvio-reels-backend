@@ -7,7 +7,7 @@
 // (POST /api/studio/anime/oneoff/cast: the same picture and voice).
 import { randomUUID } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { CARTOON_LIMITS, readShow, writeCast, type CastMember, type Show } from "./studio-cartoon.js";
+import { CARTOON_LIMITS, counted, readShow, writeCast, type CastMember, type Show } from "./studio-cartoon.js";
 import { ShortsError } from "./studio-shorts.js";
 
 export const ONEOFF_NAME = "One-off films";
@@ -41,7 +41,7 @@ export async function copyIntoOneoff(sb: SupabaseClient, u: string, raw: any, no
   if (!m) throw new ShortsError("cast_unknown", "That character is not in that show any more.", 404);
   const to = await ensureOneoff(sb, u);
   if (to.cast.some((c) => c.asset_id === m.asset_id)) return to;
-  if (to.cast.length >= CARTOON_LIMITS.cast_max) throw new ShortsError("cast_full", `One-off films can have up to ${CARTOON_LIMITS.cast_max} characters ready. Take one out to add another.`, 400);
+  if (counted(to.cast).length >= CARTOON_LIMITS.cast_max) throw new ShortsError("cast_full", `One-off films can have up to ${CARTOON_LIMITS.cast_max} characters ready. Take one out to add another.`, 400);
   const name = to.cast.some((c) => c.name.toLowerCase() === m.name.toLowerCase()) ? `${m.name} (${from.name})`.slice(0, CARTOON_LIMITS.member_name_max) : m.name;
   const copy: CastMember = { ...m, id: randomUUID(), name, added_at: now.toISOString() };
   const part = from.bible?.characters?.find((b) => b.id === m.id);

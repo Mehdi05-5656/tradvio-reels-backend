@@ -914,3 +914,16 @@ test("the pitch room: five ideas pitched, repeats and the last scene's technique
   assert.match(a.asked[0].messages[0].content, /must not repeat[\s\S]*technique take, gag: Pip stares/);
   assert.match(a.asked[0].system, /pitch five ideas[\s\S]*different comedy technique/i);
 });
+
+test("film-only characters (UTSUSHI New characters): join a full cast, never count, and only the newest six stay", async () => {
+  const own = Array.from({ length: CARTOON_LIMITS.cast_max }, (_, i) => ({ id: `own${i}`, name: `Own ${i}`, describe: "x", asset_id: FOX, drawn: true }));
+  const old = Array.from({ length: 6 }, (_, i) => ({ id: `f${i}`, name: `Fresh ${i}`, describe: "x", asset_id: FOX, drawn: true, added_at: `2026-12-2${i}T00:00:00Z`, copied: { asset_id: OWL, index: 0, role: "the host", fresh: true } }));
+  const d = db({ studio_shows: [show({ cast: [...own, ...old] })], studio_assets: [picture(PIP)] });
+  const job = { id: "job-fresh", status: "done", options: { cartoon_cast: { show_id: SHOW, name: "Moss", describe: "a mossy badger spirit", copy: { asset_id: OWL, index: 1, role: "the beast", fresh: true } } }, outputs: [{ kind: "image", key: "k", asset_id: PIP }] };
+  const s = await addDrawnMember(d.sb, U, await readShow(d.sb, U, SHOW), job);
+  const fresh = s.cast.filter((m: any) => m.copied?.fresh);
+  assert.equal(s.cast.filter((m: any) => !m.copied?.fresh).length, CARTOON_LIMITS.cast_max, "the person's own all stay");
+  assert.equal(fresh.length, 6); assert.ok(!fresh.some((m) => m.id === "f0"), "the oldest film-only one goes");
+  assert.deepEqual((fresh.at(-1) as any).copied, { asset_id: OWL, index: 1, role: "the beast", fresh: true });
+  await assert.rejects(addDrawnMember(d.sb, U, s, { ...job, id: "job-own", options: { cartoon_cast: { show_id: SHOW, name: "Own", describe: "x" } } }), (e: any) => e.code === "cast_full", "one of their own still needs room");
+});

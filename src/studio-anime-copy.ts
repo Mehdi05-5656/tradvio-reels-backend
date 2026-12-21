@@ -19,10 +19,10 @@ import { command } from "./video-render.js";
 import { probeSeconds } from "./studio-recast.js";
 import { recordCost } from "./studio-costs.js";
 import { creditValueFloor, creditsForCost, type PlanLike } from "./studio-pricing.js";
-import { ShortsError, type ShortsDeps } from "./studio-shorts.js";
+import { ShortsError, askModel, type ShortsDeps } from "./studio-shorts.js";
 import { ANIME_REF_LIMITS, ANIME_REF_MODEL, lightCopy, readAnimeReference, type AnimeRefDeps } from "./studio-anime-reference.js";
 import { ensureOneoff } from "./studio-anime-oneoff.js";
-import { CARTOON_LIMITS, CAST_ENDPOINT } from "./studio-cartoon.js";
+import { CARTOON_LIMITS, CAST_ENDPOINT, counted } from "./studio-cartoon.js";
 import { POSE_USD, CUTOUT_USD } from "./studio-anime-pose.js";
 
 type Env = Record<string, string | undefined>;
@@ -210,7 +210,18 @@ export async function quoteCopyCharacter(sb: SupabaseClient, u: string, raw: any
   const c: CopyCharacter | undefined = (a.data as any)?.probe?.animecopy?.characters?.[index];
   if (!c) throw new ShortsError("anime_copy_unknown", "That character could not be found. Read the clip again.", 400);
   const show = await ensureOneoff(sb, u);
-  if (show.cast.length >= CARTOON_LIMITS.cast_max) throw new ShortsError("cast_full", `You have ${CARTOON_LIMITS.cast_max} characters already. Take one out to add another.`, 400);
+  // a new character for this film (UTSUSHI New characters, Dec 21 2026: "draw each one"): an original design for the
+  // clip's role, drawn in the clip's look, kept for this film only (copied.fresh: never counted as the clip's own copy,
+  // never toward the cast limit)
+  const fresh = raw?.copy?.fresh;
+  if (fresh && typeof fresh === "object") {
+    const q: any = await (await import("./studio-anime-show.js")).quoteAnimeCast(sb, u, { studio: "anime", show_id: show.id, name: fresh.name, describe: fresh.describe }, plans, { admin: false, env: o.env, filmOnly: true });
+    const style = clip((a.data as any)?.probe?.animeref?.style, 300);
+    q.options.cartoon_cast = { ...q.options.cartoon_cast, copy: { asset_id: id, index, role: c.role, fresh: true }, ...(!q.options.cartoon_cast.style_sheet && style ? { style_sheet: `Character sheet drawn exactly in this look: ${style}` } : {}) };
+    q.summary = `${q.options.cartoon_cast.name}, a new character for your copy · about a minute · not charged if it cannot be drawn`;
+    return q;
+  }
+  if (counted(show.cast).length >= CARTOON_LIMITS.cast_max) throw new ShortsError("cast_full", `You have ${CARTOON_LIMITS.cast_max} characters already. Take one out to add another.`, 400);
   // a look-alike (owner, Dec 21 2026: "a fallback option of a similarly inspired character if it fails, close to the
   // user's reference, that will work"): when both engines refuse the copy, the page writes an original character with
   // its energy (the inspired version SEKAI offers) and it is drawn as an ordinary character, in the clip's drawing style,
@@ -243,8 +254,40 @@ export const copyDrawPrompt = (looks: string) => [
 /** What the writer is told about who plays whom, from the person's choices. `roles`: the clip's roles in order, each
  *  with who plays it: a member of the cast (their name), or null for a new original. */
 export type CopyChoice = { characters: "same" | "mix" | "mine" | "new"; setting: "same" | "new"; setting_text?: string; story: "same" | "new" };
-export function copyCasting(roles: Array<{ role: string; name: string | null; copied: boolean }>): string {
-  return roles.map((r) => r.name ? `${r.role} is played by ${r.name}${r.copied ? " (the clip's own character, copied: keep their look exactly as in the cast)" : ""}` : `${r.role} is played by a NEW ORIGINAL character of your own design`).join("; ") + ".";
+export function copyCasting(roles: Array<{ role: string; name: string | null; copied: boolean; fresh?: boolean }>): string {
+  return roles.map((r) => r.name ? `${r.role} is played by ${r.name}${r.copied ? " (the clip's own character, copied: keep their look exactly as in the cast)" : r.fresh ? " (an ORIGINAL character drawn for this film: keep their look exactly as in the cast)" : ""}` : `${r.role} is played by a NEW ORIGINAL character of your own design`).join("; ") + ".";
+}
+
+/** UTSUSHI's New characters, designed (owner, Dec 21 2026: "draw each one"): an ORIGINAL character for each of the
+ *  clip's roles asked for, the same kind of being with the same bond as the clip's (an old woman's role stays an
+ *  elder; a giant tiger's a giant creature), a clearly different design, fit for the person's place and story. One
+ *  call for all of them, so they belong together. Then each is drawn as a film-only character (quoteCopyCharacter fresh). */
+export async function designCopyCharacters(sb: SupabaseClient, d: ShortsDeps & { user?: string | null }, u: string, raw: any): Promise<{ characters: Array<{ index: number; name: string; describe: string }> }> {
+  const id = String(raw?.asset_id ?? "");
+  if (!UUID_RE.test(id)) throw new ShortsError("anime_copy_unknown", "That clip could not be found. Read it again.", 400);
+  const a = await sb.from("studio_assets").select("id,probe").eq("id", id).eq("user_id", u).maybeSingle();
+  if (a.error) throw a.error;
+  const kept: CopyCharacter[] = (a.data as any)?.probe?.animecopy?.characters ?? [], ref: any = (a.data as any)?.probe?.animeref ?? null;
+  const want = (Array.isArray(raw?.indexes) ? raw.indexes : []).map(Number).filter((i: number) => Number.isInteger(i) && i >= 0 && i < kept.length);
+  const idx = [...new Set<number>(want)].slice(0, 6);
+  if (!idx.length) throw new ShortsError("anime_copy_unknown", "Pick which characters should be new.", 400);
+  const roleOf = (i: number) => { const k = kept[i], r = ref?.roles?.find((x: any) => String(x.role).toLowerCase() === String(k.role).toLowerCase());
+    return `${i}. ${k.role}${r?.does ? `: ${r.does}` : ""}. The clip's own look, NOT to copy: ${clip(k.looks, 300)}${r?.avoid ? ` (${r.avoid})` : ""}`; };
+  const place = clip(raw?.setting_text, 300), story = clip(raw?.note, 400);
+  const out = await askModel(d, { model: "claude-sonnet-5-5", max_tokens: 1600,
+    system: [
+      "You design ORIGINAL anime characters for a new short film inspired by a person's clip.",
+      "Each new character plays one of the clip's ROLES: keep the same kind of being, the same age group and build of presence, and the same bond with the others (an elderly host stays an elder, a giant animal stays a giant creature, a child stays a child, a rival stays a rival). Change everything else: a clearly DIFFERENT design from the clip's own (another species or breed where it fits, other colours, hair, clothes, markings), so nobody mistakes them for the clip's.",
+      "They belong together in ONE film and fit its place and story when given. Never a famous or existing character, never a real person.",
+      "Answer only JSON: {\"characters\": [{\"index\": <the role's number>, \"name\": \"<a new one- or two-word name>\", \"describe\": \"<40 to 90 words: the full look for a character sheet: what they are, build, face, hair or fur, colours, clothes, one signature item>\"}]} with one entry per role asked for.",
+    ].join("\n"),
+    messages: [{ role: "user", content: [`The clip's story: ${clip(ref?.story, 400) || "see the roles"}`, `Its world: ${clip(ref?.world, 300)}`, place ? `THE NEW FILM'S PLACE: ${place}` : "", story ? `THE NEW FILM'S STORY: ${story}` : "", `The roles to design:\n${idx.map(roleOf).join("\n")}`].filter(Boolean).join("\n") }] }, "anime_copy_design", d.user ?? u, { attempt_ms: 45_000 });
+  const got = Array.isArray(out?.characters) ? out.characters : [];
+  const characters = idx.map((i) => { const g = got.find((x: any) => Number(x?.index) === i) ?? got[idx.indexOf(i)];
+    const name = String(g?.name ?? "").replace(/\s+/g, " ").trim().slice(0, 24), describe = String(g?.describe ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
+    return name.length >= 2 && describe.length >= 30 ? { index: i, name, describe } : null; });
+  if (characters.some((x) => !x)) throw new ShortsError("anime_copy_design_failed", "The new characters could not be designed just now. Try again.", 502, true);
+  return { characters: characters as Array<{ index: number; name: string; describe: string }> };
 }
 /** The person's choices, read back from the request (anything unknown is "same"). */
 export function copyChoiceOf(v: any): CopyChoice | null {

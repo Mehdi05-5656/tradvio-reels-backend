@@ -18,7 +18,7 @@
 import { randomUUID } from "node:crypto";
 import type { Express } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { CAST_ENDPOINT, CARTOON_LIMITS, addDrawnMember, addOwnMember, episodesOf, makeVoice, memberDescribe, memberName, pickVoice, readShow, showJobs, showName, studioOf, viewShow, writeCast, type Show } from "./studio-cartoon.js";
+import { CAST_ENDPOINT, CARTOON_LIMITS, addDrawnMember, counted, addOwnMember, episodesOf, makeVoice, memberDescribe, memberName, pickVoice, readShow, showJobs, showName, studioOf, viewShow, writeCast, type Show } from "./studio-cartoon.js";
 import { ANIME_CUSTOM, SCREENPLAY_RATES, ANIME_FORMATS, ANIME_GENRES, ANIME_LANGUAGES, ANIME_MODES, ANIME_RATING, animeRating, animeEnabled, animeEpisodeAllowed, animeGenre, animeOpen, animeStyleRefs, screenplayCredits, shapeAspect, STYLE_REFS_MAX, screenAnimeText, type AnimeGenre, type AnimeMode, type AnimeShape, type AnimeTier } from "./studio-anime.js";
 import { copyIntoOneoff, ensureOneoff, isOneoff } from "./studio-anime-oneoff.js";
 import { SCREENPLAY_LIMITS } from "./studio-anime-screenplay.js";
@@ -139,11 +139,11 @@ export function fillParts(show: Show): Show {
 // ---------------------------------------------------------------------------------------------------
 /** The price and request of a drawn Anime character: `{ studio: "anime", show_id, name, describe }`. Rated by Anime's
  *  rules (fights and drawn blood allowed), not Cartoon's. Runs as Cartoon's cast job (studio-instruments.ts). */
-export async function quoteAnimeCast(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env; deps?: ShortsDeps }) {
+export async function quoteAnimeCast(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env; deps?: ShortsDeps; /** a character drawn for one film (UTSUSHI New characters) */ filmOnly?: boolean }) {
   const env = o.env ?? process.env;
   if (!animeEnabled(env) || (!animeOpen(env) && !o.admin)) throw new ShortsError("anime_unknown", "Anime Studio is not open yet", 404);
   const show = await readShow(sb, u, raw?.show_id, "anime");
-  if (show.cast.length >= CARTOON_LIMITS.cast_max) throw new ShortsError("cast_full", `A show can have up to ${CARTOON_LIMITS.cast_max} characters. Take one out to add another.`, 400);
+  if (!o.filmOnly && counted(show.cast).length >= CARTOON_LIMITS.cast_max) throw new ShortsError("cast_full", `A show can have up to ${CARTOON_LIMITS.cast_max} characters. Take one out to add another.`, 400);
   const name = memberName(raw?.name, show.cast), describe = memberDescribe(raw?.describe);
   const refused = screenAnimeText(`${name} ${describe}`); if (refused) throw new ShortsError("anime_refused", refused, 422);
   // someone else's character (owner, Dec 19 2026): with named characters allowed, a heads-up first (409 fan_notice, the
@@ -261,6 +261,16 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
   const notOneoff = (show: Show) => { if (isOneoff(show)) throw new ShortsError("oneoff_show", "That is your one-off films, not a show.", 400); return show; };
 
   // Copy an animation (Dec 21 2026; studio-anime-copy.ts): the clip read for copying, its characters with their frames
+  // UTSUSHI's New characters (owner, Dec 21 2026: "draw each one"): original characters for the clip's roles, designed
+  // for the person's place and story, to be drawn before the film is written
+  app.post("/api/studio/anime/copy/design", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try {
+      const C = await import("./studio-anime-copy.js");
+      if (!C.animeCopyOpen(env) && !(await (await import("./studio-admin-auth.js")).isStudioAdmin(req, sbFn(), env))) return res.status(503).json({ error: "tool_not_open", detail: "Copy an animation opens soon" });
+      res.json(await C.designCopyCharacters(sbFn(), { ...d(), user: u } as any, u, req.body ?? {}));
+    } catch (e) { fail(res, e, "copy design"); }
+  });
   app.post("/api/studio/anime/copy/read", async (req: any, res: any) => {
     const u = await gate(req, res); if (!u) return;
     try {

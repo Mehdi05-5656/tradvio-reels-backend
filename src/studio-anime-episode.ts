@@ -316,18 +316,20 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
   // "shonen_action": a gentle clip became a duel, Dec 21 2026)
   const clipLed = hasRef && use === "inspire" && !raw.genre;
   const g = clipLed ? null : (oneoff ? animeGenre(raw.genre) : null) ?? animeGenre(s?.genre) ?? (oneoff ? animeGenre("shonen_action") : null);
-  const cast: ScreenplayCastIn[] = members.map((c) => ({ id: c.id, name: c.name, describe: c.describe, personality: c.personality ?? null, fan: (c as any).fan ?? null, canon: (c as any).canon ?? null, ...((c as any).copied ? { copied: true } : {}) }));
+  const cast: ScreenplayCastIn[] = members.map((c) => ({ id: c.id, name: c.name, describe: c.describe, personality: c.personality ?? null, fan: (c as any).fan ?? null, canon: (c as any).canon ?? null, ...((c as any).copied && !(c as any).copied.fresh ? { copied: true } : {}) }));
   const series = oneoff ? null : [show.bible?.logline, show.bible?.world, show.bible?.rules?.length ? `Rules: ${show.bible.rules.join("; ")}.` : ""].filter(Boolean).join(" ");
   const R = read ? await import("./studio-anime-reference.js") : null;
   // who plays whom in a copy (same or mixed characters): each of the clip's characters, by the copy read's order, played
   // by the person's pick (a copied character, one of theirs) or a new original
   let casting: string | undefined;
-  if (copy && read && follow && (copy.characters === "same" || copy.characters === "mix")) { // follow or inspire
+  // (New characters drawn first, Dec 21 2026: they play their roles the same way)
+  if (copy && read && follow && (copy.characters === "same" || copy.characters === "mix" || (copy.characters === "new" && Array.isArray(raw.copy_roles) && (raw.copy_roles as any[]).some((r) => r?.member_id)))) { // follow or inspire
     const C = await import("./studio-anime-copy.js");
     const kept: any[] = ((await sb.from("studio_assets").select("probe").eq("id", refs.ids[0]).eq("user_id", u).maybeSingle()).data as any)?.probe?.animecopy?.characters ?? [];
     const map = Array.isArray(raw.copy_roles) ? raw.copy_roles as any[] : [];
     if (kept.length) casting = C.copyCasting(kept.map((k, i) => { const id = map.find((m) => Number(m?.index) === i)?.member_id, m = id ? members.find((x) => x.id === String(id)) : undefined;
-      return { role: String(k.role), name: m ? m.name : null, copied: !!m && (m as any).copied?.asset_id === refs.ids[0] && Number((m as any).copied?.index) === i }; }));
+      const mine = !!m && (m as any).copied?.asset_id === refs.ids[0] && Number((m as any).copied?.index) === i;
+      return { role: String(k.role), name: m ? m.name : null, copied: mine && !(m as any).copied?.fresh, fresh: mine && !!(m as any).copied?.fresh }; }));
   }
   const system = SCREENPLAY_WRITER({ seconds: total, shape, mode, language, genre: clipLed ? "the reference clip's own kind of film (see THE REFERENCE CLIP)" : g?.name ?? "anime", recipe: g?.recipe, script: !!script, follow: !!read && follow && use === "follow" });
   const user = screenplayAsk({ cast, series, note, script, seconds: total, only: !!pick && members.length > 0, ...(read && R ? { reference: R.animeReferenceWords(read, follow ? use : "look", cast.length, total, casting, copy ?? undefined) } : s?.style?.id === "own" && s.style.bible ? { look: s.style.bible } : {}), past: oneoff ? [] : past.map((e) => `${e.number}. ${e.title}: ${e.logline}`) });

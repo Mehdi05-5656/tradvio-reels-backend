@@ -1,11 +1,11 @@
 // Copy an animation (Dec 21 2026; src/studio-anime-copy.ts, docs/anime/COPY_ANIMATION_PLAN.md).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { copyLabel, pickTimes, picksFrom, COPY_PICK_FRAMES, candidateSeconds, copyBox, copyCasting, copyChoiceOf, copyDrawPrompt, copyForPage, copyName, cropOf, quoteCopyCharacter, readAnimeCopy, COPY_CHARACTER_USD, animeCopyOpen } from "../src/studio-anime-copy.js";
+import { copyLabel, pickTimes, picksFrom, COPY_PICK_FRAMES, candidateSeconds, copyBox, copyCasting, copyChoiceOf, copyDrawPrompt, copyForPage, copyName, cropOf, quoteCopyCharacter, readAnimeCopy, COPY_CHARACTER_USD, animeCopyOpen, designCopyCharacters } from "../src/studio-anime-copy.js";
 import { animeReferenceWords, type AnimeReference } from "../src/studio-anime-reference.js";
 import { screenplayAsk } from "../src/studio-anime-screenplay.js";
 import { fanAllowed, animeScope } from "../src/studio-anime-scope.js";
-import { quoteCast } from "../src/studio-cartoon.js";
+import { quoteCast, counted, filmOnly, FILM_ONLY_KEEP } from "../src/studio-cartoon.js";
 import { PLANS } from "../src/studio.js";
 import { creditsForCost, creditValueFloor } from "../src/studio-pricing.js";
 
@@ -190,4 +190,26 @@ test("copy: a famous character's card keeps its own move names out of the engine
   const n = screenplayNames([{ id: "k", name: "Horned beast", describe: "a horned beast", fan: "Krampus", canon: { source: "Krampus", moves: [{ name: "birch rods", looks: "" }, { name: "chains", looks: "" }, { name: "Krampuslauf", looks: "" }], forms: [{ name: "the strength of ten Grinches plus two", looks: "" }], style: "", personality: "", catchphrases: [] } } as any]);
   assert.ok(n.written.includes("Krampus") && n.written.includes("Krampuslauf"), "the name and a move's own name stay out");
   assert.ok(!n.written.includes("chains") && !n.written.includes("birch rods"), "plain words a card lists are allowed");
+});
+
+test("copy: New characters are designed for the clip's roles, in the person's place, and drawn for that film only (owner, Dec 21 2026: \"draw each one\")", async () => {
+  const { sb } = memDb({ kept: KEPT, cast: Array.from({ length: 6 }, (_, i) => ({ id: `m${i}`, name: `Own ${i}`, describe: "x", asset_id: `a${i}`, drawn: true })) });
+  let asked = "";
+  const fetch: any = async (_u: string, init: any) => { asked = JSON.parse(init.body).messages[0].content; return new Response(JSON.stringify({ model: "m", stop_reason: "end_turn", usage: {},
+    content: [{ type: "text", text: JSON.stringify({ characters: [{ index: 1, name: "Moss Ember", describe: "A small round badger spirit with moss-green fur, a copper scarf and a tin oil lamp, wide amber eyes, stubby legs and a patched satchel." }] }) }] }), { status: 200 }); };
+  const r = await designCopyCharacters(sb, { env: { ANTHROPIC_API_KEY: "a" }, fetch } as any, "u1", { asset_id: CLIP, indexes: [1], setting_text: "A rainy Tokyo rooftop at night", note: "Years later, they meet again" });
+  assert.deepEqual(r.characters.map((c) => [c.index, c.name]), [[1, "Moss Ember"]]);
+  assert.match(asked, /THE NEW FILM'S PLACE: A rainy Tokyo rooftop at night/); assert.match(asked, /THE NEW FILM'S STORY: Years later/);
+  assert.match(asked, /1\. the lantern-bearing fox warrior.*NOT to copy: a small fox spirit in a blue vest/);
+  await assert.rejects(designCopyCharacters(sb, { env: { ANTHROPIC_API_KEY: "a" }, fetch } as any, "u1", { asset_id: CLIP, indexes: [9] }), /Pick which characters/);
+  // drawn even with a full cast (six of the person's own): film-only, in the clip's look, standing in for that role
+  const env = { STUDIO_ANIME_ENABLED: "on", STUDIO_ANIME_OPEN: "on", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a" };
+  const q: any = await quoteCopyCharacter(sb, "u1", { copy: { asset_id: CLIP, index: 1, fresh: { name: "Moss Ember", describe: r.characters[0].describe } } }, PLANS as any, { env });
+  assert.deepEqual(q.options.cartoon_cast.copy, { asset_id: CLIP, index: 1, role: "the lantern-bearing fox warrior", fresh: true });
+  assert.equal(q.options.cartoon_cast.style_sheet, `Character sheet drawn exactly in this look: ${REF.style}`);
+  await assert.rejects(quoteCopyCharacter(sb, "u1", { copy: { asset_id: CLIP, index: 1 } }, PLANS as any, { env }), (e: any) => e.code === "cast_full", "a copy of the person's own still needs room");
+  // they never count toward the limit, never pass as the clip's own copy, and the writer casts them as originals
+  const cast: any[] = [{ id: "a" }, { id: "b", copied: { asset_id: CLIP, index: 0, role: "r", fresh: true } }];
+  assert.deepEqual(counted(cast).map((m) => m.id), ["a"]); assert.ok(filmOnly(cast[1]) && !filmOnly(cast[0])); assert.equal(FILM_ONLY_KEEP, 6);
+  assert.equal(copyCasting([{ role: "the host", name: "Moss Ember", copied: false, fresh: true }]), "the host is played by Moss Ember (an ORIGINAL character drawn for this film: keep their look exactly as in the cast).");
 });

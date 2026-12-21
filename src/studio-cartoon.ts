@@ -115,7 +115,13 @@ export function memberDescribe(raw: unknown): string {
   if (d.length < CARTOON_LIMITS.describe_min) throw new ShortsError("cast_describe_short", "Describe your character: what they are, their colours, what they wear", 400);
   return d;
 }
-const room = (cast: CastMember[]) => { if (cast.length >= CARTOON_LIMITS.cast_max) throw new ShortsError("cast_full", `A show has up to ${CARTOON_LIMITS.cast_max} characters. Take one out to add another.`, 400); };
+/** A character drawn for one film only (UTSUSHI's New characters, Dec 21 2026): not one of the person's own, so it
+ *  does not count toward the cast limit, and only the newest few are kept. */
+export const filmOnly = (m: unknown) => !!(m as any)?.copied?.fresh;
+/** The characters that count toward a cast's limit (the person's own, not film-only ones). */
+export const counted = (cast: CastMember[]) => cast.filter((m) => !filmOnly(m));
+export const FILM_ONLY_KEEP = 6;
+const room = (cast: CastMember[]) => { if (counted(cast).length >= CARTOON_LIMITS.cast_max) throw new ShortsError("cast_full", `A show has up to ${CARTOON_LIMITS.cast_max} characters. Take one out to add another.`, 400); };
 
 // ---------------------------------------------------------------------------------------------------
 // Shows
@@ -601,7 +607,8 @@ export async function addDrawnMember(sb: SupabaseClient, u: string, show: Show, 
   const c = job?.options?.cartoon_cast, out = ((job?.outputs ?? []) as any[]).find((o) => o?.kind === "image") ?? null;
   if (!c || c.show_id !== show.id || job.status !== "done" || !out?.key) throw new ShortsError("cast_drawing_unknown", "That drawing could not be found", 404);
   if (show.cast.some((m) => m.job_id === job.id)) return show;
-  room(show.cast);
+  const fresh = !!c.copy?.fresh;
+  if (!fresh) room(show.cast);
   let asset_id: string | null = out.asset_id && UUID.test(String(out.asset_id)) ? String(out.asset_id) : null;
   if (!asset_id) {
     const { promoteOutput } = await import("./studio-assistant.js");
@@ -613,7 +620,10 @@ export async function addDrawnMember(sb: SupabaseClient, u: string, show: Show, 
   let name = String(c.name); for (let n = 2; show.cast.some((m) => m.name.toLowerCase() === name.toLowerCase()); n++) name = `${c.name} ${n}`.slice(0, CARTOON_LIMITS.member_name_max);
   const pose = ((job?.outputs ?? []) as any[]).find((o) => o?.pose === true && o?.key)?.key ?? null;
   const canon = ((job?.outputs ?? []) as any[]).find((o) => o?.canon && typeof o.canon === "object")?.canon ?? null;
-  return writeCast(sb, show, [...show.cast, { id: randomUUID(), name, describe: String(c.describe), asset_id, drawn: true, job_id: job.id, added_at: new Date().toISOString(), ...(pose ? { pose_key: String(pose) } : {}), ...(c.copy?.asset_id ? { copied: { asset_id: String(c.copy.asset_id), index: Number(c.copy.index) || 0, role: String(c.copy.role ?? ""), ...(c.copy.alike ? { alike: true } : {}) } } : {}), ...(c.fan ? { fan: String(c.fan) } : {}), ...(canon ? { canon } : {}) }]);
+  // film-only characters beyond the newest few are let go (their films keep what they made)
+  const older = fresh ? show.cast.filter(filmOnly).sort((a, b) => String(b.added_at ?? "").localeCompare(String(a.added_at ?? ""))).slice(FILM_ONLY_KEEP - 1).map((m) => m.id) : [];
+  const kept = older.length ? show.cast.filter((m) => !older.includes(m.id)) : show.cast;
+  return writeCast(sb, show, [...kept, { id: randomUUID(), name, describe: String(c.describe), asset_id, drawn: true, job_id: job.id, added_at: new Date().toISOString(), ...(pose ? { pose_key: String(pose) } : {}), ...(c.copy?.asset_id ? { copied: { asset_id: String(c.copy.asset_id), index: Number(c.copy.index) || 0, role: String(c.copy.role ?? ""), ...(c.copy.alike ? { alike: true } : {}), ...(fresh ? { fresh: true } : {}) } } : {}), ...(c.fan ? { fan: String(c.fan) } : {}), ...(canon ? { canon } : {}) }]);
 }
 
 type Hooks = { renew: (p: Record<string, any>) => Promise<void>; fail: (code: string, retry: boolean, detail?: unknown) => Promise<string> };
