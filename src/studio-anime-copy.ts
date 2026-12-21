@@ -5,7 +5,9 @@
 // exact copy: plain requests only, nothing disguised past an engine's filter (Dec 19); a refusal is told, not charged.
 //
 // This file: the clip's characters, read once by Gemini (who, how they look, the second of their clearest frame and
-// where they stand in it), each frame chosen by sharpness among five around that second and kept as a crop; the
+// where they stand in it), then a pick pass on stills from across the clip (each character's clearest frame and its box,
+// drawn on the still: the video read's second and box missed, Dec 21 2026), each frame chosen by sharpness among the
+// seconds around the pick and kept as a crop; the
 // quote of a copied character (the cast job draws it, studio-cartoon.ts runCastJob `copy`); the casting words the writer
 // gets for the person's choices.
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
@@ -64,6 +66,26 @@ export function cropOf(box: [number, number, number, number], W: number, H: numb
   const even = (n: number) => Math.max(2, Math.floor(n / 2) * 2);
   return [Math.floor(x * W), Math.floor(y * H), even(w * W), even(h * H)] as const;
 }
+/** The pick pass (owner's test, Dec 21 2026: the horned beast's card was a frame of flames, 10.9 s, where its face is
+ *  covered; the video read's boxes were thirds of the frame). Still frames from across the clip, numbered, in one image
+ *  call: each character's clearest frame and its box in that still. Images are boxed far better than a video's seconds. */
+export const COPY_PICK_FRAMES = 16;
+export const pickTimes = (seconds: number, ats: number[]) => { const r = (t: number) => Math.round(t * 10) / 10, end = Math.max(0.1, seconds - 0.1);
+  return [...new Set([...Array.from({ length: COPY_PICK_FRAMES }, (_, i) => r(((i + 0.5) * seconds) / COPY_PICK_FRAMES)), ...ats.map((t) => r(Math.min(end, Math.max(0, t))))])].sort((a, b) => a - b); };
+export const COPY_PICKER = (n: number, who: string) => `These are ${n} still frames from one animation clip, numbered 1 to ${n} in order. The characters in it:\n${who}\n\nFor EACH character, pick the frame where they are seen MOST CLEARLY: their face visible and not covered by fire, light, effects, motion lines or other people, as large as possible. Then give their box in THAT frame: [x, y, width, height] as fractions of the frame (0-1), around that character alone (head to as much of the body as shows), with a little room, never including another character's face. If a character is never seen clearly, pick their least-covered frame. Answer as JSON.`;
+export const PICK_SCHEMA = { type: "object", additionalProperties: false, required: ["picks"], properties: { picks: { type: "array", items: { type: "object", additionalProperties: false,
+  required: ["character", "frame", "box", "clear"], properties: { character: N, frame: N, box: { type: "array", items: N }, clear: { type: "boolean" } } } } } } as const;
+/** The picks read back: for each character (by its place in the list), the still's second and its box; null where unread. */
+export function picksFrom(raw: any, times: number[], count: number): Array<{ at: number; box: [number, number, number, number] } | null> {
+  const out: Array<{ at: number; box: [number, number, number, number] } | null> = Array.from({ length: count }, () => null);
+  for (const p of Array.isArray(raw?.picks) ? raw.picks : []) {
+    const c = Math.round(Number(p?.character)) - 1, f = Math.round(Number(p?.frame)) - 1;
+    if (c < 0 || c >= count || f < 0 || f >= times.length || out[c]) continue;
+    const box = copyBox(p?.box); if (box[2] === 1 && box[3] === 1 && !(Array.isArray(p?.box) && Number(p.box[2]) >= 0.97)) continue;
+    out[c] = { at: times[f], box };
+  }
+  return out;
+}
 /** The seconds tried for a character's frame: five around the reader's, inside the clip. */
 export const candidateSeconds = (at: number, seconds: number | null) => [...new Set(COPY_LIMITS.candidates.map((d) => Math.round(Math.min(Math.max(0, (seconds ?? at + 1) - 0.08), Math.max(0, at + d)) * 100) / 100))];
 
@@ -90,7 +112,7 @@ export async function readAnimeCopy(sb: SupabaseClient, d: CopyDeps, u: string, 
   const row: any = a.data; if (!row) throw new ShortsError("anime_reference", "That clip is not in your library.", 400);
   const kind: "video" | "image" = row.kind === "video" ? "video" : "image";
   const kept = row.probe?.animecopy;
-  if (kept?.v === 1 && Array.isArray(kept.characters)) return { v: 1, asset_id: id, kind, seconds: ref.seconds, shape: kept.shape === "9:16" ? "9:16" : "16:9", story: ref.story, world: ref.world, style: ref.style, characters: kept.characters };
+  if (kept?.v === 1 && Array.isArray(kept.characters) && (kept.picked || kind === "image")) return { v: 1, asset_id: id, kind, seconds: ref.seconds, shape: kept.shape === "9:16" ? "9:16" : "16:9", story: ref.story, world: ref.world, style: ref.style, characters: kept.characters };
   const env = d.env ?? process.env, key = String(env.FAL_KEY ?? "").trim(), log = d.log ?? ((l: string) => console.log(l));
   if (!key) throw new ShortsError("anime_not_set_up", "Reading a clip is not set up yet.", 503);
   const dir = await mkdtemp(join(tmpdir(), "c8-animecopy-"));
@@ -100,8 +122,9 @@ export async function readAnimeCopy(sb: SupabaseClient, d: CopyDeps, u: string, 
     if (kind === "image") { const dl = await sb.storage.from("studio-uploads").download(row.object_key); if (dl.error || !dl.data) throw new ShortsError("anime_reference", "That picture could not be read. Try another file.", 422);
       src = join(dir, "picture.jpg"); const bytes = Buffer.from(await dl.data.arrayBuffer()); await (await import("node:fs/promises")).writeFile(src, bytes);
       part = { type: "image_url", image_url: { url: `data:image/jpeg;base64,${bytes.toString("base64")}` } }; }
-    else { const link = await sb.storage.from("studio-uploads").createSignedUrl(row.object_key, 1800); src = link.data?.signedUrl ?? ""; if (link.error || !src) throw new ShortsError("anime_reference", "That clip could not be read. Try another file.", 422);
-      const small = join(dir, "small.mp4"); await (d.light ?? lightCopy)(src, small, Number(ref.seconds) || (await (d.probe ?? probeSeconds)(src).catch(() => 0)) || 60).catch(() => undefined);
+    let small = "";
+    if (kind === "video") { const link = await sb.storage.from("studio-uploads").createSignedUrl(row.object_key, 1800); src = link.data?.signedUrl ?? ""; if (link.error || !src) throw new ShortsError("anime_reference", "That clip could not be read. Try another file.", 422);
+      small = join(dir, "small.mp4"); await (d.light ?? lightCopy)(src, small, Number(ref.seconds) || (await (d.probe ?? probeSeconds)(src).catch(() => 0)) || 60).catch(() => undefined);
       const size = await stat(small).then((x) => x.size).catch(() => 0);
       if (!size || size > ANIME_REF_LIMITS.inline_bytes) throw new ShortsError("anime_reference", "That clip could not be read. Try a shorter part of it.", 422);
       part = { type: "video_url", video_url: { url: `data:video/mp4;base64,${(await readFile(small)).toString("base64")}` } }; }
@@ -117,14 +140,38 @@ export async function readAnimeCopy(sb: SupabaseClient, d: CopyDeps, u: string, 
       catch (e) { log(`[anime] copy characters not read ${JSON.stringify({ asset: id, attempt, error: String((e as Error)?.message ?? e).slice(0, 120) })}`); }
     }
     if (!raw) throw new ShortsError("anime_reference", "Its characters could not be read right now. Try again in a minute; nothing was charged.", 502, true);
-    // each character's frame: the sharpest crop of five around the reader's second; kept in studio-outputs
     const ff = d.ffmpeg ?? FFMPEG(), sharp = d.sharpness ?? sharpnessOf, dims = d.dims ?? dimsOf;
+    // the pick pass: each character's clearest still and its box (a clip only; a failed pass keeps the video read's)
+    const listed = (raw.characters as any[]).slice(0, COPY_LIMITS.characters);
+    let picks: ReturnType<typeof picksFrom> = listed.map(() => null);
+    if (kind === "video" && small && listed.length) {
+      try {
+        const secs = Number(ref.seconds) || (await (d.probe ?? probeSeconds)(small).catch(() => 0)) || 0;
+        const times = secs > 0 ? pickTimes(secs, listed.map((c) => Number(c?.at) || 0)) : [];
+        const stills: Array<{ t: number; f: string }> = [];
+        for (const [k, t] of times.entries()) { const f = join(dir, `pick-${k}.jpg`); await command(ff, ["-v", "error", "-nostdin", "-y", "-ss", String(t), "-i", small, "-frames:v", "1", "-q:v", "4", f]).catch(() => undefined); if (await stat(f).then((x) => x.size > 0).catch(() => false)) stills.push({ t, f }); }
+        if (stills.length >= 2) {
+          const who = listed.map((c, i) => `${i + 1}. ${clip(c?.role, 80)}: ${clip(c?.looks, 300)}`).join("\n");
+          const content: any[] = [{ type: "text", text: COPY_PICKER(stills.length, who) }];
+          for (const [k, s1] of stills.entries()) content.push({ type: "text", text: `Frame ${k + 1}` }, { type: "image_url", image_url: { url: `data:image/jpeg;base64,${(await readFile(s1.f)).toString("base64")}` } });
+          const r = await (d.fetch ?? fetch)(OPENROUTER, { method: "POST", redirect: "error", signal: AbortSignal.timeout(120_000), headers: { authorization: `Key ${key}`, "content-type": "application/json" },
+            body: JSON.stringify({ model: ANIME_REF_MODEL, max_tokens: 8000, temperature: 0, messages: [{ role: "user", content }], response_format: { type: "json_schema", json_schema: { name: "picks", strict: true, schema: PICK_SCHEMA } } }) });
+          const j: any = await r.json().catch(() => null);
+          if (j?.usage) recordCost({ user_id: u, tool: "anime", provider: "fal", product: `openrouter/${ANIME_REF_MODEL}`, source: "anime_copy_pick", units: { input_tokens: Number(j.usage.prompt_tokens) || 0, output_tokens: Number(j.usage.completion_tokens) || 0, calls: 1 }, usd: Number(j.usage.cost) || 0.05, basis: j.usage.cost ? "metered" : "list" });
+          let parsed: any = null; try { parsed = JSON.parse(String(j?.choices?.[0]?.message?.content ?? "")); } catch { parsed = null; }
+          picks = picksFrom(parsed, stills.map((x) => x.t), listed.length);
+        }
+      } catch (e) { log(`[anime] copy pick not made ${JSON.stringify({ asset: id, error: String((e as Error)?.message ?? e).slice(0, 120) })}`); }
+    }
+    // each character's frame: the sharpest crop around the picked second (else five around the reader's); kept in studio-outputs
     const characters: CopyCharacter[] = []; let shape: "16:9" | "9:16" = "16:9";
-    for (const [i, c] of (raw.characters as any[]).slice(0, COPY_LIMITS.characters).entries()) {
+    for (const [i, c] of listed.entries()) {
       const role = clip(c?.role, 80), looks = clip(c?.looks, 900); if (!role || !looks) continue;
-      const known = clip(c?.known, 120) || null, box = copyBox(c?.box), at = Math.max(0, Number(c?.at) || 0);
+      const pick = picks[i], known = clip(c?.known, 120) || null, box = pick?.box ?? copyBox(c?.box), at = pick?.at ?? Math.max(0, Number(c?.at) || 0);
       let best: { frame: string; crop: string; score: number; at: number } | null = null;
-      for (const [k, t] of (kind === "video" ? candidateSeconds(at, ref.seconds) : [0]).entries()) {
+      // a picked still: its own second and the two frames beside it (further away the shot may have cut)
+      const tries = kind !== "video" ? [0] : pick ? [...new Set([at - 0.08, at, at + 0.08].map((t) => Math.round(Math.max(0, t) * 100) / 100))] : candidateSeconds(at, ref.seconds);
+      for (const [k, t] of tries.entries()) {
         const frame = join(dir, `c${i}-${k}-frame.jpg`), crop = join(dir, `c${i}-${k}.jpg`);
         if (kind === "video") await command(ff, ["-v", "error", "-nostdin", "-y", "-ss", String(t), "-i", src, "-frames:v", "1", "-q:v", "2", frame]).catch(() => undefined);
         else await command(ff, ["-v", "error", "-nostdin", "-y", "-i", src, "-frames:v", "1", "-q:v", "2", frame]).catch(() => undefined);
@@ -140,8 +187,8 @@ export async function readAnimeCopy(sb: SupabaseClient, d: CopyDeps, u: string, 
       characters.push({ role, name: copyName(role, known), looks, known, at: best.at, box, crop_key: await put(`${base}.jpg`, best.crop), frame_key: await put(`${base}-frame.jpg`, best.frame) });
     }
     if (!characters.length) throw new ShortsError("anime_copy_none", "No characters could be found in it. Try a clip where they are seen clearly.", 422);
-    await sb.from("studio_assets").update({ probe: { ...(row.probe ?? {}), animecopy: { v: 1, shape, characters, at: new Date().toISOString() } }, updated_at: new Date().toISOString() }).eq("id", id).eq("user_id", u);
-    log(`[anime] copy read ${JSON.stringify({ asset: id, kind, seconds: ref.seconds, characters: characters.map((c) => `${c.role}${c.known ? ` (${c.known})` : ""} @${c.at}s`) })}`);
+    await sb.from("studio_assets").update({ probe: { ...(row.probe ?? {}), animecopy: { v: 1, picked: kind === "video", shape, characters, at: new Date().toISOString() } }, updated_at: new Date().toISOString() }).eq("id", id).eq("user_id", u);
+    log(`[anime] copy read ${JSON.stringify({ asset: id, kind, seconds: ref.seconds, characters: characters.map((c) => `${c.role}${c.known ? ` (${c.known})` : ""} @${c.at}s`), picked: picks.filter(Boolean).length })}`);
     return { v: 1, asset_id: id, kind, seconds: ref.seconds, shape, story: ref.story, world: ref.world, style: ref.style, characters };
   } finally { await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
 }
@@ -164,6 +211,18 @@ export async function quoteCopyCharacter(sb: SupabaseClient, u: string, raw: any
   if (!c) throw new ShortsError("anime_copy_unknown", "That character could not be found. Read the clip again.", 400);
   const show = await ensureOneoff(sb, u);
   if (show.cast.length >= CARTOON_LIMITS.cast_max) throw new ShortsError("cast_full", `You have ${CARTOON_LIMITS.cast_max} characters already. Take one out to add another.`, 400);
+  // a look-alike (owner, Dec 21 2026: "a fallback option of a similarly inspired character if it fails, close to the
+  // user's reference, that will work"): when both engines refuse the copy, the page writes an original character with
+  // its energy (the inspired version SEKAI offers) and it is drawn as an ordinary character, in the clip's drawing style,
+  // standing in for the clip's one (copied.alike: the film casts it in that role)
+  const alike = raw?.copy?.alike;
+  if (alike && typeof alike === "object") {
+    const q: any = await (await import("./studio-anime-show.js")).quoteAnimeCast(sb, u, { studio: "anime", show_id: show.id, name: alike.name, describe: alike.describe }, plans, { admin: false, env: o.env });
+    const style = clip((a.data as any)?.probe?.animeref?.style, 300);
+    q.options.cartoon_cast = { ...q.options.cartoon_cast, copy: { asset_id: id, index, role: c.role, alike: true }, ...(!q.options.cartoon_cast.style_sheet && style ? { style_sheet: `Character sheet drawn exactly in this look: ${style}` } : {}) };
+    q.summary = `${q.options.cartoon_cast.name}, a look-alike for ${c.name} · about a minute · not charged if it cannot be drawn`;
+    return q;
+  }
   if (c.known && raw?.fan_ok !== true) throw new ShortsError("fan_notice", c.known, 409);
   const usd = COPY_CHARACTER_USD, floor = creditValueFloor(plans), credits = creditsForCost(usd, floor);
   const name = show.cast.some((m) => m.name.toLowerCase() === c.name.toLowerCase()) ? `${c.name} ${show.cast.filter((m) => m.name.toLowerCase().startsWith(c.name.toLowerCase())).length + 1}`.slice(0, 40) : c.name;

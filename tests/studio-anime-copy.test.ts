@@ -1,7 +1,7 @@
 // Copy an animation (Dec 21 2026; src/studio-anime-copy.ts, docs/anime/COPY_ANIMATION_PLAN.md).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { copyLabel, candidateSeconds, copyBox, copyCasting, copyChoiceOf, copyDrawPrompt, copyForPage, copyName, cropOf, quoteCopyCharacter, readAnimeCopy, COPY_CHARACTER_USD, animeCopyOpen } from "../src/studio-anime-copy.js";
+import { copyLabel, pickTimes, picksFrom, COPY_PICK_FRAMES, candidateSeconds, copyBox, copyCasting, copyChoiceOf, copyDrawPrompt, copyForPage, copyName, cropOf, quoteCopyCharacter, readAnimeCopy, COPY_CHARACTER_USD, animeCopyOpen } from "../src/studio-anime-copy.js";
 import { animeReferenceWords, type AnimeReference } from "../src/studio-anime-reference.js";
 import { screenplayAsk } from "../src/studio-anime-screenplay.js";
 import { fanAllowed, animeScope } from "../src/studio-anime-scope.js";
@@ -10,7 +10,7 @@ import { PLANS } from "../src/studio.js";
 import { creditsForCost, creditValueFloor } from "../src/studio-pricing.js";
 
 const CLIP = "11111111-1111-4111-8111-111111111111", ONE = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
-const KEPT = { v: 1, shape: "9:16", characters: [
+const KEPT = { v: 1, picked: true, shape: "9:16", characters: [
   { role: "the white-and-teal caped emperor", name: "Mark Grayson", looks: "black hair, white and teal suit, long white cape", known: "Mark Grayson, Invincible", at: 28, box: [0.2, 0.3, 0.4, 0.5], crop_key: "u1/copy/c/c1.jpg", frame_key: "u1/copy/c/c1-frame.jpg" },
   { role: "the lantern-bearing fox warrior", name: "Lantern-bearing fox warrior", looks: "a small fox spirit in a blue vest with a paper lantern", known: null, at: 1, box: [0, 0, 1, 1], crop_key: "u1/copy/c/c2.jpg", frame_key: "u1/copy/c/c2-frame.jpg" }] };
 const REF: AnimeReference = { v: 1, kind: "video", seconds: 46.1, story: "The challenger ambushes the calm ruler.", world: "A frozen lake under mountains.", style: "Clean lines, flat shading.",
@@ -102,4 +102,58 @@ test("copy: the writer gets a copy's exact look, never the character's usual cos
   assert.doesNotMatch(ask, /a FAMOUS character \(for you only/, "not the plain famous-character line, which let the writer use the usual costume");
   assert.equal(copyLabel("the yellow-and-blue goggled flyer", "black hair, white and teal suit, long white cape", "the white-and-teal caped emperor"), "the white-and-teal caped emperor");
   assert.equal(copyLabel("the white-caped emperor", "black hair, white and teal suit", "the white-and-teal caped emperor"), "the white-caped emperor", "a label true to the copy stays");
+});
+
+test("copy: the pick pass (owner's test, Dec 21: the beast's card was flames) takes stills from across the clip and reads each pick safely", () => {
+  const t = pickTimes(45.2, [10.9, 17.6, 99]);
+  assert.equal(t.length, COPY_PICK_FRAMES + 3, "sixteen across the clip and the reader's own seconds");
+  assert.ok(t.every((x, i) => i === 0 || x > t[i - 1]), "in order, no repeats"); assert.ok(t.includes(10.9) && t.includes(17.6) && Math.max(...t) <= 45.1, "a reader second past the end is kept inside it");
+  const times = [1, 5, 17.6];
+  const p = picksFrom({ picks: [{ character: 2, frame: 3, box: [0.3, 0, 0.39, 1], clear: true }, { character: 1, frame: 3, box: [0, 0, 0.34, 1], clear: true }, { character: 1, frame: 1, box: [0, 0, 0.5, 0.5], clear: true },
+    { character: 3, frame: 9, box: [0, 0, 0.2, 0.2], clear: true }, { character: 4, frame: 1, box: [0, 0, 0.2, 0.2], clear: true }] }, times, 3);
+  assert.deepEqual(p, [{ at: 17.6, box: [0, 0, 0.34, 1] }, { at: 17.6, box: [0.3, 0, 0.39, 1] }, null], "the first pick per character; a frame or character that is not there is ignored");
+  assert.deepEqual(picksFrom({ picks: [{ character: 1, frame: 1, box: "x", clear: true }] }, times, 1), [null], "an unreadable box keeps the video read's");
+  assert.deepEqual(picksFrom(null, times, 2), [null, null]);
+});
+test("copy: a read from before the pick pass is read again (its crops may be wrong); a picture's is kept", async () => {
+  const { sb } = memDb({ kept: { ...KEPT, picked: undefined } });
+  await assert.rejects(readAnimeCopy(sb, { env: { FAL_KEY: "f" }, fetch: async () => { throw new Error("called"); }, light: async () => undefined } as any, "u1", CLIP));
+});
+test("copy: a copied character the first engine refuses is drawn again on the second; refused there too, it fails as fan_refused (refunded, the page offers a look-alike)", async () => {
+  const { runCastJob } = await import("../src/studio-cartoon.js");
+  const calls: string[] = [];
+  const fx = (hf: "ok" | "refuse"): any => async (url: string, init: any) => {
+    calls.push(`${init?.method ?? "GET"} ${url.replace(/\?.*/, "")}`);
+    if (/queue\.fal\.run/.test(url) && init?.method === "POST") return new Response(JSON.stringify({ request_id: "r1", status_url: "https://queue.fal.run/x/requests/r1/status", response_url: "https://queue.fal.run/x/requests/r1" }), { status: 200 });
+    if (/fal\.run.*\/status/.test(url)) return new Response(JSON.stringify({ status: "COMPLETED" }), { status: 200 });
+    if (/fal\.run.*requests\/r1$/.test(url)) return new Response(JSON.stringify({ detail: [{ msg: "Content policy violation", type: "content_policy_violation" }] }), { status: 422 });
+    if (/api\.higgsfield\.ai\/bytedance\/seedream\/v5\.0\/pro\/edit/.test(url)) return hf === "ok" ? new Response(JSON.stringify({ request_id: "h1" }), { status: 200 }) : new Response(JSON.stringify({ detail: "ip_detected" }), { status: 422 });
+    if (/api\.higgsfield\.ai\/requests\/h1\/status/.test(url)) return new Response(JSON.stringify({ status: "completed", images: [{ url: "https://cdn/h.jpg" }] }), { status: 200 });
+    if (url === "https://cdn/h.jpg") return new Response(Buffer.from("grinch"), { status: 200 });
+    throw new Error(`unexpected ${url}`);
+  };
+  const uploads: Array<[string, string]> = [];
+  const sb: any = { storage: { from: () => ({ upload: async (k: string, b: Buffer) => { uploads.push([k, String(b)]); return { error: null }; }, createSignedUrl: async (k: string) => ({ data: { signedUrl: `https://s/${k}` } }) }) }, rpc: async () => ({ error: null }),
+    from: () => { const q: any = { select: () => q, eq: () => q, neq: () => q, maybeSingle: async () => ({ data: null, error: null }) }; return q; } };
+  const job = { id: "j", user_id: "u1", lease_token: "t", credits_reserved: 4, progress: {}, options: { cartoon_cast: { show_id: ONE, look: "anime", name: "The Grinch", describe: "green fur, yellow eyes, red scarf", fan: "The Grinch, How the Grinch Stole Christmas!",
+    copy: { asset_id: CLIP, index: 2, crop_key: "u1/copy/c/c3.jpg", frame_key: "u1/copy/c/c3-frame.jpg", role: "the green-furred creature" } } } };
+  const notes: string[] = [];
+  const run = (hf: "ok" | "refuse") => runCastJob(sb, { env: { FAL_KEY: "k", HIGGSFIELD_API_KEY: "h" }, fetch: fx(hf), sleep: async () => undefined, join: async (...a: any[]) => a[2] } as any, { ...job, progress: {} },
+    { renew: async (p: any) => { if (p.note) notes.push(p.note); }, fail: async (c: string) => c });
+  assert.equal(await run("ok"), "done");
+  assert.ok(calls.some((c) => /nano-banana-pro\/edit/.test(c)), "the first engine first");
+  assert.ok(calls.some((c) => /POST https:\/\/api\.higgsfield\.ai\/bytedance\/seedream\/v5\.0\/pro\/edit/.test(c)), "then the second, on the same crop");
+  assert.deepEqual(uploads[0], ["u1/j/t/1.jpg", "grinch"], "the second engine's picture is the character");
+  assert.ok(notes.includes("Drawing The Grinch (second engine)"));
+  calls.length = 0;
+  assert.equal(await run("refuse"), "fan_refused", "refused twice: told, refunded, a look-alike offered");
+});
+test("copy: a look-alike for a refused character is quoted as an ordinary SEKAI character, in the clip's drawing style, standing in for that character", async () => {
+  const { sb } = memDb({ kept: KEPT, cast: [] });
+  const env = { STUDIO_ANIME_ENABLED: "on", STUDIO_ANIME_OPEN: "on", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a" };
+  const q: any = await quoteCopyCharacter(sb, "u1", { copy: { asset_id: CLIP, index: 0, alike: { name: "Kaito Sora", describe: "a caped teen in white and teal with a star crest" } } }, PLANS as any, { env });
+  const c = q.options.cartoon_cast;
+  assert.deepEqual([c.studio, c.show_id, c.name, c.describe, c.fan, c.copy], ["anime", ONE, "Kaito Sora", "a caped teen in white and teal with a star crest", undefined, { asset_id: CLIP, index: 0, role: "the white-and-teal caped emperor", alike: true }], "no pop-up, no crop: drawn from words, kept as the clip's character's stand-in");
+  assert.equal(c.style_sheet, `Character sheet drawn exactly in this look: ${REF.style}`, "drawn in the clip's look");
+  assert.match(q.summary, /a look-alike for Mark Grayson/);
 });

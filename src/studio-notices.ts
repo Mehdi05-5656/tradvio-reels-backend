@@ -42,7 +42,7 @@ export function jobNoun(job: any): string {
     case "character": return "character";
     case "captions": { const m = Number(job.progress?.made_count ?? (Array.isArray(job.options?.items) ? job.options.items.length : 1)); return m === 1 ? "captioned video" : `${m} captioned videos`; }
     case "clips": { const m = Number(job.progress?.made_count ?? job.progress?.done ?? 0); return `${m || ""} ${m === 1 ? "clip" : "clips"}`.trim(); }
-    case "instrument": return o.output === "image" ? "image" : o.output === "audio" ? "audio" : "video";
+    case "instrument": return o.anime_episode ? "anime film" : o.cartoon_cast ? (o.cartoon_cast.copy ? "character copy" : "character drawing") : o.output === "image" ? "image" : o.output === "audio" ? "audio" : "video";
     default: return "result";
   }
 }
@@ -110,6 +110,18 @@ function houseNotice(j: any, title: string, url: string): { subject: string; hea
   return { subject: `Your ${word(made)} from "${title}" ${made === 1 ? "is" : "are"} ready`, heading: `Your ${word(made)} ${made === 1 ? "is" : "are"} ready`, paragraphs, button: { label: "See your clips", url }, footer };
 }
 
+/** Why an anime film or drawing stopped, in a sentence (owner, Dec 21 2026: the person must know a generation failed,
+ *  and why; the audit found the email said only "did not finish"). The page says more (studio-anime-order.ts filmWhy). */
+export function failedWhy(job: any): string | null {
+  const o = job.options ?? {}, code = String(job.error_code ?? "");
+  if (o.anime_episode) return code === "anime_engine_refused" ? "Kling, the video engine, refused part of it: its check blocks some scenes and characters owned by other studios. That is Kling's rule, not a fault in your film."
+    : code === "anime_engine_busy" || code === "anime_engine_timeout" ? "Kling, the video engine, was too busy to finish it in time. Make it again in a few minutes; it usually goes through."
+    : "It stopped on our side, and we have been told.";
+  if (o.cartoon_cast) return code === "fan_refused" || code === "recast_nsfw" ? "The drawing engines refused this character; it happens with some famous ones. Open it for an original version with the same energy."
+    : "The drawing did not finish.";
+  return null;
+}
+
 /** The email for a batch of one person's finished jobs. Exported so the words are tested. */
 export function jobsNotice(jobs: any[], env: Record<string, string | undefined>, userId?: string): { subject: string; text: string; html: string; unsubscribeUrl: string | null } {
   if (jobs.length === 1 && jobs[0].tool === "clips") {
@@ -132,7 +144,8 @@ export function jobsNotice(jobs: any[], env: Record<string, string | undefined>,
     const noun = jobNoun(failed[0]);
     subject = `Your ${noun} did not finish`;
     heading = subject;
-    paragraphs = [`${jobLabel(failed[0])} stopped before it was done, so nothing was charged: the ${n(refunded)} credits it held are back on your balance.`, `You can run it again from the same page. If it stops again, reply to this email and we will look at the file with you.`];
+    const why = failedWhy(failed[0]);
+    paragraphs = [`${jobLabel(failed[0])} stopped before it was done, so nothing was charged: the ${n(refunded)} credits it held are back on your balance.${why ? ` ${why}` : ""}`, `You can run it again from the same page. If it stops again, reply to this email and we will look at the file with you.`];
   } else if (!failed.length) {
     subject = `${done.length} results are ready`;
     heading = `${done.length} results are ready`;

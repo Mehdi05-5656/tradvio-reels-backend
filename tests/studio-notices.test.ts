@@ -177,3 +177,17 @@ test("a remake on us gets its own email: made again on us, no 'you started', no 
   const rerun = jobsNotice([{ ...base, options: { ...base.options, via: "connector", remake_of: undefined, rerun_of: "x" } }], {}, undefined);
   assert.match(rerun.subject, /made again, on us/);
 });
+
+test("notices: a failed anime film or drawing is named and says why (owner, Dec 21 2026: never fail without the person knowing)", async () => {
+  const { jobsNotice, failedWhy, jobNoun } = await import("../src/studio-notices.js");
+  const film = { id: "f", tool: "instrument", status: "failed", error_code: "anime_engine_refused", credits_reserved: 400, options: { anime_episode: { show_id: "s", episode_id: "e" } } };
+  assert.equal(jobNoun(film), "anime film");
+  const m = jobsNotice([film], { DASHBOARD_URL: "https://app.clone8.io" });
+  assert.equal(m.subject, "Your anime film did not finish");
+  assert.match(m.text, /400 credits it held are back[\s\S]*Kling, the video engine, refused part of it/);
+  const copy = { id: "c", tool: "instrument", status: "failed", error_code: "fan_refused", credits_reserved: 38, options: { cartoon_cast: { name: "The Grinch", copy: { asset_id: "a", index: 2 } } } };
+  assert.equal(jobNoun(copy), "character copy"); assert.match(String(failedWhy(copy)), /refused this character/);
+  assert.equal(failedWhy({ options: { output: "video" } }), null, "other tools keep their own words");
+  const { message } = await import("../src/studio-push.js");
+  assert.deepEqual(message({ tool: "instrument", status: "failed", options: film.options }), { title: "Your anime film did not finish", body: "Your credits came back. Tap to see why." });
+});
