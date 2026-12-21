@@ -6,6 +6,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { isInternalEmail, isStudioAdmin } from "./studio-admin-auth.js";
 import { loadCreatorPay, loadSales, loadTools, sanitizeCreatorPay } from "./studio-content-sales.js";
 import { isMonth, loadCreatorsPage, monthOf, sanitizeCreator } from "./studio-content-creators.js";
+import { isExcluded, scanSpikes, SPIKE } from "./studio-content-spikes.js";
 import { accountForSignup, loadContent, parseProfileLink, pullContent, pullMovers, rangeBetween, rangeFor, sanitizeAccountInput, summarize, thinSnapshots, FEATURE_IDS, FEATURES, DAY, type Deps, type Loaded, type SalesInput } from "./studio-content-perf.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -247,6 +248,83 @@ export function registerContentPerf(app: Express, sbFn: () => SupabaseClient, de
     } catch (e) { fail(res, e, "creator"); }
   });
 
+  // ---------------------------------------------------------------------------------------------------
+  // Suspicious view spikes (studio-content-spikes.ts): the bell on the Content page
+  // ---------------------------------------------------------------------------------------------------
+  const spikesMissing = (e: any) => /content_spike_flags/.test(String(e?.message ?? e)) && /does not exist|schema cache/i.test(String(e?.message ?? e));
+  /** GET /api/studio/admin/content/spikes?status=open|all: the flags, newest first (open ones first), each with its video,
+   *  account and creator, the readings around it and the rules it was judged by. */
+  app.get("/api/studio/admin/content/spikes", async (req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    try {
+      const sb = sbFn();
+      if (!(await admin(req, res, sb))) return;
+      const all = req.query.status === "all";
+      let q = sb.from("content_spike_flags").select("*").order("start_at", { ascending: false }).limit(200);
+      if (!all) q = q.eq("status", "open");
+      const r = await q;
+      if (r.error) throw r.error;
+      const flags = (r.data ?? []) as any[];
+      const vids = flags.length ? await sb.from("content_videos").select("id,platform,url,caption,posted_at,thumb_key,views,likes,comments").in("id", [...new Set(flags.map((f) => f.video_id))]) : { data: [], error: null };
+      if (vids.error) throw vids.error;
+      const accs = flags.length ? await sb.from("content_accounts").select("id,platform,handle,display_name,avatar_key,creator_id").in("id", [...new Set(flags.map((f) => f.account_id))]) : { data: [], error: null };
+      if (accs.error) throw accs.error;
+      const cids = [...new Set(((accs.data ?? []) as any[]).map((a) => a.creator_id).filter(Boolean))];
+      const crs = cids.length ? await sb.from("content_creators").select("id,name").in("id", cids) : { data: [], error: null };
+      const vBy = new Map(((vids.data ?? []) as any[]).map((v) => [v.id, v])), aBy = new Map(((accs.data ?? []) as any[]).map((a) => [a.id, a])), cBy = new Map(((crs.data ?? []) as any[]).map((c) => [c.id, c.name]));
+      const signed = await signAll(sb, [...((vids.data ?? []) as any[]).map((v) => v.thumb_key), ...((accs.data ?? []) as any[]).map((a) => a.avatar_key)]);
+      const rank = (f: any) => (f.status === "open" ? 0 : 1) * 10 + (f.seen_at ? 1 : 0) * 5 + (f.level === "high" ? 0 : 1);
+      const out = flags.map((f) => {
+        const v = vBy.get(f.video_id) ?? null, a = aBy.get(f.account_id) ?? null;
+        return { ...f, excluded: isExcluded(f),
+          video: v ? { id: v.id, platform: v.platform, url: v.url, caption: v.caption, posted_at: v.posted_at, views: v.views, likes: v.likes, comments: v.comments, thumb_url: v.thumb_key ? signed.get(v.thumb_key) ?? null : null } : null,
+          account: a ? { id: a.id, platform: a.platform, handle: a.handle, display_name: a.display_name, avatar_url: a.avatar_key ? signed.get(a.avatar_key) ?? null : null } : null,
+          creator: a?.creator_id ? { id: a.creator_id, name: cBy.get(a.creator_id) ?? null } : null };
+      }).sort((x, y) => rank(x) - rank(y) || String(y.start_at).localeCompare(String(x.start_at)));
+      const counts = await sb.from("content_spike_flags").select("id,status,level,seen_at").eq("status", "open");
+      const open = ((counts.data ?? []) as any[]);
+      res.json({ flags: out, unseen: open.filter((f) => !f.seen_at).length, open: open.length, rules: SPIKE });
+    } catch (e) {
+      if (spikesMissing(e)) return res.status(503).json({ error: "spikes_unavailable", detail: "The spike flags migration has not been applied" });
+      fail(res, e, "spikes");
+    }
+  });
+
+  /** POST /api/studio/admin/content/spikes/seen { ids? }: the owner has seen these flags (all open ones when no ids): clears the red dot. */
+  app.post("/api/studio/admin/content/spikes/seen", async (req, res) => {
+    try {
+      const sb = sbFn();
+      if (!(await admin(req, res, sb))) return;
+      const ids = Array.isArray(req.body?.ids) ? req.body.ids.filter((x: any) => typeof x === "string" && UUID_RE.test(x)).slice(0, 500) : null;
+      let q = sb.from("content_spike_flags").update({ seen_at: new Date(deps.now?.() ?? Date.now()).toISOString() }).is("seen_at", null);
+      if (ids) q = q.in("id", ids.length ? ids : ["00000000-0000-0000-0000-000000000000"]);
+      const r = await q;
+      if (r.error) throw r.error;
+      cache = null;
+      res.json({ ok: true });
+    } catch (e) { if (spikesMissing(e)) return res.status(503).json({ error: "spikes_unavailable" }); fail(res, e, "spikes-seen"); }
+  });
+
+  /** POST /api/studio/admin/content/spikes/:id { status: "suspicious" | "real" | "open", note? }: the owner's verdict.
+   *  suspicious: its extra views stay out of the totals; real: they count; open: back to the default (a high one stays out). */
+  app.post("/api/studio/admin/content/spikes/:id", async (req, res) => {
+    try {
+      const sb = sbFn();
+      if (!(await admin(req, res, sb))) return;
+      const id = String(req.params.id);
+      if (!UUID_RE.test(id)) return res.status(400).json({ error: "invalid_id" });
+      const status = req.body?.status;
+      if (!["suspicious", "real", "open"].includes(status)) return res.status(400).json({ error: "invalid_status" });
+      const now = new Date(deps.now?.() ?? Date.now()).toISOString();
+      const note = typeof req.body?.note === "string" ? req.body.note.trim().slice(0, 1000) || null : undefined;
+      const r = await sb.from("content_spike_flags").update({ status, reviewed_at: status === "open" ? null : now, seen_at: now, updated_at: now, ...(note !== undefined ? { note } : {}) }).eq("id", id).select("*").maybeSingle();
+      if (r.error) throw r.error;
+      if (!r.data) return res.status(404).json({ error: "flag_not_found" });
+      cache = null;
+      res.json({ flag: { ...r.data, excluded: isExcluded(r.data as any) } });
+    } catch (e) { if (spikesMissing(e)) return res.status(503).json({ error: "spikes_unavailable" }); fail(res, e, "spike"); }
+  });
+
   /** POST /api/studio/admin/content/pull: read every account now (at most once every 10 minutes; a named account any time). */
   app.post("/api/studio/admin/content/pull", async (req, res) => {
     try {
@@ -284,12 +362,17 @@ export function registerContentPerf(app: Express, sbFn: () => SupabaseClient, de
 export function startContentPerfLoop(sbFn: () => SupabaseClient, deps: Deps = {}): ReturnType<typeof setInterval> | null {
   const env = deps.env ?? process.env;
   if (!contentPerfEnabled(env) || !env.SCRAPECREATORS_API_KEY) return null;
-  let busy = false, lastThin = 0;
+  let busy = false, lastThin = 0, scanned = false;
   const tick = async () => {
     const r = await pullContent(sbFn(), deps);
     if (r.accounts || r.errors.length) (deps.log ?? console.log)(`[content] pulled ${r.accounts} accounts, ${r.videos_new} new videos, ${r.snapshots} readings${r.errors.length ? `; errors: ${r.errors.join("; ")}` : ""}`);
     // then the videos gaining most, read on their own every 15 minutes (studio-content-perf.ts, pullMovers)
     await pullMovers(sbFn(), deps).catch((e) => (deps.log ?? console.log)(`[content] movers: ${String(e?.message ?? e).slice(0, 160)}`));
+    // then look for suspicious view spikes in what was just read (studio-content-spikes.ts); the first pass after a start
+    // looks back a week (readings older than that are thinned to one a day)
+    await scanSpikes(sbFn(), deps.now?.() ?? Date.now(), { lookbackH: scanned ? undefined : 7 * 24, log: deps.log })
+      .then(() => { scanned = true; })
+      .catch((e) => { const m = String(e?.message ?? e); if (!/content_spike_flags/.test(m)) (deps.log ?? console.log)(`[content] spikes: ${m.slice(0, 160)}`); });
     // once a day: readings older than a week keep one per video per day
     const now = deps.now?.() ?? Date.now();
     if (now - lastThin >= DAY) { lastThin = now; const n = await thinSnapshots(sbFn(), now).catch((e) => { console.log(`[content] thin: ${String(e?.message ?? e).slice(0, 160)}`); return 0; }); if (n) (deps.log ?? console.log)(`[content] thinned ${n} old readings`); }

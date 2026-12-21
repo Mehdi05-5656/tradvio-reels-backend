@@ -577,3 +577,24 @@ test("dayGains: a catch-up after days counts its share of the day; a video first
   assert.equal(g.get("hourly"), 2000, "from 1,000 at the start of the day (the gap of 2 hours is not spread) to 3,000");
   assert.equal(g.has("old"), false);
 });
+
+test("summarize: a suspicious spike's extra views come out of the views, the days and the account (an open high flag); marked real, they count", () => {
+  const v = video("9", { views: 190_300, base_views: 100_000, first_seen_at: iso(NOW - 3 * DAY) });
+  const snaps = [snap("9", NOW - 2 * DAY, 100_000), snap("9", NOW - 5 * HOUR, 100_150), snap("9", NOW - 4 * HOUR, 145_000), snap("9", NOW - 3 * HOUR, 190_150), snap("9", NOW - 2 * HOUR, 190_300)];
+  const flag = { id: "f1", video_id: "9", account_id: A1, level: "high", status: "open", start_at: iso(NOW - 5 * HOUR), end_at: iso(NOW - 3 * HOUR), views: 90_000, likes: 100, comments: 2, excess_views: 89_700, seen_at: null } as any;
+  const input = { accounts: [account()], videos: [v], snapshots: snaps, account_snapshots: [], signups: [], range: rangeFor(7, PT, NOW) };
+  const out = summarize({ ...input, spike_flags: [flag] });
+  assert.equal(out.kpis.views, 600);
+  assert.equal(out.kpis.views_excluded, 89_700);
+  assert.equal(out.accounts[0].views_excluded, 89_700);
+  assert.equal(out.accounts[0].spike_level, "high");
+  assert.equal(out.videos[0].spikes?.[0].excluded, true);
+  assert.equal(out.daily.reduce((s, d) => s + d.views, 0), 600);
+  assert.deepEqual(out.spikes, { unseen: 1, open: 1, high_open: 1 });
+  assert.ok(out.notes.some((n) => /89,700 views were left out/.test(n)));
+  const real = summarize({ ...input, spike_flags: [{ ...flag, status: "real", seen_at: iso(NOW) }] });
+  assert.equal(real.kpis.views, 90_300);
+  assert.equal(real.kpis.views_excluded, 0);
+  assert.equal(real.accounts[0].spike_flags, 0);
+  assert.equal(summarize(input).spikes, null, "no flags read: no bell numbers");
+});

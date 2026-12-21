@@ -149,12 +149,16 @@ export type CreatorStat = {
   over_both: number; over_only: Record<string, number>;
   last_post_at: string | null; days_since_post: number | null; rate_7d: number; needs_per_day: number | null; projected: number | null;
   views: number; daily: number[];
+  /** suspicious view spikes on this creator's videos in the last 30 days that the owner has not marked real
+   *  (studio-content-spikes.ts): how many, the worst level, how many are new to the owner, and the views left out of views */
+  spikes: { flags: number; level: "medium" | "high" | null; unseen: number; views_excluded: number; latest_at: string | null };
   items: Array<{ at: string; platforms: string[]; videos: Array<{ id: string; platform: string; url: string; caption: string | null; views: number | null; thumb_key: string | null; thumb_url?: string | null; posted_at: string | null }> }>;
 };
 
 export const TONE: Record<Status, CreatorStat["tone"]> = { met: "green", on_track: "green", behind: "orange", stopped: "red", missed: "red", not_started: "grey", no_start: "grey", upcoming: "grey", off: "grey" };
 
-export function creatorStat(c: CreatorRow, accounts: CreatorAccountRow[], videos: CreatorVideoRow[], month: string, now: number, tz = CONTRACT_TZ): CreatorStat {
+export type CreatorSpikeRow = { video_id: string; account_id: string; level: "medium" | "high"; status: "open" | "suspicious" | "real"; end_at: string; excess_views: number; seen_at: string | null };
+export function creatorStat(c: CreatorRow, accounts: CreatorAccountRow[], videos: CreatorVideoRow[], month: string, now: number, tz = CONTRACT_TZ, spikes: CreatorSpikeRow[] = []): CreatorStat {
   const mine = accounts.filter((a) => a.creator_id === c.id);
   const ids = new Set(mine.map((a) => a.id));
   const posts = pairPosts(videos.filter((v) => ids.has(v.account_id)));
@@ -194,7 +198,13 @@ export function creatorStat(c: CreatorRow, accounts: CreatorAccountRow[], videos
   else status = "behind";
   const daily = cyc ? Array.from({ length: cyc.days }, () => 0) : [];
   if (cyc) for (const p of inCycle) { const i = Math.floor((p.at - cyc.start) / DAY); if (i >= 0 && i < daily.length) daily[i]++; }
-  const views = inCycle.reduce((s, p) => s + p.videos.reduce((x, v) => x + (Number(v.views) || 0), 0), 0);
+  // a high flag still open, or any flag marked suspicious, takes its extra views out (as on the Content page)
+  const mineSpikes = spikes.filter((f) => ids.has(f.account_id));
+  const out = (f: CreatorSpikeRow) => f.status === "suspicious" || (f.status === "open" && f.level === "high");
+  const cycleVideoIds = new Set(inCycle.flatMap((p) => p.videos.map((v) => v.id)));
+  const views_excluded = mineSpikes.filter((f) => out(f) && cycleVideoIds.has(f.video_id)).reduce((s, f) => s + (Number(f.excess_views) || 0), 0);
+  const views = Math.max(0, inCycle.reduce((s, p) => s + p.videos.reduce((x, v) => x + (Number(v.views) || 0), 0), 0) - views_excluded);
+  const recentSpikes = mineSpikes.filter((f) => f.status !== "real" && Date.parse(f.end_at) >= now - 30 * DAY);
   return {
     id: c.id, name: c.name, start_date: c.start_date, posts_per_cycle: c.posts_per_cycle, on_retainer: c.on_retainer, contact: c.contact, note: c.note,
     accounts: mine.map((a) => ({ id: a.id, platform: a.platform, handle: a.handle, display_name: a.display_name, url: a.url, avatar_key: a.avatar_key, last_posted_at: a.latest_posted_at, posts: byPlatAccount(inCycle, a.id) })),
@@ -206,6 +216,7 @@ export function creatorStat(c: CreatorRow, accounts: CreatorAccountRow[], videos
     rate_7d: Math.round(rate7 * 10) / 10, needs_per_day: cyc && !ended && remaining ? Math.round((remaining / Math.max(daysLeft, 1 / 24)) * 10) / 10 : null,
     projected: cyc ? (ended ? count : Math.round(count + rate7 * daysLeft)) : null,
     views, daily,
+    spikes: { flags: recentSpikes.length, level: recentSpikes.some((f) => f.level === "high") ? "high" : recentSpikes.length ? "medium" : null, unseen: recentSpikes.filter((f) => !f.seen_at && f.status === "open").length, views_excluded, latest_at: recentSpikes.map((f) => f.end_at).sort().at(-1) ?? null },
     items: inCycle.slice().reverse().map((p) => ({ at: new Date(p.at).toISOString(), platforms: p.platforms, videos: p.videos.map((v) => ({ id: v.id, platform: v.platform, url: v.url, caption: v.caption, views: v.views, thumb_key: v.thumb_key, posted_at: v.posted_at })) })),
   };
 }
@@ -241,7 +252,10 @@ export async function loadCreatorsPage(sb: SupabaseClient, month: string, now: n
   const ids = linked.map((a) => a.id);
   const videos = ids.length ? await readAll<CreatorVideoRow>((a, b) => sb.from("content_videos").select("id,account_id,platform,url,caption,posted_at,duration_s,views,thumb_key")
     .in("account_id", ids).eq("hidden", false).gte("posted_at", new Date(from).toISOString()).lt("posted_at", new Date(to).toISOString()).order("posted_at").order("id").range(a, b), 20_000) : [];
-  const stats = sortCreators(creators.map((c) => creatorStat(c, accounts, videos, month, now, tz)));
+  // suspicious spike flags (an empty list while the table is missing)
+  const sp = await sb.from("content_spike_flags").select("video_id,account_id,level,status,end_at,excess_views,seen_at").in("account_id", ids.length ? ids : ["00000000-0000-0000-0000-000000000000"]).limit(5000);
+  const spikes = sp.error ? [] : ((sp.data ?? []) as CreatorSpikeRow[]);
+  const stats = sortCreators(creators.map((c) => creatorStat(c, accounts, videos, month, now, tz, spikes)));
   const counts = { green: 0, orange: 0, red: 0, grey: 0 };
   for (const s of stats) if (s.on_retainer) counts[s.tone]++;
   // months to pick: from the earliest start date to this month
