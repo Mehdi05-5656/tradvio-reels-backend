@@ -221,8 +221,8 @@ test("named characters: recognised by our list or a short model check; allowed p
   try {
     delete process.env.STUDIO_ANIME_FAN_CHARACTERS;
     assert.match(screen2("Naruto fights Sasuke") ?? "", /belongs to someone else/); assert.doesNotMatch(animeRating(), /ONLY when the person named them/);
-    process.env.STUDIO_ANIME_FAN_CHARACTERS = "on";
-    // (Dec 21 2026: the switch counts only for Studio admins, recorded per request; elsewhere the answer is no)
+    process.env.STUDIO_ANIME_FAN_CHARACTERS = "admin";
+    // (Dec 21 2026: set to "admin", the switch counts only for Studio admins, recorded per request; elsewhere the answer is no)
     const { animeScope } = await import("../src/studio-anime-scope.js");
     assert.match(screen2("Naruto fights Sasuke") ?? "", /belongs to someone else/, "outside a request: refused");
     animeScope.run({ admin: false }, () => { assert.match(screen2("Naruto fights Sasuke") ?? "", /belongs to someone else/, "a customer: refused"); assert.doesNotMatch(animeRating(), /ONLY when the person named them/); });
@@ -230,6 +230,10 @@ test("named characters: recognised by our list or a short model check; allowed p
       assert.equal(screen2("Naruto fights Sasuke"), null, "an admin: allowed: the heads-up and the engines decide");
       assert.match(screen2("a hentai scene") ?? "", /cannot be made here/, "the rating itself still holds");
       assert.match(animeRating(), /ONLY when the person named them/); assert.match(animeRating(), /never add another existing character/); });
+    // (owner, Dec 21 2026, later: "for all users, not just for admins"): on = everyone, after the heads-up
+    process.env.STUDIO_ANIME_FAN_CHARACTERS = "on";
+    assert.equal(screen2("Naruto fights Sasuke"), null, "on: a customer, even outside a request");
+    animeScope.run({ admin: false }, () => { assert.equal(screen2("Naruto fights Sasuke"), null); assert.match(animeRating(), /ONLY when the person named them/); });
   } finally { if (before == null) delete process.env.STUDIO_ANIME_FAN_CHARACTERS; else process.env.STUDIO_ANIME_FAN_CHARACTERS = before; }
 });
 

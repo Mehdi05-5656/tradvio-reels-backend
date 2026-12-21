@@ -407,8 +407,9 @@ test("a length of one's own: whole seconds in the shape's range, priced per seco
   // the page's formula gives the server's price
   const page = (s: number, t: "standard" | "best") => Math.max(1, Math.ceil((s * (c.custom.rates.draft + (t === "best" ? c.custom.rates.finalize : c.custom.rates.upscale)) + c.custom.rates.writing) / ((1 - c.custom.margin) * c.custom.floor)));
   for (const s of [10, 45, 75, 150, 300]) for (const t of ["standard", "best"] as const) assert.equal(page(s, t), screenplayCredits(t, s, FLOOR));
-  const on = { STUDIO_ANIME_FAN_CHARACTERS: "on" };
-  assert.equal(fanAllowed(on), false, "outside a request: no"); assert.equal(fanAllowed(on, true), true); assert.equal(fanAllowed({}, true), false, "the switch still rules");
+  assert.equal(fanAllowed({ STUDIO_ANIME_FAN_CHARACTERS: "on" }), true, "on: everyone (owner, Dec 21 2026: all users)"); assert.equal(fanAllowed({ STUDIO_ANIME_FAN_CHARACTERS: "all" }), true);
+  const on = { STUDIO_ANIME_FAN_CHARACTERS: "admin" };
+  assert.equal(fanAllowed(on), false, "admin: outside a request, no"); assert.equal(fanAllowed(on, true), true); assert.equal(fanAllowed({}, true), false, "the switch still rules");
   assert.equal(animeScope.run({ admin: true }, () => fanAllowed(on)), true); assert.equal(animeScope.run({ admin: false }, () => fanAllowed(on)), false);
 });
 

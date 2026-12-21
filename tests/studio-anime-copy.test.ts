@@ -87,8 +87,8 @@ test("copy: a copied character is quoted into the one-off cast; a well-known one
   assert.equal(animeCopyOpen({ STUDIO_ANIME_COPY: "open" }), true); assert.equal(animeCopyOpen({}), false);
 });
 
-test("copy: a copy request may use a well-known character (after its pop-up); elsewhere named characters stay admin-only", () => {
-  const env = { STUDIO_ANIME_FAN_CHARACTERS: "on" };
+test("copy: with the switch on \"admin\", a copy request may still use a well-known character (after its pop-up)", () => {
+  const env = { STUDIO_ANIME_FAN_CHARACTERS: "admin" };
   assert.equal(animeScope.run({ admin: false }, () => fanAllowed(env)), false);
   assert.equal(animeScope.run({ admin: false, copy: true }, () => fanAllowed(env)), true);
   assert.equal(animeScope.run({ admin: true }, () => fanAllowed(env)), true);

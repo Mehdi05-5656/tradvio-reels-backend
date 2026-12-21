@@ -9,7 +9,12 @@ import { AsyncLocalStorage } from "node:async_hooks";
 type Env = Record<string, string | undefined>;
 const on = (v: unknown) => /^(1|true|yes|on|open)$/i.test(String(v ?? ""));
 export const animeScope = new AsyncLocalStorage<{ admin: boolean; /** a Copy-an-animation request (Dec 21 2026): a copied well-known character is allowed after its pop-up, for anyone */ copy?: boolean }>();
-/** Named characters are allowed for this request: the switch is on AND the person is an admin. */
+/** Named characters are allowed for this request: the switch on (everyone), or set to "admin" and the person an admin
+ *  (or a Copy-an-animation request). */
 export function fanAllowed(env: Env = process.env, admin?: boolean): boolean {
-  return on(env.STUDIO_ANIME_FAN_CHARACTERS) && ((admin ?? animeScope.getStore()?.admin ?? false) || animeScope.getStore()?.copy === true);
+  // (owner, Dec 21 2026: "I want it to be able for all users, not just for admins ... including all users": on/open/
+  //  all = everyone, after the pop-up; "admin" = Studio admins, and Copy-an-animation requests, only)
+  const v = String(env.STUDIO_ANIME_FAN_CHARACTERS ?? "").trim().toLowerCase();
+  if (v === "admin") return (admin ?? animeScope.getStore()?.admin ?? false) || animeScope.getStore()?.copy === true;
+  return on(v) || v === "all";
 }
