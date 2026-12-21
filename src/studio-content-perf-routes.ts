@@ -452,7 +452,7 @@ export function startContentPerfLoop(sbFn: () => SupabaseClient, deps: Deps = {}
   let busy = false, lastThin = 0, scanned = false;
   const tick = async () => {
     const r = await pullContent(sbFn(), deps);
-    if (r.accounts || r.errors.length) (deps.log ?? console.log)(`[content] pulled ${r.accounts} accounts, ${r.videos_new} new videos, ${r.snapshots} readings${r.errors.length ? `; errors: ${r.errors.join("; ")}` : ""}`);
+    if (r.accounts || r.errors.length) (deps.log ?? console.log)(`[content] pulled ${r.accounts} accounts, ${r.videos_new} new videos, ${r.snapshots} readings${r.errors.length ? `; errors: ${r.errors.join("; ")}` : ""}${r.missing?.length ? `; banned or under review now: ${r.missing.map((h) => `@${h}`).join(", ")}` : ""}${r.back?.length ? `; back: ${r.back.map((h) => `@${h}`).join(", ")}` : ""}`);
     // then the videos gaining most, read on their own every 15 minutes (studio-content-perf.ts, pullMovers)
     await pullMovers(sbFn(), deps).catch((e) => (deps.log ?? console.log)(`[content] movers: ${String(e?.message ?? e).slice(0, 160)}`));
     // then look for suspicious view spikes in what was just read (studio-content-spikes.ts); the first pass after a start

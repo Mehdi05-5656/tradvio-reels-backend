@@ -95,3 +95,12 @@ test("featureReport: views, likely sales and buyers by feature; coverage", () =>
   assert.equal(Math.round(r.coverage.views_share_labelled * 1000), Math.round((10500 / 11200) * 1000));
   assert.equal(g.clips.top[0].id, "1");
 });
+
+test("every tag_source the labeller writes is allowed by the table's check (Dec 20 2026: caption/transcript/judge were refused)", async () => {
+  const fs = await import("node:fs");
+  const sql = fs.readdirSync("migrations").filter((f) => f.endsWith(".sql")).sort().map((f) => fs.readFileSync(`migrations/${f}`, "utf8")).join("\n");
+  const last = [...sql.matchAll(/content_videos_tag_source_check check \(tag_source is null or tag_source in \(([^)]*)\)\)/gi)].pop();
+  assert.ok(last, "the latest check is in a migration");
+  const allowed = new Set([...last![1].matchAll(/'([a-z_]+)'/g)].map((m) => m[1]));
+  for (const s of ["caption", "transcript", "judge", "owner", "account"]) assert.ok(allowed.has(s), `${s} is allowed`);
+});
