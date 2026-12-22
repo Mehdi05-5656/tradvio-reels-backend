@@ -46,7 +46,9 @@ export const CAST_STYLE_EDIT_ENDPOINT = "bytedance/seedream/v5.5/edit";
 export const CARTOON_LENGTHS = [15, 30];
 export const CARTOON_ASPECTS: ShortsAspect[] = ["9:16", "16:9"];
 /** Six in a cast; three in one scene until more is tested (two held in the engine test, docs/shorts-studio/BAKEOFF.md). */
-export const CARTOON_LIMITS = { name_min: 2, name_max: 40, shows_max: 20, cast_max: 6, scene_cast_max: 3, member_name_max: 24, describe_min: 12, describe_max: 300 };
+// (owner, Dec 21 2026: "lets figure this out without users needing to delete any characters") a show keeps its six;
+// the one-off films' characters (every copy and picture lands there, four at most in a film) hold far more
+export const CARTOON_LIMITS = { name_min: 2, name_max: 40, shows_max: 20, cast_max: 6, oneoff_cast_max: 100, scene_cast_max: 3, member_name_max: 24, describe_min: 12, describe_max: 300 };
 
 export type CastMember = { id: string; name: string; /** the character alone, in words a video model can draw from */ describe: string; /** its picture in the person's library */ asset_id: string;
   /** drawn by us from the description (false: the person's own picture) */ drawn: boolean; /** the job that drew it */ job_id?: string | null; added_at: string;
@@ -121,7 +123,9 @@ export const filmOnly = (m: unknown) => !!(m as any)?.copied?.fresh;
 /** The characters that count toward a cast's limit (the person's own, not film-only ones). */
 export const counted = (cast: CastMember[]) => cast.filter((m) => !filmOnly(m));
 export const FILM_ONLY_KEEP = 6;
-const room = (cast: CastMember[]) => { if (counted(cast).length >= CARTOON_LIMITS.cast_max) throw new ShortsError("cast_full", `A show has up to ${CARTOON_LIMITS.cast_max} characters. Take one out to add another.`, 400); };
+/** How many characters a show holds: a series show six, the one-off films' cast many more (Dec 21 2026). */
+export const castMax = (show: Pick<Show, "bible"> | null | undefined) => ((show?.bible as any)?.oneoff === true ? CARTOON_LIMITS.oneoff_cast_max : CARTOON_LIMITS.cast_max);
+const room = (show: Show) => { const max = castMax(show); if (counted(show.cast).length >= max) throw new ShortsError("cast_full", (show.bible as any)?.oneoff === true ? `You have ${max} characters in your one-off films. Take one out to add another.` : `A show has up to ${max} characters. Take one out to add another.`, 400); };
 
 // ---------------------------------------------------------------------------------------------------
 // Shows
@@ -569,7 +573,7 @@ export const sceneBible = (show: Show, ids: string[]): ShowBible | null => (show
 /** The person's own picture joins the cast: looked at once by the same check own pictures get in AI Shorts (a real
  *  child, someone else's character and the like are refused with words), which also says what the picture shows. */
 export async function addOwnMember(sb: SupabaseClient, d: OwnDeps, u: string, show: Show, raw: any, o: { fan?: boolean } = {}): Promise<Show> {
-  room(show.cast);
+  room(show);
   const name = memberName(raw?.name, show.cast), asset_id = String(raw?.asset_id ?? "");
   if (!UUID.test(asset_id)) throw new ShortsError("shorts_reference_unknown", "That picture could not be found. Pick it again.", 400);
   if (show.cast.some((c) => c.asset_id === asset_id)) throw new ShortsError("cast_picture_taken", "That picture is already a character in this show.", 400);
@@ -591,7 +595,7 @@ export async function quoteCast(sb: SupabaseClient, u: string, raw: any, plans: 
   if (raw?.studio === "anime") return (await import("./studio-anime-show.js")).quoteAnimeCast(sb, u, raw, plans, o);
   if (!cartoonEnabled(env) || (!cartoonOpen(env) && !o.admin)) throw new ShortsError("cartoon_unknown", "Cartoon Channel Studio is not open yet", 404);
   const show = await readShow(sb, u, raw?.show_id);
-  room(show.cast);
+  room(show);
   const name = memberName(raw?.name, show.cast), describe = memberDescribe(raw?.describe);
   // the same screen an AI Shorts character gets (someone else's character, a real person and the like)
   const asInput: ShortsInput = { format: show.look, idea: `A new character joins the show: ${describe}`.slice(0, 400), seconds: formatOf(show.look)!.lengths[0], speed: "standard", character: { describe, asset_id: null } };
@@ -609,7 +613,7 @@ export async function addDrawnMember(sb: SupabaseClient, u: string, show: Show, 
   if (!c || c.show_id !== show.id || job.status !== "done" || !out?.key) throw new ShortsError("cast_drawing_unknown", "That drawing could not be found", 404);
   if (show.cast.some((m) => m.job_id === job.id)) return show;
   const fresh = !!c.copy?.fresh;
-  if (!fresh) room(show.cast);
+  if (!fresh) room(show);
   let asset_id: string | null = out.asset_id && UUID.test(String(out.asset_id)) ? String(out.asset_id) : null;
   if (!asset_id) {
     const { promoteOutput } = await import("./studio-assistant.js");
@@ -882,14 +886,28 @@ export function cartoonConfig(floor: number) {
     cast_note: "A pet, a toy or a character you drew can join the cast from your own picture. A photo of a person must be of an adult who agreed to appear." };
 }
 
+/** Signed addresses for many keys of one bucket in one call (createSignedUrls), or one by one where it is missing. */
+async function signAll(sb: SupabaseClient, bucket: string, keys: string[]): Promise<Map<string, string | null>> {
+  const st: any = sb.storage.from(bucket), out = new Map<string, string | null>(); if (!keys.length) return out;
+  if (keys.length > 1 && typeof st.createSignedUrls === "function") {
+    const r = await st.createSignedUrls(keys, 7200).catch(() => null);
+    if (r && !r.error && Array.isArray(r.data)) { for (const x of r.data) if (x?.path) out.set(String(x.path), x.signedUrl ?? null); if (keys.every((k) => out.has(k))) return out; }
+  }
+  await Promise.all(keys.filter((k) => !out.has(k)).map(async (k) => { out.set(k, (await st.createSignedUrl(k, 7200)).data?.signedUrl ?? null); }));
+  return out;
+}
 /** A show as the page gets it: its cast with a picture address each, and its episodes. */
 export async function viewShow(sb: SupabaseClient, show: Show, jobs: any[]) {
   const ids = show.cast.map((c) => c.asset_id);
   const rows = ids.length ? ((await sb.from("studio_assets").select("id,object_key,status").eq("user_id", show.user_id).in("id", ids)).data ?? []) as any[] : [];
+  // (Dec 21 2026: a one-off cast can hold many characters) every picture and pose signed in one call per bucket
+  const okOf = (c: CastMember) => { const a = rows.find((r) => r.id === c.asset_id); return a && a.status === "ready" && a.object_key ? String(a.object_key) : null; };
+  const pics = await signAll(sb, "studio-uploads", show.cast.map(okOf).filter(Boolean) as string[]);
+  const poses = await signAll(sb, "studio-outputs", show.cast.map((c) => c.pose_key).filter(Boolean) as string[]);
   const cast = await Promise.all(show.cast.map(async (c) => {
-    const a = rows.find((r) => r.id === c.asset_id), ok = a && a.status === "ready" && a.object_key;
-    const s = ok ? await sb.storage.from("studio-uploads").createSignedUrl(a.object_key, 7200) : null;
-    const sign = async (k?: string) => (k ? (await sb.storage.from("studio-outputs").createSignedUrl(k, 7200)).data?.signedUrl ?? null : null);
+    const key = okOf(c), ok = !!key;
+    const s = key ? { data: { signedUrl: pics.get(key) ?? null } } : null;
+    const sign = async (k?: string) => (k ? poses.get(k) ?? (await sb.storage.from("studio-outputs").createSignedUrl(k, 7200)).data?.signedUrl ?? null : null);
     const voice = c.voice ? { url: await sign(c.voice.key), seconds: c.voice.seconds, describe: c.voice.describe, n: Math.max(0, (c.voice_options ?? []).findIndex((o) => o.key === c.voice!.key)) } : null;
     const voice_options = await Promise.all((c.voice_options ?? []).map(async (o) => ({ url: await sign(o.key), seconds: o.seconds })));
     const { voice: _v, voice_options: _o, pose_key: _p, ...rest } = c;

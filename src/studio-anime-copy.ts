@@ -22,7 +22,7 @@ import { creditValueFloor, creditsForCost, type PlanLike } from "./studio-pricin
 import { ShortsError, askModel, type ShortsDeps } from "./studio-shorts.js";
 import { ANIME_REF_LIMITS, ANIME_REF_MODEL, lightCopy, readAnimeReference, type AnimeRefDeps } from "./studio-anime-reference.js";
 import { ensureOneoff } from "./studio-anime-oneoff.js";
-import { CARTOON_LIMITS, CAST_ENDPOINT, counted } from "./studio-cartoon.js";
+import { CARTOON_LIMITS, CAST_ENDPOINT, castMax, counted } from "./studio-cartoon.js";
 import { POSE_USD, CUTOUT_USD } from "./studio-anime-pose.js";
 
 type Env = Record<string, string | undefined>;
@@ -221,7 +221,7 @@ export async function quoteCopyCharacter(sb: SupabaseClient, u: string, raw: any
     q.summary = `${q.options.cartoon_cast.name}, a new character for your copy · about a minute · not charged if it cannot be drawn`;
     return q;
   }
-  if (counted(show.cast).length >= CARTOON_LIMITS.cast_max) throw new ShortsError("cast_full", `You have ${CARTOON_LIMITS.cast_max} characters already. Take one out to add another.`, 400);
+  if (counted(show.cast).length >= castMax(show)) throw new ShortsError("cast_full", `You have ${castMax(show)} characters in your one-off films. Take one out to add another.`, 400);
   // a look-alike (owner, Dec 21 2026: "a fallback option of a similarly inspired character if it fails, close to the
   // user's reference, that will work"): when both engines refuse the copy, the page writes an original character with
   // its energy (the inspired version SEKAI offers) and it is drawn as an ordinary character, in the clip's drawing style,

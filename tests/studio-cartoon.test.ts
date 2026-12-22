@@ -927,3 +927,16 @@ test("film-only characters (UTSUSHI New characters): join a full cast, never cou
   assert.deepEqual((fresh.at(-1) as any).copied, { asset_id: OWL, index: 1, role: "the beast", fresh: true });
   await assert.rejects(addDrawnMember(d.sb, U, s, { ...job, id: "job-own", options: { cartoon_cast: { show_id: SHOW, name: "Own", describe: "x" } } }), (e: any) => e.code === "cast_full", "one of their own still needs room");
 });
+
+test("a long cast's pictures and poses are signed in one call per bucket (Dec 21 2026: one-offs hold up to 100)", async () => {
+  const { viewShow } = await import("../src/studio-cartoon.js");
+  const cast = Array.from({ length: 30 }, (_, i) => ({ id: `m${i}`, name: `C${i}`, describe: "x", asset_id: `a${i}`, drawn: true, job_id: null, added_at: "t", ...(i % 2 ? { pose_key: `p${i}.png` } : {}) }));
+  const calls = { batch: 0, one: 0 };
+  const q: any = { select: () => q, eq: () => q, in: () => q, then: (r: any) => r({ data: cast.map((c) => ({ id: c.asset_id, object_key: `k/${c.asset_id}.jpg`, status: "ready" })), error: null }) };
+  const sb: any = { from: () => q, storage: { from: (b: string) => ({
+    createSignedUrls: async (keys: string[]) => { calls.batch++; return { data: keys.map((k) => ({ path: k, signedUrl: `https://s/${b}/${k}` })), error: null }; },
+    createSignedUrl: async (k: string) => { calls.one++; return { data: { signedUrl: `https://one/${b}/${k}` } }; } }) } };
+  const v: any = await viewShow(sb, { id: "s", user_id: "u", name: "One-off films", look: "anime", cast, bible: { oneoff: true }, created_at: "c", updated_at: "u" } as any, []);
+  assert.equal(calls.batch, 2, "pictures and poses: one call each"); assert.equal(calls.one, 0);
+  assert.equal(v.cast[0].picture, "https://s/studio-uploads/k/a0.jpg"); assert.equal(v.cast[1].pose, "https://s/studio-outputs/p1.png"); assert.equal(v.cast[0].pose, null);
+});

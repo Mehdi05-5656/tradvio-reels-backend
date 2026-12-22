@@ -5,7 +5,7 @@ import { copyLabel, pickTimes, picksFrom, COPY_PICK_FRAMES, candidateSeconds, co
 import { animeReferenceWords, type AnimeReference } from "../src/studio-anime-reference.js";
 import { screenplayAsk } from "../src/studio-anime-screenplay.js";
 import { fanAllowed, animeScope } from "../src/studio-anime-scope.js";
-import { quoteCast, counted, filmOnly, FILM_ONLY_KEEP } from "../src/studio-cartoon.js";
+import { quoteCast, counted, filmOnly, FILM_ONLY_KEEP, castMax, CARTOON_LIMITS } from "../src/studio-cartoon.js";
 import { PLANS } from "../src/studio.js";
 import { creditsForCost, creditValueFloor } from "../src/studio-pricing.js";
 
@@ -207,7 +207,11 @@ test("copy: New characters are designed for the clip's roles, in the person's pl
   const q: any = await quoteCopyCharacter(sb, "u1", { copy: { asset_id: CLIP, index: 1, fresh: { name: "Moss Ember", describe: r.characters[0].describe } } }, PLANS as any, { env });
   assert.deepEqual(q.options.cartoon_cast.copy, { asset_id: CLIP, index: 1, role: "the lantern-bearing fox warrior", fresh: true });
   assert.equal(q.options.cartoon_cast.style_sheet, `Character sheet drawn exactly in this look: ${REF.style}`);
-  await assert.rejects(quoteCopyCharacter(sb, "u1", { copy: { asset_id: CLIP, index: 1 } }, PLANS as any, { env }), (e: any) => e.code === "cast_full", "a copy of the person's own still needs room");
+  // (owner, Dec 21 2026: "without users needing to delete any characters") six of their own is no longer full for one-offs
+  const q2: any = await quoteCopyCharacter(sb, "u1", { copy: { asset_id: CLIP, index: 1 } }, PLANS as any, { env });
+  assert.equal(q2.options.cartoon_cast.copy.index, 1, "a seventh character is copied into the one-off films");
+  const full = memDb({ kept: KEPT, cast: Array.from({ length: 100 }, (_, i) => ({ id: `m${i}`, name: `Own ${i}`, describe: "x", asset_id: `a${i}`, drawn: true })) });
+  await assert.rejects(quoteCopyCharacter(full.sb, "u1", { copy: { asset_id: CLIP, index: 1 } }, PLANS as any, { env }), (e: any) => e.code === "cast_full" && /100 characters in your one-off films/.test(e.detail ?? e.message), "a hundred is the one-off limit");
   // they never count toward the limit, never pass as the clip's own copy, and the writer casts them as originals
   const cast: any[] = [{ id: "a" }, { id: "b", copied: { asset_id: CLIP, index: 0, role: "r", fresh: true } }];
   assert.deepEqual(counted(cast).map((m) => m.id), ["a"]); assert.ok(filmOnly(cast[1]) && !filmOnly(cast[0])); assert.equal(FILM_ONLY_KEEP, 6);
@@ -235,4 +239,8 @@ test("a famous character in the person's own picture is written in the picture's
   assert.equal(r.screenplay.cast[0].look, own.describe);
   const r2: any = screenplayFrom(out, { seconds: 30, mode: "action", language: "en", cast: [{ ...own, own: false }] as any, art: screenplayArt("x") } as any);
   assert.ok(r2.screenplay.cast[0].look.length <= 200, "a famous one drawn by us keeps the short line");
+});
+
+test("a series show keeps six characters; the one-off films hold a hundred (owner, Dec 21 2026)", () => {
+  assert.equal(castMax({ bible: { oneoff: true } } as any), 100); assert.equal(castMax({ bible: null } as any), 6); assert.equal(CARTOON_LIMITS.cast_max, 6);
 });

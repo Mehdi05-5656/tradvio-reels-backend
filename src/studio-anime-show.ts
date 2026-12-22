@@ -18,7 +18,7 @@
 import { randomUUID } from "node:crypto";
 import type { Express } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { CAST_ENDPOINT, CARTOON_LIMITS, addDrawnMember, counted, addOwnMember, episodesOf, makeVoice, memberDescribe, memberName, pickVoice, readShow, showJobs, showName, studioOf, viewShow, writeCast, type Show } from "./studio-cartoon.js";
+import { CAST_ENDPOINT, CARTOON_LIMITS, addDrawnMember, castMax, counted, addOwnMember, episodesOf, makeVoice, memberDescribe, memberName, pickVoice, readShow, showJobs, showName, studioOf, viewShow, writeCast, type Show } from "./studio-cartoon.js";
 import { ANIME_CUSTOM, SCREENPLAY_RATES, ANIME_FORMATS, ANIME_GENRES, ANIME_LANGUAGES, ANIME_MODES, ANIME_RATING, animeRating, animeEnabled, animeEpisodeAllowed, animeGenre, animeOpen, animeStyleRefs, screenplayCredits, shapeAspect, STYLE_REFS_MAX, screenAnimeText, type AnimeGenre, type AnimeMode, type AnimeShape, type AnimeTier } from "./studio-anime.js";
 import { copyIntoOneoff, ensureOneoff, isOneoff } from "./studio-anime-oneoff.js";
 import { SCREENPLAY_LIMITS } from "./studio-anime-screenplay.js";
@@ -143,7 +143,7 @@ export async function quoteAnimeCast(sb: SupabaseClient, u: string, raw: any, pl
   const env = o.env ?? process.env;
   if (!animeEnabled(env) || (!animeOpen(env) && !o.admin)) throw new ShortsError("anime_unknown", "Anime Studio is not open yet", 404);
   const show = await readShow(sb, u, raw?.show_id, "anime");
-  if (!o.filmOnly && counted(show.cast).length >= CARTOON_LIMITS.cast_max) throw new ShortsError("cast_full", `A show can have up to ${CARTOON_LIMITS.cast_max} characters. Take one out to add another.`, 400);
+  if (!o.filmOnly && counted(show.cast).length >= castMax(show)) throw new ShortsError("cast_full", `A show can have up to ${castMax(show)} characters. Take one out to add another.`, 400);
   const name = memberName(raw?.name, show.cast), describe = memberDescribe(raw?.describe);
   const refused = screenAnimeText(`${name} ${describe}`); if (refused) throw new ShortsError("anime_refused", refused, 422);
   // someone else's character (owner, Dec 19 2026): with named characters allowed, a heads-up first (409 fan_notice, the
@@ -211,7 +211,7 @@ export function animeConfig(plan: PlanId | null, floor: number) {
     // screenplayCredits: credits = ceil(usd / ((1 - margin) x floor)), usd = seconds x (draft + upscale or finalize) + writing)
     custom: { ...ANIME_CUSTOM, rates: SCREENPLAY_RATES, floor, margin: 0.5 },
     episodes: animeEpisodeOptions(plan, floor), shorts: animeShortOptions(floor), languages: ANIME_LANGUAGES, default_language: "en" as const, plan, copy_character_credits: creditsForCost(ANIME_CHARACTER_USD - CHARACTER_USD + 0.15, floor), character_credits: creditsForCost(ANIME_CHARACTER_USD, floor), ...(animeFanOn() ? { fan_character_credits: creditsForCost(FAN_CHARACTER_USD, floor) } : {}),
-    limits: { idea_min: ANIME_LIMITS.idea_min, idea_max: ANIME_LIMITS.idea_max, cast_max: CARTOON_LIMITS.cast_max, shows_max: CARTOON_LIMITS.shows_max, note_max: 400, script_max: SCREENPLAY_LIMITS.script_max, refs_max: SCREENPLAY_LIMITS.refs_max }, styles: stylesForPage() };
+    limits: { idea_min: ANIME_LIMITS.idea_min, idea_max: ANIME_LIMITS.idea_max, cast_max: CARTOON_LIMITS.cast_max, oneoff_cast_max: CARTOON_LIMITS.oneoff_cast_max, shows_max: CARTOON_LIMITS.shows_max, note_max: 400, script_max: SCREENPLAY_LIMITS.script_max, refs_max: SCREENPLAY_LIMITS.refs_max }, styles: stylesForPage() };
 }
 async function viewAnime(sb: SupabaseClient, show: Show) {
   const [v, films] = await Promise.all([viewShow(sb, show, await showJobs(sb, show.user_id, [show.id])), (await import("./studio-anime-order.js")).filmsOf(sb, show.user_id, show).catch((e: any) => { console.log(`[anime] films not read ${JSON.stringify({ show: show.id, error: String(e?.message ?? e).slice(0, 200) })}`); return []; })]);
