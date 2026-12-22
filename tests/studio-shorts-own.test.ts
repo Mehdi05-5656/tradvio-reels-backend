@@ -224,7 +224,7 @@ test("a picture of a named character is read with the person's own name, by the 
   const b = c.asked[0]; assert.equal(b.model, "claude-sonnet-5-5");
   assert.match(b.messages[0].content[0].text, /Picture 1: \(the person calls this character "mark"\)/);
   assert.match(b.system, /own NAME for the character[\s\S]*Never pick a different character from the same series because of a shared feature/);
-  assert.match(b.system, /`looks`[^\n]*SKIN TONE, build, face, hair colour and style \(say if it has no grey\), facial hair/);
+  assert.match(b.system, /`looks`[^\n]*SKIN TONE \(as it would look in plain daylight[^\n]*\), build, face, hair colour and style \(say if it has no grey\), facial hair/);
   // without named characters: the usual reader, no name, no look
   forgetLooks(); const c2 = claude();
   await ownReferences(sb, { env: ENV, fetch: c2.fetch, small } as any, "u1", [A], Date.now(), {});
