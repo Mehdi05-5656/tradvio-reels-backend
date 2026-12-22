@@ -73,10 +73,12 @@ export const PICTURES_FAN_SYSTEM = PICTURES_SYSTEM
   .replace("; or has as its main subject a character, mascot or logo that plainly belongs to a film, a show, a game or a brand", "")
   .replace("and cartoon characters the person made, cartoon children included.", "cartoon characters the person made, cartoon children included, and characters from films, shows, anime, games and comics.")
   + "\n`character` is the usual name of the existing character from a film, show, anime, game or comic that is the main subject of the first picture (for example \"Monkey D. Luffy\"), or empty when it is an original character or anything else."
+  // (a customer, Dec 21 2026, again: their dark-skinned Thragg was drawn light-skinned with grey temples, a famous
+  //  relative's face; the look named no skin tone) the look says skin tone, hair colour and facial hair
   // (a customer, Dec 21 2026: Emperor Mark in his white-and-teal suit, named "mark", was read as his father Omni-Man,
   //  and Thragg, named "thragg", was not named at all; the film then drew Omni-Man and a generic strongman)
   + "\nThe person's own NAME for the character (given with the picture, when there is one) is the strongest clue: when it fits what the picture shows (the same series, a matching look), it names who this is, in that character's usual full name. Never pick a different character from the same series because of a shared feature (a cape, a moustache, a costume colour): a hero named \"mark\" in a white-and-teal emperor suit is Mark Grayson, not his father. When you are not sure it is an existing character, leave `character` empty."
-  + "\n`looks` describes the main subject of the first picture for a character sheet, in 20 to 45 words: what they are, build, face, hair, every piece of clothing with its colours, and signature items. Plain words, never a name.";
+  + "\n`looks` describes the main subject of the first picture for a character sheet, in 25 to 50 words: what they are, SKIN TONE, build, face, hair colour and style (say if it has no grey), facial hair, eye colour when clear, every piece of clothing with its colours, and signature items. Plain words, never a name.";
 export const PICTURES_FAN_SCHEMA = { type: "object", additionalProperties: false, required: ["ok", "reason", "shows", "character", "looks"], properties: { ok: { type: "boolean" }, reason: { type: "string" }, shows: { type: "array", items: { type: "string" } }, character: { type: "string" }, looks: { type: "string" } } } as const;
 export const PICTURES_SCHEMA = { type: "object", additionalProperties: false, required: ["ok", "reason", "shows"], properties: { ok: { type: "boolean" }, reason: { type: "string" }, shows: { type: "array", items: { type: "string" } } } } as const;
 
