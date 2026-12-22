@@ -42,7 +42,7 @@ export type ScreenplayTone = "action" | "drama";
 /** places: each place the film is in, drawable on its own (beats name one by id); cast flies: can fly or hover by their
  *  own power (false: they leap, fall and land). Both absent on screenplays written before Dec 21 2026. */
 export type ScreenplayPlace = { id: string; look: string };
-export type Screenplay = { v: 1; premise: string; cast: Array<{ id: string; label: string; look: string; flies?: boolean }>; world: string; art: string; sound: string; beats: ScreenplayBeat[]; tone?: ScreenplayTone; places?: ScreenplayPlace[] };
+export type Screenplay = { v: 1; premise: string; cast: Array<{ id: string; label: string; look: string; flies?: boolean; /** how they sound, the same in every part (a film with words; Dec 21 2026) */ voice?: string }>; world: string; art: string; sound: string; beats: ScreenplayBeat[]; tone?: ScreenplayTone; places?: ScreenplayPlace[] };
 /** How many places a film of `seconds` may use: about one per 25 s, at least 2 (owner, Dec 20 2026). */
 export const maxPlaces = (seconds: number) => Math.max(2, Math.ceil(seconds / 25));
 
@@ -122,7 +122,10 @@ export const SCREENPLAY_WRITER = (o: { seconds: number; shape: AnimeShape; mode:
     "THE FALLBACK: for every beat with blood, a cut or a defeat, write `soft`: the same beat with the same outcome, at a lower intensity (no blood shown, the cut and the fall in silhouette or off-frame, the result seen after). `soft` is \"\" for a beat that needs no softening.",
     o.mode === "action" ? "WORDS: NONE. No lines, no narration, no shouted names or attack calls: every `line` is null. Sound design only (impacts, wind, ground, crackle). Never music."
       : o.mode === "narrated" ? `WORDS: a narrator carries it: on some beats a \`line\` with who "narrator" (short, about 2.5 words a second of its beat at most, about what is on screen); a character speaks (who = their id) only at the biggest moment. Never music.`
-      : "WORDS: a few short lines where they hit hardest, at most one line every 5 seconds or so, each about 2.2 words a second of its beat at most: `who` is the speaker's id, `how` a short acting note (\"bored, flat\", \"breathless shout\"); the speaker's face is on screen, lip-synced. Impacts and wind under the lines. Never music.",
+      // (owner, Dec 21 2026, the talking-style references: Sukuna vs Piccolo had 6 lines in 45 s, a misunderstanding and a
+      //  deadpan payoff; ours had 3 generic lines) the talk of the viral anime clips: banter that lands, every character heard
+      : `WORDS, THE TALKING STYLE of the viral anime clips: ${Math.max(3, Math.round(S / 7))} to ${Math.max(4, Math.round(S / 5))} short lines across the film (about one every 5 to 7 seconds), and EVERY character speaks at least once. Each line is short (2 to 9 words, said in 1 to 3 seconds, at most about 2.5 words a second of its beat) and sounds like ONLY that character: their attitude and their way of talking (a famous one talks the way they do in their own show). Build the talk like the best clips: a cocky or curious opener, a reply that undercuts it, a jab, a misunderstanding or a boast as the stakes rise, and a deadpan or funny PAYOFF line right after the biggest moment. Banter between the hits, never a speech. \`who\` is the speaker's id, \`how\` a short acting note ("bored, flat", "smug grin", "breathless shout"); the speaker's face is on screen, lip-synced. Impacts and wind under the lines. Never music.`,
+    o.mode !== "action" ? "VOICES: every cast entry's `voice` says how they sound, in 8 to 16 words: pitch (low, mid or high), texture (gravelly, smooth, raspy, bright, breathy, nasal), delivery (calm, smug, booming, playful, cold) and age. A FAMOUS character: their usual English dub voice, DESCRIBED (never an actor's name, never their own name). Anyone else: from their age, role and personality (a villain, a veteran or a giant usually low; a young hero usually mid to high and energetic; a calm strong woman mid-low and cool; a bright, bubbly girl high and light; a child high). No two characters sound alike. Write each voice once; it is used for every line they say." : "",
     o.mode !== "action" ? (o.language === "ja" ? "LANGUAGE: the film is voiced in JAPANESE: write every line's `text` in English (for the subtitles) AND in natural spoken anime Japanese in `text_ja`, the same meaning and about the same length." : "LANGUAGE: every line in natural spoken English.") : "",
     o.script ? `THE PERSON'S OWN SCRIPT comes with the request. It is the film: keep EVERY event it has, in its order, and every line it gives, word for word${o.language === "ja" ? " (in `text`; and in Japanese in `text_ja`)" : ""}. Never add an event, cut one, or change what happens, who does it or how it ends. Where it names characters, use their labels instead. When it is shorter than ${S} seconds, fill exactly ${S} seconds by adding DETAIL only: camera moves, motion, reactions, impact frames, held moments, the silent beat, sound.` : "",
     // (owner, Dec 20 2026: a TikTok anime clip as the reference, "it'll automatically follow the style and everything")
@@ -170,7 +173,7 @@ export const screenplaySchema = (ja = false) => ({ type: "object", additionalPro
   title: Str, logline: Str, plot: { type: "object", additionalProperties: false, required: ["setup", "development", "turn", "payoff"], properties: { setup: Str, development: Str, turn: Str, payoff: Str } },
   premise: Str, world: Str,
   places: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "look"], properties: { id: Str, look: Str } } },
-  cast: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "label", "look", "flies"], properties: { id: Str, label: Str, look: Str, flies: { type: "boolean" } } } },
+  cast: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "label", "look", "flies", "voice"], properties: { id: Str, label: Str, look: Str, flies: { type: "boolean" }, voice: Str } } },
   beats: { type: "array", items: { type: "object", additionalProperties: false, required: ["from", "to", "camera", "what", "sound", "hit", "line", "after", "soft", "looks", "place", "air"], properties: {
     from: { type: "number" }, to: { type: "number" }, camera: Str, what: Str, sound: Str, hit: { type: "boolean" }, line: lineSchema(ja), after: Str, soft: Str, place: Str, air: { type: "array", items: Str },
     looks: { type: "array", items: { type: "object", additionalProperties: false, required: ["who", "look"], properties: { who: Str, look: Str } } } } } } } });
@@ -209,7 +212,7 @@ export function screenplayNameFaults(sp: Pick<Screenplay, "premise" | "world" | 
   const out: string[] = [];
   const look = (where: string, text: string, list: string[], known = true) => { const h = hits(text, list); const k = known ? KNOWN_RE.exec(text)?.[2] : null; if (k && !h.some((x) => x.toLowerCase() === k.toLowerCase())) h.push(k); if (h.length) out.push(`${where} names ${[...new Set(h)].map((x) => `"${x}"`).join(", ")}`); };
   look("the premise", sp.premise, names.written); look("the world", sp.world, names.written);
-  sp.cast.forEach((c) => look(`the cast label "${c.label}"`, `${c.label} ${c.look}`, names.written));
+  sp.cast.forEach((c) => look(`the cast label "${c.label}"`, `${c.label} ${c.look} ${(c as any).voice ?? ""}`, names.written));
   sp.beats.forEach((b, i) => { look(`beat ${i + 1}`, `${b.camera} ${b.what} ${b.sound}`, names.written); if (b.line) look(`beat ${i + 1}'s line`, `${b.line.text} ${b.line.text_ja ?? ""}`, names.spoken); });
   return out;
 }
@@ -247,7 +250,8 @@ export function screenplayFrom(out: any, o: { seconds: number; mode: AnimeMode; 
     // (the person's own picture of one is its look, in full: Dec 21 2026)
     const look = member?.fan && !member.own && !member.copied ? sentences(String(c?.look ?? "").split(/\n/)[0], L.fan_look_max) : sentences(c?.look, L.look_max);
     if (!label || !look) { faults.push(`the cast entry ${id} has no label or look`); continue; }
-    cast.push({ id, label, look, ...(typeof c?.flies === "boolean" ? { flies: c.flies } : {}) });
+    const voice = o.mode !== "action" ? words(c?.voice, 160).replace(/[.]+$/, "") : "";
+    cast.push({ id, label, look, ...(typeof c?.flies === "boolean" ? { flies: c.flies } : {}), ...(voice ? { voice } : {}) });
   }
   if (new Set(cast.map((c) => c.label.toLowerCase())).size < cast.length) faults.push("two characters share a label");
   const ids = new Set(cast.map((c) => c.id));

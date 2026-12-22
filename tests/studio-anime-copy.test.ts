@@ -244,3 +244,22 @@ test("a famous character in the person's own picture is written in the picture's
 test("a series show keeps six characters; the one-off films hold a hundred (owner, Dec 21 2026)", () => {
   assert.equal(castMax({ bible: { oneoff: true } } as any), 100); assert.equal(castMax({ bible: null } as any), 6); assert.equal(CARTOON_LIMITS.cast_max, 6);
 });
+
+test("the talking style (owner, Dec 21 2026): voiced films get banter with a payoff, every character speaks, and each has one voice", async () => {
+  const { SCREENPLAY_WRITER, screenplaySchema, screenplayFrom, screenplayArt, screenplayNameFaults } = await import("../src/studio-anime-screenplay.js");
+  const w = SCREENPLAY_WRITER({ seconds: 45, shape: "tall", mode: "acted", language: "en", genre: "anime" } as any);
+  assert.match(w, /THE TALKING STYLE[\s\S]*6 to 9 short lines[\s\S]*EVERY character speaks at least once[\s\S]*PAYOFF line right after the biggest moment/);
+  assert.match(w, /VOICES: every cast entry's `voice`[\s\S]*A FAMOUS character: their usual English dub voice, DESCRIBED \(never an actor's name/);
+  assert.doesNotMatch(SCREENPLAY_WRITER({ seconds: 45, shape: "tall", mode: "action", language: "en", genre: "anime" } as any), /THE TALKING STYLE|VOICES:/, "a film without words: no talk, no voices");
+  assert.ok((screenplaySchema() as any).properties.cast.items.required.includes("voice"));
+  const cast = [{ id: "a", name: "Sorcerer", describe: "white kimono" }, { id: "b", name: "Warrior", describe: "white cape" }] as any;
+  const out = { title: "T", logline: "l", plot: { setup: "s", development: "d", turn: "t", payoff: "p" }, premise: "p", world: "w", tone: "action", places: [{ id: "x", look: "street" }],
+    cast: [{ id: "a", label: "the tattooed sorcerer", look: "white kimono", flies: false, voice: "mid-low, smooth and menacing, cocky young man." }, { id: "b", label: "the green warrior", look: "white cape", flies: true, voice: "low, deep, gravelly, calm and unimpressed" }],
+    beats: [{ from: 0, to: 45, camera: "wide", what: "the tattooed sorcerer faces the green warrior", sound: "wind", hit: false, line: { who: "a", text: "Interesting.", how: "smug" }, after: "", soft: "", looks: [], place: "x", air: [] }] };
+  const r: any = screenplayFrom(out, { seconds: 45, mode: "acted", language: "en", cast, art: screenplayArt("x") } as any);
+  assert.deepEqual(r.screenplay.cast.map((c: any) => c.voice), ["mid-low, smooth and menacing, cocky young man", "low, deep, gravelly, calm and unimpressed"]);
+  const quiet: any = screenplayFrom(out, { seconds: 45, mode: "action", language: "en", cast, art: screenplayArt("x") } as any);
+  assert.ok(quiet.screenplay.cast.every((c: any) => !c.voice), "no voices kept for a film without words");
+  const named = screenplayNameFaults({ ...r.screenplay, cast: [{ ...r.screenplay.cast[0], voice: "like Ryomen Sukuna's dub" }] }, { written: ["Ryomen Sukuna", "Sukuna"], spoken: [] });
+  assert.ok(named.some((f: string) => /Sukuna/.test(f)), "a voice that names the character is caught");
+});
