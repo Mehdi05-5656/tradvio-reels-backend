@@ -443,3 +443,13 @@ test("price: a film with a look pays for its first frame painted in it ($0.15), 
     assert.ok(1 - usd / (c * floor) >= 0.5 - 1e-9, `${t} ${s} s: at least 50 % margin with a look`);
   }
 });
+// (Dec 22 2026, the stress films: a 45 s narrated drama had 3 lines, 2 of them the narrator's)
+test("a narrated film is told by its narrator from the first shot to the last", async () => {
+  const { SCREENPLAY_WRITER } = await import("../src/studio-anime-screenplay.js");
+  for (const [seconds, lo, hi] of [[30, 5, 8], [45, 8, 11], [60, 10, 15]]) {
+    const w = SCREENPLAY_WRITER({ seconds, shape: "wide" as any, mode: "narrated", language: "en", genre: "Drama" });
+    assert.match(w, new RegExp(`NARRATOR TELLS THE STORY, from the first shot to the last: ${lo} to ${hi} beats have a \`line\` with who "narrator"`));
+    assert.match(w, /never describe what is already seen/);
+  }
+  assert.doesNotMatch(SCREENPLAY_WRITER({ seconds: 45, shape: "wide" as any, mode: "acted", language: "en", genre: "Drama" }), /NARRATOR TELLS/);
+});
