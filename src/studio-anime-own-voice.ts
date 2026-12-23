@@ -22,7 +22,7 @@ import { recordCost } from "./studio-costs.js";
 import { command } from "./video-render.js";
 
 type Env = Record<string, string | undefined>;
-export const OWN_VOICE_LIMITS = { /** the page sends at most this */ send_s: 45, good_min_s: 10, good_max_s: 30, /** talking a copy needs at the least */ least_s: 3, bytes_max: 9 * 1024 * 1024, per_hour: 12, describe_max: 190 };
+export const OWN_VOICE_LIMITS = { /** the page sends at most this */ send_s: 45, good_min_s: 10, good_max_s: 30, /** talking a copy needs at the least (Dec 23 2026: one second, said over a few times, came out 7 of 10 like the person; the engine's own voice 4) */ least_s: 0.4, /** a shorter one is repeated to about this */ fill_s: 6, bytes_max: 9 * 1024 * 1024, per_hour: 12, describe_max: 190 };
 /** What the page shows beside the button. */
 export const OWN_VOICE_ASKS = ["10 to 30 seconds of talking", "One person, nobody else", "No music behind it", "A quiet room, close to the mic"];
 export type OwnVoice = { key: string; /** a line said by it, to hear before a film */ sample_key: string | null; seconds: number; describe: string; sex: "female" | "male" | null; notes: string[]; permission_at: string; made_at: string };
@@ -46,6 +46,12 @@ export function measureVoice(d: Float32Array): Heard {
   return { seconds: d.length / HZ, talk: on.filter(Boolean).length * FRAME / HZ, peak, clipped: d.length ? over / d.length : 0, clear_db: 20 * Math.log10(Math.max(loud, 1e-6) / quiet), kept };
 }
 
+/** A very short clip said over again, with a breath between, until the copy engine has enough to hold on to. Pure. */
+export function filled(d: Float32Array): Float32Array {
+  if (!d.length || d.length >= 3 * HZ) return d;
+  const step = d.length + Math.round(0.15 * HZ), n = Math.ceil(OWN_VOICE_LIMITS.fill_s * HZ / step), out = new Float32Array(n * step); for (let i = 0; i < n; i++) out.set(d, i * step); return out;
+}
+
 export const VOICE_LISTENER = [
   "Listen to this recording. It will be used as the voice of an animated character. Answer with the form only, and never say who the person might be.",
   "`talking`: someone speaks clearly enough for their voice to be known again. `child`: the main voice is a child's or sounds under 16. `speakers`: how many different people speak. `music`: music or singing can be heard. `noise`: \"none\", \"some\" (it can be heard) or \"loud\" (it competes with the voice). `echo`: the room echoes or it sounds far from the microphone.",
@@ -60,7 +66,7 @@ const LISTEN_MODEL = "google/gemini-3-flash-preview", OPENROUTER = "https://fal.
 /** What is said about a clip the moment it is added. Nothing here stops the person. */
 export function voiceNotes(h: Pick<Heard, "talk" | "clipped" | "clear_db" | "peak">, l: Listened | null): string[] {
   return [
-    h.talk < OWN_VOICE_LIMITS.good_min_s ? `Only ${Math.round(h.talk)} seconds of talking. 10 or more will sound closer.` : null,
+    h.talk < OWN_VOICE_LIMITS.good_min_s ? h.talk < 2.5 ? "Only a second or two of talking, so the copy is rough. 10 seconds or more will sound much closer." : `Only ${Math.round(h.talk)} seconds of talking. 10 or more will sound closer.` : null,
     l && l.speakers > 1 ? "More than one person talks in it, so the voices may mix. Use a part with one person." : null,
     l?.music ? "There is music behind the voice, and some of it can end up in the copy." : null,
     l?.noise === "loud" || (l?.noise !== "none" && h.clear_db < 14) ? "There is a lot of noise behind the voice. A quiet room will sound closer." : null,
@@ -118,8 +124,8 @@ export async function addOwnVoice(sb: SupabaseClient, d: VoiceCopyDeps, u: strin
   asked.set(u, [...recent, now]);
   let pcm: Float32Array; try { pcm = await (d.decode ?? decode)(raw.audio); } catch { throw new ShortsError("own_voice_unreadable", "That file has no sound we can read. Use an MP3, M4A, WAV or a video with talking.", 422); }
   const h = measureVoice(pcm);
-  if (h.talk < OWN_VOICE_LIMITS.least_s) throw new ShortsError("own_voice_short", "We hear less than 3 seconds of talking in it. Use a clip where they talk for 10 seconds or more.", 422);
-  const mp3 = await (d.encode ?? encode)(h.kept), l = await (d.listen ?? ((b: Buffer) => listen(d, u, b)))(mp3);
+  if (h.talk < OWN_VOICE_LIMITS.least_s) throw new ShortsError("own_voice_short", "We hear almost no talking in it. Use a clip where they talk for 10 seconds or more.", 422);
+  const mp3 = await (d.encode ?? encode)(filled(h.kept)), l = await (d.listen ?? ((b: Buffer) => listen(d, u, b)))(mp3);
   if (l && !l.talking) throw new ShortsError("own_voice_none", "We could not hear anyone talking clearly in it. Try another clip.", 422);
   if (l?.child) throw new ShortsError("own_voice_child", "This sounds like a child. Use an adult's voice.", 422);
   const base = `${u}/anime-voice/${show.id}/${m.id}/${randomUUID()}`, key = `${base}.mp3`;

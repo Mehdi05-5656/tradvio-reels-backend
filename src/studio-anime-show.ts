@@ -290,6 +290,16 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
       const sb = sbFn(); res.json(await C.copyForPage(sb, await C.readAnimeCopy(sb, d(), u, req.body?.asset_id)));
     } catch (e) { fail(res, e, "copy read"); }
   });
+  // Toonshift (owner, Dec 23 2026; studio-toonshift.ts): a clip of real people, read: who is in it, their voices, the price
+  const toonOpen = async (req: any) => (await import("./studio-toonshift.js")).toonshiftOpen(env, await (await import("./studio-admin-auth.js")).isStudioAdmin(req, sbFn(), env).catch(() => false));
+  app.post("/api/studio/anime/toonshift/read", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try {
+      const T = await import("./studio-toonshift.js");
+      if (!(await toonOpen(req))) return res.status(503).json({ error: "tool_not_open", detail: "Toonshift opens soon" });
+      const sb = sbFn(), read = await T.readToonClip(sb, d(), u, req.body ?? {}); res.json({ ...(await T.toonForPage(sb, read)), prices: T.toonPrices(read, await floor()) });
+    } catch (e) { fail(res, e, "toonshift read"); }
+  });
   app.get("/api/studio/anime", async (req: any, res: any) => {
     const u = await gate(req, res); if (!u) return;
     try {
@@ -297,7 +307,7 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
       // the one-off films (SEKAI v3): made the first time the page is opened; a failure here never hides the shows
       const oneoff = await ensureOneoff(sb, u).then((s) => viewAnime(sb, s), (e: any) => { log(`[anime] one-off not read ${JSON.stringify({ error: String(e?.message ?? e).slice(0, 200) })}`); return null; });
       const fl = await floor();
-      res.json({ ...animeConfig(await planOf(sb, u), fl), people: peopleConfig(fl, env), open: animeOpen(env), style_refs: animeStyleRefs(env) ? { max: STYLE_REFS_MAX } : null, shows: await Promise.all(shows.map((s) => viewAnime(sb, fillParts(s)))), oneoff });
+      res.json({ ...animeConfig(await planOf(sb, u), fl), people: peopleConfig(fl, env), toonshift: await toonOpen(req), open: animeOpen(env), style_refs: animeStyleRefs(env) ? { max: STYLE_REFS_MAX } : null, shows: await Promise.all(shows.map((s) => viewAnime(sb, fillParts(s)))), oneoff });
     } catch (e) { fail(res, e, "list"); }
   });
 
@@ -445,7 +455,7 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
   });
   app.post("/api/studio/anime/shows/:id/episodes", async (req: any, res: any) => {
     const u = await gate(req, res); if (!u) return;
-    try { const sb = sbFn(), show = fillParts(await readShow(sb, u, req.params.id, "anime")); const ep = await (await import("./studio-anime-episode.js")).writeEpisode(sb, d(), u, show, await planOf(sb, u), req.body ?? {}, await floor()); res.status(201).json({ episode: ep, show: await viewAnime(sb, show) }); }
+    try { const sb = sbFn(), show = fillParts(await readShow(sb, u, req.params.id, "anime")); if (req.body?.toon != null && !(await toonOpen(req))) return res.status(503).json({ error: "tool_not_open", detail: "Toonshift opens soon" }); const ep = await (await import("./studio-anime-episode.js")).writeEpisode(sb, d(), u, show, await planOf(sb, u), req.body ?? {}, await floor()); res.status(201).json({ episode: ep, show: await viewAnime(sb, show) }); }
     catch (e) { fail(res, e, "episode"); }
   });
   app.delete("/api/studio/anime/shows/:id/episodes/:episode", async (req: any, res: any) => {

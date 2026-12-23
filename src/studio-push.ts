@@ -20,7 +20,7 @@ export const pushReady = (env: Record<string, string | undefined>) => !!(env.APN
 
 /** What the notice says for a finished or failed job. */
 export function message(job: { tool: string; status: string; options?: any }): { title: string; body: string } {
-  const name = job.options?.anime_episode ? "Anime film" : job.options?.cartoon_cast ? "Character" : TOOL_NAME[job.tool] ?? "Video";
+  const name = job.options?.anime_episode ? "Anime film" : job.options?.toonshift ? "Toonshift" : job.options?.cartoon_cast ? "Character" : TOOL_NAME[job.tool] ?? "Video";
   const about = String(job.options?.prompt ?? job.options?.topic ?? job.options?.title ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
   if (job.status === "failed") return { title: `Your ${name.toLowerCase()} did not finish`, body: "Your credits came back. Tap to see why." };
   return { title: "Your video is ready", body: about ? `${name} · ${about}` : `${name} · tap to watch` };

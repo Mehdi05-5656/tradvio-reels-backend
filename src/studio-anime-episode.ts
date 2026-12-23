@@ -53,6 +53,7 @@ export type AnimeRead = { score: number; complete: boolean; /** something put on
 export type AnimeOutline = { title: string; logline: string; previously: string; cliffhanger: string; hook?: string; plot?: AnimePlot; props?: AnimeProp[]; scenes: AnimeScene[]; seconds: number; motion_seconds: number; read?: AnimeRead;
   /** SEKAI v3 (studio-anime-screenplay.ts): the film as one timed screenplay; `scenes` is empty. Films written before v3
    *  have scenes and no screenplay, and are made as before. */ screenplay?: Screenplay;
+  /** Toonshift: the clip its people come from (studio-toonshift.ts) */ toon?: import("./studio-toonshift.js").ToonFilm;
   /** the person's own script the screenplay was written from (kept as given) */ script?: string;
   /** studio_assets ids of reference pictures or clips for the film's look (sent to the worker as style_ref_keys) */ ref_ids?: string[];
   /** a one-off film's look: the one its photo character was drawn in (studio-anime-photo.ts) */ look_id?: string;
@@ -304,6 +305,9 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
   // "inspire" (UTSUSHI, Dec 21 2026): the clip's idea and world, told its own way; it needs no words either
   const hasRef = Array.isArray(raw.ref_ids) && raw.ref_ids.length > 0, use = raw.ref_use === "look" ? "look" as const : raw.ref_use === "inspire" ? "inspire" as const : "follow" as const;
   const follow = hasRef && use !== "look";
+  // Toonshift (Dec 23 2026): the clip's people as the cast; "after" starts where the real clip ended
+  const toon = (raw as any).toon != null ? await (async () => { if (!oneoff) throw new ShortsError("toon_kind", "This is made as a one-off film.", 400); if (!pick || !members.length) throw new ShortsError("episode_cast", "Draw at least one person from the clip first.", 400);
+    return (await import("./studio-toonshift.js")).toonFilmOf(sb, u, (raw as any).toon, `${note}\n${script}`); })() : null;
   if (oneoff && !note && !script && !follow) throw new ShortsError("oneoff_what", Array.isArray(raw.ref_ids) && raw.ref_ids.length ? "Say what happens, or let the film follow your clip." : "Say what you want to see, or paste your script.", 400);
   const recent = (asked.get(u) ?? []).filter((t) => now - t < 3600_000);
   if (recent.length >= EPISODE_LIMITS.per_hour) throw new ShortsError("episodes_many", "That is a lot of outlines for one hour. Try again a little later.", 429);
@@ -320,7 +324,7 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
   const g = clipLed ? null : (oneoff ? animeGenre(raw.genre) : null) ?? animeGenre(s?.genre) ?? (oneoff ? animeGenre("shonen_action") : null);
   // a one-off film with someone drawn from a photo is made in the look they were drawn in (Dec 23 2026); a reference the
   // person added says the look instead
-  const photoLook = oneoff && pick && !read && !s?.style ? animeStyleOf(members.find((c) => c.photo?.look)?.photo?.look) : null, showLook = s?.style ?? photoLook;
+  const photoLook = oneoff && pick && !read && !s?.style ? animeStyleOf(members.find((c) => c.photo?.look)?.photo?.look) ?? (toon ? animeStyleOf(toon.keep.look) : null) : null, showLook = s?.style ?? photoLook;
   const cast: ScreenplayCastIn[] = members.map((c) => ({ id: c.id, name: c.name, describe: c.describe, personality: c.personality ?? null, fan: (c as any).fan ?? null, canon: (c as any).canon ?? null, ...((c as any).copied && !(c as any).copied.fresh ? { copied: true } : {}), ...((c as any).drawn === false && c.asset_id ? { own: true } : {}), ...(c.photo ? { person: true } : {}) }));
   const series = oneoff ? null : [show.bible?.logline, show.bible?.world, show.bible?.rules?.length ? `Rules: ${show.bible.rules.join("; ")}.` : ""].filter(Boolean).join(" ");
   const R = read ? await import("./studio-anime-reference.js") : null;
@@ -337,7 +341,7 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
       return { role: String(k.role), name: m ? m.name : null, copied: mine && !(m as any).copied?.fresh, fresh: mine && !!(m as any).copied?.fresh }; }));
   }
   const system = SCREENPLAY_WRITER({ seconds: total, shape, mode, language, genre: clipLed ? "the reference clip's own kind of film (see THE REFERENCE CLIP)" : g?.name ?? "anime", recipe: g?.recipe, script: !!script, follow: !!read && follow && use === "follow" });
-  const user = screenplayAsk({ cast, series, note, script, seconds: total, only: !!pick && members.length > 0, ...(read && R ? { reference: R.animeReferenceWords(read, follow ? use : "look", cast.length, total, casting, copy ?? undefined) } : s?.style?.id === "own" && s.style.bible ? { look: s.style.bible } : {}), past: oneoff ? [] : past.map((e) => `${e.number}. ${e.title}: ${e.logline}`) });
+  const user = screenplayAsk({ cast, series, ...(toon ? { start: toon.words } : {}), note, script, seconds: total, only: !!pick && members.length > 0, ...(read && R ? { reference: R.animeReferenceWords(read, follow ? use : "look", cast.length, total, casting, copy ?? undefined) } : s?.style?.id === "own" && s.style.bible ? { look: s.style.bible } : {}), past: oneoff ? [] : past.map((e) => `${e.number}. ${e.title}: ${e.logline}`) });
   const art = read && R ? screenplayArt(R.animeReferenceStyle(read), "action", true) : screenplayArt(showLook?.bible);
   let got: ReturnType<typeof screenplayFrom> | null = null, why = "";
   // the writer of named-character storyboards (Gemini, then Astra; never Claude, which renamed famous characters):
@@ -364,7 +368,7 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
       got.screenplay.premise = swap(got.screenplay.premise)!; c.label = to; } }
   const sp = got.screenplay;
   const outline: AnimeOutline = { title: got.title, logline: got.logline, previously: "", cliffhanger: "", hook: sp.beats[0]?.what ?? "", ...(got.plot ? { plot: got.plot } : {}), props: [], scenes: [], seconds: total, motion_seconds: total,
-    screenplay: sp, ...(script ? { script } : {}), ...(refs.ids.length ? { ref_ids: refs.ids, ref_use: follow ? use : "look" as const } : {}), ...(photoLook ? { look_id: photoLook.id } : {}), ...(copy ? { copy } : {}) };
+    screenplay: sp, ...(script ? { script } : {}), ...(refs.ids.length ? { ref_ids: refs.ids, ref_use: follow ? use : "look" as const } : {}), ...(photoLook ? { look_id: photoLook.id } : {}), ...(copy ? { copy } : {}), ...(toon ? { toon: toon.keep } : {}) };
   (d.log ?? console.log)(`[anime] screenplay ${JSON.stringify({ kind, shape, seconds: total, mode, language, beats: sp.beats.length, cast: sp.cast.length, script: !!script, oneoff, ...(read ? { reference: follow ? "follow" : "look", ref_shots: read.shots.length } : {}) })}`);
   const row = { user_id: u, show_id: show.id, number, title: outline.title, logline: outline.logline, mode, minutes, tier, outline, state: "outline", kind, seconds: total, aspect: shapeAspect(shape), language,
     credits_quoted: screenplayCredits(tier, total, floor, refs.ids.length > 0 || !!showLook) };

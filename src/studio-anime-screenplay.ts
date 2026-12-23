@@ -143,7 +143,7 @@ export const SCREENPLAY_WRITER = (o: { seconds: number; shape: AnimeShape; mode:
  *  look only: a preset's words told to the writer were repeated in every beat and pushed Retro 90s' lines heavier than its
  *  own frames (7.0 -> 4.5); its four frames carry it better. */
 export const screenplayLook = (bible: string) => `THE LOOK every frame of this film is drawn in (the show's own): ${words(bible, 1400)}\nWrite every character's \`look\`, the \`world\`, the places and the beats in THIS look's own drawing terms: its body proportions, faces and eyes, line and palette (a round, simple face where the look draws round, simple faces). Use only colours the look uses, and say how a sky, sea, fire or light looks in its palette. Never call anything realistic, photographic, 3D or in another drawing style.`;
-export function screenplayAsk(o: { cast: ScreenplayCastIn[]; series?: string | null; note?: string; script?: string; past?: string[]; seconds: number; only?: boolean; /** what the writer is told about a reference clip */ reference?: string; /** the show's look (its style bible) */ look?: string | null }): string {
+export function screenplayAsk(o: { cast: ScreenplayCastIn[]; series?: string | null; note?: string; script?: string; past?: string[]; seconds: number; only?: boolean; /** what the writer is told about a reference clip */ reference?: string; /** the show's look (its style bible) */ look?: string | null; /** Toonshift: the real clip its people come from, and where the film starts */ start?: string }): string {
   // (a copied character, Dec 21 2026: the copy of the owner's clip had the cast copied white-and-teal and red, and the
   //  writer, told only "a famous character", wrote their usual yellow-and-blue and red-and-white costumes into every
   //  part; Kling drew those. A copy's look is the copy's.)
@@ -155,12 +155,12 @@ export function screenplayAsk(o: { cast: ScreenplayCastIn[]; series?: string | n
     ? `- id ${c.id}: a FAMOUS character (for you only, never written anywhere: ${c.fan}) in the person's OWN picture. THEIR LOOK IS THE PICTURE'S, not their usual costume (write it as their \`look\` and name their \`label\` by it): ${c.describe}. What they can do, by how it looks (write only the looks, never these names): ${canonText(c.canon)}`
     : c.fan
     ? `- id ${c.id}: a FAMOUS character (for you only, never written anywhere: ${c.fan}). Give them a one-line plain look. What they can do, by how it looks (write only the looks, never these names): ${canonText(c.canon)}`
-    : `- id ${c.id}: an ORIGINAL character (their name, for you only, never written: ${c.name}). Their look: ${c.describe}.${c.personality ? ` How they act: ${c.personality}.` : ""}${c.person ? " They are drawn from a REAL PERSON's photo, and the person wants to know them on sight: write this look as their `look`, word for word in substance (add no garment, colour or mark, change none), open the film on them with their face clearly in view, and come back to their face in close-up at every turn of the story." : ""}`);
+    : `- id ${c.id}: an ORIGINAL character (their name, for you only, never written: ${c.name}). Their look: ${c.describe}.${c.personality ? ` How they act: ${c.personality}.` : ""}${c.person ? ` They are drawn from a REAL PERSON's photo, and the person wants to know them on sight: write this look as their \`look\`, word for word in substance (add no garment, colour or mark, change none), open the film on ${o.cast.filter((x) => x.person).length > 1 ? "ALL of the real people TOGETHER: beat 1 is one shot that names each of them by label, side by side or face to face from the waist up, every face large, clear and lit" : "them with their face clearly in view"}, and come back to their face in close-up at every turn of the story.` : ""}`);
   return [o.series ? `The world of the show: ${o.series}` : null,
     o.look && !o.reference ? screenplayLook(o.look) : null,
     who.length ? `The characters (use exactly these ids):\n${who.join("\n")}${o.only ? `\nThe person chose ${who.length === 1 ? "this character" : `these ${who.length} characters`} for the film: they are its ONLY characters${who.length > 1 ? ", and every one of them appears" : ""}. Add no other character (no extras) unless what the person wants asks for one (a crowd, a stranger, a villain they describe).` : ""}` : "No characters are given: invent the ones the film needs as extras (x1, x2...), each with full design notes.",
     o.past?.length ? `Films already made (never repeat one): ${o.past.join(" ")}` : null,
-    o.reference ?? null,
+    o.reference ?? null, o.start ?? null,
     o.note ? `What the person wants${o.reference ? " (changes to the reference win over it)" : ""}: ${o.note}` : null,
     o.script ? `THE PERSON'S OWN SCRIPT (keep its events, order and lines; fill it out to ${o.seconds} seconds with detail only):\n${o.script}` : null,
     `Write the ${o.seconds}-second screenplay.`].filter(Boolean).join("\n\n");
@@ -299,6 +299,14 @@ export function screenplayCraftFaults(sp: Screenplay, seconds: number, given: Sc
     const want = COLOURS.filter((k) => new RegExp(`\\b${k}`, "i").test(g.describe)), text = `${c.label} ${c.look}`;
     const missing = want.filter((k) => !new RegExp(`\\b${k === "gray" ? "gr[ae]y" : k === "grey" ? "gr[ae]y" : k}`, "i").test(text));
     if (missing.length) late.push(`${c.label}'s look leaves out ${missing.join(" and ")}: the person describes them as "${words(g.describe, 120)}"; keep those colours so they are recognisable`);
+  }
+  // REAL PEOPLE (Dec 23 2026, the owner's two streamers): the engine is given one picture, the first shot, painted from the
+  // sheets of whoever is in it. One film opened on one of the two; the other was made from words and came out clearly
+  // lighter-skinned and younger than his drawing. The film before it opened on both, and both were right.
+  const real = sp.cast.filter((c) => given.some((g) => g.person && g.id === c.id)), b1 = sp.beats[0];
+  if (b1 && real.length > 1 && real.length <= 4) {
+    const seen = `${b1.what} ${b1.camera}`.toLowerCase(), gone = real.filter((c) => !seen.includes(c.label.toLowerCase()));
+    if (gone.length) late.push(`beat 1 leaves out ${gone.map((c) => c.label).join(" and ")}: open on all the real people together, each named by label, faces large and clear (a viewer must know every one of them from the first shot)`);
   }
   // PLACES: known ids, how many, how often it changes
   if (sp.places?.length) {

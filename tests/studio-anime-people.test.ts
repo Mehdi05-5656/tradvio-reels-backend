@@ -31,7 +31,7 @@ function db(t: Record<string, any[]>) {
 }
 const asset = (o: any = {}) => ({ id: PIC, user_id: "u1", kind: "image", status: "ready", object_key: "u1/me.jpg", bytes: 1000, name: "me.jpg", probe: { width: 900 }, ...o });
 const READ = { ok: true, reason: "", photo: true, people: 1, main: "", face: "clear", filter: false, legs: false, covered: true, looks: "a man in his twenties, light skin, dark wavy hair under a black cap worn backwards, stubble, olive sweatshirt with long sleeves" };
-const GOOD = { one_figure: true, full_body: true, clean: true, dressed: true, blank: true, same_face: true, same_hair: true, same_clothes: true, fault: "", looks: "a man in his twenties, dark wavy hair, black cap backwards, olive sweatshirt, dark trousers, grey shoes" };
+const GOOD = { one_figure: true, full_body: true, clean: true, dressed: true, blank: true, same_face: true, same_skin: true, same_beard: true, same_hair: true, same_clothes: true, fault: "", looks: "a man in his twenties, dark wavy hair, black cap backwards, olive sweatshirt, dark trousers, grey shoes" };
 /** Claude (reads and checks, in order) and the drawing engine */
 function engines(answers: any[], o: { nsfw?: (prompt: string) => boolean } = {}) {
   const asks: any[] = [], draws: any[] = [];
@@ -92,6 +92,7 @@ test("the price of a photo character: per look, at the 50% floor; the tick, a na
 
 test("the drawing is asked for dressed, blank and whole; the better of two is kept, and one that is not dressed is never shown", () => {
   const p = photoDrawPrompt("Character sheet in X.", { ...READ, people: 1 } as any); assert.match(p, /plain long trousers down to the ankles[^\n]*Never bare legs/); assert.match(p, /blank cloth/); assert.match(p, /sleeve length/); assert.doesNotMatch(p, /LAST/);
+  assert.match(photoDrawPrompt("s", READ as any, { views: 2 }), /Images 1 to 3 are the SAME person[^\n]*Still draw ONE figure/); assert.doesNotMatch(p, /SAME person/);
   assert.match(photoDrawPrompt("s", { ...READ, covered: false } as any), /plain crew-neck T-shirt[\s\S]*Never bare legs/); assert.match(photoDrawPrompt("s", READ as any, { styleRef: true, fix: "the legs are bare" }), /LAST image shows that drawing style[\s\S]*THE LAST DRAWING WAS WRONG: the legs are bare/);
   const d = (key: string, ...wrong: string[]) => ({ key, wrong, fault: "", looks: "" });
   assert.equal(bestDrawing([d("a", "same_hair"), d("b")])!.key, "b"); assert.equal(bestDrawing([d("a", "same_hair"), d("b", "dressed")])!.key, "a"); assert.equal(bestDrawing([d("a", "dressed"), d("b", "clean")]), null); assert.equal(bestDrawing([]), null);
@@ -149,11 +150,29 @@ test("a clip becomes a character's voice: the tick is needed, a named character 
   const x = db({ studio_shows: [oneoff(cast)] }), e = engines([{}]), L: any = { talking: true, child: false, speakers: 1, music: true, noise: "none", echo: false, sex: "male", accent: "Australian", voice: "A man in his twenties, warm, mid-low pitch, Australian accent, slightly raspy texture, easy pace, friendly energy, words that trail off at the end of nearly every sentence he says to you" };
   const spoken: any[] = [], d: any = { ...deps(async (u: string, i: any) => (/requests\/r\d+$/.test(u) ? new Response(JSON.stringify({ audio: { url: "https://cdn/v.wav" } }), { status: 200 }) : e.fetch(u, i))), decode: async () => talk(14), encode: async (p: Float32Array) => Buffer.from(`mp3 ${p.length}`), toMp3: async (b: Buffer) => b, listen: async () => L, speak: async (t: string, l: any) => { spoken.push([t, l.accent]); return Buffer.from("line"); } };
   const add = async (id: string, o: any = {}, dd = d) => addOwnVoice(x.sb, dd, "u1", await readShow(x.sb, "u1", SHOW, "anime"), id, { audio: Buffer.from("snd"), permission: true, ...o });
-  await assert.rejects(add("m1", { permission: false }), /Tick that this is your voice/); await assert.rejects(add("m2"), /Naruto keeps the voice the video engine gives/); await assert.rejects(add("m1", { audio: Buffer.alloc(0) }), /No sound arrived/); await assert.rejects(add("m1", {}, { ...d, listen: async () => ({ ...L, child: true }) }), /sounds like a child/); await assert.rejects(add("m1", {}, { ...d, listen: async () => ({ ...L, talking: false }) }), /could not hear anyone/); await assert.rejects(add("m1", {}, { ...d, decode: async () => new Float32Array(10 * HZ) }), /less than 3 seconds/); await assert.rejects(add("m1", {}, { ...d, decode: async () => { throw new Error("x"); } }), /no sound we can read/);
+  await assert.rejects(add("m1", { permission: false }), /Tick that this is your voice/); await assert.rejects(add("m2"), /Naruto keeps the voice the video engine gives/); await assert.rejects(add("m1", { audio: Buffer.alloc(0) }), /No sound arrived/); await assert.rejects(add("m1", {}, { ...d, listen: async () => ({ ...L, child: true }) }), /sounds like a child/); await assert.rejects(add("m1", {}, { ...d, listen: async () => ({ ...L, talking: false }) }), /could not hear anyone/); await assert.rejects(add("m1", {}, { ...d, decode: async () => new Float32Array(10 * HZ) }), /almost no talking/); await assert.rejects(add("m1", {}, { ...d, decode: async () => { throw new Error("x"); } }), /no sound we can read/);
   assert.equal(x.files.size, 0, "nothing is kept of a clip that was refused");
   const v = (await add("m1")).cast[0].own_voice!; assert.ok(v.describe.length <= 190 && /Australian accent/.test(v.describe) && !/\s$/.test(v.describe)); assert.deepEqual([v.sex, v.seconds > 8, v.notes.length], ["male", true, 1]); assert.match(v.sample_key!, /-sample\.mp3$/); assert.equal(spoken[0][1], "Australian"); assert.deepEqual(Object.keys(e.draws[0]).sort(), ["source_audio_url", "target_voice_audio_url"]);
   const seen: any = await viewShow(x.sb, await readShow(x.sb, "u1", SHOW, "anime"), []); assert.match(seen.cast[0].own_voice.sample, /^https:/); assert.equal(seen.cast[0].own_voice.key, undefined); assert.equal(seen.cast[1].own_voice, null);
   // a sample that cannot be made never loses the voice
   const w = (await add("m1", {}, { ...d, speak: async () => { throw new Error("down"); } })).cast[0].own_voice!; assert.equal(w.sample_key, null); assert.ok(x.removed.includes(v.key) && x.removed.includes(v.sample_key!), "the clip before it is deleted");
   assert.equal((await dropOwnVoice(x.sb, "u1", await readShow(x.sb, "u1", SHOW, "anime"), "m1")).cast[0].own_voice, undefined); assert.ok(x.removed.includes(w.key));
+});
+
+test("a voice from one second of talking is said over until there is enough to copy; a longer one is left alone", async () => {
+  const { filled } = await import("../src/studio-anime-own-voice.js"), one = new Float32Array(24000).fill(0.5), long = new Float32Array(24000 * 4);
+  assert.ok(filled(one).length >= 24000 * 6); assert.equal(filled(one)[24000 + 100], 0, "a breath between"); assert.equal(filled(one)[24000 + 3600 + 10], 0.5); assert.equal(filled(long), long); assert.equal(filled(new Float32Array(0)).length, 0);
+  const { OWN_VOICE_LIMITS } = await import("../src/studio-anime-own-voice.js"), { TOON_LIMITS } = await import("../src/studio-toonshift.js");
+  // (the owner's clip: 1 s by the words, 0.6 s by the measure of talking; a voice Toonshift offers is never turned down here)
+  assert.ok(OWN_VOICE_LIMITS.least_s <= TOON_LIMITS.voice_least_s * 0.55);
+});
+
+test("two real people: the writer is told to open on both, and a first beat without one of them is sent back once", async () => {
+  const { screenplayAsk, screenplayCraftFaults } = await import("../src/studio-anime-screenplay.js");
+  const person = (id: string, name: string) => ({ id, name, describe: "a man in a beanie", person: true }) as any, two = [person("a", "Ana"), person("b", "Ben")];
+  assert.match(screenplayAsk({ cast: two, seconds: 30, note: "a fight" }), /ALL of the real people TOGETHER/); assert.doesNotMatch(screenplayAsk({ cast: [two[0]], seconds: 30, note: "a fight" }), /TOGETHER: beat 1/);
+  const sp: any = (what: string) => ({ cast: [{ id: "a", label: "the man in the cream beanie", look: "x" }, { id: "b", label: "the man in the blue beanie", look: "x" }], beats: [{ from: 0, to: 3, camera: "close-up", what }, { from: 3, to: 6, camera: "wide", what: "The man in the blue beanie turns." }] });
+  assert.match(screenplayCraftFaults(sp("The man in the cream beanie sits alone."), 6, two).join(), /beat 1 leaves out the man in the blue beanie/);
+  assert.deepEqual(screenplayCraftFaults(sp("The man in the cream beanie faces the man in the blue beanie."), 6, two), []);
+  assert.deepEqual(screenplayCraftFaults(sp("The man in the cream beanie sits alone."), 6, two.map((x) => ({ ...x, person: false }))), [], "drawn characters: as before");
 });

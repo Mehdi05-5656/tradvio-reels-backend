@@ -34,6 +34,7 @@ export function featureOfRun(j: { tool: string; options?: any }): string {
     if (s?.style === "blocky") return "In This Town";
     if (s) return s.engine === "premium" ? "Stories Signature" : "Stories Express";
     if (o.motivation) return "Motivation";
+    if (o.toonshift) return "Toonshift";
     return o.preset ? "Presets" : "Kage";
   }
   if (j.tool === "clips") return o.stream ? "Live Clips" : "Clips";

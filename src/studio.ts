@@ -234,6 +234,8 @@ export function toolsEnabled(env: Record<string, string | undefined> = process.e
     anime: /^(1|true|yes|on)$/i.test(String(env.STUDIO_ANIME_ENABLED ?? "")) && /^(1|true|yes|on|open)$/i.test(String(env.STUDIO_ANIME_OPEN ?? "")),
     /** Copy an animation (Dec 21 2026; studio-anime-copy.ts): open to everyone with STUDIO_ANIME_COPY=open */
     anime_copy: /^(1|true|yes|on)$/i.test(String(env.STUDIO_ANIME_ENABLED ?? "")) && /^(1|true|yes|on|open)$/i.test(String(env.STUDIO_ANIME_COPY ?? "")),
+    /** Toonshift (Dec 23 2026; studio-toonshift.ts): admins while STUDIO_TOONSHIFT is unset, everyone with STUDIO_TOONSHIFT=open */
+    toonshift: /^(1|true|yes|on)$/i.test(String(env.STUDIO_ANIME_ENABLED ?? "")) && /^(1|true|yes|on|open|all)$/i.test(String(env.STUDIO_TOONSHIFT ?? "").trim()),
     // Brand Studio (studio-adstudio*.ts, docs/ad-studio/BUILD.md): admins use it while only STUDIO_ADSTUDIO_ENABLED; everyone once STUDIO_ADSTUDIO_OPEN too
     brand_on: /^(1|true|yes|on)$/i.test(String(env.STUDIO_ADSTUDIO_ENABLED ?? "")),
     brand: /^(1|true|yes|on)$/i.test(String(env.STUDIO_ADSTUDIO_ENABLED ?? "")) && /^(1|true|yes|on|open)$/i.test(String(env.STUDIO_ADSTUDIO_OPEN ?? "")),
@@ -1439,6 +1441,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       if (body?.options?.anime_set != null) return (await (await import("./studio-anime-art.js")).quoteAnimeSet(sb, u, body.options.anime_set, PLANS, { admin: !!o.owner, env })) as any; // an Anime Studio place rendered from its 3D set (studio-anime-art.ts; Kage Motion worker)
       if (body?.options?.anime_take != null) return (await (await import("./studio-anime-take.js")).quoteAnimeTake(sb, u, body.options.anime_take, PLANS, { admin: !!o.owner, env })) as any; // an Anime Studio take on Kling 4.5: draft, pickup, 1080p or upscale (studio-anime-take.ts)
       if (body?.options?.anime_episode != null) return (await (await import("./studio-anime-order.js")).quoteAnimeEpisode(sb, u, body.options.anime_episode, PLANS, { admin: !!o.owner, env })) as any; // an Anime Studio film, made whole on the Kage Motion worker (studio-anime-order.ts)
+      if (body?.options?.toonshift != null) return (await (await import("./studio-toonshift.js")).quoteToonshift(sb, u, body.options.toonshift, PLANS, { admin: !!o.owner, env })) as any; // a real clip redrawn as animation (studio-toonshift.ts; Kage Motion worker)
       if (body?.options?.anime_paint != null) return (await (await import("./studio-anime-art.js")).quoteAnimePaint(sb, u, body.options.anime_paint, PLANS, { admin: !!o.owner, env })) as any; // an Anime Studio painting: a view, a keyframe or a manga page (studio-anime-art.ts)
       if (body?.options?.brand_film != null) return (await (await import("./studio-adstudio-routes.js")).quoteBrandFilm(sb, u, body.options.brand_film, PLANS, { admin: !!o.owner, env })) as any; // a Brand Studio film, made whole on the Kage Motion worker
       if (body?.options?.shorts != null) return (await (await import("./studio-shorts-run.js")).quoteShorts(sb, u, body.options.shorts, PLANS, { admin: !!o.owner, env, deps: { log } })) as any; // a Short (studio-shorts-run.ts): screened, then priced; admins only until STUDIO_SHORTS_OPEN
