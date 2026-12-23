@@ -58,6 +58,8 @@ export type CastMember = { id: string; name: string; /** the character alone, in
   /** SEKAI's lobby: the character full body in its own pose on a dark stage (studio-outputs; studio-anime-pose.ts) */ pose_key?: string | null;
   /** someone else's character the person named (SEKAI, studio-anime-fan.ts): its usual name */ fan?: string | null;
   /** that character's own moves and forms, from its article (studio-anime-fan.ts canonCard) */ canon?: import("./studio-anime-fan.js").CanonCard | null;
+  /** SEKAI: drawn from a photo of a real person, in this look (studio-anime-photo.ts) */ photo?: { asset_id: string; look: string | null } | null;
+  /** SEKAI: the voice of a clip the person added (studio-anime-own-voice.ts) */ own_voice?: import("./studio-anime-own-voice.js").OwnVoice | null;
   /** how it acts: one trait shown by what it does, its running gag, maybe a catchphrase. Written for the whole cast at
    *  once so the characters are opposites (owner, Dec 11 2026, the story design), or the person's own words; absent
    *  until written */ personality?: string | null };
@@ -592,6 +594,8 @@ export async function quoteCast(sb: SupabaseClient, u: string, raw: any, plans: 
   const env = o.env ?? process.env, deps: ShortsDeps = { env, ...(o.deps ?? {}) };
   // a character copied from a clip (Copy an animation, Dec 21 2026): into the person's one-off cast
   if (raw?.studio === "anime" && raw?.copy) { const C = await import("./studio-anime-copy.js"); if (!C.animeCopyOpen(env) && !o.admin) throw new ShortsError("anime_unknown", "Copy an animation is not open yet", 404); return C.quoteCopyCharacter(sb, u, raw, plans, { env }); }
+  // a photo of a real person, drawn as an anime character (Dec 23 2026)
+  if (raw?.studio === "anime" && raw?.photo) { const { animeEnabled, animeOpen } = await import("./studio-anime.js"); if (!animeEnabled(env) || (!animeOpen(env) && !o.admin)) throw new ShortsError("anime_unknown", "Anime Studio is not open yet", 404); return (await import("./studio-anime-photo.js")).quotePhotoCharacter(sb, u, raw, plans, { admin: o.admin, env, deps }); }
   if (raw?.studio === "anime") return (await import("./studio-anime-show.js")).quoteAnimeCast(sb, u, raw, plans, o);
   if (!cartoonEnabled(env) || (!cartoonOpen(env) && !o.admin)) throw new ShortsError("cartoon_unknown", "Cartoon Channel Studio is not open yet", 404);
   const show = await readShow(sb, u, raw?.show_id);
@@ -608,10 +612,12 @@ export async function quoteCast(sb: SupabaseClient, u: string, raw: any, plans: 
 
 /** A finished drawing joins the cast: its picture goes into the library (once), and the member is written. Asking
  *  again for the same job changes nothing. */
-export async function addDrawnMember(sb: SupabaseClient, u: string, show: Show, job: any, d: { env?: Env; log?: (l: string) => void } = {}): Promise<Show> {
-  const c = job?.options?.cartoon_cast, out = ((job?.outputs ?? []) as any[]).find((o) => o?.kind === "image") ?? null;
+export async function addDrawnMember(sb: SupabaseClient, u: string, show: Show, job: any, d: { env?: Env; log?: (l: string) => void; /** a photo drawn in several looks: the one tapped */ look?: string } = {}): Promise<Show> {
+  const c = job?.options?.cartoon_cast, photo = c?.photo ?? null, out = ((job?.outputs ?? []) as any[]).find((o) => o?.kind === "image" && (!photo || !d.look || o?.photo_look?.id === d.look)) ?? null;
   if (!c || c.show_id !== show.id || job.status !== "done" || !out?.key) throw new ShortsError("cast_drawing_unknown", "That drawing could not be found", 404);
-  if (show.cast.some((m) => m.job_id === job.id)) return show;
+  // (a photo drawn in several looks waits for the person's tap; a second look of it may join too)
+  if (photo && !d.look && (photo.looks ?? []).length > 1) throw new ShortsError("photo_pick", "Tap the drawing you want first.", 400);
+  if (show.cast.some((m) => m.job_id === job.id && (!photo || !d.look || m.photo?.look === d.look))) return show;
   const fresh = !!c.copy?.fresh;
   if (!fresh) room(show);
   let asset_id: string | null = out.asset_id && UUID.test(String(out.asset_id)) ? String(out.asset_id) : null;
@@ -628,7 +634,7 @@ export async function addDrawnMember(sb: SupabaseClient, u: string, show: Show, 
   // film-only characters beyond the newest few are let go (their films keep what they made)
   const older = fresh ? show.cast.filter(filmOnly).sort((a, b) => String(b.added_at ?? "").localeCompare(String(a.added_at ?? ""))).slice(FILM_ONLY_KEEP - 1).map((m) => m.id) : [];
   const kept = older.length ? show.cast.filter((m) => !older.includes(m.id)) : show.cast;
-  return writeCast(sb, show, [...kept, { id: randomUUID(), name, describe: String(c.describe), asset_id, drawn: true, job_id: job.id, added_at: new Date().toISOString(), ...(pose ? { pose_key: String(pose) } : {}), ...(c.copy?.asset_id ? { copied: { asset_id: String(c.copy.asset_id), index: Number(c.copy.index) || 0, role: String(c.copy.role ?? ""), ...(c.copy.alike ? { alike: true } : {}), ...(fresh ? { fresh: true } : {}) } } : {}), ...(c.fan ? { fan: String(c.fan) } : {}), ...(canon ? { canon } : {}) }]);
+  return writeCast(sb, show, [...kept, { id: randomUUID(), name, describe: String((photo && out.character) || c.describe), asset_id, drawn: true, job_id: job.id, ...(photo ? { photo: { asset_id: String(photo.asset_id), look: out.photo_look?.id ?? null } } : {}), added_at: new Date().toISOString(), ...(pose ? { pose_key: String(pose) } : {}), ...(c.copy?.asset_id ? { copied: { asset_id: String(c.copy.asset_id), index: Number(c.copy.index) || 0, role: String(c.copy.role ?? ""), ...(c.copy.alike ? { alike: true } : {}), ...(fresh ? { fresh: true } : {}) } } : {}), ...(c.fan ? { fan: String(c.fan) } : {}), ...(canon ? { canon } : {}) }]);
 }
 
 type Hooks = { renew: (p: Record<string, any>) => Promise<void>; fail: (code: string, retry: boolean, detail?: unknown) => Promise<string> };
@@ -641,6 +647,20 @@ export async function runCastJob(sb: SupabaseClient, deps: CastDeps, job: any, h
     const c = job.options?.cartoon_cast, f = formatOf(c?.look);
     if (!c?.describe || !f) throw new ShortsError("cast_request_unknown", "This character's request could not be read", 400);
     const p: any = job.progress ?? {};
+    // a photo drawn as an anime character (studio-anime-photo.ts): one look joins the cast with its pose; several wait
+    // for the person to tap one (POST .../cast { job_id, look })
+    if (c.photo) return await (await import("./studio-anime-photo.js")).runPhotoJob(sb, { ...deps, finish: async (outputs, charge) => {
+      const single = (c.photo.looks ?? []).length === 1;
+      if (single) { try { const { makePose, bookPose } = await import("./studio-anime-pose.js"), s = await sb.storage.from("studio-outputs").createSignedUrl(outputs[0].key, 3600);
+        if (s.data?.signedUrl) { const made = await makePose(sb, { env, fetch: fx, sleep, now, ...((deps as any).trim ? { trim: (deps as any).trim } : {}) }, { sheetUrl: s.data.signedUrl, n: Number(c.pose_n) || 0, key: `${job.user_id}/${job.id}/${job.lease_token}/2`, request: p.pose_request ?? null, onRequest: async (pq) => { await h.renew({ pose_request: pq }); } });
+          bookPose({ job_id: job.id, user_id: job.user_id, ref: `fal:${(job.progress?.pose_request ?? p.pose_request)?.request_id ?? ""}`, note: `SEKAI lobby pose: ${c.name}`, cutout: made.cutout });
+          outputs.push({ index: 2, key: made.key, poster_key: made.key, kind: "image", pose: true, tool: "instrument", endpoint: CAST_ENDPOINT, title: `${c.name} (pose)`, show_id: c.show_id }); } }
+        catch (e: any) { log(`[cartoon] pose not made ${JSON.stringify({ job: job.id, error: String(e?.message ?? e).slice(0, 160) })}`); } }
+      const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: charge });
+      if (done.error) return "completion_unconfirmed";
+      if (single) { try { await (deps.join ?? addDrawnMember)(sb, job.user_id, await readShow(sb, job.user_id, c.show_id, "anime"), { ...job, status: "done", outputs }, { env, log }); }
+        catch (e: any) { log(`[cartoon] drawing not joined ${JSON.stringify({ job: job.id, show: c.show_id, error: String(e?.message ?? e).slice(0, 160) })}`); } }
+      return "done"; } }, job, h);
     await h.renew({ stage: "character", note: `Drawing ${c.name}` });
     let q: { request_id: string; status_url: string; response_url: string } | null = p.request ?? null;
     // (an Anime show drawn in a look, Dec 19 2026: its look's sheet wording; the person's own look is drawn from their
@@ -910,8 +930,9 @@ export async function viewShow(sb: SupabaseClient, show: Show, jobs: any[]) {
     const sign = async (k?: string) => (k ? poses.get(k) ?? (await sb.storage.from("studio-outputs").createSignedUrl(k, 7200)).data?.signedUrl ?? null : null);
     const voice = c.voice ? { url: await sign(c.voice.key), seconds: c.voice.seconds, describe: c.voice.describe, n: Math.max(0, (c.voice_options ?? []).findIndex((o) => o.key === c.voice!.key)) } : null;
     const voice_options = await Promise.all((c.voice_options ?? []).map(async (o) => ({ url: await sign(o.key), seconds: o.seconds })));
-    const { voice: _v, voice_options: _o, pose_key: _p, ...rest } = c;
-    return { ...rest, picture: s?.data?.signedUrl ?? null, pose: await sign(c.pose_key ?? undefined), gone: !ok, voice, voice_options };
+    const { voice: _v, voice_options: _o, pose_key: _p, own_voice: own, ...rest } = c;
+    const own_voice = own?.key ? { url: await sign(own.key), sample: own.sample_key ? await sign(own.sample_key) : null, seconds: own.seconds, notes: own.notes ?? [] } : null;
+    return { ...rest, own_voice, picture: s?.data?.signedUrl ?? null, pose: await sign(c.pose_key ?? undefined), gone: !ok, voice, voice_options };
   }));
   return { id: show.id, name: show.name, look: show.look, cast, bible: show.bible ?? null, episodes: episodesOf(jobs.filter((j) => showOf(j)?.id === show.id)), created_at: show.created_at, updated_at: show.updated_at };
 }

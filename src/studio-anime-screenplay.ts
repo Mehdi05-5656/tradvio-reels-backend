@@ -85,7 +85,7 @@ const EXAMPLE = [
   "6-8.5 s | camera: orbits once around them | a white shockwave ring tears across the river; slabs of ice flip past the lens; she has not moved an inch | sound: rolling thunder, ice shattering",
 ].join("\n");
 
-export type ScreenplayCastIn = { id: string; name: string; describe: string; personality?: string | null; fan?: string | null; canon?: any; /** copied from the person's clip (Copy an animation): drawn exactly as `describe`, never their usual look */ copied?: boolean; /** the person's own picture (not one we drew): a famous one keeps the picture's look */ own?: boolean };
+export type ScreenplayCastIn = { id: string; name: string; describe: string; personality?: string | null; fan?: string | null; canon?: any; /** copied from the person's clip (Copy an animation): drawn exactly as `describe`, never their usual look */ copied?: boolean; /** the person's own picture (not one we drew): a famous one keeps the picture's look */ own?: boolean; /** drawn from a photo of a real person: their face carries the film */ person?: boolean };
 /** The writer's instructions. */
 export const SCREENPLAY_WRITER = (o: { seconds: number; shape: AnimeShape; mode: AnimeMode; language: AnimeLanguage; genre: string; recipe?: string; script?: boolean; /** a reference clip it follows (one-off, Dec 20 2026) */ follow?: boolean }) => {
   const S = o.seconds, long = S > 90;
@@ -155,7 +155,7 @@ export function screenplayAsk(o: { cast: ScreenplayCastIn[]; series?: string | n
     ? `- id ${c.id}: a FAMOUS character (for you only, never written anywhere: ${c.fan}) in the person's OWN picture. THEIR LOOK IS THE PICTURE'S, not their usual costume (write it as their \`look\` and name their \`label\` by it): ${c.describe}. What they can do, by how it looks (write only the looks, never these names): ${canonText(c.canon)}`
     : c.fan
     ? `- id ${c.id}: a FAMOUS character (for you only, never written anywhere: ${c.fan}). Give them a one-line plain look. What they can do, by how it looks (write only the looks, never these names): ${canonText(c.canon)}`
-    : `- id ${c.id}: an ORIGINAL character (their name, for you only, never written: ${c.name}). Their look: ${c.describe}.${c.personality ? ` How they act: ${c.personality}.` : ""}`);
+    : `- id ${c.id}: an ORIGINAL character (their name, for you only, never written: ${c.name}). Their look: ${c.describe}.${c.personality ? ` How they act: ${c.personality}.` : ""}${c.person ? " They are drawn from a REAL PERSON's photo, and the person wants to know them on sight: write this look as their `look`, word for word in substance (add no garment, colour or mark, change none), open the film on them with their face clearly in view, and come back to their face in close-up at every turn of the story." : ""}`);
   return [o.series ? `The world of the show: ${o.series}` : null,
     o.look && !o.reference ? screenplayLook(o.look) : null,
     who.length ? `The characters (use exactly these ids):\n${who.join("\n")}${o.only ? `\nThe person chose ${who.length === 1 ? "this character" : `these ${who.length} characters`} for the film: they are its ONLY characters${who.length > 1 ? ", and every one of them appears" : ""}. Add no other character (no extras) unless what the person wants asks for one (a crowd, a stranger, a villain they describe).` : ""}` : "No characters are given: invent the ones the film needs as extras (x1, x2...), each with full design notes.",

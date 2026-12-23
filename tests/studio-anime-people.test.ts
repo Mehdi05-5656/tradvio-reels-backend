@@ -1,0 +1,159 @@
+// The person's own things in SEKAI (owner, Dec 22 2026): a photo drawn as an anime character, a character in the voice
+// of a clip, and the Clone8 watermark for 20 % less. Nothing here calls a real engine.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { peopleOpen, watermarkedCredits, watermarkedFloor } from "../src/studio-anime-people.js";
+import { bestDrawing, forgetPhotos, photoDrawPrompt, photoNotes, photoPrices, photoUsd, quotePhotoCharacter, readPhoto } from "../src/studio-anime-photo.js";
+import { addOwnVoice, dropOwnVoice, forgetOwnVoices, measureVoice, voiceNotes } from "../src/studio-anime-own-voice.js";
+import { addDrawnMember, forgetBibleColumn, quoteCast, readShow, runCastJob, viewShow } from "../src/studio-cartoon.js";
+import { forgetEpisodes, writeEpisode } from "../src/studio-anime-episode.js";
+import { filmInput, quoteAnimeEpisode } from "../src/studio-anime-order.js";
+import { waitingPhotos, dismissPhoto } from "../src/studio-anime-photo.js";
+import { screenplayCredits } from "../src/studio-anime.js";
+import { underFloor } from "../src/margin-watch.js";
+import { PLANS } from "../src/studio.js";
+import { creditValueFloor, creditsForCost } from "../src/studio-pricing.js";
+
+const SHOW = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", EP = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", JOB = "dddddddd-dddd-4ddd-8ddd-dddddddddddd", PIC = "11111111-1111-4111-8111-111111111111";
+const ENV = { STUDIO_ANIME_ENABLED: "true", STUDIO_ANIME_OPEN: "true", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a", FAL_KEY: "f" }, OPEN = { ...ENV, STUDIO_ANIME_PHOTO: "open", STUDIO_ANIME_OWN_VOICE: "open", STUDIO_ANIME_WATERMARK: "open" };
+const FLOOR = creditValueFloor(PLANS);
+const oneoff = (cast: any[] = []): any => ({ id: SHOW, user_id: "u1", name: "One-off films", look: "anime", studio: "anime", state: "live", created_at: "x", updated_at: "x", cast, bible: { oneoff: true, logline: "", world: "", rules: [], characters: [], anime: { genre: "shonen_action", idea: "", arc: [], places: [], proposed: [] } } });
+const series = (style: any): any => ({ ...oneoff(), name: "Rooftops", bible: { ...oneoff().bible, oneoff: undefined, anime: { ...oneoff().bible.anime, style } } });
+const get = (o: any, path: string) => path.split(/->>?/).reduce((a, k) => a?.[k], o);
+/** a small in-memory database and file store */
+function db(t: Record<string, any[]>) {
+  const files = new Map<string, Buffer>(), removed: string[] = [], rpc: any[] = [];
+  const from = (name: string) => { let rows = (t[name] ??= []).slice(), patch: any = null; const run = () => { if (patch) for (const r of rows) Object.assign(r, structuredClone(patch)); return structuredClone(rows); };
+    const q: any = { select: () => q, eq: (c: string, v: any) => { rows = rows.filter((r) => get(r, c) === v); return q; }, neq: (c: string, v: any) => { rows = rows.filter((r) => get(r, c) !== v); return q; }, in: (c: string, v: any[]) => { rows = rows.filter((r) => v.includes(get(r, c))); return q; }, not: (c: string) => { rows = rows.filter((r) => get(r, c) != null); return q; }, gt: () => q, order: () => q, limit: () => q,
+      update: (v: any) => { patch = v; return q; }, insert: (v: any) => { const r = { id: EP, ...v }; t[name].push(r); rows = [r]; return q; }, maybeSingle: async () => ({ data: run()[0] ?? null, error: null }), single: async () => ({ data: run()[0] ?? null, error: null }), then: (a: any, b: any) => Promise.resolve({ data: run(), error: null }).then(a, b) }; return q; };
+  const bucket = (b: string) => ({ upload: async (k: string, v: any) => { files.set(`${b}:${k}`, Buffer.from(v)); return { error: null }; }, download: async (k: string) => ({ data: new Blob([new Uint8Array(files.get(`${b}:${k}`) ?? Buffer.from(k))]), error: null }), createSignedUrl: async (k: string) => ({ data: { signedUrl: `https://s/${b}/${k}` }, error: null }), createSignedUrls: async (ks: string[]) => ({ data: ks.map((k) => ({ path: k, signedUrl: `https://s/${b}/${k}` })), error: null }), remove: async (ks: string[]) => { removed.push(...ks); return { error: null }; } });
+  return { sb: { from, storage: { from: bucket }, rpc: async (n: string, a: any) => { rpc.push([n, a]); return { data: true, error: null }; } } as any, t, files, removed, rpc };
+}
+const asset = (o: any = {}) => ({ id: PIC, user_id: "u1", kind: "image", status: "ready", object_key: "u1/me.jpg", bytes: 1000, name: "me.jpg", probe: { width: 900 }, ...o });
+const READ = { ok: true, reason: "", photo: true, people: 1, main: "", face: "clear", filter: false, legs: false, covered: true, looks: "a man in his twenties, light skin, dark wavy hair under a black cap worn backwards, stubble, olive sweatshirt with long sleeves" };
+const GOOD = { one_figure: true, full_body: true, clean: true, dressed: true, blank: true, same_face: true, same_hair: true, same_clothes: true, fault: "", looks: "a man in his twenties, dark wavy hair, black cap backwards, olive sweatshirt, dark trousers, grey shoes" };
+/** Claude (reads and checks, in order) and the drawing engine */
+function engines(answers: any[], o: { nsfw?: (prompt: string) => boolean } = {}) {
+  const asks: any[] = [], draws: any[] = [];
+  const fetch: any = async (url: string, init: any = {}) => { const u = String(url);
+    if (u.includes("api.anthropic.com")) { const b = JSON.parse(init.body); asks.push(b); const a = answers.length > 1 ? answers.shift() : answers[0]; return new Response(JSON.stringify({ model: b.model, content: [{ type: "text", text: JSON.stringify(a) }], usage: {} }), { status: 200 }); }
+    if (init.method === "POST" && u.includes("queue.fal.run")) { const b = JSON.parse(init.body), n = draws.push(b) - 1; return new Response(JSON.stringify({ request_id: `r${n}`, status_url: `https://queue.fal.run/x/requests/r${n}/status`, response_url: `https://queue.fal.run/x/requests/r${n}` }), { status: 200 }); }
+    if (u.endsWith("/status")) return new Response(JSON.stringify({ status: "COMPLETED" }), { status: 200 });
+    const m = /requests\/r(\d+)$/.exec(u); if (m) return o.nsfw?.(draws[Number(m[1])].prompt) ? new Response(JSON.stringify({ detail: "content policy" }), { status: 422 }) : new Response(JSON.stringify({ images: [{ url: `https://cdn/d${m[1]}.jpg` }] }), { status: 200 });
+    return new Response(Buffer.from("picture"), { status: 200 }); };
+  return { fetch, asks, draws };
+}
+const deps = (fetch: any, env: any = OPEN) => ({ env, fetch, log: () => undefined, sleep: async () => undefined, small: async (b: Buffer) => b });
+const job = (q: any, o: any = {}) => ({ id: JOB, user_id: "u1", tool: "instrument", status: "running", lease_token: "L", options: q.options, credits_reserved: q.credits, progress: null, attempts: 1, created_at: "2026-12-23T00:00:00Z", ...o });
+const hooks = () => { const fails: any[] = [], kept: any[] = []; return { fails, kept, h: { renew: async (p: any) => { kept.push(structuredClone(p)); }, fail: async (code: string, retry: boolean) => { fails.push([code, retry]); return `failed:${code}`; } } }; };
+
+test("who has it: admins until its switch says open; off means nobody", () => {
+  assert.equal(peopleOpen("photo", {}, false), false); assert.equal(peopleOpen("photo", {}, true), true); assert.equal(peopleOpen("photo", { STUDIO_ANIME_PHOTO: "open" }, false), true);
+  assert.equal(peopleOpen("watermark", { STUDIO_ANIME_WATERMARK: "off" }, true), false); assert.equal(peopleOpen("own_voice", { STUDIO_ANIME_PHOTO: "open" }, false), false, "each has its own switch");
+});
+
+test("the watermark: 20% fewer credits on a film, said in the summary and sent to the worker; not on when not open, not asked, or only truthy; the margin watch holds it to its own floor", async () => {
+  assert.deepEqual([497, 100, 5, 1].map(watermarkedCredits), [398, 80, 4, 1]); assert.equal(Number(watermarkedFloor(0.5).toFixed(3)), 0.375);
+  const outline = { title: "T", scenes: [], seconds: 30, screenplay: { v: 1, cast: [{ id: "m1", label: "the man", look: "x" }], beats: [] } };
+  const t = { studio_shows: [oneoff([{ id: "m1", name: "Mark", describe: "a man", asset_id: PIC, drawn: true, added_at: "x" }])], studio_assets: [asset()], studio_jobs: [], studio_episodes: [{ id: EP, user_id: "u1", show_id: SHOW, number: 1, title: "T", mode: "acted", tier: "standard", minutes: null, seconds: 30, kind: "short", aspect: "16:9", language: "en", state: "outline", outline }] };
+  const ask = (raw: any, env: any = OPEN, admin = false) => { forgetBibleColumn(); return quoteAnimeEpisode(db(structuredClone(t)).sb, "u1", { show_id: SHOW, episode_id: EP, ...raw }, PLANS, { admin, env, plan: "creator" as any }); };
+  const full = screenplayCredits("standard", 30, FLOOR), plain = await ask({}), marked: any = await ask({ watermark: true });
+  assert.equal(plain.credits, full); assert.equal((plain.options.anime_episode as any).watermark, undefined); assert.doesNotMatch(plain.summary, /watermark/);
+  assert.equal(marked.credits, watermarkedCredits(full)); assert.equal(marked.options.anime_episode.watermark, true); assert.match(marked.summary, /with the Clone8 watermark, 20% less/); assert.equal(marked.options.usd, plain.options.usd, "our cost is the same");
+  assert.equal((await ask({ watermark: "true" })).credits, full); assert.equal((await ask({ watermark: true }, ENV)).credits, full, "not open: the full price, and no mark");
+  assert.equal((await ask({ watermark: true }, ENV, true)).credits, watermarkedCredits(full), "an admin");
+  const run = (watermark: boolean, usd: number) => underFloor([{ id: "j", tool: "kage_motion", options: { anime_episode: { watermark } }, credits_charged: 100 }], [{ job_id: "j", provider: "fal", usd }], 0.5, 0.01);
+  assert.equal(run(false, 0.6).length, 1); assert.equal(run(true, 0.6).length, 0); assert.equal(run(true, 0.7).length, 1);
+});
+
+test("a photo is read once: what will not work is said, never blocks; a child, nudity or nobody in it is refused, and stays refused", async () => {
+  forgetPhotos();
+  const { sb, t } = db({ studio_assets: [asset()] }), e = engines([{ ...READ, people: 2, main: "the man on the left", face: "covered", filter: true }]);
+  const r = await readPhoto(sb, deps(e.fetch), "u1", PIC); assert.equal(r.key, "u1/me.jpg"); await readPhoto(sb, deps(e.fetch), "u1", PIC); assert.equal(e.asks.length, 1, "kept on the upload"); assert.equal(t.studio_assets[0].probe.width, 900);
+  const notes = photoNotes(r); assert.equal(notes.length, 4); assert.match(notes[0], /2 people in it\. We draw the man on the left/); assert.match(notes[1], /Part of the face is hidden/); assert.match(notes[3], /plain trousers and shoes/);
+  assert.deepEqual(photoNotes({ ...r, people: 1, face: "clear", filter: false, legs: true }), []); assert.match(photoNotes({ ...r, photo: false })[0], /looks like a drawing already/);
+  assert.match(e.asks[0].system, /Never say who a real person is/); assert.match(e.asks[0].system, /looks under 18/);
+  const no = db({ studio_assets: [asset()] }), n = engines([{ ...READ, ok: false, reason: "This photo is of a child. Use a photo of an adult." }]);
+  for (let i = 0; i < 2; i++) await assert.rejects(readPhoto(no.sb, deps(n.fetch), "u1", PIC), /photo is of a child/); assert.equal(n.asks.length, 1);
+  await assert.rejects(readPhoto(db({ studio_assets: [asset({ user_id: "someone" })] }).sb, deps(n.fetch), "u1", PIC), /no longer in your library/, "only the person's own files");
+});
+
+test("the price of a photo character: per look, at the 50% floor; the tick, a name and a look are needed; a show is drawn in its own look", async () => {
+  forgetBibleColumn(); forgetPhotos();
+  assert.deepEqual(photoPrices(FLOOR), [1, 2, 3].map((n) => creditsForCost(photoUsd(n), FLOOR))); assert.ok(photoPrices(FLOOR)[0] * FLOOR >= photoUsd(1) * 2 - 0.02);
+  const { sb } = db({ studio_shows: [oneoff()], studio_assets: [asset()] }), e = engines([READ]), o = { admin: false, env: OPEN as any, deps: deps(e.fetch) as any };
+  const raw = (x: any = {}) => ({ studio: "anime", show_id: SHOW, name: "Mark", photo: { asset_id: PIC, looks: ["sakuga", "hero"], consent: true, ...x } });
+  await assert.rejects(quoteCast(sb, "u1", raw({ consent: false }), PLANS, o), /Tick that this is you/); await assert.rejects(quoteCast(sb, "u1", raw({ looks: [] }), PLANS, o), /at least one look/); await assert.rejects(quoteCast(sb, "u1", raw({ looks: ["sakuga", "hero", "ronin", "dark"] }), PLANS, o), /up to 3 looks/); await assert.rejects(quoteCast(sb, "u1", raw({ looks: ["nope"] }), PLANS, o), /not one of ours/);
+  assert.equal(e.asks.length, 0, "refused before anything is asked"); await assert.rejects(quoteCast(sb, "u1", raw(), PLANS, { ...o, env: ENV as any }), /opens soon/);
+  const q: any = await quoteCast(sb, "u1", raw(), PLANS, o); assert.equal(q.credits, photoPrices(FLOOR)[1]); assert.deepEqual(q.options.cartoon_cast.photo.looks.map((l: any) => l.id), ["sakuga", "hero"]); assert.equal(q.options.cartoon_cast.photo.key, "u1/me.jpg"); assert.match(q.options.cartoon_cast.photo.consent_at, /^20/);
+  forgetBibleColumn(); const own = db({ studio_shows: [series({ id: "own", jp: "", name: "Your own look", bible: "b", sheet: "Character sheet in soft pencil", frame: "f", refs: [{ id: "r", key: "u1/ref.png", kind: "image" }] })], studio_assets: [asset()] });
+  const s: any = await quotePhotoCharacter(own.sb, "u1", raw({ looks: ["hero"] }), PLANS, o); assert.deepEqual([s.credits, s.options.cartoon_cast.photo.looks[0].id, s.options.cartoon_cast.photo.looks[0].ref_key], [photoPrices(FLOOR)[0], "own", "u1/ref.png"]);
+});
+
+test("the drawing is asked for dressed, blank and whole; the better of two is kept, and one that is not dressed is never shown", () => {
+  const p = photoDrawPrompt("Character sheet in X.", { ...READ, people: 1 } as any); assert.match(p, /plain long trousers down to the ankles[^\n]*Never bare legs/); assert.match(p, /blank cloth/); assert.match(p, /sleeve length/); assert.doesNotMatch(p, /LAST/);
+  assert.match(photoDrawPrompt("s", { ...READ, covered: false } as any), /plain crew-neck T-shirt[\s\S]*Never bare legs/); assert.match(photoDrawPrompt("s", READ as any, { styleRef: true, fix: "the legs are bare" }), /LAST image shows that drawing style[\s\S]*THE LAST DRAWING WAS WRONG: the legs are bare/);
+  const d = (key: string, ...wrong: string[]) => ({ key, wrong, fault: "", looks: "" });
+  assert.equal(bestDrawing([d("a", "same_hair"), d("b")])!.key, "b"); assert.equal(bestDrawing([d("a", "same_hair"), d("b", "dressed")])!.key, "a"); assert.equal(bestDrawing([d("a", "dressed"), d("b", "clean")]), null); assert.equal(bestDrawing([]), null);
+});
+
+test("the job: a faulty look is drawn again with the fault named; the person taps one, it joins with its look; the rest stay to pick from until put away", async () => {
+  forgetBibleColumn(); forgetPhotos();
+  const x = db({ studio_shows: [oneoff()], studio_assets: [asset()], studio_jobs: [] }), e = engines([READ]), o = { admin: false, env: OPEN as any, deps: deps(e.fetch) as any };
+  const q: any = await quoteCast(x.sb, "u1", { studio: "anime", show_id: SHOW, name: "Mark", photo: { asset_id: PIC, looks: ["sakuga", "hero"], consent: true } }, PLANS, o);
+  const run = engines([{ ...GOOD, dressed: false, fault: "The legs are bare: draw long trousers" }, { ...GOOD, dressed: false, fault: "The legs are bare: draw long trousers" }, GOOD]), k = hooks(), j = job(q);
+  assert.equal(await runCastJob(x.sb, deps(run.fetch) as any, j, k.h), "done", JSON.stringify(k.fails)); assert.equal(run.draws.length, 4); assert.match(run.draws[2].prompt, /THE LAST DRAWING WAS WRONG: The legs are bare/); assert.equal(run.draws[0].aspect_ratio, "2:3");
+  const done = x.rpc.find(([n]) => n === "studio_complete")![1]; assert.equal(done.p_credits_charged, q.credits); assert.deepEqual(done.p_outputs.map((y: any) => [y.photo_look.id, y.key]), [["sakuga", `u1/${JOB}/photo/sakuga-2.jpg`], ["hero", `u1/${JOB}/photo/hero-2.jpg`]]);
+  assert.equal(x.t.studio_shows[0].cast.length, 0, "several looks wait for the tap");
+  const finished = { ...j, status: "done", outputs: done.p_outputs.map((y: any) => ({ ...y, asset_id: "99999999-9999-4999-8999-99999999999" + y.index })) }; x.t.studio_jobs.push(structuredClone(finished));
+  const show = await readShow(x.sb, "u1", SHOW, "anime"), wait = await waitingPhotos(x.sb, "u1", show); assert.deepEqual(wait.map((w) => [w.job_id, w.name, w.looks.length]), [[JOB, "Mark", 2]]);
+  await assert.rejects(addDrawnMember(x.sb, "u1", show, finished, {}), /Tap the drawing/); await assert.rejects(addDrawnMember(x.sb, "u1", show, finished, { look: "ronin" }), /could not be found/);
+  const got = await addDrawnMember(x.sb, "u1", show, finished, { look: "hero" }), m = got.cast[0]; assert.deepEqual([m.photo, m.describe, m.drawn], [{ asset_id: PIC, look: "hero" }, GOOD.looks, true]);
+  assert.equal((await addDrawnMember(x.sb, "u1", got, finished, { look: "hero" })).cast.length, 1, "tapped twice: once"); assert.equal((await waitingPhotos(x.sb, "u1", got)).length, 0);
+  await dismissPhoto(x.sb, "u1", SHOW, JOB); assert.equal((await waitingPhotos(x.sb, "u1", show)).length, 0);
+});
+
+test("the job: a look that never comes out dressed is left out and not charged; none at all fails with the credits back; a restart does not pay twice", async () => {
+  const setup = async (looks: string[]) => { forgetBibleColumn(); forgetPhotos(); const x = db({ studio_shows: [oneoff()], studio_assets: [asset()], studio_jobs: [] }); const q: any = await quoteCast(x.sb, "u1", { studio: "anime", show_id: SHOW, name: "Mark", photo: { asset_id: PIC, looks, consent: true } }, PLANS, { admin: false, env: OPEN as any, deps: deps(engines([READ]).fetch) as any }); return { x, q }; };
+  { const { x, q } = await setup(["sakuga", "hero"]), run = engines([GOOD], { nsfw: (p) => /Western superhero/.test(p) }), k = hooks(); assert.equal(await runCastJob(x.sb, deps(run.fetch) as any, job(q), k.h), "done"); const c = x.rpc.find(([n]) => n === "studio_complete")![1]; assert.equal(c.p_outputs.length, 1); assert.equal(c.p_credits_charged, Math.ceil(q.credits * photoUsd(1) / photoUsd(2))); assert.ok(c.p_credits_charged < q.credits); }
+  { const { x, q } = await setup(["hero"]), run = engines([{ ...GOOD, dressed: false, fault: "bare legs" }]), k = hooks(); assert.equal(await runCastJob(x.sb, deps(run.fetch) as any, job(q), k.h), "failed:photo_not_drawn"); assert.deepEqual(k.fails, [["photo_not_drawn", false]]); assert.equal(run.draws.length, 2); assert.equal(x.rpc.length, 0); }
+  { const { x, q } = await setup(["hero"]), run = engines([GOOD], { nsfw: () => true }), k = hooks(); assert.equal(await runCastJob(x.sb, deps(run.fetch) as any, job(q), k.h), "failed:photo_engine_refused"); }
+  { const { x, q } = await setup(["sakuga", "hero"]), run = engines([GOOD]), k = hooks(), had = (l: string) => ({ draws: [{ key: `k-${l}`, wrong: [], fault: "", looks: "l" }] }); assert.equal(await runCastJob(x.sb, deps(run.fetch) as any, job(q, { progress: { photo: { sakuga: had("s"), hero: had("h") } } }), k.h), "done"); assert.equal(run.draws.length, 0); }
+});
+
+test("a one-off film with someone from a photo: made in the look they were drawn in and priced with it; their look kept word for word; the worker is told; a clip's look wins", async () => {
+  forgetEpisodes(); forgetBibleColumn();
+  const m = { id: "m1", name: "Mark", describe: GOOD.looks, asset_id: PIC, drawn: true, added_at: "x", photo: { asset_id: PIC, look: "watercolor" }, own_voice: { key: "u1/v.mp3", sample_key: null, seconds: 12, describe: "a low warm young man's voice", sex: "male", notes: [], permission_at: "x", made_at: "x" } };
+  const x = db({ studio_shows: [oneoff([m])], studio_assets: [asset()], studio_episodes: [], studio_jobs: [] }), calls: any[] = [];
+  const sp = { title: "Roof", logline: "l", plot: { setup: "a", development: "b", turn: "c", payoff: "d" }, premise: "a young man on a roof", world: "a roof at dusk", cast: [{ id: "m1", label: "the man in the cap", look: "a man in a red coat" }], beats: Array.from({ length: 10 }, (_v, i) => ({ from: i * 3, to: i * 3 + 3, camera: "close-up", what: "the man in the cap looks up", sound: "wind", hit: false, line: i === 1 ? { who: "m1", text: "You came back.", how: "quiet" } : null })) };
+  const fetch: any = async (_u: string, init: any) => { calls.push(JSON.parse(init.body)); return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(sp) } }], usage: { cost: 0.05 } }), { status: 200 }); };
+  const ep: any = await writeEpisode(x.sb, { env: OPEN, fetch, log: () => undefined } as any, "u1", oneoff([m]), "starter", { kind: "short", aspect: "16:9", seconds: 30, note: "he waits on a roof", cast_ids: ["m1"] }, FLOOR);
+  assert.equal(ep.outline.look_id, "watercolor"); assert.match(ep.outline.screenplay.art, /painterly watercolor animation/); assert.equal(ep.credits_quoted, screenplayCredits("standard", 30, FLOOR, true)); assert.equal(ep.outline.screenplay.cast[0].look, GOOD.looks); assert.match(JSON.stringify(calls[0].messages), /drawn from a REAL PERSON's photo/);
+  const input: any = await filmInput(x.sb, "u1", oneoff([m]), ep); assert.equal(input.style_id, "watercolor"); assert.equal(input.style_ref_urls.length, 4); assert.equal(input.cast[0].person, true); assert.equal(input.cast[0].own_voice_key, "u1/v.mp3"); assert.equal(input.screenplay.cast[0].voice, "a low warm young man's voice");
+  const silent: any = await filmInput(x.sb, "u1", oneoff([m]), { ...ep, mode: "action" }); assert.equal(silent.cast[0].own_voice_key, undefined, "a film without words has no voice to copy");
+  const free: any = await filmInput(x.sb, "u1", oneoff([{ ...m, photo: null, own_voice: null }]), { ...ep, outline: { ...ep.outline, look_id: undefined } }); assert.equal(free.style_id, undefined); assert.equal(free.cast[0].person, undefined); assert.equal(free.screenplay.cast[0].voice, undefined);
+});
+
+const HZ = 24000, talk = (s: number, o: { noise?: number; gap?: number; level?: number } = {}) => { const d = new Float32Array(Math.round(s * HZ)); for (let i = 0; i < d.length; i++) { const t = i / HZ, on = (t % 1) < (1 - (o.gap ?? 0.25)); d[i] = Math.max(-1, Math.min(1, (on ? (o.level ?? 0.3) * Math.sin(2 * Math.PI * 180 * t) : 0) + (o.noise ?? 0.001) * Math.sin(i * 7.3))); } return d; };
+test("a clip measured: how much talking, long gaps closed up, noise, distortion; said, never blocking", () => {
+  const h = measureVoice(talk(20)); assert.ok(h.talk > 13 && h.talk < 17, String(h.talk)); assert.ok(h.clear_db > 30); assert.equal(h.clipped, 0); assert.ok(h.kept.length / HZ <= 20.01);
+  const gaps = new Float32Array(20 * HZ); gaps.set(talk(3), 0); gaps.set(talk(3), 14 * HZ); const g = measureVoice(gaps); assert.ok(g.kept.length / HZ < 8, `long gaps closed: ${g.kept.length / HZ}`); assert.ok(measureVoice(talk(45)).kept.length <= 30 * HZ);
+  assert.ok(measureVoice(new Float32Array(5 * HZ)).talk < 0.1, "silence is no talking"); assert.equal(measureVoice(new Float32Array(0)).talk, 0);
+  const l: any = { talking: true, child: false, speakers: 1, music: false, noise: "none", echo: false, sex: "male", accent: "", voice: "v" };
+  assert.deepEqual(voiceNotes(h, l), []); assert.match(voiceNotes(measureVoice(talk(5)), l)[0], /^Only \d seconds of talking/); assert.equal(voiceNotes(h, { ...l, speakers: 2, music: true, noise: "loud", echo: true }).length, 4); assert.match(voiceNotes(measureVoice(talk(20, { level: 1.6 })), l).join(), /distorted/); assert.match(voiceNotes(measureVoice(talk(20, { noise: 0.12 })), null).join(), /a lot of noise/);
+});
+
+test("a clip becomes a character's voice: the tick is needed, a named character keeps the engine's, a child or nobody talking is refused; a line to hear; a new one or none deletes the old clip", async () => {
+  forgetBibleColumn(); forgetOwnVoices();
+  const cast = [{ id: "m1", name: "Mark", describe: "a man", asset_id: PIC, drawn: true, added_at: "x" }, { id: "m2", name: "Naruto", describe: "x", asset_id: "a2", drawn: true, fan: "Naruto", added_at: "x" }];
+  const x = db({ studio_shows: [oneoff(cast)] }), e = engines([{}]), L: any = { talking: true, child: false, speakers: 1, music: true, noise: "none", echo: false, sex: "male", accent: "Australian", voice: "A man in his twenties, warm, mid-low pitch, Australian accent, slightly raspy texture, easy pace, friendly energy, words that trail off at the end of nearly every sentence he says to you" };
+  const spoken: any[] = [], d: any = { ...deps(async (u: string, i: any) => (/requests\/r\d+$/.test(u) ? new Response(JSON.stringify({ audio: { url: "https://cdn/v.wav" } }), { status: 200 }) : e.fetch(u, i))), decode: async () => talk(14), encode: async (p: Float32Array) => Buffer.from(`mp3 ${p.length}`), toMp3: async (b: Buffer) => b, listen: async () => L, speak: async (t: string, l: any) => { spoken.push([t, l.accent]); return Buffer.from("line"); } };
+  const add = async (id: string, o: any = {}, dd = d) => addOwnVoice(x.sb, dd, "u1", await readShow(x.sb, "u1", SHOW, "anime"), id, { audio: Buffer.from("snd"), permission: true, ...o });
+  await assert.rejects(add("m1", { permission: false }), /Tick that this is your voice/); await assert.rejects(add("m2"), /Naruto keeps the voice the video engine gives/); await assert.rejects(add("m1", { audio: Buffer.alloc(0) }), /No sound arrived/); await assert.rejects(add("m1", {}, { ...d, listen: async () => ({ ...L, child: true }) }), /sounds like a child/); await assert.rejects(add("m1", {}, { ...d, listen: async () => ({ ...L, talking: false }) }), /could not hear anyone/); await assert.rejects(add("m1", {}, { ...d, decode: async () => new Float32Array(10 * HZ) }), /less than 3 seconds/); await assert.rejects(add("m1", {}, { ...d, decode: async () => { throw new Error("x"); } }), /no sound we can read/);
+  assert.equal(x.files.size, 0, "nothing is kept of a clip that was refused");
+  const v = (await add("m1")).cast[0].own_voice!; assert.ok(v.describe.length <= 190 && /Australian accent/.test(v.describe) && !/\s$/.test(v.describe)); assert.deepEqual([v.sex, v.seconds > 8, v.notes.length], ["male", true, 1]); assert.match(v.sample_key!, /-sample\.mp3$/); assert.equal(spoken[0][1], "Australian"); assert.deepEqual(Object.keys(e.draws[0]).sort(), ["source_audio_url", "target_voice_audio_url"]);
+  const seen: any = await viewShow(x.sb, await readShow(x.sb, "u1", SHOW, "anime"), []); assert.match(seen.cast[0].own_voice.sample, /^https:/); assert.equal(seen.cast[0].own_voice.key, undefined); assert.equal(seen.cast[1].own_voice, null);
+  // a sample that cannot be made never loses the voice
+  const w = (await add("m1", {}, { ...d, speak: async () => { throw new Error("down"); } })).cast[0].own_voice!; assert.equal(w.sample_key, null); assert.ok(x.removed.includes(v.key) && x.removed.includes(v.sample_key!), "the clip before it is deleted");
+  assert.equal((await dropOwnVoice(x.sb, "u1", await readShow(x.sb, "u1", SHOW, "anime"), "m1")).cast[0].own_voice, undefined); assert.ok(x.removed.includes(w.key));
+});

@@ -5,6 +5,7 @@
 // with its costs by provider; one email per tick lists them all. Clips and Live Clips are watched by clips-watch.ts
 // (same floor, with their own detail). Our own accounts and test re-runs are left out. STUDIO_MARGIN_FLOOR changes the
 // floor (default 0.5); STUDIO_MARGIN_WATCH=off stops it. Never throws.
+import { watermarkedFloor } from "./studio-anime-people.js";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { PLANS } from "./studio.js";
 import { creditValueFloor } from "./studio-pricing.js";
@@ -37,7 +38,8 @@ export function underFloor(jobs: Array<{ id: string; tool: string; options?: any
   for (const j of jobs) {
     const credits = Number(j.credits_charged) || 0, rows = by.get(j.id); if (!(credits > 0) || !rows) continue;
     const cost = Object.values(rows).reduce((a, b) => a + b, 0), revenue = credits * creditUsd, margin = 1 - cost / revenue;
-    if (margin < floor) out.push({ raw: margin, job: j.id, feature: featureOf(j), credits, revenue_usd: Math.round(revenue * 100) / 100, cost_usd: Math.round(cost * 100) / 100, margin: Math.round(margin * 100) / 100,
+    // a watermarked anime film is sold for 20 % less on purpose (owner, Dec 22 2026): held to that price's own floor
+    if (margin < (j.options?.anime_episode?.watermark === true ? watermarkedFloor(floor) : floor)) out.push({ raw: margin, job: j.id, feature: featureOf(j), credits, revenue_usd: Math.round(revenue * 100) / 100, cost_usd: Math.round(cost * 100) / 100, margin: Math.round(margin * 100) / 100,
       by: Object.fromEntries(Object.entries(rows).map(([k, v]) => [k, Math.round(v * 100) / 100]).sort((a, b) => (b[1] as number) - (a[1] as number))) });
   }
   return out.sort((a, b) => a.raw - b.raw).map(({ raw: _r, ...x }) => x);

@@ -17,6 +17,7 @@
 // Off until STUDIO_ANIME_ENABLED; admins only until STUDIO_ANIME_OPEN. NOT yet proven live (Dec 15 2026).
 import { randomUUID } from "node:crypto";
 import type { Express } from "express";
+import { raw as rawBody } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { CAST_ENDPOINT, CARTOON_LIMITS, addDrawnMember, castMax, counted, addOwnMember, episodesOf, makeVoice, memberDescribe, memberName, pickVoice, readShow, showJobs, showName, studioOf, viewShow, writeCast, type Show } from "./studio-cartoon.js";
 import { ANIME_CUSTOM, SCREENPLAY_RATES, ANIME_FORMATS, ANIME_GENRES, ANIME_LANGUAGES, ANIME_MODES, ANIME_RATING, animeRating, animeEnabled, animeEpisodeAllowed, animeGenre, animeOpen, animeStyleRefs, screenplayCredits, shapeAspect, STYLE_REFS_MAX, screenAnimeText, type AnimeGenre, type AnimeMode, type AnimeShape, type AnimeTier } from "./studio-anime.js";
@@ -30,6 +31,9 @@ import { recordCost } from "./studio-costs.js";
 import { CUTOUT_USD, POSE_USD } from "./studio-anime-pose.js";
 import { FAN_CHARACTER_USD, FAN_STORY_RULE, animeFanOn, canonCard, inspiredVersion, knownCharacter } from "./studio-anime-fan.js";
 import { animeScope } from "./studio-anime-scope.js";
+import { peopleOpen, WATERMARK_OFF } from "./studio-anime-people.js";
+import { dismissPhoto, photoLooks, photoNotes, photoPrices, PHOTO_LIMITS, readPhoto, waitingPhotos } from "./studio-anime-photo.js";
+import { addOwnVoice, dropOwnVoice, forgetClip, OWN_VOICE_ASKS, OWN_VOICE_LIMITS, ownVoiceOf } from "./studio-anime-own-voice.js";
 /** A SEKAI character: its sheet and its lobby pose (owner, Dec 19 2026: "8 credits, pose included"). */
 export const ANIME_CHARACTER_USD = CHARACTER_USD + POSE_USD + CUTOUT_USD;
 
@@ -213,10 +217,17 @@ export function animeConfig(plan: PlanId | null, floor: number) {
     episodes: animeEpisodeOptions(plan, floor), shorts: animeShortOptions(floor), languages: ANIME_LANGUAGES, default_language: "en" as const, plan, copy_character_credits: creditsForCost(ANIME_CHARACTER_USD - CHARACTER_USD + 0.15, floor), character_credits: creditsForCost(ANIME_CHARACTER_USD, floor), ...(animeFanOn() ? { fan_character_credits: creditsForCost(FAN_CHARACTER_USD, floor) } : {}),
     limits: { idea_min: ANIME_LIMITS.idea_min, idea_max: ANIME_LIMITS.idea_max, cast_max: CARTOON_LIMITS.cast_max, oneoff_cast_max: CARTOON_LIMITS.oneoff_cast_max, shows_max: CARTOON_LIMITS.shows_max, note_max: 400, script_max: SCREENPLAY_LIMITS.script_max, refs_max: SCREENPLAY_LIMITS.refs_max }, styles: stylesForPage() };
 }
+/** The person's own things, for whoever is asking: null when a thing is not open to them. */
+export function peopleConfig(floor: number, env: Env = process.env) {
+  return { photo: peopleOpen("photo", env) ? { looks: photoLooks(), looks_max: PHOTO_LIMITS.looks_max, credits: photoPrices(floor) } : null,
+    own_voice: peopleOpen("own_voice", env) ? { asks: OWN_VOICE_ASKS, send_s: OWN_VOICE_LIMITS.send_s, good_min_s: OWN_VOICE_LIMITS.good_min_s, good_max_s: OWN_VOICE_LIMITS.good_max_s } : null,
+    watermark: peopleOpen("watermark", env) ? { off: WATERMARK_OFF, every_s: 10 } : null };
+}
 async function viewAnime(sb: SupabaseClient, show: Show) {
-  const [v, films] = await Promise.all([viewShow(sb, show, await showJobs(sb, show.user_id, [show.id])), (await import("./studio-anime-order.js")).filmsOf(sb, show.user_id, show).catch((e: any) => { console.log(`[anime] films not read ${JSON.stringify({ show: show.id, error: String(e?.message ?? e).slice(0, 200) })}`); return []; })]);
+  const [v, films, photo_picks] = await Promise.all([viewShow(sb, show, await showJobs(sb, show.user_id, [show.id])), (await import("./studio-anime-order.js")).filmsOf(sb, show.user_id, show).catch((e: any) => { console.log(`[anime] films not read ${JSON.stringify({ show: show.id, error: String(e?.message ?? e).slice(0, 200) })}`); return []; }),
+    waitingPhotos(sb, show.user_id, show).catch((e: any) => { console.log(`[anime] drawings not read ${JSON.stringify({ show: show.id, error: String(e?.message ?? e).slice(0, 200) })}`); return []; })]);
   const s = seriesOf(show);
-  return { ...v, bible: show.bible ? { logline: show.bible.logline, world: show.bible.world, rules: show.bible.rules, tone: show.bible.tone } : null,
+  return { ...v, photo_picks, bible: show.bible ? { logline: show.bible.logline, world: show.bible.world, rules: show.bible.rules, tone: show.bible.tone } : null,
     style: s?.style ? { id: s.style.id, jp: s.style.jp, name: s.style.name, ...(s.style.id === "own" ? { learned: s.style.frame.replace(/^a frame in exactly this look: /, ""), refs: (s.style.refs ?? []).length } : {}) } : null,
     series: s ? { genre: s.genre, idea: s.idea, arc: s.arc, places: s.places.map(({ set, ...p }: any) => ({ ...p, built: !!set })), proposed: s.proposed.map(({ part: _p, ...p }) => ({ ...p, drawn: show.cast.some((c) => c.name.toLowerCase() === p.name.toLowerCase()) })) } : null,
     films };
@@ -285,7 +296,8 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
       const sb = sbFn(), shows = await live(sb, u);
       // the one-off films (SEKAI v3): made the first time the page is opened; a failure here never hides the shows
       const oneoff = await ensureOneoff(sb, u).then((s) => viewAnime(sb, s), (e: any) => { log(`[anime] one-off not read ${JSON.stringify({ error: String(e?.message ?? e).slice(0, 200) })}`); return null; });
-      res.json({ ...animeConfig(await planOf(sb, u), await floor()), open: animeOpen(env), style_refs: animeStyleRefs(env) ? { max: STYLE_REFS_MAX } : null, shows: await Promise.all(shows.map((s) => viewAnime(sb, fillParts(s)))), oneoff });
+      const fl = await floor();
+      res.json({ ...animeConfig(await planOf(sb, u), fl), people: peopleConfig(fl, env), open: animeOpen(env), style_refs: animeStyleRefs(env) ? { max: STYLE_REFS_MAX } : null, shows: await Promise.all(shows.map((s) => viewAnime(sb, fillParts(s)))), oneoff });
     } catch (e) { fail(res, e, "list"); }
   });
 
@@ -353,7 +365,7 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
       if (req.body?.job_id != null) {
         const j = UUID.test(String(req.body.job_id)) ? await sb.from("studio_jobs").select("id,user_id,tool,status,options,progress,outputs").eq("id", String(req.body.job_id)).eq("user_id", u).maybeSingle() : { data: null, error: null };
         if (j.error) throw j.error;
-        return res.json({ show: await viewAnime(sb, await saveParts(sb, await addDrawnMember(sb, u, show, j.data, { env, log }))) });
+        return res.json({ show: await viewAnime(sb, await saveParts(sb, await addDrawnMember(sb, u, show, j.data, { env, log, ...(typeof req.body?.look === "string" && req.body.look ? { look: req.body.look } : {}) }))) });
       }
       const refused = screenAnimeText(`${words(req.body?.name, 60)} ${words(req.body?.describe, 300)}`); if (refused) throw new ShortsError("anime_refused", refused, 422);
       const fanOn = animeFanOn(env);
@@ -372,8 +384,38 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
     try {
       const sb = sbFn(), show = await readShow(sb, u, req.params.id, "anime");
       if (!show.cast.some((c) => c.id === req.params.member)) throw new ShortsError("cast_unknown", "That character is not in this show", 404);
-      res.json({ show: await viewAnime(sb, await writeCast(sb, show, show.cast.filter((c) => c.id !== req.params.member))) });
+      const voice = ownVoiceOf(show.cast.find((c) => c.id === req.params.member)), saved = await writeCast(sb, show, show.cast.filter((c) => c.id !== req.params.member));
+      if (voice) await forgetClip(sb, u, voice);
+      res.json({ show: await viewAnime(sb, saved) });
     } catch (e) { fail(res, e, "cast out"); }
+  });
+
+  // a photo of a real person, looked at before anything is priced (studio-anime-photo.ts): what will and will not work
+  app.post("/api/studio/anime/photo", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try {
+      if (!peopleOpen("photo", env)) throw new ShortsError("photo_not_open", "Photo to anime opens soon", 404);
+      const { key: _k, ...read } = await readPhoto(sbFn(), d() as any, u, req.body?.asset_id);
+      res.json({ photo: read.photo, notes: photoNotes(read) });
+    } catch (e) { fail(res, e, "photo"); }
+  });
+  app.delete("/api/studio/anime/shows/:id/photo/:job", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try { const sb = sbFn(), show = await readShow(sb, u, req.params.id, "anime"); await dismissPhoto(sb, u, show.id, String(req.params.job)); res.json({ show: await viewAnime(sb, fillParts(show)) }); }
+    catch (e) { fail(res, e, "photo out"); }
+  });
+  // a character's own voice (studio-anime-own-voice.ts): the sound as the body, `?permission=1` for the tick
+  app.post("/api/studio/anime/shows/:id/cast/:member/own-voice", rawBody({ type: () => true, limit: OWN_VOICE_LIMITS.bytes_max }), async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try {
+      if (!peopleOpen("own_voice", env)) throw new ShortsError("own_voice_not_open", "Your own voice for a character opens soon", 404);
+      const sb = sbFn(); res.json({ show: await viewAnime(sb, fillParts(await addOwnVoice(sb, d() as any, u, await readShow(sb, u, req.params.id, "anime"), String(req.params.member), { audio: Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), permission: String(req.query?.permission ?? "") === "1" }))) });
+    } catch (e) { fail(res, e, "own voice"); }
+  });
+  app.delete("/api/studio/anime/shows/:id/cast/:member/own-voice", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try { const sb = sbFn(); res.json({ show: await viewAnime(sb, fillParts(await dropOwnVoice(sb, u, await readShow(sb, u, req.params.id, "anime"), String(req.params.member)))) }); }
+    catch (e) { fail(res, e, "own voice out"); }
   });
 
   app.post("/api/studio/anime/shows/:id/cast/:member/voice", async (req: any, res: any) => {
