@@ -46,7 +46,7 @@ export const TOON_LIMITS = { /** the part of a clip used, in seconds */ min_s: 3
 
 export type ToonPerson = { role: string; looks: string; does: string; face: "clear" | "small" | "covered" | "turned" | "dark"; at: number; box: Box; crop_key: string; /** the cut-out in their library */ asset_id: string; /** more cut-outs of them at other moments (from another side, more of their clothes): all of them are shown to whoever draws them */ view_keys?: string[];
   /** seconds where only this person talks, and that sound; null when there is too little to copy */ talk_s: number; voice_key: string | null; /** how they sound, in words: the voice they get when theirs is not copied */ sounds?: string };
-export type ToonRead = { v: 1; asset_id: string; from: number; to: number; clip_s: number; shape: "16:9" | "9:16"; /** a game or screen with a camera box: only the box is used */ cam: FacecamBox | null; /** the picture inside the blurred or black bands of a reposted clip */ inside: FacecamBox | null; /** where it cuts, in seconds of the part */ cuts: number[];
+export type ToonRead = { v: 1; asset_id: string; from: number; to: number; clip_s: number; shape: "16:9" | "9:16"; /** width over height of the picture that is used (the camera box, or inside the bands) */ ratio?: number; /** a game or screen with a camera box: only the box is used */ cam: FacecamBox | null; /** the picture inside the blurred or black bands of a reposted clip */ inside: FacecamBox | null; /** where it cuts, in seconds of the part */ cuts: number[];
   animated: boolean; story: string; place: string; captions: boolean; words: string; minors: number; people: ToonPerson[]; notes: string[] };
 
 // ---------------------------------------------------------------------------------------------------
@@ -291,7 +291,7 @@ export async function readToonClip(sb: SupabaseClient, d: ToonDeps, u: string, r
       people.push({ role, looks: plain(p.looks, 500), does: plain(p.does, 240), ...(plain(p.sounds, 200) ? { sounds: plain(p.sounds, 200) } : {}), face: FACES.find((f) => f === p.face) ?? "clear", at: best.at, box: best.box, crop_key, asset_id, ...(extra.length ? { view_keys: extra.map((x) => x.out) } : {}), talk_s, voice_key });
     }
     if (!people.length) throw new ShortsError("toon_nobody", "Nobody could be cut out of this clip. Use one where a face can be seen.", 422);
-    const base = { v: 1 as const, asset_id: id, from, to, clip_s: r2(clip_s), shape: (W >= H ? "16:9" : "9:16") as "16:9" | "9:16", cam, inside, cuts, animated: seen.animated === true, story: plain(seen.story, 500), place: plain(seen.place, 300), captions: seen.captions === true, words: plain(turns.map((t) => t.text).join(" "), 1200), minors, people };
+    const base = { v: 1 as const, asset_id: id, from, to, clip_s: r2(clip_s), shape: (W >= H ? "16:9" : "9:16") as "16:9" | "9:16", ratio: r2(((area?.w ?? 1) * W) / Math.max(1, (area?.h ?? 1) * H)), cam, inside, cuts, animated: seen.animated === true, story: plain(seen.story, 500), place: plain(seen.place, 300), captions: seen.captions === true, words: plain(turns.map((t) => t.text).join(" "), 1200), minors, people };
     const read: ToonRead = { ...base, notes: toonNotes(base) };
     // (the row read again: a cut list or a poster may have been written to it while the clip was watched)
     const fresh = await sb.from("studio_assets").select("probe").eq("id", id).eq("user_id", u).maybeSingle();
@@ -322,7 +322,12 @@ const planned = (r: ToonRead) => ({ seconds: r2(r.to - r.from), usd: toonSameUsd
 export const toonPrices = (r: ToonRead, floor: number) => { const p = planned(r), full = creditsForCost(p.usd, floor); return { same: { credits: full, marked: watermarkedCredits(full), seconds: p.seconds },
   /** added to a film's price when the real clip comes first */ lead: creditsForCost(TOON_LEAD.usd, floor), lead_s: Math.min(TOON_LEAD.max_s, p.seconds), /** one person drawn, in one look */ person: photoPrices(floor)[0] }; };
 
-/** `options.toonshift` { kind: "same", asset_id, look, consent, watermark? }: the clip as it was last read. */
+/** The shape it comes out in: what was picked, else wide (owner, Dec 23 2026: "have the user choose vertical/horizontal …
+ *  default to horizontal"). A clip of another shape is shown whole and the place drawn on round it (kage-motion
+ *  worker/toonshift.ts fitIn), so nothing is cut off and the price is the same. */
+export const toonShape = (raw: unknown): "16:9" | "9:16" => (raw === "9:16" ? "9:16" : "16:9");
+
+/** `options.toonshift` { kind: "same", asset_id, look, shape?, consent, watermark? }: the clip as it was last read. */
 export async function quoteToonshift(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env }) {
   const env = o.env ?? process.env;
   if (!animeEnabled(env) || !toonshiftOpen(env, o.admin)) throw new ShortsError("toon_not_open", "Toonshift opens soon", 404);
@@ -338,12 +343,12 @@ export async function quoteToonshift(sb: SupabaseClient, u: string, raw: any, pl
   const busy = await sb.from("studio_jobs").select("id,options").eq("user_id", u).in("status", ["queued", "running"]).eq("options->toonshift->>asset_id", id).limit(5); if (busy.error) throw busy.error;
   if (((busy.data ?? []) as any[]).some((j) => j.options?.toonshift?.look?.id === look.id && j.options?.toonshift?.from === read.from)) throw new ShortsError("toon_making", "This clip is being made in that look already. You can leave the page; it carries on.", 409);
   const floor = creditValueFloor(plans), { seconds, usd } = planned(read), full = creditsForCost(usd, floor), marked = raw?.watermark === true && peopleOpen("watermark", env, o.admin), credits = marked ? watermarkedCredits(full) : full;
-  const box = read.cam ?? read.inside, name = plain(row.probe?.title ?? "", 60);
+  const box = read.cam ?? read.inside, shape = toonShape(raw?.shape), name = plain(row.probe?.title ?? "", 60);
   return { tool: "kage_motion" as const, credits, floor,
-    options: { toonshift: { kind: "same" as const, asset_id: id, clip_key: String(row.object_key), from: read.from, seconds, shape: read.shape, look: { id: look.id, name: look.name, sheet: look.sheet }, box: box ? { x: box.x, y: box.y, w: box.w, h: box.h } : null, bands: !read.cam && !!read.inside,
+    options: { toonshift: { kind: "same" as const, asset_id: id, clip_key: String(row.object_key), from: read.from, seconds, shape, look: { id: look.id, name: look.name, sheet: look.sheet }, box: box ? { x: box.x, y: box.y, w: box.w, h: box.h } : null, bands: !read.cam && !!read.inside,
       people: read.people.map((p) => ({ role: p.role, looks: p.looks })), place: read.place, captions: read.captions, watermark: marked, consent_at: new Date().toISOString() },
       look_title: `${name || "Your clip"} in ${look.name}`, usd, cost_usd: usd, priced_by: "table" as const },
-    summary: `Your clip in ${look.name} · ${Math.round(seconds)} s · 1080p · your own sound${marked ? " · with the Clone8 watermark, 20% less" : ""} · not charged if it cannot be made` };
+    summary: `Your clip in ${look.name} · ${Math.round(seconds)} s · ${shape === "16:9" ? "horizontal" : "vertical"} · 1080p · your own sound${marked ? " · with the Clone8 watermark, 20% less" : ""} · not charged if it cannot be made` };
 }
 
 // ---------------------------------------------------------------------------------------------------
