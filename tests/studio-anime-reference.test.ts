@@ -39,6 +39,8 @@ test("a long clip is read to its end: a read that stops early is asked again; an
   const again = await run({}, [many(100), many(160)]); assert.equal(again.asked(), 2); assert.equal(again.r.shots.length, 160);
   const short = await run({}, [many(100)]); assert.equal(short.asked(), 2); assert.equal(short.r.shots.length, 100, "still short: used, never an error");
   const { scenes: _s, ...old } = { v: 1, kind: "video", seconds: 166, ...many(60) } as any;
+  // (Dec 24 2026: a read from before background people is watched once more, and one with them is kept, "" included)
+  const noCrowd = { ...old, scenes: [{ from: 0, to: 60, place: "p", who: "w", what: "x" }] }; assert.equal((await run({ animeref: noCrowd }, [many(160)])).asked(), 1); assert.equal((await run({ animeref: { ...noCrowd, scenes: [{ ...noCrowd.scenes[0], crowd: "" }] } }, [many(160)])).asked(), 0);
   assert.equal((await run({ animeref: old }, [many(160)])).r.shots.length, 160); assert.equal((await run({ animeref: old }, [null])).r.shots.length, 60);
 });
 

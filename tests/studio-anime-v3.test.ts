@@ -361,6 +361,10 @@ test("craft: too many places, a non-flyer in the sky and a famous character's lo
       b(12, 15, "The green brute hovers in the sky, sustained by momentum, and swings.", { place: "peak", air: ["hulk"] }), b(15, 20, "They crash into the valley.", { place: "valley", hit: true })] };
   const faults = screenplayCraftFaults(hulk, 20);
   assert.ok(!faults.some((f) => /opens on|first blow/.test(f)), "the still opening is fine");
+  // (background people, owner, Dec 24 2026: a clip's packed stands came out empty)
+  assert.match(sys, /BACKGROUND PEOPLE: a place where people would really be HAS them/); assert.ok(sch.properties.places.items.required.includes("crowd"));
+  const stands = (p: any) => screenplayCraftFaults({ ...hulk, places: [{ id: "lake", look: "a frozen lake" }, { id: "sky", look: "open sky" }, { id: "peak", look: "a mountain" }, { id: "valley", ...p }] }, 20).filter((f) => /people watch/.test(f)).length;
+  assert.deepEqual([stands({ look: "the stands, full of spectators" }), stands({ look: "the stands, full of spectators", crowd: "hundreds of fans" }), stands({ look: "an empty stadium, the stands long abandoned" })], [1, 0, 0]);
   assert.ok(faults.some((f) => /uses 4 places \(2 at most for 20 s\)/.test(f)) && faults.some((f) => /changes place 3 times/.test(f)));
   assert.ok(faults.some((f) => /the green brute cannot fly but is off the ground for 10 s \(beats 4 to 6\)/.test(f)) && faults.some((f) => /beat 6: the green brute cannot fly but hovers/.test(f)));
   assert.ok(!faults.some((f) => /silver-suited veteran cannot fly/.test(f)), "a character who flies may stay up");
