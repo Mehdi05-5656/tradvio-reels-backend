@@ -16,13 +16,18 @@ export type DirectorAsk = { system: string; user: string; schema: Record<string,
   /** a show with named characters (studio-anime-fan.ts): Gemini, then Astra, never Claude (Claude replaced Naruto and Goku
    *  with invented characters 6 of 6 times in the R&D of Dec 19 2026; Gemini kept them 4 of 4) */ fan?: boolean };
 
+/** The most Gemini may write in one answer. */
+export const GEMINI_ROOM = 65000;
 /** Astra's request body: the system and the person's part, the answer held to the schema. */
 export function astraBody(a: DirectorAsk, model = ASTRA_MODEL) {
   // Gemini thinks first and its thinking counts against max_tokens (live, Dec 19 2026: a named-character short's
   // storyboard stopped at exactly 8,000 tokens twice and was lost): its answer gets its own room, its thinking a cap,
   // as the worker gives it (kage-motion anime-fan.ts ask)
+  // And twice the answer's room on top (Dec 24 2026: all 7 lost screenplays since Dec 20 had stopped at exactly the old
+  // limit, 20,600 tokens for a minute and 32,260 for the owner's 2:46; it thinks past its cap, and Japanese lines come
+  // with their English). Only what is written is paid for.
   const gemini = model === FAN_DIRECTOR_MODEL;
-  return { model, max_tokens: gemini ? a.max_tokens + 10000 : a.max_tokens, ...(gemini ? { reasoning: { max_tokens: 4000 } } : {}), temperature: 0.7,
+  return { model, max_tokens: gemini ? Math.min(GEMINI_ROOM, a.max_tokens * 2 + 10000) : a.max_tokens, ...(gemini ? { reasoning: { max_tokens: 4000 } } : {}), temperature: 0.7,
     messages: [{ role: "system", content: a.system }, { role: "user", content: a.user }],
     response_format: { type: "json_schema", json_schema: { name: "answer", strict: true, schema: a.schema } } };
 }
@@ -53,7 +58,10 @@ export async function askDirector(d: ShortsDeps, a: DirectorAsk, feature: string
         }
         const out = astraAnswer(body);
         if (out) return out;
-        log(`[anime] director answer lost ${JSON.stringify({ feature, attempt: n, status: r.status })}`);
+        const cut = body?.choices?.[0]?.finish_reason === "length" || Number(body?.usage?.completion_tokens) >= astraBody(a, model).max_tokens;
+        log(`[anime] director answer lost ${JSON.stringify({ feature, attempt: n, status: r.status, ...(cut ? { cut: true } : {}), ...(body ? { finish: body?.choices?.[0]?.finish_reason ?? null, chars: String(body?.choices?.[0]?.message?.content ?? "").length, refused: !!body?.choices?.[0]?.message?.refusal, error: body?.error?.message ? String(body.error.message).slice(0, 120) : undefined } : {}) })}`);
+        // cut off at its limit: the same writer would only be cut off again (two minutes each), so the other one is asked
+        while (cut && a.fan && models[n] === model) n++;
       } catch (e: any) { log(`[anime] director answer lost ${JSON.stringify({ feature, attempt: n, error: String(e?.message ?? e).slice(0, 120) })}`); }
     }
     if (a.fan) throw new ShortsError("anime_director_busy", "The director is busy right now. Try again in a minute; nothing was charged.", 503, true);

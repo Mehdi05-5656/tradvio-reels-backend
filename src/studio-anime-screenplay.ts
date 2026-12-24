@@ -340,7 +340,9 @@ const coloursNamed = (t: string) => { const c = `(?:${COLOURS.join("|")})(?:ish)
  *  shorts into "an original stone-skinned giant"). */
 export function screenplayCraftFaults(sp: Screenplay, seconds: number, given: ScreenplayCastIn[] = []): string[] {
   const out: string[] = [], late: string[] = [];
-  for (const g of given.filter((x) => x.fan)) {
+  // (not a copied one, nor one in the person's own picture: their look is put in for them afterwards, so a script is never
+  // sent back for it; the owner's 2:46 film lost a whole draft to this, Dec 24 2026)
+  for (const g of given.filter((x) => x.fan && !x.copied && !x.own)) {
     const c = sp.cast.find((x) => x.id === g.id); if (!c) continue;
     const said = coloursNamed(g.describe), want = COLOURS.filter((k) => new RegExp(`\\b${k}`, "i").test(said)), text = `${c.label} ${c.look}`;
     const missing = want.filter((k) => !new RegExp(`\\b${k === "gray" ? "gr[ae]y" : k === "grey" ? "gr[ae]y" : k}`, "i").test(text));

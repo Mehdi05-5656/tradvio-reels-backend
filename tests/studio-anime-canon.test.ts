@@ -63,6 +63,16 @@ test("a named-character show: Gemini writes it, then Astra, never Claude", async
   assert.deepEqual(plain, [ASTRA_MODEL], "a show without named characters is unchanged");
 });
 
+test("a script cut off at its limit (the owner's 2:46 film, Dec 24 2026: twice at exactly 32,260 tokens): more room, and the other writer is asked next", async () => {
+  const { astraBody } = await import("../src/studio-anime-director.js"), room = (seconds: number) => (astraBody({ system: "s", user: "u", schema: {}, max_tokens: Math.min(48000, 4000 + seconds * 110) }, FAN_DIRECTOR_MODEL) as any).max_tokens;
+  assert.ok(room(166) >= 50000); assert.ok(room(60) >= 30000); assert.ok(room(600) <= 65000);
+  const asked: string[] = [], logs: string[] = [];
+  const fetch = (async (_u: string, init?: any) => { const b = JSON.parse(init.body); asked.push(b.model);
+    return new Response(JSON.stringify(b.model === ASTRA_MODEL ? { choices: [{ message: { content: "{\"ok\":2}" } }] } : { choices: [{ finish_reason: "length", message: { content: "{\"beats\":[{\"from\":0" } }], usage: { completion_tokens: b.max_tokens } })); }) as any;
+  assert.deepEqual(await askDirector({ env: { FAL_KEY: "f" }, fetch, log: (l: string) => logs.push(l) }, { system: "s", user: "u", schema: {}, max_tokens: 100, fan: true }, "anime_screenplay", "u1"), { ok: 2 });
+  assert.deepEqual(asked, [FAN_DIRECTOR_MODEL, ASTRA_MODEL], "not the same writer again"); assert.ok(logs.some((l) => /"cut":true/.test(l)));
+});
+
 test("the price of a named-character film: Kling as any film, its key frames on Nano Banana Pro, at the 50 % floor", () => {
   assert.equal(ANIME_FAN_RATES.draft, 0.049); assert.equal(ANIME_FAN_RATES.finalize, 0.197); assert.equal(ANIME_FAN_RATES.picture, 0.15);
   const f = 0.01609;
@@ -87,7 +97,7 @@ test("the show's fan wiki: the character's own page first, then its list of tech
 test("live fixes, Dec 19: Gemini gets room past its thinking; a named-character storyboard is quoted at the price the order charges", async () => {
   const { astraBody, FAN_DIRECTOR_MODEL, ASTRA_MODEL } = await import("../src/studio-anime-director.js");
   const g: any = astraBody({ system: "s", user: "u", schema: {}, max_tokens: 8000 }, FAN_DIRECTOR_MODEL), a: any = astraBody({ system: "s", user: "u", schema: {}, max_tokens: 8000 }, ASTRA_MODEL);
-  assert.equal(g.max_tokens, 18000); assert.deepEqual(g.reasoning, { max_tokens: 4000 }); assert.equal(a.max_tokens, 8000); assert.equal(a.reasoning, undefined);
+  assert.equal(g.max_tokens, 26000); assert.deepEqual(g.reasoning, { max_tokens: 4000 }); assert.equal(a.max_tokens, 8000); assert.equal(a.reasoning, undefined);
   const { animeConfig } = await import("../src/studio-anime-show.js");
   const before = process.env.STUDIO_ANIME_FAN_CHARACTERS;
   const { animeScope } = await import("../src/studio-anime-scope.js");

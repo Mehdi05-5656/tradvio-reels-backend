@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { hearClip, keepTalk, keptTalk, talkFrom, talkWords, NO_TALK } from "../src/studio-anime-listen.js";
-import { screenplayNameFaults, screenplayNames, namesToLabels } from "../src/studio-anime-screenplay.js";
+import { screenplayNameFaults, screenplayNames, namesToLabels, screenplayCraftFaults } from "../src/studio-anime-screenplay.js";
 
 const ID = "306e5fb5-422b-4adc-b40e-e032dcec879e";
 const db = (row: any) => { const writes: any[] = []; const q: any = { select: () => q, eq: () => q, maybeSingle: async () => ({ data: row, error: null }), update: (v: any) => { writes.push(v); return q; } };
@@ -51,4 +51,10 @@ test("the last try: a cast name left in the script becomes the label instead of 
   const sp = play("Light Yagami nods. Beside him Android 18 cracks her knuckles while Light smirks in the light."); namesToLabels(sp, [light, a18]);
   assert.equal(sp.beats[0].what, "The grey-suited judge nods. Beside him the blonde fighter cracks her knuckles while the grey-suited judge smirks in the light.");
   assert.deepEqual(screenplayNameFaults(sp, screenplayNames([light, a18])), []);
+});
+
+test("a copied character's colours never send a script back: their look is put in afterwards", () => {
+  const g = { ...light, describe: "Light Yagami, brown hair, a grey suit, a red tie" }, sp = play("He nods."); sp.cast[0].look = "a suit";
+  const about = (x: any) => screenplayCraftFaults(sp, 60, [x]).filter((f) => /leaves out/.test(f)).length;
+  assert.equal(about(g), 1); assert.equal(about({ ...g, copied: true }), 0); assert.equal(about({ ...g, own: true }), 0);
 });
