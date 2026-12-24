@@ -158,6 +158,9 @@ test("a one-off film with someone from a photo: made in the look they were drawn
   const input: any = await filmInput(x.sb, "u1", oneoff([m]), ep); assert.equal(input.style_id, "watercolor"); assert.equal(input.style_ref_urls.length, 4); assert.equal(input.cast[0].person, true); assert.equal(input.cast[0].own_voice_key, "u1/v.mp3"); assert.equal(input.screenplay.cast[0].voice, "a low warm young man's voice");
   const silent: any = await filmInput(x.sb, "u1", oneoff([m]), { ...ep, mode: "action" }); assert.equal(silent.cast[0].own_voice_key, undefined, "a film without words has no voice to copy");
   const free: any = await filmInput(x.sb, "u1", oneoff([{ ...m, photo: null, own_voice: null }]), { ...ep, outline: { ...ep.outline, look_id: undefined } }); assert.equal(free.style_id, undefined); assert.equal(free.cast[0].person, undefined); assert.equal(free.screenplay.cast[0].voice, undefined);
+  // (Dec 24 2026: what a copy keeps of its clip goes to the film server, which shows the engine that place and that moment; no copy, nothing said)
+  assert.equal(free.keeps, undefined); const keeps = async (copy: any) => { const y: any = await filmInput(x.sb, "u1", oneoff([m]), { ...ep, outline: { ...ep.outline, ref_ids: [PIC], copy } }); return [y.keeps, y.copy]; };
+  assert.deepEqual(await keeps({ characters: "same", setting: "same", story: "same" }), [{ place: true, story: true }, true]); assert.deepEqual(await keeps({ characters: "mine", setting: "new", story: "new" }), [{ place: false, story: false }, undefined]);
 });
 
 const HZ = 24000, talk = (s: number, o: { noise?: number; gap?: number; level?: number } = {}) => { const d = new Float32Array(Math.round(s * HZ)); for (let i = 0; i < d.length; i++) { const t = i / HZ, on = (t % 1) < (1 - (o.gap ?? 0.25)); d[i] = Math.max(-1, Math.min(1, (on ? (o.level ?? 0.3) * Math.sin(2 * Math.PI * 180 * t) : 0) + (o.noise ?? 0.001) * Math.sin(i * 7.3))); } return d; };
