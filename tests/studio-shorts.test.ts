@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SHORTS_FORMATS, formatOf, shotRange, LABEL_NOTE } from "../src/shorts-formats.js";
-import { ENGINES, ShortsError, cameraClockStart, cameraOverlayAss, characterPrompt, checkInput, checkPlan, engineRequest, fastOffered, forgetScreens, quickScreen, screenIdea, shortsConfig, shortsCredits, shortsUsd, speechVerdict, verdictOf, videoPrompt, writerMessage } from "../src/studio-shorts.js";
+import { ENGINES, ShortsError, askModel, cameraClockStart, cameraOverlayAss, characterPrompt, checkInput, checkPlan, engineRequest, fastOffered, forgetScreens, quickScreen, screenIdea, shortsConfig, shortsCredits, shortsUsd, speechVerdict, verdictOf, videoPrompt, writerMessage } from "../src/studio-shorts.js";
 import { DramaError } from "../src/studio-drama.js";
 
 // one credit earns $0.0160886 on the cheapest plan (Studio yearly): the floor every price is built on
@@ -162,4 +162,15 @@ test("config for the page: every format with the price of each length, the engin
   assert.equal(c.formats.find((f) => f.id === "security_camera")!.prices[0].with_new_character, null);
   assert.deepEqual([c.engines.standard.name, c.engines.fast.name, c.engines.fast.max_seconds], ["Wan 3.0", "Veo 3.1 Lite", 8]);
   assert.ok(!JSON.stringify(c).includes("recipe") && !JSON.stringify(c).includes("Feature-film quality"));
+});
+
+test("an answer cut off by its own thinking is asked again with more room, and the log says so", async () => {
+  const asked: number[] = [], logs: string[] = [];
+  const says = (stop: string, text: string) => new Response(JSON.stringify({ model: "m", stop_reason: stop, content: [{ type: "thinking", thinking: "" }, { type: "text", text }], usage: { input_tokens: 1, output_tokens: 1 } }), { status: 200 });
+  const run = (answers: Response[], max_tokens: number) => { asked.length = 0; return askModel({ env: { ANTHROPIC_API_KEY: "k" }, sleep: async () => undefined, log: (m: string) => { logs.push(m); }, fetch: (async (_u: any, i: any) => { asked.push(JSON.parse(i.body).max_tokens); return answers.shift()!; }) as any }, { model: "m", max_tokens, messages: [] }, "t", null); };
+  assert.deepEqual(await run([says("max_tokens", '{"ok":tr'), says("end_turn", '{"ok":true}')], 500), { ok: true });
+  assert.deepEqual(asked, [500, 2000]); assert.ok(logs.some((l) => l.includes('"cut off"')));
+  await run([says("max_tokens", ""), says("end_turn", "{}")], 8000); assert.deepEqual(asked, [8000, 16000]);
+  await run([says("max_tokens", ""), says("end_turn", "{}")], 24000); assert.deepEqual(asked, [24000, 24000]);
+  await run([says("end_turn", "not json"), says("end_turn", "{}")], 500); assert.deepEqual(asked, [500, 500]);
 });

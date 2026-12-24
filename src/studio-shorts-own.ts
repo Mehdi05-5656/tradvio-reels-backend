@@ -112,7 +112,7 @@ export async function ownReferences(sb: SupabaseClient, d: OwnDeps, u: string, i
     const content: any[] = [];
     jpgs.forEach((j, i) => content.push({ type: "text", text: `Picture ${i + 1}:${i === 0 && o.fan && o.name ? ` (the person calls this character "${plain(o.name, 40).replace(/["“”]/g, "")}")` : ""}` }, { type: "image", source: { type: "base64", media_type: "image/jpeg", data: j.toString("base64") } }));
     // naming an existing character from a picture goes to the stronger reader (Haiku took Emperor Mark for Omni-Man)
-    const out = await askModel(d, { model: o.fan ? env.STUDIO_ANIME_FAN_PICTURE_MODEL || "claude-sonnet-5-5" : env.STUDIO_SHORTS_SCREEN_MODEL || "claude-haiku-5-5", max_tokens: 500, system: o.fan ? PICTURES_FAN_SYSTEM : PICTURES_SYSTEM,
+    const out = await askModel(d, { model: o.fan ? env.STUDIO_ANIME_FAN_PICTURE_MODEL || "claude-sonnet-5-5" : env.STUDIO_SHORTS_SCREEN_MODEL || "claude-haiku-5-5", /* room for the thinking too, only paid when used: at 500 a picture it had to think about was cut off, twice, and the person got a 503 (Dec 20-23 2026: 21 tries in 7 shows; the same picture took 340 tokens once and 1,015 the next time) */ max_tokens: 3000, system: o.fan ? PICTURES_FAN_SYSTEM : PICTURES_SYSTEM,
       output_config: { format: { type: "json_schema", schema: o.fan ? PICTURES_FAN_SCHEMA : PICTURES_SCHEMA } }, messages: [{ role: "user", content }] }, "shorts_pictures", u);
     const reason = out?.ok === false ? plain(out?.reason, 240) || "One of your pictures cannot be used here. Take it out and try another." : null;
     const shows = rows.map((_, i) => plain((Array.isArray(out?.shows) ? out.shows : [])[i], 80).replace(/["“”]/g, ""));
