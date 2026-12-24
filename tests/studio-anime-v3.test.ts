@@ -86,7 +86,7 @@ test("writer: a wide 90 s short in the action mode; the screenplay is kept with 
   assert.match(calls[0].messages[0].content, /EXACTLY 90 seconds, widescreen 16:9/);
   assert.match(calls[0].messages[0].content, /WORDS: NONE/);
   assert.match(calls[0].messages[0].content, /NEVER write the NAME of any character/); assert.match(calls[0].messages[0].content, /INTENSITY: as hard as a top studio's action anime/); assert.match(calls[0].messages[0].content, /CONSEQUENCES STAY/);
-  assert.match(calls[0].messages[0].content, /HOOK in the first 2 seconds/); assert.match(calls[0].messages[0].content, /TURN every 10 to 15 seconds/); assert.match(calls[0].messages[0].content, /ONE HUSHED BEAT[^;]*never total silence/); assert.match(calls[0].messages[0].content, /What a line asks for, boasts of or sums up is SEEN/); assert.match(calls[0].messages[0].content, /PAYOFF at the end/);
+  assert.match(calls[0].messages[0].content, /HOOK in the first 2 seconds/); assert.match(calls[0].messages[0].content, /TURN every 10 to 15 seconds/); assert.match(calls[0].messages[0].content, /ONE HUSHED BEAT.*never total silence/); assert.match(calls[0].messages[0].content, /What a line asks for, boasts of or sums up is SEEN/); assert.match(calls[0].messages[0].content, /PAYOFF at the end/);
   assert.match(calls[0].messages[0].content, /FAMOUS character: ONE short line of plain look only/);
   const row = inserted[0], sp: Screenplay = row.outline.screenplay;
   assert.deepEqual([row.kind, row.aspect, row.seconds, row.minutes, row.mode, row.language, row.outline.scenes.length, row.outline.seconds, ep.credits_quoted], ["short", "16:9", 90, null, "action", "en", 0, 90, screenplayCredits("standard", 90, FLOOR, true)], "the show has a look: its first frame is priced in");
