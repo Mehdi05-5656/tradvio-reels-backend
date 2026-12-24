@@ -281,7 +281,7 @@ test("one-off films: written on the one-off show's id with the characters picked
   const id = one.cast[0].id;
   const inserted: any[] = [];
   // (the reference already watched: its read is kept on the upload, so nothing is fetched here)
-  const animeref = { v: 1, kind: "video", seconds: 12, story: "the challenger punches the calm one, who does not move, then flicks him through a mesa", world: "a red desert canyon at sunset", style: "crisp modern cel shading, warm sunset rim light, painted canyon backgrounds, bold fire and purple lightning effects",
+  const animeref = { v: 1, kind: "video", scenes: [], seconds: 12, story: "the challenger punches the calm one, who does not move, then flicks him through a mesa", world: "a red desert canyon at sunset", style: "crisp modern cel shading, warm sunset rim light, painted canyon backgrounds, bold fire and purple lightning effects",
     roles: [{ role: "the challenger", does: "punches, fire aura", avoid: "red braid" }, { role: "the calm one", does: "holds a cup, one finger flick", avoid: "pencil in grey hair" }], shots: [{ from: 0, to: 3, camera: "static close-up", what: "the challenger's fist on the calm one's cheek", effects: "smoke", sound: "thud" }, { from: 3, to: 12, camera: "whip-pan", what: "a finger flick sends the challenger through a mesa", effects: "shockwave, debris", sound: "boom" }] };
   const refs = [{ id: R1, object_key: "u1/ref.mp4", status: "ready", kind: "video", probe: { animeref } }];
   const wsb: any = { from: (tb: string) => { if (tb === "studio_assets") { let rows = [...refs]; const q: any = { select: () => q, eq: () => q, in: (_c: string, v: any[]) => { rows = rows.filter((r) => v.includes(r.id)); return q; }, maybeSingle: async () => ({ data: rows[0] ?? null, error: null }), then: (res: any) => res({ data: rows, error: null }) }; return q; }
@@ -342,7 +342,7 @@ test("craft: too many places, a non-flyer in the sky and a famous character's lo
   const sys = SCREENPLAY_WRITER({ seconds: 60, shape: "wide" as any, mode: "action", language: "en", genre: "Shonen action" });
   // (owner, Dec 21 2026: "the beginning starting the way it does as is is fine": no opening rule, no opening check)
   assert.doesNotMatch(sys, /THE OPENING|first blow|starts IN MOTION/);
-  assert.match(sys, /PLACES: [\s\S]*uses 3 places at most and stays in each for at least 8 seconds\. A move to another place is its OWN beat/);
+  assert.match(sys, /PLACES: [\s\S]*uses 3 places at most\.[\s\S]*that move is its OWN beat, the next beat starts in the new place, and the film stays there at least 8 seconds[\s\S]*a HARD CUT to them/);
   assert.match(sys, /WHO CAN FLY: a character whose `flies` is false is never in the air for more than one leap or fall/);
   assert.match(sys, /`places`: the film's places, 3 at most/); assert.match(sys, /`world`: [^\n]*The places themselves go in `places`/);
   assert.match(SCREENPLAY_WRITER({ seconds: 60, shape: "wide" as any, mode: "action", language: "en", genre: "x", follow: true }), /PLACES and WHO CAN FLY still hold: a character who cannot fly does in the air only what a leap can/);
@@ -389,6 +389,29 @@ test("craft: too many places, a non-flyer in the sky and a famous character's lo
   const sp3 = db3.inserted[0].outline.screenplay;
   assert.deepEqual(sp3.places, [{ id: "roof", look: "flat tar rooftops above a harbour" }]); assert.deepEqual(sp3.cast.map((c: any) => c.flies), [false, true]);
   assert.equal(sp3.beats[0].place, "roof"); assert.deepEqual(sp3.beats[0].air, ["m1"], "an unknown id is dropped");
+});
+
+// (owner, Dec 24 2026, his copy: "the other characters randomly appear in different spots when they shouldn't")
+test("who is where: every beat says who is in the picture, a cut to people elsewhere is written as a cut and is no journey, a camera that flies there alone is sent back once", async () => {
+  const { SCREENPLAY_WRITER, screenplaySchema, screenplayCraftFaults, cutsAsCuts, cutTo, maxCuts, editScreenplay } = await import("../src/studio-anime-screenplay.js");
+  const sys = SCREENPLAY_WRITER({ seconds: 60, shape: "wide" as any, mode: "action", language: "en", genre: "x" });
+  assert.match(sys, /WHO IS WHERE: everyone is in ONE place at a time/); assert.match(sys, /`seen` \(the ids of EVERY character in the picture/); assert.match(sys, /ONE FRAMING PER BEAT/);
+  assert.ok((screenplaySchema(false) as any).properties.beats.items.required.includes("seen"));
+  const b = (from: number, to: number, place: string, seen: string[] | undefined, camera: string, what: string): any => ({ from, to, camera, what, sound: "wind", hit: false, place, ...(seen ? { seen } : {}) });
+  const beats = [b(0, 4, "ring", ["a", "b"], "low wide", "The boxer lands a hook. The camera soars up toward the booth."), b(4, 8, "booth", ["j"], "plunges upward into the booth", "The judge smirks."), b(8, 12, "ring", ["a"], "low wide", "The boxer gets up."), b(12, 16, "alley", ["a"], "races alongside", "The boxer crashes through into the alley.")];
+  assert.deepEqual([1, 2, 3].map((i) => cutTo(beats, i)), [true, true, false], "a boxer who travels is no cut");
+  cutsAsCuts(beats);
+  assert.deepEqual(beats.map((x) => x.camera), ["low wide", "hard cut to the booth", "hard cut to the ring, low wide", "races alongside"]); assert.equal(beats[0].what, "The boxer lands a hook.");
+  const sp: any = { v: 1, premise: "p", world: "w", art: "a", sound: "s", cast: [{ id: "a", label: "the boxer", look: "x" }, { id: "b", label: "the tall one", look: "x" }, { id: "j", label: "the judge", look: "x" }], places: [{ id: "ring", look: "a ring" }, { id: "booth", look: "a booth" }, { id: "alley", look: "an alley" }] };
+  const at = (n: number) => Array.from({ length: n }, (_, i) => b(i * 5, i * 5 + 4, i % 2 ? "booth" : "ring", i % 2 ? ["j"] : ["a"], "wide", "They look."));
+  assert.deepEqual(screenplayCraftFaults({ ...sp, beats: at(6) }, 60), [], "five cuts in a minute are fine"); assert.equal(maxCuts(60), 5);
+  assert.ok(screenplayCraftFaults({ ...sp, beats: at(12) }, 60).some((f) => /cuts away to other people and back 11 times \(5 at most/.test(f)));
+  assert.ok(screenplayCraftFaults({ ...sp, beats: [b(0, 4, "ring", ["a"], "wide", "The boxer waits."), b(4, 6, "ring", [], "plunges down", "The camera dives past the lights."), b(6, 10, "booth", ["j"], "wide", "The judge nods.")] }, 60).some((f) => /beat 2 only flies the camera to another place/.test(f)));
+  // orbs that hover near someone are not that someone (his script was written twice for it)
+  const fly = (what: string) => screenplayCraftFaults({ ...sp, cast: [{ ...sp.cast[2], flies: false }], beats: [b(0, 4, "booth", ["j"], "wide", what)] }, 60).filter((f) => /but hovers/.test(f)).length;
+  assert.deepEqual(["The judge points up at the six blue orbs hovering above the railing.", "The judge hovers over the desk.", "The judge calmly floats up.", "The judge waves as banners float past."].map(fly), [0, 1, 1, 0]);
+  const e = editScreenplay({ ...sp, beats }, { beats: [{ i: 1, what: "The judge and the boxer shake hands." }] }, { mode: "action", cast: [] });
+  assert.equal(e.beats[1].seen, undefined, "a changed beat is read from its words again"); assert.deepEqual(e.beats[0].seen, ["a", "b"]);
 });
 
 // (owner, Dec 21 2026: "offer defaults, and a custom length ... calculated properly based on the length, making sure we

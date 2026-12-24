@@ -18,7 +18,7 @@ import { recordCost } from "./studio-costs.js";
 import { ShortsError, type ShortsDeps } from "./studio-shorts.js";
 
 // (the clip is read by ffmpeg from a signed link, never held whole in the web service's memory; a picture is downloaded)
-export const ANIME_REF_LIMITS = { max_seconds: 180, inline_bytes: 16_000_000, video_bytes: 500_000_000, image_bytes: 20_000_000, shots: 60, field: 500, style: 1500 } as const;
+export const ANIME_REF_LIMITS = { max_seconds: 180, inline_bytes: 16_000_000, video_bytes: 500_000_000, image_bytes: 20_000_000, shots: 220, scenes: 24, field: 500, style: 1500 } as const;
 export const ANIME_REF_MODEL = "google/gemini-4-hydrogen";
 const OPENROUTER = "https://fal.run/openrouter/router/openai/v1/chat/completions";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -30,12 +30,15 @@ export type AnimeReference = { v: 1; kind: "video" | "image"; seconds: number | 
   /** one line: what happens in it, by roles */ story: string; world: string;
   /** the drawing style, as a video engine needs it */ style: string;
   /** who is in it, by what they do; `avoid`: their most visible traits, only so OUR designs differ (never drawn) */ roles: Array<{ role: string; does: string; avoid: string }>;
-  shots: AnimeRefShot[] };
+  shots: AnimeRefShot[];
+  /** its plot, scene by scene (Dec 24 2026; a read from before has none) */ scenes?: AnimeRefScene[] };
+export type AnimeRefScene = { from: number; to: number; place: string; who: string; what: string };
 
 const S = { type: "string" } as const, N = { type: "number" } as const;
-export const ANIME_REF_SCHEMA = { type: "object", additionalProperties: false, required: ["story", "world", "style", "roles", "shots"], properties: {
+export const ANIME_REF_SCHEMA = { type: "object", additionalProperties: false, required: ["story", "world", "style", "roles", "scenes", "shots"], properties: {
   story: S, world: S, style: S,
   roles: { type: "array", items: { type: "object", additionalProperties: false, required: ["role", "does", "avoid"], properties: { role: S, does: S, avoid: S } } },
+  scenes: { type: "array", items: { type: "object", additionalProperties: false, required: ["from", "to", "place", "who", "what"], properties: { from: N, to: N, place: S, who: S, what: S } } },
   shots: { type: "array", items: { type: "object", additionalProperties: false, required: ["from", "to", "camera", "what", "effects", "sound"], properties: { from: N, to: N, camera: S, what: S, effects: S, sound: S } } } } } as const;
 
 export const ANIME_REF_READER = (kind: "video" | "image", seconds: number | null) => [
@@ -43,8 +46,10 @@ export const ANIME_REF_READER = (kind: "video" | "image", seconds: number | null
   "A film studio will make a NEW film that copies its look, its action, its camera and its timing exactly, with DIFFERENT characters. Write down everything they need, in plain observable words:",
   "- `shots`: every shot in order, timed in seconds from the start (`from`, `to`, contiguous, steps of 0.1 s). `camera`: the move and framing (\"fast whip-pan left to a low wide\", \"slow push-in on the face\"). `what`: exactly what happens, by role (\"the challenger punches the calm one in the cheek; the calm one does not move\"), with positions (screen LEFT/RIGHT), poses, expressions and consequences; never a person's hair, face, clothes or anything worn (an object they USE in the action, like a cup or a sword, is fine). `effects`: the drawn effects (fire aura, purple lightning, speed lines, impact frames, debris, dust, smears, inverted frames). `sound`: what is heard (impacts, wind, silence; a spoken line by role and its meaning, never a name).",
   "- `roles`: each person in it by ROLE (\"the challenger\", \"the calm old master\") and what they DO and can do (their powers by how they look in motion), never what they look like in `role` or `does`. In `avoid`, list ONLY their most recognisable visible traits in a few words (hair colour and style, outfit and its colours, any signature accessory or mark): the studio uses this list to make its new characters look clearly DIFFERENT. Those designs belong to someone else and will not be copied.",
-  "- `world`: the place, the ground, the sky, the time of day and the light (\"a red desert canyon at sunset, teal sky, long warm light\").",
-  "- `style`: the LOOK as a video engine needs it to draw a new film that could be mistaken for this clip: line art (weight, colour, taper, how much inner detail); shading (how many tones, hard or soft edges, gradients, hatching); colour (palette, saturation, the colour grade, rim and bounce light); TEXTURE and finish (film grain, paper or canvas texture, glow and bloom, chromatic fringes, lens flares, haze, sharp or soft); backgrounds (painted, photo-like, flat, 3D); hand-drawn 2D, 3D cel-shaded or a mix; the effects' style (fire, energy, debris, speed lines); the motion (smears, impact frames, camera shake, held drawings or smooth, frame-rate feel); the lens (wide-angle distortion, depth of field). End with what most sets it apart from ordinary TV anime. 120 to 220 words.",
+  // (Dec 24 2026, the owner's 2:46 clip: a cream ring under neutral light was written "golden", and the whole film came out yellow)
+  "- `scenes`: its PLOT from the first second to the last, as 4 to 20 scenes in order (`from`, `to` in seconds; the last one ends when the clip ends). `place`: where. `who`: the roles IN that scene and nobody else. `what`: what happens and what it changes, one to three sentences: who does what to whom, what is said and means (the rules, a threat, a joke, a call), how those who watch react, every turn, every running joke, who is winning. The last scene says exactly how it ends: who wins and how, who loses, what the others do.",
+  "- `world`: the place, the ground and its exact pattern and colours, the walls or edges, what is behind, the sky and its colour, the time of day and the light with its true colour (\"a round ring of cream tiles with thin gold circles, open to a deep navy starry sky, clean neutral white light\"). Say neutral or white when it is: never call light golden or warm unless every shot is clearly tinted.",
+  "- `style`: the LOOK as a video engine needs it to draw a new film that could be mistaken for this clip: line art (weight, colour, taper, how much inner detail); shading (how many tones, hard or soft edges, gradients, hatching); colour (palette with the true colours of the largest areas, saturation, the colour grade or none, rim and bounce light); TEXTURE and finish (film grain, paper or canvas texture, glow and bloom, chromatic fringes, lens flares, haze, sharp or soft); backgrounds (painted, photo-like, flat, 3D); hand-drawn 2D, 3D cel-shaded or a mix; the effects' style (fire, energy, debris, speed lines); the motion (smears, impact frames, camera shake, held drawings or smooth, frame-rate feel); the lens (wide-angle distortion, depth of field). End with what most sets it apart from ordinary TV anime. 120 to 220 words.",
   "- `story`: one line of what happens, by roles.",
   "Never write the name of any character, show, studio, franchise, technique or real person, even if you recognise them.",
 ].join("\n");
@@ -54,11 +59,20 @@ export function animeReferenceFrom(raw: any, kind: "video" | "image", seconds: n
   const L = ANIME_REF_LIMITS;
   const shots = (Array.isArray(raw?.shots) ? raw.shots : []).slice(0, L.shots).map((s: any) => ({ from: r1(s?.from), to: r1(s?.to), camera: clip(s?.camera, 200), what: clip(s?.what, L.field), effects: clip(s?.effects, 300), sound: clip(s?.sound, 200) }))
     .filter((s: AnimeRefShot) => s.what && s.to > s.from).sort((a: AnimeRefShot, b: AnimeRefShot) => a.from - b.from);
-  const r: AnimeReference = { v: 1, kind, seconds, story: clip(raw?.story, 400), world: clip(raw?.world, 400), style: clip(raw?.style, L.style),
+  const scenes = (Array.isArray(raw?.scenes) ? raw.scenes : []).slice(0, L.scenes).map((s: any) => ({ from: r1(s?.from), to: r1(s?.to), place: clip(s?.place, 120), who: clip(s?.who, 200), what: clip(s?.what, 700) })).filter((s: AnimeRefScene) => s.what && s.to > s.from).sort((a: AnimeRefScene, b: AnimeRefScene) => a.from - b.from);
+  const r: AnimeReference = { v: 1, kind, seconds, ...(kind === "video" ? { scenes } : {}), story: clip(raw?.story, 400), world: clip(raw?.world, 400), style: clip(raw?.style, L.style),
     roles: (Array.isArray(raw?.roles) ? raw.roles : []).slice(0, 6).map((x: any) => ({ role: clip(x?.role, 60), does: clip(x?.does, 300), avoid: clip(x?.avoid, 200) })).filter((x: any) => x.role), shots };
   if (!r.style || r.style.length < 40) return null;
   if (kind === "video" && shots.length < 2) return null;
   return r;
+}
+
+/** Whether a read stops well before its clip ends (Dec 24 2026: 60 shots were kept at most, and the owner's 166 s clip
+ *  was known to 104 s only: its last minute, with the ending, never reached the writer). */
+export const refCutShort = (r: Pick<AnimeReference, "kind" | "seconds" | "shots" | "scenes">) => r.kind === "video" && !!r.seconds && Math.max(0, r.shots.at(-1)?.to ?? 0) < r.seconds - Math.max(4, r.seconds * 0.08);
+/** The clip's plot in order, without its shots or its camera. */
+export function refPlot(r: AnimeReference): string[] {
+  return (r.scenes ?? []).map((s, i) => `${i + 1}. (${s.from}-${s.to} s${s.place ? `, ${s.place}` : ""}${s.who ? `; there: ${s.who}` : ""}) ${s.what}`);
 }
 
 /** What the writer is told about the reference. `follow`: copy its action, camera and timing (the person's words, when
@@ -79,14 +93,19 @@ export function animeReferenceWords(r: AnimeReference, use: boolean | RefUse, ca
   //  rooftop sword duel: "its goal should have been something similar in a different context and setting". Whatever
   //  the person changes, the clip stays the spine: its kind of film, its roles and their bond, its feeling and arc.)
   if (how === "inspire") {
-    const place = choice?.setting === "new", story = choice?.story === "new", fresh = !casting && !cast;
+    const place = choice?.setting === "new", story = choice?.story === "new", fresh = !casting && !cast, plot = story ? [] : refPlot(r);
     const av = fresh ? r.roles.filter((x) => x.avoid).map((x) => `${x.role}: ${x.avoid}`) : [];
     return [
-      "THE REFERENCE CLIP is the person's INSPIRATION, not a plan to copy. Make a film that clearly feels like ITS COUSIN but is its OWN: the same kind of story and the same arc in spirit (who meets or faces whom, the turn, how it ends), the same genre, feeling, energy and pace. Write YOUR OWN shots, camera moves, action, effects and timing: never copy its shots one by one or in the same order, never reproduce a framing, a gag or an effect from it beat for beat.",
+      // (owner, Dec 24 2026, of his copy: "not supposed to be the EXACT same ... but there are still things it should keep as a
+      //  general rule ... the same story plot but executed different": with the plot in one line, the crowd, the rules, the
+      //  grab and who won were all lost)
+      plot.length ? "THE REFERENCE CLIP: this film tells THE SAME STORY, executed its OWN way. KEEP its plot below: the same scenes in the same order, about the same share of the time each, who is in each one and where, what every scene changes, the lines' meaning, how those who watch react, its running jokes, who wins and how it ends. MAKE YOUR OWN: the shots, framings, camera moves, choreography of each exchange, effects and the exact words said: never copy its shots one by one."
+        : "THE REFERENCE CLIP is the person's INSPIRATION, not a plan to copy. Make a film that clearly feels like ITS COUSIN but is its OWN: the same kind of story and the same arc in spirit (who meets or faces whom, the turn, how it ends), the same genre, feeling, energy and pace. Write YOUR OWN shots, camera moves, action, effects and timing: never copy its shots one by one or in the same order, never reproduce a framing, a gag or an effect from it beat for beat.",
       "THE CLIP'S KIND OF FILM WINS over any genre above: a fight or a chase stays a fight; a quiet, tender, funny, eerie or sad clip with no fight stays that, with NO fight, no weapons and no battle (choose tone \"drama\" for a feeling), whatever else the person changed.",
       `The idea in one line: ${r.story}`,
+      ...(plot.length ? [`ITS PLOT, SCENE BY SCENE${r.seconds ? ` (it runs ${r.seconds} s, this film ${seconds} s${r.seconds > seconds + 2 ? ": keep the order, the turns and the ending, and merge or drop the smallest scenes" : r.seconds < seconds - 2 ? ": give each scene more room, add no new story" : ""})` : ""}:`, ...plot] : []),
       place ? `THE PLACE IS THE PERSON'S (given with their words below): move this same kind of story into it. Keep the clip's mood, weather and light where they fit the new place (the clip's own world, for reference only: ${r.world}).`
-        : `Its overall world (the same kind of place, season, light and mood, seen from your own angles, not the same shots): ${r.world}`,
+        : `Its overall world (the same kind of place, season, light and mood, seen from your own angles, not the same shots; keep its ground, its colours and the true colour of its light): ${r.world}`,
       story ? "THE STORY IS THE PERSON'S (their idea below says WHAT HAPPENS): tell it THE CLIP'S WAY: the same kind of film and feeling, the same roles and the same bond or rivalry between them, the same emotional shape. Where their words say something the clip does not, their words win; never drop the clip's spirit for a generic plot."
         : "",
       `Its people, by role: ${r.roles.map((x) => `${x.role} (${x.does})`).join("; ") || "see its story"}.`,
@@ -138,7 +157,12 @@ export async function readAnimeReference(sb: SupabaseClient, d: AnimeRefDeps, u:
   if (a.error) throw a.error;
   const row: any = a.data;
   if (!row || row.status !== "ready" || !["video", "image"].includes(row.kind)) throw new ShortsError("anime_reference", "That reference is not ready yet. Wait for it to finish uploading.", 409);
-  const kept = row.probe?.animeref; if (kept?.v === 1 && kept.style && Array.isArray(kept.roles) && kept.roles.every((x: any) => typeof x?.avoid === "string")) return { ...kept, asset_id: id };
+  // (a clip read before its scenes were written down is watched once more; when that fails, the old read serves)
+  const kept = row.probe?.animeref, whole = kept?.v === 1 && kept.style && Array.isArray(kept.roles) && kept.roles.every((x: any) => typeof x?.avoid === "string");
+  if (whole && (row.kind !== "video" || Array.isArray(kept.scenes))) return { ...kept, asset_id: id };
+  try { return await watchReference(sb, d, u, id, row); } catch (e) { if (whole) return { ...kept, asset_id: id }; throw e; }
+}
+async function watchReference(sb: SupabaseClient, d: AnimeRefDeps, u: string, id: string, row: any): Promise<AnimeReference & { asset_id: string }> {
   const env = d.env ?? process.env, key = String(env.FAL_KEY ?? "").trim();
   if (!key) throw new ShortsError("anime_not_set_up", "Reading a reference is not set up yet.", 503);
   const kind: "video" | "image" = row.kind === "video" ? "video" : "image";
@@ -165,26 +189,30 @@ export async function readAnimeReference(sb: SupabaseClient, d: AnimeRefDeps, u:
       part = { type: "video_url", video_url: { url: `data:video/mp4;base64,${(await readFile(small)).toString("base64")}` } };
     } finally { await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
   }
-  const body = { model: ANIME_REF_MODEL, max_tokens: 16000, reasoning: { max_tokens: 3000 }, temperature: 0.2,
+  const body = { model: ANIME_REF_MODEL, max_tokens: 40000, reasoning: { max_tokens: 3000 }, temperature: 0.2,
     messages: [{ role: "user", content: [{ type: "text", text: ANIME_REF_READER(kind, seconds) }, part] }],
     response_format: { type: "json_schema", json_schema: { name: "reference", strict: true, schema: ANIME_REF_SCHEMA } } };
   const log = d.log ?? ((l: string) => console.log(l));
+  let short: AnimeReference | null = null;
+  const keepRead = async (read: AnimeReference) => {
+    await sb.from("studio_assets").update({ probe: { ...(row.probe ?? {}), animeref: { ...read, at: new Date().toISOString() } }, updated_at: new Date().toISOString() }).eq("id", id).eq("user_id", u);
+    log(`[anime] reference read ${JSON.stringify({ asset: id, kind, seconds, shots: read.shots.length, scenes: read.scenes?.length ?? 0, to: read.shots.at(-1)?.to ?? null, roles: read.roles.length })}`);
+    return { ...read, asset_id: id };
+  };
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      const r = await (d.fetch ?? fetch)(OPENROUTER, { method: "POST", redirect: "error", signal: AbortSignal.timeout(180_000), headers: { authorization: `Key ${key}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+      const r = await (d.fetch ?? fetch)(OPENROUTER, { method: "POST", redirect: "error", signal: AbortSignal.timeout(300_000), headers: { authorization: `Key ${key}`, "content-type": "application/json" }, body: JSON.stringify(body) });
       const j: any = await r.json().catch(() => null);
       const usd = Number(j?.usage?.cost);
       if (j?.usage) recordCost({ user_id: u, tool: "anime", provider: "fal", product: `openrouter/${ANIME_REF_MODEL}`, source: "anime_reference", units: { input_tokens: Number(j.usage.prompt_tokens) || 0, output_tokens: Number(j.usage.completion_tokens) || 0, calls: 1 }, usd: Number.isFinite(usd) ? usd : 0, basis: Number.isFinite(usd) ? "metered" : "estimated", ref: id });
       if (r.status === 403) throw new ShortsError("anime_reference", "That clip could not be read (the reader turned it down). Try another clip.", 422);
       let raw: any = null; try { raw = JSON.parse(String(j?.choices?.[0]?.message?.content ?? "").replace(/^```(?:json)?\s*|\s*```$/g, "")); } catch { /* asked again */ }
       const read = raw ? animeReferenceFrom(raw, kind, seconds) : null;
-      if (read) {
-        await sb.from("studio_assets").update({ probe: { ...(row.probe ?? {}), animeref: { ...read, at: new Date().toISOString() } }, updated_at: new Date().toISOString() }).eq("id", id).eq("user_id", u);
-        log(`[anime] reference read ${JSON.stringify({ asset: id, kind, seconds, shots: read.shots.length, roles: read.roles.length })}`);
-        return { ...read, asset_id: id };
-      }
+      if (read && attempt === 1 && (refCutShort(read) || (kind === "video" && !read.scenes?.length))) { log(`[anime] reference read cut short ${JSON.stringify({ asset: id, seconds, to: read.shots.at(-1)?.to, shots: read.shots.length })}`); short = read; continue; }
+      if (read) return keepRead(read);
       log(`[anime] reference not read ${JSON.stringify({ asset: id, attempt, status: r.status })}`);
     } catch (e) { if (e instanceof ShortsError) throw e; log(`[anime] reference not read ${JSON.stringify({ asset: id, attempt, error: String((e as Error)?.message ?? e).slice(0, 120) })}`); }
   }
+  if (short) return keepRead(short);
   throw new ShortsError("anime_reference", "That clip could not be read right now. Try again in a minute; nothing was charged.", 502, true);
 }

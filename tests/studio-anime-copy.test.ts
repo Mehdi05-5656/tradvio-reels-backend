@@ -16,7 +16,7 @@ const KEPT = { v: 1, picked: true, shape: "9:16", characters: [
 const REF: AnimeReference = { v: 1, kind: "video", seconds: 46.1, story: "The challenger ambushes the calm ruler.", world: "A frozen lake under mountains.", style: "Clean lines, flat shading.",
   roles: [{ role: "the challenger", does: "flies in fast", avoid: "red armour, black moustache" }], shots: [{ from: 0, to: 4, camera: "wide", what: "two figures face off on the ice", effects: "", sound: "wind" }] };
 function memDb(o: { kept?: any; cast?: any[] } = {}) {
-  const t: Record<string, any[]> = { studio_assets: [{ id: CLIP, user_id: "u1", kind: "video", object_key: "u1/clip.mp4", status: "ready", probe: { animeref: { ...REF, at: "x" }, ...(o.kept ? { animecopy: o.kept } : {}) } }],
+  const t: Record<string, any[]> = { studio_assets: [{ id: CLIP, user_id: "u1", kind: "video", object_key: "u1/clip.mp4", status: "ready", probe: { animeref: { scenes: [], ...REF, at: "x" }, ...(o.kept ? { animecopy: o.kept } : {}) } }],
     studio_shows: o.cast ? [{ id: ONE, user_id: "u1", name: "One-offs", look: "anime", studio: "anime", state: "live", cast: o.cast, bible: { oneoff: true }, created_at: "c", updated_at: "u" }] : [] };
   const sb: any = { storage: { from: () => ({ createSignedUrl: async (k: string) => ({ data: { signedUrl: `https://s/${k}` } }) }) },
     from: (name: string) => { const table = t[name] ?? (t[name] = []); let rows = [...table], up: any = null;
@@ -160,13 +160,19 @@ test("copy: a look-alike for a refused character is quoted as an ordinary SEKAI 
 test("copy: \"inspire\" (owner, Dec 21 2026: similar, not a 1 to 1 copy) gives the idea, the world and how each fights, never the shots", async () => {
   const w = animeReferenceWords(REF, "inspire", 2, 30, "the challenger is played by Mark Grayson (the clip's own character, copied: keep their look exactly as in the cast)");
   assert.match(w, /INSPIRATION, not a plan to copy/); assert.match(w, /never copy its shots one by one/);
-  assert.match(w, /The idea in one line: The challenger ambushes the calm ruler\./); assert.match(w, /Its overall world \(the same kind of place, season, light and mood, seen from your own angles, not the same shots\): A frozen lake/);
+  assert.match(w, /The idea in one line: The challenger ambushes the calm ruler\./); assert.match(w, /Its overall world \(the same kind of place, season, light and mood, seen from your own angles, not the same shots; [^)]*\): A frozen lake/);
   assert.match(w, /CASTING \(the person's choice; follow it exactly\): the challenger is played by Mark Grayson/);
   assert.match(w, /A FAMOUS character .* uses their real signature moves[\s\S]*An ORIGINAL character gets moves you invent/);
   assert.match(w, /THE CLIP'S KIND OF FILM WINS[\s\S]*NO fight/, "a quiet clip stays quiet");
   assert.doesNotMatch(w, /Its shots, timed|two figures face off on the ice/, "no shot list to copy");
   assert.equal(animeReferenceWords(REF, true, 0, 30), animeReferenceWords(REF, "follow", 0, 30), "true is follow, as before");
   assert.match(animeReferenceWords(REF, false, 0, 30), /its LOOK only/);
+  // (owner, Dec 24 2026: "the same story plot but executed different is still right") read with its scenes, the plot is kept
+  const plot = { ...REF, scenes: [{ from: 0, to: 10, place: "the ring", who: "the challenger, the calm ruler", what: "They face off." }, { from: 10, to: 14, place: "the booth", who: "the judge", what: "The judge explains the rules." }] };
+  const p = animeReferenceWords(plot, "inspire", 2, 30, "x");
+  assert.match(p, /tells THE SAME STORY, executed its OWN way\. KEEP its plot below[\s\S]*who wins and how it ends/); assert.match(p, /2\. \(10-14 s, the booth; there: the judge\) The judge explains the rules\./); assert.match(p, /never copy its shots one by one/);
+  assert.doesNotMatch(p, /Its shots, timed|INSPIRATION/);
+  assert.doesNotMatch(animeReferenceWords(plot, "inspire", 2, 30, "x", { story: "new" }), /ITS PLOT, SCENE BY SCENE/, "the person's own story replaces it");
   const { COPY_READER } = await import("../src/studio-anime-copy.js");
   assert.match(COPY_READER("video"), /folklore, myth or a holiday[\s\S]*Krampus/, "folklore figures are named, so they keep their own moves");
 });

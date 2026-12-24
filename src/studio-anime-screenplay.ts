@@ -36,7 +36,7 @@ export type ScreenplayBeat = { from: number; to: number; camera: string; what: s
   /** a character whose look changed for good in this beat: their whole look from now on (the std60 film, Dec 20 2026:
    *  a mask cut off at 30 s came back at 45 s while the cast notes still described it) */ looks?: Array<{ who: string; look: string }>;
   /** the place it happens in (an id of `places`) and who is off the ground in it (owner, Dec 20 2026, Hulk vs Conquest:
-   *  every piece was told "a frozen lake" while the fight crossed 8 places, and the brute hovered in the sky) */ place?: string; air?: string[] };
+   *  every piece was told "a frozen lake" while the fight crossed 8 places, and the brute hovered in the sky) */ place?: string; air?: string[]; /** everyone in the picture (Dec 24 2026: the engine is told only the people a part has) */ seen?: string[] };
 /** tone (owner, Dec 20 2026: "a sad / sob story this time, the main emotion is sadness ... not the same format"): action
  *  (a fight or a chase: the proven Dare craft) or drama (a feeling: held shots, faces, silence, no impact frames). Absent
  *  on screenplays written before: action. */
@@ -47,6 +47,23 @@ export type ScreenplayPlace = { id: string; look: string };
 export type Screenplay = { v: 1; premise: string; cast: Array<{ id: string; label: string; look: string; flies?: boolean; /** a real person: these words are their likeness, given whole */ person?: true; /** how they sound, the same in every part (a film with words; Dec 21 2026) */ voice?: string }>; world: string; art: string; sound: string; beats: ScreenplayBeat[]; tone?: ScreenplayTone; places?: ScreenplayPlace[] };
 /** How many places a film of `seconds` may use: about one per 25 s, at least 2 (owner, Dec 20 2026). */
 export const maxPlaces = (seconds: number) => Math.max(2, Math.ceil(seconds / 25));
+/** How often a film may cut to people who are somewhere else, and back (each way counts one). */
+export const maxCuts = (seconds: number) => Math.max(2, Math.ceil(seconds / 12));
+/** A camera that makes a trip by itself. */
+const CAMERA_TRIP = /\b(plung|div(e|es|ing)|fl(y|ies|ying)|soar|swoop|rush|rac(e|es|ing)|whip|hurtl|rocket|zoom|descend|climb|ascend|shoot|travel|sweep|pull(s|ing)? (back|up|out|away)|drop|ris(e|es|ing))/i;
+/** Whether beat i starts at people who are somewhere else (nobody from the beat before is in it): a cut, not a journey. */
+export const cutTo = (beats: Pick<ScreenplayBeat, "place" | "seen">[], i: number) => { const a = beats[i - 1], b = beats[i];
+  return !!(a?.place && b?.place && a.place !== b.place && a.seen?.length && b.seen?.length && !b.seen.some((x) => a.seen!.includes(x))); };
+/** A cut to people somewhere else is written as a cut: a camera that flies there by itself is what dropped a spectator
+ *  into the ring (Dec 24 2026). Only the camera's words change. Mutates the beats. */
+export function cutsAsCuts(beats: ScreenplayBeat[]): number {
+  let n = 0;
+  for (let i = 1; i < beats.length; i++) { if (!cutTo(beats, i)) continue;
+    if (!/\bcuts?\b/i.test(beats[i].camera)) { beats[i].camera = CAMERA_TRIP.test(beats[i].camera) ? `hard cut to the ${beats[i].place}` : words(`hard cut to the ${beats[i].place}, ${beats[i].camera}`, SCREENPLAY_LIMITS.camera_max); n++; }
+    const last = beats[i - 1], kept = last.what.split(/(?<=[.!?])\s+/).filter((x) => !(/^the (camera|shot|view)\b/i.test(x) && CAMERA_TRIP.test(x)));
+    if (kept.length && kept.join(" ") !== last.what) { last.what = kept.join(" "); n++; } }
+  return n;
+}
 
 export const SCREENPLAY_LIMITS = { script_max: 4000, beat_min: 0.5, beat_max: 6, snap: 0.3, premise_max: 400, look_max: 1500, fan_look_max: 200, label_max: 60, what_max: 600, camera_max: 100, sound_max: 160, line_max: 200, refs_max: 4 };
 
@@ -101,11 +118,15 @@ export const SCREENPLAY_WRITER = (o: { seconds: number; shape: AnimeShape; mode:
     "- `world`: one or two sentences: the wider region, the CLEAR light and the time of day that every place shares, held unchanged (see WHAT DRAWS CLEAN). The places themselves go in `places`.",
     `- \`places\`: the film's places, ${maxPlaces(S)} at most (see PLACES): each \`id\` a short plain word or two ("lake", "ridge", "pine valley") and \`look\` one or two sentences that draw it on its own (the ground underfoot, the landmarks, what is behind, the light there).`,
     "- `tone`: \"action\" when the film's heart is a fight, a chase or a battle; \"drama\" when its heart is a FEELING the person asked for (sadness, grief, a goodbye, longing, love, regret): then there is no fight, and WHEN THE TONE IS DRAMA below replaces THE CRAFT, THE RHYTHM and INTENSITY. Follow what the person asked for over the genre.",
-    `- \`beats\`: timed beats covering every second from 0 to ${S}, contiguous (each \`from\` is the last \`to\`; the first \`from\` is 0, the last \`to\` is ${S}), each 1 to 4 seconds, times in steps of 0.1 s. Each beat: \`camera\` (a short camera move: "races alongside", "orbits around him", "hard cut to a low wide"), \`what\` (what happens, by labels: camera + action + consequence, one to three sentences, concrete and drawable), \`sound\` (what we hear: "deep delayed boom", "wind", "silence"), \`hit\` (true on an impact: the ink frames at contact), \`line\` (or null), \`place\` (the id of the place it happens in), \`air\` (the ids of the characters off the ground in it: leaping, falling, flung or flying; [] when everyone is on the ground).`,
+    `- \`beats\`: timed beats covering every second from 0 to ${S}, contiguous (each \`from\` is the last \`to\`; the first \`from\` is 0, the last \`to\` is ${S}), each 1 to 4 seconds, times in steps of 0.1 s. Each beat: \`camera\` (a short camera move: "races alongside", "orbits around him", "hard cut to a low wide"), \`what\` (what happens, by labels: camera + action + consequence, one to three sentences, concrete and drawable), \`sound\` (what we hear: "deep delayed boom", "wind", "silence"), \`hit\` (true on an impact: the ink frames at contact), \`line\` (or null), \`place\` (the id of the place it happens in), \`seen\` (the ids of EVERY character in the picture in this beat, near or far, and nobody else: someone only spoken of, heard or pointed at is not in it; [] when nobody is), \`air\` (the ids of the characters off the ground in it: leaping, falling, flung or flying; [] when everyone is on the ground).`,
     "- each `cast` entry also has `flies`: true ONLY when the character can fly or hover by their own power (a famous character: as in their own story; a hulking brute who leaps but cannot fly: false; an original character: as their look and powers say).",
-    "THE CRAFT: prefer CONTINUOUS camera moves that race, orbit, dive and swing with the action; times inside a continuous shot mark actions, never edits; let movement reveal the next framing; hard cuts only on a hit or a reversal. Every hit: a brief suspended beat before it, the contact with high-contrast brush or ink impact frames (black and white, inverted, white-paper drawings), the consequence (a flung body, a crater, a shockwave, debris past the lens) and an audible sound. Both sides act and answer; it turns. Keep LEFT/RIGHT geography. End on a held vista or pose with the sound dying away.",
+    "THE CRAFT: prefer CONTINUOUS camera moves that race, orbit, dive and swing with the action; times inside a continuous shot mark actions, never edits; let movement reveal the next framing; hard cuts on a hit, on a reversal, and to people who are somewhere else (see PLACES). Every hit: a brief suspended beat before it, the contact with high-contrast brush or ink impact frames (black and white, inverted, white-paper drawings), the consequence (a flung body, a crater, a shockwave, debris past the lens) and an audible sound. Both sides act and answer; it turns. Keep LEFT/RIGHT geography. End on a held vista or pose with the sound dying away.",
     // (same film: every piece was told "a frozen lake" while the fight crossed 8 places; Kling went back to the lake)
-    `PLACES: the film is filmed in pieces of about 10 seconds and each piece is told only where it is, so the film uses ${maxPlaces(S)} places at most and stays in each for at least 8 seconds. A move to another place is its OWN beat that shows the move (a leap that carries them over, a fall, a chase, a crash through a wall) and the next beat starts in the new place. Never jump between places without that beat.`,
+    // (Dec 24 2026, the owner's copy "Void Ring Reckoning": told never to change place without a beat that shows the move,
+    //  the writer flew the camera from the ring to the judges and the stands 7 times; the parts ended mid-flight, and the
+    //  people who only watched came along: they fell into the ring, sat in the sky and lay in the crater)
+    `PLACES: the film is filmed in pieces of about 10 seconds and each piece is told only where it is, so the film uses ${maxPlaces(S)} places at most. There are two ways to change place, and no other. (1) SOMEONE TRAVELS there on screen (a leap that carries them over, a fall, a chase, a crash through a wall): that move is its OWN beat, the next beat starts in the new place, and the film stays there at least 8 seconds. (2) NOBODY TRAVELS, the film looks at OTHER people who are somewhere else (the judges in their booth, the crowd in the stands, a friend watching at home): a HARD CUT to them (\`camera\` begins "hard cut to"), 5 to 12 seconds with them (gather their reactions into one visit instead of many quick glances), and a hard cut back. NEVER fly, plunge, race or whip the camera from one place to another when nobody makes the trip.`,
+    "WHO IS WHERE: everyone is in ONE place at a time, and \`seen\` says who is in each picture. People who only watch (judges, a crowd, a friend) stay where they watch from: they are never in the fight's own pictures, not behind a fighter, not in the sky, not at the edge, and they never fall into it, unless a beat has them walk or be thrown in and the story needs it. Never put everyone in one last group picture unless a beat brings them together. SIDES: say once who is on screen LEFT and who on screen RIGHT, and keep it in every beat after; when they swap, a beat shows the crossing. A blow comes from the side the hitter is on, and whoever is thrown lands on the side they flew toward and is there in the next beat. ONE FRAMING PER BEAT: only what one lens can hold (never the boots and the face in the same close-up).",
     // (same film: "sustained in the sky by collision momentum": the brute hovered and traded punches in mid-air)
     "WHO CAN FLY: a character whose `flies` is false is never in the air for more than one leap or fall: at most 3 seconds off the ground in a row, then a beat where they land, crash or are caught. They never hover, float, rocket upward, stay in the sky or fight in mid-air for long; their power is shown on the ground (leaps, slams, throws).",
     `THE RHYTHM: a HOOK in the first 2 seconds (the most striking image of the film); a TURN every 10 to 15 seconds (a reversal, a reveal, a new form, a new threat); ONE SILENT BEAT (only wind, or total silence) right before the biggest moment; a PAYOFF at the end, shown on screen, then a held final image.${long ? " This is a longer film: build it in acts of about a minute, each with its own rise and turn, all in one continuous world (move to a nearby place only when a beat shows the move)." : ""}`,
@@ -184,8 +205,8 @@ export const screenplaySchema = (ja = false) => ({ type: "object", additionalPro
   premise: Str, world: Str,
   places: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "look"], properties: { id: Str, look: Str } } },
   cast: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "label", "look", "flies", "voice"], properties: { id: Str, label: Str, look: Str, flies: { type: "boolean" }, voice: Str } } },
-  beats: { type: "array", items: { type: "object", additionalProperties: false, required: ["from", "to", "camera", "what", "sound", "hit", "line", "after", "soft", "looks", "place", "air"], properties: {
-    from: { type: "number" }, to: { type: "number" }, camera: Str, what: Str, sound: Str, hit: { type: "boolean" }, line: lineSchema(ja), after: Str, soft: Str, place: Str, air: { type: "array", items: Str },
+  beats: { type: "array", items: { type: "object", additionalProperties: false, required: ["from", "to", "camera", "what", "sound", "hit", "line", "after", "soft", "looks", "place", "seen", "air"], properties: {
+    from: { type: "number" }, to: { type: "number" }, camera: Str, what: Str, sound: Str, hit: { type: "boolean" }, line: lineSchema(ja), after: Str, soft: Str, place: Str, seen: { type: "array", items: Str }, air: { type: "array", items: Str },
     looks: { type: "array", items: { type: "object", additionalProperties: false, required: ["who", "look"], properties: { who: Str, look: Str } } } } } } } });
 
 // ---------------------------------------------------------------------------------------------------
@@ -324,12 +345,13 @@ export function screenplayFrom(out: any, o: { seconds: number; mode: AnimeMode; 
     })() : undefined;
     return { from: r1(Number(b?.from) || 0), to: r1(Number(b?.to) || 0), camera: words(b?.camera, L.camera_max), what: sentences(b?.what, L.what_max), sound: words(b?.sound, L.sound_max), hit: b?.hit === true, ...(line ? { line } : {}), ...(words(b?.after, 300) ? { after: words(b?.after, 300) } : {}), ...(sentences(b?.soft, L.what_max) ? { soft: sentences(b?.soft, L.what_max) } : {}),
       ...((() => { const ls = (Array.isArray(b?.looks) ? b.looks : []).map((x: any) => ({ who: words(x?.who, 40), look: given.get(x?.who)?.person ? dressedAs(given.get(x.who)!.describe, /^\s*wears\s*:/i.test(String(x?.look)) ? String(x.look) : "") : sentences(x?.look, L.look_max) })).filter((x: any) => x.who && x.look && (given.has(x.who) || cast.some((c) => c.id === x.who))); return ls.length ? { looks: ls } : {}; })()),
-      ...(words(b?.place, 40) ? { place: words(b.place, 40) } : {}), ...(Array.isArray(b?.air) ? { air: [...new Set<string>(b.air.map((x: any) => words(x, 40)).filter((x: string) => ids.has(x)))] } : {}) };
+      ...(words(b?.place, 40) ? { place: words(b.place, 40) } : {}), ...(Array.isArray(b?.seen) ? { seen: [...new Set<string>([...b.seen.map((x: any) => words(x, 40)).filter((x: string) => ids.has(x)), ...(line && line.who !== "narrator" && !b.seen.length ? [line.who] : [])])] } : {}), ...(Array.isArray(b?.air) ? { air: [...new Set<string>(b.air.map((x: any) => words(x, 40)).filter((x: string) => ids.has(x)))] } : {}) };
   }).filter((b: ScreenplayBeat) => b.what).sort((a: ScreenplayBeat, b: ScreenplayBeat) => a.from - b.from);
   { const was = beats.map((b) => [b.from, b.to] as const), off = beatTimingFaults(beats, o.seconds);
     // (snapping may have moved some already: mended from what the writer wrote)
     if (off.length && o.last) { beats.forEach((b, i) => { [b.from, b.to] = was[i]; }); if (!mendTiming(beats, o.seconds)) faults.push(...off); }
     else faults.push(...off); }
+  cutsAsCuts(beats);
   const tone: ScreenplayTone = out?.tone === "drama" ? "drama" : "action";
   // (a drama's art loses the fight craft; the look's own words, when the show has a look, stay)
   const art = tone === "drama" ? o.art.replace(SCREENPLAY_CRAFT, DRAMA_CRAFT).replace(LOOK_CRAFT, LOOK_DRAMA_CRAFT) : o.art;
@@ -383,8 +405,11 @@ export function screenplayCraftFaults(sp: Screenplay, seconds: number, given: Sc
     const known = new Set(sp.places.map((p) => p.id)), used = new Set<string>();
     sp.beats.forEach((b, i) => { if (b.place && !known.has(b.place)) out.push(`beat ${i + 1}'s place "${b.place}" is not in places`); else if (b.place) used.add(b.place); });
     if (used.size > maxPlaces(seconds)) out.push(`the film uses ${used.size} places (${maxPlaces(seconds)} at most for ${seconds} s)`);
-    const switches = sp.beats.filter((b, i) => i && b.place && sp.beats[i - 1].place && b.place !== sp.beats[i - 1].place).length;
+    // (a cut to people who are somewhere else is no journey: counted apart)
+    const moved = sp.beats.flatMap((b, i) => (i && b.place && sp.beats[i - 1].place && b.place !== sp.beats[i - 1].place ? [i] : [])), cuts = moved.filter((i) => cutTo(sp.beats, i)), switches = moved.length - cuts.length;
     if (switches > maxPlaces(seconds)) out.push(`the film changes place ${switches} times (stay in each place at least 8 s)`);
+    if (cuts.length > maxCuts(seconds)) out.push(`the film cuts away to other people and back ${cuts.length} times (${maxCuts(seconds)} at most: gather their reactions into fewer, longer visits)`);
+    sp.beats.forEach((b, i) => { if (b.seen && !b.seen.length && CAMERA_TRIP.test(`${b.camera} ${b.what}`) && (moved.includes(i) || moved.includes(i + 1))) out.push(`beat ${i + 1} only flies the camera to another place: take it out and hard cut there`); });
   } else if (sp.beats.some((b) => b.place)) out.push("the beats name places but there are no places");
   // WHO CAN FLY: a non-flyer off the ground more than 3 s in a row, or written hovering
   for (const c of sp.cast.filter((x) => x.flies === false)) {
@@ -392,7 +417,7 @@ export function screenplayCraftFaults(sp: Screenplay, seconds: number, given: Sc
     sp.beats.forEach((b, i) => {
       if (b.air?.includes(c.id)) { if (run === 0) from = i; run += b.to - b.from; if (run > 3.05 && (i + 1 === sp.beats.length || !sp.beats[i + 1].air?.includes(c.id))) out.push(`${c.label} cannot fly but is off the ground for ${r1(run)} s (beats ${from + 1} to ${i + 1}): one leap or fall, then they land`); }
       else run = 0;
-      if (new RegExp(`${esc(c.label)}[^.]*\\b(hover|hovers|hovering|floats?|floating|levitat|sustained in (the )?(air|sky)|stays? (in|up in) the (air|sky))`, "i").test(b.what)) out.push(`beat ${i + 1}: ${c.label} cannot fly but hovers`);
+      if (new RegExp(`${esc(c.label)}(?:\\s+(?!at\\b|toward|to\\b|as\\b|while\\b|and\\s+the\\b)[\\w'-]+){0,4}?\\s+(?:in place |still )?\\b(hover|hovers|hovering|floats?|floating|levitat|sustained in (the )?(air|sky)|stays? (in|up in) the (air|sky))`, "i").test(b.what)) out.push(`beat ${i + 1}: ${c.label} cannot fly but hovers`);
     });
   }
   return [...out, ...late];
@@ -421,7 +446,7 @@ export function editScreenplay(sp: Screenplay, raw: any, o: { mode: AnimeMode; c
   for (const e of edits) {
     const i = Number(e?.i); if (!Number.isInteger(i) || i < 0 || i >= beats.length) throw new ShortsError("beat_unknown", "That beat is not in the storyboard any more.", 400);
     const b = beats[i], secs = r1(b.to - b.from);
-    if (e.what != null) { const w = sentences(e.what, L.what_max); if (w.length < 4) throw new ShortsError("beat_empty", "Say what happens in the beat.", 400); if (w !== b.what) delete b.soft; b.what = w; }
+    if (e.what != null) { const w = sentences(e.what, L.what_max); if (w.length < 4) throw new ShortsError("beat_empty", "Say what happens in the beat.", 400); if (w !== b.what) { delete b.soft; delete b.seen; } b.what = w; }
     if (e.line !== undefined) {
       if (e.line === null || !words(e.line?.text, L.line_max)) delete b.line;
       else {
