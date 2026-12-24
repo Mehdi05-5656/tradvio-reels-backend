@@ -370,7 +370,10 @@ async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show
   // what past takes taught about the engine (the worker notes what each try drew and whether it was made)
   const lessons = await engineLessons(sb);
   const system = SCREENPLAY_WRITER({ lessons, gore, famous: cast.some((c) => c.fan), seconds: total, shape, mode, language, genre: clipLed ? "the reference clip's own kind of film (see THE REFERENCE CLIP)" : g?.name ?? "anime", recipe: g?.recipe, script: !!script, follow: !!read && follow && use === "follow" });
-  const user = screenplayAsk({ cast, series, ...(toon ? { start: toon.words } : {}), note, script, seconds: total, only: !!pick && members.length > 0, ...(read && R ? { reference: R.animeReferenceWords(read, follow ? use : "look", cast.length, total, casting, copy ?? undefined) } : s?.style?.id === "own" && s.style.bible ? { look: s.style.bible } : {}), past: oneoff ? [] : past.map((e) => `${e.number}. ${e.title}: ${e.logline}`) });
+  // a copy talks as much as its clip (heard when the clip was read; owner, Dec 24 2026: "to MATCH it")
+  const T = copy && read && follow && !script && mode !== "action" ? await import("./studio-anime-listen.js") : null;
+  const talk = T && read ? T.talkWords(await T.hearClip(sb, d, u, refs.ids[0]), { mode, seconds: total, clip: read.seconds, story: copy?.story }) : "";
+  const user = screenplayAsk({ cast, series, ...(toon ? { start: toon.words } : {}), note, script, seconds: total, only: !!pick && members.length > 0, ...(read && R ? { reference: [R.animeReferenceWords(read, follow ? use : "look", cast.length, total, casting, copy ?? undefined), talk].filter(Boolean).join("\n") } : s?.style?.id === "own" && s.style.bible ? { look: s.style.bible } : {}), past: oneoff ? [] : past.map((e) => `${e.number}. ${e.title}: ${e.logline}`) });
   const art = read && R ? screenplayArt(R.animeReferenceStyle(read), "action", true) : screenplayArt(showLook?.bible);
   let got: ReturnType<typeof screenplayFrom> | null = null, why = "";
   // the writer of named-character storyboards (Gemini, then Astra; never Claude, which renamed famous characters):
@@ -379,7 +382,7 @@ async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show
   for (let n = 0; n < 2 && !got; n++) {
     const out = await askDirector(d, { system, fan: true, schema: screenplaySchema(language === "ja"), max_tokens: Math.min(48000, 4000 + total * 110), ...(total > 90 ? { attempt_ms: 420_000 } : {}),
       user: n ? `${user}\n\nYour last screenplay was not usable: ${why}. Write it again, fixing exactly that.` : user }, "anime_screenplay", u);
-    const r = screenplayFrom(out, { seconds: total, mode, language, cast, art });
+    const r = screenplayFrom(out, { seconds: total, mode, language, cast, art, last: n > 0 });
     if (toon?.same) r.faults.push(...toon.same.check(r.screenplay.beats));
     const slips = n === 0 ? [...r.faults, ...r.craft] : r.faults;
     if (slips.length) { why = slips.slice(0, 8).join("; ").slice(0, 900); (d.log ?? console.log)(`[anime] screenplay rewritten ${JSON.stringify({ attempt: n + 1, why: why.slice(0, 300) })}`); }

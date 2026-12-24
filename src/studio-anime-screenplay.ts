@@ -16,6 +16,7 @@
 import type { Show } from "./studio-cartoon.js";
 import { dressedAs } from "./studio-anime-likeness.js";
 import { NOT_OURS, ShortsError } from "./studio-shorts.js";
+import { ORDINARY_WORDS } from "./data/ordinary-words.js";
 import { NOT_OURS_ANIME, screenAnimeText, type AnimeLanguage, type AnimeMode, type AnimeShape } from "./studio-anime.js";
 import { FAN_EXTRA, canonText } from "./studio-anime-fan.js";
 
@@ -208,7 +209,7 @@ export function screenplayNames(cast: ScreenplayCastIn[]): { written: string[]; 
     const plainly = c.person && !c.fan ? new Set(`${c.describe} ${c.role ?? ""}`.toLowerCase().split(/[^\p{L}\p{N}']+/u)) : null;
     for (const p of parts(words(c.name, 60))) if (!plainly || !p.toLowerCase().split(/[^\p{L}\p{N}']+/u).filter(Boolean).every((w) => plainly.has(w))) written.add(p);
     if (c.fan) {
-      const fanNames = [...parts(words(c.fan, 60)), ...String(c.canon?.source ?? "").split(/\s*\+\s*/).map((t) => t.replace(/\(.*?\)/g, "").trim()).filter((t) => t.length >= 3).flatMap(parts),
+      const fanNames = [...parts(words(c.fan, 60)), ...String(c.canon?.source ?? "").split(/\s*\+\s*/).map((t) => t.replace(/\(.*?\)/g, "").replace(/\/.*$/, "").replace(/^list of\s+|\s+(characters|wiki)\s*$/gi, "").trim()).filter((t) => t.length >= 3).flatMap(parts),
         // a move's or a form's own name (capitalised: "Rasengan", "Krampuslauf"), never a plain word a card lists as one
         // (Krampus's "chains" and "birch rods" stopped every beat with a chain in it: Dec 21 2026)
         ...[...(c.canon?.moves ?? []), ...(c.canon?.forms ?? [])].map((m: any) => words(m?.name, 60).replace(/\s*\(.*\)$/, "")).filter((t: string) => t.length >= 3 && /\p{Lu}/u.test(t))];
@@ -218,14 +219,42 @@ export function screenplayNames(cast: ScreenplayCastIn[]): { written: string[]; 
   const clean = (s: Set<string>) => [...s].map((x) => x.trim()).filter((x) => x.length >= 3);
   return { written: clean(written), spoken: clean(spoken) };
 }
-const hits = (text: string, names: string[]) => names.filter((n) => new RegExp(`(^|[^\\p{L}\\p{N}])${esc(n)}(?![\\p{L}\\p{N}])`, "iu").test(text));
+/** Whether a text names someone (Dec 24 2026, the owner's 2:46 copy: "arena light" stopped it for Light Yagami, and
+ *  "power" for a wiki page called "Android 18/Power and Abilities"; "flight", "punch" and "beast" had sent back others'
+ *  films). A name that is itself an ordinary word counts only when it is written as a name: with its capital, inside a
+ *  sentence. Anything else (Genos, Kamehameha, "Light Yagami") counts however it is written. */
+const isWord = (n: string) => ORDINARY_WORDS.has(n.toLowerCase());
+const STARTS = /(^|[.!?:;|\u2026\n]["'\u201c\u2018)\]]*|["\u201c(\[])\s*$/;
+function namedAt(text: string, n: string): number[] {
+  const plain = isWord(n), out: number[] = [];
+  for (const m of text.matchAll(new RegExp(`(^|[^\\p{L}\\p{N}])(${esc(n)})(?![\\p{L}\\p{N}])`, "giu"))) {
+    const at = m.index! + m[1].length, as = m[2];
+    if (plain && !(/^\p{Lu}/u.test(as) && as !== as.toUpperCase() && !STARTS.test(text.slice(0, at)))) continue;
+    out.push(at);
+  }
+  return out;
+}
+const hits = (text: string, names: string[]) => names.filter((n) => namedAt(text, n).length > 0);
+/** A cast member's own name left in what we see or hear becomes their label (the last way out before a finished script is
+ *  thrown away over a word; lines keep what is said). Mutates the screenplay. */
+export function namesToLabels(sp: Pick<Screenplay, "premise" | "world" | "cast" | "beats">, cast: ScreenplayCastIn[]): void {
+  const who = sp.cast.flatMap((c) => { const m = cast.find((x) => x.id === c.id); if (!m) return [];
+    const whole = [...new Set([m.fan ? words(m.fan, 60).split(",")[0].trim() : "", words(m.name, 60)])].filter((x) => x.length >= 3);
+    return [...whole, ...whole.map((x) => x.split(/\s+/)[0]).filter((x) => x.length >= 3 && !COMMON.has(x.toLowerCase()))].map((n) => ({ n, label: c.label })); }).sort((a, b) => b.n.length - a.n.length);
+  const fix = (t: string) => { for (const { n, label } of who) for (const at of namedAt(t, n).reverse()) {
+      const start = STARTS.test(t.slice(0, at)), as = start ? label.replace(/^./, (c) => c.toUpperCase()) : label.replace(/^The /, "the ");
+      t = `${t.slice(0, at).replace(/\b(the)\s+$/i, "")}${as}${t.slice(at + n.length)}`; }
+    return t; };
+  sp.premise = fix(sp.premise); sp.world = fix(sp.world);
+  for (const b of sp.beats) { b.what = fix(b.what); b.camera = fix(b.camera); b.sound = fix(b.sound); if (b.soft) b.soft = fix(b.soft); if (b.after) b.after = fix(b.after); }
+}
 /** What names the engine would read: each fault says where. */
 export function screenplayNameFaults(sp: Pick<Screenplay, "premise" | "world" | "cast" | "beats">, names: { written: string[]; spoken: string[] }): string[] {
   const out: string[] = [];
   const look = (where: string, text: string, list: string[], known = true) => { const h = hits(text, list); const k = known ? KNOWN_RE.exec(text)?.[2] : null; if (k && !h.some((x) => x.toLowerCase() === k.toLowerCase())) h.push(k); if (h.length) out.push(`${where} names ${[...new Set(h)].map((x) => `"${x}"`).join(", ")}`); };
   look("the premise", sp.premise, names.written); look("the world", sp.world, names.written);
-  sp.cast.forEach((c) => look(`the cast label "${c.label}"`, `${c.label} ${c.look} ${(c as any).voice ?? ""}`, names.written));
-  sp.beats.forEach((b, i) => { look(`beat ${i + 1}`, `${b.camera} ${b.what} ${b.sound}`, names.written); if (b.line) look(`beat ${i + 1}'s line`, `${b.line.text} ${b.line.text_ja ?? ""}`, names.spoken); });
+  sp.cast.forEach((c) => look(`the cast label "${c.label}"`, [c.label, c.look, (c as any).voice].filter(Boolean).join(" | "), names.written));
+  sp.beats.forEach((b, i) => { look(`beat ${i + 1}`, [b.camera, b.what, b.sound].filter(Boolean).join(" | "), names.written); if (b.line) look(`beat ${i + 1}'s line`, [b.line.text, b.line.text_ja].filter(Boolean).join(" | "), names.spoken); });
   return out;
 }
 
@@ -249,7 +278,7 @@ export function beatTimingFaults(beats: ScreenplayBeat[], seconds: number): stri
 }
 
 /** The writer's answer cleaned into the contract, with what is wrong with it (empty when it is usable). */
-export function screenplayFrom(out: any, o: { seconds: number; mode: AnimeMode; language: AnimeLanguage; cast: ScreenplayCastIn[]; art: string }): { screenplay: Screenplay; title: string; logline: string; plot: { setup: string; development: string; turn: string; payoff: string } | null; faults: string[]; /** craft slips (screenplayCraftFaults): one rewrite asked, then used anyway */ craft: string[] } {
+export function screenplayFrom(out: any, o: { seconds: number; mode: AnimeMode; language: AnimeLanguage; cast: ScreenplayCastIn[]; art: string; /** the last try: a cast name left in it becomes a label */ last?: boolean }): { screenplay: Screenplay; title: string; logline: string; plot: { setup: string; development: string; turn: string; payoff: string } | null; faults: string[]; /** craft slips (screenplayCraftFaults): one rewrite asked, then used anyway */ craft: string[] } {
   const L = SCREENPLAY_LIMITS, faults: string[] = [], ja = o.language === "ja";
   const given = new Map(o.cast.map((c) => [c.id, c]));
   const cast: Screenplay["cast"] = [];
@@ -286,6 +315,7 @@ export function screenplayFrom(out: any, o: { seconds: number; mode: AnimeMode; 
   const screenplay: Screenplay = { v: 1, premise: words(out?.premise, L.premise_max), cast, world: words(out?.world, 600), art, sound: screenplaySound(o.mode, o.language, tone), beats: tone === "drama" ? beats.map((b: ScreenplayBeat) => ({ ...b, hit: false })) : beats, ...(tone === "drama" ? { tone } : {}), ...(places.length ? { places } : {}) };
   if (!screenplay.premise) faults.push("there is no premise");
   if (!screenplay.world) faults.push("there is no world");
+  if (o.last) namesToLabels(screenplay, o.cast);
   faults.push(...screenplayNameFaults(screenplay, screenplayNames(o.cast)));
   const title = words(out?.title, 120), logline = words(out?.logline, 600);
   const all = [title, logline, screenplay.premise, screenplay.world, ...cast.map((c) => `${c.label} ${c.look}`), ...beats.map((b) => `${b.what} ${b.sound} ${b.line?.text ?? ""}`)].join(" ");

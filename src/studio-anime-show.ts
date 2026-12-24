@@ -289,7 +289,10 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
     try {
       const C = await import("./studio-anime-copy.js");
       if (!C.animeCopyOpen(env) && !(await (await import("./studio-admin-auth.js")).isStudioAdmin(req, sbFn(), env))) return res.status(503).json({ error: "tool_not_open", detail: "Copy an animation opens soon" });
-      const sb = sbFn(); res.json(await C.copyForPage(sb, await C.readAnimeCopy(sb, d(), u, req.body?.asset_id)));
+      const sb = sbFn(); // (heard beside the read, kept after it: each read writes the upload's whole probe)
+      const L = await import("./studio-anime-listen.js"), id = String(req.body?.asset_id ?? ""), hearing = L.hearClip(sb, d(), u, id);
+      const read = await C.readAnimeCopy(sb, d(), u, id), talk = await hearing; await L.keepTalk(sb, u, id, talk).catch(() => undefined);
+      res.json({ ...await C.copyForPage(sb, read), talk: talk ? { kind: talk.kind, language: talk.language } : null });
     } catch (e) { fail(res, e, "copy read"); }
   });
   // Toonshift (owner, Dec 23 2026; studio-toonshift.ts): a clip of real people, read: who is in it, their voices, the price
