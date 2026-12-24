@@ -24,6 +24,11 @@ export type ReportGroup = {
   likely_signups: number; signups_per_1k: number | null; likely_sales: number; likely_usd: number; rpm_usd: number | null; views_per_sale: number | null; signups_named: number;
   /** new buyers by what they said, pressed before signing up and made first; buyers: by the best of these (buyerGroups own) */
   came_for: number; pressed: number; first_made: number; buyers: number; buyers_usd: number;
+  /** what the feature sold: every payment in the range (new plans, top-ups, upgrades, renewals; refunds out) by the people who
+   *  came for it, whether or not a tracked video brought them; more_usd: the part that is not a first plan. "other" holds the
+   *  people who came for something else or left no sign, so the groups add up to totals.sales_usd. likely_usd is only the part
+   *  of first payments traced to a tracked video. */
+  sales_usd: number; more_usd: number;
   /** the accounts behind it, by likely sign-ups */
   accounts: Array<{ handle: string; platform: string; views: number; likely_signups: number }>;
   top: VideoBrief[];
@@ -34,7 +39,7 @@ export type FeatureReport = {
   steps: { starts: string[]; hours: number };
   /** sign-ups and buyers no tracked video explains, by where they said they heard of us (whole people and parts of people) */
   untracked: { signups: number; buyers: number; usd: number; by: Array<{ where: string; signups: number; buyers: number; usd: number; of_signups: number }> };
-  totals: { views: number; signups: number; likely_signups: number; likely_sales: number; likely_usd: number; new_buyers: number; new_usd: number; sales_ready: boolean };
+  totals: { views: number; signups: number; likely_signups: number; likely_sales: number; likely_usd: number; new_buyers: number; new_usd: number; sales_usd: number; sales_ready: boolean };
   groups: ReportGroup[];
   coverage: { videos: number; sure: number; likely: number; unsure: number; pending: number; owner: number; by_method: Record<string, number>; views_labelled: number; views_share_labelled: number };
   buyers: { total: number; said: number; pressed: number; opened: number; made: number; neither: number };
@@ -65,11 +70,13 @@ export function groupOfVideo(v: Pick<VideoOut, "feature" | "label">): ReportGrou
 }
 /** What a buyer said they came for, pressed before signing up, opened first and made first, each as a group; and the best of
  *  them, in that order ("own": what this buyer counts under). An answer outside the four groups is an answer: it does not
- *  give way to the next one. */
+ *  give way to the next one, unless what they pressed before and what they then made are both the same other feature (Dec 24
+ *  2026: a buyer who ticked Clipping, but pressed SEKAI, made three SEKAI films and bought top-ups for them). */
 export function buyerGroups(b: { came_for?: string | null; pressed?: string | null; opened?: string[]; first_tools?: string[] }): { said: Group | null; pressed: Group | null; opened: Group | null; made: Group | null; own: Group | null } {
   const four = (k: string | null | undefined): Group | null => (k && k !== "else" ? (k as Group) : null), first = (l: string[] | undefined) => (l ?? []).map(kindOfTool).find(Boolean) ?? null;
   const said = b.came_for ? themeOfIntent(b.came_for) ?? "else" : null, pressed = b.pressed ? kindOfTool(b.pressed) : null, opened = first(b.opened), made = first(b.first_tools);
-  return { said: four(said), pressed: four(pressed), opened: four(opened), made: four(made), own: four(said ?? pressed ?? opened ?? made) };
+  const did = four((b.first_tools ?? []).map(kindOfTool).find((k) => four(k)) ?? opened), both = pressed && four(pressed) === did ? did : null;
+  return { said: four(said), pressed: four(pressed), opened: four(opened), made: four(made), own: both ?? four(said ?? pressed ?? opened ?? made) };
 }
 
 /** Under these a rate says nothing. */
@@ -129,6 +136,7 @@ export function featureReport(summary: Summary, opts: { top?: number } = {}): Fe
     const made = id === "other" || id === "none" || id === "unlabelled" ? [] : newBuyers.filter((b) => buyerGroups(b).made === gid);
     const own = id === "other" || id === "none" || id === "unlabelled" ? [] : newBuyers.filter((b) => buyerGroups(b).own === gid);
     const pressed = id === "other" || id === "none" || id === "unlabelled" ? [] : newBuyers.filter((b) => buyerGroups(b).pressed === gid);
+    const paid = id === "none" || id === "unlabelled" ? [] : (summary.sales?.buyers ?? []).filter((b) => (buyerGroups(b).own ?? "other") === id);
     const meta = GROUPS.find((g) => g.id === id) ?? EXTRA[id as keyof typeof EXTRA];
     return {
       id, label: meta.label, about: meta.about,
@@ -137,7 +145,7 @@ export function featureReport(summary: Summary, opts: { top?: number } = {}): Fe
       likely_signups: round2(likely_signups), signups_per_1k: perK(likely_signups, views), likely_sales: round2(likely_sales), likely_usd: round2(likely_usd),
       rpm_usd: views > 0 ? round2((likely_usd / views) * 1000) : null, views_per_sale: likely_sales >= 0.5 ? Math.round(views / likely_sales) : null,
       signups_named: vs.reduce((s, v) => s + v.signups_stated + v.signups_link, 0),
-      came_for: said.length, pressed: pressed.length, first_made: made.length, buyers: own.length, buyers_usd: round2(own.reduce((s, b) => s + b.usd, 0)),
+      came_for: said.length, pressed: pressed.length, first_made: made.length, buyers: own.length, buyers_usd: round2(own.reduce((s, b) => s + b.usd, 0)), sales_usd: round2(paid.reduce((s, b) => s + b.usd, 0)), more_usd: round2(paid.reduce((s, b) => s + (b.kind === "new" ? 0 : b.usd), 0)),
       accounts: [...acc.values()].map((a) => ({ ...a, likely_signups: round2(a.likely_signups) })).sort((a, b) => b.likely_signups - a.likely_signups || b.views - a.views).slice(0, 4),
       top: topOf(vs),
     };
@@ -164,7 +172,7 @@ export function featureReport(summary: Summary, opts: { top?: number } = {}): Fe
   }));
   return {
     range: summary.range, steps: { starts: steps.starts.map((t) => new Date(t).toISOString()), hours: steps.ms / HOUR }, untracked: untrackedOf(),
-    totals: { views: totalViews, signups: people.length, likely_signups: round2(groups.reduce((s, g) => s + g.likely_signups, 0)), likely_sales: round2(groups.reduce((s, g) => s + g.likely_sales, 0)), likely_usd: round2(groups.reduce((s, g) => s + g.likely_usd, 0)), new_buyers: newBuyers.length, new_usd: round2(newBuyers.reduce((s, b) => s + b.usd, 0)), sales_ready: !!summary.sales?.ready },
+    totals: { views: totalViews, signups: people.length, likely_signups: round2(groups.reduce((s, g) => s + g.likely_signups, 0)), likely_sales: round2(groups.reduce((s, g) => s + g.likely_sales, 0)), likely_usd: round2(groups.reduce((s, g) => s + g.likely_usd, 0)), new_buyers: newBuyers.length, new_usd: round2(newBuyers.reduce((s, b) => s + b.usd, 0)), sales_usd: round2((summary.sales?.buyers ?? []).reduce((s, b) => s + b.usd, 0)), sales_ready: !!summary.sales?.ready },
     groups,
     coverage: {
       videos: summary.videos.length, sure: summary.videos.filter((v) => status(v) === "sure").length, likely: summary.videos.filter((v) => status(v) === "likely").length,

@@ -72,6 +72,8 @@ test("themes and buyers: came_for leads; SEKAI films are named apart from storie
   assert.deepEqual(buyerGroups({ came_for: "town", first_tools: ["account"] }), { ...none, said: "stories", own: "stories" });
   assert.deepEqual(buyerGroups({ came_for: null, pressed: "sekai", opened: ["clips"], first_tools: ["clips"] }), { said: null, pressed: "anime", opened: "clips", made: "clips", own: "anime" });
   assert.equal(buyerGroups({ came_for: "shop", pressed: "clips" }).own, null, "an answer outside the four is still their answer");
+  assert.equal(buyerGroups({ came_for: "clipping", pressed: "anime", opened: ["anime"], first_tools: ["instrument", "sekai"] }).own, "anime", "pressed it and made it: more than a tick");
+  assert.equal(buyerGroups({ came_for: "town", pressed: "clips", opened: ["clips"], first_tools: ["kage_motion"] }).own, "stories", "only one of the two disagrees: the answer stands");
   assert.equal(groupOf("town"), "stories"); assert.equal(groupOf("cartoon"), "stories"); assert.equal(groupOf("sekai"), "anime"); assert.equal(groupOf("none"), null);
   assert.equal(themeOfVideo("sekai", null), "anime"); assert.equal(themeOfVideo("none", "comment clip"), null);
   assert.equal(groupOfVideo({ feature: "clips", label: { status: "unsure", method: "judge", confidence: 0.3, evidence: "" } }), "unlabelled");
@@ -98,6 +100,9 @@ test("featureReport: views, likely sales and buyers by feature; coverage", () =>
   assert.equal(g.unlabelled.views, 700, "not labelled yet and unsure");
   assert.equal(r.journeys.length, 3, "new buyers only"); assert.deepEqual([r.journeys[0].made, r.journeys[0].said, r.journeys[0].videos[0]?.group], ["clips", null, "anime"]); assert.equal(r.journeys[1].videos.length, 0);
   assert.equal(g.clips.came_for, 1); assert.equal(g.clips.first_made, 2); assert.equal(g.clips.buyers, 2); assert.equal(g.anime.buyers, 1); assert.equal(g.stories.buyers, 0, "a renewal is not a new buyer");
+  // what each feature sold counts everyone who came for it, traced to a video or not (Dec 24 2026: $320 of SEKAI sales read as $39)
+  assert.equal(g.anime.sales_usd, 29, "a YouTube buyer no video explains is still a SEKAI sale"); assert.equal(g.clips.sales_usd, 58); assert.equal(g.stories.sales_usd, 29); assert.equal(g.stories.more_usd, 29, "a renewal");
+  assert.equal(r.totals.sales_usd, 116); assert.equal(r.groups.reduce((a, x) => a + x.sales_usd, 0), r.totals.sales_usd);
   assert.equal(r.totals.new_buyers, 3); assert.deepEqual(r.buyers, { total: 3, said: 2, pressed: 0, opened: 0, made: 3, neither: 0 });
   assert.deepEqual([r.coverage.sure, r.coverage.likely, r.coverage.unsure, r.coverage.pending], [3, 1, 1, 1]);
   assert.equal(Math.round(r.coverage.views_share_labelled * 1000), Math.round((11400 / 12100) * 1000));
