@@ -23,7 +23,7 @@ export function featureOf(j: { tool: string; options?: any }): string {
   if (j.tool === "kage_motion") {
     if (st) return st.byo === true ? "Signature in your own Claude" : st.style === "blocky" ? "In This Town" : st.engine === "premium" ? "Stories Signature" : "Build Stories";
     if (o.motivation) return "Motivation";
-    if (o.toonshift) return "Toonshift";
+    if (o.anime_episode?.toon) return "Toonshift";
     return "Kage";
   }
   return j.tool;
@@ -40,7 +40,7 @@ export function underFloor(jobs: Array<{ id: string; tool: string; options?: any
     const credits = Number(j.credits_charged) || 0, rows = by.get(j.id); if (!(credits > 0) || !rows) continue;
     const cost = Object.values(rows).reduce((a, b) => a + b, 0), revenue = credits * creditUsd, margin = 1 - cost / revenue;
     // a watermarked anime film is sold for 20 % less on purpose (owner, Dec 22 2026): held to that price's own floor
-    if (margin < ((j.options?.anime_episode ?? j.options?.toonshift)?.watermark === true ? watermarkedFloor(floor) : floor)) out.push({ raw: margin, job: j.id, feature: featureOf(j), credits, revenue_usd: Math.round(revenue * 100) / 100, cost_usd: Math.round(cost * 100) / 100, margin: Math.round(margin * 100) / 100,
+    if (margin < (j.options?.anime_episode?.watermark === true ? watermarkedFloor(floor) : floor)) out.push({ raw: margin, job: j.id, feature: featureOf(j), credits, revenue_usd: Math.round(revenue * 100) / 100, cost_usd: Math.round(cost * 100) / 100, margin: Math.round(margin * 100) / 100,
       by: Object.fromEntries(Object.entries(rows).map(([k, v]) => [k, Math.round(v * 100) / 100]).sort((a, b) => (b[1] as number) - (a[1] as number))) });
   }
   return out.sort((a, b) => a.raw - b.raw).map(({ raw: _r, ...x }) => x);

@@ -275,7 +275,7 @@ export const readNotes = (r: Omit<AnimeRead, "rewritten">) => [
  *  one-off film; a show's films take the show's). */
 export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show, plan: PlanId | null, raw: { kind?: unknown; mode?: unknown; minutes?: unknown; seconds?: unknown; tier?: unknown; language?: unknown; note?: unknown; aspect?: unknown; shape?: unknown; script?: unknown; cast_ids?: unknown; ref_ids?: unknown; ref_use?: unknown; genre?: unknown; /** Copy an animation (Dec 21 2026): the person's choices, and who plays each of the clip's characters (by the read's index) */ copy?: unknown; copy_roles?: unknown }, floor: number, now = Date.now()): Promise<EpisodeRow> {
   const kind: AnimeKind = raw.kind === "short" ? "short" : "episode";
-  const mode = animeMode(raw.mode), tier: AnimeTier = raw.tier === "best" ? "best" : "standard", language = animeLanguage(raw.language);
+  let mode = animeMode(raw.mode), language = animeLanguage(raw.language); const tier: AnimeTier = raw.tier === "best" ? "best" : "standard";
   const shape: AnimeShape = kind === "episode" ? "wide" : animeShape(raw.aspect, raw.shape);
   const minutes = kind === "episode" ? Number(raw.minutes) : null, seconds = kind === "short" ? Number(raw.seconds) : null;
   const wide = ANIME_FORMATS.wide, tall = ANIME_FORMATS.tall;
@@ -284,7 +284,7 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
     // a preset, or a whole number of seconds of the person's own within the shape's range
     if (!ok.includes(Number(seconds)) && !(Number.isInteger(Number(seconds)) && Number(seconds) >= c.min && Number(seconds) <= c.max))
       throw new ShortsError("short_seconds", `A ${shape === "wide" ? "wide" : "tall"} film is ${c.min} to ${c.max} seconds.`, 400); }
-  const total = kind === "short" ? Number(seconds) : Number(minutes) * 60;
+  let total = kind === "short" ? Number(seconds) : Number(minutes) * 60;
   if (!plan) throw new ShortsError("episode_plan", "Making films needs a plan.", 403);
   if (kind === "episode") { const ok = animeEpisodeAllowed(plan, mode, Number(minutes)); if ("needs" in ok) throw new ShortsError("episode_plan", ok.why, 403); }
   // a length of one's own past 90 s is treated as an episode for the plan (Creator or Studio)
@@ -308,8 +308,10 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
   const follow = hasRef && use !== "look";
   // Toonshift (Dec 23 2026): the clip's people as the cast; "after" starts where the real clip ended
   const toon = (raw as any).toon != null ? await (async () => { if (!oneoff) throw new ShortsError("toon_kind", "This is made as a one-off film.", 400); if (!pick || !members.length) throw new ShortsError("episode_cast", "Draw at least one person from the clip first.", 400);
-    return (await import("./studio-toonshift.js")).toonFilmOf(sb, u, (raw as any).toon, `${note}\n${script}`); })() : null;
-  if (oneoff && !note && !script && !follow) throw new ShortsError("oneoff_what", Array.isArray(raw.ref_ids) && raw.ref_ids.length ? "Say what happens, or let the film follow your clip." : "Say what you want to see, or paste your script.", 400);
+    return (await import("./studio-toonshift.js")).toonFilmOf(sb, u, (raw as any).toon, `${note}\n${script}`, members); })() : null;
+  // (the clip staged again: its own length, its own words in its own language)
+  if (toon?.same) { total = toon.same.seconds; mode = toon.same.talks ? "acted" : "action"; language = "en"; }
+  if (oneoff && !note && !script && !follow && !toon?.same) throw new ShortsError("oneoff_what", Array.isArray(raw.ref_ids) && raw.ref_ids.length ? "Say what happens, or let the film follow your clip." : "Say what you want to see, or paste your script.", 400);
   const recent = (asked.get(u) ?? []).filter((t) => now - t < 3600_000);
   if (recent.length >= EPISODE_LIMITS.per_hour) throw new ShortsError("episodes_many", "That is a lot of outlines for one hour. Try again a little later.", 429);
   // (references are checked before anything is asked: each the person's own, ready, a picture or a clip)
@@ -326,7 +328,7 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
   // a one-off film with someone drawn from a photo is made in the look they were drawn in (Dec 23 2026); a reference the
   // person added says the look instead
   const photoLook = oneoff && pick && !read && !s?.style ? animeStyleOf(members.find((c) => c.photo?.look)?.photo?.look) ?? (toon ? animeStyleOf(toon.keep.look) : null) : null, showLook = s?.style ?? photoLook;
-  const cast: ScreenplayCastIn[] = members.map((c) => ({ id: c.id, name: c.name, describe: c.describe, personality: c.personality ?? null, fan: (c as any).fan ?? null, canon: (c as any).canon ?? null, ...((c as any).copied && !(c as any).copied.fresh ? { copied: true } : {}), ...((c as any).drawn === false && c.asset_id ? { own: true } : {}), ...(c.photo ? { person: true } : {}) }));
+  const cast: ScreenplayCastIn[] = members.map((c) => ({ id: c.id, name: c.name, describe: c.describe, personality: c.personality ?? null, fan: (c as any).fan ?? null, canon: (c as any).canon ?? null, ...((c as any).copied && !(c as any).copied.fresh ? { copied: true } : {}), ...((c as any).drawn === false && c.asset_id ? { own: true } : {}), ...(c.photo ? { person: true } : {}), ...(toon?.roles[c.id] ? { role: toon.roles[c.id] } : {}) }));
   const series = oneoff ? null : [show.bible?.logline, show.bible?.world, show.bible?.rules?.length ? `Rules: ${show.bible.rules.join("; ")}.` : ""].filter(Boolean).join(" ");
   const R = read ? await import("./studio-anime-reference.js") : null;
   // who plays whom in a copy (same or mixed characters): each of the clip's characters, by the copy read's order, played
@@ -354,6 +356,7 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
     const out = await askDirector(d, { system, fan: true, schema: screenplaySchema(language === "ja"), max_tokens: Math.min(48000, 4000 + total * 110), ...(total > 90 ? { attempt_ms: 420_000 } : {}),
       user: n ? `${user}\n\nYour last screenplay was not usable: ${why}. Write it again, fixing exactly that.` : user }, "anime_screenplay", u);
     const r = screenplayFrom(out, { seconds: total, mode, language, cast, art });
+    if (toon?.same) r.faults.push(...toon.same.check(r.screenplay.beats));
     const slips = n === 0 ? [...r.faults, ...r.craft] : r.faults;
     if (slips.length) { why = slips.slice(0, 8).join("; ").slice(0, 900); (d.log ?? console.log)(`[anime] screenplay rewritten ${JSON.stringify({ attempt: n + 1, why: why.slice(0, 300) })}`); }
     else { got = r; if (r.craft.length) (d.log ?? console.log)(`[anime] screenplay kept with craft slips ${JSON.stringify(r.craft.slice(0, 6))}`); }

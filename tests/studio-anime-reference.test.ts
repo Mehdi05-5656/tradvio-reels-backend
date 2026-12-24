@@ -52,7 +52,7 @@ test("a stopped film says why, whose doing it was, and that the credits came bac
   const { filmWhy } = await import("../src/studio-anime-order.js");
   const named = filmWhy({ code: "anime_engine_refused", detail: "the engine refused piece 2 (10-20 s of the film) 4 times", credits: 478, refunded: true, named: ["Hulk", "Conquest"] });
   assert.equal(named.kind, "refused_character"); assert.equal(named.title, "Kling refused to animate Hulk and Conquest");
-  assert.match(named.text, /refused the part at 10-20 s four times[\s\S]*That is Kling's rule, not a fault in your film\. Your 478 credits are back in your balance\./);
+  assert.match(named.text, /refused the part at 10-20 s every time we tried[\s\S]*That is Kling's rule, not a fault in your film\. Your 478 credits are back in your balance\./);
   assert.deepEqual([named.from, named.to, named.credits], [10, 20, 478]);
   const scene = filmWhy({ code: "anime_engine_refused", detail: null, credits: 258, refunded: true, named: [] });
   assert.equal(scene.title, "Kling refused part of this film"); assert.match(scene.text, /Kling, the video engine, refused it every time we tried\. We rewrote the part after each refusal[\s\S]*Your 258 credits are back/);

@@ -33,8 +33,7 @@ const copiesOf = (job: any) => (Array.isArray(job.outputs) && job.outputs.length
 export function jobNoun(job: any): string {
   const o = job.options ?? {}, count = copiesOf(job);
   // anime films run as kage_motion jobs (Dec 21 2026: they were called "result")
-  if (o.anime_episode) return "anime film";
-  if (o.toonshift) return "Toonshift";
+  if (o.anime_episode) return o.anime_episode.toon ? "Toonshift" : "anime film";
   if (o.cartoon_cast) return o.cartoon_cast.copy ? "character copy" : "character drawing";
   switch (job.tool) {
     case "blueprint": return `${count || ""} Blueprint ${count === 1 ? "copy" : "copies"}`.trim();
@@ -119,9 +118,6 @@ function houseNotice(j: any, title: string, url: string): { subject: string; hea
 export function failedWhy(job: any): string | null {
   const o = job.options ?? {}, code = String(job.error_code ?? "");
   if (o.anime_episode) return code === "anime_engine_refused" ? "Kling, the video engine, refused part of it: its check blocks some scenes and characters owned by other studios. That is Kling's rule, not a fault in your film."
-    : code === "anime_engine_busy" || code === "anime_engine_timeout" ? "Kling, the video engine, was too busy to finish it in time. Make it again in a few minutes; it usually goes through."
-    : "It stopped on our side, and we have been told.";
-  if (o.toonshift) return code === "anime_engine_refused" ? "Kling, the video engine, refused this clip: its check blocks some scenes and people. That is Kling's rule, not a fault in your clip. Another part of it may go through."
     : code === "anime_engine_busy" || code === "anime_engine_timeout" ? "Kling, the video engine, was too busy to finish it in time. Make it again in a few minutes; it usually goes through."
     : "It stopped on our side, and we have been told.";
   if (o.cartoon_cast) return code === "fan_refused" || code === "recast_nsfw" ? "The drawing engines refused this character; it happens with some famous ones. Open it for an original version with the same energy."

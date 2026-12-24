@@ -5,9 +5,9 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { aloneParts, forgetToonReads, insideOf, partOf, quoteToonshift, readToonClip, sameShot, screenRealPeople, TOON_LEAD, toonFilmOf, toonForPage, toonPrices, toonSameUsd, toonshiftOpen, toonWriterWords, turnsOf, viewsFrom } from "../src/studio-toonshift.js";
+import { aloneParts, forgetToonReads, insideOf, linesOf, partOf, readToonClip, sameShot, sayExactly, screenRealPeople, TOON_USD, toonExtraUsd, toonFilmOf, toonForPage, toonPrices, toonSameSeconds, toonshiftOpen, toonWriterWords, turnsOf, viewsFrom } from "../src/studio-toonshift.js";
 import { quoteAnimeEpisode } from "../src/studio-anime-order.js";
-import { screenplayAsk } from "../src/studio-anime-screenplay.js";
+import { screenplayAsk, screenplayNames } from "../src/studio-anime-screenplay.js";
 import { forgetBibleColumn } from "../src/studio-cartoon.js";
 import { screenplayCredits } from "../src/studio-anime.js";
 import { PLANS } from "../src/studio.js";
@@ -24,7 +24,7 @@ function db(t: Record<string, any[]>, link = (k: string) => k) {
   return { t, files, sb: { from, storage: { from: (b: string) => ({ upload: async (k: string, v: any) => { files.set(`${b}:${k}`, Buffer.from(v)); return { error: null }; }, createSignedUrl: async (k: string) => ({ data: { signedUrl: link(k) }, error: null }) }) } } as any };
 }
 const person = (o: any = {}) => ({ role: "the one in the blue hat", looks: "a man of about 30, blue hat, checked shirt", does: "talks fast and leans in", face: "clear", at: 1, box: [0, 0, 1, 1], crop_key: "u1/toonshift/c/p1.jpg", asset_id: PIC, talk_s: 6, voice_key: "u1/toonshift/c/p1-voice.mp3", ...o });
-const read = (o: any = {}): any => ({ v: 1, asset_id: CLIP, from: 2, to: 11, clip_s: 20, shape: "9:16", cam: null, inside: { x: 0, y: 0.1, w: 1, h: 0.8 }, cuts: [1, 4], animated: false, story: "Two men argue in a car.", place: "A car at night.", captions: true, words: "why are you telling me this", minors: 0, people: [person()], notes: [], ...o });
+const read = (o: any = {}): any => ({ v: 1, asset_id: CLIP, from: 2, to: 11, clip_s: 20, shape: "9:16", cam: null, inside: { x: 0, y: 0.1, w: 1, h: 0.8 }, cuts: [1, 4], animated: false, story: "Two men argue in a car.", place: "A car at night.", captions: true, words: "why are you telling me this", lines: [{ who: 0, from: 0.4, to: 1.6, text: "Why are you telling me this?" }], said: [{ t: "Why", a: 0.4, b: 0.6 }, { t: "this?", a: 1.2, b: 1.6 }], minors: 0, people: [person()], notes: [], ...o });
 const clip = (o: any = {}) => ({ id: CLIP, user_id: "u1", kind: "video", status: "ready", object_key: "u1/clip.mp4", bytes: 5000, probe: { duration: 20, toonshift: read() }, ...o });
 
 test("who has it: admins until the switch says open; off means nobody", () => {
@@ -48,21 +48,35 @@ test("bands above and below, or at the sides, are found; a full picture has none
   const h = insideOf(make((x) => x >= 18 && x < 72), W, H)!; assert.ok(Math.abs(h.x - 0.2) < 0.03 && h.h === 1, JSON.stringify(h)); assert.equal(insideOf(make(() => true), W, H), null);
 });
 
-test("the price: our cost at list, at the 50% floor; more shots and more pieces cost more", () => {
-  assert.ok(Math.abs(toonSameUsd(9.08, 3) - (10 * 0.14 + 4 * 0.17 + 0.0908 + 0.12)) < 0.001); assert.ok(toonSameUsd(9, 0) < toonSameUsd(9, 3)); assert.ok(toonSameUsd(30, 20) > toonSameUsd(15, 20) * 1.9);
-  const p = toonPrices(read(), FLOOR); assert.equal(p.same.credits, creditsForCost(toonSameUsd(9, 2), FLOOR)); assert.equal(p.same.marked, Math.ceil(p.same.credits * 0.8)); assert.ok(p.same.credits * FLOOR >= 2 * toonSameUsd(9, 2) - 0.02); assert.equal(p.lead, creditsForCost(TOON_LEAD.usd, FLOOR)); assert.equal(p.lead_s, 9); assert.ok(p.person > 0);
+test("the price: what only real people need, over the film's own", () => {
+  const p = toonPrices(read(), FLOOR); assert.equal(p.same_s, 10, "never under the shortest film"); assert.equal(toonSameSeconds({ from: 0, to: 23.4 }), 24); assert.equal(p.extra.after, creditsForCost(TOON_USD.lead, FLOOR)); assert.equal(p.extra.same, creditsForCost(TOON_USD.open + TOON_USD.real, FLOOR)); assert.equal(p.extra.new, creditsForCost(TOON_USD.open, FLOOR)); assert.equal(p.talks, true);
+  assert.equal(toonPrices(read({ said: [] }), FLOOR).extra.same, creditsForCost(TOON_USD.open, FLOOR), "nobody talks: no recording to go on"); assert.equal(p.lead_s, 9); assert.ok(p.person > 0);
 });
 
-test("the same clip, ordered: from the person's own upload as it was read; refused without the tick, a look, a read, or while it is being made", async () => {
-  const ask = (raw: any = {}, t: any = {}, o: any = {}) => quoteToonshift(db({ studio_assets: [clip()], studio_jobs: [], ...t }).sb, "u1", { kind: "same", asset_id: CLIP, look: "sakuga", consent: true, ...raw }, PLANS, { admin: false, env: ENV, ...o });
-  const q: any = await ask(), s = q.options.toonshift; assert.equal(q.tool, "kage_motion"); assert.equal(q.credits, toonPrices(read(), FLOOR).same.credits);
-  assert.deepEqual([s.clip_key, s.from, s.seconds, s.bands, s.captions, s.watermark], ["u1/clip.mp4", 2, 9, true, true, false]); assert.ok(s.look.sheet.length > 40); assert.ok(s.consent_at); assert.match(q.summary, /your own sound/);
-  assert.equal(s.shape, "16:9", "wide unless they pick tall, also for a tall clip"); assert.match(q.summary, /horizontal/); assert.equal((await ask({ shape: "9:16" }) as any).options.toonshift.shape, "9:16");
-  const m: any = await ask({ watermark: true }, {}, { env: { ...ENV, STUDIO_ANIME_WATERMARK: "open" } }); assert.equal(m.credits, Math.ceil(q.credits * 0.8)); assert.equal(m.options.toonshift.watermark, true); assert.equal((await ask({ watermark: true })).credits, q.credits, "not open to them: the full price");
-  const cam: any = await ask({}, { studio_assets: [clip({ probe: { toonshift: read({ cam: { x: 0.7, y: 0, w: 0.3, h: 0.3 } }) } })] }); assert.equal(cam.options.toonshift.bands, false); assert.equal(cam.options.toonshift.box.x, 0.7, "a stream: the camera only");
-  await assert.rejects(ask({}, {}, { env: { ...ENV, STUDIO_TOONSHIFT: "" } }), /opens soon/); await assert.rejects(ask({ kind: "after" }), /Pick what happens/); await assert.rejects(ask({ look: "nope" }), /Pick a look/); await assert.rejects(ask({ consent: "true" }), /Tick that this is you/);
-  await assert.rejects(ask({}, { studio_assets: [clip({ user_id: "someone" })] }), /not in your library/); await assert.rejects(ask({}, { studio_assets: [clip({ probe: {} })] }), /look at the clip first/);
-  await assert.rejects(ask({}, { studio_jobs: [{ id: "j", user_id: "u1", status: "running", options: q.options }] }), /being made in that look already/); await ask({ look: "hero" }, { studio_jobs: [{ id: "j", user_id: "u1", status: "running", options: q.options }] });
+test("what is said becomes lines one shot can hold, each with who says it", () => {
+  const w = (text: string, start: number, end: number, speaker = "a") => ({ text, start, end, speaker }) as any;
+  const l = linesOf([w("You", 0, 0.2), w("drink,", 0.3, 0.5), w("bro?", 0.6, 0.9), w("Yeah,", 1.0, 1.2), w("bro.", 1.3, 1.5), w("Why?", 1.6, 2, "b"), w("So", 4, 4.2, "b")], (s) => (s === "a" ? 0 : null));
+  assert.deepEqual(l.map((x) => [x.who, x.text]), [[0, "You drink, bro?"], [0, "Yeah, bro."], [null, "Why?"], [null, "So"]]); assert.deepEqual([l[1].from, l[1].to], [1, 1.5]);
+  const long = linesOf(Array.from({ length: 60 }, (_x, i) => w("word", i * 0.3, i * 0.3 + 0.25)), () => 0); assert.ok(long.length >= 4 && long.every((x) => x.to - x.from <= 4.6), JSON.stringify(long.map((x) => x.to - x.from))); assert.equal(long.map((x) => x.text).join(" ").split(" ").length, 60, "no word lost");
+});
+
+test("the clip staged again says exactly the clip's lines, in order, by who says them", () => {
+  const lines = [{ who: 0, from: 0, to: 1, text: "You drink, bro?" }, { who: 1, from: 1.2, to: 2, text: "Why are you telling me this?" }], names = [{ id: "m1" }, { id: "m2" }], B = (...t: Array<[string, string] | null>) => t.map((x) => (x ? { line: { who: x[0], text: x[1], how: "sly" } } : {})) as any[];
+  const good = B(["m1", "you drink bro"], null, ["m1", "Why are you telling me this"]); assert.deepEqual(sayExactly(good, lines, names), []); assert.deepEqual([good[0].line.text, good[2].line.who, good[2].line.text, good[2].line.how], ["You drink, bro?", "m2", "Why are you telling me this?", "sly"]);
+  assert.match(sayExactly(B(["m1", "You drink, bro?"]), lines, names)[0], /1 lines and the clip has 2/); const bad = B(["m1", "Do you drink alcohol?"], ["m2", "Why are you telling me this?"]); assert.match(sayExactly(bad, lines, names)[0], /line 1 must be "You drink, bro\?"/); assert.equal(bad[0].line.text, "Do you drink alcohol?", "nothing touched when it is wrong");
+  assert.deepEqual(sayExactly([{}, {}], [], names), []); assert.equal(sayExactly(B(["m1", "Hey"]), [], names).length, 1, "a silent clip stays silent");
+});
+
+test("someone named after what they wear can be described by it; a real name still never reaches the engine", () => {
+  const c = { id: "m1", describe: "A man in a pale blue knit cap and a checked shirt", person: true, role: "the one in the blue beanie" };
+  assert.deepEqual(screenplayNames([{ ...c, name: "Blue beanie" }]).written, []); assert.ok(screenplayNames([{ ...c, name: "Mehdi" }]).written.includes("Mehdi")); assert.ok(screenplayNames([{ ...c, name: "Blue beanie", person: false }]).written.length, "someone invented is unchanged");
+});
+
+test("whole clip in anime: a film like the others, with the clip's lines, its length and its own recording; everyone who talks is in it", async () => {
+  const { sb } = db({ studio_assets: [clip()] }), raw = { kind: "same", asset_id: CLIP, look: "sakuga", consent: true }, me = [{ id: "m1", name: "Blue", photo: { asset_id: PIC } }];
+  const r = await toonFilmOf(sb, "u1", raw, "", me); assert.equal(r.keep.said?.length, 2); assert.deepEqual([r.same?.seconds, r.same?.talks], [10, true]); assert.match(r.words, /id m1 is the one in the blue hat[\s\S]*1\. 0\.4-1\.6 s, id m1: "Why are you telling me this\?"/); assert.doesNotMatch(r.words, /WINNING BLOW|GIVEN PICTURE/);
+  await assert.rejects(toonFilmOf(sb, "u1", raw, "", []), /talks in this clip, so they have to be in it/); assert.equal((await toonFilmOf(sb, "u1", { ...raw, who: [{ index: 0, id: "m9" }] }, "", [{ id: "m9", name: "Other" }])).words.includes("id m9 is"), true, "someone picked to play them");
+  const quiet = await toonFilmOf(db({ studio_assets: [clip({ probe: { toonshift: read({ lines: [], said: [] }) } })] }).sb, "u1", raw, "", me); assert.equal(quiet.same?.talks, false); assert.match(quiet.words, /NOBODY TALKS/); assert.equal(quiet.keep.said, undefined);
 });
 
 test("real people: action and comedy go through, sexual or degrading words do not", () => {
@@ -81,9 +95,11 @@ test("real, then anime: the writer is told where the film starts, and nothing is
 test("real, then anime, ordered: the real part goes to the worker and is in the price; a film without it is unchanged", async () => {
   const outline = (toon?: any) => ({ title: "T", scenes: [], seconds: 15, look_id: "sakuga", screenplay: { v: 1, cast: [{ id: "m1", label: "the man", look: "x" }], beats: [] }, ...(toon ? { toon } : {}) });
   const show = { id: SHOW, user_id: "u1", name: "One-off films", look: "anime", studio: "anime", state: "live", created_at: "x", updated_at: "x", cast: [{ id: "m1", name: "Blue", describe: "a man", asset_id: PIC, drawn: true, added_at: "x", photo: { asset_id: PIC, look: "sakuga" } }], bible: { oneoff: true, logline: "", world: "", rules: [], characters: [], anime: { genre: "shonen_action", proposed: [], places: [], season: [], voices: "characters" } } };
-  const ask = (toon: any, env: any = ENV, probe: any = {}) => { forgetBibleColumn(); return quoteAnimeEpisode(db({ studio_shows: [structuredClone(show)], studio_assets: [clip({ probe: { toonshift: read(probe) } }), { id: PIC, user_id: "u1", kind: "image", status: "ready", object_key: "u1/p.jpg" }], studio_jobs: [], studio_episodes: [{ id: EP, user_id: "u1", show_id: SHOW, number: 1, title: "T", mode: "acted", tier: "standard", minutes: null, seconds: 15, kind: "short", aspect: "9:16", language: "en", state: "outline", outline: outline(toon) }] }).sb, "u1", { show_id: SHOW, episode_id: EP }, PLANS, { admin: false, env, plan: "creator" as any }) as any; };
+  const ask = (toon: any, env: any = ENV, probe: any = {}) => { forgetBibleColumn(); return quoteAnimeEpisode(db({ studio_shows: [structuredClone(show)], studio_assets: [clip({ probe: { toonshift: read(probe) } }), { id: PIC, user_id: "u1", kind: "image", status: "ready", object_key: "u1/p.jpg", probe: { views: ["u1/p-v2.jpg", "u1/p-v3.jpg"] } }], studio_jobs: [], studio_episodes: [{ id: EP, user_id: "u1", show_id: SHOW, number: 1, title: "T", mode: "acted", tier: "standard", minutes: null, seconds: 15, kind: "short", aspect: "9:16", language: "en", state: "outline", outline: outline(toon) }] }).sb, "u1", { show_id: SHOW, episode_id: EP }, PLANS, { admin: false, env, plan: "creator" as any }) as any; };
+  const same = await ask({ kind: "same", asset_id: CLIP, from: 2, to: 11, look: "sakuga", said: read().said }), S = same.options.anime_episode; assert.deepEqual([S.toon, S.real.clip_key, S.real.from, S.real.seconds, S.real.words.length], ["same", "u1/clip.mp4", 2, 9, 2]); assert.deepEqual(S.opening.people, [{ id: "m1", keys: ["u1/p.jpg", "u1/p-v2.jpg"] }]); assert.ok(S.opening.look.sheet); assert.match(same.summary, /your clip's own sound/);
+  assert.equal(same.credits, screenplayCredits("standard", 15, FLOOR, true) + creditsForCost(toonExtraUsd("same", true), FLOOR)); const fresh = (await ask({ kind: "new", asset_id: CLIP, from: 2, to: 11, look: "sakuga" })).options.anime_episode; assert.ok(fresh.opening && !fresh.real && !fresh.lead);
   const keep = { kind: "after", asset_id: CLIP, from: 2, to: 11, look: "sakuga" }, plain = await ask(undefined), q = await ask(keep), lead = q.options.anime_episode.lead;
-  assert.equal(plain.credits, screenplayCredits("standard", 15, FLOOR, true)); assert.equal(plain.options.anime_episode.lead, undefined); assert.equal(q.credits, plain.credits + creditsForCost(TOON_LEAD.usd, FLOOR)); assert.ok(Math.abs(q.options.usd - plain.options.usd - TOON_LEAD.usd) < 0.011);
+  assert.equal(plain.credits, screenplayCredits("standard", 15, FLOOR, true)); assert.equal(plain.options.anime_episode.lead, undefined); assert.equal(q.credits, plain.credits + creditsForCost(TOON_USD.lead, FLOOR)); assert.ok(Math.abs(q.options.usd - plain.options.usd - TOON_USD.lead) < 0.011);
   assert.deepEqual([lead.clip_key, lead.from, lead.seconds, lead.bands, lead.look.id], ["u1/clip.mp4", 2, 9, true, "sakuga"]); assert.match(q.summary, /^9 s of your real clip, then/);
   const long = await ask({ ...keep, from: 0, to: 30 }); assert.deepEqual([long.options.anime_episode.lead.from, long.options.anime_episode.lead.seconds], [15, 15], "a long part: its last 15 s"); assert.equal((await ask({ ...keep, kind: "new" })).options.anime_episode.lead, undefined);
   await assert.rejects(ask(keep, { ...ENV, STUDIO_TOONSHIFT: "" }), /opens soon/);
@@ -102,10 +118,10 @@ test("a clip read: the bands are found, each person is cut out and kept, a secon
     const fetch: any = async (_u: string, init: any) => { const b = JSON.parse(init.body), name = b.response_format.json_schema.name; asks.push([name, b]); const a = name === "people" ? { people: [person1, { ...person1, role: "a kid", under_18: true, voice: "speaker_1" }], story: "They talk.", place: "A room.", captions: false, animated: false, sexual: false } : { people: [] }; return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(a) } }], usage: { cost: 0.01 } }), { status: 200 }); };
     const words = [0, 1, 2, 3].map((i) => ({ text: "hello", start: i, end: i + 0.8, speaker: "speaker_0" })), d: any = { env: { ...ENV }, fetch, log: () => undefined, hear: async () => words, layout: async () => null };
     const x = db({ studio_assets: [clip({ probe: { duration: 4, poster_key: "keep" } })], studio_costs: [] }, () => file), r = await readToonClip(x.sb, d, "u1", { asset_id: CLIP });
-    assert.equal(r.people.length, 1); assert.equal(r.minors, 1); assert.match(r.notes.join(" "), /looks under 18, so we left them out/); assert.ok(r.inside && Math.abs(r.inside.y - 0.125) < 0.02, JSON.stringify(r.inside)); assert.ok(r.people[0].voice_key && r.people[0].talk_s >= 3);
+    assert.equal(r.people.length, 1); assert.equal(r.said.length, 4); assert.ok(r.lines.length >= 1 && r.lines.every((l) => l.who === 0), JSON.stringify(r.lines)); assert.equal(r.minors, 1); assert.match(r.notes.join(" "), /looks under 18, so we left them out/); assert.ok(r.inside && Math.abs(r.inside.y - 0.125) < 0.02, JSON.stringify(r.inside)); assert.ok(r.people[0].voice_key && r.people[0].talk_s >= 3);
     const pic = x.t.studio_assets.find((a) => a.kind === "image"); assert.equal(pic.id, r.people[0].asset_id); assert.equal(pic.probe.toonshift_of, CLIP); assert.ok(x.files.has(`studio-uploads:${pic.object_key}`)); assert.equal(x.t.studio_assets[0].probe.poster_key, "keep");
     const n = asks.length; await readToonClip(x.sb, d, "u1", { asset_id: CLIP }); assert.equal(asks.length, n, "kept on the upload"); assert.match(JSON.stringify(asks[0][1].messages), /Never say who anyone is/);
-    const page: any = await toonForPage(x.sb, r); for (const k of ["words", "cuts", "inside"]) assert.equal(k in page, false, k); assert.equal("crop_key" in page.people[0] || "voice_key" in page.people[0], false); assert.equal(page.people[0].index, 0);
+    const page: any = await toonForPage(x.sb, r); for (const k of ["words", "cuts", "inside", "lines", "said"]) assert.equal(k in page, false, k); assert.equal("crop_key" in page.people[0] || "voice_key" in page.people[0], false); assert.equal(page.people[0].index, 0);
     forgetToonReads(); const kid: any = async () => new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ people: [{ ...person1, under_18: true }], story: "", place: "", captions: false, animated: false, sexual: false }) } }] }), { status: 200 });
     await assert.rejects(readToonClip(db({ studio_assets: [clip({ probe: { duration: 4 } })] }, () => file).sb, { ...d, fetch: kid }, "u1", { asset_id: CLIP }), /look under 18/); assert.ok(readFileSync(file).length);
   } finally { rmSync(dir, { recursive: true, force: true }); }

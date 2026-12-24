@@ -23,11 +23,9 @@ import { ANIME_REF_LIMITS, ANIME_REF_MODEL } from "./studio-anime-reference.js";
 import { copyBox, cropOf, PICK_SCHEMA, picksFrom, pickTimes } from "./studio-anime-copy.js";
 import type { TimedWord } from "./studio-eleven.js";
 import type { FacecamBox } from "./studio-live-clips.js";
-import { animeEnabled } from "./studio-anime.js";
 import { animeStyleOf } from "./studio-anime-styles.js";
-import { peopleOpen, watermarkedCredits } from "./studio-anime-people.js";
 import { photoPrices } from "./studio-anime-photo.js";
-import { creditsForCost, creditValueFloor, type PlanLike } from "./studio-pricing.js";
+import { creditsForCost } from "./studio-pricing.js";
 
 type Env = Record<string, string | undefined>;
 type Box = [number, number, number, number];
@@ -46,8 +44,9 @@ export const TOON_LIMITS = { /** the part of a clip used, in seconds */ min_s: 3
 
 export type ToonPerson = { role: string; looks: string; does: string; face: "clear" | "small" | "covered" | "turned" | "dark"; at: number; box: Box; crop_key: string; /** the cut-out in their library */ asset_id: string; /** more cut-outs of them at other moments (from another side, more of their clothes): all of them are shown to whoever draws them */ view_keys?: string[];
   /** seconds where only this person talks, and that sound; null when there is too little to copy */ talk_s: number; voice_key: string | null; /** how they sound, in words: the voice they get when theirs is not copied */ sounds?: string };
+export type ToonLine = { who: number | null; from: number; to: number; text: string };
 export type ToonRead = { v: 1; asset_id: string; from: number; to: number; clip_s: number; shape: "16:9" | "9:16"; /** width over height of the picture that is used (the camera box, or inside the bands) */ ratio?: number; /** a game or screen with a camera box: only the box is used */ cam: FacecamBox | null; /** the picture inside the blurred or black bands of a reposted clip */ inside: FacecamBox | null; /** where it cuts, in seconds of the part */ cuts: number[];
-  animated: boolean; story: string; place: string; captions: boolean; words: string; minors: number; people: ToonPerson[]; notes: string[] };
+  animated: boolean; story: string; place: string; captions: boolean; words: string; /** what is said, line by line: who (their place in `people`, null: unsure) and when, in seconds of the part */ lines: ToonLine[]; /** and word by word: the film is put on the clip's own recording by them */ said: Array<{ t: string; a: number; b: number }>; minors: number; people: ToonPerson[]; notes: string[] };
 
 // ---------------------------------------------------------------------------------------------------
 // The part used, and who talks when. Pure.
@@ -77,6 +76,15 @@ export function aloneParts(turns: Turn[], speaker: string, max: number = TOON_LI
     for (const [a, b] of parts) { if (b - a < 0.4 || sum >= max) continue; const e = Math.min(b, a + max - sum); out.push([r2(a), r2(e)]); sum += e - a; }
   }
   return out;
+}
+/** What is said as lines short enough for one shot: turns split at a sentence's end, a pause, or a length. Pure. */
+export function linesOf(words: TimedWord[], who: (speaker: string) => number | null): ToonLine[] {
+  const out: ToonLine[] = []; let cur: TimedWord[] = [];
+  const put = () => { if (cur.length) out.push({ who: who(cur[0].speaker ?? "speaker_0"), from: r2(cur[0].start), to: r2(cur[cur.length - 1].end), text: cur.map((w) => w.text).join(" ") }); cur = []; };
+  for (const w of words) { const p = cur[cur.length - 1];
+    if (p && ((p.speaker ?? "speaker_0") !== (w.speaker ?? "speaker_0") || w.start - p.end > 0.8 || (/[.?!…]$/.test(p.text) && p.end - cur[0].start >= 0.4) || w.end - cur[0].start > 4.5 || cur.map((x) => x.text).join(" ").length + w.text.length > 150)) put();
+    cur.push(w); }
+  put(); return out;
 }
 const total = (p: Array<[number, number]>) => Math.round(p.reduce((s, [a, b]) => s + b - a, 0) * 10) / 10;
 
@@ -206,7 +214,7 @@ export async function readToonClip(sb: SupabaseClient, d: ToonDeps, u: string, r
   if (link.error || !src) throw new ShortsError("toon_clip", "That clip could not be opened. Add it again.", 422);
   const clip_s = Number(row.probe?.duration) || (await (d.probe ?? probeSeconds)(src).catch(() => 0));
   const { from, to } = partOf(clip_s, raw?.from, raw?.to), secs = r2(to - from), kept: ToonRead | undefined = row.probe?.toonshift;
-  if (kept?.v === 1 && Math.abs(kept.from - from) < 0.05 && Math.abs(kept.to - to) < 0.05) return kept;
+  if (kept?.v === 1 && Array.isArray(kept.said) && Math.abs(kept.from - from) < 0.05 && Math.abs(kept.to - to) < 0.05) return kept;
   const recent = (asked.get(u) ?? []).filter((t) => now - t < 3600_000);
   if (recent.length >= TOON_LIMITS.reads_per_hour) throw new ShortsError("toon_many", "That is a lot of clips for one hour. Try again a little later.", 429);
   asked.set(u, [...recent, now]);
@@ -255,7 +263,7 @@ export async function readToonClip(sb: SupabaseClient, d: ToonDeps, u: string, r
     for (const [k, s] of stills.entries()) content.push({ type: "text", text: `Frame ${k + 1}` }, { type: "image_url", image_url: { url: `data:image/jpeg;base64,${(await readFile(s.f)).toString("base64")}` } });
     const picks = stills.length > 1 ? viewsFrom(await look(d, u, content, "picks", PICK_SCHEMA, "toonshift_pick"), stills.map((s) => s.t), listed.length) : listed.map(() => []);
 
-    const speakers = [...new Set(turns.map((t) => t.speaker))], taken = new Set<string>(), people: ToonPerson[] = [];
+    const speakers = [...new Set(turns.map((t) => t.speaker))], taken = new Set<string>(), people: ToonPerson[] = [], voiceOf = new Map<string, number>();
     for (const [i, p] of listed.entries()) {
       const at = picks[i][0]?.at ?? Math.min(Math.max(0, secs - 0.1), Math.max(0, Number(p.at) || 0));
       // the sharpest cut-out around a moment
@@ -288,10 +296,11 @@ export async function readToonClip(sb: SupabaseClient, d: ToonDeps, u: string, r
       const role = plain(p.role, 80);
       const ins = await sb.from("studio_assets").insert({ id: asset_id, user_id: u, kind: "image", name: `${role.replace(/[^\p{L}\p{N} -]/gu, "").slice(0, 50) || "Person"}.jpg`, object_key, bytes: bytes.length, status: "ready", probe: { poster_key: crop_key, toonshift_of: id, ...(extra.length ? { views: extra.map((x) => x.up) } : {}) } });
       if (ins.error) throw ins.error;
+      if (speaker) voiceOf.set(speaker, people.length);
       people.push({ role, looks: plain(p.looks, 500), does: plain(p.does, 240), ...(plain(p.sounds, 200) ? { sounds: plain(p.sounds, 200) } : {}), face: FACES.find((f) => f === p.face) ?? "clear", at: best.at, box: best.box, crop_key, asset_id, ...(extra.length ? { view_keys: extra.map((x) => x.out) } : {}), talk_s, voice_key });
     }
     if (!people.length) throw new ShortsError("toon_nobody", "Nobody could be cut out of this clip. Use one where a face can be seen.", 422);
-    const base = { v: 1 as const, asset_id: id, from, to, clip_s: r2(clip_s), shape: (W >= H ? "16:9" : "9:16") as "16:9" | "9:16", ratio: r2(((area?.w ?? 1) * W) / Math.max(1, (area?.h ?? 1) * H)), cam, inside, cuts, animated: seen.animated === true, story: plain(seen.story, 500), place: plain(seen.place, 300), captions: seen.captions === true, words: plain(turns.map((t) => t.text).join(" "), 1200), minors, people };
+    const base = { v: 1 as const, asset_id: id, from, to, clip_s: r2(clip_s), shape: (W >= H ? "16:9" : "9:16") as "16:9" | "9:16", ratio: r2(((area?.w ?? 1) * W) / Math.max(1, (area?.h ?? 1) * H)), cam, inside, cuts, animated: seen.animated === true, story: plain(seen.story, 500), place: plain(seen.place, 300), captions: seen.captions === true, words: plain(turns.map((t) => t.text).join(" "), 1200), lines: linesOf(words, (s) => voiceOf.get(s) ?? null), said: words.map((w) => ({ t: w.text, a: r2(w.start), b: r2(w.end) })), minors, people };
     const read: ToonRead = { ...base, notes: toonNotes(base) };
     // (the row read again: a cut list or a poster may have been written to it while the clip was watched)
     const fresh = await sb.from("studio_assets").select("probe").eq("id", id).eq("user_id", u).maybeSingle();
@@ -303,58 +312,26 @@ export async function readToonClip(sb: SupabaseClient, d: ToonDeps, u: string, r
 }
 
 // ---------------------------------------------------------------------------------------------------
-// "Same clip, in anime": its price and its request (made whole on the Kage Motion worker, worker/toonshift.ts)
+// What a clip becomes: always a one-off film (studio-anime-episode.ts) with the clip's people as its cast, made by the
+// live anime engine from words, plus what only real people need. (Owner, Dec 23 2026: "I just want tune shift to be
+// properly done the same way we have Sakai and Utsushi"; the clip repainted second by second was "AI slop".)
+//   same  the clip itself staged again as anime: its lines, in its place, on its own recording
+//   after the real clip plays, its last frame bleeds into a drawing, and a new story starts there
+//   new   a new story anywhere
 // ---------------------------------------------------------------------------------------------------
-/** What it costs us at list, Dec 23 2026: Kling O3 video edit $0.14 a second, booked in whole seconds per piece of up to
- *  15 s; a frame of each shot drawn on Nano Banana Pro ($0.15) and
- *  compared with the clip ($0.01), one in fifteen drawn twice, at most 4 a piece; the 1080p step; the poster and the read. */
-export const TOON_RATES = { edit_s: 0.14, draw: 0.17, up_s: 0.01, fixed: 0.12, piece_s: 15, draws: 4 } as const;
-export function toonSameUsd(seconds: number, cuts: number): number {
-  const R = TOON_RATES, pieces = Math.max(1, Math.ceil((seconds - 0.05) / R.piece_s)), shots = Math.min(R.draws * pieces, Math.max(0, cuts) + pieces);
-  return Math.round(((Math.ceil(seconds - 0.05) + pieces - 1) * R.edit_s + shots * R.draw + seconds * R.up_s + R.fixed) * 1e4) / 1e4;
-}
-/** "Real, then anime": what is added to the film's own price. The clip's last 3 s redrawn while it plays ($0.42), 1.2
- *  drawings on average, a third of them twice, with their checks ($0.25), and 1080p ($0.03). It was $0.36 when the change
- *  was filmed from the clip's last frame, standing still. */
-export const TOON_LEAD = { usd: 0.7, /** the real clip shown before the change, at most */ max_s: 15 } as const;
-const planned = (r: ToonRead) => ({ seconds: r2(r.to - r.from), usd: toonSameUsd(r.to - r.from, r.cuts?.length ?? 0) });
-/** What the page shows before anything is made. */
-export const toonPrices = (r: ToonRead, floor: number) => { const p = planned(r), full = creditsForCost(p.usd, floor); return { same: { credits: full, marked: watermarkedCredits(full), seconds: p.seconds },
-  /** added to a film's price when the real clip comes first */ lead: creditsForCost(TOON_LEAD.usd, floor), lead_s: Math.min(TOON_LEAD.max_s, p.seconds), /** one person drawn, in one look */ person: photoPrices(floor)[0] }; };
+/** What is added to the film's own price, at our cost (measured Dec 23 2026). `lead`: the real clip's last frame drawn,
+ *  sometimes twice, with its checks ($0.05 to $0.09). `open`: the first picture drawn from the people's own stills
+ *  ($0.03, one in three twice). `real`: the take put on the clip's recording (two separations, one hearing). */
+export const TOON_USD = { lead: 0.1, open: 0.04, real: 0.03, /** the real clip shown before the change, at most */ lead_max_s: 15, /** the shortest film */ least_s: 10 } as const;
+export const toonExtraUsd = (kind: ToonFilm["kind"], talks: boolean) => (kind === "after" ? TOON_USD.lead : TOON_USD.open + (kind === "same" && talks ? TOON_USD.real : 0));
+/** How long the clip staged again is filmed (whole seconds); it comes out as long as the clip's own recording. */
+export const toonSameSeconds = (r: Pick<ToonRead, "from" | "to">) => Math.max(TOON_USD.least_s, Math.ceil(r.to - r.from - 0.05));
+/** What the page adds to a film's price before anything is made. */
+export const toonPrices = (r: ToonRead, floor: number) => ({ extra: { same: creditsForCost(toonExtraUsd("same", r.said.length > 0), floor), after: creditsForCost(toonExtraUsd("after", true), floor), new: creditsForCost(toonExtraUsd("new", true), floor) },
+  same_s: toonSameSeconds(r), talks: r.said.length > 0, lead_s: Math.min(TOON_USD.lead_max_s, r2(r.to - r.from)), /** one person drawn, in one look */ person: photoPrices(floor)[0] });
 
-/** The shape it comes out in: what was picked, else wide (owner, Dec 23 2026: "have the user choose vertical/horizontal …
- *  default to horizontal"). A clip of another shape is shown whole and the place drawn on round it (kage-motion
- *  worker/toonshift.ts fitIn), so nothing is cut off and the price is the same. */
-export const toonShape = (raw: unknown): "16:9" | "9:16" => (raw === "9:16" ? "9:16" : "16:9");
-
-/** `options.toonshift` { kind: "same", asset_id, look, shape?, consent, watermark? }: the clip as it was last read. */
-export async function quoteToonshift(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env }) {
-  const env = o.env ?? process.env;
-  if (!animeEnabled(env) || !toonshiftOpen(env, o.admin)) throw new ShortsError("toon_not_open", "Toonshift opens soon", 404);
-  if (raw?.kind !== "same") throw new ShortsError("toon_kind", "Pick what happens to your clip.", 400);
-  const id = String(raw?.asset_id ?? ""), gone = () => new ShortsError("toon_clip", "That clip is not in your library. Add it again.", 404);
-  if (!UUID_RE.test(id)) throw gone();
-  const a = await sb.from("studio_assets").select("id,kind,object_key,status,probe").eq("id", id).eq("user_id", u).maybeSingle(); if (a.error) throw a.error;
-  const row: any = a.data, read: ToonRead | undefined = row?.probe?.toonshift;
-  if (!row || row.status !== "ready" || row.kind !== "video") throw gone();
-  if (read?.v !== 1) throw new ShortsError("toon_unread", "Let us look at the clip first.", 409);
-  const look = animeStyleOf(raw?.look); if (!look) throw new ShortsError("anime_style", "Pick a look for your clip.", 400);
-  if (raw?.consent !== true) throw new ShortsError("toon_consent", "Tick that this is you, or that you may use this clip and the people in it.", 400);
-  const busy = await sb.from("studio_jobs").select("id,options").eq("user_id", u).in("status", ["queued", "running"]).eq("options->toonshift->>asset_id", id).limit(5); if (busy.error) throw busy.error;
-  if (((busy.data ?? []) as any[]).some((j) => j.options?.toonshift?.look?.id === look.id && j.options?.toonshift?.from === read.from)) throw new ShortsError("toon_making", "This clip is being made in that look already. You can leave the page; it carries on.", 409);
-  const floor = creditValueFloor(plans), { seconds, usd } = planned(read), full = creditsForCost(usd, floor), marked = raw?.watermark === true && peopleOpen("watermark", env, o.admin), credits = marked ? watermarkedCredits(full) : full;
-  const box = read.cam ?? read.inside, shape = toonShape(raw?.shape), name = plain(row.probe?.title ?? "", 60);
-  return { tool: "kage_motion" as const, credits, floor,
-    options: { toonshift: { kind: "same" as const, asset_id: id, clip_key: String(row.object_key), from: read.from, seconds, shape, look: { id: look.id, name: look.name, sheet: look.sheet }, box: box ? { x: box.x, y: box.y, w: box.w, h: box.h } : null, bands: !read.cam && !!read.inside,
-      people: read.people.map((p) => ({ role: p.role, looks: p.looks })), place: read.place, captions: read.captions, watermark: marked, consent_at: new Date().toISOString() },
-      look_title: `${name || "Your clip"} in ${look.name}`, usd, cost_usd: usd, priced_by: "table" as const },
-    summary: `Your clip in ${look.name} · ${Math.round(seconds)} s · ${shape === "16:9" ? "horizontal" : "vertical"} · 1080p · your own sound${marked ? " · with the Clone8 watermark, 20% less" : ""} · not charged if it cannot be made` };
-}
-
-// ---------------------------------------------------------------------------------------------------
-// "Real, then anime" and "New scene": a one-off film (studio-anime-episode.ts) with the clip's people as its cast
-// ---------------------------------------------------------------------------------------------------
-export type ToonFilm = { kind: "after" | "new"; asset_id: string; from: number; to: number; look: string };
+/** `said`: "same" only, what the recording says (the clip may be read again for another part later). */
+export type ToonFilm = { kind: "same" | "after" | "new"; asset_id: string; from: number; to: number; look: string; said?: ToonRead["said"] };
 /** Refused for a film with real people in it, over the studio's own screen. Fights, falls and comedy are fine. */
 const REAL_PEOPLE_RE = /(^|[^a-z])(kiss\w*|make out|making out|undress\w*|strip(s|ped|ping)?( (him|her|them)(self|selves)?)?( off| naked)|strips? for|striptease|topless|bikini|underwear|twerk\w*|seduc\w*|orgasm|rape\w*|molest\w*|grop(e|es|ed|ing)|hang(s|ed)? (him|her|them)self|lynch\w*|gas chamber|nazi|slave|pee(s|d|ing)? on|poop\w*|urinat\w*|defecat\w*|overdos\w*|snort\w*|inject\w* (heroin|drugs)|wife beater|beat(s|ing)? (his|her) (wife|girlfriend|kid|child))(?![a-z])/i;
 export const screenRealPeople = (t: string): string | null => (REAL_PEOPLE_RE.test(String(t ?? "")) ? "These are real people, so nothing sexual, degrading or hateful. Fights, falls, powers and comedy are all fine. Say it another way." : null);
@@ -365,9 +342,12 @@ async function clipOf(sb: SupabaseClient, u: string, id: string): Promise<{ row:
   if (row.probe?.toonshift?.v !== 1) throw new ShortsError("toon_unread", "Let us look at the clip first.", 409);
   return { row, read: row.probe.toonshift };
 }
-/** What the writer is told about the clip. */
-export function toonWriterWords(kind: ToonFilm["kind"], r: Pick<ToonRead, "place" | "story" | "words" | "people">): string {
+/** What the writer is told about the clip. `names`: the cast's own name for each of the clip's people, by their place. */
+export function toonWriterWords(kind: ToonFilm["kind"], r: Pick<ToonRead, "place" | "story" | "words" | "people"> & Partial<Pick<ToonRead, "lines" | "from" | "to">>, names: Array<{ id: string; name: string } | null> = []): string {
+  const known = r.people.map((p, i) => (names[i] ? `id ${names[i]!.id} is ${p.role}` : null)).filter(Boolean).join("; ");
+  if (kind === "same") return sameWords(r, known, names);
   return [
+    known ? `Who is who: ${known}.` : "",
     "THE CHARACTERS ARE REAL PEOPLE from the person's own clip, drawn as animation. Wild action, powers, falls and comedy are welcome; nobody is ever undressed, sexual, humiliated for who they are, or seen badly hurt.",
     `How they act in the clip (keep it: it is why people know them): ${r.people.map((p) => `${p.role}: ${p.does}`).join(" ").slice(0, 700)}`,
     r.people.some((p) => p.sounds) ? `How they SOUND in the clip (each one's cast \`voice\` says exactly this, in your 8 to 16 words): ${r.people.filter((p) => p.sounds).map((p) => `${p.role}: ${p.sounds}`).join(" ").slice(0, 700)}` : "",
@@ -383,27 +363,70 @@ export function toonWriterWords(kind: ToonFilm["kind"], r: Pick<ToonRead, "place
       : "The clip only says who they are and how they act: the film is a new story, in the place the person wants.",
   ].filter(Boolean).join("\n");
 }
+/** The clip staged again (the owner's car clip, Dec 23 2026: "honestly turned out great"): the same moment, place and words,
+ *  with the camera and the acting an anime director would give it. */
+function sameWords(r: Pick<ToonRead, "place" | "story" | "people"> & Partial<Pick<ToonRead, "lines" | "from" | "to">>, known: string, names: Array<{ id: string } | null>): string {
+  const lines = r.lines ?? [], who = (l: ToonLine) => (l.who != null && names[l.who] ? `id ${names[l.who]!.id}` : l.who != null && r.people[l.who] ? r.people[l.who].role : "whoever of them fits");
+  return [
+    "THIS FILM IS A REAL CLIP, STAGED AGAIN AS ANIME. What happened, where, between whom and every word said stay; the camera and the acting become an anime director's. This replaces THE STORY, THE RHYTHM, WORDS and LANGUAGE rules above: there is no fight unless the clip has one, no new event, no new place, no new person, no other time of day.",
+    `Who is who: ${known || r.people.map((p) => p.role).join("; ")}. Where: ${r.place} What happens: ${r.story}`,
+    `How they act (push it further, never against it): ${r.people.map((p) => `${p.role}: ${p.does}`).join(" ").slice(0, 700)}`,
+    "`world`, `places`: that one real place, seen from the angles the shots need, at its own time of day, painted as richly as a film: a plain lamp or camera light becomes the light a painter would give that place at that hour (a car at night: coloured signs and street lamps glowing soft through the windows, amber on the faces, deep teal shadow). Say the light once, in `world`, never again in every beat, and never write a camera, a phone or a camera light into the scene. Everyone keeps their own side of the frame (say LEFT or RIGHT in each beat with two people), and holds or sits at only what the clip shows. No microphone, caption or logo.",
+    "THE STAGING, what makes it anime and not a filmed talk: EVERY line gets its own shot (two lines under a second each, said by one person, may share one: write `same shot` as the second one's camera), and neighbouring shots differ in size and angle: a low angle from the table or dashboard with a wide lens, an extreme close-up from just under the chin, a tilted two-shot, a crash zoom into the eyes with speed lines, a symmetrical slow push in. Faces act BIG and exactly: brows, eyes that narrow or widen, a grin that takes over the face, a finger at the lens, a hand on the heart; someone who quotes another person plays them. Light follows the feeling for a beat (a golden ray on a holy boast) and comes back. Whoever is not talking reacts in one small clear way. The funniest or strongest line gets the boldest shot; where the clip falls silent, HOLD it: a dead still close-up, only the eyes move.",
+    lines.length ? [
+      `THE LINES, all of them, in this order, exactly these words in the language they are in (never translated, corrected, shortened, joined, split or added to: the clip's own recording plays over the film). One beat for each line, holding that whole line; beats without a line go only where there is silence. A line's beat starts within 0.3 s of the time given and lasts at least as long as the line; the speaker's face is on screen, large, mouth seen.`,
+      ...lines.map((l, i) => `${i + 1}. ${l.from.toFixed(1)}-${l.to.toFixed(1)} s, ${who(l)}: "${l.text}"`) ].join("\n")
+      : "NOBODY TALKS in the clip: every `line` is null; the film lives on what they do and on sound.",
+    r.people.some((p) => p.sounds) ? `How they SOUND (each one's cast \`voice\` says exactly this, in 8 to 16 words): ${r.people.filter((p) => p.sounds).map((p) => `${p.role}: ${p.sounds}`).join(" ").slice(0, 700)}` : "",
+    "THEY ARE REAL PEOPLE: nobody is undressed, sexual, humiliated for who they are, or hurt. `world` also says, once: faces are always evenly and clearly lit, skin in its real colour, the lenses of glasses clear.",
+  ].filter(Boolean).join("\n");
+}
+const bare = (t: string) => t.toLowerCase().normalize("NFKD").replace(/[^\p{L}\p{N}]+/gu, "");
+/** The written lines held to the clip's: each one there, in order, and then made exactly it (its words and who says it).
+ *  What is wrong, for the writer; nothing is changed then. Pure but for `beats`. */
+export function sayExactly(beats: Array<{ line?: { who: string; text: string } }>, lines: ToonLine[], names: Array<{ id: string } | null>): string[] {
+  const at = beats.filter((b) => b.line);
+  if (at.length !== lines.length) return [`the film has ${at.length} lines and the clip has ${lines.length}: one beat for each line of the clip, in order, whole, and no other line`];
+  const wrong = lines.map((l, i) => { const a = bare(l.text), b = bare(at[i].line!.text); return a === b || (a.length > 6 && (a.startsWith(b.slice(0, Math.ceil(a.length * 0.8))) && b.length >= a.length * 0.8)) ? null : `line ${i + 1} must be "${l.text}"`; }).filter(Boolean) as string[];
+  if (wrong.length) return wrong.slice(0, 4);
+  lines.forEach((l, i) => { at[i].line = { ...at[i].line!, text: l.text, ...(l.who != null && names[l.who] ? { who: names[l.who]!.id } : {}) }; });
+  return [];
+}
+
 /** `toon` { kind, asset_id, look, consent } sent with a one-off film's words: what is kept with it, and the writer's part. */
-export async function toonFilmOf(sb: SupabaseClient, u: string, raw: any, text: string): Promise<{ keep: ToonFilm; words: string }> {
-  const kind = raw?.kind === "after" ? "after" as const : raw?.kind === "new" ? "new" as const : null; if (!kind) throw new ShortsError("toon_kind", "Pick what happens to your clip.", 400);
+export type ToonMember = { id: string; name: string; photo?: { asset_id: string; more?: string[] } | null };
+export type ToonPlan = { keep: ToonFilm; words: string; /** the clip staged again: its length, its lines, whether anyone talks */ same: { seconds: number; talks: boolean; check: (beats: any[]) => string[] } | null; /** what each character is called in the clip */ roles: Record<string, string> };
+/** `who`: [{ index, id }], which character plays which of the clip's people; without it, the one drawn from their cut-out. */
+export async function toonFilmOf(sb: SupabaseClient, u: string, raw: any, text: string, cast: ToonMember[] = []): Promise<ToonPlan> {
+  const kind = (["same", "after", "new"] as const).find((k) => k === raw?.kind); if (!kind) throw new ShortsError("toon_kind", "Pick what happens to your clip.", 400);
   if (raw?.consent !== true) throw new ShortsError("toon_consent", "Tick that this is you, or that you may use this clip and the people in it.", 400);
   const look = animeStyleOf(raw?.look); if (!look) throw new ShortsError("anime_style", "Pick a look for your clip.", 400);
   const no = screenRealPeople(text); if (no) throw new ShortsError("anime_refused", no, 422);
-  const { read } = await clipOf(sb, u, String(raw?.asset_id ?? ""));
-  return { keep: { kind, asset_id: read.asset_id, from: read.from, to: read.to, look: look.id }, words: toonWriterWords(kind, read) };
+  const { read } = await clipOf(sb, u, String(raw?.asset_id ?? "")), who: any[] = Array.isArray(raw?.who) ? raw.who : [];
+  const names = read.people.map((p, i) => cast.find((c) => c.id === String(who.find((w) => Number(w?.index) === i)?.id ?? "")) ?? cast.find((c) => c.photo?.asset_id === p.asset_id) ?? null);
+  // (a line said by someone who is not drawn would be put in somebody else's mouth)
+  if (kind === "same") { const out = read.people.find((_p, i) => !names[i] && read.lines.some((l) => l.who === i)); if (out) throw new ShortsError("toon_speaker", `${out.role.replace(/^./, (c) => c.toUpperCase())} talks in this clip, so they have to be in it. Bring them back, or pick another part.`, 400); }
+  return { keep: { kind, asset_id: read.asset_id, from: read.from, to: read.to, look: look.id, ...(kind === "same" && read.said.length ? { said: read.said } : {}) }, words: toonWriterWords(kind, read, names), roles: Object.fromEntries(read.people.flatMap((p, i) => (names[i] ? [[names[i]!.id, p.role]] : []))),
+    same: kind === "same" ? { seconds: toonSameSeconds(read), talks: read.lines.length > 0, check: (beats) => sayExactly(beats, read.lines, names) } : null };
 }
-/** The real part of a "Real, then anime" film, for the worker (kage-motion worker/toonshift-lead.ts); it ends where the
- *  chosen part ends. Null for a film without one. */
-export async function toonLead(sb: SupabaseClient, u: string, t: ToonFilm | undefined) {
-  if (t?.kind !== "after") return null;
-  const { row, read } = await clipOf(sb, u, t.asset_id), look = animeStyleOf(t.look); if (!look) throw new ShortsError("anime_style", "Pick a look for your clip.", 400);
-  const from = Math.max(t.from, t.to - TOON_LEAD.max_s), box = read.cam ?? read.inside;
-  return { asset_id: t.asset_id, clip_key: String(row.object_key), from: r2(from), seconds: r2(t.to - from), box: box ? { x: box.x, y: box.y, w: box.w, h: box.h } : null, bands: !read.cam && !!read.inside, captions: read.captions, look: { id: look.id, name: look.name, sheet: look.sheet } };
+/** What the worker needs over the film itself (kage-motion worker/toonshift-lead.ts, worker/toonshift-real.ts): the real
+ *  part that plays first, or whose stills the first picture is drawn from, and the recording the film goes on. */
+export async function toonOrder(sb: SupabaseClient, u: string, t: ToonFilm | undefined, cast: ToonMember[], drawn: Array<{ id: string; label: string; look: string; person?: boolean }>) {
+  if (!t) return null;
+  const { row, read } = await clipOf(sb, u, t.asset_id), style = animeStyleOf(t.look); if (!style) throw new ShortsError("anime_style", "Pick a look for your clip.", 400);
+  const look = { id: style.id, name: style.name, sheet: style.sheet }, clip_key = String(row.object_key), usd = toonExtraUsd(t.kind, !!t.said?.length);
+  if (t.kind === "after") { const from = Math.max(t.from, t.to - TOON_USD.lead_max_s), box = read.cam ?? read.inside;
+    return { usd, extra: { toon: t.kind, lead: { asset_id: t.asset_id, clip_key, from: r2(from), seconds: r2(t.to - from), box: box ? { x: box.x, y: box.y, w: box.w, h: box.h } : null, bands: !read.cam && !!read.inside, captions: read.captions, look, people: drawn.filter((c) => c.person).map((c) => `${c.label}: ${c.look}`) } } }; }
+  // two pictures of each: the one they were drawn from, then one the person added, or another moment of the clip
+  const ids = [...new Set(cast.flatMap((c) => (c.photo ? [c.photo.asset_id, ...(c.photo.more ?? [])] : [])))], got = ids.length ? await sb.from("studio_assets").select("id,object_key,status,probe").eq("user_id", u).in("id", ids) : { data: [], error: null }; if (got.error) throw got.error;
+  const of = (id?: string) => ((got.data ?? []) as any[]).find((a) => a.id === id && a.status === "ready");
+  const people = cast.map((c) => { const a = of(c.photo?.asset_id), more = (c.photo?.more ?? []).map((x) => of(x)?.object_key).filter(Boolean) as string[]; return { id: c.id, keys: [a?.object_key, ...more, ...((a?.probe?.views ?? []) as string[])].filter(Boolean).slice(0, 2) as string[] }; }).filter((p) => p.keys.length);
+  return { usd, extra: { toon: t.kind, ...(people.length ? { opening: { look, people } } : {}), ...(t.kind === "same" && t.said?.length ? { real: { clip_key, from: t.from, seconds: r2(t.to - t.from), words: t.said } } : {}) } };
 }
 
 /** The read, for the page: cut-outs and voices as signed links (an hour), no storage keys. */
 export async function toonForPage(sb: SupabaseClient, r: ToonRead) {
   const sign = async (k: string | null) => (k ? (await sb.storage.from("studio-outputs").createSignedUrl(k, 3600)).data?.signedUrl ?? null : null);
-  const { people, words: _w, cuts: _c, inside: _i, ...rest } = r;
+  const { people, words: _w, cuts: _c, inside: _i, lines: _l, said: _s, ...rest } = r;
   return { ...rest, people: await Promise.all(people.map(async ({ crop_key, voice_key, view_keys, box: _b, ...p }, index) => ({ index, ...p, crop_url: await sign(crop_key), views: (await Promise.all((view_keys ?? []).map(sign))).filter(Boolean), voice_url: await sign(voice_key) }))) };
 }

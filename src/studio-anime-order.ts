@@ -174,17 +174,17 @@ export async function quoteAnimeEpisode(sb: SupabaseClient, u: string, raw: any,
   // the Clone8 watermark, for 20 % less (owner, Dec 22 2026; studio-anime-people.ts)
   const marked = sp && raw?.watermark === true && peopleOpen("watermark", env, o.admin);
   // Toonshift, "Real, then anime" (Dec 23 2026): the real part, its last frame drawn and the change between, over the film
-  const T = ep.outline?.toon ? await import("./studio-toonshift.js") : null, lead = T ? await T.toonLead(sb, u, ep.outline.toon) : null;
+  const T = ep.outline?.toon ? await import("./studio-toonshift.js") : null, drawn: any[] = ep.outline?.screenplay?.cast ?? [], toon = T ? await T.toonOrder(sb, u, ep.outline.toon, show.cast.filter((c) => drawn.some((x) => x.id === c.id)) as any[], drawn) : null, lead = (toon?.extra as any)?.lead ?? null;
   if (T && !T.toonshiftOpen(env, o.admin)) throw new ShortsError("toon_not_open", "Toonshift opens soon", 404);
-  const full = (lead ? creditsForCost(T!.TOON_LEAD.usd, floor) : 0) + (sp ? screenplayCredits(ep.tier, input.seconds, floor, look) : filmCredits(kind, ep.mode, ep.tier, ep.minutes, ep.seconds ?? null, floor, fans.length > 0)), credits = marked ? watermarkedCredits(full) : full;
-  const usd = Math.round(((lead ? T!.TOON_LEAD.usd : 0) + (sp ? screenplayUsd(ep.tier, input.seconds, look) : animeMinuteUsd(ep.mode, ep.tier, undefined, fans.length ? ANIME_FAN_RATES : ANIME_RATES) * (input.seconds / 60))) * 100) / 100;
+  const full = (toon ? creditsForCost(toon.usd, floor) : 0) + (sp ? screenplayCredits(ep.tier, input.seconds, floor, look) : filmCredits(kind, ep.mode, ep.tier, ep.minutes, ep.seconds ?? null, floor, fans.length > 0)), credits = marked ? watermarkedCredits(full) : full;
+  const usd = Math.round(((toon?.usd ?? 0) + (sp ? screenplayUsd(ep.tier, input.seconds, look) : animeMinuteUsd(ep.mode, ep.tier, undefined, fans.length ? ANIME_FAN_RATES : ANIME_RATES) * (input.seconds / 60))) * 100) / 100;
   // an episode's number counts episodes only (a show's shorts are numbered apart; studio_episodes.number spans both)
   const rows = ((await sb.from("studio_episodes").select("number,kind").eq("show_id", show.id).eq("user_id", u).neq("state", "removed")).data ?? []) as any[];
   const nth = rows.filter((r) => (r.kind ?? "episode") === kind && Number(r.number) <= ep.number).length || 1;
   const what = isOneoff(show) ? `a ${input.seconds} s ${input.shape === "16:9" ? "wide" : "tall"} film` : kind === "short" ? `a ${input.seconds} s ${input.shape === "16:9" ? "wide " : ""}short` : `episode ${nth}, ${ep.minutes} min`;
   return { tool: "kage_motion" as const, credits,
-    options: { anime_episode: { ...input, ...(marked ? { watermark: true } : {}), ...(lead ? { lead } : {}) }, look_title: `${ep.title} · ${show.name}`, usd, cost_usd: usd, priced_by: "table" as const },
-    summary: `${lead ? `${Math.round(lead.seconds)} s of your real clip, then ` : ""}${isOneoff(show) ? "One-off" : show.name}: ${what} · ${ep.mode === "action" ? "no words, sound only" : input.language === "ja" ? "Japanese, English subtitles" : sp ? "English" : "English dub"} · ${ep.tier === "best" ? "1080p best" : "standard"}${refs.keys.length ? ` · in the look of your ${refs.keys.length === 1 ? "reference" : `${refs.keys.length} references`}` : ""}${marked ? " · with the Clone8 watermark, 20% less" : ""} · not charged if it cannot be made` };
+    options: { anime_episode: { ...input, ...(marked ? { watermark: true } : {}), ...(toon?.extra ?? {}) }, look_title: `${ep.title} · ${show.name}`, usd, cost_usd: usd, priced_by: "table" as const },
+    summary: `${lead ? `${Math.round(lead.seconds)} s of your real clip, then ` : ""}${isOneoff(show) ? "One-off" : show.name}: ${what} · ${ep.outline?.toon?.said?.length ? "your clip's own sound" : ep.mode === "action" ? "no words, sound only" : input.language === "ja" ? "Japanese, English subtitles" : sp ? "English" : "English dub"} · ${ep.tier === "best" ? "1080p best" : "standard"}${refs.keys.length ? ` · in the look of your ${refs.keys.length === 1 ? "reference" : `${refs.keys.length} references`}` : ""}${marked ? " · with the Clone8 watermark, 20% less" : ""} · not charged if it cannot be made` };
 }
 
 /** Why a film stopped, as the person reads it (owner, Dec 20 2026: "a pop-up or red toaster message that alerts the user

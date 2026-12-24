@@ -86,7 +86,7 @@ const EXAMPLE = [
   "6-8.5 s | camera: orbits once around them | a white shockwave ring tears across the river; slabs of ice flip past the lens; she has not moved an inch | sound: rolling thunder, ice shattering",
 ].join("\n");
 
-export type ScreenplayCastIn = { id: string; name: string; describe: string; personality?: string | null; fan?: string | null; canon?: any; /** copied from the person's clip (Copy an animation): drawn exactly as `describe`, never their usual look */ copied?: boolean; /** the person's own picture (not one we drew): a famous one keeps the picture's look */ own?: boolean; /** drawn from a photo of a real person: their face carries the film */ person?: boolean };
+export type ScreenplayCastIn = { id: string; name: string; describe: string; personality?: string | null; fan?: string | null; canon?: any; /** copied from the person's clip (Copy an animation): drawn exactly as `describe`, never their usual look */ copied?: boolean; /** the person's own picture (not one we drew): a famous one keeps the picture's look */ own?: boolean; /** drawn from a photo of a real person: their face carries the film */ person?: boolean; /** what they are called in the clip they come from ("the one in the blue beanie") */ role?: string };
 /** The writer's instructions. */
 export const SCREENPLAY_WRITER = (o: { seconds: number; shape: AnimeShape; mode: AnimeMode; language: AnimeLanguage; genre: string; recipe?: string; script?: boolean; /** what past takes taught about the engine (studio-anime-lessons.ts) */ lessons?: string; /** the person's own words ask for gore */ gore?: boolean; /** someone else's character is in it */ famous?: boolean; /** a reference clip it follows (one-off, Dec 20 2026) */ follow?: boolean }) => {
   const S = o.seconds, long = S > 90;
@@ -203,7 +203,10 @@ export function screenplayNames(cast: ScreenplayCastIn[]): { written: string[]; 
   const parts = (n: string) => { const ws = n.split(/[^\p{L}\p{N}'-]+/u).filter(Boolean); return [n, ...ws.filter((w, i) => w.length >= (i === 0 ? 3 : 4) && !COMMON.has(w.toLowerCase()))]; };
   const written = new Set<string>(), spoken = new Set<string>();
   for (const c of cast) {
-    for (const p of parts(words(c.name, 60))) written.add(p);
+    // (Dec 23 2026: someone from a clip is named after what they wear, "Blue beanie", and a label may say just that: every
+    //  film with one was sent back twice and failed. A word that only describes a real person is no name)
+    const plainly = c.person && !c.fan ? new Set(`${c.describe} ${c.role ?? ""}`.toLowerCase().split(/[^\p{L}\p{N}']+/u)) : null;
+    for (const p of parts(words(c.name, 60))) if (!plainly || !p.toLowerCase().split(/[^\p{L}\p{N}']+/u).filter(Boolean).every((w) => plainly.has(w))) written.add(p);
     if (c.fan) {
       const fanNames = [...parts(words(c.fan, 60)), ...String(c.canon?.source ?? "").split(/\s*\+\s*/).map((t) => t.replace(/\(.*?\)/g, "").trim()).filter((t) => t.length >= 3).flatMap(parts),
         // a move's or a form's own name (capitalised: "Rasengan", "Krampuslauf"), never a plain word a card lists as one
