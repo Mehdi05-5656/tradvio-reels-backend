@@ -22,7 +22,7 @@ import { parseInstagramPosts, parseTikTokPosts, parseYouTubeShorts, tiktokVideos
 import { discountReadings, isExcluded, type SpikeFlagRow } from "./studio-content-spikes.js";
 import type { FeatureMeta } from "./studio-content-features.js";
 import { attribute, typedHandle, type Attribution } from "./studio-content-attribution.js";
-import { accountThemes, summarizeSales, themeOfIntent, themeOfVideo, themesOfBuyer, type BuyerInfo, type CreatorPayRow, type SaleRow, type SalesSummary } from "./studio-content-sales.js";
+import { accountThemes, summarizeSales, kindOfTool, themeOfVideo, wantOf, type BuyerInfo, type CreatorPayRow, type SaleRow, type SalesSummary } from "./studio-content-sales.js";
 
 export const PLATFORMS = ["tiktok", "instagram", "youtube"] as const;
 export type Platform = (typeof PLATFORMS)[number];
@@ -82,7 +82,10 @@ export type SignupRow = { user_id: string; created_at: string; heard: string | n
   /** the answers at sign-up (what they want to make), the plan and the Stripe customer, for the sales section */
   goals?: string[]; wants?: string[]; role?: string | null; plan?: string | null; stripe_customer_id?: string | null; billing_source?: string | null;
   /** what they said they came for (sign-up version 6, one answer) */
-  came_for?: string | null };
+  came_for?: string | null;
+  /** when they first came to the site; the tool they pressed there before signing up; the first ones they opened after the
+   *  questions; the first they made something with (content_first_steps) */
+  first_at?: string | null; pressed?: string | null; opened?: string[]; made?: string | null };
 /** The sales section's inputs (studio-content-sales.ts): Stripe's charges, the creator pay per month and the tools buyers ran. */
 export type SalesInput = { rows: SaleRow[] | null; error?: string | null; creatorPay: { rows: CreatorPayRow[]; ready: boolean }; tools: Map<string, Array<[string, number]>>;
   /** each buyer's tools in the order first run (the Features page: what they bought for) */
@@ -770,8 +773,7 @@ export function attributionInput(data: Pick<Loaded, "accounts" | "videos" | "sna
         posted_at: v.posted_at ? Date.parse(v.posted_at) : null, first_seen_at: Date.parse(v.first_seen_at), base: { views: v.base_views, likes: v.base_likes }, count_history: !!a.count_history,
         readings: (snapsBy.get(v.id) ?? []).map((r) => ({ t: Date.parse(r.captured_at), views: r.views, likes: r.likes })) };
     }),
-    people: data.signups.filter((x) => !x.internal).map((x) => ({ id: x.user_id, at: Date.parse(x.created_at), heard: x.heard, heard_account: x.heard_account, heard_video: x.heard_video, utm_source: x.utm_source, came_for: themeOfIntent(x.came_for),
-      wants: x.came_for ? [] : [...themesOfBuyer({ goals: x.goals ?? [], wants: x.wants ?? [], role: x.role ?? null })] })),
+    people: data.signups.filter((x) => !x.internal).map((x) => ({ id: x.user_id, at: Date.parse(x.created_at), heard: x.heard, heard_account: x.heard_account, heard_video: x.heard_video, utm_source: x.utm_source, country: x.country, first_at: x.first_at ? Date.parse(x.first_at) : null, want: wantOf(x) })),
   };
 }
 
@@ -1001,7 +1003,7 @@ export function summarize(input: { accounts: AccountRow[]; videos: VideoRow[]; s
     // every video counts toward a buyer, the ones the range hides too (a sale can come from any video moving at the time)
     const match = (si.attribution ?? attribute(attributionInput({ accounts, videos: input.videos, snapshots: input.snapshots, signups: input.signups, spike_flags: input.spike_flags }, until))).match;
     const buyers = new Map<string, BuyerInfo>();
-    for (const s of input.signups) buyers.set(s.user_id, { user_id: s.user_id, signed_up_at: s.created_at, heard: s.heard, heard_account: s.heard_account, heard_video: s.heard_video, utm_source: s.utm_source, goals: s.goals ?? [], wants: s.wants ?? [], role: s.role ?? null, country: s.country, plan: s.plan ?? null, tools: si.tools.get(s.user_id) ?? [], internal: s.internal && !input.include_internal, came_for: s.came_for ?? null, first_tools: si.firstTools?.get(s.user_id) ?? [] });
+    for (const s of input.signups) buyers.set(s.user_id, { user_id: s.user_id, signed_up_at: s.created_at, heard: s.heard, heard_account: s.heard_account, heard_video: s.heard_video, utm_source: s.utm_source, goals: s.goals ?? [], wants: s.wants ?? [], role: s.role ?? null, country: s.country, plan: s.plan ?? null, tools: si.tools.get(s.user_id) ?? [], internal: s.internal && !input.include_internal, came_for: s.came_for ?? null, first_tools: si.firstTools?.get(s.user_id) ?? [], pressed: s.pressed ?? null, opened: s.opened ?? [] });
     const apple = input.signups.filter((s) => s.billing_source === "apple" && s.paid && !s.internal && inRange(s.paid_at ?? s.created_at, since, until)).length;
     return summarizeSales({
       sales: si.rows, error: si.error ?? null, creatorPay: si.creatorPay, buyers,
@@ -1062,13 +1064,15 @@ export async function loadContent(sb: SupabaseClient, opts: { since: number; isI
       net.set(c, (net.get(c) ?? 0) + paid * (1 - 0.029) - 0.3);
     }
   }
+  const steps = await firstSteps(sb, opts.since - 60 * DAY);
   const signups: SignupRow[] = custRows.map((c) => {
     const ob = c.onboarding ?? {}, email = emails.get(c.user_id) ?? null;
     const real = !!c.stripe_customer_id && paidAt.has(c.stripe_customer_id) || (c.billing_source === "apple" && ["active", "trialing", "past_due"].includes(String(c.status)));
     const list = (x: any) => (Array.isArray(x) ? x.filter((y) => typeof y === "string").slice(0, 20) : []);
     return { user_id: c.user_id, created_at: c.created_at, heard: ob.heard ?? null, heard_account: ob.heard_account ?? null, heard_video: ob.heard_video ?? null, utm_source: ob.attribution?.utm_source ?? null, country: c.country ?? null,
       paid: real && !c.owner_pass, paid_at: c.stripe_customer_id ? paidAt.get(c.stripe_customer_id) ?? null : null, net_usd: c.stripe_customer_id ? net.get(c.stripe_customer_id) ?? 0 : 0, internal: !!c.owner_pass || opts.isInternal(email),
-      goals: list(ob.goals), wants: list(ob.wants), role: typeof ob.role === "string" ? ob.role : null, came_for: typeof ob.came_for === "string" ? ob.came_for.slice(0, 40) : null, plan: c.plan_id ?? null, stripe_customer_id: c.stripe_customer_id ?? null, billing_source: c.billing_source ?? null };
+      goals: list(ob.goals), wants: list(ob.wants), role: typeof ob.role === "string" ? ob.role : null, came_for: typeof ob.came_for === "string" ? ob.came_for.slice(0, 40) : null, plan: c.plan_id ?? null, stripe_customer_id: c.stripe_customer_id ?? null, billing_source: c.billing_source ?? null,
+      first_at: Number.isFinite(Date.parse(ob.attribution?.at)) ? new Date(ob.attribution.at).toISOString() : null, ...stepsOfPerson(ob.attribution?.pressed, steps.get(c.user_id)) };
   });
   // what this page's readings cost (every ScrapeCreators call made for it is booked in studio_events with use=content)
   const ev2 = await readAll<any>((a, b) => sb.from("studio_events").select("created_at,usd").eq("kind", "vendor").in("name", ["scrapecreators", "monid"]).eq("props->>use", "content").gte("created_at", new Date(opts.since).toISOString()).order("created_at", { ascending: false }).order("id").range(a, b), 100_000);
@@ -1078,6 +1082,25 @@ export async function loadContent(sb: SupabaseClient, opts: { since: number; isI
   const spike_flags = fl.error ? null : ((fl.data ?? []) as SpikeFlagRow[]);
   if (fl.error && !/does not exist|schema cache/i.test(fl.error.message)) console.log(`[content] spike flags: ${fl.error.message.slice(0, 160)}`);
   return { accounts: (acc.data ?? []) as AccountRow[], videos: vids, snapshots: snaps, account_snapshots: asnaps, signups, pulls, spike_flags };
+}
+
+type FirstSteps = { pressed: string | null; opened: string[]; made: string | null };
+/** What each person did first (migrations/2026_12_24_content_first_steps.sql). Without the function, or when it fails, the
+ *  page still works: people are matched by their answers alone. */
+async function firstSteps(sb: SupabaseClient, since: number): Promise<Map<string, FirstSteps>> {
+  const out = new Map<string, FirstSteps>();
+  try {
+    const r = await sb.rpc("content_first_steps", { p_since: new Date(since).toISOString() });
+    if (r.error) { console.log(`[content] first steps: ${r.error.message.slice(0, 160)}`); return out; }
+    for (const x of Array.isArray(r.data) ? r.data : []) out.set(x[0], { pressed: x[1] ?? null, opened: x[2] ?? [], made: x[3] ?? null });
+  } catch (e: any) { console.log(`[content] first steps: ${String(e?.message ?? e).slice(0, 160)}`); }
+  return out;
+}
+/** What the app kept of their presses before sign-up (attribution.pressed, from Dec 24 2026) comes first: it also has the
+ *  ones who pressed a tool, closed the box and signed up later. A press that says nothing (a chat) gives way to one that does. */
+export function stepsOfPerson(kept: unknown, s: FirstSteps | undefined): { pressed: string | null; opened: string[]; made: string | null } {
+  const all = [...(typeof kept === "string" ? kept.split(" ").filter((x) => /^[a-z][a-z0-9_-]{1,31}$/.test(x)).slice(0, 5) : []), ...(s?.pressed ? [s.pressed] : [])];
+  return { pressed: all.find((x) => kindOfTool(x)) ?? all[0] ?? null, opened: s?.opened ?? [], made: s?.made ?? null };
 }
 
 /** The range from the page's "days" and the viewer's time zone: whole local days back from now ("all" = since tracking). */

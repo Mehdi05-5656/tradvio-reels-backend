@@ -5,7 +5,7 @@
 // Two sides on purpose: "brought by" is an estimate from the videos; "came for" and "first made" are what buyers said and did.
 import type { Summary, VideoOut } from "./studio-content-perf.js";
 import { GROUPS, groupOf, type Group } from "./studio-content-features.js";
-import { TOOL_GROUP, themeOfIntent } from "./studio-content-sales.js";
+import { kindOfTool, themeOfIntent } from "./studio-content-sales.js";
 
 export type ReportGroupId = Group | "other" | "none" | "unlabelled";
 export type VideoBrief = {
@@ -22,7 +22,8 @@ export type ReportGroup = {
   id: ReportGroupId; label: string; about: string;
   videos: number; videos_posted: number; views: number; share: number;
   likely_signups: number; signups_per_1k: number | null; likely_sales: number; likely_usd: number; rpm_usd: number | null; views_per_sale: number | null; signups_named: number;
-  came_for: number; first_made: number; buyers: number; buyers_usd: number;
+  /** new buyers by what they said, pressed before signing up and made first; buyers: by the best of these (buyerGroups own) */
+  came_for: number; pressed: number; first_made: number; buyers: number; buyers_usd: number;
   /** the accounts behind it, by likely sign-ups */
   accounts: Array<{ handle: string; platform: string; views: number; likely_signups: number }>;
   top: VideoBrief[];
@@ -36,8 +37,16 @@ export type FeatureReport = {
   totals: { views: number; signups: number; likely_signups: number; likely_sales: number; likely_usd: number; new_buyers: number; new_usd: number; sales_ready: boolean };
   groups: ReportGroup[];
   coverage: { videos: number; sure: number; likely: number; unsure: number; pending: number; owner: number; by_method: Record<string, number>; views_labelled: number; views_share_labelled: number };
-  buyers: { total: number; said: number; made: number; neither: number };
+  buyers: { total: number; said: number; pressed: number; opened: number; made: number; neither: number };
+  /** the new buyers one by one, newest first: every step we know, beside the videos their sign-up was matched to */
+  journeys: BuyerJourney[];
 };
+export type BuyerJourney = {
+  id: string; at: string; signed_up_at: string | null; usd: number; plan: string | null; country: string | null; heard: string | null;
+  pressed: string | null; said: string | null; opened: string | null; made: string | null; tracked: number; basis: string;
+  videos: Array<{ id: string; share: number; handle: string; platform: string; url: string; group: ReportGroupId }>;
+};
+const JOURNEYS = 60;
 
 const EXTRA: Record<"other" | "none" | "unlabelled", { label: string; about: string }> = {
   other: { label: "Other Clone8", about: "Clone8, but none of the four (TikTok Shop, product ads and the rest)" },
@@ -54,11 +63,13 @@ export function groupOfVideo(v: Pick<VideoOut, "feature" | "label">): ReportGrou
   if (v.feature === "other" || v.feature) return "other";
   return "unlabelled";
 }
-/** What a buyer said (came_for) or first made, as a group. */
-export function buyerGroups(b: { came_for?: string | null; first_tools?: string[] }): { said: Group | null; made: Group | null } {
-  const said = themeOfIntent(b.came_for ?? null);
-  const made = (b.first_tools ?? []).map((t) => TOOL_GROUP[t]).find(Boolean) ?? null;
-  return { said, made };
+/** What a buyer said they came for, pressed before signing up, opened first and made first, each as a group; and the best of
+ *  them, in that order ("own": what this buyer counts under). An answer outside the four groups is an answer: it does not
+ *  give way to the next one. */
+export function buyerGroups(b: { came_for?: string | null; pressed?: string | null; opened?: string[]; first_tools?: string[] }): { said: Group | null; pressed: Group | null; opened: Group | null; made: Group | null; own: Group | null } {
+  const four = (k: string | null | undefined): Group | null => (k && k !== "else" ? (k as Group) : null), first = (l: string[] | undefined) => (l ?? []).map(kindOfTool).find(Boolean) ?? null;
+  const said = b.came_for ? themeOfIntent(b.came_for) ?? "else" : null, pressed = b.pressed ? kindOfTool(b.pressed) : null, opened = first(b.opened), made = first(b.first_tools);
+  return { said: four(said), pressed: four(pressed), opened: four(opened), made: four(made), own: four(said ?? pressed ?? opened ?? made) };
 }
 
 /** Under these a rate says nothing. */
@@ -116,7 +127,8 @@ export function featureReport(summary: Summary, opts: { top?: number } = {}): Fe
     const gid = id as Group;
     const said = id === "other" || id === "none" || id === "unlabelled" ? [] : newBuyers.filter((b) => buyerGroups(b).said === gid);
     const made = id === "other" || id === "none" || id === "unlabelled" ? [] : newBuyers.filter((b) => buyerGroups(b).made === gid);
-    const own = id === "other" || id === "none" || id === "unlabelled" ? [] : newBuyers.filter((b) => { const x = buyerGroups(b); return (x.said ?? x.made) === gid; });
+    const own = id === "other" || id === "none" || id === "unlabelled" ? [] : newBuyers.filter((b) => buyerGroups(b).own === gid);
+    const pressed = id === "other" || id === "none" || id === "unlabelled" ? [] : newBuyers.filter((b) => buyerGroups(b).pressed === gid);
     const meta = GROUPS.find((g) => g.id === id) ?? EXTRA[id as keyof typeof EXTRA];
     return {
       id, label: meta.label, about: meta.about,
@@ -125,7 +137,7 @@ export function featureReport(summary: Summary, opts: { top?: number } = {}): Fe
       likely_signups: round2(likely_signups), signups_per_1k: perK(likely_signups, views), likely_sales: round2(likely_sales), likely_usd: round2(likely_usd),
       rpm_usd: views > 0 ? round2((likely_usd / views) * 1000) : null, views_per_sale: likely_sales >= 0.5 ? Math.round(views / likely_sales) : null,
       signups_named: vs.reduce((s, v) => s + v.signups_stated + v.signups_link, 0),
-      came_for: said.length, first_made: made.length, buyers: own.length, buyers_usd: round2(own.reduce((s, b) => s + b.usd, 0)),
+      came_for: said.length, pressed: pressed.length, first_made: made.length, buyers: own.length, buyers_usd: round2(own.reduce((s, b) => s + b.usd, 0)),
       accounts: [...acc.values()].map((a) => ({ ...a, likely_signups: round2(a.likely_signups) })).sort((a, b) => b.likely_signups - a.likely_signups || b.views - a.views).slice(0, 4),
       top: topOf(vs),
     };
@@ -143,7 +155,13 @@ export function featureReport(summary: Summary, opts: { top?: number } = {}): Fe
   const by_method: Record<string, number> = {};
   for (const v of summary.videos) if (v.label && v.label.status !== "unsure") by_method[v.label.method] = (by_method[v.label.method] ?? 0) + 1;
   const viewsLabelled = summary.videos.filter((v) => groupOfVideo(v) !== "unlabelled").reduce((s, v) => s + v.gain.views, 0);
-  const said = newBuyers.filter((b) => buyerGroups(b).said).length, made = newBuyers.filter((b) => buyerGroups(b).made).length;
+  const said = newBuyers.filter((b) => b.came_for).length, pressed = newBuyers.filter((b) => b.pressed).length, opened = newBuyers.filter((b) => b.opened?.length).length, made = newBuyers.filter((b) => b.first_tools?.length).length;
+  const byId = new Map(summary.videos.map((v) => [v.id, v]));
+  const journeys: BuyerJourney[] = [...newBuyers].sort((a, b) => b.at.localeCompare(a.at)).slice(0, JOURNEYS).map((b) => ({
+    id: b.id, at: b.at, signed_up_at: b.signed_up_at ?? null, usd: b.usd, plan: b.plan ?? null, country: b.country ?? null, heard: b.heard,
+    pressed: b.pressed ?? null, said: b.came_for ?? null, opened: (b.opened ?? []).find((x) => kindOfTool(x)) ?? null, made: b.first_tools?.[0] ?? null, tracked: b.tracked, basis: b.basis ?? "none",
+    videos: b.videos.flatMap((x) => { const v = byId.get(x.id); return v ? [{ id: x.id, share: x.share, handle: v.handle, platform: v.platform, url: v.url, group: groupOfVideo(v) }] : []; }).slice(0, 3),
+  }));
   return {
     range: summary.range, steps: { starts: steps.starts.map((t) => new Date(t).toISOString()), hours: steps.ms / HOUR }, untracked: untrackedOf(),
     totals: { views: totalViews, signups: people.length, likely_signups: round2(groups.reduce((s, g) => s + g.likely_signups, 0)), likely_sales: round2(groups.reduce((s, g) => s + g.likely_sales, 0)), likely_usd: round2(groups.reduce((s, g) => s + g.likely_usd, 0)), new_buyers: newBuyers.length, new_usd: round2(newBuyers.reduce((s, b) => s + b.usd, 0)), sales_ready: !!summary.sales?.ready },
@@ -153,6 +171,6 @@ export function featureReport(summary: Summary, opts: { top?: number } = {}): Fe
       unsure: summary.videos.filter((v) => status(v) === "unsure").length, pending: summary.videos.filter((v) => status(v) === "pending").length,
       owner: summary.videos.filter((v) => v.label?.method === "owner").length, by_method, views_labelled: viewsLabelled, views_share_labelled: totalViews > 0 ? viewsLabelled / totalViews : 0,
     },
-    buyers: { total: newBuyers.length, said, made, neither: newBuyers.filter((b) => { const x = buyerGroups(b); return !x.said && !x.made; }).length },
+    buyers: { total: newBuyers.length, said, pressed, opened, made, neither: newBuyers.filter((b) => !b.came_for && !b.pressed && !b.opened?.length && !b.first_tools?.length).length }, journeys,
   };
 }

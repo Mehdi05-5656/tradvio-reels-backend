@@ -67,8 +67,11 @@ test("themes and buyers: came_for leads; SEKAI films are named apart from storie
   assert.deepEqual([...themesOfBuyer({ goals: ["clips"], wants: ["town"], role: null, came_for: "clipping" })].sort(), ["clips", "stories"]);
   assert.equal(toolName({ tool: "kage_motion", anime: 3 }), "sekai");
   assert.equal(toolName({ tool: "kage_motion", anime: null }), "kage_motion");
-  assert.deepEqual(buyerGroups({ came_for: null, first_tools: ["post_captions", "sekai"] }), { said: null, made: "clips" });
-  assert.deepEqual(buyerGroups({ came_for: "town", first_tools: ["account"] }), { said: "stories", made: null });
+  const none = { said: null, pressed: null, opened: null, made: null, own: null };
+  assert.deepEqual(buyerGroups({ came_for: null, first_tools: ["post_captions", "sekai"] }), { ...none, made: "clips", own: "clips" });
+  assert.deepEqual(buyerGroups({ came_for: "town", first_tools: ["account"] }), { ...none, said: "stories", own: "stories" });
+  assert.deepEqual(buyerGroups({ came_for: null, pressed: "sekai", opened: ["clips"], first_tools: ["clips"] }), { said: null, pressed: "anime", opened: "clips", made: "clips", own: "anime" });
+  assert.equal(buyerGroups({ came_for: "shop", pressed: "clips" }).own, null, "an answer outside the four is still their answer");
   assert.equal(groupOf("town"), "stories"); assert.equal(groupOf("cartoon"), "stories"); assert.equal(groupOf("sekai"), "anime"); assert.equal(groupOf("none"), null);
   assert.equal(themeOfVideo("sekai", null), "anime"); assert.equal(themeOfVideo("none", "comment clip"), null);
   assert.equal(groupOfVideo({ feature: "clips", label: { status: "unsure", method: "judge", confidence: 0.3, evidence: "" } }), "unlabelled");
@@ -93,8 +96,9 @@ test("featureReport: views, likely sales and buyers by feature; coverage", () =>
   assert.equal(g.clips.views, 9900); assert.equal(g.clips.likely_sales, 2.2); assert.equal(g.clips.likely_signups, 15); assert.equal(g.clips.rpm_usd, Math.round((63.8 / 9900) * 1000 * 100) / 100);
   assert.equal(g.anime.likely_usd, 43.5); assert.equal(g.stories.views, 500);
   assert.equal(g.unlabelled.views, 700, "not labelled yet and unsure");
+  assert.equal(r.journeys.length, 3, "new buyers only"); assert.deepEqual([r.journeys[0].made, r.journeys[0].said, r.journeys[0].videos[0]?.group], ["clips", null, "anime"]); assert.equal(r.journeys[1].videos.length, 0);
   assert.equal(g.clips.came_for, 1); assert.equal(g.clips.first_made, 2); assert.equal(g.clips.buyers, 2); assert.equal(g.anime.buyers, 1); assert.equal(g.stories.buyers, 0, "a renewal is not a new buyer");
-  assert.equal(r.totals.new_buyers, 3); assert.deepEqual(r.buyers, { total: 3, said: 2, made: 3, neither: 0 });
+  assert.equal(r.totals.new_buyers, 3); assert.deepEqual(r.buyers, { total: 3, said: 2, pressed: 0, opened: 0, made: 3, neither: 0 });
   assert.deepEqual([r.coverage.sure, r.coverage.likely, r.coverage.unsure, r.coverage.pending], [3, 1, 1, 1]);
   assert.equal(Math.round(r.coverage.views_share_labelled * 1000), Math.round((11400 / 12100) * 1000));
   // the best by sales comes first although it has a tenth of the views; the rate needs enough views and sign-ups to be said

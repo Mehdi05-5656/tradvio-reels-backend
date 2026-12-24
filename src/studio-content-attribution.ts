@@ -10,21 +10,23 @@
 // Now every SIGN-UP is matched, not only the buyers (about 40 times as many, so it can be learned from), and a buyer
 // carries their sign-up's match:
 //   1. They named an account or a video, or came by its link: it is that one.
-//   2. Else each video that was moving is weighed by what it gained before the sign-up (between its readings), how fresh
-//      that gain was, how well its account turns interest into sign-ups, and how well what it promotes fits what the
-//      person said they came for.
+//   2. Else each video that was moving when they first came is weighed by: what it gained between its readings, and how
+//      fresh that is; how well its account, and then the video itself, turns interest into sign-ups; whether it shows what
+//      the person wanted (their answer, else what they pressed before signing up, else the first tool they opened, else
+//      the first they made something with); and whether its account's audience is where the person is.
 //   3. "No tracked video" is always one of the answers, so a sale nothing explains is not pushed onto a video.
-// The conversion rates, the fit table and the share nothing explains are learned from the sign-ups themselves
-// (expectation-maximisation on a self-exciting point process: each gain raises the sign-up rate, which fades).
+// Every one of those rates and tables is learned from the sign-ups themselves (expectation-maximisation on a self-exciting
+// point process: each gain raises the sign-up rate, which fades).
 //
-// What was measured on the sign-ups of Dec 17-24 (docs/content-performance/ATTRIBUTION.md): likes gained predict sign-ups
-// better than views gained, on both platforms (and bought views bring few likes); what people came for is the strongest
-// signal; a video's own conversion rate cannot be told from its account's, so rates are per account.
+// Each part is there because it made sign-ups the model had not seen easier to predict, and because it put less credit in
+// the wrong place on simulated sign-ups whose video was known (docs/content-performance/ATTRIBUTION.md has the numbers).
+// Tried and left out because they did not help: comments, shares and saves on top of likes; a cap other than 3.
 import type { Theme } from "./studio-content-sales.js";
 
 const HOUR = 3600_000, DAY = 24 * HOUR;
-/** A gain's pull on sign-ups fades by e in this long (24 h fitted best with what people came for). */
-export const FADE_MS = 24 * HOUR;
+/** A gain's pull on sign-ups fades by e in these times: some people sign up at once, some days later. How much of each is
+ *  learned per platform (Dec 24 2026: about a third each, and better on held-out sign-ups than one fade of 24 h). */
+export const FADES_MS = [3 * HOUR, 24 * HOUR, 96 * HOUR];
 /** A gain is counted in likes, plus this much a view (so a video whose likes did not move still weighs a little). */
 export const VIEW_WEIGHT = 0.005;
 /** Likes hidden by the platform: this many likes a view stands in. */
@@ -38,8 +40,25 @@ export const RATE_CAP = 3;
 const BLOCK_MS = 12 * HOUR;
 /** An unknown account starts at its platform's rate; this many sign-ups' worth of belief in that. */
 const PRIOR = 3;
+/** A video starts at its account's rate and earns its own with this many likely sign-ups' worth of belief. */
+const VIDEO_PRIOR = 3;
+/** Each account's audience by country starts at the platform's; this many sign-ups' worth of belief in that. The people
+ *  nothing explains have their own mix per block, held harder: left loose, it copied our accounts' audiences and took a
+ *  quarter of their sign-ups (simulated sign-ups with a known source). */
+/** What the people nothing explains came for, per block: a post we do not track going viral brings one kind of person for a
+ *  day, and without this it was read as our own small videos of that kind (Dec 24 2026: 59 sign-ups on a TikTok with 508 views). */
+const OTHER_KIND_PRIOR = 20;
+const COUNTRY_PRIOR = 80, OTHER_COUNTRY_PRIOR = 300, COUNTRIES = 30;
 const THEMES: Theme[] = ["clips", "anime", "swap", "stories"];
-const ITERATIONS = 40;
+/** What a person wanted, as a group; "else" is a real answer too (a shop, an edit): it speaks against our clipping videos. */
+export type WantKind = Theme | "else";
+const KINDS: WantKind[] = [...THEMES, "else"];
+/** How we know it, best first: their answer, what they pressed before signing up, the first tool they opened, the first
+ *  they made something with. The first one there counts; the later ones follow from it. Each has its own table of how well
+ *  it goes with what a video shows, so a weaker one counts for less by itself. */
+export const WANT_BY = ["said", "pressed", "opened", "made"] as const;
+export type Want = { by: (typeof WANT_BY)[number]; kind: WantKind };
+const ITERATIONS = 30;
 /** Shares under this are left out of a match (they stay in the total nothing explains). */
 const MIN_SHARE = 0.005;
 
@@ -54,7 +73,9 @@ export type AttrSource = {
 };
 export type AttrPerson = {
   id: string; at: number; heard: string | null; heard_account: string | null; heard_video: string | null; utm_source: string | null;
-  came_for: Theme | null; wants: Theme[];
+  want: Want | null; country?: string | null;
+  /** when they first came to the site, when that was before they signed up: the video that brought them was before that */
+  first_at?: number | null;
 };
 /** named: they said it or used its link. matched: worked out. elsewhere: they said a place we do not track.
  *  none: nothing of ours was moving. */
@@ -90,7 +111,7 @@ export function gainsOf(v: AttrSource): Gain[] {
   return out;
 }
 /** How strongly a video's gains pull at each instant (per hour, instants oldest first). */
-function pullAt(gains: Gain[], at: number[]): Float64Array {
+function pullAt(gains: Gain[], at: number[], FADE_MS: number): Float64Array {
   const out = new Float64Array(at.length); let closed = 0, tc = 0, i = 0;
   for (let k = 0; k < at.length; k++) {
     const t = at[k];
@@ -102,7 +123,7 @@ function pullAt(gains: Gain[], at: number[]): Float64Array {
   return out;
 }
 /** The pull added up over a period: what the sign-ups there are measured against. */
-function pullOver(gains: Gain[], from: number, to: number): number {
+function pullOver(gains: Gain[], from: number, to: number, FADE_MS: number): number {
   const upTo = (s: Gain, T: number) => { if (T <= s.from) return 0; const c = Math.min(s.to, T); return (s.g / (s.to - s.from)) * (c - s.from - FADE_MS * (Math.exp(-(T - c) / FADE_MS) - Math.exp(-(T - s.from) / FADE_MS))); };
   return gains.reduce((a, s) => a + upTo(s, to) - upTo(s, from), 0);
 }
@@ -157,102 +178,126 @@ type Input = { sources: AttrSource[]; people: AttrPerson[]; accounts: AccountKey
 export function* attributeSteps(input: Input): Generator<void, Attribution> {
   const { since, until } = input;
   const match = new Map<string, Match>();
-  const people = input.people.filter((p) => Number.isFinite(p.at)).sort((a, b) => a.at - b.at);
-  const V = input.sources, gains = V.map(gainsOf), accountIx = new Map<string, number>();
+  // the moment that counts is the first visit, when it was in the month before the sign-up
+  const came = (p: AttrPerson) => (p.first_at != null && p.first_at < p.at && p.at - p.first_at < 30 * DAY ? p.first_at : p.at);
+  const people = input.people.filter((p) => Number.isFinite(p.at)).sort((a, b) => came(a) - came(b));
+  const V = input.sources, gains = V.map(gainsOf), accountIx = new Map<string, number>(), F = FADES_MS.length, K = KINDS.length, L = WANT_BY.length;
   for (const v of V) if (!accountIx.has(v.account_id)) accountIx.set(v.account_id, accountIx.size);
   const A = accountIx.size, va = V.map((v) => accountIx.get(v.account_id)!), vt = V.map((v) => (v.theme ? THEMES.indexOf(v.theme) : 4));
   const byPost = new Map<string, number>(); V.forEach((v, i) => { if (v.post_id) byPost.set(v.post_id, i); });
   const platforms = [...new Set(input.accounts.map((a) => a.platform))], P = platforms.length;
   const vp = V.map((v) => platforms.indexOf(v.platform)), ap = new Int32Array(A); V.forEach((_, i) => { ap[va[i]] = vp[i]; });
+  // the countries with the most sign-ups each count on their own, the rest together; not known: says nothing
+  const perCountry = new Map<string, number>(); for (const p of people) if (p.country) perCountry.set(p.country, (perCountry.get(p.country) ?? 0) + 1);
+  const countryIx = new Map([...perCountry].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, COUNTRIES).map(([c], i) => [c, i])), C = COUNTRIES + 1;
   yield;
 
-  // each person's candidates: the videos pulling when they signed up (on the platform they named, else on any)
-  type Row = { p: AttrPerson; plat: number; block: number; theme: number; named: boolean; vi: number[]; x: number[] };
-  const at = people.map((p) => p.at), rows: Array<Row | null> = people.map((p) => {
+  // each person's candidates: the videos pulling when they came (on the platform they named, else on any), once per fade
+  type Row = { p: AttrPerson; at: number; plat: number; block: number; by: number; kind: number; country: number; who?: { accounts?: Set<string>; video?: number }; vi: number[]; x: number[] };
+  const at = people.map(came), rows: Array<Row | null> = people.map((p, k) => {
     const plat = platforms.indexOf(String(p.heard ?? "")), named = namedOf(p, input.accounts, byPost);
     if (!named && plat < 0 && !ANYWHERE.has(String(p.heard ?? ""))) { match.set(p.id, { basis: "elsewhere", videos: [], untracked: 1 }); return null; }
-    return { p, plat, block: Math.floor((p.at - since) / BLOCK_MS), theme: p.came_for ? THEMES.indexOf(p.came_for) : -1, named: !!named, vi: [], x: [], ...(named ? { who: named } : {}) } as Row;
+    return { p, at: at[k], plat, block: Math.floor((at[k] - since) / BLOCK_MS), by: p.want ? WANT_BY.indexOf(p.want.by) : -1, kind: p.want ? KINDS.indexOf(p.want.kind) : -1, country: p.country ? countryIx.get(p.country) ?? COUNTRIES : -1, vi: [], x: [], ...(named ? { who: named } : {}) };
   });
-  const whoOf = (r: Row) => (r as any).who as { accounts?: Set<string>; video?: number } | undefined;
   for (let i = 0; i < V.length; i++) {
     if (!gains[i].length) continue;
-    const pull = pullAt(gains[i], at);
-    for (let k = 0; k < rows.length; k++) {
-      const r = rows[k]; if (!r || !(pull[k] > 1e-5)) continue;
-      const w = whoOf(r);
-      if (w ? !(w.video === i || w.accounts?.has(V[i].account_id)) : !V[i].promotes || (r.plat >= 0 && r.plat !== vp[i])) continue;
-      r.vi.push(i); r.x.push(pull[k]);
+    for (let f = 0; f < F; f++) {
+      const pull = pullAt(gains[i], at, FADES_MS[f]);
+      for (let k = 0; k < rows.length; k++) {
+        const r = rows[k]; if (!r || !(pull[k] > 1e-5)) continue;
+        if (r.who ? !(r.who.video === i || r.who.accounts?.has(V[i].account_id)) : !V[i].promotes || (r.plat >= 0 && r.plat !== vp[i])) continue;
+        r.vi.push(i * F + f); r.x.push(pull[k]);
+      }
     }
-    if (i % 50 === 49) yield;
+    if (i % 20 === 19) yield;
   }
   yield;
 
   // learn from the people who told us the platform, or the account, in the period the readings cover
-  const exposure = new Float64Array(A), platExposure = new Float64Array(P);
-  V.forEach((v, i) => { if (!v.promotes || !gains[i].length) return; const e = pullOver(gains[i], since, until); exposure[va[i]] += e; platExposure[vp[i]] += e; });
-  const platOf = (r: Row) => (r.plat >= 0 ? r.plat : r.named && r.vi.length ? vp[r.vi[0]] : -1);
-  const fit = rows.filter((r): r is Row => !!r && r.p.at >= since && r.p.at < until && platOf(r) >= 0);
+  const platExposure = new Float64Array(P), exposure = V.map((v, i) => (v.promotes && gains[i].length ? FADES_MS.map((ms) => pullOver(gains[i], since, until, ms)) : null));
+  exposure.forEach((e, i) => { if (e) platExposure[vp[i]] += e.reduce((a, b) => a + b, 0) / F; });
+  const platOf = (r: Row) => (r.plat >= 0 ? r.plat : r.who && r.vi.length ? vp[Math.floor(r.vi[0] / F)] : -1);
+  const fit = rows.filter((r): r is Row => !!r && r.at >= since && r.at < until && platOf(r) >= 0);
   const blocks = Math.max(1, Math.ceil((until - since) / BLOCK_MS)), hours = (b: number) => Math.max(0.1, (Math.min(until, since + (b + 1) * BLOCK_MS) - (since + b * BLOCK_MS)) / HOUR);
   const n = new Float64Array(P); for (const r of fit) n[platOf(r)]++;
   const span = Math.max(1, (until - since) / HOUR);
-  const rate = new Float64Array(A), start = platforms.map((_, p) => (0.7 * n[p]) / Math.max(platExposure[p], 1)); for (let a = 0; a < A; a++) rate[a] = start[ap[a]];
+  const start = platforms.map((_, p) => (0.7 * n[p]) / Math.max(platExposure[p], 1)), rate = new Float64Array(A).map((_, a) => start[ap[a]]);
   // the platform's rate if our videos had brought everyone: fixed, so a cap built on it cannot pull the rates down together
   const ceiling = platforms.map((_, p) => n[p] / Math.max(platExposure[p], 1));
+  const own = new Float64Array(V.length).fill(1), speed = platforms.map(() => new Float64Array(F).fill(1 / F));
   const other = platforms.map((_, p) => new Float64Array(blocks).fill((0.3 * n[p] + 0.01) / span));
-  const belief = (f: number, t: number): number => (f === 4 ? 0.25 : f === t ? 0.7 : 0.1);
-  const fits = [0, 1, 2, 3, 4].map((f) => THEMES.map((_, t) => belief(f, t))), otherFits = platforms.map(() => THEMES.map(() => 0.25));
-  // what they ticked as wanted (many boxes, most tick several) counts at half strength when they did not say what they came for
-  const themeFactor = (table: number[], r: Row) => (r.theme >= 0 ? table[r.theme] : 1);
-  const wantFactor = (table: number[], w: Theme[]) => (w.length ? 0.5 + (0.5 * w.reduce((a, t) => a + table[THEMES.indexOf(t)], 0)) / w.length / 0.25 : 1);
-  const y: number[] = [];
+  const zeros = (len: number) => new Float64Array(len), sumOf = (x: Float64Array) => { let s = 0; for (let i = 0; i < x.length; i++) s += x[i]; return s; };
+  /** Counts turned into parts of one, starting from a belief worth `weight` people. */
+  const settle = (got: Float64Array, belief: Float64Array, weight: number) => { const s = sumOf(got) + weight; return got.map((g, i) => (g + weight * belief[i]) / s); };
+  const kindBelief = KINDS.map((_, f) => Float64Array.from(KINDS, (_x, t) => (f === 4 ? 0.2 : f === t ? 0.65 : 0.0875)));
+  const usualKind = platforms.map((_, p) => WANT_BY.map((_x, l) => { const v = zeros(K); for (const r of fit) if (r.by === l && platOf(r) === p) v[r.kind]++; return settle(v, new Float64Array(K).fill(1 / K), K); }));
+  const usualCountry = platforms.map((_, p) => { const v = zeros(C); for (const r of fit) if (r.country >= 0 && platOf(r) === p) v[r.country]++; return settle(v, new Float64Array(C).fill(1 / C), C); });
+  let kindOf = KINDS.map((_, f) => WANT_BY.map(() => kindBelief[f])), otherKind = usualKind.map((x) => Array.from({ length: blocks * L }, (_, j) => x[j % L]));
+  let audience = Array.from({ length: A }, (_, a) => usualCountry[ap[a]]), otherAudience = usualCountry.map((x) => Array.from({ length: blocks }, () => x));
+  yield;
+
+  const blockOf = (r: Row) => Math.max(0, Math.min(blocks - 1, r.block));
+  const y: number[] = [], fits = zeros(5);
+  /** The weight of each candidate (in y) and of "no tracked video". */
+  const weigh = (r: Row): { rest: number; total: number } => {
+    let rest = 0;
+    if (!r.who) { const b = blockOf(r); for (let p = 0; p < P; p++) if (r.plat < 0 || r.plat === p) rest += other[p][b] * (r.by >= 0 ? otherKind[p][b * L + r.by][r.kind] : 1) * (r.country >= 0 ? otherAudience[p][b][r.country] : 1); }
+    for (let f = 0; f < 5; f++) fits[f] = r.by >= 0 ? kindOf[f][r.by][r.kind] : 1;
+    let total = rest;
+    for (let j = 0; j < r.vi.length; j++) { const i = Math.floor(r.vi[j] / F), a = va[i]; total += y[j] = rate[a] * own[i] * speed[vp[i]][r.vi[j] % F] * r.x[j] * fits[vt[i]] * (r.country >= 0 ? audience[a][r.country] : 1); }
+    return { rest, total };
+  };
   for (let it = 0; it < ITERATIONS; it++) {
-    const got = new Float64Array(A), gotOther = platforms.map(() => new Float64Array(blocks)), gotFit = fits.map(() => [0, 0, 0, 0]), gotOtherFit = platforms.map(() => [0, 0, 0, 0]);
-    for (const r of fit) {
-      const p = platOf(r), w0 = r.named ? 0 : other[p][r.block] * themeFactor(otherFits[p], r); let z = w0;
-      for (let j = 0; j < r.vi.length; j++) { const i = r.vi[j]; y[j] = rate[va[i]] * r.x[j] * themeFactor(fits[vt[i]], r); z += y[j]; }
-      if (!(z > 0)) continue;
-      gotOther[p][r.block] += w0 / z; if (r.theme >= 0) gotOtherFit[p][r.theme] += w0 / z;
-      for (let j = 0; j < r.vi.length; j++) { const i = r.vi[j], s = y[j] / z; got[va[i]] += s; if (r.theme >= 0) gotFit[vt[i]][r.theme] += s; }
+    const got = zeros(A), gotOwn = zeros(V.length), gotSpeed = platforms.map(() => zeros(F)), gotOther = platforms.map(() => zeros(blocks)), gotKind = KINDS.map(() => WANT_BY.map(() => zeros(K))), gotOtherKind = platforms.map(() => Array.from({ length: blocks * L }, () => zeros(K)));
+    const gotAudience = Array.from({ length: A }, () => zeros(C)), gotOtherAudience = platforms.map(() => Array.from({ length: blocks }, () => zeros(C)));
+    for (let k = 0; k < fit.length; k++) {
+      if (k % 3000 === 2999) yield;
+      const r = fit[k], p = platOf(r), { rest, total } = weigh(r); if (!(total > 0)) continue;
+      const b = blockOf(r), s0 = rest / total; gotOther[p][b] += s0; if (r.by >= 0) gotOtherKind[p][b * L + r.by][r.kind] += s0; if (r.country >= 0) gotOtherAudience[p][b][r.country] += s0;
+      for (let j = 0; j < r.vi.length; j++) { const i = Math.floor(r.vi[j] / F), s = y[j] / total; got[va[i]] += s; gotOwn[i] += s; gotSpeed[vp[i]][r.vi[j] % F] += s; if (r.by >= 0) gotKind[vt[i]][r.by][r.kind] += s; if (r.country >= 0) gotAudience[va[i]][r.country] += s; }
     }
+    const seen = zeros(V.length), seenAccount = zeros(A); // what each was given the chance to bring, at the present speeds
+    exposure.forEach((e, i) => { if (e) { for (let f = 0; f < F; f++) seen[i] += e[f] * speed[vp[i]][f]; seenAccount[va[i]] += seen[i] * own[i]; } });
     for (let p = 0; p < P; p++) {
-      let sum = 0; for (let a = 0; a < A; a++) if (ap[a] === p) sum += got[a];
-      const usual = (sum + 1) / (platExposure[p] + 1 / Math.max(start[p], 1e-9));
-      for (let a = 0; a < A; a++) if (ap[a] === p) {
-        rate[a] = Math.min((PRIOR + got[a]) / (PRIOR / usual + exposure[a]), RATE_CAP * ceiling[p]);
-      }
-      const avg = gotOther[p].reduce((a, b) => a + b, 0) / span + 1e-6;
+      let g = 0, e = 0; for (let a = 0; a < A; a++) if (ap[a] === p) { g += got[a]; e += seenAccount[a]; }
+      const usual = (g + 1) / (e + 1 / Math.max(start[p], 1e-9));
+      for (let a = 0; a < A; a++) if (ap[a] === p) rate[a] = Math.min((PRIOR + got[a]) / (PRIOR / usual + seenAccount[a]), RATE_CAP * ceiling[p]);
+      const avg = sumOf(gotOther[p]) / span + 1e-6;
       for (let b = 0; b < blocks; b++) other[p][b] = (1 + gotOther[p][b]) / (1 / avg + hours(b));
-      const c = gotOtherFit[p].reduce((a, b) => a + b, 0); for (let t = 0; t < 4; t++) otherFits[p][t] = (gotOtherFit[p][t] + 1) / (c + 4);
     }
-    for (let f = 0; f < 5; f++) { const c = gotFit[f].reduce((a, b) => a + b, 0); for (let t = 0; t < 4; t++) fits[f][t] = (gotFit[f][t] + 4 * belief(f, t)) / (c + 4); }
+    for (let i = 0; i < V.length; i++) if (exposure[i]) own[i] = Math.min((VIDEO_PRIOR + gotOwn[i]) / (VIDEO_PRIOR + seen[i] * rate[va[i]]), (RATE_CAP * ceiling[vp[i]]) / Math.max(rate[va[i]], 1e-12)); // no video above the cap its account has
+    for (let p = 0; p < P; p++) {
+      const e = zeros(F); exposure.forEach((x, i) => { if (x && vp[i] === p) for (let f = 0; f < F; f++) e[f] += x[f] * rate[va[i]] * own[i]; });
+      const m = gotSpeed[p].map((g, f) => (g + 1) / (e[f] + 1)), s = sumOf(m); speed[p] = m.map((v) => v / s);
+    }
+    kindOf = gotKind.map((x, f) => x.map((v) => settle(v, kindBelief[f], 4))); 
+    otherKind = gotOtherKind.map((x, p) => { const mean = WANT_BY.map((_x, l) => { const all = zeros(K); for (let j = l; j < x.length; j += L) for (let t = 0; t < K; t++) all[t] += x[j][t]; return settle(all, usualKind[p][l], 4); }); return x.map((v, j) => settle(v, mean[j % L], OTHER_KIND_PRIOR)); });
+    audience = gotAudience.map((v, a) => settle(v, usualCountry[ap[a]], COUNTRY_PRIOR));
+    otherAudience = gotOtherAudience.map((x, p) => { const all = zeros(C); for (const v of x) for (let c = 0; c < C; c++) all[c] += v[c]; const mean = settle(all, usualCountry[p], 20); return x.map((v) => settle(v, mean, OTHER_COUNTRY_PRIOR)); });
     yield;
   }
 
   // everyone's match with what was learned
   const total = V.map((_, i) => gains[i].reduce((a, g) => a + g.g, 0));
   for (let k = 0; k < rows.length; k++) {
-    const r = rows[k]; if (k % 500 === 499) yield;
+    const r = rows[k]; if (k % 1000 === 999) yield;
     if (!r) continue;
-    const vi = r.vi, x = r.x;
-    if (r.named && !vi.length) {
+    if (r.who && !r.vi.length) {
       // the account they named had gone quiet: its videos by everything they gained before
-      const w = whoOf(r)!; V.forEach((v, i) => { if ((w.video === i || w.accounts?.has(v.account_id)) && (v.posted_at ?? v.first_seen_at) <= r.p.at && total[i] > 0) { vi.push(i); x.push(total[i]); } });
+      const w = r.who; V.forEach((v, i) => { if ((w.video === i || w.accounts?.has(v.account_id)) && (v.posted_at ?? v.first_seen_at) <= r.at && total[i] > 0) { r.vi.push(i * F); r.x.push(total[i]); } });
     }
-    if (!vi.length) { match.set(r.p.id, { basis: "none", videos: [], untracked: 1 }); continue; }
-    const w = vi.map((i, j) => rate[va[i]] * x[j] * (r.theme >= 0 ? fits[vt[i]][r.theme] : wantFactor(fits[vt[i]], r.p.wants)));
-    const sum = w.reduce((a, b) => a + b, 0);
-    let w0 = 0;
-    if (!r.named) {
-      const b = Math.max(0, Math.min(blocks - 1, r.block)), of = (p: number) => other[p][b] * (r.theme >= 0 ? otherFits[p][r.theme] : wantFactor(otherFits[p], r.p.wants));
-      w0 = r.plat >= 0 ? of(r.plat) : platforms.reduce((a, _, p) => a + of(p), 0);
-    }
-    const z = sum + w0, videos = vi.map((i, j) => ({ id: V[i].id, share: w[j] / z })).filter((v) => v.share >= MIN_SHARE).sort((a, b) => b.share - a.share);
-    if (r.named) { const k = videos.reduce((a, v) => a + v.share, 0) || 1; for (const v of videos) v.share /= k; }
-    match.set(r.p.id, { basis: r.named ? "named" : "matched", videos, untracked: Math.max(0, 1 - videos.reduce((a, v) => a + v.share, 0)) });
+    if (!r.vi.length) { match.set(r.p.id, { basis: "none", videos: [], untracked: 1 }); continue; }
+    const { rest, total: z } = weigh(r), share = new Map<number, number>();
+    for (let j = 0; j < r.vi.length; j++) { const i = Math.floor(r.vi[j] / F); share.set(i, (share.get(i) ?? 0) + y[j] / z); }
+    const videos = [...share].map(([i, s]) => ({ id: V[i].id, share: s })).filter((v) => v.share >= MIN_SHARE).sort((a, b) => b.share - a.share);
+    // parts too small to list go to the ones listed, so "no tracked video" stays exactly what was found (they add up to a tenth
+    // of all credit: simulated sign-ups, Dec 24 2026); a person who named an account is wholly its videos'
+    const tracked = r.who ? 1 : 1 - rest / z, sum = videos.reduce((a, v) => a + v.share, 0) || 1; for (const v of videos) v.share *= tracked / sum;
+    match.set(r.p.id, { basis: r.who ? "named" : "matched", videos, untracked: Math.max(0, 1 - videos.reduce((a, v) => a + v.share, 0)) });
   }
   yield;
   const per_1k = new Map<string, number>(), g = new Float64Array(A), views = new Float64Array(A);
-  V.forEach((v, i) => { if (!v.promotes) return; g[va[i]] += total[i]; views[va[i]] += Math.max(0, (v.readings.at(-1)?.views ?? v.base.views ?? 0) - (v.base.views ?? 0)); });
+  V.forEach((v, i) => { if (!v.promotes) return; g[va[i]] += total[i] * own[i]; views[va[i]] += Math.max(0, (v.readings.at(-1)?.views ?? v.base.views ?? 0) - (v.base.views ?? 0)); });
   for (const [id, a] of accountIx) if (views[a] >= 500) per_1k.set(id, (rate[a] * g[a] * 1000) / views[a]);
   return { match, per_1k, fitted: { signups: fit.length, videos: gains.filter((x) => x.length).length } };
 }

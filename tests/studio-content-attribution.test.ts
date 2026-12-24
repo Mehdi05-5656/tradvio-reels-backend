@@ -12,7 +12,7 @@ const video = (id: string, account: string, steps: Array<[number, number, number
   return { id, account_id: account, platform: a.platform, handle: a.handle, post_id: null, theme: "clips", promotes: true, posted_at: T0 - HOUR, first_seen_at: T0, base: { views: 0, likes: 0 }, count_history: false,
     readings: steps.map(([h, v, l]) => { views += v; likes += l; return { t: T0 + h * HOUR, views, likes }; }), ...p };
 };
-const person = (id: string, h: number, p: Partial<AttrPerson> = {}): AttrPerson => ({ id, at: T0 + h * HOUR, heard: "instagram", heard_account: null, heard_video: null, utm_source: null, came_for: null, wants: [], ...p });
+const person = (id: string, h: number, p: Partial<AttrPerson> = {}): AttrPerson => ({ id, at: T0 + h * HOUR, heard: "instagram", heard_account: null, heard_video: null, utm_source: null, want: null, ...p });
 const run = (sources: AttrSource[], people: AttrPerson[], days = 7) => attribute({ sources, people, accounts, since: T0, until: T0 + days * DAY });
 /** the same step every 6 hours from one hour to another */
 const every6 = (from: number, to: number, v: number, l: number) => { const o: Array<[number, number, number]> = []; for (let h = from; h <= to; h += 6) o.push([h, v, l]); return o; };
@@ -24,13 +24,14 @@ test("the video that was gaining when people signed up gets them, not the one wi
   const big = video("big", "ig1", every6(6, 48, 7500, 150)), small = video("small", "ig2", [[96, 0, 0], ...every6(102, 144, 1250, 50)]);
   const a = run([big, small], [...crowd(40, 3, 72, {}, "q"), ...crowd(14, 105, 160)]);
   const late = Array.from({ length: 14 }, (_, i) => `p${i}`), s = shareOf(a, late, "small"), b = shareOf(a, late, "big");
-  assert.ok(s > 1 / 3 && s > 4 * b, `${s} ${b}`);
+  // part of the pull fades over days, so the older video keeps a little
+  assert.ok(s > 0.3 && s > 3 * b, `${s} ${b}`);
 });
 
 test("what they came for decides between two videos moving at the same time", () => {
   // the clipping video gains four times what the anime film does, all week
   const clip = video("clip", "ig1", every6(6, 162, 2000, 40)), film = video("film", "ig2", every6(6, 162, 500, 10), { theme: "anime" });
-  const a = run([clip, film], [...crowd(80, 1, 160, { came_for: "clips" }, "c"), ...crowd(30, 1, 160, { came_for: "anime" }, "s")]);
+  const a = run([clip, film], [...crowd(80, 1, 160, { want: { by: "said", kind: "clips" } }, "c"), ...crowd(30, 1, 160, { want: { by: "said", kind: "anime" } }, "s")]);
   const s = Array.from({ length: 30 }, (_, i) => `s${i}`).slice(5), c = Array.from({ length: 80 }, (_, i) => `c${i}`).slice(5);
   assert.ok(shareOf(a, s, "film") > shareOf(a, s, "clip"), `${shareOf(a, s, "film")} ${shareOf(a, s, "clip")}`);
   assert.ok(shareOf(a, c, "clip") > 5 * shareOf(a, c, "film"));
@@ -91,4 +92,40 @@ test("the work is cut in steps, and in steps or in one go the answer is the same
   const input = { sources: [video("a", "ig1", every6(6, 162, 2000, 40))], people: crowd(30, 1, 160), accounts, since: T0, until: T0 + 7 * DAY };
   let n = 0; for (const g = attributeSteps(input); !g.next().done;) n++;
   assert.ok(n > 20); assert.deepEqual((await attributeAsync(input)).match, attribute(input).match);
+});
+
+test("two videos rising at the same moment: what people pressed before signing up tells them apart when they gave no answer", () => {
+  const clip = video("clip", "ig1", every6(6, 162, 2000, 40)), film = video("film", "ig2", every6(6, 162, 2000, 40), { theme: "anime" });
+  const a = run([clip, film], [...crowd(60, 1, 160, { want: { by: "pressed", kind: "clips" } }, "c"), ...crowd(60, 1.3, 160, { want: { by: "pressed", kind: "anime" } }, "s"), person("quiet", 100)]);
+  const s = Array.from({ length: 60 }, (_, i) => `s${i}`), c = Array.from({ length: 60 }, (_, i) => `c${i}`);
+  assert.ok(shareOf(a, s, "film") > 3 * shareOf(a, s, "clip")); assert.ok(shareOf(a, c, "clip") > 3 * shareOf(a, c, "film"));
+  const q = a.match.get("quiet")!.videos; assert.equal(q.length, 2); // nothing known: shared, not guessed
+});
+
+test("two videos rising at the same moment: each account's audience by country tells them apart, whichever came first", () => {
+  // each has two bursts of its own, days apart, and its people come from one country, most of them soon after the views; then
+  // both rise together
+  const burst = (at: number): Array<[number, number, number]> => [[at, 0, 0], [at + 3, 3000, 60], [at + 6, 3000, 60], [at + 9, 1000, 20], [at + 12, 0, 0]];
+  const after = (n: number, at: number, country: string, k: string) => Array.from({ length: n }, (_, i) => person(`${k}${i}`, at + 2 - 9 * Math.log(1 - (i + 0.5) / n), { country }));
+  for (const [us, inn] of [[[6, 66], [36, 96]], [[36, 96], [6, 66]]]) {
+    const v = [video("us", "ig1", [...us.flatMap(burst), ...burst(126)]), video("in", "ig2", [...inn.flatMap(burst), ...burst(126)])];
+    const a = run(v, [...us.flatMap((h) => after(50, h, "US", `a${h}-`)), ...inn.flatMap((h) => after(50, h, "IN", `b${h}-`)), ...after(50, 126, "US", "u"), ...after(50, 126.1, "IN", "i")]);
+    const ids = (k: string) => Array.from({ length: 50 }, (_, i) => `${k}${i}`), of = (k: string, x: string) => shareOf(a, ids(k), x);
+    assert.ok(of("i", "in") > 1.5 * of("i", "us"), `${us} i ${of("i", "in")} ${of("i", "us")}`);
+    assert.ok(of("u", "us") > 1.5 * of("u", "in"), `${us} u ${of("u", "us")} ${of("u", "in")}`);
+  }
+});
+
+test("someone who first came days before signing up is matched to what was moving then", () => {
+  const v = [video("then", "ig1", every6(6, 24, 3000, 60)), video("now", "ig2", [[132, 0, 0], ...every6(138, 162, 3000, 60)])];
+  const a = run(v, [...crowd(30, 3, 40), ...crowd(30, 134, 162, {}, "q"), person("late", 160, { first_at: T0 + 20 * HOUR }), person("same", 160)]);
+  assert.equal(a.match.get("late")!.videos[0].id, "then"); assert.equal(a.match.get("same")!.videos[0].id, "now");
+});
+
+test("a wave of one kind from a post we do not track is not put on our small video of that kind (Dec 24 2026: 59 sign-ups on 508 views)", () => {
+  const clips = video("clips", "tt1", every6(6, 162, 1500, 30));
+  const small = video("small", "tt1", [[120, 1, 0], [123, 120, 6], [126, 380, 41], [132, 7, 0]], { theme: "anime", first_seen_at: T0 + 119 * HOUR, posted_at: T0 + 119 * HOUR });
+  const wave = crowd(220, 122, 146, { heard: "tiktok", want: { by: "said", kind: "anime" } }, "w");
+  const a = run([clips, small], [...crowd(60, 1, 160, { heard: "tiktok", want: { by: "said", kind: "clips" } }), ...wave]);
+  const got = shareOf(a, wave.map((p) => p.id), "small"); assert.ok(got < 0.15, String(got));
 });

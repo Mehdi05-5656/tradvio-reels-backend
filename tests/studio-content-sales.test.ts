@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyCharge, refineSubscriptionKinds, loadSales, themeOfVideo, themesOfBuyer, accountThemes, summarizeSales, sanitizeCreatorPay, type BuyerInfo, type SaleRow } from "../src/studio-content-sales.js";
+import { wantOf, classifyCharge, refineSubscriptionKinds, loadSales, themeOfVideo, themesOfBuyer, accountThemes, summarizeSales, sanitizeCreatorPay, type BuyerInfo, type SaleRow } from "../src/studio-content-sales.js";
 import type { Match } from "../src/studio-content-attribution.js";
-import { summarize, HOUR, DAY, type AccountRow, type VideoRow, type SnapshotRow, type SignupRow } from "../src/studio-content-perf.js";
+import { stepsOfPerson, summarize, HOUR, DAY, type AccountRow, type VideoRow, type SnapshotRow, type SignupRow } from "../src/studio-content-perf.js";
 
 const T0 = Date.UTC(2026, 11, 10, 8); // Dec 10 2026 00:00 PT
 const iso = (t: number) => new Date(t).toISOString();
@@ -247,4 +247,20 @@ test("a renewal is told by the customer's payments, not Stripe's words (Stripe c
   const kind = (id: string) => rows.find((r) => r.id === id)!.kind;
   assert.deepEqual(["r1", "r2", "u1", "u2", "y1", "y2", "n1", "t1"].map(kind), ["new", "renewal", "new", "upgrade", "new", "renewal", "new", "topup"]);
   assert.equal(rows[0].id, "r2"); // the order given is kept
+});
+
+test("what a person wanted: their answer, else what they pressed, else the first tool opened, else the first made with", () => {
+  const x = { came_for: "sekai", pressed: "clips", opened: ["town"], made: "swap" };
+  assert.deepEqual(wantOf(x), { by: "said", kind: "anime" });
+  assert.deepEqual(wantOf({ ...x, came_for: null }), { by: "pressed", kind: "clips" });
+  assert.deepEqual(wantOf({ ...x, came_for: null, pressed: "chat" }), { by: "opened", kind: "stories" }); // a chat says nothing
+  assert.deepEqual(wantOf({ made: "swap" }), { by: "made", kind: "swap" });
+  assert.deepEqual(wantOf({ came_for: "shop" }), { by: "said", kind: "else" }); assert.deepEqual(wantOf({ pressed: "live" }), { by: "pressed", kind: "clips" });
+  assert.equal(wantOf({ pressed: "chat", opened: ["library"] }), null); assert.equal(wantOf({}), null);
+});
+
+test("presses kept by the app come before the page event, and one that says something wins", () => {
+  assert.deepEqual(stepsOfPerson("chat anime clips", { pressed: "clips", opened: ["clips"], made: null }), { pressed: "anime", opened: ["clips"], made: null });
+  assert.deepEqual(stepsOfPerson(undefined, { pressed: "chat", opened: [], made: null }).pressed, "chat");
+  assert.deepEqual(stepsOfPerson("<b> anime", undefined), { pressed: "anime", opened: [], made: null }); assert.equal(stepsOfPerson(5, undefined).pressed, null);
 });

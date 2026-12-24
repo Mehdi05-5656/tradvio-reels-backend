@@ -11,7 +11,7 @@
 // "Most likely from": each buyer carries the match of their sign-up (studio-content-attribution.ts): the videos that were
 // gaining before it, weighed by what they gained between readings, how their account converts and what the person came
 // for, with the share no tracked video explains left out. It is an estimate and the page says so.
-import type { Match, MatchBasis } from "./studio-content-attribution.js";
+import type { Match, MatchBasis, Want, WantKind } from "./studio-content-attribution.js";
 import { readAll } from "./read-all.js";
 import { GROUPS, groupOf, readCaption, type Group } from "./studio-content-features.js";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -32,7 +32,7 @@ export type BuyerInfo = {
   /** what they said they came for (sign-up version 6, Dec 18 2026: one answer, e.g. "clipping", "sekai", "town") */
   came_for?: string | null;
   /** their tools in the order first run (studio_jobs), SEKAI films named "sekai" */
-  first_tools?: string[];
+  first_tools?: string[]; pressed?: string | null; opened?: string[];
 };
 /** What a video markets and a buyer wanted: the Features page's groups (studio-content-features.ts). */
 export type Theme = Group;
@@ -169,6 +169,21 @@ const INTENT_THEME: Record<string, Theme> = {
   stories: "stories", town: "stories", motivation: "stories", films: "stories", faceless: "stories", character: "stories", originals: "stories", prompt: "stories", remake: "stories", cartoon: "stories", shorts: "stories",
 };
 export const themeOfIntent = (x: string | null | undefined): Theme | null => (x ? INTENT_THEME[x] ?? null : null);
+/** What a person wanted, from the best thing we know (studio-content-attribution.ts Want): their answer to "What brought you
+ *  to Clone8?", else what they pressed before signing up, else the first tool they opened after the questions, else the
+ *  first they made something with. Null when none of them says anything (a chat, the home). */
+export function wantOf(x: { came_for?: string | null; pressed?: string | null; opened?: string[]; made?: string | null }): Want | null {
+  if (x.came_for) return { by: "said", kind: themeOfIntent(x.came_for) ?? "else" };
+  const p = x.pressed ? kindOfTool(x.pressed) : null; if (p) return { by: "pressed", kind: p };
+  for (const o of x.opened ?? []) { const k = kindOfTool(o); if (k) return { by: "opened", kind: k }; }
+  const m = x.made ? kindOfTool(x.made) : null; return m ? { by: "made", kind: m } : null;
+}
+/** Pages and tools that say nothing about what brought someone. */
+const SAYS_NOTHING = new Set(["home", "chat", "onboarding", "pricing", "account", "library", "earn", "connect", "studios", "admin", "accounts", "automations", "managed", "performance"]);
+export function kindOfTool(t: string): WantKind | null { return SAYS_NOTHING.has(t) ? null : PAGE_THEME[t] ?? TOOL_GROUP[t] ?? themeOfIntent(t) ?? "else"; }
+/** Pages named otherwise than their tool. */
+const PAGE_THEME: Record<string, Theme> = { live: "clips", copy: "anime", toonshift: "anime" };
+
 /** The themes a buyer's answers point to (came_for, goals and wants together). */
 export function themesOfBuyer(b: Pick<BuyerInfo, "goals" | "wants" | "role"> & { came_for?: string | null }): Set<Theme> {
   const out = new Set<Theme>();
@@ -187,6 +202,8 @@ export type BuyerOut = {
   heard: string | null; role: string | null; goals: string[]; wants: string[]; tools: Array<[string, number]>; themes: Theme[];
   /** what they said they came for, and their making tools in the order first run (the Features page) */
   came_for?: string | null; first_tools?: string[];
+  /** the tool they pressed before signing up, and the first ones they opened after the questions */
+  pressed?: string | null; opened?: string[];
   /** tracked: the part of this sale our tracked videos explain (0 to 1); basis: how it was matched */
   confidence: Confidence; tracked: number; basis: MatchBasis; videos: Array<{ id: string; share: number }>;
 };
@@ -304,7 +321,7 @@ export function summarizeSales(input: {
     }
     buyersOut.push({
       id: (s.user_id ?? s.customer ?? s.id).slice(0, 8), at: s.at, signed_up_at: b?.signed_up_at ?? null, hours_to_pay: b?.signed_up_at ? Math.max(0, (Date.parse(s.at) - Date.parse(b.signed_up_at)) / HOUR) : null,
-      usd: round2(usd), kind: s.kind, plan: b?.plan ?? null, country: s.country ?? b?.country ?? null, heard: b?.heard ?? null, role: b?.role ?? null, goals: b?.goals ?? [], wants: b?.wants ?? [], tools: (b?.tools ?? []).slice(0, 6), themes: [...themes], came_for: b?.came_for ?? null, first_tools: (b?.first_tools ?? []).slice(0, 8),
+      usd: round2(usd), kind: s.kind, plan: b?.plan ?? null, country: s.country ?? b?.country ?? null, heard: b?.heard ?? null, role: b?.role ?? null, goals: b?.goals ?? [], wants: b?.wants ?? [], tools: (b?.tools ?? []).slice(0, 6), themes: [...themes], came_for: b?.came_for ?? null, first_tools: (b?.first_tools ?? []).slice(0, 8), pressed: b?.pressed ?? null, opened: b?.opened ?? [],
       confidence, tracked: Math.round(tracked * 1000) / 1000, basis: m?.basis ?? "none", videos: (input.full ? top : top.slice(0, 5)).map((x) => ({ id: x.id, share: Math.round(x.share * 1000) / 1000 })),
     });
   }
