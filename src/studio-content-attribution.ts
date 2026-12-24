@@ -61,6 +61,8 @@ export type Want = { by: (typeof WANT_BY)[number]; kind: WantKind };
 const ITERATIONS = 30;
 /** Shares under this are left out of a match (they stay in the total nothing explains). */
 const MIN_SHARE = 0.005;
+/** A pull this small (in likes) changes nothing and is most of the work: old videos at the end of the slow fade. */
+const MIN_PULL = 0.02;
 
 export type AttrReading = { t: number; views: number | null; likes: number | null };
 export type AttrSource = {
@@ -193,7 +195,7 @@ export function* attributeSteps(input: Input): Generator<void, Attribution> {
   yield;
 
   // each person's candidates: the videos pulling when they came (on the platform they named, else on any), once per fade
-  type Row = { p: AttrPerson; at: number; plat: number; block: number; by: number; kind: number; country: number; who?: { accounts?: Set<string>; video?: number }; vi: number[]; x: number[] };
+  type Row = { p: AttrPerson; at: number; plat: number; block: number; by: number; kind: number; country: number; who?: { accounts?: Set<string>; video?: number }; vi: number[] | Int32Array; x: number[] | Float32Array };
   const at = people.map(came), rows: Array<Row | null> = people.map((p, k) => {
     const plat = platforms.indexOf(String(p.heard ?? "")), named = namedOf(p, input.accounts, byPost);
     if (!named && plat < 0 && !ANYWHERE.has(String(p.heard ?? ""))) { match.set(p.id, { basis: "elsewhere", videos: [], untracked: 1 }); return null; }
@@ -204,13 +206,14 @@ export function* attributeSteps(input: Input): Generator<void, Attribution> {
     for (let f = 0; f < F; f++) {
       const pull = pullAt(gains[i], at, FADES_MS[f]);
       for (let k = 0; k < rows.length; k++) {
-        const r = rows[k]; if (!r || !(pull[k] > 1e-5)) continue;
+        const r = rows[k]; if (!r || !(pull[k] > MIN_PULL)) continue;
         if (r.who ? !(r.who.video === i || r.who.accounts?.has(V[i].account_id)) : !V[i].promotes || (r.plat >= 0 && r.plat !== vp[i])) continue;
-        r.vi.push(i * F + f); r.x.push(pull[k]);
+        (r.vi as number[]).push(i * F + f); (r.x as number[]).push(pull[k]);
       }
     }
     if (i % 20 === 19) yield;
   }
+  for (const r of rows) if (r?.vi.length) { r.vi = Int32Array.from(r.vi); r.x = Float32Array.from(r.x); } // a third of the memory
   yield;
 
   // learn from the people who told us the platform, or the account, in the period the readings cover
@@ -284,7 +287,7 @@ export function* attributeSteps(input: Input): Generator<void, Attribution> {
     if (!r) continue;
     if (r.who && !r.vi.length) {
       // the account they named had gone quiet: its videos by everything they gained before
-      const w = r.who; V.forEach((v, i) => { if ((w.video === i || w.accounts?.has(v.account_id)) && (v.posted_at ?? v.first_seen_at) <= r.at && total[i] > 0) { r.vi.push(i * F); r.x.push(total[i]); } });
+      const w = r.who; V.forEach((v, i) => { if ((w.video === i || w.accounts?.has(v.account_id)) && (v.posted_at ?? v.first_seen_at) <= r.at && total[i] > 0) { (r.vi as number[]).push(i * F); (r.x as number[]).push(total[i]); } });
     }
     if (!r.vi.length) { match.set(r.p.id, { basis: "none", videos: [], untracked: 1 }); continue; }
     const { rest, total: z } = weigh(r), share = new Map<number, number>();
