@@ -171,12 +171,14 @@ const INTENT_THEME: Record<string, Theme> = {
 export const themeOfIntent = (x: string | null | undefined): Theme | null => (x ? INTENT_THEME[x] ?? null : null);
 /** What a person wanted, from the best thing we know (studio-content-attribution.ts Want): their answer to "What brought you
  *  to Clone8?", else what they pressed before signing up, else the first tool they opened after the questions, else the
- *  first they made something with. Null when none of them says anything (a chat, the home). */
+ *  first they made something with. What they did beats what they ticked when both steps agree: pressed one feature before
+ *  signing up and then made that same one (the rule of buyerGroups). Null when none of them says anything (a chat, the home). */
 export function wantOf(x: { came_for?: string | null; pressed?: string | null; opened?: string[]; made?: string | null }): Want | null {
-  if (x.came_for) return { by: "said", kind: themeOfIntent(x.came_for) ?? "else" };
-  const p = x.pressed ? kindOfTool(x.pressed) : null; if (p) return { by: "pressed", kind: p };
+  const p = x.pressed ? kindOfTool(x.pressed) : null, first = x.made ? kindOfTool(x.made) : null;
+  if (x.came_for) return p && p !== "else" && p === first ? { by: p === themeOfIntent(x.came_for) ? "said" : "pressed", kind: p } : { by: "said", kind: themeOfIntent(x.came_for) ?? "else" };
+  if (p) return { by: "pressed", kind: p };
   for (const o of x.opened ?? []) { const k = kindOfTool(o); if (k) return { by: "opened", kind: k }; }
-  const m = x.made ? kindOfTool(x.made) : null; return m ? { by: "made", kind: m } : null;
+  return first ? { by: "made", kind: first } : null;
 }
 /** Pages and tools that say nothing about what brought someone. */
 const SAYS_NOTHING = new Set(["home", "chat", "onboarding", "pricing", "account", "library", "earn", "connect", "studios", "admin", "accounts", "automations", "managed", "performance"]);
@@ -206,8 +208,13 @@ export type BuyerOut = {
   pressed?: string | null; opened?: string[];
   /** tracked: the part of this sale our tracked videos explain (0 to 1); basis: how it was matched */
   confidence: Confidence; tracked: number; basis: MatchBasis; videos: Array<{ id: string; share: number }>;
+  /** where they most likely came from; proven: their link or the account they named shows it */
+  places?: Places; proven?: boolean;
 };
 export type SalesVideoOut = { id: string; likely_signups: number; likely_sales: number; likely_usd: number; buyers: number; wanted: Array<[string, number]>; tools: Array<[string, number]> };
+/** Where a person most likely came from, best first; parts of one. */
+export type Places = Array<{ place: string; share: number }>;
+export type Payment = { at: string; usd: number; first: boolean; heard: string | null; came_for: string | null; pressed: string | null; opened: string[]; first_tools: string[]; places: Places };
 export type SalesSummary = {
   ready: boolean; error: string | null;
   gross_usd: number; refunds_usd: number; fees_usd: number; net_usd: number; count: number; gross_prev: number | null;
@@ -219,7 +226,12 @@ export type SalesSummary = {
   buyers: BuyerOut[];
   videos: SalesVideoOut[];
   /** the range's sign-ups with their match (only when asked for in full: the Features page) */
-  signups?: Array<{ at: string; heard: string | null; came_for: string | null; tracked: number; basis: MatchBasis; videos: Array<{ id: string; share: number }> }>;
+  signups?: Array<{ at: string; heard: string | null; came_for: string | null; want?: string | null; tracked: number; basis: MatchBasis; videos: Array<{ id: string; share: number }>; places?: Places }>;
+  /** every payment in the range with who paid it, first plans, top-ups, upgrades and renewals (buyers has the first ones only);
+   *  in full only */
+  payments?: Payment[];
+  /** how often people whose platform we know name it when asked (in full only) */
+  answers?: Array<{ place: string; right: number; proven: number }>;
   accounts: Array<{ id: string; likely_signups: number; likely_sales: number; likely_usd: number }>;
   by_heard: Array<{ heard: string; signups: number; buyers: number; usd: number; conversion: number | null }>;
   by_intent: Array<{ intent: string; signups: number; buyers: number; conversion: number | null; enough: boolean }>;
@@ -240,7 +252,7 @@ export function summarizeSales(input: {
   sales: SaleRow[] | null; error?: string | null; creatorPay: { rows: CreatorPayRow[]; ready: boolean };
   buyers: Map<string, BuyerInfo>;
   /** every sign-up in the loaded window, for conversion by intent and by where they heard of us */
-  signups: Array<{ user_id: string; created_at: string; heard: string | null; came_for?: string | null; goals: string[]; wants: string[]; internal: boolean }>;
+  signups: Array<{ user_id: string; created_at: string; heard: string | null; came_for?: string | null; goals: string[]; wants: string[]; internal: boolean; /** the feature they came for by their best signal (wantOf) */ want?: string | null }>;
   range: { since: number; until: number; tz_offset_min: number };
   views: number; views_prev: number | null;
   videos: Array<{ id: string; account_id: string }>;
@@ -322,7 +334,7 @@ export function summarizeSales(input: {
     buyersOut.push({
       id: (s.user_id ?? s.customer ?? s.id).slice(0, 8), at: s.at, signed_up_at: b?.signed_up_at ?? null, hours_to_pay: b?.signed_up_at ? Math.max(0, (Date.parse(s.at) - Date.parse(b.signed_up_at)) / HOUR) : null,
       usd: round2(usd), kind: s.kind, plan: b?.plan ?? null, country: s.country ?? b?.country ?? null, heard: b?.heard ?? null, role: b?.role ?? null, goals: b?.goals ?? [], wants: b?.wants ?? [], tools: (b?.tools ?? []).slice(0, 6), themes: [...themes], came_for: b?.came_for ?? null, first_tools: (b?.first_tools ?? []).slice(0, 8), pressed: b?.pressed ?? null, opened: b?.opened ?? [],
-      confidence, tracked: Math.round(tracked * 1000) / 1000, basis: m?.basis ?? "none", videos: (input.full ? top : top.slice(0, 5)).map((x) => ({ id: x.id, share: Math.round(x.share * 1000) / 1000 })),
+      confidence, tracked: Math.round(tracked * 1000) / 1000, basis: m?.basis ?? "none", videos: (input.full ? top : top.slice(0, 5)).map((x) => ({ id: x.id, share: Math.round(x.share * 1000) / 1000 })), places: m?.places ?? [], ...(m?.proven ? { proven: true } : {}),
     });
   }
   buyersOut.sort((a, b) => b.at.localeCompare(a.at));
@@ -360,7 +372,8 @@ export function summarizeSales(input: {
       cost_cpm_usd: payUsd != null && input.views > 0 ? (payUsd / input.views) * 1000 : null, cost_per_new_usd: payUsd != null && newSales.length ? payUsd / newSales.length : null,
     },
     daily, buyers: input.full ? buyersOut : buyersOut.slice(0, 80), videos: input.full ? videos : videos.slice(0, 40),
-    ...(input.full ? { signups: su.map((x) => { const m = input.match.get(x.user_id), vs = m?.videos ?? []; return { at: x.created_at, heard: x.heard, came_for: x.came_for ?? null, tracked: vs.reduce((a, v) => a + v.share, 0), basis: m?.basis ?? "none" as MatchBasis, videos: vs }; }) } : {}),
+    ...(input.full ? { signups: su.map((x) => { const m = input.match.get(x.user_id), vs = m?.videos ?? []; return { at: x.created_at, heard: x.heard, came_for: x.came_for ?? null, want: x.want ?? null, tracked: vs.reduce((a, v) => a + v.share, 0), basis: m?.basis ?? "none" as MatchBasis, videos: vs, places: m?.places ?? [] }; }),
+      payments: S.map((s): Payment => { const b = s.user_id ? input.buyers.get(s.user_id) : undefined; return { at: s.at, usd: round2(paidOf(s)), first: isFirst(s), heard: b?.heard ?? null, came_for: b?.came_for ?? null, pressed: b?.pressed ?? null, opened: b?.opened ?? [], first_tools: b?.first_tools ?? [], places: (s.user_id ? input.match.get(s.user_id)?.places : null) ?? [] }; }) } : {}),
     accounts: [...accById].map(([id, x]) => ({ id, likely_signups: Math.round(x.likely_signups * 100) / 100, likely_sales: Math.round(x.likely_sales * 100) / 100, likely_usd: round2(x.likely_usd) })),
     by_heard, by_intent, by_tool, attributed_share: newSales.length ? attributed / newSales.length : null, attributed_usd: round2(attributedUsd), apple_note: input.apple_paid ?? 0,
   };

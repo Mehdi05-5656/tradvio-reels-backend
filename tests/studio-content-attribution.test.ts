@@ -2,7 +2,7 @@
 // Dec 10-24 2026, or a world where the answer is known.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { attribute, attributeAsync, attributeSteps, gainsOf, typedHandle, type AttrPerson, type AttrSource } from "../src/studio-content-attribution.js";
+import { attribute, attributeAsync, attributeSteps, gainsOf, provenPlace, typedHandle, type AttrPerson, type AttrSource } from "../src/studio-content-attribution.js";
 
 const HOUR = 3600_000, DAY = 24 * HOUR, T0 = Date.UTC(2026, 11, 10);
 const accounts = [{ id: "ig1", platform: "instagram", handle: "berghustles" }, { id: "ig2", platform: "instagram", handle: "alic1ips" }, { id: "tt1", platform: "tiktok", handle: "raycrado" }];
@@ -37,12 +37,27 @@ test("what they came for decides between two videos moving at the same time", ()
   assert.ok(shareOf(a, c, "clip") > 5 * shareOf(a, c, "film"));
 });
 
-test("someone from a place we do not track is not put on our videos (YouTube, a friend); a named platform keeps to it", () => {
+test("the platform they answer is a strong hint, not a fact; a link proves it; a partner's link is not our video", () => {
   const v = [video("ig", "ig1", every6(6, 162, 2000, 40)), video("tt", "tt1", every6(6, 162, 2000, 40))];
-  const a = run(v, [...crowd(40, 1, 160), person("yt", 50, { heard: "youtube" }), person("fr", 50, { heard: "friend" }), person("tk", 50, { heard: "tiktok" }), person("any", 50, { heard: null })]);
-  assert.deepEqual(a.match.get("yt"), { basis: "elsewhere", videos: [], untracked: 1 }); assert.equal(a.match.get("fr")!.basis, "elsewhere");
-  assert.deepEqual(a.match.get("tk")!.videos.map((x) => x.id), ["tt"]);
+  const a = run(v, [...crowd(40, 1, 160), ...crowd(40, 1, 160, { heard: "tiktok" }, "t"), person("yt", 50, { heard: "youtube" }), person("fr", 50, { heard: "friend" }), person("tk", 50, { heard: "tiktok" }), person("any", 50, { heard: null }), person("link", 50, { heard: "youtube", ref: "l.instagram.com" }), person("aff", 50, { aff: "somepartner" })]);
+  const place = (id: string, p: string) => a.match.get(id)!.places!.find((x) => x.place === p)?.share ?? 0;
+  for (const p of a.match.values()) assert.ok(Math.abs(p.places!.reduce((s, x) => s + x.share, 0) - 1) < 0.1, "the places add up to one person");
+  assert.ok(place("tk", "tiktok") > 0.5, "what they say weighs most: " + place("tk", "tiktok")); assert.ok(place("yt", "instagram") > 0.1, "but 80 people from Instagram and TikTok make a lone YouTube answer doubtful");
+  assert.deepEqual(a.match.get("link")!.places, [{ place: "instagram", share: 1 }], "the link wins over the answer"); assert.equal(a.match.get("link")!.proven, true); assert.deepEqual(a.match.get("link")!.videos.map((x) => x.id), ["ig"]);
+  assert.deepEqual([a.match.get("aff")!.basis, a.match.get("aff")!.places![0].place, a.match.get("aff")!.videos.length], ["elsewhere", "partner", 0]);
   assert.deepEqual(a.match.get("any")!.videos.map((x) => x.id).sort(), ["ig", "tt"]);
+});
+
+test("wrong answers follow the wave they came with: a burst on Instagram explains the YouTube answers in it, steady ones stay", () => {
+  const v = video("big", "ig1", [[1, 10, 0], [54, 10, 0], [60, 40000, 900], [66, 40000, 900], [72, 40000, 900]]);
+  const burst = Array.from({ length: 200 }, (_, i) => person("b" + i, 56 + (i / 200) * 24, { heard: i % 5 === 0 ? "youtube" : "instagram" })), calm = crowd(20, 1, 50, { heard: "youtube" }, "c");
+  const a = run([v], [...burst, ...calm]), ig = (l: AttrPerson[]) => l.reduce((s, p) => s + (a.match.get(p.id)!.places!.find((x) => x.place === "instagram")?.share ?? 0), 0) / l.length;
+  assert.ok(ig(burst.filter((p) => p.heard === "youtube")) > 2 * ig(calm), `${ig(burst.filter((p) => p.heard === "youtube"))} against ${ig(calm)}`);
+});
+
+test("provenPlace: a link from the platform, never a search or our own site", () => {
+  assert.equal(provenPlace({ ref: "l.instagram.com", utm_source: null }), "instagram"); assert.equal(provenPlace({ ref: null, utm_source: "ig" }), "instagram"); assert.equal(provenPlace({ ref: "tiktok.com", utm_source: null }), "tiktok"); assert.equal(provenPlace({ ref: "youtu.be", utm_source: null }), "youtube");
+  for (const ref of ["google.com", "clone8.io", "notinstagram.com", "chatgpt.com", null]) assert.equal(provenPlace({ ref, utm_source: null }), null);
 });
 
 test("a wave of sign-ups our videos do not explain stays unexplained (Dec 23 2026: 10 to 17 an hour, 2,300 views tracked)", () => {

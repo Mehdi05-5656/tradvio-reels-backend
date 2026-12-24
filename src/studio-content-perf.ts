@@ -85,7 +85,9 @@ export type SignupRow = { user_id: string; created_at: string; heard: string | n
   came_for?: string | null;
   /** when they first came to the site; the tool they pressed there before signing up; the first ones they opened after the
    *  questions; the first they made something with (content_first_steps) */
-  first_at?: string | null; pressed?: string | null; opened?: string[]; made?: string | null };
+  first_at?: string | null; pressed?: string | null; opened?: string[]; made?: string | null;
+  /** the page that sent them, and a partner link's code (proof of the place, unlike the answer) */
+  ref?: string | null; aff?: string | null };
 /** The sales section's inputs (studio-content-sales.ts): Stripe's charges, the creator pay per month and the tools buyers ran. */
 export type SalesInput = { rows: SaleRow[] | null; error?: string | null; creatorPay: { rows: CreatorPayRow[]; ready: boolean }; tools: Map<string, Array<[string, number]>>;
   /** each buyer's tools in the order first run (the Features page: what they bought for) */
@@ -773,7 +775,7 @@ export function attributionInput(data: Pick<Loaded, "accounts" | "videos" | "sna
         posted_at: v.posted_at ? Date.parse(v.posted_at) : null, first_seen_at: Date.parse(v.first_seen_at), base: { views: v.base_views, likes: v.base_likes }, count_history: !!a.count_history,
         readings: (snapsBy.get(v.id) ?? []).map((r) => ({ t: Date.parse(r.captured_at), views: r.views, likes: r.likes })) };
     }),
-    people: data.signups.filter((x) => !x.internal).map((x) => ({ id: x.user_id, at: Date.parse(x.created_at), heard: x.heard, heard_account: x.heard_account, heard_video: x.heard_video, utm_source: x.utm_source, country: x.country, first_at: x.first_at ? Date.parse(x.first_at) : null, want: wantOf(x) })),
+    people: data.signups.filter((x) => !x.internal).map((x) => ({ id: x.user_id, at: Date.parse(x.created_at), heard: x.heard, heard_account: x.heard_account, heard_video: x.heard_video, utm_source: x.utm_source, ref: x.ref ?? null, aff: x.aff ?? null, country: x.country, first_at: x.first_at ? Date.parse(x.first_at) : null, want: wantOf(x) })),
   };
 }
 
@@ -1001,17 +1003,18 @@ export function summarize(input: { accounts: AccountRow[]; videos: VideoRow[]; s
 
   function salesOf(si: SalesInput): SalesSummary {
     // every video counts toward a buyer, the ones the range hides too (a sale can come from any video moving at the time)
-    const match = (si.attribution ?? attribute(attributionInput({ accounts, videos: input.videos, snapshots: input.snapshots, signups: input.signups, spike_flags: input.spike_flags }, until))).match;
+    const matched = (si.attribution ?? attribute(attributionInput({ accounts, videos: input.videos, snapshots: input.snapshots, signups: input.signups, spike_flags: input.spike_flags }, until))), match = matched.match;
     const buyers = new Map<string, BuyerInfo>();
     for (const s of input.signups) buyers.set(s.user_id, { user_id: s.user_id, signed_up_at: s.created_at, heard: s.heard, heard_account: s.heard_account, heard_video: s.heard_video, utm_source: s.utm_source, goals: s.goals ?? [], wants: s.wants ?? [], role: s.role ?? null, country: s.country, plan: s.plan ?? null, tools: si.tools.get(s.user_id) ?? [], internal: s.internal && !input.include_internal, came_for: s.came_for ?? null, first_tools: si.firstTools?.get(s.user_id) ?? [], pressed: s.pressed ?? null, opened: s.opened ?? [] });
     const apple = input.signups.filter((s) => s.billing_source === "apple" && s.paid && !s.internal && inRange(s.paid_at ?? s.created_at, since, until)).length;
-    return summarizeSales({
+    const out = summarizeSales({
       sales: si.rows, error: si.error ?? null, creatorPay: si.creatorPay, buyers,
-      signups: input.signups.map((s) => ({ user_id: s.user_id, created_at: s.created_at, heard: s.heard, came_for: s.came_for ?? null, goals: s.goals ?? [], wants: s.wants ?? [], internal: s.internal && !input.include_internal })),
+      signups: input.signups.map((s) => ({ user_id: s.user_id, created_at: s.created_at, heard: s.heard, came_for: s.came_for ?? null, want: wantOf(s)?.kind ?? null, goals: s.goals ?? [], wants: s.wants ?? [], internal: s.internal && !input.include_internal })),
       range, views: totalGain.views, views_prev: prevViews,
       videos: input.videos.map((v) => ({ id: v.id, account_id: v.account_id })), match,
       apple_paid: apple, full: !!input.full_sales,
     });
+    return input.full_sales ? { ...out, answers: matched.answers } : out;
   }
 }
 
@@ -1042,7 +1045,7 @@ export async function loadContent(sb: SupabaseClient, opts: { since: number; isI
     if ((r.data ?? []).length < 1000) break;
   }
   // sign-ups: the answers at sign-up, the plan, the first paid invoice and the net cash in (Stripe fee removed)
-  const custRows = await readAll<any>((a, b) => sb.from("studio_customers").select("user_id,created_at,onboarding,plan_id,status,stripe_customer_id,billing_source,owner_pass,country").gte("created_at", new Date(opts.since - 60 * DAY).toISOString()).order("created_at", { ascending: false }).order("user_id").range(a, b));
+  const custRows = await readAll<any>((a, b) => sb.from("studio_customers").select("user_id,created_at,onboarding,plan_id,status,stripe_customer_id,billing_source,owner_pass,country,affiliate_code").gte("created_at", new Date(opts.since - 60 * DAY).toISOString()).order("created_at", { ascending: false }).order("user_id").range(a, b));
   const emails = new Map<string, string | null>();
   const admin: any = (sb as any).auth?.admin;
   if (admin?.listUsers) for (let page = 1; page <= 20; page++) {
@@ -1069,7 +1072,7 @@ export async function loadContent(sb: SupabaseClient, opts: { since: number; isI
     const ob = c.onboarding ?? {}, email = emails.get(c.user_id) ?? null;
     const real = !!c.stripe_customer_id && paidAt.has(c.stripe_customer_id) || (c.billing_source === "apple" && ["active", "trialing", "past_due"].includes(String(c.status)));
     const list = (x: any) => (Array.isArray(x) ? x.filter((y) => typeof y === "string").slice(0, 20) : []);
-    return { user_id: c.user_id, created_at: c.created_at, heard: ob.heard ?? null, heard_account: ob.heard_account ?? null, heard_video: ob.heard_video ?? null, utm_source: ob.attribution?.utm_source ?? null, country: c.country ?? null,
+    return { user_id: c.user_id, created_at: c.created_at, heard: ob.heard ?? null, heard_account: ob.heard_account ?? null, heard_video: ob.heard_video ?? null, utm_source: ob.attribution?.utm_source ?? null, ref: ob.attribution?.ref ?? null, aff: c.affiliate_code ?? ob.attribution?.aff ?? null, country: c.country ?? null,
       paid: real && !c.owner_pass, paid_at: c.stripe_customer_id ? paidAt.get(c.stripe_customer_id) ?? null : null, net_usd: c.stripe_customer_id ? net.get(c.stripe_customer_id) ?? 0 : 0, internal: !!c.owner_pass || opts.isInternal(email),
       goals: list(ob.goals), wants: list(ob.wants), role: typeof ob.role === "string" ? ob.role : null, came_for: typeof ob.came_for === "string" ? ob.came_for.slice(0, 40) : null, plan: c.plan_id ?? null, stripe_customer_id: c.stripe_customer_id ?? null, billing_source: c.billing_source ?? null,
       first_at: Number.isFinite(Date.parse(ob.attribution?.at)) ? new Date(ob.attribution.at).toISOString() : null, ...stepsOfPerson(ob.attribution?.pressed, steps.get(c.user_id)) };

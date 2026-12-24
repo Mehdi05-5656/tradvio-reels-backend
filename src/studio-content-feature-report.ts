@@ -5,7 +5,7 @@
 // Two sides on purpose: "brought by" is an estimate from the videos; "came for" and "first made" are what buyers said and did.
 import type { Summary, VideoOut } from "./studio-content-perf.js";
 import { GROUPS, groupOf, type Group } from "./studio-content-features.js";
-import { kindOfTool, themeOfIntent } from "./studio-content-sales.js";
+import { kindOfTool, themeOfIntent, type Places } from "./studio-content-sales.js";
 
 export type ReportGroupId = Group | "other" | "none" | "unlabelled";
 export type VideoBrief = {
@@ -39,6 +39,10 @@ export type FeatureReport = {
   steps: { starts: string[]; hours: number };
   /** sign-ups and buyers no tracked video explains, by where they said they heard of us (whole people and parts of people) */
   untracked: { signups: number; buyers: number; usd: number; by: Array<{ where: string; signups: number; buyers: number; usd: number; of_signups: number }> };
+  /** where people most likely came from, beside what they answered: everyone, and those who came for each feature */
+  sources: Array<{ id: "all" | Group; signups: number; buyers: number; usd: number; rows: SourceRow[] }>;
+  /** how often people whose platform we know name it when asked (0 to 1), and how many links prove it */
+  answers: Array<{ place: string; right: number; proven: number }>;
   totals: { views: number; signups: number; likely_signups: number; likely_sales: number; likely_usd: number; new_buyers: number; new_usd: number; sales_usd: number; sales_ready: boolean };
   groups: ReportGroup[];
   coverage: { videos: number; sure: number; likely: number; unsure: number; pending: number; owner: number; by_method: Record<string, number>; views_labelled: number; views_share_labelled: number };
@@ -46,9 +50,12 @@ export type FeatureReport = {
   /** the new buyers one by one, newest first: every step we know, beside the videos their sign-up was matched to */
   journeys: BuyerJourney[];
 };
+/** One place. said: sign-ups who answered it; likely: how many most likely came from it, and of those the ones no tracked
+ *  video explains; buyers and usd (every payment) by the same likely split. */
+export type SourceRow = { place: string; said: number; likely: number; untracked: number; buyers_said: number; buyers: number; usd: number };
 export type BuyerJourney = {
   id: string; at: string; signed_up_at: string | null; usd: number; plan: string | null; country: string | null; heard: string | null;
-  pressed: string | null; said: string | null; opened: string | null; made: string | null; tracked: number; basis: string;
+  pressed: string | null; said: string | null; opened: string | null; made: string | null; tracked: number; basis: string; places: Places; proven: boolean;
   videos: Array<{ id: string; share: number; handle: string; platform: string; url: string; group: ReportGroupId }>;
 };
 const JOURNEYS = 60;
@@ -105,7 +112,7 @@ export function featureReport(summary: Summary, opts: { top?: number } = {}): Fe
   const totalViews = summary.videos.reduce((s, v) => s + v.gain.views, 0);
   const newBuyers = (summary.sales?.buyers ?? []).filter((b) => b.kind === "new");
   const steps = stepsOf(since, until), stepOf = (at: string) => Math.max(0, Math.min(steps.starts.length - 1, Math.floor((Date.parse(at) - since) / steps.ms)));
-  const people = summary.sales?.signups ?? [];
+  const people = summary.sales?.signups ?? [], payments = summary.sales?.payments ?? [];
   const tl = new Map<string, Array<{ signups: number; sales: number }>>();
   const cell = (id: string, at: string) => { let l = tl.get(id); if (!l) { l = steps.starts.map(() => ({ signups: 0, sales: 0 })); tl.set(id, l); } return l[stepOf(at)]; };
   for (const p of people) for (const v of p.videos) cell(v.id, p.at).signups += v.share;
@@ -136,7 +143,7 @@ export function featureReport(summary: Summary, opts: { top?: number } = {}): Fe
     const made = id === "other" || id === "none" || id === "unlabelled" ? [] : newBuyers.filter((b) => buyerGroups(b).made === gid);
     const own = id === "other" || id === "none" || id === "unlabelled" ? [] : newBuyers.filter((b) => buyerGroups(b).own === gid);
     const pressed = id === "other" || id === "none" || id === "unlabelled" ? [] : newBuyers.filter((b) => buyerGroups(b).pressed === gid);
-    const paid = id === "none" || id === "unlabelled" ? [] : (summary.sales?.buyers ?? []).filter((b) => (buyerGroups(b).own ?? "other") === id);
+    const paid = id === "none" || id === "unlabelled" ? [] : payments.filter((b) => (buyerGroups(b).own ?? "other") === id);
     const meta = GROUPS.find((g) => g.id === id) ?? EXTRA[id as keyof typeof EXTRA];
     return {
       id, label: meta.label, about: meta.about,
@@ -145,7 +152,7 @@ export function featureReport(summary: Summary, opts: { top?: number } = {}): Fe
       likely_signups: round2(likely_signups), signups_per_1k: perK(likely_signups, views), likely_sales: round2(likely_sales), likely_usd: round2(likely_usd),
       rpm_usd: views > 0 ? round2((likely_usd / views) * 1000) : null, views_per_sale: likely_sales >= 0.5 ? Math.round(views / likely_sales) : null,
       signups_named: vs.reduce((s, v) => s + v.signups_stated + v.signups_link, 0),
-      came_for: said.length, pressed: pressed.length, first_made: made.length, buyers: own.length, buyers_usd: round2(own.reduce((s, b) => s + b.usd, 0)), sales_usd: round2(paid.reduce((s, b) => s + b.usd, 0)), more_usd: round2(paid.reduce((s, b) => s + (b.kind === "new" ? 0 : b.usd), 0)),
+      came_for: said.length, pressed: pressed.length, first_made: made.length, buyers: own.length, buyers_usd: round2(own.reduce((s, b) => s + b.usd, 0)), sales_usd: round2(paid.reduce((s, b) => s + b.usd, 0)), more_usd: round2(paid.reduce((s, b) => s + (b.first ? 0 : b.usd), 0)),
       accounts: [...acc.values()].map((a) => ({ ...a, likely_signups: round2(a.likely_signups) })).sort((a, b) => b.likely_signups - a.likely_signups || b.views - a.views).slice(0, 4),
       top: topOf(vs),
     };
@@ -159,6 +166,21 @@ export function featureReport(summary: Summary, opts: { top?: number } = {}): Fe
     const sum = (k: "signups" | "buyers" | "usd") => round2([...m.values()].reduce((a, x) => a + x[k], 0));
     return { signups: sum("signups"), buyers: sum("buyers"), usd: sum("usd"), by };
   };
+  const trackedPlace = new Map(summary.videos.map((v) => [v.id, v.platform]));
+  const sourcesOf = (id: "all" | Group): FeatureReport["sources"][number] => {
+    const m = new Map<string, SourceRow>(), at = (place: string) => { const x = m.get(place) ?? { place, said: 0, likely: 0, untracked: 0, buyers_said: 0, buyers: 0, usd: 0 }; m.set(place, x); return x; };
+    const split = (p: { places?: Places; heard: string | null }): Places => { const l = p.places ?? [], z = l.reduce((a, x) => a + x.share, 0); return z > 0 ? l.map((x) => ({ place: x.place, share: x.share / z })) : [{ place: p.heard ?? "not said", share: 1 }]; };
+    const su = people.filter((p) => id === "all" || p.want === id), pay = payments.filter((p) => id === "all" || buyerGroups(p).own === id), first = newBuyers.filter((b) => id === "all" || buyerGroups(b).own === id);
+    for (const p of su) {
+      at(p.heard ?? "not said").said++;
+      for (const x of split(p)) { const r = at(x.place); r.likely += x.share; r.untracked += x.share; }
+      for (const v of p.videos) { const r = trackedPlace.get(v.id); if (r) at(r).untracked -= v.share; }
+    }
+    for (const b of first) { at(b.heard ?? "not said").buyers_said++; for (const x of split(b)) at(x.place).buyers += x.share; }
+    for (const p of pay) for (const x of split(p)) at(x.place).usd += p.usd * x.share;
+    const rows = [...m.values()].map((x) => ({ ...x, likely: round2(x.likely), untracked: round2(Math.max(0, x.untracked)), buyers: round2(x.buyers), usd: round2(x.usd) })).sort((a, b) => b.likely - a.likely || b.usd - a.usd || b.said - a.said);
+    return { id, signups: su.length, buyers: first.length, usd: round2(pay.reduce((a, p) => a + p.usd, 0)), rows };
+  };
   const status = (v: VideoOut) => (v.label ? v.label.status : "pending");
   const by_method: Record<string, number> = {};
   for (const v of summary.videos) if (v.label && v.label.status !== "unsure") by_method[v.label.method] = (by_method[v.label.method] ?? 0) + 1;
@@ -167,12 +189,12 @@ export function featureReport(summary: Summary, opts: { top?: number } = {}): Fe
   const byId = new Map(summary.videos.map((v) => [v.id, v]));
   const journeys: BuyerJourney[] = [...newBuyers].sort((a, b) => b.at.localeCompare(a.at)).slice(0, JOURNEYS).map((b) => ({
     id: b.id, at: b.at, signed_up_at: b.signed_up_at ?? null, usd: b.usd, plan: b.plan ?? null, country: b.country ?? null, heard: b.heard,
-    pressed: b.pressed ?? null, said: b.came_for ?? null, opened: (b.opened ?? []).find((x) => kindOfTool(x)) ?? null, made: b.first_tools?.[0] ?? null, tracked: b.tracked, basis: b.basis ?? "none",
+    pressed: b.pressed ?? null, said: b.came_for ?? null, opened: (b.opened ?? []).find((x) => kindOfTool(x)) ?? null, made: b.first_tools?.[0] ?? null, tracked: b.tracked, basis: b.basis ?? "none", places: (b.places ?? []).map((x) => ({ place: x.place, share: round2(x.share) })), proven: !!b.proven,
     videos: b.videos.flatMap((x) => { const v = byId.get(x.id); return v ? [{ id: x.id, share: x.share, handle: v.handle, platform: v.platform, url: v.url, group: groupOfVideo(v) }] : []; }).slice(0, 3),
   }));
   return {
-    range: summary.range, steps: { starts: steps.starts.map((t) => new Date(t).toISOString()), hours: steps.ms / HOUR }, untracked: untrackedOf(),
-    totals: { views: totalViews, signups: people.length, likely_signups: round2(groups.reduce((s, g) => s + g.likely_signups, 0)), likely_sales: round2(groups.reduce((s, g) => s + g.likely_sales, 0)), likely_usd: round2(groups.reduce((s, g) => s + g.likely_usd, 0)), new_buyers: newBuyers.length, new_usd: round2(newBuyers.reduce((s, b) => s + b.usd, 0)), sales_usd: round2((summary.sales?.buyers ?? []).reduce((s, b) => s + b.usd, 0)), sales_ready: !!summary.sales?.ready },
+    range: summary.range, steps: { starts: steps.starts.map((t) => new Date(t).toISOString()), hours: steps.ms / HOUR }, untracked: untrackedOf(), sources: (["all", ...GROUPS.map((g) => g.id)] as Array<"all" | Group>).map(sourcesOf), answers: summary.sales?.answers ?? [],
+    totals: { views: totalViews, signups: people.length, likely_signups: round2(groups.reduce((s, g) => s + g.likely_signups, 0)), likely_sales: round2(groups.reduce((s, g) => s + g.likely_sales, 0)), likely_usd: round2(groups.reduce((s, g) => s + g.likely_usd, 0)), new_buyers: newBuyers.length, new_usd: round2(newBuyers.reduce((s, b) => s + b.usd, 0)), sales_usd: round2(payments.reduce((s, b) => s + b.usd, 0)), sales_ready: !!summary.sales?.ready },
     groups,
     coverage: {
       videos: summary.videos.length, sure: summary.videos.filter((v) => status(v) === "sure").length, likely: summary.videos.filter((v) => status(v) === "likely").length,

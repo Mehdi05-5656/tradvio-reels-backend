@@ -14,6 +14,8 @@
 //      fresh that is; how well its account, and then the video itself, turns interest into sign-ups; whether it shows what
 //      the person wanted (their answer, else what they pressed before signing up, else the first tool they opened, else
 //      the first they made something with); and whether its account's audience is where the person is.
+//      The platform they answered is a hint, not a fact (77 in 100 are right), unless their link proves it: a video on
+//      another platform stays possible, worth less by how rarely its people give that answer.
 //   3. "No tracked video" is always one of the answers, so a sale nothing explains is not pushed onto a video.
 // Every one of those rates and tables is learned from the sign-ups themselves (expectation-maximisation on a self-exciting
 // point process: each gain raises the sign-up rate, which fades).
@@ -59,10 +61,23 @@ const KINDS: WantKind[] = [...THEMES, "else"];
 export const WANT_BY = ["said", "pressed", "opened", "made"] as const;
 export type Want = { by: (typeof WANT_BY)[number]; kind: WantKind };
 const ITERATIONS = 30;
+/** How often "where did you find Clone8?" is answered with the place they really came from. Measured on Dec 24 2026: of 109
+ *  people whose link proves Instagram, 84 said Instagram (77 %), 12 TikTok, 4 YouTube, 9 something else; and of the people who
+ *  came for SEKAI in the TikTok wave of that day 77 % said TikTok, 6 % Instagram, 6 % YouTube. So the answer is a strong hint,
+ *  never a fact: every video stays possible, and the views moving at that moment decide together with it. */
+const ANSWER_RIGHT = 0.77;
+/** The people whose link proves a place set its table; this many answers' worth of the general belief beside them. The table
+ *  is held to what was measured. Learning it from sign-ups that merely came at the same time predicted hidden sign-ups a
+ *  little better, but it drifted: it had 10 % of Instagram's people answering YouTube, where the links prove 4 %, and wrote
+ *  off half the YouTube answers (Dec 24 2026). With known sources, held is as good or better (platform totals 8 % off
+ *  against 14 % for the answers as they are). */
+const ANSWER_PRIOR = 30;
 /** Shares under this are left out of a match (they stay in the total nothing explains). */
 const MIN_SHARE = 0.005;
 /** A pull this small (in likes) changes nothing and is most of the work: old videos at the end of the slow fade. */
 const MIN_PULL = 0.02;
+/** On a platform they did not name, a pull has to be this many times larger to matter (the answer weighs it down about tenfold). */
+const OTHER_PLATFORM = 8;
 
 export type AttrReading = { t: number; views: number | null; likes: number | null };
 export type AttrSource = {
@@ -78,15 +93,21 @@ export type AttrPerson = {
   want: Want | null; country?: string | null;
   /** when they first came to the site, when that was before they signed up: the video that brought them was before that */
   first_at?: number | null;
+  /** the page that sent them (its host), and the code of a partner's link: proof of the place, unlike the answer */
+  ref?: string | null; aff?: string | null;
 };
-/** named: they said it or used its link. matched: worked out. elsewhere: they said a place we do not track.
+/** named: they said it or used its link. matched: worked out. elsewhere: most likely a place we do not track.
  *  none: nothing of ours was moving. */
 export type MatchBasis = "named" | "matched" | "elsewhere" | "none";
-export type Match = { basis: MatchBasis; videos: Array<{ id: string; share: number }>; untracked: number };
+/** places: where they most likely came from, tracked video or not, best first (what they answered, weighed against what was
+ *  moving on each platform); proven: their link shows it. */
+export type Match = { basis: MatchBasis; videos: Array<{ id: string; share: number }>; untracked: number; places?: Array<{ place: string; share: number }>; proven?: boolean };
 export type Attribution = {
   match: Map<string, Match>;
   /** sign-ups per 1,000 views, by account (the learned rate times the account's own likes per view) */
   per_1k: Map<string, number>;
+  /** how often each tracked platform's people name it when asked, and what they say otherwise (the measured table) */
+  answers: Array<{ place: string; right: number; proven: number }>;
   fitted: { signups: number; videos: number };
 };
 
@@ -171,6 +192,14 @@ function namedOf(p: AttrPerson, accounts: AccountKey[], byPost: Map<string, numb
 }
 /** Answers to "where did you hear of us" that can still mean any of our videos. */
 const ANYWHERE = new Set(["creator", "social", ""]);
+/** The platform a person's own link proves. */
+export function provenPlace(p: Pick<AttrPerson, "ref" | "utm_source">): string | null {
+  const ref = String(p.ref ?? "").toLowerCase(), u = String(p.utm_source ?? "").toLowerCase();
+  if (u === "ig" || u === "instagram" || /(^|\.)instagram\.com$/.test(ref) || ref === "com.instagram.android") return "instagram";
+  if (u === "tiktok" || /(^|\.)tiktok\.com$/.test(ref) || ref.startsWith("com.zhiliaoapp.musically")) return "tiktok";
+  if (u === "youtube" || /(^|\.)youtube\.com$/.test(ref) || ref === "youtu.be" || ref === "com.google.android.youtube") return "youtube";
+  return null;
+}
 
 // ---------------------------------------------------------------------------------------------------
 // The match
@@ -188,6 +217,8 @@ export function* attributeSteps(input: Input): Generator<void, Attribution> {
   const A = accountIx.size, va = V.map((v) => accountIx.get(v.account_id)!), vt = V.map((v) => (v.theme ? THEMES.indexOf(v.theme) : 4));
   const byPost = new Map<string, number>(); V.forEach((v, i) => { if (v.post_id) byPost.set(v.post_id, i); });
   const platforms = [...new Set(input.accounts.map((a) => a.platform))], P = platforms.length;
+  // the places a person can come from: the platforms we track, then every other place someone named
+  const said = (p: AttrPerson) => String(p.heard ?? ""), places = [...platforms, ...new Set(people.flatMap((p) => [said(p), provenPlace(p) ?? ""]).filter((h) => !ANYWHERE.has(h) && !platforms.includes(h)))], Q = places.length;
   const vp = V.map((v) => platforms.indexOf(v.platform)), ap = new Int32Array(A); V.forEach((_, i) => { ap[va[i]] = vp[i]; });
   // the countries with the most sign-ups each count on their own, the rest together; not known: says nothing
   const perCountry = new Map<string, number>(); for (const p of people) if (p.country) perCountry.set(p.country, (perCountry.get(p.country) ?? 0) + 1);
@@ -195,19 +226,20 @@ export function* attributeSteps(input: Input): Generator<void, Attribution> {
   yield;
 
   // each person's candidates: the videos pulling when they came (on the platform they named, else on any), once per fade
-  type Row = { p: AttrPerson; at: number; plat: number; block: number; by: number; kind: number; country: number; who?: { accounts?: Set<string>; video?: number }; vi: number[] | Int32Array; x: number[] | Float32Array };
+  type Row = { p: AttrPerson; at: number; /** what they said, and what their link proves (places) */ said: number; sure: number; block: number; by: number; kind: number; country: number; who?: { accounts?: Set<string>; video?: number }; vi: number[] | Int32Array; x: number[] | Float32Array };
   const at = people.map(came), rows: Array<Row | null> = people.map((p, k) => {
-    const plat = platforms.indexOf(String(p.heard ?? "")), named = namedOf(p, input.accounts, byPost);
-    if (!named && plat < 0 && !ANYWHERE.has(String(p.heard ?? ""))) { match.set(p.id, { basis: "elsewhere", videos: [], untracked: 1 }); return null; }
-    return { p, at: at[k], plat, block: Math.floor((at[k] - since) / BLOCK_MS), by: p.want ? WANT_BY.indexOf(p.want.by) : -1, kind: p.want ? KINDS.indexOf(p.want.kind) : -1, country: p.country ? countryIx.get(p.country) ?? COUNTRIES : -1, vi: [], x: [], ...(named ? { who: named } : {}) };
+    const named = namedOf(p, input.accounts, byPost), proof = provenPlace(p), sure = proof ? places.indexOf(proof) : -1;
+    // a partner's link: the partner brought them, not one of our videos
+    if (!named && p.aff && !input.accounts.some((a) => plain(a.handle) === plain(p.aff!))) { match.set(p.id, { basis: "elsewhere", videos: [], untracked: 1, places: [{ place: "partner", share: 1 }], proven: true }); return null; }
+    return { p, at: at[k], said: places.indexOf(said(p)), sure, block: Math.floor((at[k] - since) / BLOCK_MS), by: p.want ? WANT_BY.indexOf(p.want.by) : -1, kind: p.want ? KINDS.indexOf(p.want.kind) : -1, country: p.country ? countryIx.get(p.country) ?? COUNTRIES : -1, vi: [], x: [], ...(named ? { who: named } : {}) };
   });
   for (let i = 0; i < V.length; i++) {
     if (!gains[i].length) continue;
     for (let f = 0; f < F; f++) {
       const pull = pullAt(gains[i], at, FADES_MS[f]);
       for (let k = 0; k < rows.length; k++) {
-        const r = rows[k]; if (!r || !(pull[k] > MIN_PULL)) continue;
-        if (r.who ? !(r.who.video === i || r.who.accounts?.has(V[i].account_id)) : !V[i].promotes || (r.plat >= 0 && r.plat !== vp[i])) continue;
+        const r = rows[k]; if (!r || !(pull[k] > MIN_PULL) || (r.said >= 0 && r.said !== vp[i] && !r.who && pull[k] < MIN_PULL * OTHER_PLATFORM)) continue;
+        if (r.who ? !(r.who.video === i || r.who.accounts?.has(V[i].account_id)) : !V[i].promotes || (r.sure >= 0 && r.sure !== vp[i])) continue;
         (r.vi as number[]).push(i * F + f); (r.x as number[]).push(pull[k]);
       }
     }
@@ -216,47 +248,52 @@ export function* attributeSteps(input: Input): Generator<void, Attribution> {
   for (const r of rows) if (r?.vi.length) { r.vi = Int32Array.from(r.vi); r.x = Float32Array.from(r.x); } // a third of the memory
   yield;
 
-  // learn from the people who told us the platform, or the account, in the period the readings cover
+  // learn from the people who told us a place, or the account, in the period the readings cover
   const platExposure = new Float64Array(P), exposure = V.map((v, i) => (v.promotes && gains[i].length ? FADES_MS.map((ms) => pullOver(gains[i], since, until, ms)) : null));
   exposure.forEach((e, i) => { if (e) platExposure[vp[i]] += e.reduce((a, b) => a + b, 0) / F; });
-  const platOf = (r: Row) => (r.plat >= 0 ? r.plat : r.who && r.vi.length ? vp[Math.floor(r.vi[0] / F)] : -1);
+  const platOf = (r: Row) => (r.who ? (r.vi.length ? vp[Math.floor(r.vi[0] / F)] : -1) : r.sure >= 0 ? r.sure : r.said);
   const fit = rows.filter((r): r is Row => !!r && r.at >= since && r.at < until && platOf(r) >= 0);
   const blocks = Math.max(1, Math.ceil((until - since) / BLOCK_MS)), hours = (b: number) => Math.max(0.1, (Math.min(until, since + (b + 1) * BLOCK_MS) - (since + b * BLOCK_MS)) / HOUR);
-  const n = new Float64Array(P); for (const r of fit) n[platOf(r)]++;
+  const n = new Float64Array(Q); for (const r of fit) n[platOf(r)]++;
   const span = Math.max(1, (until - since) / HOUR);
   const start = platforms.map((_, p) => (0.7 * n[p]) / Math.max(platExposure[p], 1)), rate = new Float64Array(A).map((_, a) => start[ap[a]]);
   // the platform's rate if our videos had brought everyone: fixed, so a cap built on it cannot pull the rates down together
   const ceiling = platforms.map((_, p) => n[p] / Math.max(platExposure[p], 1));
   const own = new Float64Array(V.length).fill(1), speed = platforms.map(() => new Float64Array(F).fill(1 / F));
-  const other = platforms.map((_, p) => new Float64Array(blocks).fill((0.3 * n[p] + 0.01) / span));
+  const other = places.map((_, p) => new Float64Array(blocks).fill(((p < P ? 0.3 : 0.8) * n[p] + 0.01) / span));
+  // what the people of each place say when asked: the measured share says it, the rest is spread as the other answers are;
+  // the people whose link proves the place are the data
+  const proven = places.map(() => new Float64Array(Q)); for (const p of people) { const q = places.indexOf(provenPlace(p) ?? ""), h = places.indexOf(said(p)); if (q >= 0 && h >= 0) proven[q][h]++; }
+  const sayBelief = places.map((_, q) => { let rest = 0; for (let h = 0; h < Q; h++) if (h !== q) rest += n[h] + 1; const belief = Float64Array.from(places, (_x, h) => (Q === 1 ? 1 : h === q ? ANSWER_RIGHT : ((1 - ANSWER_RIGHT) * (n[h] + 1)) / rest)); return belief; });
   const zeros = (len: number) => new Float64Array(len), sumOf = (x: Float64Array) => { let s = 0; for (let i = 0; i < x.length; i++) s += x[i]; return s; };
   /** Counts turned into parts of one, starting from a belief worth `weight` people. */
   const settle = (got: Float64Array, belief: Float64Array, weight: number) => { const s = sumOf(got) + weight; return got.map((g, i) => (g + weight * belief[i]) / s); };
   const kindBelief = KINDS.map((_, f) => Float64Array.from(KINDS, (_x, t) => (f === 4 ? 0.2 : f === t ? 0.65 : 0.0875)));
-  const usualKind = platforms.map((_, p) => WANT_BY.map((_x, l) => { const v = zeros(K); for (const r of fit) if (r.by === l && platOf(r) === p) v[r.kind]++; return settle(v, new Float64Array(K).fill(1 / K), K); }));
-  const usualCountry = platforms.map((_, p) => { const v = zeros(C); for (const r of fit) if (r.country >= 0 && platOf(r) === p) v[r.country]++; return settle(v, new Float64Array(C).fill(1 / C), C); });
+  const usualKind = places.map((_, p) => WANT_BY.map((_x, l) => { const v = zeros(K); for (const r of fit) if (r.by === l && platOf(r) === p) v[r.kind]++; return settle(v, new Float64Array(K).fill(1 / K), K); }));
+  const usualCountry = places.map((_, p) => { const v = zeros(C); for (const r of fit) if (r.country >= 0 && platOf(r) === p) v[r.country]++; return settle(v, new Float64Array(C).fill(1 / C), C); });
+  const says = sayBelief.map((b, q) => settle(proven[q], b, ANSWER_PRIOR));
   let kindOf = KINDS.map((_, f) => WANT_BY.map(() => kindBelief[f])), otherKind = usualKind.map((x) => Array.from({ length: blocks * L }, (_, j) => x[j % L]));
   let audience = Array.from({ length: A }, (_, a) => usualCountry[ap[a]]), otherAudience = usualCountry.map((x) => Array.from({ length: blocks }, () => x));
   yield;
 
   const blockOf = (r: Row) => Math.max(0, Math.min(blocks - 1, r.block));
-  const y: number[] = [], fits = zeros(5);
-  /** The weight of each candidate (in y) and of "no tracked video". */
+  const y: number[] = [], fits = zeros(5), away = zeros(Q);
+  /** The weight of each candidate (in y), of "no tracked video", and of that by place (in away). */
   const weigh = (r: Row): { rest: number; total: number } => {
-    let rest = 0;
-    if (!r.who) { const b = blockOf(r); for (let p = 0; p < P; p++) if (r.plat < 0 || r.plat === p) rest += other[p][b] * (r.by >= 0 ? otherKind[p][b * L + r.by][r.kind] : 1) * (r.country >= 0 ? otherAudience[p][b][r.country] : 1); }
+    let rest = 0; away.fill(0);
+    if (!r.who) { const b = blockOf(r); for (let p = 0; p < Q; p++) { away[p] = r.sure >= 0 && r.sure !== p ? 0 : other[p][b] * (r.said >= 0 ? says[p][r.said] : 1) * (r.by >= 0 ? otherKind[p][b * L + r.by][r.kind] : 1) * (r.country >= 0 ? otherAudience[p][b][r.country] : 1); rest += away[p]; } }
     for (let f = 0; f < 5; f++) fits[f] = r.by >= 0 ? kindOf[f][r.by][r.kind] : 1;
     let total = rest;
-    for (let j = 0; j < r.vi.length; j++) { const i = Math.floor(r.vi[j] / F), a = va[i]; total += y[j] = rate[a] * own[i] * speed[vp[i]][r.vi[j] % F] * r.x[j] * fits[vt[i]] * (r.country >= 0 ? audience[a][r.country] : 1); }
+    for (let j = 0; j < r.vi.length; j++) { const i = Math.floor(r.vi[j] / F), a = va[i]; total += y[j] = rate[a] * own[i] * speed[vp[i]][r.vi[j] % F] * r.x[j] * fits[vt[i]] * (r.country >= 0 ? audience[a][r.country] : 1) * (r.said >= 0 && !r.who ? says[vp[i]][r.said] : 1); }
     return { rest, total };
   };
   for (let it = 0; it < ITERATIONS; it++) {
-    const got = zeros(A), gotOwn = zeros(V.length), gotSpeed = platforms.map(() => zeros(F)), gotOther = platforms.map(() => zeros(blocks)), gotKind = KINDS.map(() => WANT_BY.map(() => zeros(K))), gotOtherKind = platforms.map(() => Array.from({ length: blocks * L }, () => zeros(K)));
-    const gotAudience = Array.from({ length: A }, () => zeros(C)), gotOtherAudience = platforms.map(() => Array.from({ length: blocks }, () => zeros(C)));
+    const got = zeros(A), gotOwn = zeros(V.length), gotSpeed = platforms.map(() => zeros(F)), gotOther = places.map(() => zeros(blocks)), gotKind = KINDS.map(() => WANT_BY.map(() => zeros(K))), gotOtherKind = places.map(() => Array.from({ length: blocks * L }, () => zeros(K)));
+    const gotAudience = Array.from({ length: A }, () => zeros(C)), gotOtherAudience = places.map(() => Array.from({ length: blocks }, () => zeros(C)));
     for (let k = 0; k < fit.length; k++) {
       if (k % 3000 === 2999) yield;
-      const r = fit[k], p = platOf(r), { rest, total } = weigh(r); if (!(total > 0)) continue;
-      const b = blockOf(r), s0 = rest / total; gotOther[p][b] += s0; if (r.by >= 0) gotOtherKind[p][b * L + r.by][r.kind] += s0; if (r.country >= 0) gotOtherAudience[p][b][r.country] += s0;
+      const r = fit[k], { total } = weigh(r); if (!(total > 0)) continue;
+      const b = blockOf(r); for (let p = 0; p < Q; p++) { if (!(away[p] > 0)) continue; const s0 = away[p] / total; gotOther[p][b] += s0; if (r.by >= 0) gotOtherKind[p][b * L + r.by][r.kind] += s0; if (r.country >= 0) gotOtherAudience[p][b][r.country] += s0; }
       for (let j = 0; j < r.vi.length; j++) { const i = Math.floor(r.vi[j] / F), s = y[j] / total; got[va[i]] += s; gotOwn[i] += s; gotSpeed[vp[i]][r.vi[j] % F] += s; if (r.by >= 0) gotKind[vt[i]][r.by][r.kind] += s; if (r.country >= 0) gotAudience[va[i]][r.country] += s; }
     }
     const seen = zeros(V.length), seenAccount = zeros(A); // what each was given the chance to bring, at the present speeds
@@ -265,9 +302,8 @@ export function* attributeSteps(input: Input): Generator<void, Attribution> {
       let g = 0, e = 0; for (let a = 0; a < A; a++) if (ap[a] === p) { g += got[a]; e += seenAccount[a]; }
       const usual = (g + 1) / (e + 1 / Math.max(start[p], 1e-9));
       for (let a = 0; a < A; a++) if (ap[a] === p) rate[a] = Math.min((PRIOR + got[a]) / (PRIOR / usual + seenAccount[a]), RATE_CAP * ceiling[p]);
-      const avg = sumOf(gotOther[p]) / span + 1e-6;
-      for (let b = 0; b < blocks; b++) other[p][b] = (1 + gotOther[p][b]) / (1 / avg + hours(b));
     }
+    for (let p = 0; p < Q; p++) { const avg = sumOf(gotOther[p]) / span + 1e-6; for (let b = 0; b < blocks; b++) other[p][b] = (1 + gotOther[p][b]) / (1 / avg + hours(b)); }
     for (let i = 0; i < V.length; i++) if (exposure[i]) own[i] = Math.min((VIDEO_PRIOR + gotOwn[i]) / (VIDEO_PRIOR + seen[i] * rate[va[i]]), (RATE_CAP * ceiling[vp[i]]) / Math.max(rate[va[i]], 1e-12)); // no video above the cap its account has
     for (let p = 0; p < P; p++) {
       const e = zeros(F); exposure.forEach((x, i) => { if (x && vp[i] === p) for (let f = 0; f < F; f++) e[f] += x[f] * rate[va[i]] * own[i]; });
@@ -289,20 +325,22 @@ export function* attributeSteps(input: Input): Generator<void, Attribution> {
       // the account they named had gone quiet: its videos by everything they gained before
       const w = r.who; V.forEach((v, i) => { if ((w.video === i || w.accounts?.has(v.account_id)) && (v.posted_at ?? v.first_seen_at) <= r.at && total[i] > 0) { (r.vi as number[]).push(i * F); (r.x as number[]).push(total[i]); } });
     }
-    if (!r.vi.length) { match.set(r.p.id, { basis: "none", videos: [], untracked: 1 }); continue; }
-    const { rest, total: z } = weigh(r), share = new Map<number, number>();
+    const { rest, total: z } = weigh(r), share = new Map<number, number>(), from = Array.from(away);
+    for (let j = 0; j < r.vi.length; j++) from[vp[Math.floor(r.vi[j] / F)]] += y[j];
+    const where = { places: from.map((x, p) => ({ place: places[p], share: z > 0 ? x / z : 0 })).filter((x) => x.share >= 0.02).sort((a, b) => b.share - a.share), ...(r.sure >= 0 || r.who ? { proven: true } : {}) };
+    if (!r.vi.length) { match.set(r.p.id, { basis: r.said >= P ? "elsewhere" : "none", videos: [], untracked: 1, ...where }); continue; }
     for (let j = 0; j < r.vi.length; j++) { const i = Math.floor(r.vi[j] / F); share.set(i, (share.get(i) ?? 0) + y[j] / z); }
     const videos = [...share].map(([i, s]) => ({ id: V[i].id, share: s })).filter((v) => v.share >= MIN_SHARE).sort((a, b) => b.share - a.share);
     // parts too small to list go to the ones listed, so "no tracked video" stays exactly what was found (they add up to a tenth
     // of all credit: simulated sign-ups, Dec 24 2026); a person who named an account is wholly its videos'
     const tracked = r.who ? 1 : 1 - rest / z, sum = videos.reduce((a, v) => a + v.share, 0) || 1; for (const v of videos) v.share *= tracked / sum;
-    match.set(r.p.id, { basis: r.who ? "named" : "matched", videos, untracked: Math.max(0, 1 - videos.reduce((a, v) => a + v.share, 0)) });
+    match.set(r.p.id, { basis: r.who ? "named" : r.said >= P && tracked < 0.5 ? "elsewhere" : "matched", videos, untracked: Math.max(0, 1 - videos.reduce((a, v) => a + v.share, 0)), ...where });
   }
   yield;
   const per_1k = new Map<string, number>(), g = new Float64Array(A), views = new Float64Array(A);
   V.forEach((v, i) => { if (!v.promotes) return; g[va[i]] += total[i] * own[i]; views[va[i]] += Math.max(0, (v.readings.at(-1)?.views ?? v.base.views ?? 0) - (v.base.views ?? 0)); });
   for (const [id, a] of accountIx) if (views[a] >= 500) per_1k.set(id, (rate[a] * g[a] * 1000) / views[a]);
-  return { match, per_1k, fitted: { signups: fit.length, videos: gains.filter((x) => x.length).length } };
+  return { match, per_1k, answers: platforms.map((place, p) => ({ place, right: says[p][p], proven: sumOf(proven[p]) })), fitted: { signups: fit.length, videos: gains.filter((x) => x.length).length } };
 }
 export function attribute(input: Input): Attribution { const g = attributeSteps(input); for (;;) { const s = g.next(); if (s.done) return s.value; } }
 /** The same, letting other requests through between the steps (a frozen server is a known fault class, Dec 10 2026). */

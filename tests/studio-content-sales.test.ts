@@ -107,6 +107,9 @@ test("a new buyer carries their sign-up's match: each video its share of the sal
   // b also has part of u3, who signed up and did not buy
   assert.deepEqual([v.get("b")!.likely_sales, v.get("b")!.likely_usd, v.get("b")!.likely_signups], [0.25, 10, 0.85]);
   assert.deepEqual(v.get("a")!.tools, [["clips", 1]]);
+  // every payment, not only the first plan of each buyer (Dec 24 2026: SEKAI's top-ups were missing from what it sold)
+  const more = summarizeSales({ sales: [sale({ id: "c1", user_id: "u1", usd: 40, at: iso(T0 + 2 * HOUR) }), sale({ id: "c2", user_id: "u1", usd: 96, kind: "topup", at: iso(T0 + 5 * HOUR) })], creatorPay: { rows: [], ready: true }, buyers, signups, range, views: 1000, views_prev: null, videos, match, full: true });
+  assert.equal(more.buyers.length, 1); assert.deepEqual(more.payments!.map((p) => [p.usd, p.first]).sort(), [[40, true], [96, false]]);
   assert.equal(s.attributed_share, 0.375); assert.equal(s.attributed_usd, 30);
   assert.equal(s.signups!.length, 3); assert.equal(s.accounts.find((a) => a.id === "a1")!.likely_sales, 0.5);
 });
@@ -256,6 +259,8 @@ test("what a person wanted: their answer, else what they pressed, else the first
   assert.deepEqual(wantOf({ ...x, came_for: null, pressed: "chat" }), { by: "opened", kind: "stories" }); // a chat says nothing
   assert.deepEqual(wantOf({ made: "swap" }), { by: "made", kind: "swap" });
   assert.deepEqual(wantOf({ came_for: "shop" }), { by: "said", kind: "else" }); assert.deepEqual(wantOf({ pressed: "live" }), { by: "pressed", kind: "clips" });
+  assert.deepEqual(wantOf({ came_for: "clipping", pressed: "anime", made: "sekai" }), { by: "pressed", kind: "anime" }, "pressed it and made it: more than a tick");
+  assert.deepEqual(wantOf({ came_for: "town", pressed: "clips", made: "kage_motion" }), { by: "said", kind: "stories" });
   assert.equal(wantOf({ pressed: "chat", opened: ["library"] }), null); assert.equal(wantOf({}), null);
 });
 
