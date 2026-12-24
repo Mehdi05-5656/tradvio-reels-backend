@@ -273,7 +273,31 @@ export const readNotes = (r: Omit<AnimeRead, "rewritten">) => [
  *  (acted, narrated, action), tier, language (en default, ja), note, script (the person's own, up to 4000 characters),
  *  cast_ids (which of the show's characters are in it), ref_ids (reference pictures or clips for its look), genre (a
  *  one-off film; a show's films take the show's). */
-export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show, plan: PlanId | null, raw: { kind?: unknown; mode?: unknown; minutes?: unknown; seconds?: unknown; tier?: unknown; language?: unknown; note?: unknown; aspect?: unknown; shape?: unknown; script?: unknown; cast_ids?: unknown; ref_ids?: unknown; ref_use?: unknown; genre?: unknown; /** Copy an animation (Dec 21 2026): the person's choices, and who plays each of the clip's characters (by the read's index) */ copy?: unknown; copy_roles?: unknown }, floor: number, now = Date.now()): Promise<EpisodeRow> {
+export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show, plan: PlanId | null, raw: EpisodeAsk, floor: number, now = Date.now()): Promise<EpisodeRow> {
+  // Dec 23 2026 (a customer's first film): writing takes a minute or two, the page forgot it was writing when they looked
+  // at another tab, and the second press was written twice over, then refused by the database. The same request sent again
+  // while it is being written gets the one being written; a different one is written beside it.
+  const key = `${u} ${show.id} ${JSON.stringify(raw)}`, going = beingWritten.get(key);
+  if (going) { (d.log ?? console.log)(`[anime] the same film asked for again while it is written: joined ${JSON.stringify({ show: show.id })}`); return going; }
+  const p = writeOne(sb, d, u, show, plan, raw, floor, now); beingWritten.set(key, p);
+  try { return await p; } finally { beingWritten.delete(key); }
+}
+type EpisodeAsk = { kind?: unknown; mode?: unknown; minutes?: unknown; seconds?: unknown; tier?: unknown; language?: unknown; note?: unknown; aspect?: unknown; shape?: unknown; script?: unknown; cast_ids?: unknown; ref_ids?: unknown; ref_use?: unknown; genre?: unknown; /** Copy an animation (Dec 21 2026): the person's choices, and who plays each of the clip's characters (by the read's index) */ copy?: unknown; copy_roles?: unknown };
+const beingWritten = new Map<string, Promise<EpisodeRow>>();
+/** Kept under the show's next number, taken when it is saved: a film written meanwhile, or one thrown away (its row stays,
+ *  with its number), has used the one that was free when the writing began. */
+export async function keepEpisode(sb: SupabaseClient, row: Record<string, unknown> & { show_id: string; number: number }): Promise<EpisodeRow> {
+  for (let n = 0; ; n++) {
+    const last = await sb.from("studio_episodes").select("number").eq("show_id", row.show_id).order("number", { ascending: true });
+    if (last.error) throw last.error;
+    const number = Math.max(0, ...((last.data ?? []) as any[]).map((r) => Number(r.number) || 0)) + 1;
+    const ins = await sb.from("studio_episodes").insert({ ...row, number }).select("*").maybeSingle();
+    if (!ins.error && ins.data) return ins.data as EpisodeRow;
+    // (two saved in the same instant: the next number)
+    if ((ins.error as any)?.code !== "23505" || n >= 4) throw ins.error ?? new Error("episode not kept");
+  }
+}
+async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show, plan: PlanId | null, raw: EpisodeAsk, floor: number, now: number): Promise<EpisodeRow> {
   const kind: AnimeKind = raw.kind === "short" ? "short" : "episode";
   let mode = animeMode(raw.mode), language = animeLanguage(raw.language); const tier: AnimeTier = raw.tier === "best" ? "best" : "standard";
   const shape: AnimeShape = kind === "episode" ? "wide" : animeShape(raw.aspect, raw.shape);
@@ -378,9 +402,7 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
   (d.log ?? console.log)(`[anime] screenplay ${JSON.stringify({ kind, shape, seconds: total, mode, language, beats: sp.beats.length, cast: sp.cast.length, script: !!script, oneoff, ...(read ? { reference: follow ? "follow" : "look", ref_shots: read.shots.length } : {}) })}`);
   const row = { user_id: u, show_id: show.id, number, title: outline.title, logline: outline.logline, mode, minutes, tier, outline, state: "outline", kind, seconds: total, aspect: shapeAspect(shape), language,
     credits_quoted: screenplayCredits(tier, total, floor, refs.ids.length > 0 || !!showLook) };
-  const ins = await sb.from("studio_episodes").insert(row).select("*").maybeSingle();
-  if (ins.error || !ins.data) throw ins.error ?? new Error("episode not kept");
-  return ins.data as EpisodeRow;
+  return keepEpisode(sb, row);
 }
 
 /** The storyboard changed by the person, free, before the film is made: a shot's action, narration or line, or a shot

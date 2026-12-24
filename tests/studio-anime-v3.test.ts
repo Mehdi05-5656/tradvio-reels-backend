@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { ANIME_FORMATS, ANIME_LANGUAGES, animeLanguage, screenplayCredits, screenplayUsd } from "../src/studio-anime.js";
 import { animeConfig, animePrices, registerAnime } from "../src/studio-anime-show.js";
-import { editOutline, forgetEpisodes, outlineFrom, writeEpisode } from "../src/studio-anime-episode.js";
+import { editOutline, forgetEpisodes, keepEpisode, outlineFrom, writeEpisode } from "../src/studio-anime-episode.js";
 import { beatTimingFaults, editScreenplay, retime, screenplayFrom, screenplayNameFaults, screenplayNames, SCREENPLAY_CRAFT, LOOK_CRAFT, LOOK_DRAMA_CRAFT, DRAMA_CRAFT, REFERENCE_CRAFT, screenplayArt, screenplayAsk, type Screenplay } from "../src/studio-anime-screenplay.js";
 import { filmInput, quoteAnimeEpisode } from "../src/studio-anime-order.js";
 import { copyIntoOneoff, ensureOneoff, isOneoff } from "../src/studio-anime-oneoff.js";
@@ -452,4 +452,37 @@ test("a narrated film is told by its narrator from the first shot to the last", 
     assert.match(w, /never describe what is already seen/);
   }
   assert.doesNotMatch(SCREENPLAY_WRITER({ seconds: 45, shape: "wide" as any, mode: "acted", language: "en", genre: "Drama" }), /NARRATOR TELLS/);
+});
+
+// Dec 23 2026: a paying customer's first film. Two scripts for one show were written side by side, both as film 1, and the
+// second was refused: duplicate key value violates unique constraint "studio_episodes_show_id_number_key".
+const numberedDb = (rows: any[]) => { const db = { rows, before: null as null | (() => void), sb: { from: () => { let hidden = false; const q: any = { select: () => q, eq: () => q, in: () => q, is: () => q, neq: () => { hidden = true; return q; },
+  order: async () => ({ data: rows.filter((r) => !hidden || r.state !== "removed").map((r) => ({ ...r })), error: null }), maybeSingle: async () => ({ data: null, error: null }), then: (ok: any) => ok({ data: [], error: null }),
+  insert: (v: any) => ({ select: () => ({ maybeSingle: async () => { db.before?.(); db.before = null; if (rows.some((r) => r.show_id === v.show_id && r.number === v.number)) return { data: null, error: { code: "23505", message: 'duplicate key value violates unique constraint "studio_episodes_show_id_number_key"' } };
+    const r = { id: `e${rows.length + 1}`, ...v }; rows.push(r); return { data: r, error: null }; } }) }) }; return q; } } as any }; return db; };
+const slowWriter = (sp: any) => { let calls = 0; const w = writer([sp, sp, sp, sp]); const d = { ...w.d, fetch: (async (...a: any[]) => { calls++; await new Promise((r) => setTimeout(r, 20)); return (w.d.fetch as any)(...a); }) as any }; return { d, get calls() { return calls; } }; };
+
+test("two scripts written at once for one show are both kept, and the same one asked for twice is written once", async () => {
+  forgetEpisodes(); const db = numberedDb([]), w = slowWriter(SP(30)), ask = { kind: "short", seconds: 30, mode: "action", note: "a rooftop fight" };
+  const two = await Promise.all([writeEpisode(db.sb, w.d, "u1", mkShow(), "starter", ask, FLOOR), writeEpisode(db.sb, w.d, "u1", mkShow(), "starter", { ...ask, note: "a fight in the rain" }, FLOOR)]);
+  assert.deepEqual(two.map((e) => e.number).sort(), [1, 2]); assert.equal(w.calls, 2);
+  const same = await Promise.all([writeEpisode(db.sb, w.d, "u1", mkShow(), "starter", { ...ask }, FLOOR), writeEpisode(db.sb, w.d, "u1", mkShow(), "starter", { ...ask }, FLOOR)]);
+  assert.equal(same[0].id, same[1].id); assert.equal(w.calls, 3); assert.equal(db.rows.length, 3);
+  // once it is written, asking again is a new film
+  assert.equal((await writeEpisode(db.sb, w.d, "u1", mkShow(), "starter", { ...ask }, FLOOR)).number, 4);
+});
+test("a film's number is taken when it is saved: after one thrown away, and past one saved in the same instant", async () => {
+  forgetEpisodes(); const db = numberedDb([{ id: "e1", show_id: SHOW, number: 1, state: "ready" }, { id: "e2", show_id: SHOW, number: 2, state: "removed" }]);
+  assert.equal((await writeEpisode(db.sb, slowWriter(SP(30)).d, "u1", mkShow(), "starter", { kind: "short", seconds: 30, mode: "action" }, FLOOR)).number, 3);
+  db.before = () => db.rows.push({ id: "x", show_id: SHOW, number: 4, state: "outline" });
+  assert.equal((await keepEpisode(db.sb, { show_id: SHOW, number: 1, state: "outline" })).number, 5);
+  // anything else the database refuses is passed on at once
+  let tries = 0; const bad: any = { from: () => { const q: any = { select: () => q, eq: () => q, order: async () => ({ data: [], error: null }), insert: () => { tries++; return { select: () => ({ maybeSingle: async () => ({ data: null, error: { code: "23514", message: "check" } }) }) }; } }; return q; } };
+  await assert.rejects(keepEpisode(bad, { show_id: SHOW, number: 1 }), (e: any) => e.code === "23514"); assert.equal(tries, 1);
+});
+test("a colour a look says is not there is never asked for", async () => {
+  const { screenplayCraftFaults } = await import("../src/studio-anime-screenplay.js");
+  const sp: any = { ...SP(30), cast: [{ id: "m1", label: "the acrobat", look: "Black hair, a blue stripe." }] }, off = (describe: string) => screenplayCraftFaults(sp, 30, [{ id: "m1", name: "N", describe, fan: "N" } as any]).filter((f) => /leaves out/.test(f));
+  assert.deepEqual(off("short messy black hair with no grey, a blue stripe"), []); assert.deepEqual(off("black hair without any red or gold, not green, blue stripe"), []);
+  assert.match(off("black hair with no grey, red gloves")[0], /leaves out red:/); assert.match(off("no mask, grey hair")[0], /leaves out grey/);
 });

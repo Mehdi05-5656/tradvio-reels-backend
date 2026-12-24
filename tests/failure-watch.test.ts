@@ -27,6 +27,7 @@ test("the email carries the reason, the step, the person, the history and a regr
   assert.match(m.text, /1 time\(s\) for this person, 2 time\(s\) for anyone/); assert.match(m.text, /first time for this person/);
   assert.match(m.text, /"worker_lost" was marked fixed \(lease cap, Nov 16\) and happened again/);
   assert.match(m.text, /credits were refunded/);
+  assert.match(failureEmail([{ r: row({ job_id: null }), who: customer, h: { thisPerson: 0, everyone: 0, fixed: null } }]).text, /Nothing was charged/, "no job, nothing was ever taken");
   const d = failureEmail([{ r: row({ kind: "degraded", code: "sfx_stand_in" }), who: customer, h: { thisPerson: 0, everyone: 0, fixed: null } }]);
   assert.match(d.text, /The video was delivered; only the part named above was left out/); assert.doesNotMatch(d.subject, /REGRESSION/);
 });

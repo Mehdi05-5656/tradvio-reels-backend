@@ -302,6 +302,9 @@ export function screenplayFrom(out: any, o: { seconds: number; mode: AnimeMode; 
 // has some is used anyway (a film, never an error, for a craft slip).
 // ---------------------------------------------------------------------------------------------------
 const COLOURS = ["green", "purple", "red", "blue", "black", "white", "silver", "gold", "golden", "orange", "yellow", "grey", "gray", "pink", "brown", "crimson", "violet", "teal", "navy", "blond", "blonde"];
+/** The description without the colours it says are NOT there ("black hair with no grey": a customer's look, Dec 23 2026,
+ *  written twice over for leaving out grey). */
+const coloursNamed = (t: string) => { const c = `(?:${COLOURS.join("|")})(?:ish)?`; return t.replace(new RegExp(`\\b(?:no|not|without|never|free of)\\s+(?:(?:any|visible|a|the|hint|trace|touch|bit|of|hints|traces)\\s+)*${c}(?:\\s*(?:/|\\bor\\b|\\bnor\\b)\\s*${c})*\\b`, "gi"), ""); };
 /** What is wrong with the story's craft, each with where (empty when it is fine). `given`: the person's characters
  *  (a famous one must keep the colours the person described: Dec 21 2026, a rewrite turned the green giant in purple
  *  shorts into "an original stone-skinned giant"). */
@@ -309,7 +312,7 @@ export function screenplayCraftFaults(sp: Screenplay, seconds: number, given: Sc
   const out: string[] = [], late: string[] = [];
   for (const g of given.filter((x) => x.fan)) {
     const c = sp.cast.find((x) => x.id === g.id); if (!c) continue;
-    const want = COLOURS.filter((k) => new RegExp(`\\b${k}`, "i").test(g.describe)), text = `${c.label} ${c.look}`;
+    const said = coloursNamed(g.describe), want = COLOURS.filter((k) => new RegExp(`\\b${k}`, "i").test(said)), text = `${c.label} ${c.look}`;
     const missing = want.filter((k) => !new RegExp(`\\b${k === "gray" ? "gr[ae]y" : k === "grey" ? "gr[ae]y" : k}`, "i").test(text));
     if (missing.length) late.push(`${c.label}'s look leaves out ${missing.join(" and ")}: the person describes them as "${words(g.describe, 120)}"; keep those colours so they are recognisable`);
   }

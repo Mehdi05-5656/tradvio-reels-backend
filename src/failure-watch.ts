@@ -57,7 +57,7 @@ export function failureEmail(rows: { r: FailureRow; who: Who; h: History }[], ap
     `Why: ${one(r.detail, 900) || "(no detail was sent)"}`,
     `Before: ${h.thisPerson ? `${h.thisPerson} time(s) for this person` : "first time for this person"}, ${h.everyone} time(s) for anyone in 30 days`,
     h.fixed ? `REGRESSION: "${r.code}" was marked fixed${h.fixed.fix_note ? ` (${one(h.fixed.fix_note, 200)})` : ""} and happened again.` : "",
-    r.kind === "degraded" ? "The video was delivered; only the part named above was left out." : "The person's credits were refunded.",
+    r.kind === "degraded" ? "The video was delivered; only the part named above was left out." : r.job_id ? "The person's credits were refunded." : "Nothing was charged: it stopped before anything was ordered.",
   ].filter(Boolean).join("\n"));
   return { subject, text: `${blocks.join("\n\n")}\n\nAll failures: ${appUrl}/#studio/admin (or GET /api/studio/admin/failures?hours=24)\nMark a code fixed: update studio_failures set fix_status='fixed', fix_note='<what fixed it>' where code='<code>';` };
 }
