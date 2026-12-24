@@ -41,7 +41,7 @@ export async function knownCharacter(text: string, d: ShortsDeps & { user?: stri
   const hit = KNOWN_RE.exec(t); if (hit) return hit[2].replace(/\b\w/g, (c) => c.toUpperCase());
   if (!(d.env ?? process.env).ANTHROPIC_API_KEY) return null;
   try {
-    const out = await askModel(d, { model: "claude-haiku-5-5", max_tokens: 120, system: "You tell whether a description names or clearly is an existing copyrighted or trademarked character (from a film, show, anime, game, book, comic or brand). Answer only JSON: {\"character\": \"<the character's usual name>\"} or {\"character\": null} when it is an original character or a generic type (a knight, a snowman, Santa Claus, an elf, a reindeer, a ninja).",
+    const out = await askModel(d, { model: "claude-haiku-5-5", max_tokens: 2000 /* its thinking counts here: 120 cut 20 of 29 answers short, Dec 20-23 2026 */, system: "You tell whether a description names or clearly is an existing copyrighted or trademarked character (from a film, show, anime, game, book, comic or brand). Answer only JSON: {\"character\": \"<the character's usual name>\"} or {\"character\": null} when it is an original character or a generic type (a knight, a snowman, Santa Claus, an elf, a reindeer, a ninja).",
       messages: [{ role: "user", content: t }] }, "anime_fan_check", d.user ?? null, { attempt_ms: 15_000 });
     const j = out; // askModel hands back the answer's JSON
     return typeof j?.character === "string" && j.character.trim() ? j.character.trim().slice(0, 60) : null;

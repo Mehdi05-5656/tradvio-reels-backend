@@ -229,7 +229,7 @@ export async function screenIdea(d: ShortsDeps, input: ShortsInput, user: string
   const key = screenKey(input), had = screened.get(key);
   if (had && now - had.at < SCREEN_KEEP_MS) { if (had.reason) throw new ShortsError("shorts_idea_refused", had.reason, 422); return; }
   const env = d.env ?? process.env;
-  const out = await askModel(d, { model: env.STUDIO_SHORTS_SCREEN_MODEL || "claude-haiku-5-5", max_tokens: 300, system: SCREEN_SYSTEM,
+  const out = await askModel(d, { model: env.STUDIO_SHORTS_SCREEN_MODEL || "claude-haiku-5-5", max_tokens: 2000 /* its thinking counts here: 300 cut 3 of 10 answers short, Dec 20-23 2026 */, system: SCREEN_SYSTEM,
     output_config: { format: { type: "json_schema", schema: SCREEN_SCHEMA } },
     messages: [{ role: "user", content: `Format: ${f.kind === "free" ? "none chosen (the idea decides the look; treat it as real footage unless the idea plainly asks for animation)" : `${f.name} (${f.kind === "camera" ? "looks like real footage" : "clearly animated"})`}.\nIdea: ${input.idea}${said ? `\nWhat the characters say aloud: ${said}` : ""}${input.character ? `\nThe person's own character: ${input.character.describe}` : ""}${referencesOf(input).length ? `\nThe person's own pictures, already looked at and allowed, show: ${referencesOf(input).map((r, i) => `${i + 1}) ${r.shows || "a picture"}`).join("; ")}` : ""}` }] }, "shorts_screen", user);
   const reason = out?.ok === false ? words(out?.reason, 240) || "That idea cannot be made here. Try another one." : null;

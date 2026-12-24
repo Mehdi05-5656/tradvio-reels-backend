@@ -274,7 +274,7 @@ export async function makeVoice(sb: SupabaseClient, d: VoiceDeps, u: string, sho
   // Finn's and Pip's first written voices were both "high, bright, bubbly, squeaky")
   const others = show.cast.filter((c) => c.id !== m.id && c.voice?.describe).map((c) => `${c.name}: ${c.voice!.describe}`);
   try {
-    const out = await askModel(d, { model: env.STUDIO_CARTOON_IDEAS_MODEL || "claude-haiku-5-5", max_tokens: 600, system: d.voiceWriter ?? VOICE_WRITER, output_config: { format: { type: "json_schema", schema: VOICE_SCHEMA } },
+    const out = await askModel(d, { model: env.STUDIO_CARTOON_IDEAS_MODEL || "claude-haiku-5-5", max_tokens: 3000 /* its thinking counts here: 600 cut 30 of 59 answers short, Dec 20-23 2026 */, system: d.voiceWriter ?? VOICE_WRITER, output_config: { format: { type: "json_schema", schema: VOICE_SCHEMA } },
       messages: [{ role: "user", content: `The character: ${m.describe}${m.personality ? `\nHow it acts: ${m.personality}` : ""}${sounds ? `\nHow the person says it should sound: ${sounds}` : ""}${others.length ? `\nThe voices the show already has, which this one must not sound like: ${others.join(" | ")}` : ""}` }] }, "cartoon_voice", u, { attempt_ms: 30_000 });
     const v = String(out?.voice ?? "").replace(/\s+/g, " ").trim(); if (v.length >= 12) written = v.slice(0, 300);
   } catch (e: any) { (d.log ?? (() => undefined))(`[cartoon] voice description not written ${JSON.stringify({ member: m.id, error: String(e?.message ?? e).slice(0, 120) })}`); }

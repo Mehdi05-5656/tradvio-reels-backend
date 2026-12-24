@@ -164,6 +164,14 @@ test("config for the page: every format with the price of each length, the engin
   assert.ok(!JSON.stringify(c).includes("recipe") && !JSON.stringify(c).includes("Feature-film quality"));
 });
 
+test("the short checks of the cast leave room for the model's thinking", async () => {
+  const { readFileSync } = await import("node:fs"), src = (f: string) => readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8");
+  // (Dec 20-23 2026: rooms of 120 to 600 cut one answer in two short) every askModel call here has 2,000 or more
+  for (const [f, tag] of [["studio-shorts-own.ts", "shorts_pictures"], ["studio-cartoon.ts", "cartoon_voice"], ["studio-anime-fan.ts", "anime_fan_check"], ["studio-shorts.ts", "shorts_screen"]] as const) {
+    const s = src(f), end = s.indexOf(`"${tag}"`), room = Number(/max_tokens: (\d+)(?![\s\S]*max_tokens: \d)/.exec(s.slice(0, end))?.[1]);
+    assert.ok(room >= 2000, `${tag}: ${room}`);
+  }
+});
 test("an answer cut off by its own thinking is asked again with more room, and the log says so", async () => {
   const asked: number[] = [], logs: string[] = [];
   const says = (stop: string, text: string) => new Response(JSON.stringify({ model: "m", stop_reason: stop, content: [{ type: "thinking", thinking: "" }, { type: "text", text }], usage: { input_tokens: 1, output_tokens: 1 } }), { status: 200 });
