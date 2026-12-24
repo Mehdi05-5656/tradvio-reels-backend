@@ -263,3 +263,10 @@ test("the talking style (owner, Dec 21 2026): voiced films get banter with a pay
   const named = screenplayNameFaults({ ...r.screenplay, cast: [{ ...r.screenplay.cast[0], voice: "like Ryomen Sukuna's dub" }] }, { written: ["Ryomen Sukuna", "Sukuna"], spoken: [] });
   assert.ok(named.some((f: string) => /Sukuna/.test(f)), "a voice that names the character is caught");
 });
+
+test("a character sheet is told how the clip is drawn, not where it plays", async () => {
+  const { drawnStyle } = await import("../src/studio-anime-copy.js");
+  const s = drawnStyle("Sharp hand-drawn 2D character animation composited over 3D-assisted geometric backgrounds, blending clean, tapered black line art. Characters use hard-edged cel shading. Backgrounds combine painted crowd stands with arena geometry. Motion mixes held poses and heavy handheld camera shake.");
+  assert.equal(s, "Sharp hand-drawn 2D character animation blending clean, tapered black line art. Characters use hard-edged cel shading.");
+  assert.equal(drawnStyle(null), "");
+});

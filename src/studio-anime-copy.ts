@@ -199,6 +199,13 @@ export async function copyForPage(sb: SupabaseClient, r: AnimeCopyRead) {
   return { asset_id: r.asset_id, kind: r.kind, seconds: r.seconds, shape: r.shape, story: r.story, world: r.world, style: r.style, characters };
 }
 
+/** How the clip is drawn, for a character sheet: its line, colour and shading without its places and camera, which came
+ *  out as scenery behind the character (Dec 24 2026: faceted walls behind 9 of 15 sheets asked for on plain grey). */
+export function drawnStyle(style: unknown): string {
+  return String(style ?? "").replace(/\b(composited|blended|layered|set|combined)\s+(over|with|on|onto|against)\b[^,.;]*\b(backgrounds?|environments?|camera moves?)\b[^,.;]*,?\s*/gi, "").split(/(?<=[.!?])\s+/)
+    .filter((x) => x && !/\b(backgrounds?|environments?|scenery|arena|camera|lens(es)?|crowds?|foreground)\b/i.test(x)).join(" ").replace(/\s+([,.;])/g, "$1").trim();
+}
+
 /** The quote of one copied character (`{ copy: { asset_id, index }, fan_ok }`): drawn into the person's one-off cast
  *  (so it is theirs in One-off, and Shows can import it). A well-known one asks first (409 fan_notice, the page's
  *  pop-up), then is drawn as an exact copy with its name kept for the writer (never sent to an engine). */
@@ -216,7 +223,7 @@ export async function quoteCopyCharacter(sb: SupabaseClient, u: string, raw: any
   const fresh = raw?.copy?.fresh;
   if (fresh && typeof fresh === "object") {
     const q: any = await (await import("./studio-anime-show.js")).quoteAnimeCast(sb, u, { studio: "anime", show_id: show.id, name: fresh.name, describe: fresh.describe }, plans, { admin: false, env: o.env, filmOnly: true });
-    const style = clip((a.data as any)?.probe?.animeref?.style, 300);
+    const style = clip(drawnStyle((a.data as any)?.probe?.animeref?.style), 300);
     q.options.cartoon_cast = { ...q.options.cartoon_cast, copy: { asset_id: id, index, role: c.role, fresh: true }, ...(!q.options.cartoon_cast.style_sheet && style ? { style_sheet: `Character sheet drawn exactly in this look: ${style}` } : {}) };
     q.summary = `${q.options.cartoon_cast.name}, a new character for your copy · about a minute · not charged if it cannot be drawn`;
     return q;
@@ -229,7 +236,7 @@ export async function quoteCopyCharacter(sb: SupabaseClient, u: string, raw: any
   const alike = raw?.copy?.alike;
   if (alike && typeof alike === "object") {
     const q: any = await (await import("./studio-anime-show.js")).quoteAnimeCast(sb, u, { studio: "anime", show_id: show.id, name: alike.name, describe: alike.describe }, plans, { admin: false, env: o.env });
-    const style = clip((a.data as any)?.probe?.animeref?.style, 300);
+    const style = clip(drawnStyle((a.data as any)?.probe?.animeref?.style), 300);
     q.options.cartoon_cast = { ...q.options.cartoon_cast, copy: { asset_id: id, index, role: c.role, alike: true }, ...(!q.options.cartoon_cast.style_sheet && style ? { style_sheet: `Character sheet drawn exactly in this look: ${style}` } : {}) };
     q.summary = `${q.options.cartoon_cast.name}, a look-alike for ${c.name} · about a minute · not charged if it cannot be drawn`;
     return q;

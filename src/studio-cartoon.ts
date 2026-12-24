@@ -139,10 +139,43 @@ export async function readShow(sb: SupabaseClient, u: string, id: unknown, studi
   if (!r.data || studioOf(r.data) !== studio) throw new ShortsError("show_unknown", "That show could not be found", 404);
   return { ...(r.data as any), cast: Array.isArray((r.data as any).cast) ? (r.data as any).cast : [] } as Show;
 }
+const sameMember = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+/** What one change did to a cast (`before` as it was read, `after` as it should be), done to the cast as it is `now`:
+ *  its new members join, the ones it took out go, and of a changed member only the fields it changed. */
+export function mergeCast(before: CastMember[], after: CastMember[], now: CastMember[]): CastMember[] {
+  const was = new Map(before.map((m) => [m.id, m])), is = new Map(after.map((m) => [m.id, m]));
+  const kept = now.filter((m) => !was.has(m.id) || is.has(m.id)).map((m) => {
+    const a: any = was.get(m.id), b: any = is.get(m.id);
+    if (!a || !b || sameMember(a, b)) return m;
+    const out: any = { ...m };
+    for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) { if (sameMember(a[k], b[k])) continue; if (b[k] === undefined) delete out[k]; else out[k] = b[k]; }
+    return out as CastMember;
+  });
+  for (const m of after) {
+    // (the same drawing or picture joined meanwhile: once is enough; one drawing may give several looks, each its own picture)
+    if (was.has(m.id) || kept.some((x) => x.id === m.id || (!!m.asset_id && x.asset_id === m.asset_id))) continue;
+    let name = m.name; for (let n = 2; kept.some((x) => x.name.toLowerCase() === name.toLowerCase()); n++) name = `${m.name.replace(/ \d+$/, "")} ${n}`.slice(0, CARTOON_LIMITS.member_name_max);
+    kept.push(name === m.name ? m : { ...m, name });
+  }
+  return kept;
+}
+/** Writes a show's cast. The cast is one list in one row, so it is written only on the version it was read from; when
+ *  something else was saved in between, this change is done again on the newest one (Dec 24 2026, the owner's copy: six
+ *  characters drawn at once, two pairs finished about a second apart, and each later one wrote the list it had read
+ *  before the other joined: Lelouch and Saitama were drawn, charged and in no cast, and the page waited 12 minutes). */
 export async function writeCast(sb: SupabaseClient, show: Show, cast: CastMember[]): Promise<Show> {
-  const r = await showsRead((cols) => sb.from("studio_shows").update({ cast, updated_at: new Date().toISOString() }).eq("id", show.id).eq("user_id", show.user_id).select(cols).maybeSingle());
-  if (r.error) throw r.error;
-  return { ...show, ...((r.data as any) ?? {}), cast };
+  let base = show, next = cast;
+  for (let t = 0; t < 8; t++) {
+    const r = await showsRead((cols) => { const q = sb.from("studio_shows").update({ cast: next, updated_at: new Date().toISOString() }).eq("id", show.id).eq("user_id", show.user_id); return (base.updated_at ? q.eq("updated_at", base.updated_at) : q).select(cols).maybeSingle(); });
+    if (r.error) throw r.error;
+    if (r.data || !base.updated_at) return { ...show, ...((r.data as any) ?? {}), cast: next };
+    const n = await showsRead((cols) => sb.from("studio_shows").select(cols).eq("id", show.id).eq("user_id", show.user_id).maybeSingle());
+    if (n.error) throw n.error;
+    if (!n.data) throw new ShortsError("show_unknown", "That show could not be found", 404);
+    base = { ...(n.data as any), cast: Array.isArray((n.data as any).cast) ? (n.data as any).cast : [] } as Show;
+    next = mergeCast(show.cast, cast, base.cast);
+  }
+  throw new ShortsError("show_busy", "Your characters are being saved by something else. Try again in a moment.", 409, true);
 }
 
 // ---------------------------------------------------------------------------------------------------

@@ -52,12 +52,18 @@ export async function knownCharacter(text: string, d: ShortsDeps & { user?: stri
 /** The fallback: an original character with the named one's archetype and energy, a new design and name (owner's
  *  option 2). Keeps role, personality, powers and story job; changes silhouette, palette, costume, name and catchphrases. */
 export async function inspiredVersion(d: ShortsDeps & { user?: string | null }, o: { character: string; describe: string }): Promise<{ name: string; describe: string; why: string }> {
-  const out = await askModel(d, { model: "claude-sonnet-5-5", max_tokens: 700,
+  // (Dec 24 2026: it was told to change the silhouette, colours, costume and hair, so the Grinch came back lavender with
+  // orange hair: nothing anyone would call a look-alike. Told to stay as close as possible, the drawing engine refused 3 of
+  // 5; keeping the part, the build, the kind of outfit and one main colour, 10 of 10 were drawn. anime-rnd/irl/alike)
+  const out = await askModel(d, { model: "claude-sonnet-5-5", max_tokens: 3000,
     system: [
-      "You design an ORIGINAL anime character inspired by an existing one, for a person whose engine refused the original.",
-      "Keep the archetype and energy: the role in a story, the personality, the kind of power or skill, the season or setting if it matters (a holiday grump stays a holiday grump).",
-      "Change every signature of the original: the silhouette, the colour palette, the costume, the hair, the name, any catchphrase, any marks or symbols, the home town. Nobody should mistake it for the original.",
-      "Adults only. No real people. Answer only JSON: {\"name\": \"<a new two-word name>\", \"describe\": \"<one paragraph, 40 to 90 words, the full look for a character sheet>\", \"why\": \"<one sentence: what it keeps from the original>\"}.",
+      "You design an ORIGINAL anime character to stand in for an existing one in a person's film. The person wanted the original and could not have it: at a glance the stand-in should feel right in the same part.",
+      "Keep what is general: the kind of being, age, build and height, the role, the personality and bearing, the kind of power, the season or setting if it matters, the kind of outfit (a cape stays a cape, a suit stays a suit, a robot arm stays a robot arm), and ONE of the outfit's main colours or the hair (or skin, or fur) colour, whichever says most about the part.",
+      "Everything else is new: the other colours, the face, the hairstyle, the cut and details of the costume, any mark or symbol, the accessories, any catchphrase and the name. It is its own character: someone who knows the original sees a different person in the same role, never the original itself.",
+      // (the same day: a bald man in a yellow suit and a cape was drawn as the original again in the film's first frame)
+      "When the original is known by a few plain things worn together (a bald head, a yellow suit and a cape), keep at most ONE of them and replace the others: that combination IS the original, and every engine draws it back into them.",
+      "Give it one clear feature of its own that the original does not have. Never name the original, its show or its maker in `describe`.",
+      "Adults only, unless the original is a creature. No real people. Answer only JSON: {\"name\": \"<a new two-word name>\", \"describe\": \"<one paragraph, 40 to 90 words, the full look for a character sheet>\", \"why\": \"<one sentence: what it keeps from the original and what is its own>\"}.",
     ].join("\n"),
     messages: [{ role: "user", content: `The original: ${o.character}. What the person wrote: ${o.describe}` }] }, "anime_fan_inspired", d.user ?? null, { attempt_ms: 40_000 });
   try {

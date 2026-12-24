@@ -125,9 +125,11 @@ export async function writeSeries(sb: SupabaseClient, d: ShortsDeps, u: string, 
 /** Writes what fillParts added (the drawn character's part and personality), once. */
 export async function saveParts(sb: SupabaseClient, show: Show): Promise<Show> {
   const f = fillParts(show); if (f === show) return show;
-  const r = await sb.from("studio_shows").update({ cast: f.cast, bible: f.bible, updated_at: new Date().toISOString() }).eq("id", show.id).eq("user_id", show.user_id);
+  // (the cast goes the way every cast is written, so a character that joined meanwhile is not wiped: Dec 24 2026)
+  const saved = await writeCast(sb, show, f.cast);
+  const r = await sb.from("studio_shows").update({ bible: f.bible, updated_at: new Date().toISOString() }).eq("id", show.id).eq("user_id", show.user_id).select("updated_at").maybeSingle();
   if (r.error) throw r.error;
-  return f;
+  return { ...saved, bible: f.bible, ...((r.data as any)?.updated_at ? { updated_at: (r.data as any).updated_at } : {}) };
 }
 /** A drawn character takes the part the director wrote for it (matched by name), so the writer knows how it acts. */
 export function fillParts(show: Show): Show {
