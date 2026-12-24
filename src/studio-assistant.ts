@@ -629,14 +629,34 @@ export function findMediaUrl(body: any): string | null {
 }
 /** The longest video a link may bring in, in seconds (uploads say 10 minutes; STUDIO_LINK_MAX_SECONDS raises it). */
 export const linkMaxSeconds = (env: Record<string, string | undefined>) => Math.max(60, Number(env.STUDIO_LINK_MAX_SECONDS) || 600);
+/** The video a link points at, whatever is behind it (?is_from_webapp=…, ?igsh=…, /reel/ or /p/): two links with one key
+ *  are the same video. Null when the link does not say. */
+export function linkVideoKey(url: string): string | null {
+  const platform = linkPlatform(url); if (!platform) return null;
+  if (platform === "youtube") { const id = youtubeId(url); return id ? `youtube:${id}` : null; }
+  let path = ""; try { path = new URL(url).pathname; } catch { return null; }
+  const id = platform === "tiktok" ? path.match(/\/(?:video|v|embed(?:\/v\d)?)\/(\d{6,})/)?.[1] : path.match(/\/(?:reels?|p|tv)\/([A-Za-z0-9_-]{5,})/)?.[1];
+  return id ? `${platform}:${id}` : null;
+}
+/** The copy of this very video already brought in from a link AND read for UTSUSHI (its characters hang on that copy's
+ *  id: a second copy means drawing, and paying for, all of them again). The newest one. */
+async function linkKept(sb: SupabaseClient, u: string, url: string): Promise<Attachment | null> {
+  const key = linkVideoKey(url); if (!key) return null;
+  const id = key.slice(key.indexOf(":") + 1);
+  const r = await sb.from("studio_assets").select("id,name,probe,created_at").eq("user_id", u).eq("kind", "video").eq("status", "ready").like("probe->>source_url", `%${id.replace(/[\\%_]/g, "\\$&")}%`).order("created_at", { ascending: false }).limit(20);
+  if (r.error) return null; // (never in the way of bringing the video in)
+  const row: any = (r.data ?? []).find((x: any) => x.probe?.animecopy && linkVideoKey(String(x.probe?.source_url ?? "")) === key);
+  return row ? { asset_id: row.id, name: row.name, kind: "video", seconds: Number(row.probe?.duration) || null } : null;
+}
 /** A TikTok short share link followed (up to 4 hops, TikTok's own hosts only) to the address with /video/<id>; the link
  *  as given when that can't be done. */
-export async function importLink(sb: SupabaseClient, deps: AssistantDeps, u: string, url: string, opts: { maxSeconds?: number; collectionId?: string | null } = {}): Promise<Attachment> {
+export async function importLink(sb: SupabaseClient, deps: AssistantDeps, u: string, url: string, opts: { maxSeconds?: number; collectionId?: string | null; /** the same video brought in and read before: that copy, nothing fetched */ reuse?: boolean } = {}): Promise<Attachment> {
   const env = deps.env ?? process.env, fetchFn = deps.fetch ?? fetch;
   const platform = linkPlatform(url);
   if (!platform) throw new AssistantError("unsupported_link", "Only TikTok, Instagram and YouTube links can be fetched");
   const key = env.SCRAPECREATORS_API_KEY;
   if (!key) throw new AssistantError("link_fetch_failed", "Link fetching is not configured", 503);
+  if (opts.reuse) { if (platform === "tiktok") url = await expandTikTok(url, fetchFn); const had = await linkKept(sb, u, url); if (had) return had; }
   const dir = await mkdtemp(join(tmpdir(), "studio-link-"));
   try {
   let bytes: Buffer, body: any = null, ytTitle: string | null = null;
@@ -1605,7 +1625,7 @@ export function registerAssistant(app: Express, sbFn: () => SupabaseClient, deps
     try {
       const url = String(req.body?.url ?? "").trim().slice(0, 2000);
       if (!url) throw new AssistantError("message_empty", "Paste a link");
-      const a = await importLink(sbFn(), deps, u, url);
+      const a = await importLink(sbFn(), deps, u, url, req.body?.reuse === true ? { reuse: true } : {});
       const row = await sbFn().from("studio_assets").select("id,kind,name,bytes,status,probe,created_at").eq("id", a.asset_id).eq("user_id", u).maybeSingle();
       if (row.error) throw row.error;
       const assets = await withPosterUrls(sbFn(), [row.data]);

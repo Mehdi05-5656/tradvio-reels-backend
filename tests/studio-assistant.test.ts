@@ -5,7 +5,7 @@ import { writeFile } from "node:fs/promises";
 import { accountAccess } from "../src/account-access.js";
 import { COSTS, PLANS } from "../src/studio.js";
 import { buildSystemPrompt, PRESET_CHARACTERS } from "../src/studio-knowledge.js";
-import { checkChatRate, CHAT_MAX_TOKENS, CUT_OFF_REPLY, storyStep, chatParams, mergeMessages, pricePlan, runTurn, startRun, advanceRun, importLink, linkPlatform, findMediaUrl, registerAssistant, startAssistantLoop, TOOLS, AssistantError, expectedOutput, readAnthropicStream, compactIfNeeded, needsCompaction, hydrateChoices, titleIfNeeded, COMPACT_AFTER, KEEP_RAW, MEMORY_LIMIT, type Conversation, type TurnEvent } from "../src/studio-assistant.js";
+import { checkChatRate, CHAT_MAX_TOKENS, CUT_OFF_REPLY, storyStep, chatParams, mergeMessages, pricePlan, runTurn, startRun, advanceRun, importLink, linkPlatform, linkVideoKey, findMediaUrl, registerAssistant, startAssistantLoop, TOOLS, AssistantError, expectedOutput, readAnthropicStream, compactIfNeeded, needsCompaction, hydrateChoices, titleIfNeeded, COMPACT_AFTER, KEEP_RAW, MEMORY_LIMIT, type Conversation, type TurnEvent } from "../src/studio-assistant.js";
 import { validateParams } from "../src/studio-instruments.js";
 import { rankCharacters, characterIdsOf } from "../src/studio-character-library.js";
 import { templateFromPlan, instantiate, createAutomation, runAutomation, registerAutomations, applyAnswers, isEachRun, cleanGiven, settlePeople } from "../src/studio-automations.js";
@@ -41,6 +41,7 @@ function fakeSb(tables: Record<string, any[]>, rpc: (name: string, args: any) =>
         or(expr: string) { const from = expr.match(/schedule_at\.gte\.([^,]+),/)?.[1]; if (from) filters.push((r) => (r.schedule_at ? r.schedule_at >= from : r.created_at >= from)); return q; },
         in(k: string, v: any[]) { filters.push((r) => v.includes(r[k])); return q; },
         ilike(k: string, pat: string) { const re = new RegExp(`^${pat.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".")}$`, "i"); filters.push((r) => re.test(String(r[k] ?? ""))); return q; },
+        like(k: string, pat: string) { const [col, field] = k.split("->>"), want = pat.replace(/\\(.)/g, "$1").replace(/^%|%$/g, ""); filters.push((r) => String((field ? r[col]?.[field] : r[col]) ?? "").includes(want)); return q; },
         maybeSingle() { maybe = true; return q; }, single() { single = true; return q; },
         insert(v: any) { pending = { table, op: "insert", v }; rows = () => (Array.isArray(v) ? v : [v]); return q; },
         update(v: any) { pending = { table, op: "update", v }; return q; },
@@ -1266,4 +1267,23 @@ test("linking accounts opens Publish on its accounts list (only while posting is
   const p = buildSystemPrompt({ tools: ctxFor(null).tools, costs: COSTS, plans: PLANS, env: ENV, styles: STYLES, today: "2026-12-07", user: { plan: "starter", status: "active", balance: 300, parallel_jobs: 1, assets: [], recent_jobs: [] } });
   assert.doesNotMatch(p, /clone8\.io\/apply|invite-only, by application/);
   assert.match(p, /managed service is paused[^.]*never offer it/);
+});
+
+test("a link pasted again hands back the copy already read (its characters are paid for), only when asked", async () => {
+  const same = ["https://www.tiktok.com/@cat/video/7301000001", "https://www.tiktok.com/@cat/video/7301000001?is_from_webapp=1&sender_device=pc"];
+  assert.equal(linkVideoKey(same[0]), linkVideoKey(same[1])); assert.equal(linkVideoKey("https://www.instagram.com/reel/C1x_a-b/?igsh=z"), linkVideoKey("https://instagram.com/cat/p/C1x_a-b/"));
+  assert.equal(linkVideoKey("https://youtu.be/dQw4w9WgXcQ"), linkVideoKey("https://www.youtube.com/watch?v=dQw4w9WgXcQ")); assert.equal(linkVideoKey("https://www.tiktok.com/@cat"), null); assert.equal(linkVideoKey("https://evil.example/video/7301000001"), null);
+  const tables = baseTables(), sb = fakeSb(tables, rpcs(tables)); let asked = 0;
+  const { fetchFn } = fakeClaude([], () => { asked++; return { title: "cat", download_url: "https://cdn.example/dl.mp4" }; });
+  const first = await importLink(sb, deps(fetchFn), ANN, same[0], { reuse: true }); assert.equal(asked, 1);
+  const notRead = await importLink(sb, deps(fetchFn), ANN, same[1], { reuse: true });
+  assert.notEqual(notRead.asset_id, first.asset_id, "a copy nothing was made from is not handed back");
+  tables.studio_assets.find((r) => r.id === first.asset_id).probe.animecopy = { v: 1, characters: [] };
+  const n = tables.studio_assets.length, before = asked;
+  const again = await importLink(sb, deps(fetchFn), ANN, same[1], { reuse: true });
+  assert.equal(again.asset_id, first.asset_id); assert.equal(again.seconds, 7.5); assert.equal(tables.studio_assets.length, n); assert.equal(asked, before, "nothing fetched, nothing stored");
+  assert.notEqual((await importLink(sb, deps(fetchFn), ANN, same[1])).asset_id, first.asset_id, "every other page brings it in as before");
+  assert.notEqual((await importLink(sb, deps(fetchFn), ANN, "https://www.tiktok.com/@cat/video/73010000019", { reuse: true })).asset_id, first.asset_id, "another video whose number contains this one's");
+  tables.studio_assets.find((r) => r.id === first.asset_id).user_id = "someone-else";
+  assert.notEqual((await importLink(sb, deps(fetchFn), ANN, same[0], { reuse: true })).asset_id, first.asset_id, "never another person's copy");
 });
