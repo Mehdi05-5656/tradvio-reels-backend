@@ -361,7 +361,7 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
   if (!got) throw new ShortsError("episode_failed", `The film did not come out right. Try again, or say a little more about what happens.`, 502, true);
   // a copied character's look is the copy's, whatever the writer wrote (the costume words go into every part)
   // (and a famous one in the person's own picture: its look is the picture's, Dec 21 2026)
-  for (const c of got.screenplay.cast) { const m = cast.find((x) => x.id === c.id && (x.copied || x.person || (x.own && x.fan))); if (m) c.look = m.describe; }
+  for (const c of got.screenplay.cast) { const m = cast.find((x) => x.id === c.id && (x.copied || (x.own && x.fan))); if (m) c.look = m.describe; }
   // and its label: one naming colours the copy does not have is renamed to the copy's own role, in every beat
   { const C = await import("./studio-anime-copy.js");
     for (const c of got.screenplay.cast) { const m = members.find((x) => x.id === c.id && (x as any).copied?.role); if (!m) continue;

@@ -14,6 +14,7 @@
 // A screenplay that names someone, or whose beats do not cover the film's length, is written again once.
 // The person's own script is kept as written (events, order, lines) and filled out with detail to the length.
 import type { Show } from "./studio-cartoon.js";
+import { dressedAs } from "./studio-anime-likeness.js";
 import { NOT_OURS, ShortsError } from "./studio-shorts.js";
 import { NOT_OURS_ANIME, screenAnimeText, type AnimeLanguage, type AnimeMode, type AnimeShape } from "./studio-anime.js";
 import { FAN_EXTRA, canonText } from "./studio-anime-fan.js";
@@ -42,7 +43,7 @@ export type ScreenplayTone = "action" | "drama";
 /** places: each place the film is in, drawable on its own (beats name one by id); cast flies: can fly or hover by their
  *  own power (false: they leap, fall and land). Both absent on screenplays written before Dec 21 2026. */
 export type ScreenplayPlace = { id: string; look: string };
-export type Screenplay = { v: 1; premise: string; cast: Array<{ id: string; label: string; look: string; flies?: boolean; /** how they sound, the same in every part (a film with words; Dec 21 2026) */ voice?: string }>; world: string; art: string; sound: string; beats: ScreenplayBeat[]; tone?: ScreenplayTone; places?: ScreenplayPlace[] };
+export type Screenplay = { v: 1; premise: string; cast: Array<{ id: string; label: string; look: string; flies?: boolean; /** a real person: these words are their likeness, given whole */ person?: true; /** how they sound, the same in every part (a film with words; Dec 21 2026) */ voice?: string }>; world: string; art: string; sound: string; beats: ScreenplayBeat[]; tone?: ScreenplayTone; places?: ScreenplayPlace[] };
 /** How many places a film of `seconds` may use: about one per 25 s, at least 2 (owner, Dec 20 2026). */
 export const maxPlaces = (seconds: number) => Math.max(2, Math.ceil(seconds / 25));
 
@@ -163,7 +164,7 @@ export function screenplayAsk(o: { cast: ScreenplayCastIn[]; series?: string | n
     ? `- id ${c.id}: a FAMOUS character (for you only, never written anywhere: ${c.fan}) in the person's OWN picture. THEIR LOOK IS THE PICTURE'S, not their usual costume (write it as their \`look\` and name their \`label\` by it): ${c.describe}. What they can do, by how it looks (write only the looks, never these names): ${canonText(c.canon)}`
     : c.fan
     ? `- id ${c.id}: a FAMOUS character (for you only, never written anywhere: ${c.fan}). Give them a one-line plain look. What they can do, by how it looks (write only the looks, never these names): ${canonText(c.canon)}`
-    : `- id ${c.id}: an ORIGINAL character (their name, for you only, never written: ${c.name}). Their look: ${c.describe}.${c.personality ? ` How they act: ${c.personality}.` : ""}${c.person ? ` They are drawn from a REAL PERSON's photo, and the person wants to know them on sight: write this look as their \`look\`, word for word in substance (add no garment, colour or mark, change none), open the film on ${o.cast.filter((x) => x.person).length > 1 ? "ALL of the real people TOGETHER: beat 1 is one shot that names each of them by label, side by side or face to face from the waist up, every face large, clear and lit" : "them with their face clearly in view"}, and come back to their face in close-up at every turn of the story.` : ""}`);
+    : `- id ${c.id}: an ORIGINAL character (their name, for you only, never written: ${c.name}). Their look: ${c.describe}.${c.personality ? ` How they act: ${c.personality}.` : ""}${c.person ? ` This is a REAL PERSON, and whoever ordered the film wants to know them on sight. Their \`look\` is filled in from these words by us: answer it with "AS DESCRIBED", or, ONLY when the person asked for other clothes or the story they asked for needs them, with "WEARS: " and every garment from neck to shoes with its colour (the same in a beat's \`looks\`). Never describe their face, hair, skin or build anywhere else, and never against these words. Within the first three beats their face is seen large, clear and lit${o.cast.filter((x) => x.person).length > 1 ? " (each of the real people)" : ""}, and come back to their face in close-up at every turn of the story.` : ""}`);
   return [o.series ? `The world of the show: ${o.series}` : null,
     o.look && !o.reference ? screenplayLook(o.look) : null,
     who.length ? `The characters (use exactly these ids):\n${who.join("\n")}${o.only ? `\nThe person chose ${who.length === 1 ? "this character" : `these ${who.length} characters`} for the film: they are its ONLY characters${who.length > 1 ? ", and every one of them appears" : ""}. Add no other character (no extras) unless what the person wants asks for one (a crowd, a stranger, a villain they describe).` : ""}` : "No characters are given: invent the ones the film needs as extras (x1, x2...), each with full design notes.",
@@ -256,10 +257,11 @@ export function screenplayFrom(out: any, o: { seconds: number; mode: AnimeMode; 
     const label = words(c?.label, L.label_max).replace(/[.]+$/, "");
     // a famous character's note is one short line (a detailed canon design is refused; Dec 20 2026)
     // (the person's own picture of one is its look, in full: Dec 21 2026)
-    const look = member?.fan && !member.own && !member.copied ? sentences(String(c?.look ?? "").split(/\n/)[0], L.fan_look_max) : sentences(c?.look, L.look_max);
+    // (a real person: the words they are drawn from, whole; only their clothes may change with the story)
+    const look = member?.person ? dressedAs(member.describe, /^\s*wears\s*:/i.test(String(c?.look)) ? String(c.look) : "") : member?.fan && !member.own && !member.copied ? sentences(String(c?.look ?? "").split(/\n/)[0], L.fan_look_max) : sentences(c?.look, L.look_max);
     if (!label || !look) { faults.push(`the cast entry ${id} has no label or look`); continue; }
     const voice = o.mode !== "action" ? words(c?.voice, 160).replace(/[.]+$/, "") : "";
-    cast.push({ id, label, look, ...(typeof c?.flies === "boolean" ? { flies: c.flies } : {}), ...(voice ? { voice } : {}) });
+    cast.push({ id, label, look, ...(member?.person ? { person: true as const } : {}), ...(typeof c?.flies === "boolean" ? { flies: c.flies } : {}), ...(voice ? { voice } : {}) });
   }
   if (new Set(cast.map((c) => c.label.toLowerCase())).size < cast.length) faults.push("two characters share a label");
   const ids = new Set(cast.map((c) => c.id));
@@ -270,7 +272,7 @@ export function screenplayFrom(out: any, o: { seconds: number; mode: AnimeMode; 
       return { who, text, ...(ja && words(b.line.text_ja, L.line_max) ? { text_ja: words(b.line.text_ja, L.line_max) } : {}), ...(words(b.line.how, 60) ? { how: words(b.line.how, 60).replace(/[[\]]/g, "") } : {}) };
     })() : undefined;
     return { from: r1(Number(b?.from) || 0), to: r1(Number(b?.to) || 0), camera: words(b?.camera, L.camera_max), what: sentences(b?.what, L.what_max), sound: words(b?.sound, L.sound_max), hit: b?.hit === true, ...(line ? { line } : {}), ...(words(b?.after, 300) ? { after: words(b?.after, 300) } : {}), ...(sentences(b?.soft, L.what_max) ? { soft: sentences(b?.soft, L.what_max) } : {}),
-      ...((() => { const ls = (Array.isArray(b?.looks) ? b.looks : []).map((x: any) => ({ who: words(x?.who, 40), look: sentences(x?.look, L.look_max) })).filter((x: any) => x.who && x.look && (given.has(x.who) || cast.some((c) => c.id === x.who))); return ls.length ? { looks: ls } : {}; })()),
+      ...((() => { const ls = (Array.isArray(b?.looks) ? b.looks : []).map((x: any) => ({ who: words(x?.who, 40), look: given.get(x?.who)?.person ? dressedAs(given.get(x.who)!.describe, /^\s*wears\s*:/i.test(String(x?.look)) ? String(x.look) : "") : sentences(x?.look, L.look_max) })).filter((x: any) => x.who && x.look && (given.has(x.who) || cast.some((c) => c.id === x.who))); return ls.length ? { looks: ls } : {}; })()),
       ...(words(b?.place, 40) ? { place: words(b.place, 40) } : {}), ...(Array.isArray(b?.air) ? { air: [...new Set<string>(b.air.map((x: any) => words(x, 40)).filter((x: string) => ids.has(x)))] } : {}) };
   }).filter((b: ScreenplayBeat) => b.what).sort((a: ScreenplayBeat, b: ScreenplayBeat) => a.from - b.from);
   faults.push(...beatTimingFaults(beats, o.seconds));
@@ -308,13 +310,11 @@ export function screenplayCraftFaults(sp: Screenplay, seconds: number, given: Sc
     const missing = want.filter((k) => !new RegExp(`\\b${k === "gray" ? "gr[ae]y" : k === "grey" ? "gr[ae]y" : k}`, "i").test(text));
     if (missing.length) late.push(`${c.label}'s look leaves out ${missing.join(" and ")}: the person describes them as "${words(g.describe, 120)}"; keep those colours so they are recognisable`);
   }
-  // REAL PEOPLE (Dec 23 2026, the owner's two streamers): the engine is given one picture, the first shot, painted from the
-  // sheets of whoever is in it. One film opened on one of the two; the other was made from words and came out clearly
-  // lighter-skinned and younger than his drawing. The film before it opened on both, and both were right.
-  const real = sp.cast.filter((c) => given.some((g) => g.person && g.id === c.id)), b1 = sp.beats[0];
-  if (b1 && real.length > 1 && real.length <= 4) {
-    const seen = `${b1.what} ${b1.camera}`.toLowerCase(), gone = real.filter((c) => !seen.includes(c.label.toLowerCase()));
-    if (gone.length) late.push(`beat 1 leaves out ${gone.map((c) => c.label).join(" and ")}: open on all the real people together, each named by label, faces large and clear (a viewer must know every one of them from the first shot)`);
+  // REAL PEOPLE: a viewer must know every one of them early (each named in the first three beats)
+  const real = sp.cast.filter((c) => given.some((g) => g.person && g.id === c.id));
+  if (real.length && real.length <= 4) {
+    const seen = sp.beats.slice(0, 3).map((b) => `${b.what} ${b.camera}`).join(" ").toLowerCase(), gone = real.filter((c) => !seen.includes(c.label.toLowerCase()));
+    if (gone.length) late.push(`the first three beats leave out ${gone.map((c) => c.label).join(" and ")}: show each real person there, named by label, their face large and clear`);
   }
   // PLACES: known ids, how many, how often it changes
   if (sp.places?.length) {

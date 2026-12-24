@@ -55,7 +55,7 @@ test("a stopped film says why, whose doing it was, and that the credits came bac
   assert.match(named.text, /refused the part at 10-20 s four times[\s\S]*That is Kling's rule, not a fault in your film\. Your 478 credits are back in your balance\./);
   assert.deepEqual([named.from, named.to, named.credits], [10, 20, 478]);
   const scene = filmWhy({ code: "anime_engine_refused", detail: null, credits: 258, refunded: true, named: [] });
-  assert.equal(scene.title, "Kling refused part of this film"); assert.match(scene.text, /Kling, the video engine, refused it four times\. We rewrote the part after each refusal[\s\S]*Your 258 credits are back/);
+  assert.equal(scene.title, "Kling refused part of this film"); assert.match(scene.text, /Kling, the video engine, refused it every time we tried\. We rewrote the part after each refusal[\s\S]*Your 258 credits are back/);
   assert.match(filmWhy({ code: "anime_engine_busy", credits: 100, refunded: true, named: [] }).text, /overloaded[\s\S]*Your 100 credits are back/);
   const ours = filmWhy({ code: "upload", credits: 100, refunded: true, named: [] });
   assert.equal(ours.kind, "ours"); assert.match(ours.text, /on our side[\s\S]*we have been told/);

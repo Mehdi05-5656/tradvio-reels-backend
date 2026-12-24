@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { peopleOpen, watermarkedCredits, watermarkedFloor } from "../src/studio-anime-people.js";
-import { bestDrawing, forgetPhotos, photoDrawPrompt, photoNotes, photoPrices, photoUsd, quotePhotoCharacter, readPhoto } from "../src/studio-anime-photo.js";
+import { bestDrawing, forgetPhotos, photoNotes, photoPrices, photoUsd, quotePhotoCharacter, readPhoto } from "../src/studio-anime-photo.js";
 import { addOwnVoice, dropOwnVoice, forgetOwnVoices, measureVoice, voiceNotes } from "../src/studio-anime-own-voice.js";
 import { addDrawnMember, forgetBibleColumn, quoteCast, readShow, runCastJob, viewShow } from "../src/studio-cartoon.js";
 import { forgetEpisodes, writeEpisode } from "../src/studio-anime-episode.js";
@@ -31,12 +31,16 @@ function db(t: Record<string, any[]>) {
 }
 const asset = (o: any = {}) => ({ id: PIC, user_id: "u1", kind: "image", status: "ready", object_key: "u1/me.jpg", bytes: 1000, name: "me.jpg", probe: { width: 900 }, ...o });
 const READ = { ok: true, reason: "", photo: true, people: 1, main: "", face: "clear", filter: false, legs: false, covered: true, looks: "a man in his twenties, light skin, dark wavy hair under a black cap worn backwards, stubble, olive sweatshirt with long sleeves" };
-const GOOD = { one_figure: true, full_body: true, clean: true, dressed: true, blank: true, same_face: true, same_skin: true, same_beard: true, same_hair: true, same_clothes: true, fault: "", looks: "a man in his twenties, dark wavy hair, black cap backwards, olive sweatshirt, dark trousers, grey shoes" };
+const GOOD = { one_figure: true, clean: true, dressed: true, blank: true, fault: "" };
+const MAN = { ok: true, reason: "", build: "broad", who: "man", age: "about 24", body: "thick neck, wide shoulders", face: "oval, straight jaw", skin: "fair", hair: "dark brown, wavy, short, up off the forehead, no fringe", brows: "dark, straight", eyes: "brown, almond", nose: "straight", mouth: "full", beard: "clean-shaven with a faint shadow", headwear: "black baseball cap worn back to front, the brim behind his neck, small white logo", glasses: "", marks: "", clothes: "olive sweatshirt, crew neck, long sleeves, a small microphone on the collar", first: "a broad young man in a backwards cap", never: "never thin, never a fringe" };
+/** the photos are read as a design (three answers that differ by a word), then each drawing is looked at */
+const LOOKS = "A grown anime man, about 24, big-framed: thick neck. Wears: olive sweatshirt. Below the waist: dark trousers.";
+const reads = (n = 3) => Array.from({ length: n }, (_v, i) => ({ ...MAN, nose: ["straight", "long", "wide"][i] }));
 /** Claude (reads and checks, in order) and the drawing engine */
-function engines(answers: any[], o: { nsfw?: (prompt: string) => boolean } = {}) {
+function engines(answers: any[], o: { nsfw?: (prompt: string) => boolean; designs?: any[] } = {}) {
   const asks: any[] = [], draws: any[] = [];
   const fetch: any = async (url: string, init: any = {}) => { const u = String(url);
-    if (u.includes("api.anthropic.com")) { const b = JSON.parse(init.body); asks.push(b); const a = answers.length > 1 ? answers.shift() : answers[0]; return new Response(JSON.stringify({ model: b.model, content: [{ type: "text", text: JSON.stringify(a) }], usage: {} }), { status: 200 }); }
+    if (u.includes("api.anthropic.com")) { const b = JSON.parse(init.body); asks.push(b); const design = /are the character designer|Two character designers/.test(b.system); if (design && o.designs !== undefined && !o.designs.length) return new Response("{}", { status: 400 }); const a = design ? (o.designs && o.designs.length > 1 ? o.designs.shift() : o.designs?.[0] ?? MAN) : answers.length > 1 ? answers.shift() : answers[0]; return new Response(JSON.stringify({ model: b.model, content: [{ type: "text", text: JSON.stringify(a) }], usage: {} }), { status: 200 }); }
     if (init.method === "POST" && u.includes("queue.fal.run")) { const b = JSON.parse(init.body), n = draws.push(b) - 1; return new Response(JSON.stringify({ request_id: `r${n}`, status_url: `https://queue.fal.run/x/requests/r${n}/status`, response_url: `https://queue.fal.run/x/requests/r${n}` }), { status: 200 }); }
     if (u.endsWith("/status")) return new Response(JSON.stringify({ status: "COMPLETED" }), { status: 200 });
     const m = /requests\/r(\d+)$/.exec(u); if (m) return o.nsfw?.(draws[Number(m[1])].prompt) ? new Response(JSON.stringify({ detail: "content policy" }), { status: 422 }) : new Response(JSON.stringify({ images: [{ url: `https://cdn/d${m[1]}.jpg` }] }), { status: 200 });
@@ -80,7 +84,7 @@ test("a photo is read once: what will not work is said, never blocks; a child, n
 
 test("the price of a photo character: per look, at the 50% floor; the tick, a name and a look are needed; a show is drawn in its own look", async () => {
   forgetBibleColumn(); forgetPhotos();
-  assert.deepEqual(photoPrices(FLOOR), [1, 2, 3].map((n) => creditsForCost(photoUsd(n), FLOOR))); assert.ok(photoPrices(FLOOR)[0] * FLOOR >= photoUsd(1) * 2 - 0.02);
+  assert.deepEqual(photoPrices(FLOOR), [1, 2, 3].map(() => creditsForCost(photoUsd(), FLOOR)), "one price, three drawings, whichever way"); assert.ok(photoPrices(FLOOR)[0] * FLOOR >= photoUsd() * 2 - 0.02);
   const { sb } = db({ studio_shows: [oneoff()], studio_assets: [asset()] }), e = engines([READ]), o = { admin: false, env: OPEN as any, deps: deps(e.fetch) as any };
   const raw = (x: any = {}) => ({ studio: "anime", show_id: SHOW, name: "Mark", photo: { asset_id: PIC, looks: ["sakuga", "hero"], consent: true, ...x } });
   await assert.rejects(quoteCast(sb, "u1", raw({ consent: false }), PLANS, o), /Tick that this is you/); await assert.rejects(quoteCast(sb, "u1", raw({ looks: [] }), PLANS, o), /at least one look/); await assert.rejects(quoteCast(sb, "u1", raw({ looks: ["sakuga", "hero", "ronin", "dark"] }), PLANS, o), /up to 3 looks/); await assert.rejects(quoteCast(sb, "u1", raw({ looks: ["nope"] }), PLANS, o), /not one of ours/);
@@ -90,46 +94,67 @@ test("the price of a photo character: per look, at the 50% floor; the tick, a na
   const s: any = await quotePhotoCharacter(own.sb, "u1", raw({ looks: ["hero"] }), PLANS, o); assert.deepEqual([s.credits, s.options.cartoon_cast.photo.looks[0].id, s.options.cartoon_cast.photo.looks[0].ref_key], [photoPrices(FLOOR)[0], "own", "u1/ref.png"]);
 });
 
-test("the drawing is asked for dressed, blank and whole; the better of two is kept, and one that is not dressed is never shown", () => {
-  const p = photoDrawPrompt("Character sheet in X.", { ...READ, people: 1 } as any); assert.match(p, /plain long trousers down to the ankles[^\n]*Never bare legs/); assert.match(p, /blank cloth/); assert.match(p, /sleeve length/); assert.doesNotMatch(p, /LAST/);
-  assert.match(photoDrawPrompt("s", READ as any, { views: 2 }), /Images 1 to 3 are the SAME person[^\n]*Still draw ONE figure/); assert.doesNotMatch(p, /SAME person/);
-  assert.match(photoDrawPrompt("s", { ...READ, covered: false } as any), /plain crew-neck T-shirt[\s\S]*Never bare legs/); assert.match(photoDrawPrompt("s", READ as any, { styleRef: true, fix: "the legs are bare" }), /LAST image shows that drawing style[\s\S]*THE LAST DRAWING WAS WRONG: the legs are bare/);
-  const d = (key: string, ...wrong: string[]) => ({ key, wrong, fault: "", looks: "" });
-  assert.equal(bestDrawing([d("a", "same_hair"), d("b")])!.key, "b"); assert.equal(bestDrawing([d("a", "same_hair"), d("b", "dressed")])!.key, "a"); assert.equal(bestDrawing([d("a", "dressed"), d("b", "clean")]), null); assert.equal(bestDrawing([]), null);
+test("the better of two drawings is kept, and one that is not a dressed, single, clean person is never shown", () => {
+  const d = (key: string, ...wrong: string[]) => ({ key, wrong, fault: "" });
+  assert.equal(bestDrawing([d("a", "blank"), d("b")])!.key, "b"); assert.equal(bestDrawing([d("a", "blank"), d("b", "dressed")])!.key, "a"); assert.equal(bestDrawing([d("a", "dressed"), d("b", "clean")]), null); assert.equal(bestDrawing([]), null);
 });
 
 test("the job: a faulty look is drawn again with the fault named; the person taps one, it joins with its look; the rest stay to pick from until put away", async () => {
   forgetBibleColumn(); forgetPhotos();
   const x = db({ studio_shows: [oneoff()], studio_assets: [asset()], studio_jobs: [] }), e = engines([READ]), o = { admin: false, env: OPEN as any, deps: deps(e.fetch) as any };
   const q: any = await quoteCast(x.sb, "u1", { studio: "anime", show_id: SHOW, name: "Mark", photo: { asset_id: PIC, looks: ["sakuga", "hero"], consent: true } }, PLANS, o);
-  const run = engines([{ ...GOOD, dressed: false, fault: "The legs are bare: draw long trousers" }, { ...GOOD, dressed: false, fault: "The legs are bare: draw long trousers" }, GOOD]), k = hooks(), j = job(q);
-  assert.equal(await runCastJob(x.sb, deps(run.fetch) as any, j, k.h), "done", JSON.stringify(k.fails)); assert.equal(run.draws.length, 4); assert.match(run.draws[2].prompt, /THE LAST DRAWING WAS WRONG: The legs are bare/); assert.equal(run.draws[0].aspect_ratio, "2:3");
+  const run = engines([{ ...GOOD, one_figure: false, fault: "There are two heads: draw one person" }, { ...GOOD, one_figure: false, fault: "There are two heads: draw one person" }, GOOD]), k = hooks(), j = job(q);
+  assert.equal(await runCastJob(x.sb, deps(run.fetch) as any, j, k.h), "done", JSON.stringify(k.fails)); assert.equal(run.draws.length, 4); assert.match(run.draws[2].prompt, /THE LAST DRAWING WAS WRONG: There are two heads/); assert.deepEqual(run.draws[0].image_size, { width: 1152, height: 1536 });
   const done = x.rpc.find(([n]) => n === "studio_complete")![1]; assert.equal(done.p_credits_charged, q.credits); assert.deepEqual(done.p_outputs.map((y: any) => [y.photo_look.id, y.key]), [["sakuga", `u1/${JOB}/photo/sakuga-2.jpg`], ["hero", `u1/${JOB}/photo/hero-2.jpg`]]);
   assert.equal(x.t.studio_shows[0].cast.length, 0, "several looks wait for the tap");
   const finished = { ...j, status: "done", outputs: done.p_outputs.map((y: any) => ({ ...y, asset_id: "99999999-9999-4999-8999-99999999999" + y.index })) }; x.t.studio_jobs.push(structuredClone(finished));
   const show = await readShow(x.sb, "u1", SHOW, "anime"), wait = await waitingPhotos(x.sb, "u1", show); assert.deepEqual(wait.map((w) => [w.job_id, w.name, w.looks.length]), [[JOB, "Mark", 2]]);
   await assert.rejects(addDrawnMember(x.sb, "u1", show, finished, {}), /Tap the drawing/); await assert.rejects(addDrawnMember(x.sb, "u1", show, finished, { look: "ronin" }), /could not be found/);
-  const got = await addDrawnMember(x.sb, "u1", show, finished, { look: "hero" }), m = got.cast[0]; assert.deepEqual([m.photo, m.describe, m.drawn], [{ asset_id: PIC, look: "hero" }, GOOD.looks, true]);
+  const got = await addDrawnMember(x.sb, "u1", show, finished, { look: "hero" }), m = got.cast[0]; assert.deepEqual([m.photo!.asset_id, m.photo!.look, m.photo!.design!.build, m.drawn], [PIC, "hero", "broad", true]);
+  assert.match(m.describe, /^A grown anime man, about 24, big-framed and broad-shouldered/); assert.match(m.describe, /Below the waist: plain dark straight trousers/); assert.doesNotMatch(m.describe, /logo|microphone/, "what the clip put on them is not theirs"); assert.ok(run.draws[0].prompt.includes("up off the forehead, no fringe"), "drawn from the words the film gets, never from the photo"); assert.equal(run.draws[0].image_urls, undefined);
   assert.equal((await addDrawnMember(x.sb, "u1", got, finished, { look: "hero" })).cast.length, 1, "tapped twice: once"); assert.equal((await waitingPhotos(x.sb, "u1", got)).length, 0);
   await dismissPhoto(x.sb, "u1", SHOW, JOB); assert.equal((await waitingPhotos(x.sb, "u1", show)).length, 0);
 });
 
 test("the job: a look that never comes out dressed is left out and not charged; none at all fails with the credits back; a restart does not pay twice", async () => {
   const setup = async (looks: string[]) => { forgetBibleColumn(); forgetPhotos(); const x = db({ studio_shows: [oneoff()], studio_assets: [asset()], studio_jobs: [] }); const q: any = await quoteCast(x.sb, "u1", { studio: "anime", show_id: SHOW, name: "Mark", photo: { asset_id: PIC, looks, consent: true } }, PLANS, { admin: false, env: OPEN as any, deps: deps(engines([READ]).fetch) as any }); return { x, q }; };
-  { const { x, q } = await setup(["sakuga", "hero"]), run = engines([GOOD], { nsfw: (p) => /Western superhero/.test(p) }), k = hooks(); assert.equal(await runCastJob(x.sb, deps(run.fetch) as any, job(q), k.h), "done"); const c = x.rpc.find(([n]) => n === "studio_complete")![1]; assert.equal(c.p_outputs.length, 1); assert.equal(c.p_credits_charged, Math.ceil(q.credits * photoUsd(1) / photoUsd(2))); assert.ok(c.p_credits_charged < q.credits); }
-  { const { x, q } = await setup(["hero"]), run = engines([{ ...GOOD, dressed: false, fault: "bare legs" }]), k = hooks(); assert.equal(await runCastJob(x.sb, deps(run.fetch) as any, job(q), k.h), "failed:photo_not_drawn"); assert.deepEqual(k.fails, [["photo_not_drawn", false]]); assert.equal(run.draws.length, 2); assert.equal(x.rpc.length, 0); }
+  { const { x, q } = await setup(["sakuga", "hero"]), run = engines([GOOD], { nsfw: (p) => /Western superhero/.test(p) }), k = hooks(); assert.equal(await runCastJob(x.sb, deps(run.fetch) as any, job(q), k.h), "done"); const c = x.rpc.find(([n]) => n === "studio_complete")![1]; assert.deepEqual(c.p_outputs.map((y: any) => [y.photo_look?.id ?? null, y.pose === true]), [["sakuga", false], [null, true]], "the only one that came out joins at once, with its pose"); assert.equal(c.p_credits_charged, Math.ceil(q.credits * photoUsd(1) / photoUsd(2))); assert.ok(c.p_credits_charged < q.credits); }
+  { const { x, q } = await setup(["hero"]), run = engines([{ ...GOOD, dressed: false, fault: "bare chest" }], { designs: reads() }), k = hooks(); assert.equal(await runCastJob(x.sb, deps(run.fetch) as any, job(q), k.h), "failed:photo_not_drawn"); assert.deepEqual(k.fails, [["photo_not_drawn", false]]); assert.equal(run.draws.length, 6, "three readings, each drawn twice"); assert.equal(x.rpc.length, 0); }
   { const { x, q } = await setup(["hero"]), run = engines([GOOD], { nsfw: () => true }), k = hooks(); assert.equal(await runCastJob(x.sb, deps(run.fetch) as any, job(q), k.h), "failed:photo_engine_refused"); }
-  { const { x, q } = await setup(["sakuga", "hero"]), run = engines([GOOD]), k = hooks(), had = (l: string) => ({ draws: [{ key: `k-${l}`, wrong: [], fault: "", looks: "l" }] }); assert.equal(await runCastJob(x.sb, deps(run.fetch) as any, job(q, { progress: { photo: { sakuga: had("s"), hero: had("h") } } }), k.h), "done"); assert.equal(run.draws.length, 0); }
+  { const { x, q } = await setup(["sakuga", "hero"]), run = engines([GOOD]), k = hooks(), had = (l: string) => ({ draws: [{ key: `k-${l}`, wrong: [], fault: "" }] }); assert.equal(await runCastJob(x.sb, deps(run.fetch) as any, job(q, { progress: { designs: [MAN], photo: { sakuga: had("s"), hero: had("h") } } }), k.h), "done"); assert.equal(run.draws.length, 0); }
+});
+
+test("one look: three readings are drawn to pick from; none right: more photos and a note, once without a charge, and the old drawings go; a character in the cast is put right in its own place", async () => {
+  forgetBibleColumn(); forgetPhotos(); const PIC2 = "22222222-2222-4222-8222-222222222222", JOB2 = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+  const x = db({ studio_shows: [oneoff()], studio_assets: [asset(), asset({ id: PIC2, object_key: "u1/two.jpg" })], studio_jobs: [] }), o = { admin: false, env: OPEN as any, deps: deps(engines([READ]).fetch) as any };
+  const ask = (photo: any) => quoteCast(x.sb, "u1", { studio: "anime", show_id: SHOW, name: "Mark", photo: { looks: ["hero"], consent: true, ...photo } }, PLANS, o) as Promise<any>;
+  const q = await ask({ asset_id: PIC }); assert.match(q.summary, /three ways to pick from/);
+  const run = engines([GOOD], { designs: reads() }); assert.equal(await runCastJob(x.sb, deps(run.fetch) as any, job(q), hooks().h), "done"); assert.equal(run.draws.length, 3); assert.equal(new Set(run.draws.map((d) => d.prompt)).size, 3);
+  const out = x.rpc.at(-1)![1].p_outputs; assert.deepEqual(out.map((y: any) => y.photo_look.id), ["hero", "hero:2", "hero:3"]); assert.equal(x.rpc.at(-1)![1].p_credits_charged, q.credits); assert.equal(x.t.studio_shows[0].cast.length, 0, "waits for the tap");
+  const with_ids = (list: any[]) => list.map((y) => ({ ...y, asset_id: "99999999-9999-4999-8999-99999999999" + y.index })); x.t.studio_jobs.push(structuredClone({ ...job(q), status: "done", outputs: with_ids(out) }));
+  const wait = await waitingPhotos(x.sb, "u1", await readShow(x.sb, "u1", SHOW, "anime")); assert.deepEqual([wait[0].looks.length, wait[0].photo_id, wait[0].free], [3, PIC, true]);
+  // none of the three
+  await assert.rejects(ask({ redo: JOB }), /Add a photo, or say what is not right/); await assert.rejects(ask({ redo: "99999999-9999-4999-8999-000000000000", more: [PIC2] }), /Only a character drawn from a photo/);
+  const r = await ask({ redo: JOB, more: [PIC2], note: "My face is rounder" }), p = r.options.cartoon_cast.photo; assert.deepEqual([p.key, p.more, p.note, p.redo.free, p.redo.job], ["u1/me.jpg", [{ asset_id: PIC2, key: "u1/two.jpg" }], "My face is rounder", true, JOB]); assert.match(r.summary, /no charge this time/);
+  const again = engines([GOOD], { designs: reads() }); assert.equal(await runCastJob(x.sb, deps(again.fetch) as any, job(r, { id: JOB2 }), hooks().h), "done"); assert.equal(x.rpc.at(-1)![1].p_credits_charged, 0, "the credits held go back");
+  const first = again.asks.find((a) => /are the character designer|Two character designers/.test(a.system))!; assert.equal(first.messages[0].content.filter((c: any) => c.type === "image").length, 2); assert.match(JSON.stringify(first.messages), /My face is rounder/); assert.match(JSON.stringify(first.messages), /does not look right yet/);
+  const j2 = { ...job(r, { id: JOB2 }), status: "done", outputs: with_ids(x.rpc.at(-1)![1].p_outputs) }; x.t.studio_jobs.push(structuredClone(j2));
+  const left = await waitingPhotos(x.sb, "u1", await readShow(x.sb, "u1", SHOW, "anime")); assert.deepEqual(left.map((w) => [w.job_id, w.free]), [[JOB2, false]], "the old drawings are put away; the next try is paid");
+  assert.equal((await ask({ redo: JOB2, note: "older" })).options.cartoon_cast.photo.redo.free, false);
+  // in the cast already
+  const got = await addDrawnMember(x.sb, "u1", await readShow(x.sb, "u1", SHOW, "anime"), j2, { look: "hero:2" }), m = got.cast[0]; assert.deepEqual([m.photo!.look, m.photo!.take, m.photo!.more], ["hero", "hero:2", [PIC2]]); assert.match(m.describe, /Nose: straight\./, "the words of the one tapped, not of the first");
+  const f = await ask({ redo: m.id, note: "no shadow on the chin" }), JOB3 = "ffffffff-ffff-4fff-8fff-ffffffffffff"; assert.equal(f.options.cartoon_cast.photo.redo.id, m.id); await runCastJob(x.sb, deps(engines([GOOD], { designs: reads() }).fetch) as any, job(f, { id: JOB3 }), hooks().h);
+  const back = await addDrawnMember(x.sb, "u1", got, { ...job(f, { id: JOB3 }), status: "done", outputs: with_ids(x.rpc.at(-1)![1].p_outputs) }, { look: "hero" }); assert.deepEqual([back.cast.length, back.cast[0].id, back.cast[0].job_id, back.cast[0].photo!.redone], [1, m.id, JOB3, 1]);
 });
 
 test("a one-off film with someone from a photo: made in the look they were drawn in and priced with it; their look kept word for word; the worker is told; a clip's look wins", async () => {
   forgetEpisodes(); forgetBibleColumn();
-  const m = { id: "m1", name: "Mark", describe: GOOD.looks, asset_id: PIC, drawn: true, added_at: "x", photo: { asset_id: PIC, look: "watercolor" }, own_voice: { key: "u1/v.mp3", sample_key: null, seconds: 12, describe: "a low warm young man's voice", sex: "male", notes: [], permission_at: "x", made_at: "x" } };
+  const m = { id: "m1", name: "Mark", describe: LOOKS, asset_id: PIC, drawn: true, added_at: "x", photo: { asset_id: PIC, look: "watercolor" }, own_voice: { key: "u1/v.mp3", sample_key: null, seconds: 12, describe: "a low warm young man's voice", sex: "male", notes: [], permission_at: "x", made_at: "x" } };
   const x = db({ studio_shows: [oneoff([m])], studio_assets: [asset()], studio_episodes: [], studio_jobs: [] }), calls: any[] = [];
   const sp = { title: "Roof", logline: "l", plot: { setup: "a", development: "b", turn: "c", payoff: "d" }, premise: "a young man on a roof", world: "a roof at dusk", cast: [{ id: "m1", label: "the man in the cap", look: "a man in a red coat" }], beats: Array.from({ length: 10 }, (_v, i) => ({ from: i * 3, to: i * 3 + 3, camera: "close-up", what: "the man in the cap looks up", sound: "wind", hit: false, line: i === 1 ? { who: "m1", text: "You came back.", how: "quiet" } : null })) };
   const fetch: any = async (_u: string, init: any) => { calls.push(JSON.parse(init.body)); return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(sp) } }], usage: { cost: 0.05 } }), { status: 200 }); };
   const ep: any = await writeEpisode(x.sb, { env: OPEN, fetch, log: () => undefined } as any, "u1", oneoff([m]), "starter", { kind: "short", aspect: "16:9", seconds: 30, note: "he waits on a roof", cast_ids: ["m1"] }, FLOOR);
-  assert.equal(ep.outline.look_id, "watercolor"); assert.match(ep.outline.screenplay.art, /painterly watercolor animation/); assert.equal(ep.credits_quoted, screenplayCredits("standard", 30, FLOOR, true)); assert.equal(ep.outline.screenplay.cast[0].look, GOOD.looks); assert.match(JSON.stringify(calls[0].messages), /drawn from a REAL PERSON's photo/);
+  assert.equal(ep.outline.look_id, "watercolor"); assert.match(ep.outline.screenplay.art, /painterly watercolor animation/); assert.equal(ep.credits_quoted, screenplayCredits("standard", 30, FLOOR, true)); assert.equal(ep.outline.screenplay.cast[0].look, LOOKS); assert.equal(ep.outline.screenplay.cast[0].person, true); assert.match(JSON.stringify(calls[0].messages), /This is a REAL PERSON/);
   const input: any = await filmInput(x.sb, "u1", oneoff([m]), ep); assert.equal(input.style_id, "watercolor"); assert.equal(input.style_ref_urls.length, 4); assert.equal(input.cast[0].person, true); assert.equal(input.cast[0].own_voice_key, "u1/v.mp3"); assert.equal(input.screenplay.cast[0].voice, "a low warm young man's voice");
   const silent: any = await filmInput(x.sb, "u1", oneoff([m]), { ...ep, mode: "action" }); assert.equal(silent.cast[0].own_voice_key, undefined, "a film without words has no voice to copy");
   const free: any = await filmInput(x.sb, "u1", oneoff([{ ...m, photo: null, own_voice: null }]), { ...ep, outline: { ...ep.outline, look_id: undefined } }); assert.equal(free.style_id, undefined); assert.equal(free.cast[0].person, undefined); assert.equal(free.screenplay.cast[0].voice, undefined);
@@ -167,12 +192,14 @@ test("a voice from one second of talking is said over until there is enough to c
   assert.ok(OWN_VOICE_LIMITS.least_s <= TOON_LIMITS.voice_least_s * 0.55);
 });
 
-test("two real people: the writer is told to open on both, and a first beat without one of them is sent back once", async () => {
-  const { screenplayAsk, screenplayCraftFaults } = await import("../src/studio-anime-screenplay.js");
+test("real people: their words are ours, only their clothes may change; each is seen in the first three beats, or it is sent back", async () => {
+  const { screenplayAsk, screenplayCraftFaults } = await import("../src/studio-anime-screenplay.js"), { dressedAs } = await import("../src/studio-anime-likeness.js");
   const person = (id: string, name: string) => ({ id, name, describe: "a man in a beanie", person: true }) as any, two = [person("a", "Ana"), person("b", "Ben")];
-  assert.match(screenplayAsk({ cast: two, seconds: 30, note: "a fight" }), /ALL of the real people TOGETHER/); assert.doesNotMatch(screenplayAsk({ cast: [two[0]], seconds: 30, note: "a fight" }), /TOGETHER: beat 1/);
-  const sp: any = (what: string) => ({ cast: [{ id: "a", label: "the man in the cream beanie", look: "x" }, { id: "b", label: "the man in the blue beanie", look: "x" }], beats: [{ from: 0, to: 3, camera: "close-up", what }, { from: 3, to: 6, camera: "wide", what: "The man in the blue beanie turns." }] });
-  assert.match(screenplayCraftFaults(sp("The man in the cream beanie sits alone."), 6, two).join(), /beat 1 leaves out the man in the blue beanie/);
-  assert.deepEqual(screenplayCraftFaults(sp("The man in the cream beanie faces the man in the blue beanie."), 6, two), []);
-  assert.deepEqual(screenplayCraftFaults(sp("The man in the cream beanie sits alone."), 6, two.map((x) => ({ ...x, person: false }))), [], "drawn characters: as before");
+  assert.match(screenplayAsk({ cast: two, seconds: 30, note: "a fight" }), /AS DESCRIBED[\s\S]*WEARS: [\s\S]*\(each of the real people\)/); assert.doesNotMatch(screenplayAsk({ cast: [two[0]], seconds: 30, note: "a fight" }), /each of the real people/);
+  const sp: any = (...what: string[]) => ({ cast: [{ id: "a", label: "the man in the cream beanie", look: "x" }, { id: "b", label: "the man in the blue beanie", look: "x" }], beats: what.map((w, i) => ({ from: i * 2, to: i * 2 + 2, camera: "close-up", what: w })) });
+  const late = ["The man in the cream beanie sits alone.", "He looks up.", "The door opens.", "The man in the blue beanie walks in."];
+  assert.match(screenplayCraftFaults(sp(...late), 8, two).join(), /first three beats leave out the man in the blue beanie/);
+  assert.doesNotMatch(screenplayCraftFaults(sp(late[0], late[3], late[1], late[2]), 8, two).join(), /leave out/);
+  assert.doesNotMatch(screenplayCraftFaults(sp(...late), 8, two.map((x) => ({ ...x, person: false }))).join(), /leave out/, "drawn characters: as before");
+  assert.equal(dressedAs(LOOKS, "WEARS: black steel armour, black boots."), "A grown anime man, about 24, big-framed: thick neck. Wears: black steel armour, black boots."); assert.equal(dressedAs(LOOKS, ""), LOOKS);
 });

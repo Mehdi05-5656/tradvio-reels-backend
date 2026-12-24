@@ -58,7 +58,7 @@ export type CastMember = { id: string; name: string; /** the character alone, in
   /** SEKAI's lobby: the character full body in its own pose on a dark stage (studio-outputs; studio-anime-pose.ts) */ pose_key?: string | null;
   /** someone else's character the person named (SEKAI, studio-anime-fan.ts): its usual name */ fan?: string | null;
   /** that character's own moves and forms, from its article (studio-anime-fan.ts canonCard) */ canon?: import("./studio-anime-fan.js").CanonCard | null;
-  /** SEKAI: drawn from a photo of a real person, in this look (studio-anime-photo.ts) */ photo?: { asset_id: string; look: string | null } | null;
+  /** SEKAI: drawn from a photo of a real person, in this look (studio-anime-photo.ts) */ photo?: { asset_id: string; look: string | null; /** the person as a design (studio-anime-likeness.ts), and more photos of them */ design?: import("./studio-anime-likeness.js").Design; /** which of its drawings was tapped */ take?: string; more?: string[]; /** how often it was put right */ redone?: number } | null;
   /** SEKAI: the voice of a clip the person added (studio-anime-own-voice.ts) */ own_voice?: import("./studio-anime-own-voice.js").OwnVoice | null;
   /** how it acts: one trait shown by what it does, its running gag, maybe a catchphrase. Written for the whole cast at
    *  once so the characters are opposites (owner, Dec 11 2026, the story design), or the person's own words; absent
@@ -616,10 +616,12 @@ export async function addDrawnMember(sb: SupabaseClient, u: string, show: Show, 
   const c = job?.options?.cartoon_cast, photo = c?.photo ?? null, out = ((job?.outputs ?? []) as any[]).find((o) => o?.kind === "image" && (!photo || !d.look || o?.photo_look?.id === d.look)) ?? null;
   if (!c || c.show_id !== show.id || job.status !== "done" || !out?.key) throw new ShortsError("cast_drawing_unknown", "That drawing could not be found", 404);
   // (a photo drawn in several looks waits for the person's tap; a second look of it may join too)
-  if (photo && !d.look && (photo.looks ?? []).length > 1) throw new ShortsError("photo_pick", "Tap the drawing you want first.", 400);
-  if (show.cast.some((m) => m.job_id === job.id && (!photo || !d.look || m.photo?.look === d.look))) return show;
+  if (photo && !d.look && ((job.outputs ?? []) as any[]).filter((o) => o?.photo_look).length > 1) throw new ShortsError("photo_pick", "Tap the drawing you want first.", 400);
+  if (show.cast.some((m) => m.job_id === job.id && (!photo || !d.look || (m.photo?.take ?? m.photo?.look) === d.look))) return show;
   const fresh = !!c.copy?.fresh;
-  if (!fresh) room(show);
+  // (a photo character put right with more photos takes its own place back: same id, so its films and tags keep it)
+  const redo = photo?.redo?.id ? show.cast.find((m) => m.id === photo.redo.id) ?? null : null;
+  if (!fresh && !redo) room(show);
   let asset_id: string | null = out.asset_id && UUID.test(String(out.asset_id)) ? String(out.asset_id) : null;
   if (!asset_id) {
     const { promoteOutput } = await import("./studio-assistant.js");
@@ -628,13 +630,14 @@ export async function addDrawnMember(sb: SupabaseClient, u: string, show: Show, 
     await sb.from("studio_jobs").update({ outputs: outs }).eq("id", job.id).eq("user_id", u);
   }
   // the name may have been taken while it was being drawn: the drawing still joins, numbered
-  let name = String(c.name); for (let n = 2; show.cast.some((m) => m.name.toLowerCase() === name.toLowerCase()); n++) name = `${c.name} ${n}`.slice(0, CARTOON_LIMITS.member_name_max);
+  let name = redo ? redo.name : String(c.name); for (let n = 2; show.cast.some((m) => m !== redo && m.name.toLowerCase() === name.toLowerCase()); n++) name = `${c.name} ${n}`.slice(0, CARTOON_LIMITS.member_name_max);
   const pose = ((job?.outputs ?? []) as any[]).find((o) => o?.pose === true && o?.key)?.key ?? null;
   const canon = ((job?.outputs ?? []) as any[]).find((o) => o?.canon && typeof o.canon === "object")?.canon ?? null;
   // film-only characters beyond the newest few are let go (their films keep what they made)
   const older = fresh ? show.cast.filter(filmOnly).sort((a, b) => String(b.added_at ?? "").localeCompare(String(a.added_at ?? ""))).slice(FILM_ONLY_KEEP - 1).map((m) => m.id) : [];
   const kept = older.length ? show.cast.filter((m) => !older.includes(m.id)) : show.cast;
-  return writeCast(sb, show, [...kept, { id: randomUUID(), name, describe: String((photo && out.character) || c.describe), asset_id, drawn: true, job_id: job.id, ...(photo ? { photo: { asset_id: String(photo.asset_id), look: out.photo_look?.id ?? null } } : {}), added_at: new Date().toISOString(), ...(pose ? { pose_key: String(pose) } : {}), ...(c.copy?.asset_id ? { copied: { asset_id: String(c.copy.asset_id), index: Number(c.copy.index) || 0, role: String(c.copy.role ?? ""), ...(c.copy.alike ? { alike: true } : {}), ...(fresh ? { fresh: true } : {}) } } : {}), ...(c.fan ? { fan: String(c.fan) } : {}), ...(canon ? { canon } : {}) }]);
+  const member: CastMember = { ...(redo ? { ...redo, pose_key: undefined } : {}), id: redo?.id ?? randomUUID(), name, describe: String((photo && out.character) || c.describe), asset_id, drawn: true, job_id: job.id, ...(photo ? { photo: { asset_id: String(photo.asset_id), look: out.photo_look?.id ? String(out.photo_look.id).split(":")[0] : null, ...(out.photo_look?.id ? { take: String(out.photo_look.id) } : {}), ...(out.design ? { design: out.design } : {}), ...(photo.more?.length ? { more: photo.more.map((x: any) => String(x.asset_id)) } : {}), ...(redo ? { redone: (redo.photo?.redone ?? 0) + 1 } : {}) } } : {}), added_at: new Date().toISOString(), ...(pose ? { pose_key: String(pose) } : {}), ...(c.copy?.asset_id ? { copied: { asset_id: String(c.copy.asset_id), index: Number(c.copy.index) || 0, role: String(c.copy.role ?? ""), ...(c.copy.alike ? { alike: true } : {}), ...(fresh ? { fresh: true } : {}) } } : {}), ...(c.fan ? { fan: String(c.fan) } : {}), ...(canon ? { canon } : {}) };
+  return writeCast(sb, show, redo ? show.cast.map((m) => (m === redo ? member : m)) : [...kept, member]);
 }
 
 type Hooks = { renew: (p: Record<string, any>) => Promise<void>; fail: (code: string, retry: boolean, detail?: unknown) => Promise<string> };
@@ -650,7 +653,7 @@ export async function runCastJob(sb: SupabaseClient, deps: CastDeps, job: any, h
     // a photo drawn as an anime character (studio-anime-photo.ts): one look joins the cast with its pose; several wait
     // for the person to tap one (POST .../cast { job_id, look })
     if (c.photo) return await (await import("./studio-anime-photo.js")).runPhotoJob(sb, { ...deps, finish: async (outputs, charge) => {
-      const single = (c.photo.looks ?? []).length === 1;
+      const single = outputs.length === 1;
       if (single) { try { const { makePose, bookPose } = await import("./studio-anime-pose.js"), s = await sb.storage.from("studio-outputs").createSignedUrl(outputs[0].key, 3600);
         if (s.data?.signedUrl) { const made = await makePose(sb, { env, fetch: fx, sleep, now, ...((deps as any).trim ? { trim: (deps as any).trim } : {}) }, { sheetUrl: s.data.signedUrl, n: Number(c.pose_n) || 0, key: `${job.user_id}/${job.id}/${job.lease_token}/2`, request: p.pose_request ?? null, onRequest: async (pq) => { await h.renew({ pose_request: pq }); } });
           bookPose({ job_id: job.id, user_id: job.user_id, ref: `fal:${(job.progress?.pose_request ?? p.pose_request)?.request_id ?? ""}`, note: `SEKAI lobby pose: ${c.name}`, cutout: made.cutout });
