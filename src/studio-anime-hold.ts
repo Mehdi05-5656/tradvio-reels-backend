@@ -27,6 +27,8 @@ export const HOLD_REFUSALS: Record<string, { status: number; detail: string }> =
   hold_answered: { status: 409, detail: "This was answered already. The film is carrying on." },
   hold_no_more: { status: 409, detail: "Those are all the designs we can draw for this film. Use one of them, or stop the film." },
   hold_no_offer: { status: 409, detail: "We could not draw a design for this film. You can stop it and keep what is filmed." },
+  insufficient_credits: { status: 402, detail: "You don't have enough credits to film that part again. Add credits and choose again: the film waits for you." },
+  member_limit_reached: { status: 402, detail: "This goes past your monthly limit on the team's credits. Ask the team's owner, or choose another way." },
   hold_choice_unknown: { status: 400, detail: "Choose one of: own, another, stop." },
 };
 export async function answerHold(sb: SupabaseClient, u: string, jobId: string, n: number, choice: HoldChoice): Promise<any> {

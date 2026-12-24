@@ -207,6 +207,7 @@ test("order: the worker gets the screenplay, shape, seconds, mode, language, tie
   const q = await quoteAnimeEpisode(orderDb(show, ep), "u1", { show_id: SHOW, episode_id: EP, fan_ok: true }, PLANS as any, { admin: true, env: ENV, plan: "creator" });
   assert.equal(q.credits, screenplayCredits("best", 60, creditValueFloor(PLANS as any), true), "a film that follows a clip pays for its painted first frame");
   assert.equal(q.options.usd, 15.36, "15.21 + 0.15: its first frame painted in the clip's look"); assert.match(q.summary, /a 60 s wide short · English · 1080p best/);
+  assert.equal((q.options as any).anime_episode.ask_first, true, "the worker asks before it changes a character (Dec 24 2026)");
   await assert.rejects(quoteAnimeEpisode(orderDb(show, ep), "u1", { show_id: SHOW, episode_id: EP }, PLANS as any, { admin: true, env: ENV, plan: "creator" }), /Naruto/, "the heads-up for a famous character still comes first");
 });
 

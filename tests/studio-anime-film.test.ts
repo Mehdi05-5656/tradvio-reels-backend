@@ -192,6 +192,14 @@ test("films: state read from the job; the film's address when made; a failed fil
   const failed = db({ episode: row({ state: "making" }), jobs: [{ ...jobs[0], status: "failed", outputs: [] }] });
   const [h] = await filmsOf(failed.sb, "u1", show);
   assert.deepEqual([h.state, h.job?.error], ["failed", "It could not be made. Nothing was charged."]);
+  // it waits for its person (Dec 24 2026): the question, the prices and until when; then what a stop left them with
+  const hold = { n: 2, made_s: 39, total_s: 90, offer: true, more: true, stop_credits: 311, own_credits: 311, asked_at: "2026-12-24T00:00:00Z", who: [{ id: "m1", name: "Sora Ito", look: "ours", pic: "u1/j2/ask/own-2-1.jpg" }] };
+  const [w] = await filmsOf(db({ episode: row({ state: "making" }), jobs: [{ ...jobs[0], user_id: "u1", status: "queued", credits_reserved: 717, progress: { parked: true, note: "Waiting for your choice", hold }, outputs: [] }] }).sb, "u1", show);
+  assert.equal(w.state, "making"); assert.deepEqual([w.job?.hold?.n, w.job?.hold?.stop_credits, w.job?.hold?.reserved, w.job?.hold?.until, w.job?.hold?.who[0].url], [2, 311, 717, "2026-12-25T00:00:00.000Z", "https://s/u1/j2/ask/own-2-1.jpg"]);
+  const [st] = await filmsOf(db({ episode: row({ state: "making" }), jobs: [{ ...jobs[0], credits_reserved: 717, credits_charged: 311, outputs: [{ ...jobs[0].outputs[0], anime: { stopped: { made_s: 39, of_s: 90 } } }] }] }).sb, "u1", show);
+  assert.deepEqual((st.film as any)?.stopped, { made_seconds: 39, seconds: 90, credits: 311, back: 406 });
+  const [no] = await filmsOf(db({ episode: row({ state: "making" }), jobs: [{ ...jobs[0], status: "canceled", progress: { hold_answer: { n: 1, choice: "stop" } }, outputs: [] }] }).sb, "u1", show);
+  assert.deepEqual([no.state, (no.job as any)?.why?.title], ["failed", "You stopped this film"]);
 });
 
 test("a voice is designed as a woman's or a man's, from how the character is written (live test Dec 16 2026)", () => {

@@ -24,7 +24,7 @@ BEGIN
   IF j.id IS NULL OR j.lease_token IS DISTINCT FROM p_token OR j.status <> 'running' THEN RAISE EXCEPTION 'lease_lost'; END IF;
   UPDATE public.studio_jobs SET status = 'queued', lease_token = NULL, lease_until = NULL, worker = NULL,
     attempts = GREATEST(attempts - 1, 0), error_code = NULL,
-    progress = (COALESCE(progress, '{}'::jsonb) - 'eta_at' - 'hold_answer') || jsonb_build_object('parked', true, 'parked_at', now(), 'note', COALESCE(p_note, 'Waiting for your choice'),
+    progress = (COALESCE(progress, '{}'::jsonb) - 'eta_at' - 'hold_answer') || jsonb_build_object('parked', true, 'parked_at', now(), 'note', COALESCE(p_note, 'Waiting for your choice'), 'label', COALESCE(p_note, 'Waiting for your choice'),
       'hold', p_hold || jsonb_build_object('asked_at', now())),
     updated_at = now()
    WHERE id = j.id RETURNING * INTO j;

@@ -1686,7 +1686,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
     if (!HOLD_CHOICES.includes(choice) || !Number.isInteger(n)) return res.status(400).json({ error: "hold_choice_unknown", detail: HOLD_REFUSALS.hold_choice_unknown.detail });
     try { res.json({ job: publicJob(await answerHold(sbFn(), u, req.params.id, n, choice)) }); }
     catch (e: any) {
-      const code = String(e?.message ?? e).match(/\bhold_[a-z_]+\b/)?.[0], known = code ? HOLD_REFUSALS[code] : null;
+      const code = String(e?.message ?? e).match(/\b(hold_[a-z_]+|insufficient_credits|member_limit_reached)\b/)?.[0], known = code ? HOLD_REFUSALS[code] : null;
       if (known) return res.status(known.status).json({ error: code, detail: known.detail });
       fail(res, e);
     }
