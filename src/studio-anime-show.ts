@@ -391,7 +391,7 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
       // a named character from a picture gets its own moves from its article, as a drawn one does
       const added = next.cast.find((c) => !show.cast.some((x) => x.id === c.id));
       if (added?.fan && !added.canon) {
-        try { const card = await canonCard({ ...d(), env, user: u } as any, added.fan); if (card) next = await writeCast(sb, next, next.cast.map((c) => (c.id === added.id ? { ...c, canon: card } : c))); }
+        try { const card = await canonCard({ ...d(), env, user: u } as any, added.fan, String(added.describe ?? "")); if (card) next = await writeCast(sb, next, next.cast.map((c) => (c.id === added.id ? { ...c, canon: card } : c))); }
         catch (e: any) { log(`[anime] canon card not made ${JSON.stringify({ show: show.id, error: String(e?.message ?? e).slice(0, 160) })}`); } }
       res.json({ show: await viewAnime(sb, await saveParts(sb, next)) });
     } catch (e) { fail(res, e, "cast"); }

@@ -124,16 +124,23 @@ const WIKI = "https://en.wikipedia.org/w/api.php?format=json";
 /** The character's own article (Wikipedia's public API): the exact title first, else a search hit whose title holds
  *  the name and whose categories say it is a fictional character. Measured right for Naruto, Goku, Luffy, the Grinch,
  *  Pikachu and Gojo (anime-rnd/fan-test/research.mts; a plain search had picked a game and a film). */
-export async function characterArticle(name: string, fx: Fetch = fetch): Promise<{ title: string; text: string } | null> {
+const plainWords = (t: string) => String(t).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+/** Whether a page is about the work the character is from: its name, or every longer word of it, is on the page. */
+export const ofWork = (a: { title: string; text: string }, work: string): boolean => { const page = ` ${plainWords(`${a.title} ${a.text}`)} `, w = plainWords(work); if (!w) return true;
+  const long = w.split(" ").filter((x) => x.length > 3); return page.includes(` ${w} `) || (long.length > 0 && long.every((x) => page.includes(` ${x} `))); };
+/** (`work`, Dec 24 2026: a customer's "Susie" from Deltarune got the article of a lounge singer in a 1989 film, the first
+ *  fictional Susie found, and with it her songs as moves: a page that never names the character's own work is not theirs) */
+export async function characterArticle(name: string, fx: Fetch = fetch, work = ""): Promise<{ title: string; text: string } | null> {
   const get = async (q: string) => { const r = await fx(`${WIKI}&${q}`, { headers: { "user-agent": "clone8-sekai/1.0 (character research)" }, signal: AbortSignal.timeout(15_000) }); return r.ok ? r.json() as Promise<any> : null; };
   const page = async (t: string) => { const p = await get(`action=query&prop=extracts|categories&cllimit=50&explaintext=1&redirects=1&titles=${encodeURIComponent(t)}`); const pg: any = Object.values(p?.query?.pages ?? {})[0];
     return pg && !("missing" in pg) ? { title: String(pg.title), text: String(pg.extract ?? ""), cats: (pg.categories ?? []).map((c: any) => String(c.title)).join(" ") } : null; };
   const isChar = (a: { cats: string } | null) => !!a && /character|fictional/i.test(a.cats) && !/disambiguation/i.test(a.cats);
   const clean = String(name).replace(/\s+from\s+.*$/i, "").trim(); if (!clean) return null;
-  const first = await page(clean); if (isChar(first)) return { title: first!.title, text: first!.text.slice(0, 60000) };
-  const s = await get(`action=query&list=search&srlimit=8&srsearch=${encodeURIComponent(`${clean} fictional character`)}`);
+  const mine = (x: { title: string; text: string; cats: string } | null) => isChar(x) && ofWork(x!, work);
+  const first = await page(clean); if (mine(first)) return { title: first!.title, text: first!.text.slice(0, 60000) };
+  const s = await get(`action=query&list=search&srlimit=8&srsearch=${encodeURIComponent(`${clean} ${work ? `${work} ` : ""}fictional character`)}`);
   const words = clean.toLowerCase().split(/\s+/).filter((w) => w.length > 2 && !["the", "from"].includes(w));
-  for (const h of s?.query?.search ?? []) { if (!words.some((w) => String(h.title).toLowerCase().includes(w))) continue; const a = await page(h.title); if (isChar(a)) return { title: a!.title, text: a!.text.slice(0, 60000) }; }
+  for (const h of s?.query?.search ?? []) { if (!words.some((w) => String(h.title).toLowerCase().includes(w))) continue; const a = await page(h.title); if (mine(a)) return { title: a!.title, text: a!.text.slice(0, 60000) }; }
   return null;
 }
 /** The show's own fan wiki (Fandom, MediaWiki): the character's page and, when there is one, its list of techniques.
@@ -154,28 +161,32 @@ export async function fanWikiPages(name: string, wiki: string, fx: Fetch = fetch
   const plain = (t: string) => t.replace(/\{\{[^{}]*\}\}/g, " ").replace(/\[\[(?:[^\]|]*\|)?([^\]]*)\]\]/g, "$1").replace(/<[^>]+>/g, " ").replace(/'{2,}/g, "").replace(/\s+/g, " ");
   return { title: `${own.title}${list ? ` + ${list.title}` : ""} (${sub}.fandom.com)`, text: `${plain(own.text).slice(0, 40000)}\n${list ? plain(list.text).slice(0, 30000) : ""}` };
 }
-const CARD_SCHEMA = { type: "object", additionalProperties: false, required: ["moves", "forms", "style", "personality", "catchphrases"], properties: {
+const CARD_SCHEMA = { type: "object", additionalProperties: false, required: ["same", "moves", "forms", "style", "personality", "catchphrases"], properties: { same: { type: "boolean" },
   moves: { type: "array", items: { type: "object", additionalProperties: false, required: ["name", "looks"], properties: { name: { type: "string" }, looks: { type: "string" } } } },
   forms: { type: "array", items: { type: "object", additionalProperties: false, required: ["name", "looks"], properties: { name: { type: "string" }, looks: { type: "string" } } } },
   style: { type: "string" }, personality: { type: "string" }, catchphrases: { type: "array", items: { type: "string" } } } };
-export const CARD_WRITER = "You are an anime and cartoon encyclopedia. From the SOURCES only (Wikipedia and the show's fan wiki), list what the named character REALLY does in their own work, so an animated short can show them faithfully. Use the names fans and the show use (prefer the fan wiki's names, e.g. Sage Mode, not a description of it); every move and form name must appear in a source word for word; leave out anything the sources do not name. For each signature move: its real name, and how it LOOKS on screen as plain physical shapes, colours and body movements (the hand position, the colour and shape of the energy, what it does when it hits), because a video engine draws it from that description; the look may come from the source and your knowledge of the show. Also: transformations or power-ups (each with how it looks), the fighting style, the personality in a fight, and at most three very short catchphrases (a few words each). At most 6 moves and 4 forms, the best known first; each look at most 35 words, style and personality at most 40.";
+export const CARD_WRITER = "You are an anime and cartoon encyclopedia. From the SOURCES only (Wikipedia and the show's fan wiki), list what the named character REALLY does in their own work, so an animated short can show them faithfully. Use the names fans and the show use (prefer the fan wiki's names, e.g. Sage Mode, not a description of it); every move and form name must appear in a source word for word; leave out anything the sources do not name. For each signature move: its real name, and how it LOOKS on screen as plain physical shapes, colours and body movements (the hand position, the colour and shape of the energy, what it does when it hits), because a video engine draws it from that description; the look may come from the source and your knowledge of the show. Also: transformations or power-ups (each with how it looks), the fighting style, the personality in a fight, and at most three very short catchphrases (a few words each). At most 6 moves and 4 forms, the best known first; each look at most 35 words, style and personality at most 40. same: false only when the sources are plainly about somebody else than the character described (another work, another kind of being), true otherwise.";
 /** The card, or null when there is no article or nothing could be read (the film is still made; the writer is told to
  *  invent nothing). Every name not in the article is dropped. */
-export async function canonCard(d: ShortsDeps & { user?: string | null }, character: string): Promise<CanonCard | null> {
+export async function canonCard(d: ShortsDeps & { user?: string | null }, character: string, describe = ""): Promise<CanonCard | null> {
   const fx = d.fetch ?? fetch, log = d.log ?? (() => undefined);
-  const a = await characterArticle(character, fx).catch(() => null);
-  // the show's fan wiki: its subdomain from the article's first lines (the work's name), checked by fetching it
-  let wikiPages: { title: string; text: string } | null = null;
+  // which work they are from, read from the name and how they look, before any page is looked up; and its fan wiki
   // (Dec 21 2026: 60 tokens cut every answer short, "unreadable" twice, so no card had its fan wiki; Thragg had no card)
-  try { const out: any = await askModel(d, { model: "claude-haiku-5-5", max_tokens: 400, system: "Answer only JSON {\"wiki\": \"<subdomain>\"}: the subdomain of the main Fandom wiki (subdomain.fandom.com) of the work this character is from, e.g. naruto, dragonball, onepiece, jujutsu-kaisen; empty when unsure.", output_config: { format: { type: "json_schema", schema: { type: "object", additionalProperties: false, required: ["wiki"], properties: { wiki: { type: "string" } } } } },
-      messages: [{ role: "user", content: `${character}${a ? `: ${a.text.slice(0, 600)}` : ""}` }] }, "anime_fan_wiki", d.user ?? null, { attempt_ms: 15_000 });
-    if (out?.wiki) wikiPages = await fanWikiPages(character, String(out.wiki), fx); } catch { /* the article alone */ }
+  let work = "", sub = "";
+  const looks = String(describe ?? "").replace(/\s+/g, " ").trim().slice(0, 500);
+  // (one the small model does not know, Thragg live and in tests, is asked of the larger one: under a cent)
+  for (const model of ["claude-haiku-5-5", "claude-sonnet-5-5"]) { if (work) break; try { const out: any = await askModel(d, { model, max_tokens: 2000, system: "Say which work (game, show, film, comic or book) the named character is from, going by the name AND the description of how they look: many characters share a first name. Answer only JSON {\"work\": \"<the work's or series' title>\", \"wiki\": \"<subdomain>\"}: wiki is the subdomain of that work's main Fandom wiki (subdomain.fandom.com), e.g. naruto, dragonball, onepiece, jujutsu-kaisen. Leave either empty when unsure.", output_config: { format: { type: "json_schema", schema: { type: "object", additionalProperties: false, required: ["work", "wiki"], properties: { work: { type: "string" }, wiki: { type: "string" } } } } },
+      messages: [{ role: "user", content: `CHARACTER: ${character}${looks ? `\nHOW THEY LOOK: ${looks}` : ""}` }] }, "anime_fan_wiki", d.user ?? null, { attempt_ms: 15_000 });
+    work = String(out?.work ?? "").trim().slice(0, 80); sub = String(out?.wiki ?? ""); } catch { /* the article alone */ } }
+  const a = await characterArticle(character, fx, work).catch(() => null);
+  const wikiPages = sub ? await fanWikiPages(character, sub, fx).catch(() => null) : null;
   if ((!a || a.text.length < 500) && !wikiPages) { log(`[anime] no article for ${JSON.stringify(character)}: no card`); return null; }
   const sources = [a && a.text.length >= 500 ? `SOURCE 1 (${a.title}, Wikipedia):\n${a.text}` : "", wikiPages ? `SOURCE 2 (${wikiPages.title}, the show's fan wiki):\n${wikiPages.text}` : ""].filter(Boolean).join("\n\n");
   const allText = `${a?.text ?? ""}\n${wikiPages?.text ?? ""}`;
   // (Dec 22 2026: 2,500 tokens cut Naruto's card short twice, so the best-known characters were the ones with no card)
   const out: any = await askModel(d, { model: "claude-sonnet-5-5", max_tokens: 6000, system: CARD_WRITER, output_config: { format: { type: "json_schema", schema: CARD_SCHEMA } },
-    messages: [{ role: "user", content: `CHARACTER: ${character}\n${sources}` }] }, "anime_fan_canon", d.user ?? null, { attempt_ms: 90_000 });
+    messages: [{ role: "user", content: `CHARACTER: ${character}${work ? ` (from ${work})` : ""}${looks ? `\nHOW THEY LOOK: ${looks}` : ""}\n${sources}` }] }, "anime_fan_canon", d.user ?? null, { attempt_ms: 90_000 });
+  if (out?.same === false) { log(`[anime] the pages found are about somebody else than ${JSON.stringify({ character, work, source: [a?.title, wikiPages?.title].filter(Boolean).join(" + ") })}: no card`); return null; }
   const low = allText.toLowerCase(), named = (m: any) => typeof m?.name === "string" && m.name.trim() && low.includes(m.name.toLowerCase().replace(/\s*\(.*\)$/, "").trim());
   const tidy = (xs: any[], n: number) => (Array.isArray(xs) ? xs : []).filter(named).slice(0, n).map((m: any) => ({ name: String(m.name).trim().slice(0, 60), looks: String(m.looks ?? "").trim().slice(0, 300) }));
   const card: CanonCard = { source: [a?.title, wikiPages?.title].filter(Boolean).join(" + "), moves: tidy(out?.moves, 6), forms: tidy(out?.forms, 4), style: String(out?.style ?? "").slice(0, 300), personality: String(out?.personality ?? "").slice(0, 300),

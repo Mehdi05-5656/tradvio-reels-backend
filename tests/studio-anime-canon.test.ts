@@ -5,7 +5,7 @@
 // order for a named-character show (Gemini, then Astra, never Claude), and the price on the dearest film engine.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { canonCard, canonText, characterArticle, fanOutlineFaults, FAN_STORY_RULE } from "../src/studio-anime-fan.js";
+import { canonCard, canonText, characterArticle, ofWork, fanOutlineFaults, FAN_STORY_RULE } from "../src/studio-anime-fan.js";
 import { askDirector, FAN_DIRECTOR_MODEL, ASTRA_MODEL } from "../src/studio-anime-director.js";
 import { ANIME_FAN_RATES, animeShortCredits } from "../src/studio-anime.js";
 import { filmCredits } from "../src/studio-anime-episode.js";
@@ -39,6 +39,19 @@ test("the card: only moves the article names; nothing at all without an article"
   assert.match(canonText(card), /^Their own moves \(use ONLY these, by their real names; never invent one\): Rasengan: a blue sphere in his palm\. Forms: Sage Mode/);
   assert.match(canonText(null), /never invent a move/);
   assert.equal(await canonCard({ env: { ANTHROPIC_API_KEY: "a" }, fetch: wiki({}) as any, log: () => undefined }, "Nobody Atall"), null);
+});
+
+test("a first name many characters share: only a page about their own work is theirs, and pages about somebody else make no card", async () => {
+  const singer = { cats: ["Fictional singers", "Film characters"], text: "Susie Diamond is a lounge singer in The Fabulous Baker Boys. ".repeat(20) }, monster = { cats: ["Video game characters"], text: "Susie is a purple monster in Deltarune who fights with an axe and uses Rude Buster. ".repeat(20) };
+  const both = wiki({ "Susie Diamond": singer, "Susie (Deltarune)": monster }, ["Susie Diamond", "Susie (Deltarune)"]);
+  assert.equal((await characterArticle("Susie", both as any))?.title, "Susie Diamond", "the live case, without the work");
+  assert.equal((await characterArticle("Susie", both as any, "Deltarune"))?.title, "Susie (Deltarune)");
+  assert.equal(await characterArticle("Susie", wiki({ "Susie Diamond": singer }, ["Susie Diamond"]) as any, "Deltarune"), null, "none is better than the wrong one");
+  assert.ok(ofWork({ title: "Pikachu", text: "a Pokémon species" }, "Pokemon") && ofWork({ title: "x", text: "in How the Grinch Stole Christmas!" }, "How the Grinch Stole Christmas") && !ofWork({ title: "Susie", text: "a singer" }, "Deltarune"));
+  const asked: string[] = [], say = (o: any) => new Response(JSON.stringify({ content: [{ type: "text", text: JSON.stringify(o) }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: "end_turn", model: "m" }));
+  const run = (same: boolean) => canonCard({ env: { ANTHROPIC_API_KEY: "a" }, log: () => undefined, fetch: (async (url: string, init?: any) => { if (!/anthropic/.test(url)) return both(url); const b = JSON.parse(init.body); asked.push(b.messages[0].content); return /haiku/.test(b.model) ? say({ work: "Deltarune", wiki: "" }) : say({ same, moves: [{ name: "Rude Buster", looks: "an axe wave" }], forms: [], style: "", personality: "", catchphrases: [] }); }) as any }, "Susie", "A purple reptilian monster with an axe");
+  const card = await run(true); assert.equal(card?.source, "Susie (Deltarune)"); assert.deepEqual(card?.moves.map((m) => m.name), ["Rude Buster"]); assert.match(asked[0], /purple reptilian monster/); assert.match(asked[1], /Susie \(from Deltarune\)/);
+  assert.equal(await run(false), null);
 });
 
 test("the guard: a storyboard that renamed a named character is refused", () => {

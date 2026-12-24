@@ -773,7 +773,7 @@ export async function runCastJob(sb: SupabaseClient, deps: CastDeps, job: any, h
     // character"): its real moves, from its own sources, for the writer
     const canonOf = fanDraw ?? (copy && typeof c.fan === "string" && c.fan ? await import("./studio-anime-fan.js") : null);
     if (canonOf && outputs[0]) {
-      try { const card = await canonOf.canonCard({ env, fetch: fx, log, user: job.user_id ?? null } as any, String(c.fan)); if (card) outputs[0] = { ...outputs[0], canon: card }; }
+      try { const card = await canonOf.canonCard({ env, fetch: fx, log, user: job.user_id ?? null } as any, String(c.fan), String(c.describe ?? "")); if (card) outputs[0] = { ...outputs[0], canon: card }; }
       catch (e: any) { log(`[cartoon] canon card not made ${JSON.stringify({ job: job.id, error: String(e?.message ?? e).slice(0, 160) })}`); } }
     const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: job.credits_reserved });
     if (done.error) return "completion_unconfirmed";
