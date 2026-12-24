@@ -183,7 +183,7 @@ export async function noticesTick(sb: SupabaseClient, deps: NoticeDeps = {}): Pr
     const newest = Math.max(...times), oldest = Math.min(...times);
     if (now.getTime() - newest < SETTLE_MS && now.getTime() - oldest < MAX_HOLD_MS) continue; // the next step may be starting
     if (now.getTime() - oldest < MAX_HOLD_MS) {
-      const live = await sb.from("studio_jobs").select("id").eq("user_id", userId).in("status", ["queued", "running"]).limit(1);
+      const live = await sb.from("studio_jobs").select("id").eq("user_id", userId).in("status", ["queued", "running"]).is("progress->hold", null).limit(1);
       if (live.error) throw live.error;
       if ((live.data ?? []).length) continue; // more is rendering: wait and send it all together
     }

@@ -47,6 +47,7 @@ import { registerRoutingReport } from "./studio-routing-report.js";
 import { registerLab } from "./studio-lab.js";
 import { registerStudioRnd } from "./studio-rnd.js";
 import { startByoParkWatch } from "./byo-park-watch.js";
+import { startHoldWatch } from "./studio-anime-hold.js";
 import { startMarginWatch } from "./margin-watch.js";
 import { startSourceCheck } from "./source-check.js";
 import { startRecastLoop } from "./studio-recast.js";
@@ -235,6 +236,7 @@ async function main() {
   startDailyMetrics(getSb, { after: async (sb, internal) => { await refreshTrackerSheet(sb, internal); } }); // the daily tracker, then the same numbers as a Google Sheet (tracker-sheet.ts); before: the daily tracker: each Pacific day's funnel, sales, cancels, runs and cost in studio_daily_metrics (daily-metrics.ts)
   startFailureWatch(getSb); // emails the owner about every customer failure in any tool (with the full reason and repeats); a daily summary at 07:30 PT
   startByoParkWatch(getSb); // films written in the person's own Claude that were parked: emails them to continue, expires them after 7 days (credits back)
+  startHoldWatch(getSb); // anime films waiting for their person (a famous character refused): one email, and the stop after 24 hours (studio-anime-hold.ts)
   startMarginWatch(getSb); // any paid run of any feature (Clips aside: clips-watch) that ends under the 50 % margin floor is emailed to the owner
   startSourceCheck(); // every Clips source (Twitch, Kick, YouTube) walked from this server every 6 hours; the owner is emailed when one fails (src/source-check.ts)
   startAssistantLoop(getSb); // Studio assistant runs: chains one job per confirmed step

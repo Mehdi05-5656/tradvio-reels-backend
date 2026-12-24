@@ -73,7 +73,7 @@ function fakeSb(opts: { live?: boolean; jobs?: any[]; optOut?: boolean; balance?
   const sb: any = {
     calls, updates,
     rpc: async (name: string, args: any) => { calls.push({ name, args }); if (name === "studio_jobs_to_notify") return { data: opts.jobs ?? [{ id: "job1", user_id: ANN, tool: "blueprint", status: "done", outputs: [{}, {}], options: { copies: 2 }, credits_charged: 8, credits_reserved: 8, finished_at: "2026-10-28T23:55:00Z" }], error: null }; if (name === "studio_balance") return { data: opts.balance ?? 200, error: null }; return { data: null, error: null }; },
-    from: (table: string) => { const q: any = { select: () => q, eq: () => q, in: () => q, limit: () => q, maybeSingle: async () => ({ data: customer, error: null }), then: (res: any) => res({ data: table === "studio_jobs" ? (opts.live ? [{ id: "live" }] : []) : [customer], error: null }), update: (v: any) => ({ eq: async () => { updates.push({ table, v }); return { error: null }; } }) }; return q; },
+    from: (table: string) => { const q: any = { select: () => q, eq: () => q, in: () => q, is: () => q, limit: () => q, maybeSingle: async () => ({ data: customer, error: null }), then: (res: any) => res({ data: table === "studio_jobs" ? (opts.live ? [{ id: "live" }] : []) : [customer], error: null }), update: (v: any) => ({ eq: async () => { updates.push({ table, v }); return { error: null }; } }) }; return q; },
     auth: { admin: { getUserById: async () => ({ data: { user: { email: opts.email === undefined ? "ann@synthetic.invalid" : opts.email } } }) } },
   };
   return sb;

@@ -74,6 +74,7 @@ import { liveClipsOpen, quoteStreamClips } from "./studio-live-clips.js"; // Liv
 import { importEnabled, quoteImport, registerLibrary } from "./studio-library.js";
 import { registerTrending } from "./studio-trending.js"; // "Trending on Clone8": features by people using them, 14 days
 import Stripe from "stripe";
+import { answerHold, cancelJob, HOLD_CHOICES, HOLD_REFUSALS, type HoldChoice } from "./studio-anime-hold.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -1671,10 +1672,24 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
     const u = requireUser(req, res); if (!u) return;
     if (!UUID_RE.test(req.params.id)) return res.status(404).json({ error: "job_not_found" });
     try {
-      const r = await sbFn().rpc("studio_cancel", { p_user: u, p_job: req.params.id });
+      const r = await cancelJob(sbFn(), u, req.params.id);
       if (r.error) throw r.error;
       res.json({ job: publicJob(r.data) });
     } catch (e) { fail(res, e); }
+  });
+
+  // a film waiting for its person (a famous character the engine refuses): who to use instead, or stop (studio-anime-hold.ts)
+  app.post("/api/studio/jobs/:id/choice", async (req, res) => {
+    const u = requireUser(req, res); if (!u) return;
+    if (!UUID_RE.test(req.params.id)) return res.status(404).json({ error: "job_not_found" });
+    const choice = String(req.body?.choice ?? "") as HoldChoice, n = Number(req.body?.n);
+    if (!HOLD_CHOICES.includes(choice) || !Number.isInteger(n)) return res.status(400).json({ error: "hold_choice_unknown", detail: HOLD_REFUSALS.hold_choice_unknown.detail });
+    try { res.json({ job: publicJob(await answerHold(sbFn(), u, req.params.id, n, choice)) }); }
+    catch (e: any) {
+      const code = String(e?.message ?? e).match(/\bhold_[a-z_]+\b/)?.[0], known = code ? HOLD_REFUSALS[code] : null;
+      if (known) return res.status(known.status).json({ error: code, detail: known.detail });
+      fail(res, e);
+    }
   });
 }
 

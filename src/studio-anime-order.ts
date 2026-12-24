@@ -19,6 +19,7 @@ import { peopleOpen, watermarkedCredits } from "./studio-anime-people.js";
 import { ownVoiceOf } from "./studio-anime-own-voice.js";
 import { creditsForCost, creditValueFloor, type PlanLike } from "./studio-pricing.js";
 import type { PlanId } from "./studio.js";
+import { holdOf, holdView } from "./studio-anime-hold.js";
 
 type Env = Record<string, string | undefined>;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -38,7 +39,7 @@ export async function readEpisode(sb: SupabaseClient, u: string, show: Show, id:
 }
 /** The jobs that made (or are making) a show's films, newest first. */
 export async function filmJobs(sb: SupabaseClient, u: string, showId: string): Promise<any[]> {
-  const r = await sb.from("studio_jobs").select("id,status,progress,outputs,credits_reserved,credits_charged,created_at,updated_at,error_code,options").eq("user_id", u).eq("options->anime_episode->>show_id", showId).order("created_at", { ascending: false }).limit(120);
+  const r = await sb.from("studio_jobs").select("id,user_id,status,progress,outputs,credits_reserved,credits_charged,created_at,updated_at,error_code,options").eq("user_id", u).eq("options->anime_episode->>show_id", showId).order("created_at", { ascending: false }).limit(120);
   if (r.error) throw r.error;
   return (r.data ?? []) as any[];
 }
@@ -183,7 +184,7 @@ export async function quoteAnimeEpisode(sb: SupabaseClient, u: string, raw: any,
   const nth = rows.filter((r) => (r.kind ?? "episode") === kind && Number(r.number) <= ep.number).length || 1;
   const what = isOneoff(show) ? `a ${input.seconds} s ${input.shape === "16:9" ? "wide" : "tall"} film` : kind === "short" ? `a ${input.seconds} s ${input.shape === "16:9" ? "wide " : ""}short` : `episode ${nth}, ${ep.minutes} min`;
   return { tool: "kage_motion" as const, credits,
-    options: { anime_episode: { ...input, ...(marked ? { watermark: true } : {}), ...(toon?.extra ?? {}) }, look_title: `${ep.title} · ${show.name}`, usd, cost_usd: usd, priced_by: "table" as const },
+    options: { anime_episode: { ...input, ...(sp ? { ask_first: true } : {}), ...(marked ? { watermark: true } : {}), ...(toon?.extra ?? {}) }, look_title: `${ep.title} · ${show.name}`, usd, cost_usd: usd, priced_by: "table" as const },
     summary: `${lead ? `${Math.round(lead.seconds)} s of your real clip, then ` : ""}${isOneoff(show) ? "One-off" : show.name}: ${what} · ${ep.outline?.toon?.said?.length ? "your clip's own sound" : ep.mode === "action" ? "no words, sound only" : input.language === "ja" ? "Japanese, English subtitles" : sp ? "English" : "English dub"} · ${ep.tier === "best" ? "1080p best" : "standard"}${refs.keys.length ? ` · in the look of your ${refs.keys.length === 1 ? "reference" : `${refs.keys.length} references`}` : ""}${marked ? " · with the Clone8 watermark, 20% less" : ""} · not charged if it cannot be made` };
 }
 
@@ -207,6 +208,8 @@ export function filmWhy(o: { code: string | null; detail?: string | null; credit
     title: "Kling was too busy to finish it", text: `Kling, the video engine, was overloaded and did not finish in time. ${back} Make it again in a few minutes; it usually goes through.` };
   return { kind: "ours", credits: o.credits, title: "It stopped on our side", text: `Something went wrong on our side while making it, and we have been told. ${back} Make it again; if it stops twice, write to us.` };
 }
+
+const STOPPED_AT_START: FilmWhy = { kind: "refused_character", title: "You stopped this film", text: "Kling would not draw the character, and nothing had been filmed yet. All your credits are back in your balance.", credits: 0 };
 
 /** A film as the page gets it: the row, and its state read from its newest job. A state that changed is written back
  *  once (best effort), so the row stays right for lists and ordering. */
@@ -241,9 +244,10 @@ export async function filmsOf(sb: SupabaseClient, u: string, show: Show) {
     return { id: e.id, number: e.number, kind: kindOf(e), title: e.title, logline: e.logline, mode: e.mode, minutes: e.minutes, seconds: e.seconds ?? e.outline?.seconds ?? null,
       aspect: e.aspect ?? (kindOf(e) === "short" ? "9:16" : "16:9"), language: e.language === "en" ? "en" : "ja", tier: e.tier, state, credits_quoted: e.credits_quoted,
       outline: e.outline, created_at: e.created_at,
-      job: job ? { id: job.id, status: job.status, note: job.progress?.note ?? null,
+      job: job ? { id: job.id, status: job.status, note: job.progress?.note ?? null, ...(holdOf(job) ? { hold: await holdView(job, sign) } : {}),
         // where it is (owner, Dec 20 2026: "step 2 of 4 ... and an estimate that updates"): the worker's own count
         ...(LIVE.includes(job.status) && Number(job.progress?.steps) > 0 ? { step: Number(job.progress.step) || 1, steps: Number(job.progress.steps), label: String(job.progress.label ?? job.progress.note ?? ""), ...(job.progress.eta_at ? { eta_at: String(job.progress.eta_at) } : {}), ...(job.progress.part ? { part: Number(job.progress.part), parts: Number(job.progress.parts) || null } : {}) } : {}),
+        ...(job.status === "canceled" && job.progress?.hold_answer ? { why: STOPPED_AT_START } : {}),
         ...(job.status === "failed" ? { why: filmWhy({ code: job.error_code ?? null, detail: reasons.get(job.id) ?? null, credits: Number(job.credits_reserved ?? 0), refunded: !Number(job.credits_charged ?? 0), named: (e.outline?.screenplay?.cast ?? []).map((c: any) => show.cast.find((m) => m.id === c.id)).filter((m: any) => m?.fan).map((m: any) => String(m.name)) }) } : {}),
         // (a film engine that refused someone else's character: the page offers inspired versions of the named ones)
         error: job.status === "failed" ? (job.error_code === "anime_engine_refused" ? "The film engine refused a character that belongs to someone else. Nothing was charged." : "It could not be made. Nothing was charged.") : null,
@@ -252,6 +256,8 @@ export async function filmsOf(sb: SupabaseClient, u: string, show: Show) {
         // what it was made without or made a lesser way (the worker's left_out; owner, Dec 21 2026: "never silently done")
         // what it has instead of what was ordered: a shot toned down, our own version of a famous design (Dec 23 2026)
         changed: Array.isArray(film.changed) ? film.changed.map((x: unknown) => String(x).slice(0, 220)).slice(0, 4) : [],
+        // stopped by them at a refused famous character: what they kept and paid for (studio-anime-hold.ts)
+        ...(film.anime?.stopped ? { stopped: { made_seconds: Number(film.anime.stopped.made_s) || 0, seconds: Number(film.anime.stopped.of_s) || 0, credits: Number(job?.credits_charged ?? 0), back: Math.max(0, Number(job?.credits_reserved ?? 0) - Number(job?.credits_charged ?? 0)) } } : {}),
         left_out: Array.isArray(film.left_out) ? film.left_out.map((x: unknown) => String(x).slice(0, 120)).slice(0, 6) : [] } : null,
       subtitles: subs ? await sign(subs.key) : null };
   }));

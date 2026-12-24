@@ -44,6 +44,7 @@ export async function parkTick(sb: SupabaseClient, deps: MailDeps & { now?: () =
     const q = await sb.from("studio_jobs").select("id,user_id,options,progress,updated_at").eq("tool", "kage_motion").eq("status", "queued").eq("progress->>parked", "true").limit(50);
     if (q.error) { log(`[byo-park] read failed: ${q.error.message}`); return { expired, mailed }; }
     for (const j of (q.data ?? []) as Parked[]) {
+      if (j.progress?.hold) continue; // (an anime film waiting for its person's choice has its own email: studio-anime-hold.ts)
       const due = nudgeDue(j, now); if (!due) continue;
       // marked first, so a mail that fails is not sent again every 15 minutes
       const mark = due === "first" ? { nudged_at: new Date(now).toISOString() } : { reminded_at: new Date(now).toISOString() };

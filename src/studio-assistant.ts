@@ -39,6 +39,7 @@ import { profileLines } from "./studio-onboarding.js";
 import { quoteStory, StoryError, STORY_SCRIPT_LIMITS } from "./studio-stories.js";
 import { openCard, OpenError, OPEN_PAGES, type OpenCard } from "./studio-chat-open.js";
 import type { SetupCard } from "./studio-automations.js";
+import { cancelJob } from "./studio-anime-hold.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const REF_RE = /^\$(\d{1,2})$/;
@@ -1565,7 +1566,7 @@ export function registerAssistant(app: Express, sbFn: () => SupabaseClient, deps
       const sb = sbFn();
       const c = await load(sb, u, req.params.id);
       // queued steps of a live run are canceled (and refunded) first; a rendering job finishes on its own and stays in the library
-      if (c.run?.status === "running") for (const s of c.run.steps) if (s.status === "queued" && s.job_id) { const r = await sb.rpc("studio_cancel", { p_user: u, p_job: s.job_id }); if (r.error) log(`[assistant] cancel ${s.job_id} ${r.error.message}`); }
+      if (c.run?.status === "running") for (const s of c.run.steps) if (s.status === "queued" && s.job_id) { const r = await cancelJob(sb, u, s.job_id); if (r.error) log(`[assistant] cancel ${s.job_id} ${r.error.message}`); }
       const d = await sb.from("studio_conversations").delete().eq("id", c.id).eq("user_id", u);
       if (d.error) throw d.error;
       res.json({ deleted: c.id });
@@ -1700,7 +1701,7 @@ export function registerAssistant(app: Express, sbFn: () => SupabaseClient, deps
       const c = await load(sb, u, req.params.id);
       if (c.run && c.run.status === "running") {
         for (const s of c.run.steps) {
-          if (s.status === "queued" && s.job_id) { const c2 = await sb.rpc("studio_cancel", { p_user: u, p_job: s.job_id }); if (c2.error) log(`[assistant] cancel ${s.job_id} ${c2.error.message}`); s.status = "canceled"; }
+          if (s.status === "queued" && s.job_id) { const c2 = await cancelJob(sb, u, s.job_id); if (c2.error) log(`[assistant] cancel ${s.job_id} ${c2.error.message}`); s.status = "canceled"; }
           else if (s.status === "waiting") s.status = "skipped";
         }
         c.run.status = "canceled"; c.run.finished_at = new Date().toISOString(); c.status = "canceled";

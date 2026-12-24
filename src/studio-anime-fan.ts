@@ -29,7 +29,8 @@ export const fanNotice = (character: string) => ({
   title: `${character} belongs to someone else`,
   lines: [
     "You can still make it. You are responsible for how you use and post it.",
-    "Kling sometimes refuses a famous design. If it does, we finish your film with our own version of the character (same energy, a new design), keep the action as it is, and tell you.",
+    "Kling may refuse to draw famous characters. If it does, we'll pause and ask you what to do.",
+    "If you stop there, you pay only for the seconds already filmed and keep them. The rest of your credits come back.",
   ],
   character,
 });

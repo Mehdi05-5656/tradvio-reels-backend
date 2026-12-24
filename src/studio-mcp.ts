@@ -233,13 +233,15 @@ export async function runTool(name: string, a: any, call: StudioCall): Promise<R
     const j = r.json.job ?? {}; const outs = (Array.isArray(j.outputs) ? j.outputs : []).map((o: any) => ({ url: o.url ?? null, poster_url: o.poster_url ?? null, ...(o.title ? { title: String(o.title) } : {}) }));
     const step = j.progress?.step ?? j.progress?.stage ?? null;
     const parked = j.status === "queued" && j.progress?.parked === true;
+    const hold = parked && j.progress?.hold && typeof j.progress.hold === "object" ? j.progress.hold : null;
+    if (hold) return ok(`Waiting for the person's choice: Kling, the video engine, keeps refusing ${(hold.who ?? []).map((w: any) => w.name).filter(Boolean).join(" and ") || "a famous character"}. ${Math.round(Number(hold.made_s) || 0)} of ${Math.round(Number(hold.total_s) || 0)} s are filmed. Only they can choose, on the film's page: ${APP_URL}/#studio/${pageOf(j.tool, j.options)} (use our own characters, see another design, or stop and pay only for the seconds filmed). With no answer in 24 hours it stops on those terms.`, { status: "waiting_for_choice", step, outputs: [], error: null });
     if (parked) return ok(`Waiting for you: this film's script and narrator are ready and its scene is yours to write (it is written in this chat). Carry on with clone8_scene_wait and this job_id; if this chat no longer has the brief, read it again with clone8_scene_brief (part 1 first). It waits up to 7 days, then the credits go back.`, { status: "waiting_for_you", step, outputs: [], error: null });
     const text = j.status === "done" ? `Done. ${outs.map((o: any, i: number) => `${o.title ? `“${o.title}” ` : ""}Video${outs.length > 1 ? ` ${i + 1}` : ""}: ${o.url}`).join("\n")}\n(Links last 15 minutes; it is kept in ${APP_URL}/#studio/${pageOf(j.tool, j.options)}.)` : j.status === "failed" || j.status === "canceled" ? `${j.status === "failed" ? "It failed" : "It was canceled"}${j.error_code ? ` (${j.error_code})` : ""}; the credits it held were returned.` : `${j.status === "queued" ? "Waiting to start" : "Being made"}${step ? `: ${step}` : ""}. Check again in a minute or two.`;
     return ok(text, { status: j.status, step, outputs: outs, error: j.error_code ?? null });
   }
   if (name === "clone8_recent") {
     const r = await call("GET", "/api/studio/jobs?limit=10"); if (r.status !== 200) return refusal(r);
-    const jobs = (r.json.jobs ?? []).slice(0, 10).map((j: any) => ({ job_id: j.id, kind: pageOf(j.tool, j.options), status: j.status === "queued" && j.progress?.parked === true ? "waiting for you to write its scene (clone8_scene_wait to carry on)" : j.status, created_at: j.created_at }));
+    const jobs = (r.json.jobs ?? []).slice(0, 10).map((j: any) => ({ job_id: j.id, kind: pageOf(j.tool, j.options), status: j.status === "queued" && j.progress?.hold ? "waiting for the person's choice on the film's page" : j.status === "queued" && j.progress?.parked === true ? "waiting for you to write its scene (clone8_scene_wait to carry on)" : j.status, created_at: j.created_at }));
     return ok(jobs.length ? jobs.map((j: any) => `${j.created_at?.slice(0, 16).replace("T", " ")} · ${j.kind} · ${j.status} · ${j.job_id}`).join("\n") : "No videos yet.", { jobs });
   }
   return err(`No tool called ${name}`);
