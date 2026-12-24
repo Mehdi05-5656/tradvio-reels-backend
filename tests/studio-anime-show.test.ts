@@ -105,11 +105,11 @@ import { screenAnimeText } from "../src/studio-anime.js";
 import { styleForCast } from "../src/studio-anime-show.js";
 import { runCastJob } from "../src/studio-cartoon.js";
 
-test("looks: seven presets and the person's own; each says how it is drawn in 2D and names nobody's work", () => {
+test("looks: nine presets and the person's own; each says how it is drawn in 2D and names nobody's work", () => {
   const page = stylesForPage();
-  assert.deepEqual(page.map((s) => s.id), ["sakuga", "ronin", "dark", "hero", "moonlit", "watercolor", "retro90s", "own"]);
-  assert.deepEqual(page.map((s) => s.jp), ["作画バトル", "浪人シネマ", "闇バトル", "ヒーロー", "月夜", "水彩", "90年代", "自分のスタイル"]);
-  assert.equal((page[7] as any).max, OWN_REFS_MAX);
+  assert.deepEqual(page.map((s) => s.id), ["sakuga", "ronin", "dark", "hero", "moonlit", "watercolor", "retro90s", "theatrical", "street", "own"]);
+  assert.deepEqual(page.map((s) => s.jp), ["作画バトル", "浪人シネマ", "闇バトル", "ヒーロー", "月夜", "水彩", "90年代", "劇場版", "街灯", "自分のスタイル"]);
+  assert.equal((page[9] as any).max, OWN_REFS_MAX);
   for (const s of ANIME_STYLES) {
     assert.match(s.bible, /^STYLE: /); assert.match(s.bible, /never 3D/); assert.ok(s.sheet.startsWith("Character sheet"), s.id); assert.ok(ANIME_GENRES.some((g) => g.id === s.genre), s.id);
     assert.equal(screenAnimeText(`${s.bible} ${s.sheet} ${s.frame}`), null, `${s.id} passes the screen`);

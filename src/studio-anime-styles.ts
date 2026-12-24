@@ -13,7 +13,7 @@ import { ShortsError } from "./studio-shorts.js";
 
 type Env = Record<string, string | undefined>;
 type Fetch = typeof fetch;
-export type AnimeStyleId = "sakuga" | "ronin" | "dark" | "hero" | "moonlit" | "watercolor" | "retro90s" | "own";
+export type AnimeStyleId = "sakuga" | "ronin" | "dark" | "hero" | "moonlit" | "watercolor" | "retro90s" | "theatrical" | "street" | "own";
 export type AnimeStyle = { id: Exclude<AnimeStyleId, "own">; jp: string; name: string; /** the story genre a show in this look starts with (the person can change it) */ genre: string;
   /** what every generation gets: line, colour, light, backgrounds, motion, effects, camera */ bible: string;
   /** how a character sheet is drawn in it */ sheet: string; /** how a still frame (a place, a keyframe) is painted in it */ frame: string };
@@ -47,6 +47,16 @@ export const ANIME_STYLES: AnimeStyle[] = [
     bible: "STYLE: 1990s TV anime cel animation. LINE ART: thick black outlines, sharp angular faces, long flowing hair. COLOUR: hand-painted cels in a slightly soft VHS palette of warm magenta, orange and teal, fine film grain and a faint VHS colour bleed, airbrushed highlights on hair and metal, dramatic sunset light. MOTION: dramatic poses, speed lines behind fast moves, held key frames. EFFECTS: speed lines, lens flares, neon reflections. CAMERA: low angles against huge suns and skylines, dramatic close-ups, hard cuts. 2D hand-drawn cels only, never 3D.",
     sheet: "Character sheet in 1990s TV anime cel style: thick black outlines, sharp angular faces, a soft VHS palette of magenta, orange and teal, airbrushed highlights",
     frame: "a frame from a 1990s TV anime: hand-painted cels, soft VHS magenta, orange and teal palette, film grain, sunset light" },
+  // Dec 23 2026, the owner's: one drawn as close as we can to the reference he sent for real people turned into anime,
+  // and the car clip's as a style of its own. Both are the wording films TOONSHIFT-20 to 22 were made with.
+  { id: "theatrical", jp: "劇場版", name: "Theatrical", genre: "shonen_action",
+    bible: "STYLE: Crisp 2D hand-drawn Japanese anime, feature-film quality: thin clean black ink outlines with tapered ends, two tones with hard edges plus a bright silver rim light, over richly painted backgrounds. LIGHT: high contrast but bright and readable: moonlight, sun or fire always reaches every face and garment clearly; deep cobalt shadows, warm orange firelight, one vivid accent colour. MOTION: held poses, then sudden fast action with real weight, on twos. EFFECTS: ink, ice, fire and sparks drawn by hand as bold flat shapes. CAMERA: film composition, slow push-ins, low angles, hard cuts. 2D hand-drawn only, never 3D.",
+    sheet: "Character sheet in crisp feature-film Japanese anime style: thin clean black ink outlines with tapered ends, two hard-edged tones plus a bright silver rim light, grown-up faces with real proportions",
+    frame: "a frame from a feature-film Japanese anime: thin clean ink outlines, two hard-edged tones and a silver rim light, richly painted backgrounds, deep cobalt and warm firelight" },
+  { id: "street", jp: "街灯", name: "Street Night", genre: "slice_of_life",
+    bible: "STYLE: Crisp 2D hand-drawn Japanese anime, feature-film quality: thin clean black ink outlines with tapered ends, two tones with hard edges plus a bright amber rim light, over richly painted backgrounds. LIGHT: hard amber street light against deep teal; very few lines inside a shape. FACES: grown-up faces with real proportions, big readable expressions, thick brows, skin in two flat tones. COLOUR: teal, amber and one neon accent, backgrounds soft and far away. MOTION: fast comic acting, sudden close-ups, held stares. EFFECTS: almost none: speed lines and a hard zoom for a joke. CAMERA: close on faces, straight-on two-shots, quick push-ins, hard cuts. 2D hand-drawn only, never 3D.",
+    sheet: "Character sheet in crisp Japanese anime style: thin clean black ink outlines, skin and clothes in two flat hard-edged tones plus a bright amber rim light, thick brows, big readable expressions, grown-up faces with real proportions",
+    frame: "a frame from a crisp Japanese anime at night: thin ink outlines, two flat tones and an amber rim light, hard street light against deep teal, soft far neon" },
 ];
 export const OWN_STYLE = { id: "own" as const, jp: "自分のスタイル", name: "Your own look" };
 /** A preset look's own frames (four views of it, Kling's own rendering of the look; served by the app): the film's
