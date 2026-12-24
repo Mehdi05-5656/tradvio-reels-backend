@@ -14,13 +14,14 @@ import { animeStyleOf } from "./studio-anime-styles.js";
 import { randomUUID } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Show } from "./studio-cartoon.js";
-import { ANIME_EPISODE_MINUTES, ANIME_FAN_RATES, ANIME_RATES, ANIME_MOTION_PER_MIN, ANIME_RATING, animeRating, ANIME_SHAPE, ANIME_SHORT_SECONDS, animeEpisodeAllowed, animeEpisodeCredits, animeGenre, animeLanguage, animeShortCredits, screenAnimeText, type AnimeKind, type AnimeLanguage, type AnimeMode, type AnimeTier } from "./studio-anime.js";
+import { ANIME_EPISODE_MINUTES, ANIME_FAN_RATES, ANIME_RATES, ANIME_MOTION_PER_MIN, ANIME_RATING, animeRating, ANIME_SHAPE, ANIME_SHORT_SECONDS, animeEpisodeAllowed, animeEpisodeCredits, animeGenre, animeLanguage, animeShortCredits, screenAnimeText, goreIn, type AnimeKind, type AnimeLanguage, type AnimeMode, type AnimeTier } from "./studio-anime.js";
 import { seriesOf } from "./studio-anime-show.js";
 import { askDirector } from "./studio-anime-director.js";
 import { ShortsError, askModel, type ShortsDeps } from "./studio-shorts.js";
 import { FAN_STORY_RULE, canonText, fanOutlineFaults } from "./studio-anime-fan.js";
 import { ANIME_CUSTOM, ANIME_FORMATS, animeMode, animeShape, screenplayCredits, shapeAspect, type AnimeShape } from "./studio-anime.js";
 import { SCREENPLAY_LIMITS, SCREENPLAY_WRITER, editScreenplay, screenplayArt, screenplayAsk, screenplayFrom, screenplaySchema, type Screenplay, type ScreenplayCastIn } from "./studio-anime-screenplay.js";
+import { engineLessons, GORE_TONED } from "./studio-anime-lessons.js";
 import { isOneoff } from "./studio-anime-oneoff.js";
 import type { PlanId } from "./studio.js";
 
@@ -50,7 +51,7 @@ export type AnimeProp = { name: string; look: string };
 export type AnimePlot = { setup: string; development: string; turn: string; payoff: string };
 /** What a first-time viewer understood from the shots alone (the cold read), kept with the storyboard. */
 export type AnimeRead = { score: number; complete: boolean; /** something put on a face or body (the engine paints it there) */ on_face?: boolean; /** positions, states, direction that jump between shots */ continuity?: string[]; /** shots whose action breaks a story fact or moves someone out of a space they must stay in */ fact_breaks?: string[]; /** the ending is its own big shot, not a detail */ payoff_shown?: boolean; who_and_want: string; how_it_ends: string; unexplained: string[]; confusing: string[]; unfilmable: string[]; rewritten: boolean };
-export type AnimeOutline = { title: string; logline: string; previously: string; cliffhanger: string; hook?: string; plot?: AnimePlot; props?: AnimeProp[]; scenes: AnimeScene[]; seconds: number; motion_seconds: number; read?: AnimeRead;
+export type AnimeOutline = { title: string; logline: string; previously: string; cliffhanger: string; hook?: string; plot?: AnimePlot; props?: AnimeProp[]; scenes: AnimeScene[]; seconds: number; motion_seconds: number; read?: AnimeRead; /** the person's words asked for more than the engine draws: what we did about it, for the page */ toned?: string;
   /** SEKAI v3 (studio-anime-screenplay.ts): the film as one timed screenplay; `scenes` is empty. Films written before v3
    *  have scenes and no screenplay, and are made as before. */ screenplay?: Screenplay;
   /** Toonshift: the clip its people come from (studio-toonshift.ts) */ toon?: import("./studio-toonshift.js").ToonFilm;
@@ -300,7 +301,7 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
   const setting = copy?.setting === "new" && copy.setting_text ? `THE SETTING (the person's own, instead of the clip's place and world): ${copy.setting_text}.` : "";
   const note = words([setting, words(raw.note, EPISODE_LIMITS.note_max)].filter(Boolean).join(" "), EPISODE_LIMITS.note_max + 60), script = String(raw.script ?? "").replace(/\r\n?/g, "\n").replace(/[ \t]+/g, " ").trim();
   if (script.length > SCREENPLAY_LIMITS.script_max) throw new ShortsError("script_long", `A script is up to ${SCREENPLAY_LIMITS.script_max} characters. Shorten it, or keep the part you want filmed.`, 400);
-  const refused = note || script ? screenAnimeText(`${note}\n${script}`) : null; if (refused) throw new ShortsError("anime_refused", refused, 422);
+  const refused = note || script ? screenAnimeText(`${note}\n${script}`, { written: true }) : null, gore = goreIn(`${note}\n${script}`); if (refused) throw new ShortsError("anime_refused", refused, 422);
   // a reference the film follows needs no words (owner, Dec 20 2026); "look" uses only its look, so it does
   // "inspire" (UTSUSHI, Dec 21 2026): the clip's idea and world, told its own way; it needs no words either
   const hasRef = Array.isArray(raw.ref_ids) && raw.ref_ids.length > 0, use = raw.ref_use === "look" ? "look" as const : raw.ref_use === "inspire" ? "inspire" as const : "follow" as const;
@@ -340,7 +341,9 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
       const mine = !!m && (m as any).copied?.asset_id === refs.ids[0] && Number((m as any).copied?.index) === i;
       return { role: String(k.role), name: m ? m.name : null, copied: mine && !(m as any).copied?.fresh, fresh: mine && !!(m as any).copied?.fresh }; }));
   }
-  const system = SCREENPLAY_WRITER({ seconds: total, shape, mode, language, genre: clipLed ? "the reference clip's own kind of film (see THE REFERENCE CLIP)" : g?.name ?? "anime", recipe: g?.recipe, script: !!script, follow: !!read && follow && use === "follow" });
+  // what past takes taught about the engine (the worker notes what each try drew and whether it was made)
+  const lessons = await engineLessons(sb);
+  const system = SCREENPLAY_WRITER({ lessons, gore, famous: cast.some((c) => c.fan), seconds: total, shape, mode, language, genre: clipLed ? "the reference clip's own kind of film (see THE REFERENCE CLIP)" : g?.name ?? "anime", recipe: g?.recipe, script: !!script, follow: !!read && follow && use === "follow" });
   const user = screenplayAsk({ cast, series, ...(toon ? { start: toon.words } : {}), note, script, seconds: total, only: !!pick && members.length > 0, ...(read && R ? { reference: R.animeReferenceWords(read, follow ? use : "look", cast.length, total, casting, copy ?? undefined) } : s?.style?.id === "own" && s.style.bible ? { look: s.style.bible } : {}), past: oneoff ? [] : past.map((e) => `${e.number}. ${e.title}: ${e.logline}`) });
   const art = read && R ? screenplayArt(R.animeReferenceStyle(read), "action", true) : screenplayArt(showLook?.bible);
   let got: ReturnType<typeof screenplayFrom> | null = null, why = "";
@@ -368,7 +371,7 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
       got.screenplay.premise = swap(got.screenplay.premise)!; c.label = to; } }
   const sp = got.screenplay;
   const outline: AnimeOutline = { title: got.title, logline: got.logline, previously: "", cliffhanger: "", hook: sp.beats[0]?.what ?? "", ...(got.plot ? { plot: got.plot } : {}), props: [], scenes: [], seconds: total, motion_seconds: total,
-    screenplay: sp, ...(script ? { script } : {}), ...(refs.ids.length ? { ref_ids: refs.ids, ref_use: follow ? use : "look" as const } : {}), ...(photoLook ? { look_id: photoLook.id } : {}), ...(copy ? { copy } : {}), ...(toon ? { toon: toon.keep } : {}) };
+    screenplay: sp, ...(gore ? { toned: GORE_TONED } : {}), ...(script ? { script } : {}), ...(refs.ids.length ? { ref_ids: refs.ids, ref_use: follow ? use : "look" as const } : {}), ...(photoLook ? { look_id: photoLook.id } : {}), ...(copy ? { copy } : {}), ...(toon ? { toon: toon.keep } : {}) };
   (d.log ?? console.log)(`[anime] screenplay ${JSON.stringify({ kind, shape, seconds: total, mode, language, beats: sp.beats.length, cast: sp.cast.length, script: !!script, oneoff, ...(read ? { reference: follow ? "follow" : "look", ref_shots: read.shots.length } : {}) })}`);
   const row = { user_id: u, show_id: show.id, number, title: outline.title, logline: outline.logline, mode, minutes, tier, outline, state: "outline", kind, seconds: total, aspect: shapeAspect(shape), language,
     credits_quoted: screenplayCredits(tier, total, floor, refs.ids.length > 0 || !!showLook) };

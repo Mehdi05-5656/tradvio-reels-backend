@@ -199,10 +199,10 @@ export function filmWhy(o: { code: string | null; detail?: string | null; credit
   const when = part ? ` the part at ${Math.round(Number(part[1]))}-${Math.round(Number(part[2]))} s` : " it";
   if (o.code === "anime_engine_refused" && o.named.length) return { kind: "refused_character", credits: o.credits, ...at,
     title: `Kling refused to animate ${names}`,
-    text: `Kling, the video engine, refused${when} four times. It blocks characters owned by other studios when its check spots them (and sometimes a scene its content check flags). That is Kling's rule, not a fault in your film. ${back} Try your own version of ${o.named.length > 1 ? "them" : names}, or soften that part of the storyboard, then make it again.` };
+    text: `Kling, the video engine, refused${when} four times. It blocks characters owned by other studios when its check spots them (and sometimes a scene its content check flags). That is Kling's rule, not a fault in your film. ${back} It is the character's design it will not draw, not your action: make it again with your own version of ${o.named.length > 1 ? "them" : names} and the fight can stay exactly as it is.` };
   if (o.code === "anime_engine_refused") return { kind: "refused_scene", credits: o.credits, ...at,
     title: "Kling refused part of this film",
-    text: `Kling, the video engine, refused${when} four times: its content check flagged it (usually blood, a weapon held to someone, or a child in danger). That is Kling's check, not a fault in your film. ${back} Soften that part of the storyboard (Change on its beats), then make it again.` };
+    text: `Kling, the video engine, refused${when} four times. We rewrote the part after each refusal, further from the line each time, and it still said no. That is Kling's check, not a fault in your film. ${back} Usually it is a look too close to a famous character, someone being hurt who cannot fight back, or a child in danger: change that in the storyboard, then make it again.` };
   if (o.code === "anime_engine_busy" || o.code === "anime_engine_timeout") return { kind: "busy", credits: o.credits,
     title: "Kling was too busy to finish it", text: `Kling, the video engine, was overloaded and did not finish in time. ${back} Make it again in a few minutes; it usually goes through.` };
   return { kind: "ours", credits: o.credits, title: "It stopped on our side", text: `Something went wrong on our side while making it, and we have been told. ${back} Make it again; if it stops twice, write to us.` };
@@ -250,6 +250,8 @@ export async function filmsOf(sb: SupabaseClient, u: string, show: Show) {
         ...(job.status === "failed" && job.error_code === "anime_engine_refused" ? { refused: show.cast.filter((m) => m.fan).map((m) => ({ id: m.id, name: m.name, fan: m.fan })) } : {}) } : null,
       film: film ? { url: await sign(film.key), poster: await sign(film.poster_key), seconds: film.duration ?? null, width: film.width ?? null, height: film.height ?? null,
         // what it was made without or made a lesser way (the worker's left_out; owner, Dec 21 2026: "never silently done")
+        // what it has instead of what was ordered: a shot toned down, our own version of a famous design (Dec 23 2026)
+        changed: Array.isArray(film.changed) ? film.changed.map((x: unknown) => String(x).slice(0, 220)).slice(0, 4) : [],
         left_out: Array.isArray(film.left_out) ? film.left_out.map((x: unknown) => String(x).slice(0, 120)).slice(0, 6) : [] } : null,
       subtitles: subs ? await sign(subs.key) : null };
   }));

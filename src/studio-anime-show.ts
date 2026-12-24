@@ -100,7 +100,7 @@ export async function writeSeries(sb: SupabaseClient, d: ShortsDeps, u: string, 
   if (!genre) throw new ShortsError("anime_genre", `Pick a genre: ${ANIME_GENRES.map((g) => g.name).join(", ")}.`, 400);
   const idea = words(raw.idea ?? had?.idea, ANIME_LIMITS.idea_max), note = words(raw.note, ANIME_LIMITS.note_max);
   if (idea.length < ANIME_LIMITS.idea_min) throw new ShortsError("anime_idea_short", "Tell us your idea in a sentence or two: who it is about and what happens to them.", 400);
-  const refused = screenAnimeText(`${idea} ${note}`); if (refused) throw new ShortsError("anime_refused", refused, 422);
+  const refused = screenAnimeText(`${idea} ${note}`, { written: true }); if (refused) throw new ShortsError("anime_refused", refused, 422);
   const asked = (seriesAsked.get(u) ?? []).filter((t) => now - t < 3600_000);
   if (asked.length >= ANIME_LIMITS.series_per_hour) throw new ShortsError("anime_series_many", "That is a lot of rewrites for one hour. Try again a little later.", 429);
   seriesAsked.set(u, [...asked, now]);
@@ -329,7 +329,7 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
       const genre = animeGenre(req.body?.genre) ?? animeGenre(preset?.genre) ?? (req.body?.style != null ? ANIME_GENRES[0] : null);
       if (!genre) throw new ShortsError("anime_genre", `Pick a genre: ${ANIME_GENRES.map((g) => g.name).join(", ")}.`, 400);
       if (idea.length < ANIME_LIMITS.idea_min) throw new ShortsError("anime_idea_short", "Tell us your idea in a sentence or two: who it is about and what happens to them.", 400);
-      const typed = words(req.body?.name, CARTOON_LIMITS.name_max), refused = screenAnimeText(`${typed} ${idea}`); if (refused) throw new ShortsError("anime_refused", refused, 422);
+      const typed = words(req.body?.name, CARTOON_LIMITS.name_max), refused = screenAnimeText(`${typed} ${idea}`, { written: true }); if (refused) throw new ShortsError("anime_refused", refused, 422);
       if ((await live(sb, u)).length >= CARTOON_LIMITS.shows_max) throw new ShortsError("shows_full", `You can keep up to ${CARTOON_LIMITS.shows_max} shows. Delete one to start another.`, 400);
       if (animeFanOn(env) && req.body?.fan_ok !== true) { const fan = await knownCharacter(`${typed} ${idea}`, { ...d(), user: u }); if (fan) throw new ShortsError("fan_notice", fan, 409); }
       let style: ShowStyle | undefined = preset ? presetStyle(preset) : undefined;

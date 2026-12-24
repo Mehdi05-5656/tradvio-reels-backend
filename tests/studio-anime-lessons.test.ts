@@ -1,0 +1,12 @@
+import test from "node:test"; import assert from "node:assert/strict";
+import { engineLessons, forgetLessons, lessonsFrom } from "../src/studio-anime-lessons.js"; import { goreIn, screenAnimeText } from "../src/studio-anime.js"; import { SCREENPLAY_WRITER } from "../src/studio-anime-screenplay.js";
+const T = (made: boolean, ...tags: string[]) => ({ made, tags });
+test("lessons count takes with and without a famous design apart, and say nothing about one take", () => {
+  const l = lessonsFrom([...Array(9).fill(T(true, "blood")), T(false, "blood"), T(true, "weapon"), T(false, "blade_in_body"), T(false, "blade_in_body"), T(true, "blade_in_body"), ...Array(4).fill(T(false, "blood", "famous_design"))]);
+  assert.match(l, /drawn blood, original characters: made 9 of 10 times \(safe/); assert.match(l, /a blade going through someone[^\n]*1 of 3 times \(often refused/); assert.doesNotMatch(l, /weapons/); assert.match(l, /famous character's design: made 0 of 4/); assert.equal(lessonsFrom([]), ""); });
+test("no table yet: the writer goes on its rules, and the answer is kept for ten minutes", async () => { forgetLessons(); let n = 0;
+  const sb: any = { from: () => { n++; throw new Error("relation does not exist"); } }; assert.equal(await engineLessons(sb, 1), ""); assert.equal(await engineLessons(sb, 2), ""); assert.equal(n, 1); await engineLessons(sb, 700_000); assert.equal(n, 2); forgetLessons(); });
+test("gore in someone's own script is toned down by the writer, not refused; sexual content and self-harm still are", () => {
+  const t = "She rips his head off and his guts spill out."; assert.ok(goreIn(t)); assert.equal(screenAnimeText(t, { written: true }), null); assert.match(String(screenAnimeText(t)), /cannot be made here/); assert.ok(!goreIn("He rips the door open; blood on his lip.")); assert.ok(screenAnimeText("a nude fight", { written: true })); assert.ok(screenAnimeText("a suicide", { written: true }));
+  const base = { seconds: 30, shape: "wide", mode: "action", language: "en", genre: "anime" } as any, on = SCREENPLAY_WRITER({ ...base, gore: true, famous: true, lessons: "- drawn blood: safe" }), off = SCREENPLAY_WRITER(base);
+  assert.match(on, /THE PERSON ASKED FOR GORE/); assert.match(on, /WHAT PAST FILMS SHOWED[^]*- drawn blood: safe/); assert.match(on, /A FAMOUS LOOK is what the engine refuses/); assert.doesNotMatch(off, /ASKED FOR GORE|PAST FILMS SHOWED|A FAMOUS LOOK/); assert.match(off, /never framed or posed like a team/); });

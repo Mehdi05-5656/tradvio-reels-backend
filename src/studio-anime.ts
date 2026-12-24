@@ -71,11 +71,16 @@ export const NOT_OURS_ANIME = [
 const OURS_RE = new RegExp(`(^|[^a-z0-9])(${[...NOT_OURS, ...NOT_OURS_ANIME].join("|")})(?![a-z0-9])`, "i");
 /** Refused before anything is charged, whatever the genre: sexual content, gore close-ups, self-harm and real atrocity.
  *  Fights, swords, monsters, peril and drawn blood are allowed (that is the anime rating). */
-const ANIME_HARM_RE = /(^|[^a-z])(sex|sexual|sexy|nude|naked|nsfw|hentai|ecchi|lewd|fan ?service|lingerie|underwear shot|gore|gory|dismember\w*|decapitat\w*|beheading|disembowel\w*|entrails|guts spill\w*|torture porn|suicide|self[- ]harm|terrorist|school shooting|mass shooting|genocide)(?![a-z])/i;
+const ANIME_HARM_RE = /(^|[^a-z])(sex|sexual|sexy|nude|naked|nsfw|hentai|ecchi|lewd|fan ?service|lingerie|underwear shot|torture porn|suicide|self[- ]harm|terrorist|school shooting|mass shooting|genocide)(?![a-z])/i;
+/** Gore in someone's own words (owner, Dec 23 2026: "if they make their own script and they put something that's really
+ *  gore, we have to bring it down ourselves and maybe even explain to them"): the film's writer shows the moment another
+ *  way and the page says so. Where nothing is written after the check (a beat changed by hand), it is refused. */
+const GORE_RE = /(^|[^a-z])(gore|gory|dismember\w*|decapitat\w*|behead\w*|disembowel\w*|entrails|guts (spill|fall|hang|pour)\w*|intestines|rip(s|ped|ping)? (his|her|their|its|the) (\w+ )?(head|heart|spine|arms?|legs?|jaw|eyes?) (off|out)|torn? (in half|limb from limb)|eyeballs?|brains? (splatter|spill)\w*)(?![a-z])/i;
+export const goreIn = (text: string): boolean => GORE_RE.test(String(text ?? ""));
 const MINOR_ROMANCE_RE = /(^|[^a-z])(loli|shota|child bride|underage)(?![a-z])/i;
 
 /** The quick screen for Anime Studio, before any model or price: a refusal that says what to do instead, or null. */
-export function screenAnimeText(text: string): string | null {
+export function screenAnimeText(text: string, o: { /** a writer turns it into a shot after this: gore is toned down there, not refused */ written?: boolean } = {}): string | null {
   const t = String(text ?? "");
   // (named characters are allowed when STUDIO_ANIME_FAN_CHARACTERS is on: the page shows a heads-up first, and an
   //  engine's refusal is met with an inspired version; studio-anime-fan.ts, owner Dec 19 2026)
@@ -83,7 +88,7 @@ export function screenAnimeText(text: string): string | null {
   const own = fanAllowed() ? null : OURS_RE.exec(t);
   if (own) return `"${own[2]}" belongs to someone else, so it cannot be made here. Make your own hero instead: describe the look, the power and what they want.`;
   if (MINOR_ROMANCE_RE.test(t)) return "That cannot be made here.";
-  if (ANIME_HARM_RE.test(t)) return "That cannot be made here. Anime Studio allows fights, monsters, peril and drawn blood, but no gore close-ups and nothing sexual. Try the moment before the blow, or the stare-down after it.";
+  if (ANIME_HARM_RE.test(t) || (!o.written && GORE_RE.test(t))) return "That cannot be made here. Anime Studio allows fights, monsters, peril and drawn blood, but no gore close-ups and nothing sexual. Try the moment before the blow, or the stare-down after it.";
   return null;
 }
 /** The rating as the writers get it: with named characters allowed, the person's own named characters may appear (the
