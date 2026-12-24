@@ -39,13 +39,17 @@ export function astraAnswer(body: any): any | null {
   try { return JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, "")); } catch { return null; }
 }
 
+/** How long to wait before asking again after a try the host itself refused at once. */
+export const DIRECTOR_REST = [3_000, 10_000, 20_000];
 /** The director's answer, from Astra, else from Claude. `feature` names it in the cost log. */
 export async function askDirector(d: ShortsDeps, a: DirectorAsk, feature: string, user: string | null): Promise<any> {
   const env = d.env ?? process.env, log = d.log ?? ((s: string) => console.log(s));
   const useAstra = (a.fan || String(env.STUDIO_ANIME_DIRECTOR ?? "astra").toLowerCase() !== "claude") && !!env.FAL_KEY;
   if (useAstra) {
     const models = a.fan ? [FAN_DIRECTOR_MODEL, FAN_DIRECTOR_MODEL, ASTRA_MODEL, ASTRA_MODEL] : [ASTRA_MODEL, ASTRA_MODEL];
-    for (let n = 1; n <= models.length; n++) { const model = models[n - 1];
+    // (four tries used to go out within a second when the host itself was refusing: a short blip lost the script)
+    const rest = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    for (let n = 1; n <= models.length; n++) { const model = models[n - 1], began = Date.now(); let down = false;
       try {
         const r = await (d.fetch ?? fetch)(ASTRA_URL, { method: "POST", redirect: "error", signal: AbortSignal.timeout(a.attempt_ms ?? 240_000),
           headers: { authorization: `Key ${String(env.FAL_KEY).trim()}`, "content-type": "application/json" }, body: JSON.stringify(astraBody(a, model)) });
@@ -62,7 +66,9 @@ export async function askDirector(d: ShortsDeps, a: DirectorAsk, feature: string
         log(`[anime] director answer lost ${JSON.stringify({ feature, attempt: n, status: r.status, ...(cut ? { cut: true } : {}), ...(body ? { finish: body?.choices?.[0]?.finish_reason ?? null, chars: String(body?.choices?.[0]?.message?.content ?? "").length, refused: !!body?.choices?.[0]?.message?.refusal, error: body?.error?.message ? String(body.error.message).slice(0, 120) : undefined } : {}) })}`);
         // cut off at its limit: the same writer would only be cut off again (two minutes each), so the other one is asked
         while (cut && a.fan && models[n] === model) n++;
-      } catch (e: any) { log(`[anime] director answer lost ${JSON.stringify({ feature, attempt: n, error: String(e?.message ?? e).slice(0, 120) })}`); }
+        down = r.status === 429 || r.status >= 500;
+      } catch (e: any) { down = true; log(`[anime] director answer lost ${JSON.stringify({ feature, attempt: n, error: String(e?.message ?? e).slice(0, 120) })}`); }
+      if (down && n < models.length && Date.now() - began < 20_000) await rest(DIRECTOR_REST[n - 1] ?? 20_000);
     }
     if (a.fan) throw new ShortsError("anime_director_busy", "The director is busy right now. Try again in a minute; nothing was charged.", 503, true);
     log(`[anime] director falls back to Claude ${JSON.stringify({ feature })}`);

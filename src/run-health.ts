@@ -21,6 +21,7 @@ import { hostname } from "node:os";
 import { containerMemory, cutGate, longReadGate, onQueueWait, type QueueWait } from "./studio-capacity.js";
 import { recordEvent } from "./studio-events.js";
 import { ownerAlert } from "./vendor-alerts.js";
+import { OWNER_ID } from "./owner-id.js";
 import { isStudioAdmin } from "./studio-admin-auth.js";
 import { digestDue, THEIR_SIDE } from "./clips-watch.js";
 import type { MailDeps } from "./studio-mail.js";
@@ -28,8 +29,7 @@ import type { MailDeps } from "./studio-mail.js";
 type Env = Record<string, string | undefined>;
 const MIN = 60_000, HOUR = 3_600_000;
 const INSTANCE = (process.env.RENDER_INSTANCE_ID || hostname() || "local").slice(-12);
-/** The owner's account: its test runs are shown but kept apart in the numbers. */
-export const OWNER_ID = "166ee4e7-0de9-4038-b740-f6b3b609848c";
+export { OWNER_ID } from "./owner-id.js";
 export const LIMITS = { start_wait_ms: 10 * MIN, cutter_wait_ms: 15 * MIN, cpu_share: 0.9, cpu_snapshots: 3, mem_share: 0.85, framing_per_hour: 3, stretch_per_hour: 5 };
 
 // ------------------------------------------------------------------------------------------------ recording

@@ -15,6 +15,7 @@
 // the season arc and the proposed cast with their parts). Nothing it writes costs the person credits; drawing a
 // character, a voice and everything filmed are priced and charged on their own.
 // Off until STUDIO_ANIME_ENABLED; admins only until STUDIO_ANIME_OPEN. NOT yet proven live (Dec 15 2026).
+import { noteAnime, stoppedSomeone } from "./anime-watch.js";
 import { randomUUID } from "node:crypto";
 import type { Express } from "express";
 import { raw as rawBody } from "express";
@@ -255,7 +256,9 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
     return u;
   };
   const fail = (res: any, e: any, where: string) => {
-    if (e instanceof ShortsError) return res.status(e.status).json({ error: e.code, detail: e.message });
+    // (every answer that stopped someone is kept for the owner's alert, a planned one too: Dec 20 to 24 2026, about 20
+    //  "could not be checked just now" answers and two lost scripts reached nobody; anime-watch.ts)
+    if (e instanceof ShortsError) { if (stoppedSomeone(e)) noteAnime(sbFn, { code: e.code, stage: where, user_id: res?.req?.auth?.user_id ?? null, detail: `${where}: ${(e as any).why || e.message}` }, log); return res.status(e.status).json({ error: e.code, detail: e.message }); }
     log(`[anime] ${where} ${String(e?.message ?? e).slice(0, 200)}`);
     // (Dec 21 2026: every Action only film failed to save on a database check, and the person saw only "That did not
     // work just now"): said plainly as ours, and kept in studio_failures so the owner is emailed (failure-watch.ts)

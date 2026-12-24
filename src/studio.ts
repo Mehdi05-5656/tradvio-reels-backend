@@ -46,6 +46,7 @@ import { phCapture } from "./posthog.js";
 import { checkUnsubscribeToken } from "./studio-mail.js";
 import { finishedRecord, managedFit, partialRecord, signupInsights } from "./studio-onboarding.js";
 import { recordEvent, recordHomePick, recordPageViews } from "./studio-events.js";
+import { noteAnimeOrder } from "./anime-watch.js";
 import { registerBlindSpots, cancelContext } from "./blind-spots.js";
 import { onTeam, registerTeam, syncTeam, teamSummary, teamsOn } from "./studio-team.js";
 import { BUSINESS_ID, businessCatalog, businessGate, businessMetadata, businessOfSubscription, businessPlan, businessPriceData, businessUpdateCredits, ensureBusinessProduct, invoiceChargesBusiness, isBusinessTier, registerBusiness } from "./studio-business.js";
@@ -1530,7 +1531,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
     try {
       const sb = sbFn();
       res.json(await quoteFor(sb, u, req.body, { owner: await isStudioAdmin(req, sb, env) }));
-    } catch (e) { fail(res, e); }
+    } catch (e) { fail(res, e); noteAnimeOrder(sbFn, u, req.body, res.statusCode, e, "price"); }
   });
 
   app.post("/api/studio/jobs", async (req, res) => {
@@ -1606,7 +1607,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       phCapture(u, "job_started", { tool: q.tool, credits: q.credits });
       res.status(201).json({ job: r.data, quote: q, ...(collectionId ? { collection_id: collectionId } : {}) });
       void maybeAutoTopUp(sb, stripeOrNull(), u, log, "after a job").catch(() => undefined);
-    } catch (e) { fail(res, e); }
+    } catch (e) { fail(res, e); noteAnimeOrder(sbFn, u, req.body, res.statusCode, e, "start"); }
   });
 
   app.get("/api/studio/jobs", async (req, res) => {

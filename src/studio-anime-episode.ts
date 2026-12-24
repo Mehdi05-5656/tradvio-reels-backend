@@ -12,6 +12,7 @@
 // Off until STUDIO_ANIME_ENABLED; admins only until STUDIO_ANIME_OPEN. NOT yet proven live (Dec 16 2026).
 import { animeStyleOf } from "./studio-anime-styles.js";
 import { randomUUID } from "node:crypto";
+import { recordEvent } from "./studio-events.js";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Show } from "./studio-cartoon.js";
 import { ANIME_EPISODE_MINUTES, ANIME_FAN_RATES, ANIME_RATES, ANIME_MOTION_PER_MIN, ANIME_RATING, animeRating, ANIME_SHAPE, ANIME_SHORT_SECONDS, animeEpisodeAllowed, animeEpisodeCredits, animeGenre, animeLanguage, animeShortCredits, screenAnimeText, goreIn, type AnimeKind, type AnimeLanguage, type AnimeMode, type AnimeTier } from "./studio-anime.js";
@@ -279,9 +280,14 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
   // while it is being written gets the one being written; a different one is written beside it.
   const key = `${u} ${show.id} ${JSON.stringify(raw)}`, going = beingWritten.get(key);
   if (going) { (d.log ?? console.log)(`[anime] the same film asked for again while it is written: joined ${JSON.stringify({ show: show.id })}`); return going; }
+  // (when it began and ended, kept in the database: a script the server lost in a restart leaves a beginning without an
+  //  end, which anime-watch.ts tells the owner about; nothing else would, as no job exists yet)
+  const id = randomUUID(), mark = (phase: "start" | "end") => recordEvent({ kind: "vendor", name: SCRIPT_EVENT, user_id: u, props: { id, phase } });
+  mark("start");
   const p = writeOne(sb, d, u, show, plan, raw, floor, now); beingWritten.set(key, p);
-  try { return await p; } finally { beingWritten.delete(key); }
+  try { return await p; } finally { beingWritten.delete(key); mark("end"); }
 }
+export const SCRIPT_EVENT = "anime_script", SCRIPT_LAST_START_MS = 10 * 60_000;
 type EpisodeAsk = { kind?: unknown; mode?: unknown; minutes?: unknown; seconds?: unknown; tier?: unknown; language?: unknown; note?: unknown; aspect?: unknown; shape?: unknown; script?: unknown; cast_ids?: unknown; ref_ids?: unknown; ref_use?: unknown; genre?: unknown; /** Copy an animation (Dec 21 2026): the person's choices, and who plays each of the clip's characters (by the read's index) */ copy?: unknown; copy_roles?: unknown };
 const beingWritten = new Map<string, Promise<EpisodeRow>>();
 /** Kept under the show's next number, taken when it is saved: a film written meanwhile, or one thrown away (its row stays,
@@ -379,7 +385,10 @@ async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show
   // the writer of named-character storyboards (Gemini, then Astra; never Claude, which renamed famous characters):
   // written again once when it names someone or its beats do not cover the length, or when its craft slips (too
   // many places, someone who cannot fly in the sky, a famous character's colours lost: Dec 21 2026); a second one with only craft slips is used
-  for (let n = 0; n < 2 && !got; n++) {
+  // (three drafts, Dec 24 2026: a second one that fell short used to end the person's film; from the second on, timing, a
+  //  cast name or a missing title is put right here instead. No new draft is begun after SCRIPT_LAST_START_MS.)
+  const began = Date.now();
+  for (let n = 0; n < 3 && !got && (n < 2 || Date.now() - began < SCRIPT_LAST_START_MS); n++) {
     const out = await askDirector(d, { system, fan: true, schema: screenplaySchema(language === "ja"), max_tokens: Math.min(48000, 4000 + total * 110), ...(total > 90 ? { attempt_ms: 420_000 } : {}),
       user: n ? `${user}\n\nYour last screenplay was not usable: ${why}. Write it again, fixing exactly that.` : user }, "anime_screenplay", u);
     const r = screenplayFrom(out, { seconds: total, mode, language, cast, art, last: n > 0 });
@@ -388,7 +397,7 @@ async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show
     if (slips.length) { why = slips.slice(0, 8).join("; ").slice(0, 900); (d.log ?? console.log)(`[anime] screenplay rewritten ${JSON.stringify({ attempt: n + 1, why: why.slice(0, 300) })}`); }
     else { got = r; if (r.craft.length) (d.log ?? console.log)(`[anime] screenplay kept with craft slips ${JSON.stringify(r.craft.slice(0, 6))}`); }
   }
-  if (!got) throw new ShortsError("episode_failed", `The film did not come out right. Try again, or say a little more about what happens.`, 502, true);
+  if (!got) throw Object.assign(new ShortsError("episode_failed", `The film did not come out right. Try again, or say a little more about what happens.`, 502, true), { why });
   // a copied character's look is the copy's, whatever the writer wrote (the costume words go into every part)
   // (and a famous one in the person's own picture: its look is the picture's, Dec 21 2026)
   for (const c of got.screenplay.cast) { const m = cast.find((x) => x.id === c.id && (x.copied || (x.own && x.fan))); if (m) c.look = m.describe; }

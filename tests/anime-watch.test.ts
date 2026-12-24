@@ -1,0 +1,118 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { SCRIPT_STUCK_MS, WATCHED, animeMessage, animeTold, filmLimitMs, isAnimeRow, noteAnime, noteAnimeOrder, resetAnimeWatchForTests, stoppedSomeone, watchAnime } from "../src/anime-watch.js";
+import { failureTick } from "../src/failure-watch.js";
+import { OWNER_ID } from "../src/run-health.js";
+import { resetAlertsForTests } from "../src/vendor-alerts.js";
+import { mendTiming, screenplayFrom, beatTimingFaults } from "../src/studio-anime-screenplay.js";
+import { askDirector } from "../src/studio-anime-director.js";
+
+const NOW = Date.parse("2026-12-24T11:00:00Z"), ago = (min: number) => new Date(NOW - min * 60_000).toISOString();
+/** A small in-memory database: the filters these reads use, inserts and updates. */
+function db(tables: Record<string, any[]>, emails: Record<string, string> = {}) {
+  const at = (x: any, path: string) => path.split(/->>?/).reduce((v, k) => v?.[k], x);
+  const from = (t: string) => { let r = tables[t] ??= []; const b: any = {};
+    const keep = (f: (x: any) => boolean) => { r = r.filter(f); return b; };
+    Object.assign(b, { select: () => b, order: () => b, limit: () => b, maybeSingle: () => Promise.resolve({ data: r[0] ?? null, error: null }),
+      eq: (k: string, v: any) => keep((x) => String(at(x, k)) === String(v)), neq: (k: string, v: any) => keep((x) => at(x, k) !== v), is: (k: string, v: any) => keep((x) => (at(x, k) ?? null) === v),
+      not: (k: string) => keep((x) => at(x, k) != null), in: (k: string, v: any[]) => keep((x) => v.includes(at(x, k))), gte: (k: string, v: any) => keep((x) => at(x, k) >= v), lt: (k: string, v: any) => keep((x) => at(x, k) < v),
+      insert: (row: any) => { tables[t].push({ id: tables[t].length + 1, at: new Date(NOW).toISOString(), alerted_at: null, fix_status: "open", attempt: null, ...row }); return Promise.resolve({ error: null }); },
+      update: (patch: any) => ({ in: (_k: string, ids: any[]) => { for (const x of tables[t]) if (ids.includes(x.id)) Object.assign(x, patch); return Promise.resolve({ error: null }); } }),
+      then: (f: any, g: any) => Promise.resolve({ data: r, error: null, count: r.length }).then(f, g) }); return b; };
+  return { from, auth: { admin: { getUserById: async (id: string) => ({ data: { user: { email: emails[id] ?? null } } }) } } } as any;
+}
+const env = { RESEND_API_KEY: "k", TELEGRAM_BOT_TOKEN: "t", SENDBLUE_API_KEY_ID: "a", SENDBLUE_API_SECRET: "b", SENDBLUE_FROM_NUMBER: "+15550001111" };
+const web = (o: { mail?: boolean; text?: boolean } = {}) => { const mails: any[] = [], texts: any[] = [];
+  const fetchFn: any = async (u: string, init: any) => { const b = JSON.parse(init.body);
+    if (u.includes("resend")) { if (o.mail === false) return new Response("{}", { status: 500 }); mails.push(b); return new Response('{"id":"m"}'); }
+    if (o.text === false) return new Response('{"ok":false}', { status: 500 }); texts.push({ u, b }); return new Response('{"ok":true,"status":"QUEUED","result":{}}'); };
+  return { fetchFn, mails, texts }; };
+const links = [{ user_id: OWNER_ID, channel: "telegram", chat_id: "77", status: "linked", last_used_at: "2026-11-25" }, { user_id: OWNER_ID, channel: "imessage", chat_id: "+15550002222", status: "linked", last_used_at: "2026-12-13" }];
+const quiet = () => undefined;
+const fresh = () => { resetAlertsForTests(); resetAnimeWatchForTests(); };
+
+test("what counts as stopping someone: our side, a refusal, a limit; not a wrong field, a plan, the notice or a closed tool", () => {
+  const e = (code: string, status: number) => stoppedSomeone({ code, status });
+  assert.deepEqual([e("episode_failed", 502), e("anime_director_busy", 503), e("shorts_busy", 503), e("anime_refused", 422), e("episode_busy", 429)], [true, true, true, true, true]);
+  assert.deepEqual([e("tool_not_open", 503), e("fan_notice", 409), e("episode_plan", 403), e("short_seconds", 400), e("cast_unknown", 404)], [false, false, false, false, false]);
+});
+
+test("a script that failed before any job, on the owner's own account: a text to the chat used last and an email, once", async () => {
+  fresh(); const t: any = { studio_failures: [], studio_text_links: links, studio_jobs: [], studio_events: [] }, sb = db(t, { [OWNER_ID]: "support@clone8.io" }), w = web();
+  noteAnime(() => sb, { code: "episode_failed", stage: "episode", user_id: OWNER_ID, detail: "episode: beat 31 lasts 0.2 s" }, quiet); await new Promise((r) => setTimeout(r, 5));
+  assert.equal(t.studio_failures.length, 1);
+  const r = await failureTick(sb, { env, fetch: w.fetchFn, log: quiet, now: () => NOW } as any);
+  assert.deepEqual(r, { looked: 1, emailed: 1 });
+  assert.equal(w.texts.length, 1); assert.match(w.texts[0].u, /sendblue/); assert.equal(w.texts[0].b.number, "+15550002222");
+  assert.match(w.texts[0].b.content, /a script could not be written in three drafts/); assert.match(w.texts[0].b.content, /Who: you\. Nothing charged/); assert.match(w.texts[0].b.content, /beat 31 lasts 0\.2 s/);
+  assert.match(w.mails[0].subject, /^ANIME stopped: a script could not be written/);
+  assert.deepEqual(await failureTick(sb, { env, fetch: w.fetchFn, log: quiet, now: () => NOW } as any), { looked: 0, emailed: 0 });
+});
+
+test("a customer's refused drawing and film are told, whatever the code's usual side; a retry is not; no address in the text", async () => {
+  fresh(); const base = { at: ago(1), alerted_at: null, fix_status: "open", attempt: 1, user_id: "u1" };
+  const t: any = { studio_events: [], studio_text_links: links, studio_jobs: [{ id: "j1", options: { cartoon_cast: { studio: "anime" } }, status: "failed" }, { id: "j2", options: { anime_episode: {} }, status: "failed" }, { id: "j3", options: {}, status: "failed" }],
+    studio_failures: [{ ...base, id: 1, job_id: "j1", tool: "instrument", kind: "failed", code: "recast_nsfw", stage: "draw", detail: "x" }, { ...base, id: 2, job_id: "j2", tool: "kage_motion", kind: "failed", code: "anime_engine_refused", stage: "anime", detail: "Kling said no" },
+      { ...base, id: 3, job_id: "j2", tool: "kage_motion", kind: "retry", code: "anime_engine_busy", stage: "anime", detail: "502" }, { ...base, id: 4, job_id: "j3", tool: "instrument", kind: "failed", code: "recast_nsfw", stage: "draw", detail: "not anime" }] };
+  const w = web(); await failureTick(db(t, { u1: "jo@example.com" }), { env, fetch: w.fetchFn, log: quiet, now: () => NOW } as any);
+  assert.equal(w.mails.length, 1); assert.match(w.mails[0].text, /jo@example\.com/); assert.doesNotMatch(w.mails[0].text, /not anime|502/);
+  assert.equal(w.texts.length, 1); assert.doesNotMatch(w.texts[0].b.content, /jo@example/); assert.match(w.texts[0].b.content, /a character drawing was refused/); assert.match(w.texts[0].b.content, /Credits refunded/);
+  assert.ok(t.studio_failures.every((x: any) => x.alerted_at));
+});
+
+test("neither the email nor a text went out: the row stays new, and the next look tells it", async () => {
+  fresh(); const t: any = { studio_events: [], studio_jobs: [], studio_text_links: links, studio_failures: [{ id: 1, at: ago(1), alerted_at: null, kind: "failed", tool: "anime", code: "shorts_busy", stage: "cast", user_id: "u1", job_id: null, detail: "cast: busy", fix_status: "open" }] }, sb = db(t);
+  await failureTick(sb, { env, fetch: web({ mail: false, text: false }).fetchFn, log: quiet, now: () => NOW } as any); assert.equal(t.studio_failures[0].alerted_at, null);
+  const w = web(); await failureTick(sb, { env, fetch: w.fetchFn, log: quiet, now: () => NOW + 120_000 } as any);
+  assert.equal(w.mails.length, 1); assert.equal(w.texts.length, 1); assert.ok(t.studio_failures[0].alerted_at);
+});
+
+test("the same trouble again within half an hour: an email, no second buzz", async () => {
+  fresh(); const row = (id: number) => ({ id, at: ago(1), alerted_at: null, kind: "failed", tool: "anime", code: "shorts_busy", stage: "cast", user_id: "u1", job_id: null, detail: "busy", fix_status: "open" });
+  const t: any = { studio_events: [], studio_jobs: [], studio_text_links: links, studio_failures: [row(1)] }, sb = db(t), w = web(), go = (min: number) => failureTick(sb, { env, fetch: w.fetchFn, log: quiet, now: () => NOW + min * 60_000 } as any);
+  await go(0); t.studio_failures.push(row(2)); await go(4); assert.deepEqual([w.mails.length, w.texts.length], [2, 1]);
+  t.studio_failures.push(row(3)); await go(35); assert.deepEqual([w.mails.length, w.texts.length], [3, 2]);
+});
+
+test("nothing failed, but someone is left waiting: a lost script, a paused film and a far too slow one, each told once", async () => {
+  const film = (id: string, o: any) => ({ id, tool: "kage_motion", user_id: "u1", status: "running", options: { anime_episode: { seconds: 60 } }, progress: { label: "Filming part 2 of 6" }, started_at: ago(20), ...o });
+  const t: any = { studio_failures: [], studio_jobs: [film("ok", {}), film("slow", { started_at: ago(90) }), film("held", { status: "queued", progress: { parked: true, hold: { n: 1, who: [{ name: "Saitama" }], made_s: 20, total_s: 60 } } }), film("line", { status: "queued", started_at: null })],
+    studio_events: [["a", "start", 30], ["a", "end", 26], ["lost", "start", 12], ["new", "start", 3]].map(([id, phase, m]) => ({ kind: "vendor", name: "anime_script", user_id: "u1", props: { id, phase }, created_at: ago(m as number) })) };
+  const sb = db(t); assert.equal(await watchAnime(sb, { now: NOW, log: quiet }), 3);
+  assert.deepEqual(t.studio_failures.map((x: any) => [x.code, x.job_id]), [[WATCHED.script, null], [WATCHED.slow, "slow"], [WATCHED.waiting, "held"]]);
+  assert.ok(t.studio_failures.every((x: any) => x.kind === "retry" && animeTold(x) && isAnimeRow(x, new Set())));
+  assert.equal(await watchAnime(sb, { now: NOW + 120_000, log: quiet }), 0, "each once");
+  assert.match(animeMessage([{ ...t.studio_failures[2] }], new Map()).sms, /paused, waiting for its person[\s\S]*Credits still held[\s\S]*Saitama/);
+  assert.ok(SCRIPT_STUCK_MS >= 8 * 60_000 && filmLimitMs(166) > 90 * 60_000 && filmLimitMs(166) < 180 * 60_000);
+});
+
+// ---- scripts that put themselves right -------------------------------------------------------------
+const beats = (times: number[][]) => times.map(([from, to], i) => ({ from, to, camera: "wide", what: `the fighter moves ${i}`, sound: "wind", hit: false }));
+const total = (b: any[]) => Math.round(b.reduce((n, x) => n + (x.to - x.from), 0) * 10) / 10;
+test("timing alone never loses a script: a 0.2 s beat, a gap, a beat too long and an end a little off are put right", () => {
+  for (const [times, s] of [[[[0, 3], [3, 3.2], [3.2, 6], [6, 10]], 10], [[[0, 2], [4, 6], [6, 9]], 10], [[[0, 9], [9, 12], [12, 15]], 15], [[[0, 3], [3, 6], [6, 11]], 12.5]] as Array<[number[][], number]>) {
+    const b = beats(times) as any; assert.ok(beatTimingFaults(structuredClone(b), s).length, "the writer's own is off"); assert.equal(mendTiming(b, s), true, JSON.stringify(times));
+    assert.deepEqual(beatTimingFaults(structuredClone(b), s), []); assert.equal(b[0].from, 0); assert.equal(b.at(-1).to, s); assert.equal(total(b), s);
+  }
+  assert.equal(mendTiming(beats([[0, 3], [3, 6]]) as any, 60), false, "a script for a tenth of the film is for the writer"); assert.equal(mendTiming([], 10), false);
+});
+test("60 beats of a 2:46 film with one of 0.2 s: sent back on the first draft, used on a later one", () => {
+  const t: number[][] = []; let at = 0; for (let i = 0; i < 60; i++) { const d = i === 30 ? 0.2 : (166 - 0.2) / 59; t.push([Math.round(at * 10) / 10, Math.round((at + d) * 10) / 10]); at += d; }
+  const out = { title: "", logline: "A duel at dusk", premise: "", world: "", cast: [{ id: "c1", label: "the tall fighter", look: "a tall man in a grey coat" }], places: [{ id: "p", look: "a salt flat at dusk" }], beats: beats(t).map((b) => ({ ...b, who: "c1" })) };
+  const o = { seconds: 166, mode: "action" as const, language: "en" as const, cast: [{ id: "c1", name: "Rell", describe: "a tall man in a grey coat" }] as any, art: "art" };
+  assert.ok(screenplayFrom(structuredClone(out), o).faults.some((f) => /beat 31 lasts/.test(f)));
+  const r = screenplayFrom(structuredClone(out), { ...o, last: true }); assert.deepEqual(r.faults, []);
+  assert.equal(r.title, "A duel at dusk"); assert.equal(r.screenplay.world, "a salt flat at dusk"); assert.equal(r.screenplay.beats.length, 60); assert.equal(r.screenplay.beats.at(-1)!.to, 166);
+});
+test("a writer whose host is down is given time between tries; a cut-off or unreadable answer is not waited on", async () => {
+  const waits: number[] = []; let n = 0; const ask = (f: any) => askDirector({ env: { FAL_KEY: "k" }, fetch: f, sleep: async (ms: number) => { waits.push(ms); }, log: quiet } as any, { system: "s", user: "u", schema: {}, max_tokens: 1000, fan: true } as any, "t", null);
+  const good = () => new Response(JSON.stringify({ choices: [{ message: { content: '{"ok":1}' }, finish_reason: "stop" }], usage: { completion_tokens: 5 } }));
+  assert.deepEqual(await ask(async () => (++n < 4 ? new Response("", { status: 503 }) : good())), { ok: 1 }); assert.deepEqual(waits, [3000, 10000, 20000]);
+  waits.length = 0; n = 0; await ask(async () => (++n < 2 ? new Response(JSON.stringify({ choices: [{ message: { content: "{" }, finish_reason: "length" }], usage: { completion_tokens: 9 } })) : good())); assert.deepEqual(waits, []);
+});
+
+test("a film that could not be started is kept; another tool's, a plan's no and a price asked while choosing are not", async () => {
+  const t: any = { studio_failures: [] }, sb = db(t), film = { options: { anime_episode: { show_id: "s" } } }, go = (b: any, st: number, step: any) => noteAnimeOrder(() => sb, "u1", b, st, new Error("db down"), step);
+  go(film, 500, "start"); go({ options: { cartoon_cast: { studio: "anime" } } }, 500, "price"); go(film, 402, "start"); go(film, 409, "start"); go(film, 422, "price"); go({ options: {} }, 500, "start"); go(undefined, 500, "start");
+  await new Promise((r) => setTimeout(r, 5)); assert.deepEqual(t.studio_failures.map((x: any) => [x.code, x.stage]), [["anime_not_started", "start"], ["anime_not_started", "price"]]);
+});

@@ -2,7 +2,7 @@
 // sure we log each time that happens to prevent it from happening again to that same user or any future user").
 // The database keeps one row per failure in studio_failures (migration 20261124000000: studio_fail writes it with the
 // full reason, studio_claim writes 'lost' for a job whose worker died three times, the workers write 'degraded' when a
-// film was delivered without a part that broke). Every 5 minutes this reads the rows not yet looked at and:
+// film was delivered without a part that broke). Every 2 minutes this reads the rows not yet looked at and:
 //   - emails the owner about each customer's final failure, lost job or delivery without a part, with the full reason,
 //     the step, the attempt, the person, whether this person or anyone else hit the same code before, and whether that
 //     code was marked fixed (then it is a REGRESSION);
@@ -18,6 +18,7 @@ import { ownerAlert } from "./vendor-alerts.js";
 import { recordEvent } from "./studio-events.js";
 import { THEIR_SIDE } from "./clips-watch.js";
 import type { MailDeps } from "./studio-mail.js";
+import { animeAlert, animeJobIds, animeTold, isAnimeRow, watchAnime } from "./anime-watch.js";
 
 type Env = Record<string, string | undefined>;
 const HOUR = 3_600_000;
@@ -97,12 +98,18 @@ export function digestDue(now: number): { due: boolean; day: string } {
 /** One look: the rows not yet looked at, emailed or not, then marked. Exported for tests. */
 export async function failureTick(sb: SupabaseClient, deps: MailDeps & { now?: () => number } = {}): Promise<{ looked: number; emailed: number }> {
   const env = deps.env ?? process.env, log = deps.log ?? ((l: string) => console.log(l)), now = (deps.now ?? Date.now)();
+  await watchAnime(sb, { log, now }); // films waiting or far too slow, and scripts that never came back: rows of their own
   const fresh = await sb.from("studio_failures").select("*").is("alerted_at", null).order("at").limit(200);
   if (fresh.error) throw fresh.error;
   const rows = (fresh.data ?? []) as FailureRow[]; if (!rows.length) return { looked: 0, emailed: 0 };
   const who = await emailsOf(sb, [...new Set(rows.map((r) => r.user_id).filter(Boolean) as string[])], env);
   const send: { r: FailureRow; who: Who; h: History }[] = [];
+  // anything that stops an anime run, whoever's it is and whatever the reason, goes out on its own (owner, Dec 24 2026:
+  // "for anyreason that hapens in reagrs to anime that it alerts me"), as a text to the owner and an email
+  const anime = await animeJobIds(sb, rows), ofAnime = rows.filter((r) => isAnimeRow(r, anime)), unsent = new Set<number>();
+  if (ofAnime.length && !(await animeAlert(sb, ofAnime, who, { ...deps, env, log, now: () => now }))) for (const r of ofAnime) unsent.add(r.id);
   for (const r of rows) {
+    if (ofAnime.includes(r)) continue;
     const w = (r.user_id && who.get(r.user_id)) || { email: null, internal: false };
     if (!worthEmail(r, w)) continue;
     const since = new Date(now - 30 * 24 * HOUR).toISOString();
@@ -122,11 +129,15 @@ export async function failureTick(sb: SupabaseClient, deps: MailDeps & { now?: (
     const m = failureEmail(send, env.STUDIO_APP_URL || "https://app.clone8.io");
     log(`[failure-watch] ${m.subject}`);
     // (a key per look, so each look's problems are one email; ownerAlert's hourly limit is per key)
-    await ownerAlert(`failures_${rows[rows.length - 1].id}`, m.subject, m.text, HOUR, { ...deps, env, log });
+    // (an email that could not be sent leaves its rows unmarked, so the next look tries again: they were marked anyway)
+    if (!(await ownerAlert(`failures_${rows[rows.length - 1].id}_${now}`, m.subject, m.text, HOUR, { ...deps, env, log }))) for (const x of send) unsent.add(x.r.id);
   }
-  const up = await sb.from("studio_failures").update({ alerted_at: new Date(now).toISOString() }).in("id", rows.map((r) => r.id));
+  const told = rows.filter((r) => !unsent.has(r.id)).map((r) => r.id);
+  if (unsent.size) log(`[failure-watch] ${unsent.size} alert(s) could not be sent: tried again at the next look`);
+  if (!told.length) return { looked: rows.length, emailed: 0 };
+  const up = await sb.from("studio_failures").update({ alerted_at: new Date(now).toISOString() }).in("id", told);
   if (up.error) log(`[failure-watch] could not mark ${rows.length} rows: ${up.error.message}`);
-  return { looked: rows.length, emailed: send.length };
+  return { looked: rows.length, emailed: send.length + ofAnime.filter((r) => animeTold(r) && !unsent.has(r.id)).length };
 }
 
 export function startFailureWatch(sbFn: () => SupabaseClient, deps: MailDeps & { now?: () => number; everyMs?: number } = {}): ReturnType<typeof setInterval> | null {
@@ -153,7 +164,7 @@ export function startFailureWatch(sbFn: () => SupabaseClient, deps: MailDeps & {
     }
   };
   const run = () => { void tick().catch((e) => log(`[failure-watch] ${String(e?.message ?? e).slice(0, 160)}`)); };
-  const timer = setInterval(run, deps.everyMs ?? 5 * 60_000);
+  const timer = setInterval(run, deps.everyMs ?? 2 * 60_000);
   timer.unref?.();
   return timer;
 }

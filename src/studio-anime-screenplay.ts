@@ -277,6 +277,25 @@ export function beatTimingFaults(beats: ScreenplayBeat[], seconds: number): stri
   return out;
 }
 
+/** Beats whose timing alone is off, put right without the writer (Dec 24 2026: a finished screenplay was thrown away
+ *  because one beat of 60 lasted 0.2 s): every beat keeps its order and its share of the time, none shorter or longer than
+ *  allowed, and together they run exactly the film's length. Only when the writer's own time is near the film's
+ *  (0.7 to 1.4 of it); further off the story itself is the wrong length, and that is for the writer. Mutates the beats. */
+export function mendTiming(beats: ScreenplayBeat[], seconds: number): boolean {
+  const L = SCREENPLAY_LIMITS, n = beats.length, lo = Math.round(L.beat_min * 10), hi = Math.round(L.beat_max * 10), total = Math.round(seconds * 10);
+  if (!n || n * lo > total || n * hi < total) return false;
+  const d = beats.map((b) => Math.min(hi, Math.max(lo, Math.round((b.to - b.from) * 10) || lo))), sum = d.reduce((a, b) => a + b, 0);
+  if (sum < total * 0.7 || sum > total * 1.4) return false;
+  for (let i = 0; i < n; i++) d[i] = Math.min(hi, Math.max(lo, Math.round((d[i] * total) / sum)));
+  // the tenths left over go where there is most room, one at a time
+  for (let left = total - d.reduce((a, b) => a + b, 0); left; left += left > 0 ? -1 : 1) {
+    let at = -1; for (let i = 0; i < n; i++) if (left > 0 ? d[i] < hi && (at < 0 || d[i] < d[at]) : d[i] > lo && (at < 0 || d[i] > d[at])) at = i;
+    if (at < 0) return false; d[at] += left > 0 ? 1 : -1;
+  }
+  let t = 0; beats.forEach((b, i) => { b.from = r1(t / 10); t += d[i]; b.to = r1(t / 10); });
+  return true;
+}
+
 /** The writer's answer cleaned into the contract, with what is wrong with it (empty when it is usable). */
 export function screenplayFrom(out: any, o: { seconds: number; mode: AnimeMode; language: AnimeLanguage; cast: ScreenplayCastIn[]; art: string; /** the last try: a cast name left in it becomes a label */ last?: boolean }): { screenplay: Screenplay; title: string; logline: string; plot: { setup: string; development: string; turn: string; payoff: string } | null; faults: string[]; /** craft slips (screenplayCraftFaults): one rewrite asked, then used anyway */ craft: string[] } {
   const L = SCREENPLAY_LIMITS, faults: string[] = [], ja = o.language === "ja";
@@ -307,17 +326,22 @@ export function screenplayFrom(out: any, o: { seconds: number; mode: AnimeMode; 
       ...((() => { const ls = (Array.isArray(b?.looks) ? b.looks : []).map((x: any) => ({ who: words(x?.who, 40), look: given.get(x?.who)?.person ? dressedAs(given.get(x.who)!.describe, /^\s*wears\s*:/i.test(String(x?.look)) ? String(x.look) : "") : sentences(x?.look, L.look_max) })).filter((x: any) => x.who && x.look && (given.has(x.who) || cast.some((c) => c.id === x.who))); return ls.length ? { looks: ls } : {}; })()),
       ...(words(b?.place, 40) ? { place: words(b.place, 40) } : {}), ...(Array.isArray(b?.air) ? { air: [...new Set<string>(b.air.map((x: any) => words(x, 40)).filter((x: string) => ids.has(x)))] } : {}) };
   }).filter((b: ScreenplayBeat) => b.what).sort((a: ScreenplayBeat, b: ScreenplayBeat) => a.from - b.from);
-  faults.push(...beatTimingFaults(beats, o.seconds));
+  { const was = beats.map((b) => [b.from, b.to] as const), off = beatTimingFaults(beats, o.seconds);
+    // (snapping may have moved some already: mended from what the writer wrote)
+    if (off.length && o.last) { beats.forEach((b, i) => { [b.from, b.to] = was[i]; }); if (!mendTiming(beats, o.seconds)) faults.push(...off); }
+    else faults.push(...off); }
   const tone: ScreenplayTone = out?.tone === "drama" ? "drama" : "action";
   // (a drama's art loses the fight craft; the look's own words, when the show has a look, stay)
   const art = tone === "drama" ? o.art.replace(SCREENPLAY_CRAFT, DRAMA_CRAFT).replace(LOOK_CRAFT, LOOK_DRAMA_CRAFT) : o.art;
   const places: ScreenplayPlace[] = []; for (const x of Array.isArray(out?.places) ? out.places : []) { const id = words(x?.id, 40), look = sentences(x?.look, 600); if (id && look && !places.some((q) => q.id === id)) places.push({ id, look }); }
   const screenplay: Screenplay = { v: 1, premise: words(out?.premise, L.premise_max), cast, world: words(out?.world, 600), art, sound: screenplaySound(o.mode, o.language, tone), beats: tone === "drama" ? beats.map((b: ScreenplayBeat) => ({ ...b, hit: false })) : beats, ...(tone === "drama" ? { tone } : {}), ...(places.length ? { places } : {}) };
+  // (a small blank is filled from the rest on a later try, never a reason to lose the script)
+  if (o.last && beats.length) { if (!screenplay.premise) screenplay.premise = words(out?.logline, L.premise_max) || words(beats[0].what, L.premise_max); if (!screenplay.world) screenplay.world = words(places[0]?.look, 600); }
   if (!screenplay.premise) faults.push("there is no premise");
   if (!screenplay.world) faults.push("there is no world");
   if (o.last) namesToLabels(screenplay, o.cast);
   faults.push(...screenplayNameFaults(screenplay, screenplayNames(o.cast)));
-  const title = words(out?.title, 120), logline = words(out?.logline, 600);
+  const logline = words(out?.logline, 600), title = words(out?.title, 120) || (o.last ? words(logline || screenplay.premise, 60).replace(/[.,;:]+$/, "") : "");
   const all = [title, logline, screenplay.premise, screenplay.world, ...cast.map((c) => `${c.label} ${c.look}`), ...beats.map((b) => `${b.what} ${b.sound} ${b.line?.text ?? ""}`)].join(" ");
   if (screenAnimeText(all)) faults.push("it breaks the rating (no gore, nothing sexual, nobody else's work by name)");
   const p = out?.plot && typeof out.plot === "object" ? { setup: words(out.plot.setup, 300), development: words(out.plot.development, 300), turn: words(out.plot.turn, 300), payoff: words(out.plot.payoff, 300) } : null;
