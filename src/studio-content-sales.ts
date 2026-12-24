@@ -8,38 +8,15 @@
 // never pass through a checkout page), read with the server's key, refunds taken off. Our own accounts (owner pass,
 // internal emails) are left out. Fees are Stripe's standard 2.9% + $0.30, an estimate.
 //
-// "Most likely from": nobody names the video at sign-up (heard_account and heard_video are almost always empty), so a
-// new buyer is shared among the videos that gained views in the 48 hours before they signed up, on the platform they
-// said they heard of us on, in proportion to those views (a view's weight halving every 24 hours before the sign-up), weighted by how well the video's theme (clipping or stories,
-// from its tag, its caption or its account) fits what the buyer said they wanted. An account or video they did name, or
-// a link's utm_source, wins outright. It is an estimate and the page says so.
+// "Most likely from": each buyer carries the match of their sign-up (studio-content-attribution.ts): the videos that were
+// gaining before it, weighed by what they gained between readings, how their account converts and what the person came
+// for, with the share no tracked video explains left out. It is an estimate and the page says so.
+import type { Match, MatchBasis } from "./studio-content-attribution.js";
 import { readAll } from "./read-all.js";
 import { GROUPS, groupOf, readCaption, type Group } from "./studio-content-features.js";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 export const HOUR = 3600_000, DAY = 86400_000;
-/** The window before a sign-up in which a video's views count toward that buyer. */
-export const ATTRIBUTION_WINDOW_MS = 48 * HOUR;
-/** Views close to a sign-up count more (owner, Dec 15 2026: "better and more clearly see what's pulling views" to tie
- *  sales to it, after the top videos began to be read every 15 minutes): a view's weight halves every
- *  RECENCY_HALF_LIFE_MS before the sign-up, worked out over these slices of the window (hours before the sign-up). */
-export const RECENCY_HALF_LIFE_MS = 24 * HOUR;
-export const RECENCY_SLICES_H: Array<[number, number]> = [[0, 3], [3, 6], [6, 12], [12, 24], [24, 36], [36, 48]];
-/** A video's views before a sign-up, each slice weighted by how close it is (at the slice's middle). With viewsAt the
- *  counts at the 7 slice edges are read once (the page has hundreds of buyers and videos); else slice by slice. */
-export function recentViews(gained: (id: string, from: number, to: number) => number, id: string, signed: number, viewsAt?: (id: string, at: number[]) => number[]): number {
-  let w = 0;
-  if (viewsAt) {
-    const edges = [0, ...RECENCY_SLICES_H.map(([, b]) => b)]; // hours before the sign-up: 0, 3, 6, 12, 24, 36, 48
-    const ends = viewsAt(id, [signed, signed - edges[edges.length - 1] * HOUR]);
-    if (!(ends[0] - ends[1] > 0)) return 0; // did not move in the window: most videos, skipped after two reads
-    const at = viewsAt(id, edges.map((h) => signed - h * HOUR));
-    RECENCY_SLICES_H.forEach(([a, b], k) => { const g = at[k] - at[k + 1]; if (g > 0) w += g * Math.pow(0.5, (((a + b) / 2) * HOUR) / RECENCY_HALF_LIFE_MS); });
-    return w;
-  }
-  for (const [a, b] of RECENCY_SLICES_H) { const g = gained(id, signed - b * HOUR, signed - a * HOUR); if (g > 0) w += g * Math.pow(0.5, (((a + b) / 2) * HOUR) / RECENCY_HALF_LIFE_MS); }
-  return w;
-}
 /** Live Stripe started on Oct 30 2026; nothing earlier is read. */
 export const SALES_START = Date.UTC(2026, 9, 29);
 const FEE_RATE = 0.029, FEE_FIXED = 0.3;
@@ -57,8 +34,6 @@ export type BuyerInfo = {
   /** their tools in the order first run (studio_jobs), SEKAI films named "sekai" */
   first_tools?: string[];
 };
-/** A video as the attribution needs it. */
-export type AttrVideo = { id: string; account_id: string; platform: string; handle: string; caption: string | null; feature: string | null; posted_at: string | null; first_seen_at: string; account_theme: Theme | null };
 /** What a video markets and a buyer wanted: the Features page's groups (studio-content-features.ts). */
 export type Theme = Group;
 export const THEME_LABELS: Record<Theme, string> = Object.fromEntries(GROUPS.map((g) => [g.id, g.label])) as Record<Theme, string>;
@@ -203,13 +178,6 @@ export function themesOfBuyer(b: Pick<BuyerInfo, "goals" | "wants" | "role"> & {
   if (b.role === "clipper") out.add("clips");
   return out;
 }
-/** How much a video's views count for a buyer: a fitting theme in full, an unknown one at 0.6, another theme at 0.25. */
-export function themeFit(video: Theme | null, buyer: Set<Theme>): number {
-  if (!buyer.size || !video) return 0.6;
-  return buyer.has(video) ? 1 : 0.25;
-}
-const PLATFORM_HEARD: Record<string, string> = { tiktok: "tiktok", instagram: "instagram", youtube: "youtube" };
-
 // ---------------------------------------------------------------------------------------------------
 // The summary (pure)
 // ---------------------------------------------------------------------------------------------------
@@ -219,9 +187,10 @@ export type BuyerOut = {
   heard: string | null; role: string | null; goals: string[]; wants: string[]; tools: Array<[string, number]>; themes: Theme[];
   /** what they said they came for, and their making tools in the order first run (the Features page) */
   came_for?: string | null; first_tools?: string[];
-  confidence: Confidence; videos: Array<{ id: string; share: number }>;
+  /** tracked: the part of this sale our tracked videos explain (0 to 1); basis: how it was matched */
+  confidence: Confidence; tracked: number; basis: MatchBasis; videos: Array<{ id: string; share: number }>;
 };
-export type SalesVideoOut = { id: string; likely_sales: number; likely_usd: number; buyers: number; wanted: Array<[string, number]>; tools: Array<[string, number]> };
+export type SalesVideoOut = { id: string; likely_signups: number; likely_sales: number; likely_usd: number; buyers: number; wanted: Array<[string, number]>; tools: Array<[string, number]> };
 export type SalesSummary = {
   ready: boolean; error: string | null;
   gross_usd: number; refunds_usd: number; fees_usd: number; net_usd: number; count: number; gross_prev: number | null;
@@ -232,11 +201,14 @@ export type SalesSummary = {
   daily: Array<{ day: string; usd: number; new_customers: number }>;
   buyers: BuyerOut[];
   videos: SalesVideoOut[];
-  accounts: Array<{ id: string; likely_sales: number; likely_usd: number }>;
+  /** the range's sign-ups with their match (only when asked for in full: the Features page) */
+  signups?: Array<{ at: string; heard: string | null; came_for: string | null; tracked: number; basis: MatchBasis; videos: Array<{ id: string; share: number }> }>;
+  accounts: Array<{ id: string; likely_signups: number; likely_sales: number; likely_usd: number }>;
   by_heard: Array<{ heard: string; signups: number; buyers: number; usd: number; conversion: number | null }>;
   by_intent: Array<{ intent: string; signups: number; buyers: number; conversion: number | null; enough: boolean }>;
   by_tool: Array<{ tool: string; buyers: number }>;
-  attributed_share: number | null;
+  /** the part of the new customers (and of their money) tracked videos explain */
+  attributed_share: number | null; attributed_usd: number;
   apple_note: number;
 };
 
@@ -251,14 +223,12 @@ export function summarizeSales(input: {
   sales: SaleRow[] | null; error?: string | null; creatorPay: { rows: CreatorPayRow[]; ready: boolean };
   buyers: Map<string, BuyerInfo>;
   /** every sign-up in the loaded window, for conversion by intent and by where they heard of us */
-  signups: Array<{ user_id: string; created_at: string; heard: string | null; goals: string[]; wants: string[]; internal: boolean }>;
+  signups: Array<{ user_id: string; created_at: string; heard: string | null; came_for?: string | null; goals: string[]; wants: string[]; internal: boolean }>;
   range: { since: number; until: number; tz_offset_min: number };
   views: number; views_prev: number | null;
-  videos: AttrVideo[];
-  /** views a video gained between two instants (from the readings) */
-  gained: (videoId: string, from: number, to: number) => number;
-  /** a video's views at each instant (one pass over its readings); when given, the recency weighting uses it */
-  viewsAt?: (videoId: string, at: number[]) => number[];
+  videos: Array<{ id: string; account_id: string }>;
+  /** each sign-up's match, by user (studio-content-attribution.ts) */
+  match: Map<string, Match>;
   apple_paid?: number;
   /** every buyer and video, not the page's newest 80 buyers and top 40 videos (the Features page adds them up) */
   full?: boolean;
@@ -311,44 +281,19 @@ export function summarizeSales(input: {
   }
 
   // the buyers and the videos that most likely brought them
-  const accountsByHandle = new Map<string, string>();
-  for (const v of input.videos) accountsByHandle.set(`${v.platform}:${v.handle.toLowerCase()}`, v.account_id);
   const videoScore = new Map<string, { sales: number; usd: number; buyers: number; wanted: Map<string, number>; tools: Map<string, number> }>();
   const buyersOut: BuyerOut[] = [];
-  let attributed = 0;
+  const signupScore = new Map<string, number>();
+  for (const x of input.signups) if (!x.internal && inRange(x.created_at, since, until)) for (const v of input.match.get(x.user_id)?.videos ?? []) signupScore.set(v.id, (signupScore.get(v.id) ?? 0) + v.share);
+  let attributed = 0, attributedUsd = 0;
   for (const s of newSales) {
     const b = s.user_id ? input.buyers.get(s.user_id) ?? null : null;
-    const signed = b?.signed_up_at ? Date.parse(b.signed_up_at) : Date.parse(s.at);
     const themes = b ? themesOfBuyer(b) : new Set<Theme>();
-    const named = (() => {
-      if (!b) return null;
-      const h = b.heard_account ?? null;
-      if (h && h.includes(":")) return accountsByHandle.get(h.toLowerCase().replace(/:@/, ":")) ?? null;
-      if (h) { const v = input.videos.find((x) => x.account_id === h); if (v) return h; }
-      const u = String(b.utm_source ?? "").toLowerCase().replace(/^@/, "");
-      if (u) { for (const [k, id] of accountsByHandle) { const [p, hh] = k.split(":"); if (u === hh || u === `${p}-${hh}` || u === `${p}:${hh}`) return id; } }
-      return null;
-    })();
-    const platform = b?.heard ? PLATFORM_HEARD[b.heard] ?? null : null;
-    const from = signed - ATTRIBUTION_WINDOW_MS, to = signed;
-    let pool = input.videos.filter((v) => (named ? v.account_id === named : true) && (!platform || named ? true : v.platform === platform) && Date.parse(v.first_seen_at) <= to && (!v.posted_at || Date.parse(v.posted_at) <= to));
-    // only the videos that moved in the window are weighed slice by slice (one read each first: the pool is every video)
-    const weigh = (v: AttrVideo, fit: number) => (fit <= 0 ? 0 : input.viewsAt ? recentViews(input.gained, v.id, signed, input.viewsAt) * fit : input.gained(v.id, from, to) > 0 ? recentViews(input.gained, v.id, signed) * fit : 0);
-    let weights = pool.map((v) => ({ v, w: weigh(v, named ? 1 : themeFit(themeOfVideo(v.feature, v.caption) ?? v.account_theme, themes)) })).filter((x) => x.w > 0);
-    // nothing on their platform moved in those 48 hours: every platform, at lower confidence
-    let widened = false;
-    if (!weights.length && platform && !named) {
-      pool = input.videos.filter((v) => Date.parse(v.first_seen_at) <= to && (!v.posted_at || Date.parse(v.posted_at) <= to));
-      weights = pool.map((v) => ({ v, w: weigh(v, themeFit(themeOfVideo(v.feature, v.caption) ?? v.account_theme, themes)) })).filter((x) => x.w > 0);
-      widened = true;
-    }
-    const total = weights.reduce((a, x) => a + x.w, 0);
-    let top = weights.map((x) => ({ id: x.v.id, share: total > 0 ? x.w / total : 0 })).sort((a, b) => b.share - a.share);
-    // the long tail (under 3% each) is left out and the rest scaled back to one whole sale
-    const kept2 = top.filter((x) => x.share >= 0.03).slice(0, 8), keptSum = kept2.reduce((a, x) => a + x.share, 0);
-    top = keptSum > 0 ? kept2.map((x) => ({ id: x.id, share: x.share / keptSum })) : [];
-    const confidence: Confidence = !top.length ? "none" : named ? "named" : !widened && platform && top[0].share >= 0.4 ? "likely" : "spread";
-    if (top.length) attributed++;
+    // their sign-up's match (studio-content-attribution.ts): the videos, and the share no tracked video explains
+    const m = s.user_id ? input.match.get(s.user_id) ?? null : null;
+    const top = m?.videos ?? [], tracked = top.reduce((a, x) => a + x.share, 0);
+    const confidence: Confidence = !top.length || tracked < 0.1 ? "none" : m!.basis === "named" ? "named" : top[0].share >= 0.4 ? "likely" : "spread";
+    attributed += tracked; attributedUsd += paidOf(s) * tracked;
     const usd = paidOf(s);
     for (const x of top) {
       const sc = videoScore.get(x.id) ?? { sales: 0, usd: 0, buyers: 0, wanted: new Map(), tools: new Map() };
@@ -360,15 +305,16 @@ export function summarizeSales(input: {
     buyersOut.push({
       id: (s.user_id ?? s.customer ?? s.id).slice(0, 8), at: s.at, signed_up_at: b?.signed_up_at ?? null, hours_to_pay: b?.signed_up_at ? Math.max(0, (Date.parse(s.at) - Date.parse(b.signed_up_at)) / HOUR) : null,
       usd: round2(usd), kind: s.kind, plan: b?.plan ?? null, country: s.country ?? b?.country ?? null, heard: b?.heard ?? null, role: b?.role ?? null, goals: b?.goals ?? [], wants: b?.wants ?? [], tools: (b?.tools ?? []).slice(0, 6), themes: [...themes], came_for: b?.came_for ?? null, first_tools: (b?.first_tools ?? []).slice(0, 8),
-      confidence, videos: top.slice(0, 5).map((x) => ({ id: x.id, share: Math.round(x.share * 1000) / 1000 })),
+      confidence, tracked: Math.round(tracked * 1000) / 1000, basis: m?.basis ?? "none", videos: (input.full ? top : top.slice(0, 5)).map((x) => ({ id: x.id, share: Math.round(x.share * 1000) / 1000 })),
     });
   }
   buyersOut.sort((a, b) => b.at.localeCompare(a.at));
   const tally = (m: Map<string, number>) => [...m].sort((a, b) => b[1] - a[1]).slice(0, 6);
-  const videos: SalesVideoOut[] = [...videoScore].map(([id, x]) => ({ id, likely_sales: Math.round(x.sales * 100) / 100, likely_usd: round2(x.usd), buyers: x.buyers, wanted: tally(x.wanted), tools: tally(x.tools) })).sort((a, b) => b.likely_usd - a.likely_usd || b.likely_sales - a.likely_sales);
-  const accById = new Map<string, { likely_sales: number; likely_usd: number }>();
+  const none = { sales: 0, usd: 0, buyers: 0, wanted: new Map<string, number>(), tools: new Map<string, number>() };
+  const videos: SalesVideoOut[] = [...new Set([...videoScore.keys(), ...signupScore.keys()])].map((id) => ({ id, x: videoScore.get(id) ?? none })).map(({ id, x }) => ({ id, likely_signups: Math.round((signupScore.get(id) ?? 0) * 100) / 100, likely_sales: Math.round(x.sales * 100) / 100, likely_usd: round2(x.usd), buyers: x.buyers, wanted: tally(x.wanted), tools: tally(x.tools) })).sort((a, b) => b.likely_usd - a.likely_usd || b.likely_sales - a.likely_sales || b.likely_signups - a.likely_signups);
+  const accById = new Map<string, { likely_signups: number; likely_sales: number; likely_usd: number }>();
   const vAcc = new Map(input.videos.map((v) => [v.id, v.account_id]));
-  for (const v of videos) { const a = vAcc.get(v.id); if (!a) continue; const x = accById.get(a) ?? { likely_sales: 0, likely_usd: 0 }; x.likely_sales += v.likely_sales; x.likely_usd += v.likely_usd; accById.set(a, x); }
+  for (const v of videos) { const a = vAcc.get(v.id); if (!a) continue; const x = accById.get(a) ?? { likely_signups: 0, likely_sales: 0, likely_usd: 0 }; x.likely_signups += v.likely_signups; x.likely_sales += v.likely_sales; x.likely_usd += v.likely_usd; accById.set(a, x); }
 
   // conversion: sign-ups in the range by where they heard of us and by what they wanted, and how many have paid since
   const paidUsers = new Set(sales.filter((s) => s.user_id).map((s) => s.user_id!));
@@ -397,8 +343,9 @@ export function summarizeSales(input: {
       cost_cpm_usd: payUsd != null && input.views > 0 ? (payUsd / input.views) * 1000 : null, cost_per_new_usd: payUsd != null && newSales.length ? payUsd / newSales.length : null,
     },
     daily, buyers: input.full ? buyersOut : buyersOut.slice(0, 80), videos: input.full ? videos : videos.slice(0, 40),
-    accounts: [...accById].map(([id, x]) => ({ id, likely_sales: Math.round(x.likely_sales * 100) / 100, likely_usd: round2(x.likely_usd) })),
-    by_heard, by_intent, by_tool, attributed_share: newSales.length ? attributed / newSales.length : null, apple_note: input.apple_paid ?? 0,
+    ...(input.full ? { signups: su.map((x) => { const m = input.match.get(x.user_id), vs = m?.videos ?? []; return { at: x.created_at, heard: x.heard, came_for: x.came_for ?? null, tracked: vs.reduce((a, v) => a + v.share, 0), basis: m?.basis ?? "none" as MatchBasis, videos: vs }; }) } : {}),
+    accounts: [...accById].map(([id, x]) => ({ id, likely_signups: Math.round(x.likely_signups * 100) / 100, likely_sales: Math.round(x.likely_sales * 100) / 100, likely_usd: round2(x.likely_usd) })),
+    by_heard, by_intent, by_tool, attributed_share: newSales.length ? attributed / newSales.length : null, attributed_usd: round2(attributedUsd), apple_note: input.apple_paid ?? 0,
   };
 }
 

@@ -1,0 +1,94 @@
+// Which video brought which sign-up (src/studio-content-attribution.ts). Each test is a fault seen in the data of
+// Dec 10-24 2026, or a world where the answer is known.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { attribute, attributeAsync, attributeSteps, gainsOf, typedHandle, type AttrPerson, type AttrSource } from "../src/studio-content-attribution.js";
+
+const HOUR = 3600_000, DAY = 24 * HOUR, T0 = Date.UTC(2026, 11, 10);
+const accounts = [{ id: "ig1", platform: "instagram", handle: "berghustles" }, { id: "ig2", platform: "instagram", handle: "alic1ips" }, { id: "tt1", platform: "tiktok", handle: "raycrado" }];
+/** A video whose likes and views come in steps: [hour, views gained, likes gained]. */
+const video = (id: string, account: string, steps: Array<[number, number, number]>, p: Partial<AttrSource> = {}): AttrSource => {
+  let views = 0, likes = 0; const a = accounts.find((x) => x.id === account)!;
+  return { id, account_id: account, platform: a.platform, handle: a.handle, post_id: null, theme: "clips", promotes: true, posted_at: T0 - HOUR, first_seen_at: T0, base: { views: 0, likes: 0 }, count_history: false,
+    readings: steps.map(([h, v, l]) => { views += v; likes += l; return { t: T0 + h * HOUR, views, likes }; }), ...p };
+};
+const person = (id: string, h: number, p: Partial<AttrPerson> = {}): AttrPerson => ({ id, at: T0 + h * HOUR, heard: "instagram", heard_account: null, heard_video: null, utm_source: null, came_for: null, wants: [], ...p });
+const run = (sources: AttrSource[], people: AttrPerson[], days = 7) => attribute({ sources, people, accounts, since: T0, until: T0 + days * DAY });
+/** the same step every 6 hours from one hour to another */
+const every6 = (from: number, to: number, v: number, l: number) => { const o: Array<[number, number, number]> = []; for (let h = from; h <= to; h += 6) o.push([h, v, l]); return o; };
+const crowd = (n: number, from: number, to: number, p: Partial<AttrPerson> = {}, k = "p") => Array.from({ length: n }, (_, i) => person(`${k}${i}`, from + ((to - from) * (i + 0.5)) / n, p));
+const shareOf = (a: ReturnType<typeof run>, ids: string[], v: string) => ids.reduce((s, id) => s + (a.match.get(id)!.videos.find((x) => x.id === v)?.share ?? 0), 0) / ids.length;
+
+test("the video that was gaining when people signed up gets them, not the one with the most views overall", () => {
+  // "big" gains 60,000 views in the first two days and brings 40 people; "small" gains 10,000 two days later and brings 14
+  const big = video("big", "ig1", every6(6, 48, 7500, 150)), small = video("small", "ig2", [[96, 0, 0], ...every6(102, 144, 1250, 50)]);
+  const a = run([big, small], [...crowd(40, 3, 72, {}, "q"), ...crowd(14, 105, 160)]);
+  const late = Array.from({ length: 14 }, (_, i) => `p${i}`), s = shareOf(a, late, "small"), b = shareOf(a, late, "big");
+  assert.ok(s > 1 / 3 && s > 4 * b, `${s} ${b}`);
+});
+
+test("what they came for decides between two videos moving at the same time", () => {
+  // the clipping video gains four times what the anime film does, all week
+  const clip = video("clip", "ig1", every6(6, 162, 2000, 40)), film = video("film", "ig2", every6(6, 162, 500, 10), { theme: "anime" });
+  const a = run([clip, film], [...crowd(80, 1, 160, { came_for: "clips" }, "c"), ...crowd(30, 1, 160, { came_for: "anime" }, "s")]);
+  const s = Array.from({ length: 30 }, (_, i) => `s${i}`).slice(5), c = Array.from({ length: 80 }, (_, i) => `c${i}`).slice(5);
+  assert.ok(shareOf(a, s, "film") > shareOf(a, s, "clip"), `${shareOf(a, s, "film")} ${shareOf(a, s, "clip")}`);
+  assert.ok(shareOf(a, c, "clip") > 5 * shareOf(a, c, "film"));
+});
+
+test("someone from a place we do not track is not put on our videos (YouTube, a friend); a named platform keeps to it", () => {
+  const v = [video("ig", "ig1", every6(6, 162, 2000, 40)), video("tt", "tt1", every6(6, 162, 2000, 40))];
+  const a = run(v, [...crowd(40, 1, 160), person("yt", 50, { heard: "youtube" }), person("fr", 50, { heard: "friend" }), person("tk", 50, { heard: "tiktok" }), person("any", 50, { heard: null })]);
+  assert.deepEqual(a.match.get("yt"), { basis: "elsewhere", videos: [], untracked: 1 }); assert.equal(a.match.get("fr")!.basis, "elsewhere");
+  assert.deepEqual(a.match.get("tk")!.videos.map((x) => x.id), ["tt"]);
+  assert.deepEqual(a.match.get("any")!.videos.map((x) => x.id).sort(), ["ig", "tt"]);
+});
+
+test("a wave of sign-ups our videos do not explain stays unexplained (Dec 23 2026: 10 to 17 an hour, 2,300 views tracked)", () => {
+  // a small video keeps gaining 60 views and 3 likes every 6 hours; one sign-up every 6 hours, then 12 an hour for a day
+  const v = video("small", "tt1", every6(6, 162, 60, 3));
+  const wave = crowd(288, 120, 144, { heard: "tiktok" }, "w");
+  const a = run([v], [...crowd(20, 1, 119, { heard: "tiktok" }), ...wave]);
+  const got = shareOf(a, wave.map((p) => p.id), "small");
+  assert.ok(got < 0.1, String(got));
+});
+
+test("a named account wins, typed with a wrong letter too; a link to a post is that post; a quiet account still gets its people", () => {
+  const v = [video("b", "ig1", every6(6, 162, 5000, 100)), video("a", "ig2", [[6, 300, 6]], { post_id: "DhGtQE9ABnG" })];
+  const a = run(v, [...crowd(40, 1, 160), person("n1", 150, { heard_video: "Alic1lips" }), person("n2", 20, { heard_video: "https://www.instagram.com/reel/DhGtQE9ABnG/" }), person("n3", 20, { utm_source: "instagram-alic1ips" })]);
+  for (const id of ["n1", "n2", "n3"]) { const m = a.match.get(id)!; assert.equal(m.basis, "named", id); assert.deepEqual(m.videos, [{ id: "a", share: 1 }], id); assert.equal(m.untracked, 0); }
+});
+
+test("typedHandle: exact, a typo in a long name, and no guess when it is unclear", () => {
+  const h = ["berghustles", "alic1ips", "raycrado", "bty.clips", "jclipsai"];
+  assert.equal(typedHandle("@berghustles on ig", h), "berghustles"); assert.equal(typedHandle("Breghustles", h), "berghustles"); assert.equal(typedHandle("raycardo", h), "raycrado"); assert.equal(typedHandle("btyclips", h), "bty.clips");
+  assert.equal(typedHandle("a video about clipping", h), null); assert.equal(typedHandle("", h), null); assert.equal(typedHandle(null, h), null);
+});
+
+test("a post that does not promote Clone8 brings no one, however many views", () => {
+  const a = run([video("off", "ig1", every6(6, 162, 50_000, 900), { promotes: false, theme: null }), video("on", "ig2", every6(6, 162, 500, 12))], crowd(40, 1, 160));
+  for (const m of a.match.values()) assert.ok(!m.videos.some((x) => x.id === "off"));
+});
+
+test("views with almost no likes weigh little (bought views), and hidden likes are stood in for", () => {
+  const g = (l: number | null) => gainsOf({ ...video("v", "ig1", []), base: { views: 0, likes: l == null ? null : 0 }, readings: [{ t: T0 + 3 * HOUR, views: 10_000, likes: l }] }).reduce((a, x) => a + x.g, 0);
+  assert.equal(g(300), 350); assert.equal(g(3), 53); assert.equal(g(null), 350);
+});
+
+test("gains sit where they happened: the last 6 hours of a short silence, the whole gap after a day", () => {
+  const v = video("v", "ig1", [[6, 100, 1], [18, 100, 1], [66, 100, 1]]);
+  assert.deepEqual(gainsOf(v).map((x) => [(x.from - T0) / HOUR, (x.to - T0) / HOUR]), [[0, 6], [12, 18], [18, 66]].map((x) => x));
+});
+
+test("every match adds up to one person; nobody is matched to a video posted after they signed up; empty input is fine", () => {
+  const v = [video("a", "ig1", every6(6, 162, 2000, 40)), video("later", "ig2", every6(126, 162, 9000, 200), { posted_at: T0 + 120 * HOUR, first_seen_at: T0 + 121 * HOUR })];
+  const people = crowd(70, 1, 160), a = run(v, people);
+  for (const p of people) { const m = a.match.get(p.id)!; assert.ok(Math.abs(m.videos.reduce((s, x) => s + x.share, 0) + m.untracked - 1) < 1e-9); if (p.at < T0 + 120 * HOUR) assert.ok(!m.videos.some((x) => x.id === "later")); }
+  assert.equal(run([], []).match.size, 0); assert.equal(run([], [person("x", 5)]).match.get("x")!.basis, "none");
+});
+
+test("the work is cut in steps, and in steps or in one go the answer is the same", async () => {
+  const input = { sources: [video("a", "ig1", every6(6, 162, 2000, 40))], people: crowd(30, 1, 160), accounts, since: T0, until: T0 + 7 * DAY };
+  let n = 0; for (const g = attributeSteps(input); !g.next().done;) n++;
+  assert.ok(n > 20); assert.deepEqual((await attributeAsync(input)).match, attribute(input).match);
+});

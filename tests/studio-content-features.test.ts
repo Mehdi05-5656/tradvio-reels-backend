@@ -79,21 +79,31 @@ test("featureReport: views, likely sales and buyers by feature; coverage", () =>
   const v = (id: string, feature: string | null, views: number, label: any = { status: "sure", method: "caption", confidence: 0.9, evidence: "" }) => ({ id, account_id: "a", platform: "instagram", handle: "kayy", url: "u", caption: null, posted_at: "2026-12-10T00:00:00Z", duration_s: 10, thumb_key: null, first_seen_at: "2026-12-10T00:00:00Z", pre_tracking: false, hidden: false, feature, tag_source: null, tags: {}, gain: { views, likes: 0, comments: 0, shares: 0, saves: 0, revised: false }, total_gain: { views, likes: 0, comments: 0, shares: 0, saves: 0, revised: false }, latest: { views, likes: 0, comments: 0, shares: 0, saves: 0 }, velocity_1h: 0, velocity_6h: 0, velocity_24h: 0, engagement: null, signups_stated: 0, signups_link: 0, paid: 0, net_usd: 0, cost_usd: null, cpm_usd: null, label });
   const summary: any = {
     range: { days: 30, since: "2026-12-01T08:00:00Z", until: "2026-12-21T08:00:00Z", tracking_since: null },
-    videos: [v("1", "clips", 9000), v("2", "sekai", 1000), v("3", "town", 500, { status: "likely", method: "judge", confidence: 0.6, evidence: "" }), v("4", null, 500, null), v("5", "clips", 200, { status: "unsure", method: "judge", confidence: 0.3, evidence: "" })],
-    sales: { ready: true, videos: [{ id: "1", likely_sales: 2, likely_usd: 58 }, { id: "2", likely_sales: 1, likely_usd: 29 }], buyers: [
-      { kind: "new", usd: 29, came_for: "sekai", first_tools: ["sekai"] }, { kind: "new", usd: 29, came_for: "clipping", first_tools: ["clips"] }, { kind: "new", usd: 29, came_for: null, first_tools: ["clips"] }, { kind: "renewal", usd: 29, came_for: "town", first_tools: [] },
+    videos: [v("1", "clips", 9000), v("2", "sekai", 1000), v("3", "town", 500, { status: "likely", method: "judge", confidence: 0.6, evidence: "" }), v("4", null, 500, null), v("5", "clips", 200, { status: "unsure", method: "judge", confidence: 0.3, evidence: "" }), v("6", "clips", 900)],
+    gain_in: (id: string, from: number, to: number) => ({ views: id === "1" ? 9000 * ((to - from) / (20 * 86400_000)) : 0 }),
+    sales: { ready: true, videos: [{ id: "1", likely_signups: 6, likely_sales: 1, likely_usd: 29 }, { id: "2", likely_signups: 9, likely_sales: 1.5, likely_usd: 43.5 }, { id: "6", likely_signups: 9, likely_sales: 1.2, likely_usd: 34.8 }],
+      signups: [{ at: "2026-12-10T10:00:00Z", heard: "instagram", came_for: "clipping", tracked: 0.75, basis: "matched", videos: [{ id: "1", share: 0.75 }] }, { at: "2026-12-11T10:00:00Z", heard: "youtube", came_for: "sekai", tracked: 0, basis: "elsewhere", videos: [] }],
+      buyers: [
+      { kind: "new", at: "2026-12-10T11:00:00Z", heard: "instagram", usd: 29, came_for: "clipping", first_tools: ["clips"], tracked: 0.75, videos: [{ id: "1", share: 0.75 }] }, { kind: "new", at: "2026-12-11T11:00:00Z", heard: "youtube", usd: 29, came_for: "sekai", first_tools: ["sekai"], tracked: 0, videos: [] },
+      { kind: "new", at: "2026-12-12T11:00:00Z", heard: null, usd: 29, came_for: null, first_tools: ["clips"], tracked: 1, videos: [{ id: "2", share: 1 }] }, { kind: "renewal", at: "2026-12-12T11:00:00Z", heard: null, usd: 29, came_for: "town", first_tools: [], tracked: 0, videos: [] },
     ] },
   };
   const r = featureReport(summary);
   const g = Object.fromEntries(r.groups.map((x) => [x.id, x]));
-  assert.equal(g.clips.views, 9000); assert.equal(g.clips.likely_sales, 2); assert.equal(g.clips.rpm_usd, Math.round((58 / 9000) * 1000 * 100) / 100);
-  assert.equal(g.anime.likely_usd, 29); assert.equal(g.stories.views, 500);
+  assert.equal(g.clips.views, 9900); assert.equal(g.clips.likely_sales, 2.2); assert.equal(g.clips.likely_signups, 15); assert.equal(g.clips.rpm_usd, Math.round((63.8 / 9900) * 1000 * 100) / 100);
+  assert.equal(g.anime.likely_usd, 43.5); assert.equal(g.stories.views, 500);
   assert.equal(g.unlabelled.views, 700, "not labelled yet and unsure");
   assert.equal(g.clips.came_for, 1); assert.equal(g.clips.first_made, 2); assert.equal(g.clips.buyers, 2); assert.equal(g.anime.buyers, 1); assert.equal(g.stories.buyers, 0, "a renewal is not a new buyer");
   assert.equal(r.totals.new_buyers, 3); assert.deepEqual(r.buyers, { total: 3, said: 2, made: 3, neither: 0 });
-  assert.deepEqual([r.coverage.sure, r.coverage.likely, r.coverage.unsure, r.coverage.pending], [2, 1, 1, 1]);
-  assert.equal(Math.round(r.coverage.views_share_labelled * 1000), Math.round((10500 / 11200) * 1000));
-  assert.equal(g.clips.top[0].id, "1");
+  assert.deepEqual([r.coverage.sure, r.coverage.likely, r.coverage.unsure, r.coverage.pending], [3, 1, 1, 1]);
+  assert.equal(Math.round(r.coverage.views_share_labelled * 1000), Math.round((11400 / 12100) * 1000));
+  // the best by sales comes first although it has a tenth of the views; the rate needs enough views and sign-ups to be said
+  assert.deepEqual(g.clips.top.map((x) => x.id), ["6", "1"]); assert.equal(g.clips.top[0].signups_per_1k, 10); assert.equal(g.stories.top[0].signups_per_1k, null);
+  // the steps between readings: a day each here; the views gained in each, the sign-ups and the sale on Dec 10
+  const one = g.clips.top[1]; assert.equal(r.steps.starts.length, 20); assert.equal(r.steps.hours, 24); assert.equal(one.timeline.length, 20);
+  assert.equal(Math.round(one.timeline.reduce((a, x) => a + x.views, 0)), 9000); assert.deepEqual(one.timeline.filter((x) => x.signups || x.sales).map((x) => [x.signups, x.sales]), [[0.75, 0.75]]);
+  // what no tracked video explains, by where they said they heard of us
+  assert.deepEqual(r.untracked, { signups: 1.25, buyers: 1.25, usd: 36.25, by: [{ where: "youtube", signups: 1, buyers: 1, usd: 29, of_signups: 1 }] .concat([{ where: "instagram", signups: 0.25, buyers: 0.25, usd: 7.25, of_signups: 1 }]) });
 });
 
 test("every tag_source the labeller writes is allowed by the table's check (Dec 20 2026: caption/transcript/judge were refused)", async () => {
