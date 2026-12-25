@@ -51,7 +51,7 @@ test("fixed bills: a day's share of each monthly bill, less what that day's runs
   const share = (m: number) => Math.round(((m * 12) / 365) * 1e6) / 1e6;
   const rows = fixedBillRows("2026-11-23", DEFAULT_FIXED_BILLS, (b) => (b.id === "render-kage" ? 1.5 : b.id === "elevenlabs-plan" ? 99 : 0));
   const by = Object.fromEntries(rows.map((r) => [r.ref, r]));
-  assert.equal(by["fixed:render-backend:2026-11-23"].usd, share(85));
+  assert.equal(by["fixed:render-backend:2026-11-23"].usd, share(175));
   assert.equal(by["fixed:render-kage:2026-11-23"].usd, Math.round((share(175) - 1.5) * 1e6) / 1e6, "idle time only");
   assert.equal(by["fixed:elevenlabs-plan:2026-11-23"].usd, 0, "runs used more than the day's share: nothing more");
   assert.ok(rows.every((r) => r.writer === "cost-overheads" && r.source === "fixed monthly bill"));
@@ -87,11 +87,11 @@ test("Captions: a render's seconds on the backend server are booked to its run; 
   assert.equal(r.job_id, JOB); assert.equal(r.user_id, USER); assert.equal(r.tool, "captions"); assert.equal(r.provider, "render"); assert.equal(r.writer, "backend");
   assert.deepEqual(r.units, { seconds: 24, video_seconds: 23.4 });
   assert.equal(r.usd, Math.round(24 * backendUsdPerSecond() * 1e6) / 1e6);
-  assert.ok(r.usd > 0.0007 && r.usd < 0.0009, "about $0.0008 for 24 s of an $85-a-month machine");
+  assert.ok(r.usd > 0.0015 && r.usd < 0.0017, "about $0.0016 for 24 s of a $175-a-month machine");
   // the bill subtracts what runs booked on this server (provider render, written by the backend)
   const bill = DEFAULT_FIXED_BILLS.find((b) => b.id === "render-backend")!;
   assert.deepEqual(bill.minus, { providers: ["render"], writer: "backend" });
-  const share = Math.round(((85 * 12) / 365) * 1e6) / 1e6;
+  const share = Math.round(((175 * 12) / 365) * 1e6) / 1e6;
   const day = fixedBillRows("2026-11-24", [bill], () => 0.5)[0];
   assert.equal(day.usd, Math.round((share - 0.5) * 1e6) / 1e6);
 });

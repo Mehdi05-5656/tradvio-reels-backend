@@ -103,7 +103,7 @@ export function bookCutterTime(ms: number, slots = 1) {
   const run = currentCostRun(); const s = Math.max(0, ms) / 1000;
   if (!run || !(s > 0)) return;
   try {
-    recordCost({ provider: "render", product: "web service tradvio-reels-backend (Pro 2 CPU / 4 GB), cutter time", source: `${run.tool}_cutter`,
+    recordCost({ provider: "render", product: "web service tradvio-reels-backend (4 CPU / 8 GB), cutter time", source: `${run.tool}_cutter`,
       units: { seconds: Math.round(s * 10) / 10, slots }, usd: (s * backendUsdPerSecond()) / Math.max(1, slots), basis: "estimated",
       note: `the cutter's share of the $${BACKEND_USD_MONTH} monthly server plan for the seconds this run held it` });
   } catch { /* the ledger never fails a run */ }

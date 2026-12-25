@@ -151,9 +151,9 @@ const round2 = (x: number) => Math.round(x * 100) / 100;
 export function recordRender(renderMs: number, videoSeconds: number) {
   const s = Math.max(0, renderMs) / 1000;
   if (!(s > 0)) return;
-  recordCost({ provider: "render", product: "web service tradvio-reels-backend (Pro 2 CPU / 4 GB), render time", source: "captions_render",
+  recordCost({ provider: "render", product: "web service tradvio-reels-backend (4 CPU / 8 GB), render time", source: "captions_render",
     units: { seconds: Math.round(s * 10) / 10, video_seconds: Math.round(videoSeconds * 10) / 10 }, usd: s * backendUsdPerSecond(), basis: "estimated",
-    note: `the render holds the server's 2 CPUs: its seconds at the $${BACKEND_USD_MONTH} monthly plan's rate` });
+    note: `the render holds the server's CPUs: its seconds at the $${BACKEND_USD_MONTH} monthly plan's rate` });
 }
 
 /** Words sent back by the page (edited): clean, in order, inside the video. */
