@@ -4,6 +4,7 @@
 // bot"); that becomes a plain failure the person can act on (upload the file), never a hang or a retry storm.
 import { spawn } from "node:child_process";
 import { mkdtempSync } from "node:fs";
+import { ytdlpTemps } from "./ytdlp-temps.js";
 import { access, chmod, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { arch, platform, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -15,13 +16,13 @@ import { niceFor } from "./studio-capacity.js";
 const lowSpawn: typeof spawn = ((bin: string, args: readonly string[], opts: any) => {
   const own = ownTemp(), o = own ? { ...opts, env: { ...(opts?.env ?? process.env), TMPDIR: own } } : opts;
   const child = process.platform === "linux" ? spawn("nice", ["-n", String(niceFor()), bin, ...args], o) : spawn(bin, args, o);
-  if (own) { const clear = () => void rm(own, { recursive: true, force: true }).catch(() => undefined); child.once("close", clear); child.once("error", clear); }
+  if (own) { const clear = () => void rm(own, { recursive: true, force: true }).catch(() => undefined).finally(() => ytdlpTemps.delete(own)); child.once("close", clear); child.once("error", clear); }
   return child;
 }) as any;
 /** A temp folder of its own for one yt-dlp process, removed when it ends (Dec 25 2026). The standalone build unpacks
  *  itself there on every start (73 MB, measured) and clears it when it ends by itself, but a killed one (a try past its
  *  time, a run that stopped) leaves it: during the Christmas surge that was filling Render's 2 GB temp folder. */
-function ownTemp(): string | null { try { return mkdtempSync(join(tmpdir(), "ytdlp-")); } catch { return null; } }
+function ownTemp(): string | null { try { const d = mkdtempSync(join(tmpdir(), "ytdlp-")); ytdlpTemps.add(d); return d; } catch { return null; } }
 
 export const YT_DLP_RELEASE = "https://github.com/yt-dlp/yt-dlp/releases/latest/download";
 export type DownloadOpts = { maxBytes: number; maxSeconds: number; timeoutMs?: number; fetch?: typeof fetch; env?: Record<string, string | undefined> };
