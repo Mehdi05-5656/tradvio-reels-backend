@@ -13,6 +13,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { tmpdir } from "node:os";
 import { currentCostRun, recordCost } from "./studio-costs.js";
 import { BACKEND_USD_MONTH, backendUsdPerSecond } from "./cost-overheads.js";
+import { tmpAdmission } from "./studio-tmp-guard.js";
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 const num = (v: string | undefined, d: number) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
@@ -152,5 +153,8 @@ export async function roomForAnother(env: Record<string, string | undefined> = p
   if (mem && mem.used / mem.limit >= cap.memCeiling) return { ok: false, why: `memory ${Math.round((mem.used / mem.limit) * 100)}%` };
   const disk = await (probes.disk ?? freeDisk)();
   if (disk != null && disk < cap.diskFloorGb * 1e9) return { ok: false, why: `disk ${Math.round(disk / 1e8) / 10} GB free` };
+  // the disk's free space does not show Render's 2 GB temp cap: the guard's last reading does (studio-tmp-guard.ts)
+  const tmp = tmpAdmission(env);
+  if (!tmp.ok) return tmp;
   return { ok: true };
 }

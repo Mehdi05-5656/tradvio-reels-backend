@@ -15,6 +15,7 @@
 // Prices: reading by the hour of stream (LIVE_RATES) and Clips' per-clip price; settled on what was made.
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { noteRunDir } from "./studio-tmp-guard.js";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -823,7 +824,7 @@ export async function runStreamClipsJob(sb: SupabaseClient, deps: StreamDeps, jo
   const t0 = Date.now(); const timing: Record<string, any> = { video_s: Number(o.seconds) || 0 };
   try {
     if (!collectionId) throw new ClipsError("clips_invalid", "the run has no collection");
-    dir = await mkdtemp(join(tmpdir(), "studio-live-"));
+    dir = await mkdtemp(join(tmpdir(), "studio-live-")); noteRunDir(job.id, dir);
     const part: Part | null = o.part && Number.isFinite(Number(o.part.from)) && Number.isFinite(Number(o.part.to)) && Number(o.part.to) > Number(o.part.from) ? { from: Number(o.part.from), to: Number(o.part.to), scope: o.part.scope } : null;
     const inPart = (t: number) => !part || (t >= part.from && t <= part.to);
     if (part) timing.part = [part.from, part.to, part.scope];

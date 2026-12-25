@@ -37,6 +37,7 @@ import { dav1dReady, youtubeAudio, youtubeDownload, youtubeId, youtubeInfo, yout
 import { noteScrapeCreators } from "./vendor-alerts.js";
 import { checkUpload } from "./studio-limits.js";
 import { claimJob } from "./studio-leases.js";
+import { bookingFor, noteRunDir, runSettled, trackRun, untrackRun } from "./studio-tmp-guard.js";
 import { LONG, LongError, longClipsOn, isLongRun, longSound, longClipSound, dropLongSound, sweepLongSound, longCaptions, longLoudness, longTranscribe, sampleCands, wordsFromSegments, regionsFrom, hearRegions, keptRegionSound, type Cand, type Piece, type LongCtx } from "./studio-clips-long.js";
 import { OPENING_CUT, firstOpeningCut, openingCuts } from "./opening-cut.js";
 
@@ -1594,7 +1595,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
   };
   try {
     if (!collectionId) throw new ClipsError("clips_invalid", "the run has no collection");
-    dir = await mkdtemp(join(tmpdir(), "studio-clips-"));
+    dir = await mkdtemp(join(tmpdir(), "studio-clips-")); noteRunDir(job.id, dir);
     // a long run's sound: in pieces in storage (fetched once, by whichever attempt gets there first)
     let longPieces: Piece[] | null = null;
     const lc = (): LongCtx => ({ sb, deps: { ...deps, loudness: deps.loudness ?? loudnessTrack }, env, log, job, dir: dir!, url: o.url, language: o.language && o.language !== "original" ? String(o.language) : null,
@@ -2112,9 +2113,12 @@ export function startClipsLoop(sbFn: () => SupabaseClient, deps: ClipsDeps = {},
         // sent, so every run with a step over 10 minutes was taken again by a second attempt while the first went on)
         const lost = new AbortController(); job.signal = lost.signal;
         const keep = setInterval(() => { sb.rpc("studio_renew", { p_job: job.id, p_token: job.lease_token, p_progress: job.progress ?? {} }).then((r) => { if (!r.error && r.data !== true) lost.abort(); }, () => undefined); }, 4 * 60_000);
+        // the temp folder's guard may stop this run (and hand it back) to keep the server under Render's 2 GB cap
+        trackRun(job.id, { token: job.lease_token, booked: bookingFor(job.options), stop: () => lost.abort() });
         // every cost recorded while the run works carries its job (the cost ledger: studio-costs.ts withCostRun)
-        withCostRun({ job_id: job.id, user_id: (job as any).user_id ?? null, tool: "clips" }, () => runClipsJob(sb, { ...deps, log }, job)).then((s) => log(`[clips] ${s} ${job.id}`)).catch((e) => log(`[clips] crashed ${job.id} ${e?.message ?? e}`))
-          .finally(() => { clearInterval(keep); active.delete(job.id); busy.clips = active.size > 0; });
+        const settled = withCostRun({ job_id: job.id, user_id: (job as any).user_id ?? null, tool: "clips" }, () => runClipsJob(sb, { ...deps, log }, job)).then((s) => log(`[clips] ${s} ${job.id}`)).catch((e) => log(`[clips] crashed ${job.id} ${e?.message ?? e}`))
+          .finally(() => { clearInterval(keep); untrackRun(job.id); active.delete(job.id); busy.clips = active.size > 0; });
+        runSettled(job.id, settled);
       }
     } catch (e: any) { log(`[clips] claim failed ${String(e?.message ?? e).slice(0, 200)}`); }
     finally { claiming = false; }
