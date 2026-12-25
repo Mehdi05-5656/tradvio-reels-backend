@@ -16,7 +16,11 @@
 //      the first they made something with); and whether its account's audience is where the person is.
 //      The platform they answered is a hint, not a fact (77 in 100 are right), unless their link proves it: a video on
 //      another platform stays possible, worth less by how rarely its people give that answer.
-//   3. "No tracked video" is always one of the answers, so a sale nothing explains is not pushed onto a video.
+//   3. Everyone is credited in full to videos on connected accounts (owner, the same evening: "all sales can ONLY be coming
+//      from the connected accounts"). While the rates are learned, "something we do not see" stays one of the answers, or a
+//      wave from elsewhere would teach a small video a rate it never had; it is then taken out and the person shared over the
+//      videos alone. How much of the person our views really explain is kept as `fit`: many low fits at once mean an account
+//      is not connected (Dec 23 2026: @kutflow), and the Feature sales page says so.
 // Every one of those rates and tables is learned from the sign-ups themselves (expectation-maximisation on a self-exciting
 // point process: each gain raises the sign-up rate, which fades).
 //
@@ -36,7 +40,7 @@ const LIKE_RATE = 0.03;
 /** An account converts at most this many times what its platform would if our videos had brought everyone who names it.
  *  A small account that happens to post during a wave of sign-ups from elsewhere would otherwise take the wave (Dec 23
  *  2026, learning from one week only: 3 sign-ups per LIKE for an account with 2,400 views). When a small video and an
- *  outside wave explain the same people equally well, the answer leans to "no tracked video". */
+ *  outside wave explain the same people equally well, the answer leans to the outside, which shows as a low fit. */
 export const RATE_CAP = 3;
 /** The rate nothing explains is worked out per this long, so a wave from an untracked video shows as such. */
 const BLOCK_MS = 12 * HOUR;
@@ -96,12 +100,15 @@ export type AttrPerson = {
   /** the page that sent them (its host), and the code of a partner's link: proof of the place, unlike the answer */
   ref?: string | null; aff?: string | null;
 };
-/** named: they said it or used its link. matched: worked out. elsewhere: most likely a place we do not track.
- *  none: nothing of ours was moving. */
-export type MatchBasis = "named" | "matched" | "elsewhere" | "none";
-/** places: where they most likely came from, tracked video or not, best first (what they answered, weighed against what was
- *  moving on each platform); proven: their link shows it. */
-export type Match = { basis: MatchBasis; videos: Array<{ id: string; share: number }>; untracked: number; places?: Array<{ place: string; share: number }>; proven?: boolean };
+/** named: they said it or used its link. matched: worked out from the views that were moving. closest: nothing was moving
+ *  enough, so the nearest of our videos (what it gained before, what it shows, the platform they said). elsewhere: a
+ *  partner's link brought them. none: no video of ours existed yet. */
+export type MatchBasis = "named" | "matched" | "closest" | "elsewhere" | "none";
+/** videos: the whole person, shared over our connected accounts' videos (owner, Dec 24 2026: "all sales can ONLY be coming from
+ *  the connected accounts"); it adds up to 1. fit: how much of the person the views moving at that moment explain (0 to 1). A
+ *  low fit over many people means a video or an account we do not follow, so it is never taken off the credit, but shown.
+ *  places: the platforms of the credited videos, best first; proven: their link shows it. */
+export type Match = { basis: MatchBasis; videos: Array<{ id: string; share: number }>; fit: number; places?: Array<{ place: string; share: number }>; proven?: boolean };
 export type Attribution = {
   match: Map<string, Match>;
   /** sign-ups per 1,000 views, by account (the learned rate times the account's own likes per view) */
@@ -230,7 +237,7 @@ export function* attributeSteps(input: Input): Generator<void, Attribution> {
   const at = people.map(came), rows: Array<Row | null> = people.map((p, k) => {
     const named = namedOf(p, input.accounts, byPost), proof = provenPlace(p), sure = proof ? places.indexOf(proof) : -1;
     // a partner's link: the partner brought them, not one of our videos
-    if (!named && p.aff && !input.accounts.some((a) => plain(a.handle) === plain(p.aff!))) { match.set(p.id, { basis: "elsewhere", videos: [], untracked: 1, places: [{ place: "partner", share: 1 }], proven: true }); return null; }
+    if (!named && p.aff && !input.accounts.some((a) => plain(a.handle) === plain(p.aff!))) { match.set(p.id, { basis: "elsewhere", videos: [], fit: 1, places: [{ place: "partner", share: 1 }], proven: true }); return null; }
     return { p, at: at[k], said: places.indexOf(said(p)), sure, block: Math.floor((at[k] - since) / BLOCK_MS), by: p.want ? WANT_BY.indexOf(p.want.by) : -1, kind: p.want ? KINDS.indexOf(p.want.kind) : -1, country: p.country ? countryIx.get(p.country) ?? COUNTRIES : -1, vi: [], x: [], ...(named ? { who: named } : {}) };
   });
   for (let i = 0; i < V.length; i++) {
@@ -316,25 +323,37 @@ export function* attributeSteps(input: Input): Generator<void, Attribution> {
     yield;
   }
 
-  // everyone's match with what was learned
+  // everyone's match with what was learned. First the people no moving video reached: they get candidates too, from what our
+  // videos gained before they came, however long ago (on the platform their link proves, when we have videos there)
   const total = V.map((_, i) => gains[i].reduce((a, g) => a + g.g, 0));
+  const quiet = new Set<Row>();
+  for (let k = 0; k < rows.length; k++) {
+    const r = rows[k]; if (!r || r.vi.length) continue;
+    if (k % 200 === 199) yield;
+    const ok = (i: number, place: boolean) => total[i] > 0 && (r.who ? r.who.video === i || !!r.who.accounts?.has(V[i].account_id) : V[i].promotes && !(place && r.sure >= 0 && r.sure < P && r.sure !== vp[i]));
+    const vi: number[] = [], x: number[] = [];
+    for (const place of [true, false]) {
+      if (vi.length) break;
+      V.forEach((v, i) => {
+        if ((v.posted_at ?? v.first_seen_at) > r.at || !ok(i, place)) return;
+        // each gain fades over a week here, never to nothing
+        const w = r.who ? total[i] : gains[i].reduce((a, g) => (g.from < r.at ? a + g.g * Math.exp(-Math.max(0, r.at - g.to) / (7 * DAY)) : a), 0);
+        if (w > 0) { vi.push(i * F); x.push(w); }
+      });
+    }
+    r.vi = vi; r.x = x; if (vi.length && !r.who) quiet.add(r);
+  }
   for (let k = 0; k < rows.length; k++) {
     const r = rows[k]; if (k % 1000 === 999) yield;
     if (!r) continue;
-    if (r.who && !r.vi.length) {
-      // the account they named had gone quiet: its videos by everything they gained before
-      const w = r.who; V.forEach((v, i) => { if ((w.video === i || w.accounts?.has(v.account_id)) && (v.posted_at ?? v.first_seen_at) <= r.at && total[i] > 0) { (r.vi as number[]).push(i * F); (r.x as number[]).push(total[i]); } });
-    }
-    const { rest, total: z } = weigh(r), share = new Map<number, number>(), from = Array.from(away);
-    for (let j = 0; j < r.vi.length; j++) from[vp[Math.floor(r.vi[j] / F)]] += y[j];
-    const where = { places: from.map((x, p) => ({ place: places[p], share: z > 0 ? x / z : 0 })).filter((x) => x.share >= 0.02).sort((a, b) => b.share - a.share), ...(r.sure >= 0 || r.who ? { proven: true } : {}) };
-    if (!r.vi.length) { match.set(r.p.id, { basis: r.said >= P ? "elsewhere" : "none", videos: [], untracked: 1, ...where }); continue; }
-    for (let j = 0; j < r.vi.length; j++) { const i = Math.floor(r.vi[j] / F); share.set(i, (share.get(i) ?? 0) + y[j] / z); }
-    const videos = [...share].map(([i, s]) => ({ id: V[i].id, share: s })).filter((v) => v.share >= MIN_SHARE).sort((a, b) => b.share - a.share);
-    // parts too small to list go to the ones listed, so "no tracked video" stays exactly what was found (they add up to a tenth
-    // of all credit: simulated sign-ups, Dec 24 2026); a person who named an account is wholly its videos'
-    const tracked = r.who ? 1 : 1 - rest / z, sum = videos.reduce((a, v) => a + v.share, 0) || 1; for (const v of videos) v.share *= tracked / sum;
-    match.set(r.p.id, { basis: r.who ? "named" : r.said >= P && tracked < 0.5 ? "elsewhere" : "matched", videos, untracked: Math.max(0, 1 - videos.reduce((a, v) => a + v.share, 0)), ...where });
+    const { rest, total: z } = weigh(r), sum = z - rest, share = new Map<number, number>(), proof = r.sure >= 0 || r.who ? { proven: true } : {};
+    if (!r.vi.length || !(sum > 0)) { match.set(r.p.id, { basis: "none", videos: [], fit: 0, places: [], ...proof }); continue; }
+    for (let j = 0; j < r.vi.length; j++) { const i = Math.floor(r.vi[j] / F); share.set(i, (share.get(i) ?? 0) + y[j] / sum); }
+    // parts too small to list go to the ones listed, so the person stays whole
+    const all = [...share].map(([i, s]) => ({ i, s })).sort((a, b) => b.s - a.s), kept = all.filter((v) => v.s >= MIN_SHARE), list = kept.length ? kept : all.slice(0, 1), whole = list.reduce((a, v) => a + v.s, 0);
+    const from = new Float64Array(P); for (const v of list) from[vp[v.i]] += v.s / whole;
+    match.set(r.p.id, { basis: r.who ? "named" : quiet.has(r) ? "closest" : "matched", videos: list.map((v) => ({ id: V[v.i].id, share: v.s / whole })), fit: r.who ? 1 : quiet.has(r) ? 0 : sum / z,
+      places: Array.from(from, (x, p) => ({ place: platforms[p], share: x })).filter((x) => x.share >= 0.02).sort((a, b) => b.share - a.share), ...proof });
   }
   yield;
   const per_1k = new Map<string, number>(), g = new Float64Array(A), views = new Float64Array(A);

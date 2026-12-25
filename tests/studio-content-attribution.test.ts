@@ -45,13 +45,15 @@ test("the platform they answer is a strong hint, not a fact; a link proves it; a
   assert.ok(place("tk", "tiktok") > 0.5, "what they say weighs most: " + place("tk", "tiktok")); assert.ok(place("yt", "instagram") > 0.1, "but 80 people from Instagram and TikTok make a lone YouTube answer doubtful");
   assert.deepEqual(a.match.get("link")!.places, [{ place: "instagram", share: 1 }], "the link wins over the answer"); assert.equal(a.match.get("link")!.proven, true); assert.deepEqual(a.match.get("link")!.videos.map((x) => x.id), ["ig"]);
   assert.deepEqual([a.match.get("aff")!.basis, a.match.get("aff")!.places![0].place, a.match.get("aff")!.videos.length], ["elsewhere", "partner", 0]);
+  // no YouTube account is connected: a YouTube answer is still credited to our videos, whole
+  assert.ok(Math.abs(a.match.get("yt")!.videos.reduce((s, x) => s + x.share, 0) - 1) < 1e-9);
   assert.deepEqual(a.match.get("any")!.videos.map((x) => x.id).sort(), ["ig", "tt"]);
 });
 
-test("wrong answers follow the wave they came with: a burst on Instagram explains the YouTube answers in it, steady ones stay", () => {
+test("wrong answers follow the wave they came with: a burst on Instagram explains the YouTube answers in it, steady ones fit worse", () => {
   const v = video("big", "ig1", [[1, 10, 0], [54, 10, 0], [60, 40000, 900], [66, 40000, 900], [72, 40000, 900]]);
   const burst = Array.from({ length: 200 }, (_, i) => person("b" + i, 56 + (i / 200) * 24, { heard: i % 5 === 0 ? "youtube" : "instagram" })), calm = crowd(20, 1, 50, { heard: "youtube" }, "c");
-  const a = run([v], [...burst, ...calm]), ig = (l: AttrPerson[]) => l.reduce((s, p) => s + (a.match.get(p.id)!.places!.find((x) => x.place === "instagram")?.share ?? 0), 0) / l.length;
+  const a = run([v], [...burst, ...calm]), ig = (l: AttrPerson[]) => l.reduce((s, p) => s + a.match.get(p.id)!.fit, 0) / l.length;
   assert.ok(ig(burst.filter((p) => p.heard === "youtube")) > 2 * ig(calm), `${ig(burst.filter((p) => p.heard === "youtube"))} against ${ig(calm)}`);
 });
 
@@ -60,19 +62,27 @@ test("provenPlace: a link from the platform, never a search or our own site", ()
   for (const ref of ["google.com", "clone8.io", "notinstagram.com", "chatgpt.com", null]) assert.equal(provenPlace({ ref, utm_source: null }), null);
 });
 
-test("a wave of sign-ups our videos do not explain stays unexplained (Dec 23 2026: 10 to 17 an hour, 2,300 views tracked)", () => {
+test("a wave our views do not explain is credited in full to the nearest video, and its low fit says so (Dec 23 2026: 10 to 17 an hour, 2,300 views)", () => {
   // a small video keeps gaining 60 views and 3 likes every 6 hours; one sign-up every 6 hours, then 12 an hour for a day
   const v = video("small", "tt1", every6(6, 162, 60, 3));
   const wave = crowd(288, 120, 144, { heard: "tiktok" }, "w");
   const a = run([v], [...crowd(20, 1, 119, { heard: "tiktok" }), ...wave]);
-  const got = shareOf(a, wave.map((p) => p.id), "small");
-  assert.ok(got < 0.1, String(got));
+  assert.equal(shareOf(a, wave.map((p) => p.id), "small"), 1);
+  const fit = wave.reduce((s, p) => s + a.match.get(p.id)!.fit, 0) / wave.length; assert.ok(fit < 0.1, String(fit));
+});
+
+test("every sale belongs to a connected account (owner, Dec 24 2026): someone who came when nothing was moving, or by a YouTube link, goes to the nearest video", () => {
+  const v = [video("old", "ig1", [[6, 3000, 60]]), video("anime", "ig2", [[6, 3000, 60]], { theme: "anime" })];
+  const a = run(v, [...crowd(30, 1, 30), ...crowd(10, 1.5, 30, { want: { by: "said", kind: "anime" } }, "s"), person("late", 24 * 40, { want: { by: "said", kind: "anime" } }), person("yt", 30, { heard: "youtube", ref: "youtube.com" })], 45);
+  const late = a.match.get("late")!; assert.deepEqual([late.basis, late.fit], ["closest", 0]); assert.equal(late.videos[0].id, "anime", "by what they came for");
+  for (const id of ["late", "yt"]) assert.ok(Math.abs(a.match.get(id)!.videos.reduce((s, x) => s + x.share, 0) - 1) < 1e-9, id);
+  assert.equal(a.match.get("yt")!.places![0].place, "instagram");
 });
 
 test("a named account wins, typed with a wrong letter too; a link to a post is that post; a quiet account still gets its people", () => {
   const v = [video("b", "ig1", every6(6, 162, 5000, 100)), video("a", "ig2", [[6, 300, 6]], { post_id: "DhGtQE9ABnG" })];
   const a = run(v, [...crowd(40, 1, 160), person("n1", 150, { heard_video: "Alic1lips" }), person("n2", 20, { heard_video: "https://www.instagram.com/reel/DhGtQE9ABnG/" }), person("n3", 20, { utm_source: "instagram-alic1ips" })]);
-  for (const id of ["n1", "n2", "n3"]) { const m = a.match.get(id)!; assert.equal(m.basis, "named", id); assert.deepEqual(m.videos, [{ id: "a", share: 1 }], id); assert.equal(m.untracked, 0); }
+  for (const id of ["n1", "n2", "n3"]) { const m = a.match.get(id)!; assert.equal(m.basis, "named", id); assert.deepEqual(m.videos, [{ id: "a", share: 1 }], id); assert.equal(m.fit, 1); }
 });
 
 test("typedHandle: exact, a typo in a long name, and no guess when it is unclear", () => {
@@ -99,7 +109,7 @@ test("gains sit where they happened: the last 6 hours of a short silence, the wh
 test("every match adds up to one person; nobody is matched to a video posted after they signed up; empty input is fine", () => {
   const v = [video("a", "ig1", every6(6, 162, 2000, 40)), video("later", "ig2", every6(126, 162, 9000, 200), { posted_at: T0 + 120 * HOUR, first_seen_at: T0 + 121 * HOUR })];
   const people = crowd(70, 1, 160), a = run(v, people);
-  for (const p of people) { const m = a.match.get(p.id)!; assert.ok(Math.abs(m.videos.reduce((s, x) => s + x.share, 0) + m.untracked - 1) < 1e-9); if (p.at < T0 + 120 * HOUR) assert.ok(!m.videos.some((x) => x.id === "later")); }
+  for (const p of people) { const m = a.match.get(p.id)!; assert.ok(!m.videos.length || Math.abs(m.videos.reduce((s, x) => s + x.share, 0) - 1) < 1e-9); if (p.at < T0 + 120 * HOUR) assert.ok(!m.videos.some((x) => x.id === "later")); }
   assert.equal(run([], []).match.size, 0); assert.equal(run([], [person("x", 5)]).match.get("x")!.basis, "none");
 });
 
@@ -137,10 +147,10 @@ test("someone who first came days before signing up is matched to what was movin
   assert.equal(a.match.get("late")!.videos[0].id, "then"); assert.equal(a.match.get("same")!.videos[0].id, "now");
 });
 
-test("a wave of one kind from a post we do not track is not put on our small video of that kind (Dec 24 2026: 59 sign-ups on 508 views)", () => {
+test("a wave of one kind from a post we do not track: our small video of that kind gets the credit, with a low fit, and learns no better rate from it (Dec 24 2026: 59 sign-ups on 508 views)", () => {
   const clips = video("clips", "tt1", every6(6, 162, 1500, 30));
   const small = video("small", "tt1", [[120, 1, 0], [123, 120, 6], [126, 380, 41], [132, 7, 0]], { theme: "anime", first_seen_at: T0 + 119 * HOUR, posted_at: T0 + 119 * HOUR });
   const wave = crowd(220, 122, 146, { heard: "tiktok", want: { by: "said", kind: "anime" } }, "w");
   const a = run([clips, small], [...crowd(60, 1, 160, { heard: "tiktok", want: { by: "said", kind: "clips" } }), ...wave]);
-  const got = shareOf(a, wave.map((p) => p.id), "small"); assert.ok(got < 0.15, String(got));
+  const got = shareOf(a, wave.map((p) => p.id), "small"), fit = wave.reduce((x, p) => x + a.match.get(p.id)!.fit, 0) / wave.length; assert.ok(got > 0.5, String(got)); assert.ok(fit < 0.2, String(fit));
 });

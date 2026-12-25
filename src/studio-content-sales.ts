@@ -10,7 +10,7 @@
 //
 // "Most likely from": each buyer carries the match of their sign-up (studio-content-attribution.ts): the videos that were
 // gaining before it, weighed by what they gained between readings, how their account converts and what the person came
-// for, with the share no tracked video explains left out. It is an estimate and the page says so.
+// for, in full. It is an estimate and the page says so.
 import type { Match, MatchBasis, Want, WantKind } from "./studio-content-attribution.js";
 import { readAll } from "./read-all.js";
 import { GROUPS, groupOf, readCaption, type Group } from "./studio-content-features.js";
@@ -206,15 +206,18 @@ export type BuyerOut = {
   came_for?: string | null; first_tools?: string[];
   /** the tool they pressed before signing up, and the first ones they opened after the questions */
   pressed?: string | null; opened?: string[];
-  /** tracked: the part of this sale our tracked videos explain (0 to 1); basis: how it was matched */
-  confidence: Confidence; tracked: number; basis: MatchBasis; videos: Array<{ id: string; share: number }>;
+  /** tracked: the part of this sale credited to our videos (1, or 0 when none fits: a partner's link, or before our first
+   *  video); fit: how much of it the views moving at that moment explain; basis: how it was matched */
+  confidence: Confidence; tracked: number; fit?: number; basis: MatchBasis; videos: Array<{ id: string; share: number }>;
   /** where they most likely came from; proven: their link or the account they named shows it */
   places?: Places; proven?: boolean;
 };
-export type SalesVideoOut = { id: string; likely_signups: number; likely_sales: number; likely_usd: number; buyers: number; wanted: Array<[string, number]>; tools: Array<[string, number]> };
+/** likely_sales: new customers; likely_usd: every payment by the people it brought (first plans, top-ups, upgrades, renewals);
+ *  renewal_usd: the renewals in it (left out of revenue per 1,000 views, owner Dec 19 2026). */
+export type SalesVideoOut = { id: string; likely_signups: number; likely_sales: number; likely_usd: number; renewal_usd?: number; buyers: number; wanted: Array<[string, number]>; tools: Array<[string, number]> };
 /** Where a person most likely came from, best first; parts of one. */
 export type Places = Array<{ place: string; share: number }>;
-export type Payment = { at: string; usd: number; first: boolean; heard: string | null; came_for: string | null; pressed: string | null; opened: string[]; first_tools: string[]; places: Places };
+export type Payment = { at: string; usd: number; first: boolean; renewal?: boolean; tracked?: number; videos?: Array<{ id: string; share: number }>; heard: string | null; came_for: string | null; pressed: string | null; opened: string[]; first_tools: string[]; places: Places };
 export type SalesSummary = {
   ready: boolean; error: string | null;
   gross_usd: number; refunds_usd: number; fees_usd: number; net_usd: number; count: number; gross_prev: number | null;
@@ -226,7 +229,7 @@ export type SalesSummary = {
   buyers: BuyerOut[];
   videos: SalesVideoOut[];
   /** the range's sign-ups with their match (only when asked for in full: the Features page) */
-  signups?: Array<{ at: string; heard: string | null; came_for: string | null; want?: string | null; tracked: number; basis: MatchBasis; videos: Array<{ id: string; share: number }>; places?: Places }>;
+  signups?: Array<{ at: string; heard: string | null; came_for: string | null; want?: string | null; tracked: number; fit?: number; basis: MatchBasis; videos: Array<{ id: string; share: number }>; places?: Places }>;
   /** every payment in the range with who paid it, first plans, top-ups, upgrades and renewals (buyers has the first ones only);
    *  in full only */
   payments?: Payment[];
@@ -236,7 +239,7 @@ export type SalesSummary = {
   by_heard: Array<{ heard: string; signups: number; buyers: number; usd: number; conversion: number | null }>;
   by_intent: Array<{ intent: string; signups: number; buyers: number; conversion: number | null; enough: boolean }>;
   by_tool: Array<{ tool: string; buyers: number }>;
-  /** the part of the new customers (and of their money) tracked videos explain */
+  /** the part of the new customers credited to our videos; attributed_usd: the part of all the money kept in the range */
   attributed_share: number | null; attributed_usd: number;
   apple_note: number;
 };
@@ -310,7 +313,7 @@ export function summarizeSales(input: {
   }
 
   // the buyers and the videos that most likely brought them
-  const videoScore = new Map<string, { sales: number; usd: number; buyers: number; wanted: Map<string, number>; tools: Map<string, number> }>();
+  const videoScore = new Map<string, { sales: number; usd: number; renewal: number; buyers: number; wanted: Map<string, number>; tools: Map<string, number> }>();
   const buyersOut: BuyerOut[] = [];
   const signupScore = new Map<string, number>();
   for (const x of input.signups) if (!x.internal && inRange(x.created_at, since, until)) for (const v of input.match.get(x.user_id)?.videos ?? []) signupScore.set(v.id, (signupScore.get(v.id) ?? 0) + v.share);
@@ -318,15 +321,15 @@ export function summarizeSales(input: {
   for (const s of newSales) {
     const b = s.user_id ? input.buyers.get(s.user_id) ?? null : null;
     const themes = b ? themesOfBuyer(b) : new Set<Theme>();
-    // their sign-up's match (studio-content-attribution.ts): the videos, and the share no tracked video explains
+    // their sign-up's match (studio-content-attribution.ts): the videos, and how well the views explain it
     const m = s.user_id ? input.match.get(s.user_id) ?? null : null;
     const top = m?.videos ?? [], tracked = top.reduce((a, x) => a + x.share, 0);
-    const confidence: Confidence = !top.length || tracked < 0.1 ? "none" : m!.basis === "named" ? "named" : top[0].share >= 0.4 ? "likely" : "spread";
-    attributed += tracked; attributedUsd += paidOf(s) * tracked;
+    const confidence: Confidence = !top.length ? "none" : m!.basis === "named" ? "named" : top[0].share >= 0.4 && m!.fit >= 0.5 ? "likely" : "spread";
+    attributed += tracked;
     const usd = paidOf(s);
     for (const x of top) {
-      const sc = videoScore.get(x.id) ?? { sales: 0, usd: 0, buyers: 0, wanted: new Map(), tools: new Map() };
-      sc.sales += x.share; sc.usd += usd * x.share; sc.buyers++;
+      const sc = videoScore.get(x.id) ?? { sales: 0, usd: 0, renewal: 0, buyers: 0, wanted: new Map(), tools: new Map() };
+      sc.sales += x.share; sc.buyers++;
       for (const w of new Set([...(b?.goals ?? []), ...(b?.wants ?? [])])) sc.wanted.set(w, (sc.wanted.get(w) ?? 0) + 1);
       for (const [t] of (b?.tools ?? []).slice(0, 4)) sc.tools.set(t, (sc.tools.get(t) ?? 0) + 1);
       videoScore.set(x.id, sc);
@@ -334,13 +337,18 @@ export function summarizeSales(input: {
     buyersOut.push({
       id: (s.user_id ?? s.customer ?? s.id).slice(0, 8), at: s.at, signed_up_at: b?.signed_up_at ?? null, hours_to_pay: b?.signed_up_at ? Math.max(0, (Date.parse(s.at) - Date.parse(b.signed_up_at)) / HOUR) : null,
       usd: round2(usd), kind: s.kind, plan: b?.plan ?? null, country: s.country ?? b?.country ?? null, heard: b?.heard ?? null, role: b?.role ?? null, goals: b?.goals ?? [], wants: b?.wants ?? [], tools: (b?.tools ?? []).slice(0, 6), themes: [...themes], came_for: b?.came_for ?? null, first_tools: (b?.first_tools ?? []).slice(0, 8), pressed: b?.pressed ?? null, opened: b?.opened ?? [],
-      confidence, tracked: Math.round(tracked * 1000) / 1000, basis: m?.basis ?? "none", videos: (input.full ? top : top.slice(0, 5)).map((x) => ({ id: x.id, share: Math.round(x.share * 1000) / 1000 })), places: m?.places ?? [], ...(m?.proven ? { proven: true } : {}),
+      confidence, tracked: Math.round(tracked * 1000) / 1000, fit: m ? Math.round(m.fit * 1000) / 1000 : 0, basis: m?.basis ?? "none", videos: (input.full ? top : top.slice(0, 5)).map((x) => ({ id: x.id, share: Math.round(x.share * 1000) / 1000 })), places: m?.places ?? [], ...(m?.proven ? { proven: true } : {}),
     });
+  }
+  // the money: every payment follows the person who paid it (Dec 24 2026: SEKAI sold $483, $251 of it top-ups)
+  for (const s of S) for (const x of (s.user_id ? input.match.get(s.user_id)?.videos : null) ?? []) {
+    const sc = videoScore.get(x.id) ?? { sales: 0, usd: 0, renewal: 0, buyers: 0, wanted: new Map(), tools: new Map() }, part = paidOf(s) * x.share;
+    sc.usd += part; attributedUsd += part; if (!notRenewal(s)) sc.renewal += part; videoScore.set(x.id, sc);
   }
   buyersOut.sort((a, b) => b.at.localeCompare(a.at));
   const tally = (m: Map<string, number>) => [...m].sort((a, b) => b[1] - a[1]).slice(0, 6);
-  const none = { sales: 0, usd: 0, buyers: 0, wanted: new Map<string, number>(), tools: new Map<string, number>() };
-  const videos: SalesVideoOut[] = [...new Set([...videoScore.keys(), ...signupScore.keys()])].map((id) => ({ id, x: videoScore.get(id) ?? none })).map(({ id, x }) => ({ id, likely_signups: Math.round((signupScore.get(id) ?? 0) * 100) / 100, likely_sales: Math.round(x.sales * 100) / 100, likely_usd: round2(x.usd), buyers: x.buyers, wanted: tally(x.wanted), tools: tally(x.tools) })).sort((a, b) => b.likely_usd - a.likely_usd || b.likely_sales - a.likely_sales || b.likely_signups - a.likely_signups);
+  const none = { sales: 0, usd: 0, renewal: 0, buyers: 0, wanted: new Map<string, number>(), tools: new Map<string, number>() };
+  const videos: SalesVideoOut[] = [...new Set([...videoScore.keys(), ...signupScore.keys()])].map((id) => ({ id, x: videoScore.get(id) ?? none })).map(({ id, x }) => ({ id, likely_signups: Math.round((signupScore.get(id) ?? 0) * 100) / 100, likely_sales: Math.round(x.sales * 100) / 100, likely_usd: round2(x.usd), ...(x.renewal > 0 ? { renewal_usd: round2(x.renewal) } : {}), buyers: x.buyers, wanted: tally(x.wanted), tools: tally(x.tools) })).sort((a, b) => b.likely_usd - a.likely_usd || b.likely_sales - a.likely_sales || b.likely_signups - a.likely_signups);
   const accById = new Map<string, { likely_signups: number; likely_sales: number; likely_usd: number }>();
   const vAcc = new Map(input.videos.map((v) => [v.id, v.account_id]));
   for (const v of videos) { const a = vAcc.get(v.id); if (!a) continue; const x = accById.get(a) ?? { likely_signups: 0, likely_sales: 0, likely_usd: 0 }; x.likely_signups += v.likely_signups; x.likely_sales += v.likely_sales; x.likely_usd += v.likely_usd; accById.set(a, x); }
@@ -372,8 +380,8 @@ export function summarizeSales(input: {
       cost_cpm_usd: payUsd != null && input.views > 0 ? (payUsd / input.views) * 1000 : null, cost_per_new_usd: payUsd != null && newSales.length ? payUsd / newSales.length : null,
     },
     daily, buyers: input.full ? buyersOut : buyersOut.slice(0, 80), videos: input.full ? videos : videos.slice(0, 40),
-    ...(input.full ? { signups: su.map((x) => { const m = input.match.get(x.user_id), vs = m?.videos ?? []; return { at: x.created_at, heard: x.heard, came_for: x.came_for ?? null, want: x.want ?? null, tracked: vs.reduce((a, v) => a + v.share, 0), basis: m?.basis ?? "none" as MatchBasis, videos: vs, places: m?.places ?? [] }; }),
-      payments: S.map((s): Payment => { const b = s.user_id ? input.buyers.get(s.user_id) : undefined; return { at: s.at, usd: round2(paidOf(s)), first: isFirst(s), heard: b?.heard ?? null, came_for: b?.came_for ?? null, pressed: b?.pressed ?? null, opened: b?.opened ?? [], first_tools: b?.first_tools ?? [], places: (s.user_id ? input.match.get(s.user_id)?.places : null) ?? [] }; }) } : {}),
+    ...(input.full ? { signups: su.map((x) => { const m = input.match.get(x.user_id), vs = m?.videos ?? []; return { at: x.created_at, heard: x.heard, came_for: x.came_for ?? null, want: x.want ?? null, tracked: vs.reduce((a, v) => a + v.share, 0), fit: m?.fit ?? 0, basis: m?.basis ?? "none" as MatchBasis, videos: vs, places: m?.places ?? [] }; }),
+      payments: S.map((s): Payment => { const b = s.user_id ? input.buyers.get(s.user_id) : undefined; return { at: s.at, usd: round2(paidOf(s)), first: isFirst(s), renewal: !notRenewal(s), tracked: ((s.user_id ? input.match.get(s.user_id)?.videos : null) ?? []).reduce((a, v) => a + v.share, 0), videos: (s.user_id ? input.match.get(s.user_id)?.videos : null) ?? [], heard: b?.heard ?? null, came_for: b?.came_for ?? null, pressed: b?.pressed ?? null, opened: b?.opened ?? [], first_tools: b?.first_tools ?? [], places: (s.user_id ? input.match.get(s.user_id)?.places : null) ?? [] }; }) } : {}),
     accounts: [...accById].map(([id, x]) => ({ id, likely_signups: Math.round(x.likely_signups * 100) / 100, likely_sales: Math.round(x.likely_sales * 100) / 100, likely_usd: round2(x.likely_usd) })),
     by_heard, by_intent, by_tool, attributed_share: newSales.length ? attributed / newSales.length : null, attributed_usd: round2(attributedUsd), apple_note: input.apple_paid ?? 0,
   };

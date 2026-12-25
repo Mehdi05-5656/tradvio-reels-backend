@@ -93,24 +93,28 @@ test("creator pay is shared over the days of the month the range covers; missing
   assert.equal(wide.creator_pay.usd, null);
 });
 
-test("a new buyer carries their sign-up's match: each video its share of the sale, the rest to no video", () => {
+test("a new buyer carries their sign-up's match: each video its share of the sale and of every later payment", () => {
   const videos = [{ id: "a", account_id: "a1" }, { id: "b", account_id: "a2" }];
-  const match = new Map<string, Match>([["u1", { basis: "matched", videos: [{ id: "a", share: 0.5 }, { id: "b", share: 0.25 }], untracked: 0.25 }], ["u2", { basis: "elsewhere", videos: [], untracked: 1 }], ["u3", { basis: "matched", videos: [{ id: "b", share: 0.6 }], untracked: 0.4 }]]);
+  const match = new Map<string, Match>([["u1", { basis: "matched", videos: [{ id: "a", share: 0.5 }, { id: "b", share: 0.5 }], fit: 0.8 }], ["u2", { basis: "elsewhere", videos: [], fit: 1 }], ["u3", { basis: "matched", videos: [{ id: "b", share: 1 }], fit: 0.1 }]]);
   const buyers = new Map([["u1", buyer({ user_id: "u1", heard: "instagram", tools: [["clips", 4]] })], ["u2", buyer({ user_id: "u2", heard: "youtube" })]]);
   const signups = ["u1", "u2", "u3"].map((user_id) => ({ user_id, created_at: iso(T0 + HOUR), heard: "instagram", goals: [], wants: [], internal: false }));
   const s = summarizeSales({ sales: [sale({ id: "c1", user_id: "u1", usd: 40 }), sale({ id: "c2", user_id: "u2", usd: 40 })], creatorPay: { rows: [], ready: true }, buyers, signups, range, views: 1000, views_prev: null, videos, match, full: true });
   const by = new Map(s.buyers.map((b) => [b.heard, b]));
-  assert.equal(by.get("instagram")!.confidence, "likely"); assert.equal(by.get("instagram")!.tracked, 0.75);
+  assert.equal(by.get("instagram")!.confidence, "likely"); assert.equal(by.get("instagram")!.tracked, 1); assert.equal(by.get("instagram")!.fit, 0.8);
   assert.equal(by.get("youtube")!.confidence, "none"); assert.equal(by.get("youtube")!.tracked, 0);
   const v = new Map(s.videos.map((x) => [x.id, x]));
   assert.deepEqual([v.get("a")!.likely_sales, v.get("a")!.likely_usd, v.get("a")!.likely_signups], [0.5, 20, 0.5]);
   // b also has part of u3, who signed up and did not buy
-  assert.deepEqual([v.get("b")!.likely_sales, v.get("b")!.likely_usd, v.get("b")!.likely_signups], [0.25, 10, 0.85]);
+  assert.deepEqual([v.get("b")!.likely_sales, v.get("b")!.likely_usd, v.get("b")!.likely_signups], [0.5, 20, 1.5]);
   assert.deepEqual(v.get("a")!.tools, [["clips", 1]]);
   // every payment, not only the first plan of each buyer (Dec 24 2026: SEKAI's top-ups were missing from what it sold)
   const more = summarizeSales({ sales: [sale({ id: "c1", user_id: "u1", usd: 40, at: iso(T0 + 2 * HOUR) }), sale({ id: "c2", user_id: "u1", usd: 96, kind: "topup", at: iso(T0 + 5 * HOUR) })], creatorPay: { rows: [], ready: true }, buyers, signups, range, views: 1000, views_prev: null, videos, match, full: true });
   assert.equal(more.buyers.length, 1); assert.deepEqual(more.payments!.map((p) => [p.usd, p.first]).sort(), [[40, true], [96, false]]);
-  assert.equal(s.attributed_share, 0.375); assert.equal(s.attributed_usd, 30);
+  // the top-up goes to the videos that brought the person; a renewal too, but it is told apart (left out of money per 1,000 views)
+  assert.deepEqual(more.videos.map((x) => [x.likely_usd, x.likely_sales]), [[68, 0.5], [68, 0.5]]); assert.equal(more.attributed_usd, 136);
+  const renew = summarizeSales({ sales: [sale({ id: "c1", user_id: "u1", usd: 40, at: iso(T0 - 20 * DAY) }), sale({ id: "c2", user_id: "u1", usd: 40, kind: "renewal", at: iso(T0 + 5 * HOUR) })], creatorPay: { rows: [], ready: true }, buyers, signups, range, views: 1000, views_prev: null, videos, match, full: true });
+  assert.deepEqual(renew.videos.filter((x) => x.likely_usd).map((x) => [x.likely_usd, x.renewal_usd, x.likely_sales]), [[20, 20, 0], [20, 20, 0]]);
+  assert.equal(s.attributed_share, 0.5, "a partner's buyer is the partner's"); assert.equal(s.attributed_usd, 40);
   assert.equal(s.signups!.length, 3); assert.equal(s.accounts.find((a) => a.id === "a1")!.likely_sales, 0.5);
 });
 

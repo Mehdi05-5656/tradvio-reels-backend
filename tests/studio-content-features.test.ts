@@ -88,8 +88,8 @@ test("featureReport: views, likely sales and buyers by feature; coverage", () =>
     gain_in: (id: string, from: number, to: number) => ({ views: id === "1" ? 9000 * ((to - from) / (20 * 86400_000)) : 0 }),
     sales: { ready: true, videos: [{ id: "1", likely_signups: 6, likely_sales: 1, likely_usd: 29 }, { id: "2", likely_signups: 9, likely_sales: 1.5, likely_usd: 43.5 }, { id: "6", likely_signups: 9, likely_sales: 1.2, likely_usd: 34.8 }],
       signups: [{ at: "2026-12-10T10:00:00Z", heard: "instagram", came_for: "clipping", tracked: 0.75, basis: "matched", videos: [{ id: "1", share: 0.75 }] }, { at: "2026-12-11T10:00:00Z", heard: "youtube", came_for: "sekai", tracked: 0, basis: "elsewhere", videos: [] }],
-      payments: [{ usd: 29, first: true, came_for: "clipping", heard: "instagram", opened: [], first_tools: ["clips"], places: [{ place: "instagram", share: 1 }] }, { usd: 29, first: true, came_for: "sekai", heard: "youtube", opened: [], first_tools: ["sekai"], places: [{ place: "tiktok", share: 0.6 }, { place: "youtube", share: 0.4 }] },
-        { usd: 29, first: true, came_for: null, heard: null, opened: [], first_tools: ["clips"], places: [] }, { usd: 96, first: false, came_for: "sekai", heard: "youtube", opened: [], first_tools: ["sekai"], places: [{ place: "tiktok", share: 0.6 }, { place: "youtube", share: 0.4 }] }, { usd: 29, first: false, came_for: "town", heard: null, opened: [], first_tools: [], places: [] }],
+      payments: [{ usd: 29, first: true, came_for: "clipping", heard: "instagram", opened: [], first_tools: ["clips"], places: [{ place: "instagram", share: 1 }] }, { usd: 29, first: true, came_for: "sekai", heard: "youtube", opened: [], first_tools: ["sekai"], places: [{ place: "tiktok", share: 0.6 }, { place: "instagram", share: 0.4 }], tracked: 1, videos: [{ id: "2", share: 0.6 }, { id: "1", share: 0.4 }] },
+        { usd: 29, first: true, came_for: null, heard: null, opened: [], first_tools: ["clips"], places: [] }, { usd: 96, first: false, came_for: "sekai", heard: "youtube", opened: [], first_tools: ["sekai"], places: [{ place: "tiktok", share: 0.6 }, { place: "instagram", share: 0.4 }], tracked: 1, videos: [{ id: "2", share: 0.6 }, { id: "1", share: 0.4 }] }, { usd: 29, first: false, came_for: "town", heard: null, opened: [], first_tools: [], places: [] }],
       buyers: [
       { kind: "new", at: "2026-12-10T11:00:00Z", heard: "instagram", usd: 29, came_for: "clipping", first_tools: ["clips"], tracked: 0.75, videos: [{ id: "1", share: 0.75 }] }, { kind: "new", at: "2026-12-11T11:00:00Z", heard: "youtube", usd: 29, came_for: "sekai", first_tools: ["sekai"], tracked: 0, videos: [] },
       { kind: "new", at: "2026-12-12T11:00:00Z", heard: null, usd: 29, came_for: null, first_tools: ["clips"], tracked: 1, videos: [{ id: "2", share: 1 }] }, { kind: "renewal", at: "2026-12-12T11:00:00Z", heard: null, usd: 29, came_for: "town", first_tools: [], tracked: 0, videos: [] },
@@ -103,11 +103,11 @@ test("featureReport: views, likely sales and buyers by feature; coverage", () =>
   assert.equal(r.journeys.length, 3, "new buyers only"); assert.deepEqual([r.journeys[0].made, r.journeys[0].said, r.journeys[0].videos[0]?.group], ["clips", null, "anime"]); assert.equal(r.journeys[1].videos.length, 0);
   assert.equal(g.clips.came_for, 1); assert.equal(g.clips.first_made, 2); assert.equal(g.clips.buyers, 2); assert.equal(g.anime.buyers, 1); assert.equal(g.stories.buyers, 0, "a renewal is not a new buyer");
   // what each feature sold counts everyone who came for it, traced to a video or not (Dec 24 2026: $320 of SEKAI sales read as $39)
-  assert.equal(g.anime.sales_usd, 125, "a YouTube buyer no video explains, and their top-up, are still SEKAI sales"); assert.equal(g.anime.more_usd, 96); assert.equal(g.clips.sales_usd, 58); assert.equal(g.stories.sales_usd, 29); assert.equal(g.stories.more_usd, 29, "a renewal");
+  assert.equal(g.anime.sales_usd, 125, "a buyer who said YouTube, and their top-up, are SEKAI sales"); assert.equal(g.anime.credited_usd, 125, "all of it credited to our accounts"); assert.deepEqual(g.anime.paid_by, [{ handle: "kayy", platform: "instagram", usd: 125 }]); assert.equal(g.anime.more_usd, 96); assert.equal(g.clips.sales_usd, 58); assert.equal(g.stories.sales_usd, 29); assert.equal(g.stories.more_usd, 29, "a renewal");
   assert.equal(r.totals.sales_usd, 212); assert.equal(r.groups.reduce((a, x) => a + x.sales_usd, 0), r.totals.sales_usd);
   // where they most likely came from, beside what they answered; every payment by the same split
-  const src = r.sources.find((x) => x.id === "anime")!, tt = src.rows.find((x) => x.place === "tiktok")!, yt = src.rows.find((x) => x.place === "youtube")!;
-  assert.equal(src.usd, 125); assert.deepEqual([tt.usd, yt.usd], [75, 50]);
+  const src = r.sources.find((x) => x.id === "anime")!, tt = src.rows.find((x) => x.place === "tiktok")!, ig = src.rows.find((x) => x.place === "instagram")!;
+  assert.equal(src.usd, 125); assert.deepEqual([tt.usd, ig.usd], [75, 50]);
   for (const q of r.sources) assert.ok(Math.abs(q.rows.reduce((a, x) => a + x.usd, 0) - q.usd) < 0.05 && Math.abs(q.rows.reduce((a, x) => a + x.likely, 0) - q.signups) < 0.05, q.id);
   assert.equal(r.totals.new_buyers, 3); assert.deepEqual(r.buyers, { total: 3, said: 2, pressed: 0, opened: 0, made: 3, neither: 0 });
   assert.deepEqual([r.coverage.sure, r.coverage.likely, r.coverage.unsure, r.coverage.pending], [3, 1, 1, 1]);
@@ -117,8 +117,11 @@ test("featureReport: views, likely sales and buyers by feature; coverage", () =>
   // the steps between readings: a day each here; the views gained in each, the sign-ups and the sale on Dec 10
   const one = g.clips.top[1]; assert.equal(r.steps.starts.length, 20); assert.equal(r.steps.hours, 24); assert.equal(one.timeline.length, 20);
   assert.equal(Math.round(one.timeline.reduce((a, x) => a + x.views, 0)), 9000); assert.deepEqual(one.timeline.filter((x) => x.signups || x.sales).map((x) => [x.signups, x.sales]), [[0.75, 0.75]]);
-  // what no tracked video explains, by where they said they heard of us
-  assert.deepEqual(r.untracked, { signups: 1.25, buyers: 1.25, usd: 36.25, by: [{ where: "youtube", signups: 1, buyers: 1, usd: 29, of_signups: 1 }] .concat([{ where: "instagram", signups: 0.25, buyers: 0.25, usd: 7.25, of_signups: 1 }]) });
+  assert.deepEqual(r.missing, [], "two people are no wave");
+  // 30 SEKAI people from TikTok our views do not explain: an account is probably missing; 30 they do explain raise nothing
+  const wave = (n: number, want: string, fit: number) => Array.from({ length: n }, (_, i) => ({ at: `2026-12-1${1 + (i % 5)}T10:00:00Z`, heard: "tiktok", came_for: null, want, tracked: 1, fit, basis: "matched", videos: [{ id: "2", share: 1 }], places: [{ place: "tiktok", share: 1 }] }));
+  const m = featureReport({ ...summary, sales: { ...summary.sales, signups: [...wave(30, "anime", 0.1), ...wave(30, "clips", 0.9)] } }).missing;
+  assert.deepEqual(m.map((x) => [x.group, x.place, x.signups, x.unexplained, x.accounts]), [["anime", "tiktok", 30, 27, ["kayy"]]]);
 });
 
 test("every tag_source the labeller writes is allowed by the table's check (Dec 20 2026: caption/transcript/judge were refused)", async () => {
