@@ -306,6 +306,20 @@ export async function drawnLook(d: ShortsDeps & { user?: string | null; small?: 
     messages: [{ role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/jpeg", data: jpg.toString("base64") } }] }] }, "anime_copy_drawn", d.user ?? null);
   const t = whole(String(out?.looks ?? "").replace(/\s+/g, " ").trim(), 400); return t.length >= 30 ? t : null;
 }
+/** One look out of two: a famous character's usual look with the outfit the person asked for in place of the usual one.
+ *  Given both, the artist picked one ("Gojo but as a sushi chef" on live, Dec 24 2026: a chef's coat, an apron, then his
+ *  plain jacket). Who they are is never rewritten (a first try wrote SpongeBob orange and Naruto freckled): only the
+ *  sentences about clothes are left out, word for word, and the new outfit is added. Null when the clothes stay as they
+ *  are ("Naruto as an old man") or it cannot be written: the usual look and the person's words are given, as before. */
+export async function changedLook(d: ShortsDeps & { user?: string | null }, usual: string, wish: string): Promise<string | null> {
+  const parts = usual.split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter(Boolean); if (parts.length < 2) return null;
+  const out = await askModel(d, { model: "claude-sonnet-5-5", max_tokens: 1500, output_config: { format: { type: "json_schema", schema: { type: "object", additionalProperties: false, required: ["new_outfit", "clothes", "outfit"], properties: { new_outfit: { type: "boolean" }, clothes: { type: "array", items: { type: "integer" } }, outfit: { type: "string" } } } } },
+    system: "A person wants a character drawn with a change. You only deal with CLOTHES. `new_outfit`: true when what they asked for means other clothes than the usual ones (a job, a costume, armour, a named garment that replaces the usual ones); false when the clothes can stay (another age, colour, mood, something held, or an addition worn with the usual clothes). `clothes`: the numbers of the sentences that are ONLY about clothes and shoes; never one that also tells the body, face, hair or something worn on the face or head. `outfit`: when true, the whole new outfit from top to shoes in named garments and colours, 12 to 30 words, plain at a glance (a sushi chef: white chef's coat, dark apron, white trousers, black clogs); keep any garment or colour the person named. Only garments and what is carried: nothing about the wearer. When false: \"\".",
+    messages: [{ role: "user", content: `THE USUAL LOOK, BY SENTENCE:\n${parts.map((x, i) => `${i + 1}. ${x}`).join("\n")}\nWHAT THE PERSON ASKED FOR: ${clip(wish, ASK_MAX)}` }] }, "anime_copy_changed", d.user ?? null);
+  const drop = new Set((Array.isArray(out?.clothes) ? out.clothes : []).map(Number)), kept = parts.filter((_, i) => !drop.has(i + 1)), outfit = whole(String(out?.outfit ?? "").replace(/\s+/g, " ").trim(), 260);
+  if (out?.new_outfit !== true || outfit.length < 12 || !kept.length || kept.length === parts.length) return null;
+  return `${kept.join(" ")} Wears: ${outfit.replace(/[.\s]+$/, "")}.`;
+}
 /** Whether the person asked for more than the famous character as they are ("Shrek" does not, "Shrek in a suit" does). */
 export const asksChange = (asked: string, known: string) => { const own = new Set(known.toLowerCase().split(/[^\p{L}\p{N}]+/u)); return asked.toLowerCase().split(/[^\p{L}\p{N}]+/u).some((w) => w.length > 1 && !own.has(w) && !/^(from|the|of|in|and|anime|movie|film|show|game|please)$/.test(w)); };
 const plainName = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");

@@ -728,7 +728,11 @@ export async function runCastJob(sb: SupabaseClient, deps: CastDeps, job: any, h
       catch (e: any) { log(`[cartoon] canon card not made ${JSON.stringify({ job: job.id, error: String(e?.message ?? e).slice(0, 160) })}`); }
       await h.renew({ stage: "character", note: `Drawing ${c.name}` }); }
     const wish = typeof c.asked === "string" ? c.asked.trim() : "", usual = String(card?.look || c.describe);
-    const who = fanDraw ? `${String(c.fan)}, the famous character themself, in their usual look: ${usual}${wish ? ` What the person asked for, which wins where it differs: ${wish}` : ""}` : String(c.describe);
+    // (asked for with a change: one look is written out of the two before anything is drawn)
+    const changes = !!fanDraw && forFilm && !!wish && !!styled && styled.asksChange(wish, `${String(c.fan)} ${String(c.name)}`); let changed: string | null = null;
+    if (changes && !q) try { changed = await styled!.changedLook({ env, fetch: fx, log, user: job.user_id ?? null } as any, usual, wish); }
+      catch (e: any) { log(`[cartoon] changed look not written ${JSON.stringify({ job: job.id, error: String(e?.message ?? e).slice(0, 160) })}`); }
+    const who = changed ? `${String(c.fan)}, the famous character themself, exactly like this: ${changed} (The person asked for: ${wish}.)` : fanDraw ? `${String(c.fan)}, the famous character themself, in their usual look: ${usual}${wish ? ` What the person asked for, which wins where it differs: ${wish}` : ""}` : String(c.describe);
     if (fanDraw && !q && styled) fanSheet = await fanDraw.higgsPicture({ env, fetch: fx, sleep }, { prompt: styled.styledDrawPrompt(frames.length, who), image: frames, aspect: "2:3" });
     else if (fanDraw && !q) fanSheet = await fanDraw.higgsPicture({ env, fetch: fx, sleep }, { prompt: fanDraw.fanSheetPrompt(String(c.fan), String(c.describe), typeof c.style_sheet === "string" ? c.style_sheet : undefined), aspect: "1:1" });
     const filmDraw = !!styled && forFilm && !fanDraw;
@@ -779,10 +783,9 @@ export async function runCastJob(sb: SupabaseClient, deps: CastDeps, job: any, h
     else if (filmDraw) recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "fal", product: "fal-ai/nano-banana-pro/edit", source: "anime_film_character", units: { images: 1 }, usd: 0.15, basis: "list", ref: `fal:${q!.request_id}`, note: `Copy an animation, a new character: ${String(c.name)}` });
     else recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "fal", product: CHARACTER_ENDPOINT, source: "cartoon_cast", units: { images: 1 }, usd: CHARACTER_USD, basis: "list", ref: `fal:${q.request_id}`, note: "Cartoon Channel Studio cast member" });
     // (a famous one asked for with a change: the film's writer is given the look that was drawn, not the usual one)
-    let drawn: string | null = null; if (forFilm && fanDraw && wish) { const C = await import("./studio-anime-copy.js");
-      if (C.asksChange(wish, `${String(c.fan)} ${String(c.name)}`)) try { drawn = await C.drawnLook({ env, fetch: fx, log, user: job.user_id ?? null, ...((deps as any).small ? { small: (deps as any).small } : {}) } as any, picture); }
-      catch (e: any) { log(`[cartoon] drawing not read ${JSON.stringify({ job: job.id, error: String(e?.message ?? e).slice(0, 160) })}`); } }
-    const outputs: any[] = [{ index: 1, key, poster_key: key, kind: "image", tool: "instrument", endpoint: CAST_ENDPOINT, title: c.name, character: drawn ? drawn : forFilm && fanDraw ? `${usual}${wish ? ` As asked for: ${wish}` : ""}`.slice(0, 700) : c.describe, show_id: c.show_id }];
+    let drawn: string | null = null; if (changes) try { drawn = await styled!.drawnLook({ env, fetch: fx, log, user: job.user_id ?? null, ...((deps as any).small ? { small: (deps as any).small } : {}) } as any, picture); }
+      catch (e: any) { log(`[cartoon] drawing not read ${JSON.stringify({ job: job.id, error: String(e?.message ?? e).slice(0, 160) })}`); }
+    const outputs: any[] = [{ index: 1, key, poster_key: key, kind: "image", tool: "instrument", endpoint: CAST_ENDPOINT, title: c.name, character: drawn ? drawn : changed ? changed : forFilm && fanDraw ? `${usual}${wish ? ` As asked for: ${wish}` : ""}`.slice(0, 700) : c.describe, show_id: c.show_id }];
     // an Anime character also stands in the lobby in its own pose (studio-anime-pose.ts): one more picture from the sheet;
     // a pose that does not come back never fails the character (the page asks for one later)
     // (a copy the first engine refused poses on the second one too, if the first refuses its pose)
