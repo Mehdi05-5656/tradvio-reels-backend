@@ -1263,7 +1263,9 @@ export async function cutClip(ctx: CutCtx, m: Moment): Promise<CutResult> {
   if (rel.length) await import("./studio-caption-video.js").then((cv) => cv.saveWords(sb, u, id, { words: rel.map((w) => [w.text, w.start, w.end, w.speaker ?? null] as [string, number, number, string | null]), keys, language: null, duration: round2(final.seconds || dur) })).catch(() => undefined);
   // the clip's project (editor thread): its edit file and the kept piece of recording; off unless STUDIO_EDITOR_ENABLED, never fails the clip
   await import("./studio-projects.js").then((pj) => pj.recordClipProject({ ctx, m, assetId: id, info: { ...info, seconds: dur }, segs, frame, burned, keys })).catch(() => undefined);
-  await rm(mezz, { force: true }).catch(() => undefined);
+  // (the finished clip too, now it is stored: kept until the run ended, a 20-clip run held 610 MB of the temp folder's
+  //  2 GB in clips already in the library, Dec 25 2026)
+  for (const f of [mezz, out, still]) await rm(f, { force: true }).catch(() => undefined);
   return { asset_id: id, bytes, seconds: final.seconds || dur };
 }
 
