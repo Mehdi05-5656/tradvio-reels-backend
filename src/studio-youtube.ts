@@ -353,6 +353,28 @@ export const stretchTimeoutMs = (seconds: number) => Math.max(STRETCH_TIMEOUT_MS
  *  own timestamps kept (-copyts): the file starts at that keyframe's time, which `t0` reports, so a cut seeks exactly.
  *  yt-dlp fetches it itself (only its download-stage addresses are accepted: the ones it prints without downloading
  *  were refused with 403, even locally, Nov 15 2026). */
+/** Clip stretches fetched at once on this server (STUDIO_YT_STRETCH_SLOTS, default 4); the rest wait their turn, first
+ *  come first served. Every yt-dlp unpacks its own 73 MB into the temp folder while it works, and each run asks for four
+ *  stretches at once: three runs reaching their stretches together (Dec 25 2026, 14:27 PT) put ~880 MB there, the folder
+ *  hit 90 % and the guard stopped a run on its last clip. Only stretches wait: a run's sound and a pasted link never do.
+ *  A try's time limit starts with its turn, not while it waits. */
+export const stretchSlots = (env: Record<string, string | undefined>) => { const n = Math.floor(Number(env.STUDIO_YT_STRETCH_SLOTS)); return n >= 1 && n <= 32 ? n : 4; };
+let stretchesGoing = 0;
+const stretchLine: Array<() => void> = [];
+export async function stretchTurn<T>(env: Record<string, string | undefined>, signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> {
+  const stopped = () => new LinkError("link_stopped", "The download was stopped");
+  if (signal?.aborted) throw stopped();
+  if (stretchesGoing < stretchSlots(env)) stretchesGoing++;
+  else await new Promise<void>((resolve, reject) => {
+    // (whoever finishes hands its place straight to the next in line, so the count does not change)
+    const go = () => { signal?.removeEventListener("abort", quit); resolve(); };
+    const quit = () => { const i = stretchLine.indexOf(go); if (i >= 0) { stretchLine.splice(i, 1); reject(stopped()); } };
+    stretchLine.push(go); signal?.addEventListener("abort", quit, { once: true });
+  });
+  try { return await work(); }
+  finally { const next = stretchLine.shift(); if (next) next(); else stretchesGoing--; }
+}
+
 /** What a fetched stretch must be before a clip is cut from it: it starts at (or just before) the asked start, it has a
  *  picture, and it runs to the asked end. Nov 23 2026 (run ff37f63e): a stretch came back with no picture track (5.7 MB),
  *  passed the start check, and the clip failed at the cut (crop 2x2) and was lost; now it is refused and fetched again.
@@ -377,9 +399,9 @@ export async function youtubeStretch(url: string, start: number, end: number, ta
   // nothing left from an earlier try (a part file or another format's file) can be taken for this try's stretch
   const exts = ["webm", "mp4", "mkv"];
   await Promise.all(exts.flatMap((x) => [`${target}.${x}`, `${target}.${x}.part`]).map((f) => rm(f, { force: true })));
-  const said = await runYtDlp(["-f", stretchFormat(h, sharp, !!o.av1), "-S", stretchSort(h, sharp), "--downloader-args", `ffmpeg_i:-copyts -rw_timeout ${STRETCH_STALL_US}`,
+  const said = await stretchTurn(env, o.signal, () => runYtDlp(["-f", stretchFormat(h, sharp, !!o.av1), "-S", stretchSort(h, sharp), "--downloader-args", `ffmpeg_i:-copyts -rw_timeout ${STRETCH_STALL_US}`,
     "--download-sections", `*${Math.max(0, start).toFixed(2)}-${end.toFixed(2)}`, "--print", "after_move:%(format_id)s %(vcodec)s %(protocol)s %(ext)s",
-    "-o", `${target}.%(ext)s`, url], { ...o, proxy, timeoutMs: stretchTimeoutMs(end - Math.max(0, start)) });
+    "-o", `${target}.%(ext)s`, url], { ...o, proxy, timeoutMs: stretchTimeoutMs(end - Math.max(0, start)) }));
   const format = said.trim().split("\n").pop()?.slice(0, 60) ?? "?";
   for (const ext of exts) {
     const file = `${target}.${ext}`;
