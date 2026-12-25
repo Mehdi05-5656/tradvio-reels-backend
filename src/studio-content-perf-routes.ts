@@ -4,12 +4,13 @@
 import type { Express, Request, Response } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isInternalEmail, isStudioAdmin } from "./studio-admin-auth.js";
+import { attributeAsync, type Attribution } from "./studio-content-attribution.js";
 import { loadCreatorPay, loadFirstTools, loadSales, loadTools, sanitizeCreatorPay } from "./studio-content-sales.js";
 import { isMonth, loadCreatorsPage, monthOf, sanitizeCreator } from "./studio-content-creators.js";
 import { isExcluded, scanSpikes, SPIKE } from "./studio-content-spikes.js";
 import { GROUPS, groupOf, labelPending, LABEL_VERSION } from "./studio-content-features.js";
 import { featureReport } from "./studio-content-feature-report.js";
-import { accountForSignup, loadContent, parseProfileLink, pullContent, pullMovers, rangeBetween, rangeFor, sanitizeAccountInput, summarize, thinSnapshots, FEATURE_IDS, FEATURES, DAY, type Deps, type Loaded, type SalesInput } from "./studio-content-perf.js";
+import { attributionInput, accountForSignup, loadContent, parseProfileLink, pullContent, pullMovers, rangeBetween, rangeFor, sanitizeAccountInput, summarize, thinSnapshots, FEATURE_IDS, FEATURES, DAY, type Deps, type Loaded, type SalesInput } from "./studio-content-perf.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PULL_GAP_MS = 10 * 60_000, SIGN_TTL_S = 3600, MAX_VIDEOS = 600;
@@ -40,10 +41,23 @@ export function registerContentPerf(app: Express, sbFn: () => SupabaseClient, de
     if (rows.error) console.log(`[content] sales: ${rows.error}`);
     return { rows: rows.r, error: rows.error, creatorPay, tools, firstTools };
   });
+  // who was matched to which video: worked out again when the readings are 5 minutes old, or at once when a label, a spike
+  // verdict or a hidden video changes; in steps, so a page load never holds the server
+  let matched: { at: number; key: string; value: Attribution } | null = null, matching: Promise<Attribution> | null = null;
+  const matchKey = (d: Loaded) => [...(d.spike_flags ?? []).map((f) => `${f.id}${f.status}${f.level}`), ...d.videos.map((v) => `${v.id}${v.tags?.feature ?? ""}${v.hidden ? 1 : 0}`)].join();
+  const matchFor = async (data: Loaded, now: number, fresh: boolean): Promise<Attribution> => {
+    const key = matchKey(data);
+    if (matched && !fresh && matched.key === key && now - matched.at < SALES_TTL_MS) return matched.value;
+    matching ??= attributeAsync(attributionInput(data, now)).then((value) => { matched = { at: now, key, value }; return value; }).finally(() => { matching = null; });
+    return matching;
+  };
   const salesFor = async (sb: SupabaseClient, data: Loaded, now: number, fresh: boolean): Promise<SalesInput> => {
-    if (salesCache && !fresh && now - salesCache.at < SALES_TTL_MS) return salesCache.data;
-    salesLoading ??= readSales(sb, data).then((d) => { salesCache = { at: now, data: d }; return d; }).finally(() => { salesLoading = null; });
-    return salesLoading;
+    if (!salesCache || fresh || now - salesCache.at >= SALES_TTL_MS) {
+      salesLoading ??= readSales(sb, data).then((d) => { salesCache = { at: now, data: d }; return d; }).finally(() => { salesLoading = null; });
+      const d = await salesLoading;
+      return { ...d, attribution: await matchFor(data, now, fresh) };
+    }
+    return { ...salesCache.data, attribution: await matchFor(data, now, fresh) };
   };
   const userId = (req: Request): string | null => (req.auth && "user_id" in req.auth ? (req.auth as any).user_id : null);
   const fail = (res: Response, e: any, where: string) => {

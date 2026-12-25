@@ -1,14 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyCharge, refineSubscriptionKinds, loadSales, themeOfVideo, themesOfBuyer, themeFit, accountThemes, summarizeSales, sanitizeCreatorPay, recentViews, type BuyerInfo, type SaleRow, type AttrVideo } from "../src/studio-content-sales.js";
-import { summarize, HOUR, DAY, type AccountRow, type VideoRow, type SnapshotRow, type SignupRow } from "../src/studio-content-perf.js";
+import { wantOf, classifyCharge, refineSubscriptionKinds, loadSales, themeOfVideo, themesOfBuyer, accountThemes, summarizeSales, sanitizeCreatorPay, type BuyerInfo, type SaleRow } from "../src/studio-content-sales.js";
+import type { Match } from "../src/studio-content-attribution.js";
+import { stepsOfPerson, summarize, HOUR, DAY, type AccountRow, type VideoRow, type SnapshotRow, type SignupRow } from "../src/studio-content-perf.js";
 
 const T0 = Date.UTC(2026, 11, 10, 8); // Dec 10 2026 00:00 PT
 const iso = (t: number) => new Date(t).toISOString();
 const range = { since: T0, until: T0 + DAY, tz_offset_min: -480 };
 const sale = (over: Partial<SaleRow>): SaleRow => ({ id: Math.random().toString(36).slice(2), at: iso(T0 + 10 * HOUR), usd: 29, refunded_usd: 0, kind: "new", customer: null, user_id: null, country: "US", ...over });
 const buyer = (over: Partial<BuyerInfo>): BuyerInfo => ({ user_id: "u", signed_up_at: iso(T0 + 9 * HOUR), heard: "instagram", heard_account: null, heard_video: null, utm_source: null, goals: [], wants: [], role: null, country: "US", plan: "starter", tools: [], internal: false, ...over });
-const vid = (over: Partial<AttrVideo>): AttrVideo => ({ id: "v", account_id: "a", platform: "instagram", handle: "h", caption: null, feature: null, posted_at: iso(T0 - DAY), first_seen_at: iso(T0 - DAY), account_theme: null, ...over });
 
 test("a charge is named from Stripe's description and our metadata", () => {
   assert.equal(classifyCharge({ description: "Subscription creation" }), "new");
@@ -39,7 +39,7 @@ test("Stripe's charges are read page by page; failed and test charges are left o
   await assert.rejects(loadSales({ env: {}, fetch: f }, () => null), /stripe_unconfigured/);
 });
 
-test("themes: a video's tag, then its caption; a buyer's goals and wants; how much a video's views count", () => {
+test("themes: a video's tag, then its caption; a buyer's goals and wants", () => {
   assert.equal(themeOfVideo("clips", "story time"), "clips");
   assert.equal(themeOfVideo(null, "Comment “CLIP” FOR THE LINK #sidehustle"), "clips");
   assert.equal(themeOfVideo(null, "This faceless story channel"), "stories");
@@ -47,10 +47,6 @@ test("themes: a video's tag, then its caption; a buyer's goals and wants; how mu
   assert.equal(themeOfVideo(null, "clip this story"), null); // both: no call
   assert.deepEqual([...themesOfBuyer({ goals: ["clips", "earn"], wants: ["long_videos"], role: null })], ["clips"]);
   assert.deepEqual([...themesOfBuyer({ goals: ["stories"], wants: [], role: "clipper" })].sort(), ["clips", "stories"]);
-  assert.equal(themeFit("clips", new Set(["clips"])), 1);
-  assert.equal(themeFit("stories", new Set(["clips"])), 0.25);
-  assert.equal(themeFit(null, new Set(["clips"])), 0.6);
-  assert.equal(themeFit("clips", new Set()), 0.6);
   const t = accountThemes([{ account_id: "a", feature: null, caption: "#clipping" }, { account_id: "a", feature: null, caption: "comment clip" }, { account_id: "a", feature: null, caption: "sidehustle" }, { account_id: "a", feature: null, caption: "Deleting" }, { account_id: "b", feature: null, caption: "#clipping" }]);
   assert.equal(t.get("a"), "clips");
   assert.equal(t.get("b"), null); // one themed video is not enough
@@ -67,7 +63,7 @@ test("revenue, refunds, new customers, RPM and the kinds of sale over the range"
     sale({ id: "f", user_id: "u5", usd: 29, at: iso(T0 - 2 * HOUR) }), // the day before
   ];
   const buyers = new Map<string, BuyerInfo>([["owner", buyer({ user_id: "owner", internal: true })]]);
-  const s = summarizeSales({ sales, creatorPay: { rows: [], ready: true }, buyers, signups: [], range, views: 100_000, views_prev: 50_000, videos: [], gained: () => 0 });
+  const s = summarizeSales({ sales, creatorPay: { rows: [], ready: true }, buyers, signups: [], range, views: 100_000, views_prev: 50_000, videos: [], match: new Map() });
   assert.equal(s.gross_usd, 29 + 288 + 25 + 29);
   assert.equal(s.refunds_usd, 25);
   assert.equal(s.count, 4);
@@ -84,7 +80,7 @@ test("revenue, refunds, new customers, RPM and the kinds of sale over the range"
 
 test("creator pay is shared over the days of the month the range covers; missing months leave it blank", () => {
   const pay = { rows: [{ month: "2026-12", usd: 3100, note: null }], ready: true };
-  const s = summarizeSales({ sales: [sale({ user_id: "u1", usd: 290 })], creatorPay: pay, buyers: new Map(), signups: [], range, views: 200_000, views_prev: null, videos: [], gained: () => 0 });
+  const s = summarizeSales({ sales: [sale({ user_id: "u1", usd: 290 })], creatorPay: pay, buyers: new Map(), signups: [], range, views: 200_000, views_prev: null, videos: [], match: new Map() });
   assert.equal(s.creator_pay.usd, 100); // one day of 31
   assert.equal(s.creator_pay.this_month, "2026-12");
   assert.equal(s.creator_pay.this_month_usd, 3100);
@@ -92,51 +88,40 @@ test("creator pay is shared over the days of the month the range covers; missing
   assert.equal(s.creator_pay.cost_cpm_usd, 0.5);
   assert.ok(s.creator_pay.profit_usd! > 170 && s.creator_pay.profit_usd! < 190);
   // a range reaching into November without a November figure: no total
-  const wide = summarizeSales({ sales: [], creatorPay: pay, buyers: new Map(), signups: [], range: { since: T0 - 15 * DAY, until: T0 + DAY, tz_offset_min: -480 }, views: 1, views_prev: null, videos: [], gained: () => 0 });
+  const wide = summarizeSales({ sales: [], creatorPay: pay, buyers: new Map(), signups: [], range: { since: T0 - 15 * DAY, until: T0 + DAY, tz_offset_min: -480 }, views: 1, views_prev: null, videos: [], match: new Map() });
   assert.deepEqual(wide.creator_pay.missing, ["2026-11"]);
   assert.equal(wide.creator_pay.usd, null);
 });
 
-test("a new buyer is shared among the videos moving on their platform in the 48 hours before sign-up, by views and theme", () => {
-  const videos = [
-    vid({ id: "ig-clip", platform: "instagram", caption: "comment CLIP #clipping", account_id: "a1", handle: "one" }),
-    vid({ id: "ig-story", platform: "instagram", caption: "a faceless story", account_id: "a2", handle: "two" }),
-    vid({ id: "tt-clip", platform: "tiktok", caption: "#clipping", account_id: "a3", handle: "three" }),
-    vid({ id: "ig-late", platform: "instagram", caption: "#clipping", posted_at: iso(T0 + 11 * HOUR), first_seen_at: iso(T0 + 11 * HOUR) }), // after the sign-up
-  ];
-  const views: Record<string, number> = { "ig-clip": 3000, "ig-story": 4000, "tt-clip": 100_000, "ig-late": 50_000 };
-  // the same pace through the 48 hours: any part of the window holds its share of the views
-  const gained = (id: string, from: number, to: number) => Math.round((views[id] ?? 0) * Math.max(0, to - from) / (48 * HOUR));
-  const buyers = new Map([["u1", buyer({ user_id: "u1", heard: "instagram", goals: ["clips"], wants: ["live_streams"], tools: [["clips", 4]] })]]);
-  const s = summarizeSales({ sales: [sale({ user_id: "u1", usd: 29 })], creatorPay: { rows: [], ready: true }, buyers, signups: [], range, views: 1000, views_prev: null, videos, gained });
-  const b = s.buyers[0];
-  // clip video: 3000 × 1, story video: 4000 × 0.25 = 1000 → 75% / 25%; TikTok and the later video are out
-  assert.deepEqual(b.videos.map((x) => x.id), ["ig-clip", "ig-story"]);
-  assert.ok(Math.abs(b.videos[0].share - 0.75) < 0.001);
-  assert.equal(b.confidence, "likely");
-  assert.deepEqual(b.tools, [["clips", 4]]);
-  assert.equal(s.videos[0].id, "ig-clip");
-  assert.ok(Math.abs(s.videos[0].likely_usd - 21.75) < 0.01);
-  assert.deepEqual(s.videos[0].tools, [["clips", 1]]);
-  assert.equal(s.accounts.find((a) => a.id === "a1")!.likely_sales, 0.75);
-  assert.equal(s.attributed_share, 1);
-});
-
-test("a named account wins; nothing moving on their platform widens to every platform at lower confidence", () => {
-  const videos = [vid({ id: "x", account_id: "a1", handle: "one", platform: "instagram" }), vid({ id: "y", account_id: "a2", handle: "two", platform: "tiktok" })];
-  const gained = (id: string) => (id === "x" ? 10 : 1000);
-  const named = summarizeSales({ sales: [sale({ user_id: "u1" })], creatorPay: { rows: [], ready: true }, buyers: new Map([["u1", buyer({ user_id: "u1", heard: "tiktok", heard_account: "instagram:@one" })]]), signups: [], range, views: 1, views_prev: null, videos, gained });
-  assert.deepEqual(named.buyers[0].videos.map((x) => x.id), ["x"]);
-  assert.equal(named.buyers[0].confidence, "named");
-  const wide = summarizeSales({ sales: [sale({ user_id: "u1" })], creatorPay: { rows: [], ready: true }, buyers: new Map([["u1", buyer({ user_id: "u1", heard: "youtube" })]]), signups: [], range, views: 1, views_prev: null, videos, gained });
-  assert.equal(wide.buyers[0].confidence, "spread");
-  assert.equal(wide.buyers[0].videos[0].id, "y");
+test("a new buyer carries their sign-up's match: each video its share of the sale and of every later payment", () => {
+  const videos = [{ id: "a", account_id: "a1" }, { id: "b", account_id: "a2" }];
+  const match = new Map<string, Match>([["u1", { basis: "matched", videos: [{ id: "a", share: 0.5 }, { id: "b", share: 0.5 }], fit: 0.8 }], ["u2", { basis: "elsewhere", videos: [], fit: 1 }], ["u3", { basis: "matched", videos: [{ id: "b", share: 1 }], fit: 0.1 }]]);
+  const buyers = new Map([["u1", buyer({ user_id: "u1", heard: "instagram", tools: [["clips", 4]] })], ["u2", buyer({ user_id: "u2", heard: "youtube" })]]);
+  const signups = ["u1", "u2", "u3"].map((user_id) => ({ user_id, created_at: iso(T0 + HOUR), heard: "instagram", goals: [], wants: [], internal: false }));
+  const s = summarizeSales({ sales: [sale({ id: "c1", user_id: "u1", usd: 40 }), sale({ id: "c2", user_id: "u2", usd: 40 })], creatorPay: { rows: [], ready: true }, buyers, signups, range, views: 1000, views_prev: null, videos, match, full: true });
+  const by = new Map(s.buyers.map((b) => [b.heard, b]));
+  assert.equal(by.get("instagram")!.confidence, "likely"); assert.equal(by.get("instagram")!.tracked, 1); assert.equal(by.get("instagram")!.fit, 0.8);
+  assert.equal(by.get("youtube")!.confidence, "none"); assert.equal(by.get("youtube")!.tracked, 0);
+  const v = new Map(s.videos.map((x) => [x.id, x]));
+  assert.deepEqual([v.get("a")!.likely_sales, v.get("a")!.likely_usd, v.get("a")!.likely_signups], [0.5, 20, 0.5]);
+  // b also has part of u3, who signed up and did not buy
+  assert.deepEqual([v.get("b")!.likely_sales, v.get("b")!.likely_usd, v.get("b")!.likely_signups], [0.5, 20, 1.5]);
+  assert.deepEqual(v.get("a")!.tools, [["clips", 1]]);
+  // every payment, not only the first plan of each buyer (Dec 24 2026: SEKAI's top-ups were missing from what it sold)
+  const more = summarizeSales({ sales: [sale({ id: "c1", user_id: "u1", usd: 40, at: iso(T0 + 2 * HOUR) }), sale({ id: "c2", user_id: "u1", usd: 96, kind: "topup", at: iso(T0 + 5 * HOUR) })], creatorPay: { rows: [], ready: true }, buyers, signups, range, views: 1000, views_prev: null, videos, match, full: true });
+  assert.equal(more.buyers.length, 1); assert.deepEqual(more.payments!.map((p) => [p.usd, p.first]).sort(), [[40, true], [96, false]]);
+  // the top-up goes to the videos that brought the person; a renewal too, but it is told apart (left out of money per 1,000 views)
+  assert.deepEqual(more.videos.map((x) => [x.likely_usd, x.likely_sales]), [[68, 0.5], [68, 0.5]]); assert.equal(more.attributed_usd, 136);
+  const renew = summarizeSales({ sales: [sale({ id: "c1", user_id: "u1", usd: 40, at: iso(T0 - 20 * DAY) }), sale({ id: "c2", user_id: "u1", usd: 40, kind: "renewal", at: iso(T0 + 5 * HOUR) })], creatorPay: { rows: [], ready: true }, buyers, signups, range, views: 1000, views_prev: null, videos, match, full: true });
+  assert.deepEqual(renew.videos.filter((x) => x.likely_usd).map((x) => [x.likely_usd, x.renewal_usd, x.likely_sales]), [[20, 20, 0], [20, 20, 0]]);
+  assert.equal(s.attributed_share, 0.5, "a partner's buyer is the partner's"); assert.equal(s.attributed_usd, 40);
+  assert.equal(s.signups!.length, 3); assert.equal(s.accounts.find((a) => a.id === "a1")!.likely_sales, 0.5);
 });
 
 test("conversion by where people heard of us and by what they wanted, from the range's sign-ups", () => {
   const signups = Array.from({ length: 12 }, (_, i) => ({ user_id: `s${i}`, created_at: iso(T0 + HOUR), heard: i < 10 ? "instagram" : "tiktok", goals: i < 6 ? ["clips"] : ["stories"], wants: [], internal: false }));
   const sales = [sale({ user_id: "s0", usd: 29 }), sale({ user_id: "s1", usd: 29 }), sale({ user_id: "s11", usd: 29 })];
-  const s = summarizeSales({ sales, creatorPay: { rows: [], ready: true }, buyers: new Map(), signups, range, views: 1, views_prev: null, videos: [], gained: () => 0 });
+  const s = summarizeSales({ sales, creatorPay: { rows: [], ready: true }, buyers: new Map(), signups, range, views: 1, views_prev: null, videos: [], match: new Map() });
   const ig = s.by_heard.find((h) => h.heard === "instagram")!;
   assert.deepEqual([ig.signups, ig.buyers, ig.usd, ig.conversion], [10, 2, 58, 0.2]);
   assert.equal(s.by_heard.find((h) => h.heard === "tiktok")!.conversion, null); // under 10 sign-ups
@@ -155,11 +140,12 @@ test("summarize carries the sales: each video and account gets its likely sales,
   const acc: AccountRow = { id: "a1", platform: "instagram", handle: "one", url: null, display_name: null, owner_kind: "creator", cost_usd_per_video: null, cost_usd_per_month: null, default_feature: null, enabled: true, tracking_since: iso(T0 - 5 * DAY), followers: 10, avatar_key: null, latest_posted_at: null, last_pulled_at: iso(T0), last_profile_at: null, last_status: "ok", last_error: null };
   const v: VideoRow = { id: "v1", account_id: "a1", platform: "instagram", platform_post_id: "p1", url: "https://x", caption: "#clipping", posted_at: iso(T0 - 2 * DAY), duration_s: 20, thumb_key: null, first_seen_at: iso(T0 - 2 * DAY), pre_tracking: false, base_views: 0, base_likes: 0, base_comments: 0, base_shares: 0, base_saves: 0, views: 5000, likes: 0, comments: 0, shares: 0, saves: 0, latest_at: iso(T0 + 12 * HOUR), tags: {}, tag_source: null, cost_usd: null, variant_of: null, hidden: false };
   const snaps: SnapshotRow[] = [{ video_id: "v1", captured_at: iso(T0 - 2 * DAY), views: 0, likes: 0, comments: 0, shares: 0, saves: 0 }, { video_id: "v1", captured_at: iso(T0 + 8 * HOUR), views: 3000, likes: 0, comments: 0, shares: 0, saves: 0 }, { video_id: "v1", captured_at: iso(T0 + 12 * HOUR), views: 5000, likes: 0, comments: 0, shares: 0, saves: 0 }];
-  const su: SignupRow = { user_id: "u1", created_at: iso(T0 + 9 * HOUR), heard: "instagram", heard_account: null, heard_video: null, utm_source: null, country: "US", paid: true, paid_at: iso(T0 + 10 * HOUR), net_usd: 27, internal: false, goals: ["clips"], wants: [], role: "clipper", plan: "starter", stripe_customer_id: "cus_1" };
+  const su: SignupRow = { user_id: "u1", created_at: iso(T0 + 9 * HOUR), heard: "instagram", heard_account: "instagram:one", heard_video: null, utm_source: null, country: "US", paid: true, paid_at: iso(T0 + 10 * HOUR), net_usd: 27, internal: false, goals: ["clips"], wants: [], role: "clipper", plan: "starter", stripe_customer_id: "cus_1" };
   const out = summarize({ accounts: [acc], videos: [v], snapshots: snaps, account_snapshots: [], signups: [su], range: { days: 1, since: T0, until: T0 + DAY, tz_offset_min: -480 }, sales: { rows: [sale({ user_id: "u1", usd: 29 })], creatorPay: { rows: [], ready: false }, tools: new Map([["u1", [["clips", 3]]]]) } });
   assert.ok(out.sales);
   assert.equal(out.sales!.gross_usd, 29);
-  assert.equal(out.videos[0].likely_sales, 1);
+  assert.equal(out.videos[0].likely_sales, 1); // they named the account, and it has one video
+  assert.equal(out.videos[0].likely_signups, 1); assert.equal(out.accounts[0].likely_signups, 1);
   assert.equal(out.videos[0].likely_usd, 29);
   assert.equal(out.accounts[0].likely_usd, 29);
   assert.equal(out.daily[0].revenue_usd, 29);
@@ -248,34 +234,6 @@ test("top countries: the range's sign-ups by country, their share, who paid, and
   assert.equal(topCountries(inRange, [], inRange, null, range).rows[0].revenue_usd, null, "no sales read: no money shown");
 });
 
-test("recency: of two videos with the same views in the 48 hours, the one that gained them just before the sign-up takes most of the sale", () => {
-  const videos = [vid({ id: "now", platform: "instagram", caption: "#clipping", account_id: "a1", handle: "one" }), vid({ id: "then", platform: "instagram", caption: "#clipping", account_id: "a2", handle: "two" })];
-  const buyers = new Map([["u1", buyer({ user_id: "u1", heard: "instagram", goals: ["clips"] })]]);
-  const signed = Date.parse(buyers.get("u1")!.signed_up_at!);
-  // "now" gained 5,000 in the 3 hours before the sign-up; "then" gained 5,000 between 36 and 48 hours before
-  const gained = (id: string, from: number, to: number) => {
-    const [a, b] = id === "now" ? [signed - 3 * HOUR, signed] : [signed - 48 * HOUR, signed - 36 * HOUR];
-    const o = Math.max(0, Math.min(to, b) - Math.max(from, a));
-    return Math.round(5000 * o / (b - a));
-  };
-  const s = summarizeSales({ sales: [sale({ user_id: "u1", usd: 29 })], creatorPay: { rows: [], ready: true }, buyers, signups: [], range, views: 1, views_prev: null, videos, gained });
-  const b = s.buyers[0];
-  assert.equal(b.videos[0].id, "now");
-  // weights 0.5^(1.5/24) = 0.958 and 0.5^(42/24) = 0.297: 76% and 24%
-  assert.ok(Math.abs(b.videos[0].share - 0.958 / (0.958 + 0.297)) < 0.01, String(b.videos[0].share));
-});
-
-test("recentViews: counts read at the slice edges give the same weight as slice by slice; a video that did not move weighs 0", () => {
-  const signed = T0 + 9 * HOUR;
-  // a made-up view curve: 1,000 an hour for the last 10 hours, 100 an hour before that
-  const at = (t: number) => { const h = (signed - t) / HOUR; return h <= 10 ? 20_000 - h * 1000 : 10_000 - (h - 10) * 100; };
-  const gained = (_: string, from: number, to: number) => at(to) - at(from);
-  const viewsAt = (_: string, ts: number[]) => ts.map(at);
-  const a = recentViews(gained, "x", signed), b = recentViews(gained, "x", signed, viewsAt);
-  assert.ok(a > 0 && Math.abs(a - b) < 1e-6, `${a} vs ${b}`);
-  assert.equal(recentViews(() => 0, "still", signed, () => [500, 500]), 0);
-});
-
 test("a renewal is told by the customer's payments, not Stripe's words (Stripe calls a monthly renewal \"Subscription update\")", () => {
   const D = (d: number, h = 0) => iso(Date.UTC(2026, 10, 19) + d * DAY + h * HOUR);
   const rows = refineSubscriptionKinds([
@@ -296,4 +254,22 @@ test("a renewal is told by the customer's payments, not Stripe's words (Stripe c
   const kind = (id: string) => rows.find((r) => r.id === id)!.kind;
   assert.deepEqual(["r1", "r2", "u1", "u2", "y1", "y2", "n1", "t1"].map(kind), ["new", "renewal", "new", "upgrade", "new", "renewal", "new", "topup"]);
   assert.equal(rows[0].id, "r2"); // the order given is kept
+});
+
+test("what a person wanted: their answer, else what they pressed, else the first tool opened, else the first made with", () => {
+  const x = { came_for: "sekai", pressed: "clips", opened: ["town"], made: "swap" };
+  assert.deepEqual(wantOf(x), { by: "said", kind: "anime" });
+  assert.deepEqual(wantOf({ ...x, came_for: null }), { by: "pressed", kind: "clips" });
+  assert.deepEqual(wantOf({ ...x, came_for: null, pressed: "chat" }), { by: "opened", kind: "stories" }); // a chat says nothing
+  assert.deepEqual(wantOf({ made: "swap" }), { by: "made", kind: "swap" });
+  assert.deepEqual(wantOf({ came_for: "shop" }), { by: "said", kind: "else" }); assert.deepEqual(wantOf({ pressed: "live" }), { by: "pressed", kind: "clips" });
+  assert.deepEqual(wantOf({ came_for: "clipping", pressed: "anime", made: "sekai" }), { by: "pressed", kind: "anime" }, "pressed it and made it: more than a tick");
+  assert.deepEqual(wantOf({ came_for: "town", pressed: "clips", made: "kage_motion" }), { by: "said", kind: "stories" });
+  assert.equal(wantOf({ pressed: "chat", opened: ["library"] }), null); assert.equal(wantOf({}), null);
+});
+
+test("presses kept by the app come before the page event, and one that says something wins", () => {
+  assert.deepEqual(stepsOfPerson("chat anime clips", { pressed: "clips", opened: ["clips"], made: null }), { pressed: "anime", opened: ["clips"], made: null });
+  assert.deepEqual(stepsOfPerson(undefined, { pressed: "chat", opened: [], made: null }).pressed, "chat");
+  assert.deepEqual(stepsOfPerson("<b> anime", undefined), { pressed: "anime", opened: [], made: null }); assert.equal(stepsOfPerson(5, undefined).pressed, null);
 });

@@ -21,7 +21,8 @@ import { MonidError, monidInstagramReels, monidTikTokIds, ttSources } from "./mo
 import { parseInstagramPosts, parseTikTokPosts, parseYouTubeShorts, tiktokVideosPath, instagramReelsPath, type PerfPost } from "./studio-performance.js";
 import { discountReadings, isExcluded, type SpikeFlagRow } from "./studio-content-spikes.js";
 import type { FeatureMeta } from "./studio-content-features.js";
-import { accountThemes, summarizeSales, type BuyerInfo, type CreatorPayRow, type SaleRow, type SalesSummary } from "./studio-content-sales.js";
+import { attribute, typedHandle, type Attribution } from "./studio-content-attribution.js";
+import { accountThemes, summarizeSales, kindOfTool, themeOfVideo, wantOf, type BuyerInfo, type CreatorPayRow, type SaleRow, type SalesSummary } from "./studio-content-sales.js";
 
 export const PLATFORMS = ["tiktok", "instagram", "youtube"] as const;
 export type Platform = (typeof PLATFORMS)[number];
@@ -81,11 +82,18 @@ export type SignupRow = { user_id: string; created_at: string; heard: string | n
   /** the answers at sign-up (what they want to make), the plan and the Stripe customer, for the sales section */
   goals?: string[]; wants?: string[]; role?: string | null; plan?: string | null; stripe_customer_id?: string | null; billing_source?: string | null;
   /** what they said they came for (sign-up version 6, one answer) */
-  came_for?: string | null };
+  came_for?: string | null;
+  /** when they first came to the site; the tool they pressed there before signing up; the first ones they opened after the
+   *  questions; the first they made something with (content_first_steps) */
+  first_at?: string | null; pressed?: string | null; opened?: string[]; made?: string | null;
+  /** the page that sent them, and a partner link's code (proof of the place, unlike the answer) */
+  ref?: string | null; aff?: string | null };
 /** The sales section's inputs (studio-content-sales.ts): Stripe's charges, the creator pay per month and the tools buyers ran. */
 export type SalesInput = { rows: SaleRow[] | null; error?: string | null; creatorPay: { rows: CreatorPayRow[]; ready: boolean }; tools: Map<string, Array<[string, number]>>;
   /** each buyer's tools in the order first run (the Features page: what they bought for) */
-  firstTools?: Map<string, string[]> };
+  firstTools?: Map<string, string[]>;
+  /** who was matched to which video (attributeAsync, worked out with the sales); worked out on the spot when missing */
+  attribution?: Attribution };
 
 const num = (v: any) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
 const counts = (p: PerfPost): Counts => ({ views: p.views, likes: p.likes, comments: p.comments, shares: p.shares, saves: p.saves });
@@ -571,8 +579,8 @@ export type VideoOut = {
    *  0 when the latest reading is stale or follows a gap over 6 h 15 min (see pace1h); pace_at: when that reading was taken */
   pace_1h: number; pace_at: string | null;
   signups_stated: number; signups_link: number; paid: number; net_usd: number; cost_usd: number | null; cpm_usd: number | null;
-  /** the share of new buyers this video most likely brought, and their money (studio-content-sales.ts) */
-  likely_sales?: number; likely_usd?: number;
+  /** the share of sign-ups and new buyers this video most likely brought, and their money (studio-content-attribution.ts) */
+  likely_signups?: number; likely_sales?: number; likely_usd?: number;
   /** how its feature was decided: sure / likely / unsure, by caption, transcript, judge or the owner (null: not labelled yet) */
   label?: { status: string; method: string; confidence: number; evidence: string } | null;
   /** its suspicious view spikes (studio-content-spikes.ts), worst first, and the views left out of this range's gain */
@@ -591,7 +599,7 @@ export type AccountOut = {
   /** the views its videos had before tracking count (on the day each was posted) */
   count_history: boolean;
   signups_stated: number; signups_link: number; paid: number; net_usd: number; conversion: number | null; cost_usd: number | null; cpm_usd: number | null; cost_per_signup: number | null; cost_per_paid: number | null;
-  likely_sales?: number; likely_usd?: number;
+  likely_signups?: number; likely_sales?: number; likely_usd?: number;
   /** spike flags on its videos in the last 30 days that the owner has not marked real, the worst level, the views left out of this range */
   spike_flags?: number; spike_level?: "medium" | "high" | null; views_excluded?: number;
 };
@@ -627,6 +635,8 @@ export type Summary = {
   countries: CountriesOut;
   /** the bell: suspicious spike flags not yet seen, and the ones still to review (null when the flags could not be read) */
   spikes: { unseen: number; open: number; high_open: number } | null;
+  /** what a video gained between two instants, cleaned (only when asked for in full: the Features page's timelines) */
+  gain_in?: (videoId: string, from: number, to: number) => { views: number };
 };
 export type CountryOut = { country: string; signups: number; signups_prev: number; share: number; buyers: number; conversion: number | null; revenue_usd: number | null };
 export type CountriesOut = { rows: CountryOut[]; total: number; known: number; unknown: number; other: { signups: number; buyers: number; revenue_usd: number | null } };
@@ -718,6 +728,57 @@ const localHour = (t: number, off: number) => new Date(t + off * 60_000).getUTCH
 const localWeekday = (t: number, off: number) => new Date(t + off * 60_000).getUTCDay();
 const startOfLocalDay = (t: number, off: number) => { const d = new Date(t + off * 60_000); d.setUTCHours(0, 0, 0, 0); return d.getTime() - off * 60_000; };
 
+/** The readings every number is built on: by video, oldest first, a count never falling, suspicious spikes taken out. */
+function cleanReadings(videos: VideoRow[], snapshots: SnapshotRow[], flags: SpikeFlagRow[]) {
+  const videoById = new Map(videos.map((v) => [v.id, v]));
+  const snapsBy = new Map<string, SnapshotRow[]>();
+  for (const s of snapshots) { const l = snapsBy.get(s.video_id) ?? []; l.push(s); snapsBy.set(s.video_id, l); }
+  for (const l of snapsBy.values()) l.sort((x, y) => Date.parse(x.captured_at) - Date.parse(y.captured_at));
+  // A count never really falls, but the reader sometimes answers far too low: Dec 13 2026 20:20-22:20 PT every Instagram
+  // account read at about a third of its views (likes unchanged), Dec 15 12:58 PT @alextryz's TikToks read 0. The next
+  // normal reading then looked like a gain (3.2M "views" on one video). So every count is read as the highest so far;
+  // the raw readings stay in the table and still flag "revised".
+  const rawSnapsBy = new Map(snapsBy);
+  for (const [id, l] of rawSnapsBy) snapsBy.set(id, highWater(videoById.get(id), l));
+  // suspicious spikes (studio-content-spikes.ts): a high flag still open, or any flag the owner marked suspicious, has its
+  // extra views taken out of the readings, so every total, day, pace and sale below leaves them out alike (Dec 20 2026:
+  // 89,312 views in 3 hours with 108 likes on one reel were 71 % of the day's views and cut revenue per 1,000 views to a third)
+  const flagsBy = new Map<string, SpikeFlagRow[]>();
+  for (const f of flags) { const l = flagsBy.get(f.video_id) ?? []; l.push(f); flagsBy.set(f.video_id, l); }
+  const fullBy = new Map<string, SnapshotRow[]>(); // the readings with every view, for what was left out
+  for (const [id, fl] of flagsBy) {
+    const ex = fl.filter(isExcluded);
+    if (!ex.length || !snapsBy.has(id)) continue;
+    fullBy.set(id, snapsBy.get(id)!);
+    snapsBy.set(id, discountReadings(snapsBy.get(id)!, ex));
+  }
+  return { snapsBy, rawSnapsBy, fullBy, flagsBy };
+}
+/** How far back sign-ups are learned from (conversion drifts, and the work stays bounded). */
+const LEARN_MS = 60 * DAY;
+/** The readings and sign-ups as the matching needs them (studio-content-attribution.ts): every video that is not hidden,
+ *  every person who is not ours. It does not depend on the page's range, so one match serves every range. */
+export function attributionInput(data: Pick<Loaded, "accounts" | "videos" | "snapshots" | "signups" | "spike_flags">, now = Date.now()): Parameters<typeof attribute>[0] {
+  const byAccount = new Map(data.accounts.map((a) => [a.id, a])), { snapsBy } = cleanReadings(data.videos, data.snapshots, data.spike_flags ?? []);
+  const videos = data.videos.filter((v) => byAccount.has(v.account_id) && !v.hidden);
+  const themes = accountThemes(videos.map((v) => ({ account_id: v.account_id, feature: v.tags?.feature ?? null, caption: v.caption })), new Map(data.accounts.map((a) => [a.id, a.default_feature])));
+  const first = videos.reduce((m, v) => Math.min(m, Date.parse(v.first_seen_at)), now);
+  const asked = data.signups.reduce((m, x) => (x.heard && !x.internal ? Math.min(m, Date.parse(x.created_at)) : m), now);
+  return {
+    // a day after the first reading, and not before people were asked where they heard of us: views from a time without
+    // answers would read as views that brought no one
+    since: Math.max(Math.min(Math.max(first + DAY, asked), now - DAY), now - LEARN_MS), until: now,
+    accounts: data.accounts.map((a) => ({ id: a.id, platform: a.platform, handle: a.handle })),
+    sources: videos.map((v) => {
+      const a = byAccount.get(v.account_id)!;
+      return { id: v.id, account_id: v.account_id, platform: a.platform, handle: a.handle, post_id: v.platform_post_id, theme: themeOfVideo(v.tags?.feature ?? null, v.caption) ?? (v.tags?.feature ? null : themes.get(v.account_id) ?? null), promotes: v.tags?.feature !== "none",
+        posted_at: v.posted_at ? Date.parse(v.posted_at) : null, first_seen_at: Date.parse(v.first_seen_at), base: { views: v.base_views, likes: v.base_likes }, count_history: !!a.count_history,
+        readings: (snapsBy.get(v.id) ?? []).map((r) => ({ t: Date.parse(r.captured_at), views: r.views, likes: r.likes })) };
+    }),
+    people: data.signups.filter((x) => !x.internal).map((x) => ({ id: x.user_id, at: Date.parse(x.created_at), heard: x.heard, heard_account: x.heard_account, heard_video: x.heard_video, utm_source: x.utm_source, ref: x.ref ?? null, aff: x.aff ?? null, country: x.country, first_at: x.first_at ? Date.parse(x.first_at) : null, want: wantOf(x) })),
+  };
+}
+
 /** Readings as the highest count so far (from the video's first reading on), so a bad low read is never a later gain. */
 export function highWater(v: Pick<VideoRow, "base_views" | "base_likes" | "base_comments" | "base_shares" | "base_saves"> | undefined, snaps: SnapshotRow[]): SnapshotRow[] {
   const hi: Record<string, number | null> = {};
@@ -762,28 +823,8 @@ export function summarize(input: { accounts: AccountRow[]; videos: VideoRow[]; s
   full_sales?: boolean }): Summary {
   const { range } = input, off = range.tz_offset_min, until = range.until, since = range.since, prevSince = since - (until - since);
   const accounts = input.accounts, byAccount = new Map(accounts.map((a) => [a.id, a])), videoById = new Map(input.videos.map((v) => [v.id, v]));
-  const snapsBy = new Map<string, SnapshotRow[]>();
-  for (const s of input.snapshots) { const l = snapsBy.get(s.video_id) ?? []; l.push(s); snapsBy.set(s.video_id, l); }
-  for (const l of snapsBy.values()) l.sort((x, y) => Date.parse(x.captured_at) - Date.parse(y.captured_at));
-  // A count never really falls, but the reader sometimes answers far too low: Dec 13 2026 20:20-22:20 PT every Instagram
-  // account read at about a third of its views (likes unchanged), Dec 15 12:58 PT @alextryz's TikToks read 0. The next
-  // normal reading then looked like a gain (3.2M "views" on one video). So every count is read as the highest so far;
-  // the raw readings stay in the table and still flag "revised".
-  const rawSnapsBy = new Map(snapsBy);
-  for (const [id, l] of rawSnapsBy) snapsBy.set(id, highWater(videoById.get(id), l));
-  // suspicious spikes (studio-content-spikes.ts): a high flag still open, or any flag the owner marked suspicious, has its
-  // extra views taken out of the readings, so every total, day, pace and sale below leaves them out alike (Dec 20 2026:
-  // 89,312 views in 3 hours with 108 likes on one reel were 71 % of the day's views and cut revenue per 1,000 views to a third)
   const flags = input.spike_flags ?? [];
-  const flagsBy = new Map<string, SpikeFlagRow[]>();
-  for (const f of flags) { const l = flagsBy.get(f.video_id) ?? []; l.push(f); flagsBy.set(f.video_id, l); }
-  const fullBy = new Map<string, SnapshotRow[]>(); // the readings with every view, for what was left out
-  for (const [id, fl] of flagsBy) {
-    const ex = fl.filter(isExcluded);
-    if (!ex.length || !snapsBy.has(id)) continue;
-    fullBy.set(id, snapsBy.get(id)!);
-    snapsBy.set(id, discountReadings(snapsBy.get(id)!, ex));
-  }
+  const { snapsBy, rawSnapsBy, fullBy, flagsBy } = cleanReadings(input.videos, input.snapshots, flags);
   const briefOf = (f: SpikeFlagRow): SpikeBrief => ({ id: f.id, level: f.level, status: f.status, start_at: f.start_at, end_at: f.end_at, views: Number(f.views), likes: Number(f.likes), excess_views: Number(f.excess_views), excluded: isExcluded(f), seen: !!f.seen_at });
   // every video counts from its first reading, the ones posted before tracking too (the owner's rule); hide_pre leaves those out
   const videos = input.videos.filter((v) => byAccount.has(v.account_id) && !v.hidden && !(input.hide_pre && v.pre_tracking));
@@ -798,9 +839,8 @@ export function summarize(input: { accounts: AccountRow[]; videos: VideoRow[]; s
   // version 6 sign-up (Dec 18 2026): "Which account or video?" is typed, not picked. A word in it that is one of our
   // tracked handles counts as stated, on the network they said they found us on when the handle is on several.
   const typedAccount = (s: SignupRow): AccountRow | null => {
-    const words = String(s.heard_video ?? "").toLowerCase().match(/@?[a-z0-9._]{3,}/g) ?? [];
-    const handles = new Set(words.map((w) => w.replace(/^@/, "").replace(/\.+$/, "")));
-    const hits = accounts.filter((a) => handles.has(a.handle.toLowerCase().replace(/^@/, "")));
+    const h = typedHandle(s.heard_video, accounts.map((a) => a.handle));
+    const hits = h ? accounts.filter((a) => a.handle.toLowerCase().replace(/^@/, "") === h) : [];
     return hits.find((a) => a.platform === s.heard) ?? hits[0] ?? null;
   };
   const linkAccount = (s: SignupRow): AccountRow | null => {
@@ -951,31 +991,30 @@ export function summarize(input: { accounts: AccountRow[]; videos: VideoRow[]; s
   if (sales) {
     // each video and account carries its likely sales; the day rows carry the money
     const sv = new Map(sales.videos.map((x) => [x.id, x])), sa = new Map(sales.accounts.map((x) => [x.id, x]));
-    for (const v of vids) { const x = sv.get(v.id); v.likely_sales = x?.likely_sales ?? 0; v.likely_usd = x?.likely_usd ?? 0; }
-    for (const a of accs) { const x = sa.get(a.id); a.likely_sales = x?.likely_sales ?? 0; a.likely_usd = x?.likely_usd ?? 0; }
+    for (const v of vids) { const x = sv.get(v.id); v.likely_signups = x?.likely_signups ?? 0; v.likely_sales = x?.likely_sales ?? 0; v.likely_usd = x?.likely_usd ?? 0; }
+    for (const a of accs) { const x = sa.get(a.id); a.likely_signups = x?.likely_signups ?? 0; a.likely_sales = x?.likely_sales ?? 0; a.likely_usd = x?.likely_usd ?? 0; }
     const byDay = new Map(sales.daily.map((x) => [x.day, x]));
     for (const d of daily) { const x = byDay.get(d.day); d.revenue_usd = x?.usd ?? 0; d.new_customers = x?.new_customers ?? 0; }
   }
   if ((kpis.views_excluded ?? 0) > 0) notes.push(`${kpis.views_excluded!.toLocaleString("en-US")} views were left out as suspicious spikes (views with almost no likes). Review them under the bell.`);
   const spikes = input.spike_flags == null ? null : { unseen: flags.filter((f) => !f.seen_at && f.status === "open").length, open: flags.filter((f) => f.status === "open").length, high_open: flags.filter((f) => f.status === "open" && f.level === "high").length };
-  return { range: { days: range.days, since: new Date(since).toISOString(), until: new Date(until).toISOString(), tracking_since: tracking }, kpis, daily, now, now_1h, now_7d, accounts: accs, videos: vids.sort((x, y) => y.gain.views - x.gain.views || (y.posted_at ?? "").localeCompare(x.posted_at ?? "")), stated: statedList, by_feature, by_hour, by_weekday, by_length, notes, sales, countries, spikes };
+  return { range: { days: range.days, since: new Date(since).toISOString(), until: new Date(until).toISOString(), tracking_since: tracking }, kpis, daily, now, now_1h, now_7d, accounts: accs, videos: vids.sort((x, y) => y.gain.views - x.gain.views || (y.posted_at ?? "").localeCompare(x.posted_at ?? "")), stated: statedList, by_feature, by_hour, by_weekday, by_length, notes, sales, countries, spikes,
+    ...(input.full_sales ? { gain_in: (id: string, from: number, to: number) => { const v = videoById.get(id); return v ? gainBetween(v, snapsBy.get(id) ?? [], from, to, !!byAccount.get(v.account_id)?.count_history) : zeroGain(); } } : {}) };
 
   function salesOf(si: SalesInput): SalesSummary {
     // every video counts toward a buyer, the ones the range hides too (a sale can come from any video moving at the time)
-    const all = input.videos.filter((v) => byAccount.has(v.account_id) && !v.hidden);
-    const themes = accountThemes(all.map((v) => ({ account_id: v.account_id, feature: v.tags?.feature ?? null, caption: v.caption })), new Map(accounts.map((a) => [a.id, a.default_feature])));
+    const matched = (si.attribution ?? attribute(attributionInput({ accounts, videos: input.videos, snapshots: input.snapshots, signups: input.signups, spike_flags: input.spike_flags }, until))), match = matched.match;
     const buyers = new Map<string, BuyerInfo>();
-    for (const s of input.signups) buyers.set(s.user_id, { user_id: s.user_id, signed_up_at: s.created_at, heard: s.heard, heard_account: s.heard_account, heard_video: s.heard_video, utm_source: s.utm_source, goals: s.goals ?? [], wants: s.wants ?? [], role: s.role ?? null, country: s.country, plan: s.plan ?? null, tools: si.tools.get(s.user_id) ?? [], internal: s.internal && !input.include_internal, came_for: s.came_for ?? null, first_tools: si.firstTools?.get(s.user_id) ?? [] });
+    for (const s of input.signups) buyers.set(s.user_id, { user_id: s.user_id, signed_up_at: s.created_at, heard: s.heard, heard_account: s.heard_account, heard_video: s.heard_video, utm_source: s.utm_source, goals: s.goals ?? [], wants: s.wants ?? [], role: s.role ?? null, country: s.country, plan: s.plan ?? null, tools: si.tools.get(s.user_id) ?? [], internal: s.internal && !input.include_internal, came_for: s.came_for ?? null, first_tools: si.firstTools?.get(s.user_id) ?? [], pressed: s.pressed ?? null, opened: s.opened ?? [] });
     const apple = input.signups.filter((s) => s.billing_source === "apple" && s.paid && !s.internal && inRange(s.paid_at ?? s.created_at, since, until)).length;
-    return summarizeSales({
+    const out = summarizeSales({
       sales: si.rows, error: si.error ?? null, creatorPay: si.creatorPay, buyers,
-      signups: input.signups.map((s) => ({ user_id: s.user_id, created_at: s.created_at, heard: s.heard, goals: s.goals ?? [], wants: s.wants ?? [], internal: s.internal && !input.include_internal })),
+      signups: input.signups.map((s) => ({ user_id: s.user_id, created_at: s.created_at, heard: s.heard, came_for: s.came_for ?? null, want: wantOf(s)?.kind ?? null, goals: s.goals ?? [], wants: s.wants ?? [], internal: s.internal && !input.include_internal })),
       range, views: totalGain.views, views_prev: prevViews,
-      videos: all.map((v) => ({ id: v.id, account_id: v.account_id, platform: v.platform, handle: byAccount.get(v.account_id)!.handle, caption: v.caption, feature: v.tags?.feature ?? null, posted_at: v.posted_at, first_seen_at: v.first_seen_at, account_theme: themes.get(v.account_id) ?? null })),
-      gained: (id, from, to) => { const v = videoById.get(id); return v ? gainBetween(v, snapsBy.get(id) ?? [], from, to, !!byAccount.get(v.account_id)?.count_history).views : 0; },
-      viewsAt: (id, at) => { const v = videoById.get(id); if (!v) return at.map(() => 0); const sn = snapsBy.get(id) ?? [], h = !!byAccount.get(v.account_id)?.count_history; return at.map((t) => readingAtH(v, sn, t, h)?.views ?? 0); },
+      videos: input.videos.map((v) => ({ id: v.id, account_id: v.account_id })), match,
       apple_paid: apple, full: !!input.full_sales,
     });
+    return input.full_sales ? { ...out, answers: matched.answers } : out;
   }
 }
 
@@ -1006,7 +1045,7 @@ export async function loadContent(sb: SupabaseClient, opts: { since: number; isI
     if ((r.data ?? []).length < 1000) break;
   }
   // sign-ups: the answers at sign-up, the plan, the first paid invoice and the net cash in (Stripe fee removed)
-  const custRows = await readAll<any>((a, b) => sb.from("studio_customers").select("user_id,created_at,onboarding,plan_id,status,stripe_customer_id,billing_source,owner_pass,country").gte("created_at", new Date(opts.since - 60 * DAY).toISOString()).order("created_at", { ascending: false }).order("user_id").range(a, b));
+  const custRows = await readAll<any>((a, b) => sb.from("studio_customers").select("user_id,created_at,onboarding,plan_id,status,stripe_customer_id,billing_source,owner_pass,country,affiliate_code").gte("created_at", new Date(opts.since - 60 * DAY).toISOString()).order("created_at", { ascending: false }).order("user_id").range(a, b));
   const emails = new Map<string, string | null>();
   const admin: any = (sb as any).auth?.admin;
   if (admin?.listUsers) for (let page = 1; page <= 20; page++) {
@@ -1028,13 +1067,15 @@ export async function loadContent(sb: SupabaseClient, opts: { since: number; isI
       net.set(c, (net.get(c) ?? 0) + paid * (1 - 0.029) - 0.3);
     }
   }
+  const steps = await firstSteps(sb, opts.since - 60 * DAY);
   const signups: SignupRow[] = custRows.map((c) => {
     const ob = c.onboarding ?? {}, email = emails.get(c.user_id) ?? null;
     const real = !!c.stripe_customer_id && paidAt.has(c.stripe_customer_id) || (c.billing_source === "apple" && ["active", "trialing", "past_due"].includes(String(c.status)));
     const list = (x: any) => (Array.isArray(x) ? x.filter((y) => typeof y === "string").slice(0, 20) : []);
-    return { user_id: c.user_id, created_at: c.created_at, heard: ob.heard ?? null, heard_account: ob.heard_account ?? null, heard_video: ob.heard_video ?? null, utm_source: ob.attribution?.utm_source ?? null, country: c.country ?? null,
+    return { user_id: c.user_id, created_at: c.created_at, heard: ob.heard ?? null, heard_account: ob.heard_account ?? null, heard_video: ob.heard_video ?? null, utm_source: ob.attribution?.utm_source ?? null, ref: ob.attribution?.ref ?? null, aff: c.affiliate_code ?? ob.attribution?.aff ?? null, country: c.country ?? null,
       paid: real && !c.owner_pass, paid_at: c.stripe_customer_id ? paidAt.get(c.stripe_customer_id) ?? null : null, net_usd: c.stripe_customer_id ? net.get(c.stripe_customer_id) ?? 0 : 0, internal: !!c.owner_pass || opts.isInternal(email),
-      goals: list(ob.goals), wants: list(ob.wants), role: typeof ob.role === "string" ? ob.role : null, came_for: typeof ob.came_for === "string" ? ob.came_for.slice(0, 40) : null, plan: c.plan_id ?? null, stripe_customer_id: c.stripe_customer_id ?? null, billing_source: c.billing_source ?? null };
+      goals: list(ob.goals), wants: list(ob.wants), role: typeof ob.role === "string" ? ob.role : null, came_for: typeof ob.came_for === "string" ? ob.came_for.slice(0, 40) : null, plan: c.plan_id ?? null, stripe_customer_id: c.stripe_customer_id ?? null, billing_source: c.billing_source ?? null,
+      first_at: Number.isFinite(Date.parse(ob.attribution?.at)) ? new Date(ob.attribution.at).toISOString() : null, ...stepsOfPerson(ob.attribution?.pressed, steps.get(c.user_id)) };
   });
   // what this page's readings cost (every ScrapeCreators call made for it is booked in studio_events with use=content)
   const ev2 = await readAll<any>((a, b) => sb.from("studio_events").select("created_at,usd").eq("kind", "vendor").in("name", ["scrapecreators", "monid"]).eq("props->>use", "content").gte("created_at", new Date(opts.since).toISOString()).order("created_at", { ascending: false }).order("id").range(a, b), 100_000);
@@ -1044,6 +1085,25 @@ export async function loadContent(sb: SupabaseClient, opts: { since: number; isI
   const spike_flags = fl.error ? null : ((fl.data ?? []) as SpikeFlagRow[]);
   if (fl.error && !/does not exist|schema cache/i.test(fl.error.message)) console.log(`[content] spike flags: ${fl.error.message.slice(0, 160)}`);
   return { accounts: (acc.data ?? []) as AccountRow[], videos: vids, snapshots: snaps, account_snapshots: asnaps, signups, pulls, spike_flags };
+}
+
+type FirstSteps = { pressed: string | null; opened: string[]; made: string | null };
+/** What each person did first (migrations/2026_12_24_content_first_steps.sql). Without the function, or when it fails, the
+ *  page still works: people are matched by their answers alone. */
+async function firstSteps(sb: SupabaseClient, since: number): Promise<Map<string, FirstSteps>> {
+  const out = new Map<string, FirstSteps>();
+  try {
+    const r = await sb.rpc("content_first_steps", { p_since: new Date(since).toISOString() });
+    if (r.error) { console.log(`[content] first steps: ${r.error.message.slice(0, 160)}`); return out; }
+    for (const x of Array.isArray(r.data) ? r.data : []) out.set(x[0], { pressed: x[1] ?? null, opened: x[2] ?? [], made: x[3] ?? null });
+  } catch (e: any) { console.log(`[content] first steps: ${String(e?.message ?? e).slice(0, 160)}`); }
+  return out;
+}
+/** What the app kept of their presses before sign-up (attribution.pressed, from Dec 24 2026) comes first: it also has the
+ *  ones who pressed a tool, closed the box and signed up later. A press that says nothing (a chat) gives way to one that does. */
+export function stepsOfPerson(kept: unknown, s: FirstSteps | undefined): { pressed: string | null; opened: string[]; made: string | null } {
+  const all = [...(typeof kept === "string" ? kept.split(" ").filter((x) => /^[a-z][a-z0-9_-]{1,31}$/.test(x)).slice(0, 5) : []), ...(s?.pressed ? [s.pressed] : [])];
+  return { pressed: all.find((x) => kindOfTool(x)) ?? all[0] ?? null, opened: s?.opened ?? [], made: s?.made ?? null };
 }
 
 /** The range from the page's "days" and the viewer's time zone: whole local days back from now ("all" = since tracking). */
