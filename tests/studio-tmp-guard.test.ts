@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bookingFor, duBytes, guardTick, noteRunDir, resetTmpGuard, runSettled, tmpAdmission, tmpGuardConfig, trackRun, trackedRuns, untrackRun, TMP_GUARD } from "../src/studio-tmp-guard.js";
+import { bookingFor, duBytes, guardTick, noteRunDir, resetTmpGuard, runSettled, startTmpGuard, tmpAdmission, tmpReading, tmpGuardConfig, trackRun, trackedRuns, untrackRun, TMP_GUARD } from "../src/studio-tmp-guard.js";
 import { roomForAnother } from "../src/studio-capacity.js";
 
 const GB = 1e9;
@@ -120,4 +120,25 @@ test("duBytes reads a real folder", async () => {
   assert.ok(n != null && n >= 300_000 && n < 1_000_000, String(n));
   assert.equal(await duBytes(join(d, "missing")), null);
   await rm(d, { recursive: true, force: true });
+});
+
+test("the reading for the health snapshot: null before the guard runs, then its share, bookings and age; null share when unreadable", async () => {
+  resetTmpGuard();
+  assert.equal(tmpReading({}), null);
+  trackRun("a", { token: "t", booked: 300e6, stop: quiet });
+  await guardTick(fakeSb(), {}, quiet, { root: "/t", measure: sizes({ "/t": 0.5 * GB }), cacheDir: "/nowhere", now: () => 1_000 });
+  assert.deepEqual(tmpReading({}, 4_000), { used: 0.25, booked_mb: 300, age_s: 3 });
+  await guardTick(fakeSb(), {}, quiet, { root: "/t", measure: sizes({ "/t": null }), cacheDir: "/nowhere", now: () => 1_000 });
+  assert.equal(tmpReading({}, 1_000)!.used, null);
+  resetTmpGuard();
+});
+
+test("the guard says its first reading once, and off means it never starts", async () => {
+  resetTmpGuard();
+  const lines: string[] = [];
+  const t = startTmpGuard(() => fakeSb(), {}, (l) => lines.push(l), { root: "/t", measure: sizes({ "/t": 0.04 * GB }), cacheDir: "/nowhere" });
+  await new Promise((ok) => setTimeout(ok, 20)); clearInterval(t!);
+  assert.deepEqual(lines, ["[tmp-guard] on: 40 MB of 2000 MB used"]);
+  assert.equal(startTmpGuard(() => fakeSb(), { STUDIO_TMP_GUARD: "off" }), null);
+  resetTmpGuard();
 });

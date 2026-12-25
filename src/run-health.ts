@@ -20,6 +20,7 @@ import { readFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { containerMemory, cutGate, longReadGate, onQueueWait, type QueueWait } from "./studio-capacity.js";
 import { recordEvent } from "./studio-events.js";
+import { tmpReading } from "./studio-tmp-guard.js";
 import { ownerAlert } from "./vendor-alerts.js";
 import { OWNER_ID } from "./owner-id.js";
 import { isStudioAdmin } from "./studio-admin-auth.js";
@@ -67,6 +68,7 @@ export type Snapshot = {
   oldest_start_wait_s: number; oldest_start_tool: string | null;
   cutter: { busy: number; line: number; longest_s: number }; long_read: { busy: number; line: number; longest_s: number };
   cpu: number | null; mem: number | null;
+  /** the temp folder (studio-tmp-guard.ts): share of Render's cap, what runs have booked, the reading's age; null when the guard is not running */ tmp?: { used: number | null; booked_mb: number; age_s: number } | null;
 };
 /** Jobs going and waiting (parked films waiting on the person's own Claude are not waiting on us). */
 export async function snapshot(sb: SupabaseClient, deps: { env?: Env; now?: number; cpu?: () => Promise<{ share: number } | null>; mem?: () => Promise<{ used: number; limit: number } | null> } = {}): Promise<Snapshot> {
@@ -90,6 +92,7 @@ export async function snapshot(sb: SupabaseClient, deps: { env?: Env; now?: numb
     cutter: { busy: c.busy, line: c.queued, longest_s: Math.round(c.oldestWaitMs(now) / 1000) },
     long_read: { busy: l.busy, line: l.queued, longest_s: Math.round(l.oldestWaitMs(now) / 1000) },
     cpu: cpu ? Math.round(cpu.share * 1000) / 1000 : null, mem: mem ? Math.round((mem.used / mem.limit) * 1000) / 1000 : null,
+    tmp: tmpReading(env, now),
   };
 }
 

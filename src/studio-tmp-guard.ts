@@ -56,6 +56,12 @@ export function noteRunDir(id: string | undefined, dir: string | null | undefine
 /** For tests. */
 export function resetTmpGuard() { runs.clear(); stops.clear(); last.at = 0; last.used = null; last.booked = 0; last.active = false; }
 export const trackedRuns = () => [...runs.values()];
+/** The last reading, for the health snapshot: how full the folder is (share of the cap), what is booked, and how old the
+ *  reading is. Null while the guard is not running; `used` null when the folder could not be read. */
+export function tmpReading(env: Record<string, string | undefined> = process.env, now = Date.now()): { used: number | null; booked_mb: number; age_s: number } | null {
+  if (!last.active) return null;
+  return { used: last.used == null ? null : Math.round((last.used / tmpGuardConfig(env).cap) * 1000) / 1000, booked_mb: Math.round(last.booked / 1e6), age_s: Math.round((now - last.at) / 1000) };
+}
 
 /** Bytes under a folder, hard links counted once (du -sk, niced, in its own process). Null when it cannot be read. */
 export function duBytes(path: string): Promise<number | null> {
@@ -143,13 +149,17 @@ async function stopRun(sb: any, r: Run, at: { used: number; cap: number; size: n
 /** Starts the guard (on the web service, beside the job loops). */
 export function startTmpGuard(sbFn: () => any, env: Record<string, string | undefined> = process.env, log: (l: string) => void = (l) => console.log(l), deps: Deps = {}): NodeJS.Timeout | null {
   if (!tmpGuardConfig(env).on) return null;
-  let busy = false, lastNote = 0;
+  let busy = false, lastNote = 0, blind = 0, said = false;
   const tick = async () => {
     if (busy) return; busy = true;
     try {
       let sb: any = null; try { sb = sbFn(); } catch { /* no database: stops cannot hand back, the lease does */ }
       const r = await guardTick(sb, env, log, deps);
       const c = tmpGuardConfig(env);
+      // the first reading is said, and a guard that cannot read the folder says so (a minute of misses, then every hour):
+      // otherwise its silence looks the same whether all is well or it sees nothing
+      if (r.used != null) { blind = 0; if (!said) { said = true; log(`[tmp-guard] on: ${Math.round(r.used / 1e6)} MB of ${Math.round(c.cap / 1e6)} MB used`); } }
+      else if (++blind % 720 === 12) log("[tmp-guard] cannot read the temp folder: new runs are not held back");
       // a line every 5 minutes while the folder is past the admission line, so the log shows the pressure
       if (r.used != null && r.used + r.booked > c.admit * c.cap && Date.now() - lastNote > 300_000) { lastNote = Date.now(); log(`[tmp-guard] ${Math.round(r.used / 1e6)} MB used + ${Math.round(r.booked / 1e6)} MB booked of ${Math.round(c.cap / 1e6)} MB: new runs wait`); }
     } catch (e: any) { log(`[tmp-guard] look failed: ${String(e?.message ?? e).slice(0, 160)}`); }
