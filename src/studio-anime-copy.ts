@@ -206,6 +206,19 @@ export function drawnStyle(style: unknown): string {
     .filter((x) => x && !/\b(backgrounds?|environments?|scenery|arena|camera|lens(es)?|crowds?|foreground)\b/i.test(x)).join(" ").replace(/\s+([,.;])/g, "$1").trim();
 }
 
+/** The clip's own frames a new character is drawn beside: its role's first, then another one's (Dec 24 2026, anime-rnd/
+ *  mix1225: from the look's words alone, four clips gave the same house style; shown two frames, each came out in its
+ *  clip's own line, faces and shading). */
+export const styleFrames = (chars: Array<{ frame_key?: string }>, index: number) => [...new Set([chars[index], ...chars.filter((_, i) => i !== index)].map((x) => x?.frame_key).filter((x): x is string => typeof x === "string" && !!x))].slice(0, 2);
+/** The request for a new character in the clip's own drawing. `who`: what they are, in full. */
+export const styledDrawPrompt = (n: number, who: string) => { const one = n === 1; return [
+  `The ${one ? "image is a frame" : `${n} images are frames`} of one animated film. Draw ONE NEW CHARACTER who joins that film: put beside its people, nobody could tell a different artist drew them.`,
+  `MATCH THE DRAWING IN THE ${one ? "FRAME" : "FRAMES"} EXACTLY: the same line (thickness, taper, line colour, how few or how many inner lines), the same number of flat shadow tones and how hard their edges are, the same strength of colour, and above all the same way of building a person: how simply or how fully the face, eyes, nose, mouth, hair, muscles and hands are drawn, and the head-to-body proportions. If its faces are plain, this face is just as plain. Never more detailed, more polished or more shaded than the ${one ? "frame" : "frames"}.`,
+  `Take only the drawing from ${one ? "it" : "them"}: not the people, their faces, hair, clothes or the colours they wear, not the place, not its writing.`,
+  `THE CHARACTER: ${who}`,
+  "A model sheet: this one character alone, full body from head to feet, front view, standing in a natural pose that fits them, clean and undamaged, in even neutral daylight (no coloured light, no rim light, no glow, no sparks, no dirt), on a plain flat light grey background with no shadow. No other people, no scenery, no text or lettering anywhere (none on their clothes either), no logos.",
+].join("\n"); };
+
 /** The quote of one copied character (`{ copy: { asset_id, index }, fan_ok }`): drawn into the person's one-off cast
  *  (so it is theirs in One-off, and Shows can import it). A well-known one asks first (409 fan_notice, the page's
  *  pop-up), then is drawn as an exact copy with its name kept for the writer (never sent to an engine). */
@@ -216,15 +229,17 @@ export async function quoteCopyCharacter(sb: SupabaseClient, u: string, raw: any
   if (a.error) throw a.error;
   const c: CopyCharacter | undefined = (a.data as any)?.probe?.animecopy?.characters?.[index];
   if (!c) throw new ShortsError("anime_copy_unknown", "That character could not be found. Read the clip again.", 400);
-  const show = await ensureOneoff(sb, u);
+  const show = await ensureOneoff(sb, u), frames = styleFrames((a.data as any).probe.animecopy.characters, index);
   // a new character for this film (UTSUSHI New characters, Dec 21 2026: "draw each one"): an original design for the
   // clip's role, drawn in the clip's look, kept for this film only (copied.fresh: never counted as the clip's own copy,
   // never toward the cast limit)
   const fresh = raw?.copy?.fresh;
   if (fresh && typeof fresh === "object") {
-    const q: any = await (await import("./studio-anime-show.js")).quoteAnimeCast(sb, u, { studio: "anime", show_id: show.id, name: fresh.name, describe: fresh.describe }, plans, { admin: false, env: o.env, filmOnly: true });
+    // (their own words go to the artist too, so they are read here as well, not only when the design was asked for)
+    const bad = clip(fresh.asked, ASK_MAX) ? (await import("./studio-anime.js")).screenAnimeText(clip(fresh.asked, ASK_MAX)) : null; if (bad) throw new ShortsError("anime_refused", bad, 422);
+    const q: any = await (await import("./studio-anime-show.js")).quoteAnimeCast(sb, u, { studio: "anime", show_id: show.id, name: fresh.name, describe: fresh.describe, fan_ok: raw?.fan_ok }, plans, { admin: false, env: o.env, filmOnly: true, known: clip(fresh.known, 60) || null });
     const style = clip(drawnStyle((a.data as any)?.probe?.animeref?.style), 300);
-    q.options.cartoon_cast = { ...q.options.cartoon_cast, copy: { asset_id: id, index, role: c.role, fresh: true }, ...(!q.options.cartoon_cast.style_sheet && style ? { style_sheet: `Character sheet drawn exactly in this look: ${style}` } : {}) };
+    q.options.cartoon_cast = { ...q.options.cartoon_cast, copy: { asset_id: id, index, role: c.role, fresh: true }, ...(clip(fresh.asked, ASK_MAX) ? { asked: clip(fresh.asked, ASK_MAX) } : {}), ...(frames.length ? { style_frames: frames } : {}), ...(!q.options.cartoon_cast.style_sheet && style ? { style_sheet: `Character sheet drawn exactly in this look: ${style}` } : {}) };
     q.summary = `${q.options.cartoon_cast.name}, a new character for your copy · about a minute · not charged if it cannot be drawn`;
     return q;
   }
@@ -237,7 +252,7 @@ export async function quoteCopyCharacter(sb: SupabaseClient, u: string, raw: any
   if (alike && typeof alike === "object") {
     const q: any = await (await import("./studio-anime-show.js")).quoteAnimeCast(sb, u, { studio: "anime", show_id: show.id, name: alike.name, describe: alike.describe }, plans, { admin: false, env: o.env });
     const style = clip(drawnStyle((a.data as any)?.probe?.animeref?.style), 300);
-    q.options.cartoon_cast = { ...q.options.cartoon_cast, copy: { asset_id: id, index, role: c.role, alike: true }, ...(!q.options.cartoon_cast.style_sheet && style ? { style_sheet: `Character sheet drawn exactly in this look: ${style}` } : {}) };
+    q.options.cartoon_cast = { ...q.options.cartoon_cast, copy: { asset_id: id, index, role: c.role, alike: true }, ...(frames.length ? { style_frames: frames } : {}), ...(!q.options.cartoon_cast.style_sheet && style ? { style_sheet: `Character sheet drawn exactly in this look: ${style}` } : {}) };
     q.summary = `${q.options.cartoon_cast.name}, a look-alike for ${c.name} · about a minute · not charged if it cannot be drawn`;
     return q;
   }
@@ -261,17 +276,47 @@ export const copyDrawPrompt = (looks: string) => [
 /** What the writer is told about who plays whom, from the person's choices. `roles`: the clip's roles in order, each
  *  with who plays it: a member of the cast (their name), or null for a new original. */
 export type CopyChoice = { characters: "same" | "mix" | "mine" | "new"; setting: "same" | "new"; setting_text?: string; story: "same" | "new" };
-export function copyCasting(roles: Array<{ role: string; name: string | null; copied: boolean; fresh?: boolean }>): string {
-  return roles.map((r) => r.name ? `${r.role} is played by ${r.name}${r.copied ? " (the clip's own character, copied: keep their look exactly as in the cast)" : r.fresh ? " (an ORIGINAL character drawn for this film: keep their look exactly as in the cast)" : ""}` : `${r.role} is played by a NEW ORIGINAL character of your own design`).join("; ") + ".";
+export function copyCasting(roles: Array<{ role: string; name: string | null; copied: boolean; fresh?: boolean; /** a famous one, drawn for this film */ famous?: boolean }>): string {
+  return roles.map((r) => r.name ? `${r.role} is played by ${r.name}${r.copied ? " (the clip's own character, copied: keep their look exactly as in the cast)" : r.famous ? " (a FAMOUS character who takes this part AS THEMSELF: their own look, manner and moves, in the clip's story)" : r.fresh ? " (an ORIGINAL character drawn for this film: keep their look exactly as in the cast)" : ""}` : `${r.role} is played by a NEW ORIGINAL character of your own design`).join("; ") + ".";
 }
 
 /** Text kept under `max` characters, cut at the last sentence or clause end, never inside a word. */
 export const whole = (t: string, max: number) => { if (t.length <= max) return t; const c = t.slice(0, max), at = Math.max(c.lastIndexOf(". "), c.lastIndexOf("; "), c.lastIndexOf(", ")); return (at > max * 0.5 ? c.slice(0, at + 1) : c.slice(0, c.lastIndexOf(" "))).replace(/[,;]$/, ".").trim(); };
+/** What a person may say about each new character. */
+export const ASK_MAX = 300;
+/** (owner, Dec 24 2026: "for NEW user should be able to describe the character that they want": a famous one by name, or
+ *  a brand-new one, one for each of the clip's characters) */
+const ASKED_RULES = [
+  "You read who a person wants in a new short anime film made after their clip, and write each one down for the artist who draws them. The clip has ROLES; for each one, the person's own words come after THEY WANT. Their words decide everything: who it is, what kind of being, age, build and clothes, even when that is nothing like the role.",
+  "For each, say in `kind` what they asked for: \"famous\": they name, or plainly mean, an existing character from a show, film, game, comic, book or brand, as itself or changed (\"X but as a chef\"). \"real\": a real person, living or dead (an actor, singer, athlete, streamer, politician). \"own\": anything else (a character of their own, a type such as a knight or Santa Claus, somebody they know).",
+  "\"famous\": it stays THAT character; never design another one in its place. `known` is its usual full name with its work in brackets (\"Naruto Uzumaki (Naruto)\"), `name` its short usual name (\"Naruto\"), `describe` how it really looks in its own work, with the change the person asked for, if any (older, another outfit).",
+  "\"own\": `known` is empty. `describe` keeps EVERY detail the person gave, word for word in substance, and fills in only what they left open, so it suits the role, the film's place and story when given, and the others. When their words say almost nothing, design freely around them, clearly different from the clip's own character. `name`: the name they gave, or a new one- or two-word one.",
+  "\"real\": `known` is the person's name; leave `describe` empty.",
+  "`describe` is 30 to 45 words, under 280 characters: what they are, build, face, hair or fur, colours, clothes, one signature item; only who they are, how they look and what they wear and carry on any day: never the place, the weather, what happens in the film or something the clip's own character was holding, and never \"my\" or \"I\".",
+  "Answer only JSON, one entry per role asked for, with its number in `index`.",
+].join("\n");
+const ASKED_SCHEMA = { type: "object", additionalProperties: false, required: ["characters"], properties: { characters: { type: "array", items: { type: "object", additionalProperties: false, required: ["index", "kind", "known", "name", "describe"], properties: { index: { type: "integer" }, kind: { type: "string", enum: ["famous", "own", "real"] }, known: { type: "string" }, name: { type: "string" }, describe: { type: "string" } } } } } };
+/** How a famous New character was really DRAWN, when the person asked for a change ("Gojo but as a sushi chef"): their
+ *  usual look and the ask, put side by side, gave the film's writer the blue jacket and the drawing the chef's whites
+ *  (Dec 24 2026). The finished drawing is read instead. Null when it cannot be read: the words then stand as before. */
+export async function drawnLook(d: ShortsDeps & { user?: string | null; small?: (b: Buffer) => Promise<Buffer> }, picture: Buffer): Promise<string | null> {
+  const jpg = await (d.small ?? (await import("./studio-shorts-own.js")).smallJpeg)(picture);
+  const out = await askModel(d, { model: "claude-sonnet-5-5", max_tokens: 1500, output_config: { format: { type: "json_schema", schema: { type: "object", additionalProperties: false, required: ["looks"], properties: { looks: { type: "string" } } } } },
+    system: "You describe the drawn anime character in the picture for another artist who must draw them the same. `looks`: 30 to 50 words, under 320 characters, in plain words: what kind of being, build, hair or fur with its colour, eyes, every piece of clothing with its colour, and what they wear on the head or carry. Only what the picture shows: no name, no show, no background, no pose, no mood.",
+    messages: [{ role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/jpeg", data: jpg.toString("base64") } }] }] }, "anime_copy_drawn", d.user ?? null);
+  const t = whole(String(out?.looks ?? "").replace(/\s+/g, " ").trim(), 400); return t.length >= 30 ? t : null;
+}
+/** Whether the person asked for more than the famous character as they are ("Shrek" does not, "Shrek in a suit" does). */
+export const asksChange = (asked: string, known: string) => { const own = new Set(known.toLowerCase().split(/[^\p{L}\p{N}]+/u)); return asked.toLowerCase().split(/[^\p{L}\p{N}]+/u).some((w) => w.length > 1 && !own.has(w) && !/^(from|the|of|in|and|anime|movie|film|show|game|please)$/.test(w)); };
+const plainName = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+export type DesignedCharacter = { index: number; name: string; describe: string; /** whose character it is, when the person asked for a famous one */ known?: string };
 /** UTSUSHI's New characters, designed (owner, Dec 21 2026: "draw each one"): an ORIGINAL character for each of the
  *  clip's roles asked for, the same kind of being with the same bond as the clip's (an old woman's role stays an
  *  elder; a giant tiger's a giant creature), a clearly different design, fit for the person's place and story. One
- *  call for all of them, so they belong together. Then each is drawn as a film-only character (quoteCopyCharacter fresh). */
-export async function designCopyCharacters(sb: SupabaseClient, d: ShortsDeps & { user?: string | null }, u: string, raw: any): Promise<{ characters: Array<{ index: number; name: string; describe: string }> }> {
+ *  call for all of them, so they belong together. `asks`: the person's own words for each (required for every one of the
+ *  roles in `indexes` that has any); who cannot be made comes back in `refused`, with why, for its own box on the page.
+ *  Without asks they are ideas (the page's "Surprise me"). Then each is drawn as a film-only character (quoteCopyCharacter fresh). */
+export async function designCopyCharacters(sb: SupabaseClient, d: ShortsDeps & { user?: string | null }, u: string, raw: any): Promise<{ characters: DesignedCharacter[]; refused?: Array<{ index: number; why: string }> }> {
   const id = String(raw?.asset_id ?? "");
   if (!UUID_RE.test(id)) throw new ShortsError("anime_copy_unknown", "That clip could not be found. Read it again.", 400);
   const a = await sb.from("studio_assets").select("id,probe").eq("id", id).eq("user_id", u).maybeSingle();
@@ -280,23 +325,40 @@ export async function designCopyCharacters(sb: SupabaseClient, d: ShortsDeps & {
   const want = (Array.isArray(raw?.indexes) ? raw.indexes : []).map(Number).filter((i: number) => Number.isInteger(i) && i >= 0 && i < kept.length);
   const idx = [...new Set<number>(want)].slice(0, 6);
   if (!idx.length) throw new ShortsError("anime_copy_unknown", "Pick which characters should be new.", 400);
+  const asks = new Map<number, string>(); for (const x of Array.isArray(raw?.asks) ? raw.asks : []) { const t = clip(x?.text, ASK_MAX); if (idx.includes(Number(x?.index)) && t) asks.set(Number(x.index), t); }
+  const asked = asks.size > 0;
+  if (asked) { const missing = idx.filter((i) => (asks.get(i) ?? "").length < 3); if (missing.length) throw new ShortsError("anime_copy_describe", `Describe who plays ${missing.map((i) => kept[i].name).join(", ")} first.`, 400); }
+  const { screenAnimeText } = await import("./studio-anime.js"), refused: Array<{ index: number; why: string }> = [];
+  for (const [i, t] of asks) { const why = screenAnimeText(t); if (why) refused.push({ index: i, why }); }
+  if (refused.length) return { characters: [], refused };
   const roleOf = (i: number) => { const k = kept[i], r = ref?.roles?.find((x: any) => String(x.role).toLowerCase() === String(k.role).toLowerCase());
-    return `${i}. ${k.role}${r?.does ? `: ${r.does}` : ""}. The clip's own look, NOT to copy: ${clip(k.looks, 300)}${r?.avoid ? ` (${r.avoid})` : ""}`; };
+    return `${i}. ${k.role}${r?.does ? `: ${r.does}` : ""}. The clip's own look, ${asked ? "for you only" : "NOT to copy"}: ${clip(k.looks, 300)}${r?.avoid ? ` (${r.avoid})` : ""}${asks.has(i) ? `\n   THEY WANT: ${asks.get(i)}` : ""}`; };
   const place = clip(raw?.setting_text, 300), story = clip(raw?.note, 400);
-  const out = await askModel(d, { model: "claude-sonnet-5-5", max_tokens: 1600,
-    system: [
+  const { knownCharacter } = await import("./studio-anime-fan.js");
+  const [out, ...named] = await Promise.all([askModel(d, { model: "claude-sonnet-5-5", max_tokens: asked ? 5000 : 4000, ...(asked ? { output_config: { format: { type: "json_schema", schema: ASKED_SCHEMA } } } : {}),
+    system: asked ? ASKED_RULES : [
       "You design ORIGINAL anime characters for a new short film inspired by a person's clip.",
       "Each new character plays one of the clip's ROLES: keep the same kind of being, the same age group and build of presence, and the same bond with the others (an elderly host stays an elder, a giant animal stays a giant creature, a child stays a child, a rival stays a rival). Change everything else: a clearly DIFFERENT design from the clip's own (other colours, hair, clothes, markings), so nobody mistakes them for the clip's. An animal or creature becomes ANOTHER species, or an invented creature, of the same size and nature (a giant tiger might become a giant wolf, bear or moss-covered forest spirit, never another tiger).",
       "They belong together in ONE film and fit its place and story when given. Never a famous or existing character, never a real person.",
-      "Answer only JSON: {\"characters\": [{\"index\": <the role's number>, \"name\": \"<a new one- or two-word name>\", \"describe\": \"<30 to 45 words, under 280 characters: the full look for a character sheet: what they are, build, face, hair or fur, colours, clothes, one signature item>\"}]} with one entry per role asked for.",
+      `Answer only JSON: {\"characters\": [{\"index\": <the role's number>, \"name\": \"<a new one- or two-word name>\", \"describe\": \"<30 to 45 words, under 280 characters: the full look for a character sheet: what they are, build, face, hair or fur, colours, clothes, one signature item>\"}]} with one entry per role asked for.`,
     ].join("\n"),
-    messages: [{ role: "user", content: [`The clip's story: ${clip(ref?.story, 400) || "see the roles"}`, `Its world: ${clip(ref?.world, 300)}`, place ? `THE NEW FILM'S PLACE: ${place}` : "", story ? `THE NEW FILM'S STORY: ${story}` : "", `The roles to design:\n${idx.map(roleOf).join("\n")}`].filter(Boolean).join("\n") }] }, "anime_copy_design", d.user ?? u, { attempt_ms: 45_000 });
+    messages: [{ role: "user", content: [`The clip's story: ${clip(ref?.story, 400) || "see the roles"}`, `Its world: ${clip(ref?.world, 300)}`, place ? `THE NEW FILM'S PLACE: ${place}` : "", story ? `THE NEW FILM'S STORY: ${story}` : "", `The roles to design:\n${idx.map(roleOf).join("\n")}`].filter(Boolean).join("\n") }] }, "anime_copy_design", d.user ?? u, { attempt_ms: 45_000 }),
+    // (each one's words, read a second time by the check SEKAI's characters get: a famous one missed here is still asked about)
+    ...(asked ? idx.map((i) => knownCharacter(asks.get(i)!, d)) : [])]);
   const got = Array.isArray(out?.characters) ? out.characters : [];
   const characters = idx.map((i) => { const g = got.find((x: any) => Number(x?.index) === i) ?? got[idx.indexOf(i)];
-    const name = String(g?.name ?? "").replace(/\s+/g, " ").trim().slice(0, 24), describe = whole(String(g?.describe ?? "").replace(/\s+/g, " ").trim(), 300);
-    return name.length >= 2 && describe.length >= 30 ? { index: i, name, describe } : null; });
+    const name = String(g?.name ?? "").replace(/\s+/g, " ").trim().slice(0, 24), wrote = whole(String(g?.describe ?? "").replace(/\s+/g, " ").trim(), 300);
+    const kind = asked ? String(g?.kind ?? "own") : "own", known = clip(g?.known, 60);
+    if (kind === "real") { refused.push({ index: i, why: `${known || "That"} is a real person. Name a character from a show, film or game, or describe someone made up.` }); return { index: i, name, describe: wrote }; }
+    const who = !asked ? "" : kind === "famous" && known ? known : named[idx.indexOf(i)] ?? "";
+    // (a famous one written up as an invention, "Gojo but as a sushi chef" with copper hair, Dec 24 2026: that look is
+    //  nobody's, so the person's own words stand, and who they are is looked up before the drawing)
+    const describe = who && kind !== "famous" ? whole(`${who}, as asked for: ${asks.get(i)}`, 300) : wrote;
+    // (a famous one goes by its own name, whatever else was written)
+    const called = who && !plainName(who).includes(plainName(name)) ? whole(who.replace(/\s*[(,].*$/, ""), 24) : name;
+    return called.length >= 2 && describe.length >= (who ? 12 : 30) ? { index: i, name: called, describe, ...(who ? { known: who } : {}) } : null; });
   if (characters.some((x) => !x)) throw new ShortsError("anime_copy_design_failed", "The new characters could not be designed just now. Try again.", 502, true);
-  return { characters: characters as Array<{ index: number; name: string; describe: string }> };
+  return { characters: (characters as DesignedCharacter[]).filter((x) => !refused.some((r) => r.index === x.index)), ...(refused.length ? { refused } : {}) };
 }
 /** The person's choices, read back from the request (anything unknown is "same"). */
 export function copyChoiceOf(v: any): CopyChoice | null {

@@ -669,7 +669,7 @@ export async function addDrawnMember(sb: SupabaseClient, u: string, show: Show, 
   // film-only characters beyond the newest few are let go (their films keep what they made)
   const older = fresh ? show.cast.filter(filmOnly).sort((a, b) => String(b.added_at ?? "").localeCompare(String(a.added_at ?? ""))).slice(FILM_ONLY_KEEP - 1).map((m) => m.id) : [];
   const kept = older.length ? show.cast.filter((m) => !older.includes(m.id)) : show.cast;
-  const member: CastMember = { ...(redo ? { ...redo, pose_key: undefined } : {}), id: redo?.id ?? randomUUID(), name, describe: String((photo && out.character) || c.describe), asset_id, drawn: true, job_id: job.id, ...(photo ? { photo: { asset_id: String(photo.asset_id), look: out.photo_look?.id ? String(out.photo_look.id).split(":")[0] : null, ...(out.photo_look?.id ? { take: String(out.photo_look.id) } : {}), ...(out.design ? { design: out.design } : {}), ...(photo.more?.length ? { more: photo.more.map((x: any) => String(x.asset_id)) } : {}), ...(redo ? { redone: (redo.photo?.redone ?? 0) + 1 } : {}) } } : {}), added_at: new Date().toISOString(), ...(pose ? { pose_key: String(pose) } : {}), ...(c.copy?.asset_id ? { copied: { asset_id: String(c.copy.asset_id), index: Number(c.copy.index) || 0, role: String(c.copy.role ?? ""), ...(c.copy.alike ? { alike: true } : {}), ...(fresh ? { fresh: true } : {}) } } : {}), ...(c.fan ? { fan: String(c.fan) } : {}), ...(canon ? { canon } : {}) };
+  const member: CastMember = { ...(redo ? { ...redo, pose_key: undefined } : {}), id: redo?.id ?? randomUUID(), name, describe: String(((photo || fresh) && out.character) || c.describe), asset_id, drawn: true, job_id: job.id, ...(photo ? { photo: { asset_id: String(photo.asset_id), look: out.photo_look?.id ? String(out.photo_look.id).split(":")[0] : null, ...(out.photo_look?.id ? { take: String(out.photo_look.id) } : {}), ...(out.design ? { design: out.design } : {}), ...(photo.more?.length ? { more: photo.more.map((x: any) => String(x.asset_id)) } : {}), ...(redo ? { redone: (redo.photo?.redone ?? 0) + 1 } : {}) } } : {}), added_at: new Date().toISOString(), ...(pose ? { pose_key: String(pose) } : {}), ...(c.copy?.asset_id ? { copied: { asset_id: String(c.copy.asset_id), index: Number(c.copy.index) || 0, role: String(c.copy.role ?? ""), ...(c.copy.alike ? { alike: true } : {}), ...(fresh ? { fresh: true } : {}) } } : {}), ...(c.fan ? { fan: String(c.fan) } : {}), ...(canon ? { canon } : {}) };
   return writeCast(sb, show, redo ? show.cast.map((m) => (m === redo ? member : m)) : [...kept, member]);
 }
 
@@ -714,7 +714,28 @@ export async function runCastJob(sb: SupabaseClient, deps: CastDeps, job: any, h
       await h.renew({ request: q }); }
     const fanDraw = !copy && typeof c.fan === "string" && c.fan ? await import("./studio-anime-fan.js") : null;
     let fanSheet: Buffer | null = null;
-    if (fanDraw && !q) fanSheet = await fanDraw.higgsPicture({ env, fetch: fx, sleep }, { prompt: fanDraw.fanSheetPrompt(String(c.fan), String(c.describe), typeof c.style_sheet === "string" ? c.style_sheet : undefined), aspect: "1:1" });
+    // a new character for a copied clip (UTSUSHI New, and the look-alike of one refused): drawn beside the clip's own frames,
+    // in their drawing (Dec 24 2026: the look's words alone gave every clip the same house style). A frame that is gone:
+    // drawn from the words, as before.
+    const forFilm = !!c.copy?.fresh, frames: string[] = [];
+    if (!copy && Array.isArray(c.style_frames)) for (const k of c.style_frames.slice(0, 2)) { const s = await sb.storage.from("studio-outputs").createSignedUrl(String(k), 3600); if (s.data?.signedUrl) frames.push(s.data.signedUrl); }
+    const styled = frames.length ? await import("./studio-anime-copy.js") : null;
+    // a famous one for a film: who they really are is looked up first, and the picture follows it (their look, then what
+    // the person asked to change); the same card gives the writer their moves and their voice
+    let card: any = null, cardAsked = false;
+    if (fanDraw && forFilm && !q) { cardAsked = true; await h.renew({ stage: "character", note: `Looking up ${c.name}` });
+      try { card = await fanDraw.canonCard({ env, fetch: fx, log, user: job.user_id ?? null } as any, String(c.fan), String(c.describe ?? "")); }
+      catch (e: any) { log(`[cartoon] canon card not made ${JSON.stringify({ job: job.id, error: String(e?.message ?? e).slice(0, 160) })}`); }
+      await h.renew({ stage: "character", note: `Drawing ${c.name}` }); }
+    const wish = typeof c.asked === "string" ? c.asked.trim() : "", usual = String(card?.look || c.describe);
+    const who = fanDraw ? `${String(c.fan)}, the famous character themself, in their usual look: ${usual}${wish ? ` What the person asked for, which wins where it differs: ${wish}` : ""}` : String(c.describe);
+    if (fanDraw && !q && styled) fanSheet = await fanDraw.higgsPicture({ env, fetch: fx, sleep }, { prompt: styled.styledDrawPrompt(frames.length, who), image: frames, aspect: "2:3" });
+    else if (fanDraw && !q) fanSheet = await fanDraw.higgsPicture({ env, fetch: fx, sleep }, { prompt: fanDraw.fanSheetPrompt(String(c.fan), String(c.describe), typeof c.style_sheet === "string" ? c.style_sheet : undefined), aspect: "1:1" });
+    const filmDraw = !!styled && forFilm && !fanDraw;
+    if (!q && !fanSheet && styled) {
+      const prompt = styled.styledDrawPrompt(frames.length, who);
+      q = filmDraw ? await falSubmit(fx, env, styled.COPY_DRAW_ENDPOINT, { prompt, image_urls: frames, aspect_ratio: "3:4", num_images: 1 }) : await falSubmit(fx, env, CAST_STYLE_EDIT_ENDPOINT, { ...characterBody(prompt), image_urls: frames });
+      await h.renew({ request: q }); }
     if (!q && !fanSheet) {
       const sheet = typeof c.style_sheet === "string" && c.style_sheet ? `${c.style_sheet.slice(0, 400)}, plain light grey background. One character, full body, front view, standing: ${String(c.describe)}. An original character. No text, no labels, no logos.` : null;
       let refUrl: string | null = null;
@@ -736,29 +757,38 @@ export async function runCastJob(sb: SupabaseClient, deps: CastDeps, job: any, h
         // Grinch): the same exact copy on Seedream 5.0 Pro's edit on Higgsfield, the engine SEKAI's named characters use
         // (it drew that Grinch from the same crop). A refusal there too fails as "fan_refused": refunded, and the page
         // says so and offers a look-alike.
-        if (!(copy && e instanceof RecastError && e.code === "recast_nsfw")) throw e;
-        const s = await sb.storage.from("studio-outputs").createSignedUrl(copy.crop_key, 3600);
+        if (!((copy || filmDraw) && e instanceof RecastError && e.code === "recast_nsfw")) throw e;
+        const F = await import("./studio-anime-fan.js");
+        if (filmDraw) { await h.renew({ stage: "character", note: `Drawing ${c.name} (second engine)` }); picture = await F.higgsPicture({ env, fetch: fx, sleep }, { prompt: styled!.styledDrawPrompt(frames.length, who), image: frames, aspect: "2:3" }); copyAgain = true; }
+        else {
+        const s = await sb.storage.from("studio-outputs").createSignedUrl(copy!.crop_key, 3600);
         if (s.error || !s.data?.signedUrl) throw e;
         log(`[cartoon] copy refused, drawn again ${JSON.stringify({ job: job.id, name: c.name })}`);
         await h.renew({ stage: "character", note: `Drawing ${c.name} (second engine)` });
-        const [F, C] = await Promise.all([import("./studio-anime-fan.js"), import("./studio-anime-copy.js")]);
+        const C = await import("./studio-anime-copy.js");
         picture = await F.higgsPicture({ env, fetch: fx, sleep }, { prompt: C.copyDrawPrompt(String(c.describe)), image: s.data.signedUrl, aspect: "2:3" });
-        copyAgain = true;
+        copyAgain = true; }
       }
     }
     const key = `${job.user_id}/${job.id}/${job.lease_token}/1.jpg`;
     const up = await sb.storage.from("studio-outputs").upload(key, picture, { contentType: "image/jpeg", upsert: true });
     if (up.error) throw up.error;
-    if (fanSheet && fanDraw) recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "higgsfield", product: fanDraw.FAN_DRAW_ENDPOINT, source: "anime_fan_character", units: { images: 1 }, usd: fanDraw.FAN_PICTURE_USD, basis: "list", ref: `fan:${job.id}`, note: `SEKAI named character: ${String(c.fan)}` } as any);
-    else if (copy && copyAgain) { const F = await import("./studio-anime-fan.js"); recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "higgsfield", product: F.FAN_EDIT_ENDPOINT, source: "anime_copy_character", units: { images: 1 }, usd: F.FAN_PICTURE_USD, basis: "list", ref: `copyagain:${job.id}`, note: `Copy an animation (second engine): ${String(c.name)}` } as any); }
+    if (fanSheet && fanDraw) recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "higgsfield", product: styled ? fanDraw.FAN_EDIT_ENDPOINT : fanDraw.FAN_DRAW_ENDPOINT, source: "anime_fan_character", units: { images: 1 }, usd: fanDraw.FAN_PICTURE_USD, basis: "list", ref: `fan:${job.id}`, note: `SEKAI named character: ${String(c.fan)}` } as any);
+    else if (copyAgain) { const F = await import("./studio-anime-fan.js"); recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "higgsfield", product: F.FAN_EDIT_ENDPOINT, source: "anime_copy_character", units: { images: 1 }, usd: F.FAN_PICTURE_USD, basis: "list", ref: `copyagain:${job.id}`, note: `Copy an animation (second engine): ${String(c.name)}` } as any); }
     else if (copy) recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "fal", product: "fal-ai/nano-banana-pro/edit", source: "anime_copy_character", units: { images: 1 }, usd: 0.15, basis: "list", ref: `fal:${q!.request_id}`, note: `Copy an animation: ${String(c.name)}` });
+    else if (filmDraw) recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "fal", product: "fal-ai/nano-banana-pro/edit", source: "anime_film_character", units: { images: 1 }, usd: 0.15, basis: "list", ref: `fal:${q!.request_id}`, note: `Copy an animation, a new character: ${String(c.name)}` });
     else recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "fal", product: CHARACTER_ENDPOINT, source: "cartoon_cast", units: { images: 1 }, usd: CHARACTER_USD, basis: "list", ref: `fal:${q.request_id}`, note: "Cartoon Channel Studio cast member" });
-    const outputs: any[] = [{ index: 1, key, poster_key: key, kind: "image", tool: "instrument", endpoint: CAST_ENDPOINT, title: c.name, character: c.describe, show_id: c.show_id }];
+    // (a famous one asked for with a change: the film's writer is given the look that was drawn, not the usual one)
+    let drawn: string | null = null; if (forFilm && fanDraw && wish) { const C = await import("./studio-anime-copy.js");
+      if (C.asksChange(wish, `${String(c.fan)} ${String(c.name)}`)) try { drawn = await C.drawnLook({ env, fetch: fx, log, user: job.user_id ?? null, ...((deps as any).small ? { small: (deps as any).small } : {}) } as any, picture); }
+      catch (e: any) { log(`[cartoon] drawing not read ${JSON.stringify({ job: job.id, error: String(e?.message ?? e).slice(0, 160) })}`); } }
+    const outputs: any[] = [{ index: 1, key, poster_key: key, kind: "image", tool: "instrument", endpoint: CAST_ENDPOINT, title: c.name, character: drawn ? drawn : forFilm && fanDraw ? `${usual}${wish ? ` As asked for: ${wish}` : ""}`.slice(0, 700) : c.describe, show_id: c.show_id }];
     // an Anime character also stands in the lobby in its own pose (studio-anime-pose.ts): one more picture from the sheet;
     // a pose that does not come back never fails the character (the page asks for one later)
     // (a copy the first engine refused poses on the second one too, if the first refuses its pose)
     const poseOther = fanDraw ?? (copyAgain ? await import("./studio-anime-fan.js") : null);
-    if (c.studio === "anime") {
+    // (one drawn for a single film never stands in the lobby: no pose)
+    if (c.studio === "anime" && !forFilm) {
       try { const { makePose, bookPose } = await import("./studio-anime-pose.js"), s = await sb.storage.from("studio-outputs").createSignedUrl(key, 3600);
         if (s.data?.signedUrl) {
           const made = await makePose(sb, { env, fetch: fx, sleep, now, ...((deps as any).trim ? { trim: (deps as any).trim } : {}), ...(poseOther ? { draw: (prompt: string, sheetUrl: string) => poseOther.higgsPicture({ env, fetch: fx, sleep }, { prompt: fanDraw ? `${String(c.fan)}. ${prompt}` : prompt, image: sheetUrl, aspect: "2:3" }) } : {}) }, { sheetUrl: s.data.signedUrl, n: Number(c.pose_n) || 0, frame: typeof c.style_frame === "string" ? c.style_frame : undefined, key: `${job.user_id}/${job.id}/${job.lease_token}/2`, request: p.pose_request ?? null, onRequest: async (pq) => { await h.renew({ pose_request: pq }); },
@@ -772,7 +802,8 @@ export async function runCastJob(sb: SupabaseClient, deps: CastDeps, job: any, h
     // a copied famous character gets the same card (owner, Dec 21 2026: "fighting style only the same if it's a known
     // character"): its real moves, from its own sources, for the writer
     const canonOf = fanDraw ?? (copy && typeof c.fan === "string" && c.fan ? await import("./studio-anime-fan.js") : null);
-    if (canonOf && outputs[0]) {
+    if (cardAsked) { if (card) outputs[0] = { ...outputs[0], canon: card }; }
+    else if (canonOf && outputs[0]) {
       try { const card = await canonOf.canonCard({ env, fetch: fx, log, user: job.user_id ?? null } as any, String(c.fan), String(c.describe ?? "")); if (card) outputs[0] = { ...outputs[0], canon: card }; }
       catch (e: any) { log(`[cartoon] canon card not made ${JSON.stringify({ job: job.id, error: String(e?.message ?? e).slice(0, 160) })}`); } }
     const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: job.credits_reserved });
