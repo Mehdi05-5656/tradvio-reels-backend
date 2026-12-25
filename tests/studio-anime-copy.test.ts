@@ -1,7 +1,7 @@
 // Copy an animation (Dec 21 2026; src/studio-anime-copy.ts, docs/anime/COPY_ANIMATION_PLAN.md).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { copyLabel, pickTimes, picksFrom, COPY_PICK_FRAMES, candidateSeconds, copyBox, copyCasting, copyChoiceOf, copyDrawPrompt, copyForPage, copyName, cropOf, quoteCopyCharacter, readAnimeCopy, COPY_CHARACTER_USD, animeCopyOpen, designCopyCharacters, whole } from "../src/studio-anime-copy.js";
+import { copyLabel, pickTimes, picksFrom, COPY_PICK_FRAMES, candidateSeconds, copyBox, copyCasting, copyChoiceOf, copyDrawPrompt, copyForPage, copyName, cropOf, quoteCopyCharacter, readAnimeCopy, COPY_CHARACTER_USD, animeCopyOpen, designCopyCharacters, styledDrawPrompt, styleFrames, whole } from "../src/studio-anime-copy.js";
 import { animeReferenceWords, type AnimeReference } from "../src/studio-anime-reference.js";
 import { screenplayAsk } from "../src/studio-anime-screenplay.js";
 import { fanAllowed, animeScope } from "../src/studio-anime-scope.js";
@@ -222,6 +222,76 @@ test("copy: New characters are designed for the clip's roles, in the person's pl
   const cast: any[] = [{ id: "a" }, { id: "b", copied: { asset_id: CLIP, index: 0, role: "r", fresh: true } }];
   assert.deepEqual(counted(cast).map((m) => m.id), ["a"]); assert.ok(filmOnly(cast[1]) && !filmOnly(cast[0])); assert.equal(FILM_ONLY_KEEP, 6);
   assert.equal(copyCasting([{ role: "the host", name: "Moss Ember", copied: false, fresh: true }]), "the host is played by Moss Ember (an ORIGINAL character drawn for this film: keep their look exactly as in the cast).");
+});
+// (owner, Dec 24 2026: "for NEW user should be able to describe the character that they want", famous or brand-new, every one of them, in the clip's own style)
+test("copy: a person's own words for each New character: a famous one, one of their own, a real person refused, none left out", async () => {
+  const { sb } = memDb({ kept: KEPT, cast: [] }), bodies: any[] = [];
+  const say = (o: any) => new Response(JSON.stringify({ model: "m", stop_reason: "end_turn", usage: {}, content: [{ type: "text", text: JSON.stringify(o) }] }), { status: 200 });
+  const model = (chars: any[]): any => async (_u: string, init: any) => { const b = JSON.parse(init.body); bodies.push(b); return /haiku/.test(b.model) ? say({ character: null }) : say({ characters: chars }); };
+  const d = (chars: any[]) => ({ env: { ANTHROPIC_API_KEY: "a" }, fetch: model(chars) }) as any;
+  const asks = [{ index: 0, text: "Gandalf but in a tracksuit" }, { index: 1, text: "a sleepy pizza courier with green braids" }];
+  const famous = { index: 0, kind: "famous", known: "Gandalf (The Lord of the Rings)", name: "Gandalf", describe: "a tall old wizard with a long grey beard, in a grey tracksuit" }, own = { index: 1, kind: "own", known: "", name: "Mina Volt", describe: "A sleepy pizza courier with neon green braids, an orange jacket and a dented silver helmet." };
+  const r = await designCopyCharacters(sb, d([famous, own]), "u1", { asset_id: CLIP, indexes: [0, 1], asks });
+  assert.deepEqual(r, { characters: [{ index: 0, name: "Gandalf", describe: famous.describe, known: famous.known }, { index: 1, name: "Mina Volt", describe: own.describe }] });
+  const ask = bodies.find((b) => /sonnet/.test(b.model)); assert.match(ask.messages[0].content, /THEY WANT: Gandalf but in a tracksuit/); assert.match(ask.system, /keeps EVERY detail the person gave/); assert.doesNotMatch(ask.system, /You design ORIGINAL|Never a famous/);
+  assert.equal(bodies.filter((b) => /haiku/.test(b.model)).length, 2, "each one's words get SEKAI's own check too");
+  // written up as an invention though SEKAI's check knows who it is: nobody's look is not kept, the person's words are
+  const found: any = async (u: string, init: any) => /haiku/.test(JSON.parse(init.body).model) && /Gandalf/.test(init.body) ? say({ character: "Gandalf" }) : model([{ index: 0, kind: "own", known: "", name: "Copper Tam", describe: "A young man with messy copper hair, amber eyes and a navy jacket." }, own])(u, init);
+  const slip = await designCopyCharacters(sb, { env: { ANTHROPIC_API_KEY: "a" }, fetch: found } as any, "u1", { asset_id: CLIP, indexes: [0, 1], asks });
+  assert.deepEqual(slip.characters[0], { index: 0, name: "Gandalf", describe: "Gandalf, as asked for: Gandalf but in a tracksuit", known: "Gandalf" });
+  const real = await designCopyCharacters(sb, d([{ index: 0, kind: "real", known: "Some Singer", name: "", describe: "" }, own]), "u1", { asset_id: CLIP, indexes: [0, 1], asks });
+  assert.deepEqual(real.characters.map((c) => c.index), [1]); assert.deepEqual(real.refused?.map((x) => x.index), [0]); assert.match(real.refused![0].why, /Some Singer is a real person/);
+  bodies.length = 0;
+  await assert.rejects(designCopyCharacters(sb, d([famous, own]), "u1", { asset_id: CLIP, indexes: [0, 1], asks: asks.slice(0, 1) }), (e: any) => e.code === "anime_copy_describe" && /Lantern-bearing fox warrior/.test(e.message)); assert.equal(bodies.length, 0, "not half of them: nothing is asked");
+});
+test("copy: a New character is quoted with the clip's frames, a famous one after the notice, both at one price", async () => {
+  const { sb } = memDb({ kept: KEPT, cast: [] }), env = { STUDIO_ANIME_ENABLED: "on", STUDIO_ANIME_OPEN: "on", STUDIO_ANIME_FAN_CHARACTERS: "on", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a" };
+  const fresh = { name: "Gandalf", describe: "a tall old wizard with a long grey beard", known: "Gandalf (The Lord of the Rings)", asked: "Gandalf in a tracksuit" };
+  if (fanAllowed(env as any, false)) await assert.rejects(quoteCopyCharacter(sb, "u1", { copy: { asset_id: CLIP, index: 1, fresh } }, PLANS as any, { env }), (e: any) => e.code === "fan_notice" && e.message === fresh.known);
+  const q: any = await quoteCopyCharacter(sb, "u1", { copy: { asset_id: CLIP, index: 1, fresh }, fan_ok: true }, PLANS as any, { env }), c = q.options.cartoon_cast;
+  assert.deepEqual(c.style_frames, ["u1/copy/c/c2-frame.jpg", "u1/copy/c/c1-frame.jpg"], "its own role's frame first"); assert.equal(c.asked, fresh.asked);
+  if (fanAllowed(env as any, false)) assert.equal(c.fan, fresh.known);
+  await assert.rejects(quoteCopyCharacter(sb, "u1", { copy: { asset_id: CLIP, index: 1, fresh: { ...fresh, asked: "Gandalf naked" } }, fan_ok: true }, PLANS as any, { env }), (e: any) => e.code === "anime_refused", "the person's own words go to the artist, so they are read at the price too");
+  const own: any = await quoteCopyCharacter(sb, "u1", { copy: { asset_id: CLIP, index: 0, fresh: { name: "Moss Ember", describe: "a round badger spirit with a copper scarf" } } }, PLANS as any, { env });
+  assert.equal(own.credits, q.credits); const floor = creditValueFloor(PLANS as any); assert.ok(0.165 / (own.credits * floor) <= 0.5, "the drawing and its reading stay under half the price");
+  assert.deepEqual(styleFrames([{ frame_key: "a" }], 0), ["a"]); assert.deepEqual(styleFrames([{ frame_key: "a" }, { frame_key: "a" }, {}], 2), ["a"]);
+  assert.match(styledDrawPrompt(1, "a frog"), /^The image is a frame of/); assert.match(styledDrawPrompt(2, "a frog"), /THE CHARACTER: a frog/);
+});
+test("copy: a New character is drawn beside the clip's frames: its own design on the first engine, a famous one after its research, and no lobby pose", async () => {
+  const { runCastJob } = await import("../src/studio-cartoon.js");
+  const posts: Array<{ url: string; body: any }> = [], costs: string[] = []; let refuse = false, unread = false, done: any = null;
+  const say = (o: any) => new Response(JSON.stringify({ model: "m", stop_reason: "end_turn", usage: {}, content: [{ type: "text", text: JSON.stringify(o) }] }), { status: 200 });
+  const card = { same: true, look: "a tall thin old man with a long grey beard, a pointed blue-grey hat and a grey robe", voice: "elderly man, deep, warm gravelly voice, slow and commanding, British accent", moves: [], forms: [], style: "staff and sword", personality: "calm", catchphrases: [] };
+  const fx: any = async (url: string, init?: any) => { const body = init?.body ? JSON.parse(init.body) : null; if (init?.method === "POST") posts.push({ url, body });
+    if (/anthropic/.test(url)) return /haiku/.test(body.model) ? say({ work: "The Lord of the Rings", wiki: "" }) : Array.isArray(body.messages[0].content) && body.messages[0].content[0]?.type === "image" ? (unread ? say({}) : say({ looks: "A tall thin old man with a long grey beard, grey eyes, a grey tracksuit with white stripes and white running shoes." })) : say(card);
+    if (/wikipedia/.test(url)) return new Response(JSON.stringify({ query: { pages: { 1: { title: "Gandalf", extract: "Gandalf is a wizard in The Lord of the Rings. ".repeat(20), categories: [{ title: "Category:Fictional characters" }] } } } }));
+    if (/queue\.fal\.run/.test(url) && init?.method === "POST") return new Response(JSON.stringify({ request_id: "r1", status_url: "https://queue.fal.run/x/requests/r1/status", response_url: "https://queue.fal.run/x/requests/r1" }));
+    if (/fal\.run.*\/status/.test(url)) return new Response(JSON.stringify({ status: "COMPLETED" }));
+    if (/fal\.run.*requests\/r1$/.test(url)) return refuse ? new Response(JSON.stringify({ detail: [{ msg: "Content policy violation", type: "content_policy_violation" }] }), { status: 422 }) : new Response(JSON.stringify({ images: [{ url: "https://cdn/f.jpg" }] }));
+    if (/higgsfield\.ai\/bytedance/.test(url)) return new Response(JSON.stringify({ request_id: "h1" }));
+    if (/higgsfield\.ai\/requests/.test(url)) return new Response(JSON.stringify({ status: "completed", images: [{ url: "https://cdn/h.jpg" }] }));
+    return new Response(Buffer.from("pic")); };
+  const sb: any = { storage: { from: () => ({ upload: async () => ({ error: null }), createSignedUrl: async (k: string) => ({ data: { signedUrl: `https://s/${k}` } }) }) }, rpc: async (_n: string, a: any) => { done = a; return { error: null }; },
+    from: () => { const q: any = { select: () => q, eq: () => q, neq: () => q, maybeSingle: async () => ({ data: null, error: null }) }; return q; } };
+  const run = (extra: any) => { posts.length = 0; done = null; return runCastJob(sb, { env: { FAL_KEY: "k", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a" }, fetch: fx, sleep: async () => undefined, join: async (...a: any[]) => a[2], small: async (b: Buffer) => b } as any,
+    { id: "j", user_id: "u1", lease_token: "t", credits_reserved: 23, progress: {}, options: { cartoon_cast: { studio: "anime", show_id: ONE, look: "anime", name: "Moss", describe: "a round badger spirit", style_frames: ["f1.jpg", "f2.jpg"], copy: { asset_id: CLIP, index: 1, role: "the host", fresh: true }, ...extra } } }, { renew: async () => undefined, fail: async (c: string) => { costs.push(c); return c; } }); };
+  assert.equal(await run({}), "done"); assert.match(posts[0].url, /nano-banana-pro\/edit/); assert.deepEqual(posts[0].body.image_urls, ["https://s/f1.jpg", "https://s/f2.jpg"]); assert.match(posts[0].body.prompt, /THE CHARACTER: a round badger spirit/);
+  assert.equal(posts.length, 1, "one picture, no pose"); assert.equal(done.p_outputs.length, 1);
+  refuse = true; assert.equal(await run({}), "done"); assert.match(posts[1].url, /seedream\/v5\.0\/pro\/edit/); assert.deepEqual(posts[1].body.image_urls, ["https://s/f1.jpg", "https://s/f2.jpg"], "refused there: the same request on the second engine"); refuse = false;
+  assert.equal(await run({ name: "Gandalf", fan: "Gandalf (The Lord of the Rings)", describe: "an old wizard", asked: "Gandalf in a tracksuit" }), "done");
+  const draw = posts.filter((p) => /seedream|nano/.test(p.url)); assert.equal(draw.length, 1); assert.match(draw[0].url, /v5\.0\/pro\/edit/); assert.match(draw[0].body.prompt, /Gandalf \(The Lord of the Rings\), the famous character themself, in their usual look: a tall thin old man[\s\S]*wins where it differs: Gandalf in a tracksuit/);
+  assert.ok(posts.findIndex((p) => /anthropic/.test(p.url)) < posts.indexOf(draw[0]), "looked up before it is drawn"); assert.equal(posts.filter((p) => /anthropic/.test(p.url)).length, 3, "one card, not two, and the finished drawing read once");
+  const out = done.p_outputs[0]; assert.equal(out.canon.voice, card.voice); assert.equal(out.character, "A tall thin old man with a long grey beard, grey eyes, a grey tracksuit with white stripes and white running shoes.", "the film is told the look that was drawn, not the usual one"); assert.deepEqual(costs, []);
+  unread = true; assert.equal(await run({ name: "Gandalf", fan: "Gandalf (The Lord of the Rings)", describe: "an old wizard", asked: "Gandalf in a tracksuit" }), "done", "a drawing that cannot be read never fails the character"); assert.match(done.p_outputs[0].character, /pointed blue-grey hat.*As asked for: Gandalf in a tracksuit/); unread = false;
+  assert.equal(await run({ name: "Gandalf", fan: "Gandalf (The Lord of the Rings)", describe: "an old wizard", asked: "Gandalf from Lord of the Rings" }), "done"); assert.equal(posts.filter((p) => /anthropic/.test(p.url)).length, 2, "nothing changed, nothing to read"); assert.match(done.p_outputs[0].character, /pointed blue-grey hat/);
+  // the look-alike of a refused one: in the same frames' drawing, on its usual engine, and it stays in the cast
+  await run({ copy: { asset_id: CLIP, index: 1, role: "the host", alike: true } }); assert.match(posts[0].url, /seedream\/v5\.5\/edit/); assert.equal(posts[0].body.image_urls.length, 2);
+});
+test("copy: the writer hears how a famous New character sounds and how it is drawn, and casts it as itself", () => {
+  const canon = { source: "Gandalf", moves: [], forms: [], style: "", personality: "", catchphrases: [], voice: "elderly man, deep and gravelly, slow, British accent" };
+  const w = screenplayAsk({ cast: [{ id: "g", name: "Gandalf", describe: "x", fan: "Gandalf", canon, drawn_as: "a tall old man in a grey tracksuit" } as any, { id: "m", name: "Moss", describe: "a badger" } as any], seconds: 30 });
+  assert.match(w, /one-line plain look, true to how they are drawn here: a tall old man in a grey tracksuit/); assert.match(w, /HOW THEY SOUND \(write their voice from this[^)]*\): elderly man, deep and gravelly/); assert.equal(w.match(/HOW THEY SOUND/g)!.length, 1);
+  assert.match(copyCasting([{ role: "the host", name: "Gandalf", copied: false, fresh: true, famous: true }]), /a FAMOUS character who takes this part AS THEMSELF/);
 });
 test("copy: a designed look is cut at a sentence or clause, never inside a word", () => {
   const t = "A small stout elderly woman with round glasses. Short silver hair pinned with a red comb, a yellow rain poncho over an indigo coat, wide trousers and wooden sandals.";

@@ -146,18 +146,19 @@ export function fillParts(show: Show): Show {
 // ---------------------------------------------------------------------------------------------------
 /** The price and request of a drawn Anime character: `{ studio: "anime", show_id, name, describe }`. Rated by Anime's
  *  rules (fights and drawn blood allowed), not Cartoon's. Runs as Cartoon's cast job (studio-instruments.ts). */
-export async function quoteAnimeCast(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env; deps?: ShortsDeps; /** a character drawn for one film (UTSUSHI New characters) */ filmOnly?: boolean }) {
+export async function quoteAnimeCast(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env; deps?: ShortsDeps; /** a character drawn for one film (UTSUSHI New characters) */ filmOnly?: boolean; /** who it is, when the person's own words were already read (designCopyCharacters) */ known?: string | null }) {
   const env = o.env ?? process.env;
   if (!animeEnabled(env) || (!animeOpen(env) && !o.admin)) throw new ShortsError("anime_unknown", "Anime Studio is not open yet", 404);
   const show = await readShow(sb, u, raw?.show_id, "anime");
   if (!o.filmOnly && counted(show.cast).length >= castMax(show)) throw new ShortsError("cast_full", `A show can have up to ${castMax(show)} characters. Take one out to add another.`, 400);
-  const name = memberName(raw?.name, show.cast), describe = memberDescribe(raw?.describe);
+  const name = memberName(raw?.name, o.filmOnly ? [] : show.cast), describe = memberDescribe(raw?.describe); // (a film-only one is numbered when it joins)
   const refused = screenAnimeText(`${name} ${describe}`); if (refused) throw new ShortsError("anime_refused", refused, 422);
   // someone else's character (owner, Dec 19 2026): with named characters allowed, a heads-up first (409 fan_notice, the
   // page shows it and asks again with fan_ok), then drawn on the engine that accepts a plain request for it
-  const fan = animeFanOn(env, o.admin) ? await knownCharacter(`${name}: ${describe}`, { ...(o.deps ?? {}), env, user: u }) : null;
+  const fan = animeFanOn(env, o.admin) ? o.known || await knownCharacter(`${name}: ${describe}`, { ...(o.deps ?? {}), env, user: u }) : null;
   if (fan && raw?.fan_ok !== true) throw new ShortsError("fan_notice", fan, 409);
-  const usd = fan ? FAN_CHARACTER_USD : ANIME_CHARACTER_USD, floor = creditValueFloor(plans), credits = creditsForCost(usd, floor);
+  // (a film-only one costs the same famous or not: no lobby pose, a better picture instead; studio-anime-copy.ts)
+  const usd = fan && !o.filmOnly ? FAN_CHARACTER_USD : ANIME_CHARACTER_USD, floor = creditValueFloor(plans), credits = creditsForCost(usd, floor);
   const st = (show.bible as AnimeBible | null)?.anime?.style;
   return { tool: "instrument" as const, credits,
     options: { endpoint: CAST_ENDPOINT, cartoon_cast: { studio: "anime", show_id: show.id, look: "anime", name, describe, ...styleForCast(show), pose_n: show.cast.length, ...(st ? { style_frame: st.frame } : {}), ...(fan ? { fan } : {}) }, look_title: `${name} · ${show.name}`, usd, cost_usd: usd, priced_by: "table" as const, units: 1, output: "image" as const, params: {}, inputs: {} },

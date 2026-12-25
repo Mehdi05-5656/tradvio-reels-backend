@@ -24,7 +24,7 @@ const words = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").
 /** Cut at the last whole sentence within `max` (never mid-word). */
 const sentences = (v: unknown, max: number) => { const t = words(v, 100000); if (t.length <= max) return t;
   const cut = t.slice(0, max), end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("! "), cut.lastIndexOf("? "));
-  return end >= max * 0.4 ? cut.slice(0, end + 1) : cut.slice(0, Math.max(cut.lastIndexOf(" "), 1)).replace(/[,;:]$/, "") + "."; };
+  return end >= max * 0.4 ? cut.slice(0, end + 1) : cut.slice(0, Math.max(cut.lastIndexOf(" "), 1)).replace(/(?:[\s,;:]+(?:and|or|with|a|an|the|of|in|on))*[\s,;:]*$/i, "") + "."; };
 const r1 = (n: number) => Math.round(n * 10) / 10;
 
 /** The shared data contract with the worker (SEKAI_V3_PLAN.md): kept in `outline.screenplay`. */
@@ -104,7 +104,7 @@ const EXAMPLE = [
   "6-8.5 s | camera: orbits once around them | a white shockwave ring tears across the river; slabs of ice flip past the lens; she has not moved an inch | sound: rolling thunder, ice shattering",
 ].join("\n");
 
-export type ScreenplayCastIn = { id: string; name: string; describe: string; personality?: string | null; fan?: string | null; canon?: any; /** copied from the person's clip (Copy an animation): drawn exactly as `describe`, never their usual look */ copied?: boolean; /** the person's own picture (not one we drew): a famous one keeps the picture's look */ own?: boolean; /** drawn from a photo of a real person: their face carries the film */ person?: boolean; /** what they are called in the clip they come from ("the one in the blue beanie") */ role?: string };
+export type ScreenplayCastIn = { id: string; name: string; describe: string; personality?: string | null; fan?: string | null; canon?: any; /** copied from the person's clip (Copy an animation): drawn exactly as `describe`, never their usual look */ copied?: boolean; /** the person's own picture (not one we drew): a famous one keeps the picture's look */ own?: boolean; /** a famous one drawn for this film (UTSUSHI New): the look it was drawn in, with what the person asked for */ drawn_as?: string; /** drawn from a photo of a real person: their face carries the film */ person?: boolean; /** what they are called in the clip they come from ("the one in the blue beanie") */ role?: string };
 /** The writer's instructions. */
 export const SCREENPLAY_WRITER = (o: { seconds: number; shape: AnimeShape; mode: AnimeMode; language: AnimeLanguage; genre: string; recipe?: string; script?: boolean; /** what past takes taught about the engine (studio-anime-lessons.ts) */ lessons?: string; /** the person's own words ask for gore */ gore?: boolean; /** someone else's character is in it */ famous?: boolean; /** a reference clip it follows (one-off, Dec 20 2026) */ follow?: boolean }) => {
   const S = o.seconds, long = S > 90;
@@ -182,15 +182,17 @@ export function screenplayAsk(o: { cast: ScreenplayCastIn[]; series?: string | n
   // (a copied character, Dec 21 2026: the copy of the owner's clip had the cast copied white-and-teal and red, and the
   //  writer, told only "a famous character", wrote their usual yellow-and-blue and red-and-white costumes into every
   //  part; Kling drew those. A copy's look is the copy's.)
-  const who = o.cast.map((c) => c.copied
+  // (how a famous one sounds, from the research on them: the writer's own memory was the only source before Dec 24 2026)
+  const sounds = (c: ScreenplayCastIn) => c.fan && c.canon?.voice ? ` HOW THEY SOUND (write their voice from this, in your 8 to 16 words): ${words(c.canon.voice, 160)}.` : "";
+  const who = o.cast.map((c) => (c.copied
     ? `- id ${c.id}: a character COPIED EXACTLY from the person's clip${c.fan ? ` (a famous one; for you only, never written anywhere: ${c.fan}; their moves and powers may follow it: ${canonText(c.canon)})` : ` (their name, for you only, never written: ${c.name})`}. THEIR LOOK, EXACTLY AS IN THE CLIP (write it as their \`look\`, word for word in substance, and name their \`label\` by it; NEVER their usual costume or colours from any other work): ${c.describe}`
     // (a customer, Dec 21 2026: their own picture of Emperor Mark, taken for a famous character, was written in that
     //  character's usual costume; the person's picture is the look)
     : c.fan && c.own
     ? `- id ${c.id}: a FAMOUS character (for you only, never written anywhere: ${c.fan}) in the person's OWN picture. THEIR LOOK IS THE PICTURE'S, not their usual costume (write it as their \`look\` and name their \`label\` by it): ${c.describe}. What they can do, by how it looks (write only the looks, never these names): ${canonText(c.canon)}`
     : c.fan
-    ? `- id ${c.id}: a FAMOUS character (for you only, never written anywhere: ${c.fan}). Give them a one-line plain look. What they can do, by how it looks (write only the looks, never these names): ${canonText(c.canon)}`
-    : `- id ${c.id}: an ORIGINAL character (their name, for you only, never written: ${c.name}). Their look: ${c.describe}.${c.personality ? ` How they act: ${c.personality}.` : ""}${c.person ? ` This is a REAL PERSON, and whoever ordered the film wants to know them on sight. Their \`look\` is filled in from these words by us: answer it with "AS DESCRIBED", or, ONLY when the person asked for other clothes or the story they asked for needs them, with "WEARS: " and every garment from neck to shoes with its colour (the same in a beat's \`looks\`). Never describe their face, hair, skin or build anywhere else, and never against these words. Within the first three beats their face is seen large, clear and lit${o.cast.filter((x) => x.person).length > 1 ? " (each of the real people)" : ""}, and come back to their face in close-up at every turn of the story.` : ""}`);
+    ? `- id ${c.id}: a FAMOUS character (for you only, never written anywhere: ${c.fan}). Give them a one-line plain look${c.drawn_as ? `, true to how they are drawn here: ${words(c.drawn_as, 500)}` : ""}. What they can do, by how it looks (write only the looks, never these names): ${canonText(c.canon)}`
+    : `- id ${c.id}: an ORIGINAL character (their name, for you only, never written: ${c.name}). Their look: ${c.describe}.${c.personality ? ` How they act: ${c.personality}.` : ""}${c.person ? ` This is a REAL PERSON, and whoever ordered the film wants to know them on sight. Their \`look\` is filled in from these words by us: answer it with "AS DESCRIBED", or, ONLY when the person asked for other clothes or the story they asked for needs them, with "WEARS: " and every garment from neck to shoes with its colour (the same in a beat's \`looks\`). Never describe their face, hair, skin or build anywhere else, and never against these words. Within the first three beats their face is seen large, clear and lit${o.cast.filter((x) => x.person).length > 1 ? " (each of the real people)" : ""}, and come back to their face in close-up at every turn of the story.` : ""}`) + sounds(c));
   return [o.series ? `The world of the show: ${o.series}` : null,
     o.look && !o.reference ? screenplayLook(o.look) : null,
     who.length ? `The characters (use exactly these ids):\n${who.join("\n")}${o.only ? `\nThe person chose ${who.length === 1 ? "this character" : `these ${who.length} characters`} for the film: they are its ONLY characters${who.length > 1 ? ", and every one of them appears" : ""}. Add no other character (no extras) unless what the person wants asks for one (a stranger, a villain they describe). The nameless background people of a place are not characters: they go in its \`crowd\` only.` : ""}` : "No characters are given: invent the ones the film needs as extras (x1, x2...), each with full design notes.",

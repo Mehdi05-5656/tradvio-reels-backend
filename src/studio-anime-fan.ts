@@ -87,11 +87,11 @@ export const FAN_CHARACTER_USD = FAN_PICTURE_USD + 0.15 + 0.002 + 0.003;
 type Fetch = typeof fetch;
 const hfAuth = (k: string) => (k.includes(":") ? `Key ${k}` : `Bearer ${k}`);
 /** One picture from Higgsfield (text, or an edit of `image`), downloaded; throws "fan_refused" when the host refuses. */
-export async function higgsPicture(d: { env: Env; fetch?: Fetch; sleep?: (ms: number) => Promise<void> }, o: { prompt: string; image?: string; aspect: "1:1" | "2:3" }): Promise<Buffer> {
+export async function higgsPicture(d: { env: Env; fetch?: Fetch; sleep?: (ms: number) => Promise<void> }, o: { prompt: string; /** one picture to edit, or several to draw from */ image?: string | string[]; aspect: "1:1" | "2:3" }): Promise<Buffer> {
   const key = d.env.HIGGSFIELD_API_KEY; if (!key) throw new ShortsError("anime_not_set_up", "Drawing is not set up yet.", 503);
   const fx = d.fetch ?? fetch, sleep = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const call = async (p: string, init: any = {}) => { const r = await fx(`https://api.higgsfield.ai${p}`, { ...init, headers: { authorization: hfAuth(key), "content-type": "application/json", accept: "application/json" } }); const t = await r.text(); let b: any = null; try { b = JSON.parse(t); } catch { /* text */ } return { status: r.status, b, t }; };
-  const s = await call(o.image ? FAN_EDIT_ENDPOINT : FAN_DRAW_ENDPOINT, { method: "POST", body: JSON.stringify({ prompt: o.prompt, aspect_ratio: o.aspect, ...(o.image ? { image_urls: [o.image] } : {}) }) });
+  const s = await call(o.image ? FAN_EDIT_ENDPOINT : FAN_DRAW_ENDPOINT, { method: "POST", body: JSON.stringify({ prompt: o.prompt, aspect_ratio: o.aspect, ...(o.image ? { image_urls: Array.isArray(o.image) ? o.image : [o.image] } : {}) }) });
   if (s.status === 422 || /content|policy|safety|nsfw|ip_detected/i.test(s.t) && s.status >= 400) throw new ShortsError("fan_refused", "The drawing engine refused this character.", 422);
   if (s.status >= 300 || !s.b?.request_id) throw new ShortsError("anime_engine_busy", `drawing host ${s.status}`, 503, true);
   for (let i = 0; i < 160; i++) {
@@ -119,7 +119,7 @@ export type FanSb = SupabaseClient;
 // The writer, the director and the film prompt get the card (the worker's FAN_RULE: only these moves, by name).
 // ---------------------------------------------------------------------------------------------------
 export type CanonMove = { name: string; looks: string };
-export type CanonCard = { source: string; moves: CanonMove[]; forms: CanonMove[]; style: string; personality: string; catchphrases: string[] };
+export type CanonCard = { source: string; moves: CanonMove[]; forms: CanonMove[]; style: string; personality: string; catchphrases: string[]; /** their usual look, and how they sound (never an actor's name): Dec 24 2026 */ look?: string; voice?: string };
 const WIKI = "https://en.wikipedia.org/w/api.php?format=json";
 /** The character's own article (Wikipedia's public API): the exact title first, else a search hit whose title holds
  *  the name and whose categories say it is a fictional character. Measured right for Naruto, Goku, Luffy, the Grinch,
@@ -161,11 +161,12 @@ export async function fanWikiPages(name: string, wiki: string, fx: Fetch = fetch
   const plain = (t: string) => t.replace(/\{\{[^{}]*\}\}/g, " ").replace(/\[\[(?:[^\]|]*\|)?([^\]]*)\]\]/g, "$1").replace(/<[^>]+>/g, " ").replace(/'{2,}/g, "").replace(/\s+/g, " ");
   return { title: `${own.title}${list ? ` + ${list.title}` : ""} (${sub}.fandom.com)`, text: `${plain(own.text).slice(0, 40000)}\n${list ? plain(list.text).slice(0, 30000) : ""}` };
 }
-const CARD_SCHEMA = { type: "object", additionalProperties: false, required: ["same", "moves", "forms", "style", "personality", "catchphrases"], properties: { same: { type: "boolean" },
+const CARD_SCHEMA = { type: "object", additionalProperties: false, required: ["same", "look", "voice", "moves", "forms", "style", "personality", "catchphrases"], properties: { same: { type: "boolean" }, look: { type: "string" }, voice: { type: "string" },
   moves: { type: "array", items: { type: "object", additionalProperties: false, required: ["name", "looks"], properties: { name: { type: "string" }, looks: { type: "string" } } } },
   forms: { type: "array", items: { type: "object", additionalProperties: false, required: ["name", "looks"], properties: { name: { type: "string" }, looks: { type: "string" } } } },
   style: { type: "string" }, personality: { type: "string" }, catchphrases: { type: "array", items: { type: "string" } } } };
-export const CARD_WRITER = "You are an anime and cartoon encyclopedia. From the SOURCES only (Wikipedia and the show's fan wiki), list what the named character REALLY does in their own work, so an animated short can show them faithfully. Use the names fans and the show use (prefer the fan wiki's names, e.g. Sage Mode, not a description of it); every move and form name must appear in a source word for word; leave out anything the sources do not name. For each signature move: its real name, and how it LOOKS on screen as plain physical shapes, colours and body movements (the hand position, the colour and shape of the energy, what it does when it hits), because a video engine draws it from that description; the look may come from the source and your knowledge of the show. Also: transformations or power-ups (each with how it looks), the fighting style, the personality in a fight, and at most three very short catchphrases (a few words each). At most 6 moves and 4 forms, the best known first; each look at most 35 words, style and personality at most 40. same: false only when the sources are plainly about somebody else than the character described (another work, another kind of being), true otherwise.";
+export const CARD_WRITER = "You are an anime and cartoon encyclopedia. From the SOURCES only (Wikipedia and the show's fan wiki), list what the named character REALLY does in their own work, so an animated short can show them faithfully. Use the names fans and the show use (prefer the fan wiki's names, e.g. Sage Mode, not a description of it); every move and form name must appear in a source word for word; leave out anything the sources do not name. For each signature move: its real name, and how it LOOKS on screen as plain physical shapes, colours and body movements (the hand position, the colour and shape of the energy, what it does when it hits), because a video engine draws it from that description; the look may come from the source and your knowledge of the show. Also: transformations or power-ups (each with how it looks), the fighting style, the personality in a fight, and at most three very short catchphrases (a few words each). At most 6 moves and 4 forms, the best known first; each look at most 35 words, style and personality at most 40. look: how the character themself looks in their usual, best-known design, 35 to 60 words, precise enough to draw them right: what kind of being, build and height, face, eyes, hair, skin or fur, every main garment with its colour, marks and what they carry. voice: how they sound when they speak in the English version, 8 to 16 words, from the sources and your knowledge of the show: man, woman or child and rough age, pitch, texture, delivery, and an accent when they have one; empty when they never speak. Never a name in look or voice: not theirs, not an actor's, not the show's. same: false only when the sources are plainly about somebody else than the character described (another work, another kind of being), true otherwise.";
+const short = (v: unknown, n: number) => { const t = String(v ?? "").replace(/\s+/g, " ").trim(); return t.length <= n ? t : t.slice(0, n).replace(/\s+\S*$/, ""); };
 /** The card, or null when there is no article or nothing could be read (the film is still made; the writer is told to
  *  invent nothing). Every name not in the article is dropped. */
 export async function canonCard(d: ShortsDeps & { user?: string | null }, character: string, describe = ""): Promise<CanonCard | null> {
@@ -190,7 +191,8 @@ export async function canonCard(d: ShortsDeps & { user?: string | null }, charac
   const low = allText.toLowerCase(), named = (m: any) => typeof m?.name === "string" && m.name.trim() && low.includes(m.name.toLowerCase().replace(/\s*\(.*\)$/, "").trim());
   const tidy = (xs: any[], n: number) => (Array.isArray(xs) ? xs : []).filter(named).slice(0, n).map((m: any) => ({ name: String(m.name).trim().slice(0, 60), looks: String(m.looks ?? "").trim().slice(0, 300) }));
   const card: CanonCard = { source: [a?.title, wikiPages?.title].filter(Boolean).join(" + "), moves: tidy(out?.moves, 6), forms: tidy(out?.forms, 4), style: String(out?.style ?? "").slice(0, 300), personality: String(out?.personality ?? "").slice(0, 300),
-    catchphrases: (Array.isArray(out?.catchphrases) ? out.catchphrases : []).map(String).filter((x: string) => x.split(/\s+/).length <= 6).slice(0, 3) };
+    catchphrases: (Array.isArray(out?.catchphrases) ? out.catchphrases : []).map(String).filter((x: string) => x.split(/\s+/).length <= 6).slice(0, 3),
+    ...(short(out?.look, 420) ? { look: short(out?.look, 420) } : {}), ...(short(out?.voice, 160) ? { voice: short(out?.voice, 160) } : {}) };
   log(`[anime] canon card ${JSON.stringify({ character, source: card.source, moves: card.moves.map((m) => m.name), forms: card.forms.map((f) => f.name) })}`);
   return card;
 }

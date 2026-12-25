@@ -359,7 +359,7 @@ async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show
   // a one-off film with someone drawn from a photo is made in the look they were drawn in (Dec 23 2026); a reference the
   // person added says the look instead
   const photoLook = oneoff && pick && !read && !s?.style ? animeStyleOf(members.find((c) => c.photo?.look)?.photo?.look) ?? (toon ? animeStyleOf(toon.keep.look) : null) : null, showLook = s?.style ?? photoLook;
-  const cast: ScreenplayCastIn[] = members.map((c) => ({ id: c.id, name: c.name, describe: c.describe, personality: c.personality ?? null, fan: (c as any).fan ?? null, canon: (c as any).canon ?? null, ...((c as any).copied && !(c as any).copied.fresh ? { copied: true } : {}), ...((c as any).drawn === false && c.asset_id ? { own: true } : {}), ...(c.photo ? { person: true } : {}), ...(toon?.roles[c.id] ? { role: toon.roles[c.id] } : {}) }));
+  const cast: ScreenplayCastIn[] = members.map((c) => ({ id: c.id, name: c.name, describe: c.describe, personality: c.personality ?? null, fan: (c as any).fan ?? null, canon: (c as any).canon ?? null, ...((c as any).copied && !(c as any).copied.fresh ? { copied: true } : {}), ...((c as any).copied?.fresh && (c as any).fan ? { drawn_as: c.describe } : {}), ...((c as any).drawn === false && c.asset_id ? { own: true } : {}), ...(c.photo ? { person: true } : {}), ...(toon?.roles[c.id] ? { role: toon.roles[c.id] } : {}) }));
   const series = oneoff ? null : [show.bible?.logline, show.bible?.world, show.bible?.rules?.length ? `Rules: ${show.bible.rules.join("; ")}.` : ""].filter(Boolean).join(" ");
   const R = read ? await import("./studio-anime-reference.js") : null;
   // who plays whom in a copy (same or mixed characters): each of the clip's characters, by the copy read's order, played
@@ -372,7 +372,7 @@ async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show
     const map = Array.isArray(raw.copy_roles) ? raw.copy_roles as any[] : [];
     if (kept.length) casting = C.copyCasting(kept.map((k, i) => { const id = map.find((m) => Number(m?.index) === i)?.member_id, m = id ? members.find((x) => x.id === String(id)) : undefined;
       const mine = !!m && (m as any).copied?.asset_id === refs.ids[0] && Number((m as any).copied?.index) === i;
-      return { role: String(k.role), name: m ? m.name : null, copied: mine && !(m as any).copied?.fresh, fresh: mine && !!(m as any).copied?.fresh }; }));
+      return { role: String(k.role), name: m ? m.name : null, copied: mine && !(m as any).copied?.fresh, fresh: mine && !!(m as any).copied?.fresh, famous: mine && !!(m as any).copied?.fresh && !!(m as any).fan }; }));
   }
   // what past takes taught about the engine (the worker notes what each try drew and whether it was made)
   const lessons = await engineLessons(sb);
