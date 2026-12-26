@@ -20,7 +20,7 @@ import { probeSeconds } from "./studio-recast.js";
 import { recordCost } from "./studio-costs.js";
 import { creditValueFloor, creditsForCost, type PlanLike } from "./studio-pricing.js";
 import { ShortsError, askModel, type ShortsDeps } from "./studio-shorts.js";
-import { ANIME_REF_LIMITS, ANIME_REF_MODEL, lightCopy, readAnimeReference, type AnimeRefDeps } from "./studio-anime-reference.js";
+import { ANIME_REF_LIMITS, ANIME_REF_MODEL, lightCopy, readAnimeReference, wholeLightCopy, type AnimeRefDeps } from "./studio-anime-reference.js";
 import { ensureOneoff } from "./studio-anime-oneoff.js";
 import { CARTOON_LIMITS, CAST_ENDPOINT, castMax, counted } from "./studio-cartoon.js";
 import { POSE_USD, CUTOUT_USD } from "./studio-anime-pose.js";
@@ -124,7 +124,7 @@ export async function readAnimeCopy(sb: SupabaseClient, d: CopyDeps, u: string, 
       part = { type: "image_url", image_url: { url: `data:image/jpeg;base64,${bytes.toString("base64")}` } }; }
     let small = "";
     if (kind === "video") { const link = await sb.storage.from("studio-uploads").createSignedUrl(row.object_key, 1800); src = link.data?.signedUrl ?? ""; if (link.error || !src) throw new ShortsError("anime_reference", "That clip could not be read. Try another file.", 422);
-      small = join(dir, "small.mp4"); await (d.light ?? lightCopy)(src, small, Number(ref.seconds) || (await (d.probe ?? probeSeconds)(src).catch(() => 0)) || 60).catch(() => undefined);
+      small = join(dir, "small.mp4"); await wholeLightCopy(d.light ?? lightCopy, src, small, Number(ref.seconds) || (await (d.probe ?? probeSeconds)(src).catch(() => 0)) || 60, log, id);
       const size = await stat(small).then((x) => x.size).catch(() => 0);
       if (!size || size > ANIME_REF_LIMITS.inline_bytes) throw new ShortsError("anime_reference", "That clip could not be read. Try a shorter part of it.", 422);
       part = { type: "video_url", video_url: { url: `data:video/mp4;base64,${(await readFile(small)).toString("base64")}` } }; }
