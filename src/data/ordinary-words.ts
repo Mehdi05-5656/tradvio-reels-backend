@@ -823,5 +823,11 @@ export const ORDINARY_WORDS: ReadonlySet<string> = new Set((
   "wrong wrongly wrote wry xylophone yah yahoo yank yanked yanking yanks yaps yard yardstick yardsticks yarn yaw yawing yawn yawned yawning yawns yaws " +
   "yea yeah year yearbook yearly years yell yelling yellow yellowing yells yelp yen yep yes yeses yesterday yet yield yielded yielding yields yok you " +
   "young younger your yours yourself youth youthful yuh zain zenith zero zeros zigzagging zip zipped zipper zips zodiac zombie zone zones zoo zoom zoomed " +
-  "zooming zooms"
+  "zooming zooms " +
+  // how people look, missed at first: "The Blond Warrior" sent back every draft with blond hair in it (Dec 26 2026)
+  "anthropomorphic antlers armoured arts balding beardless belts blond blondes blonds bracelets breasted brimmed brooch brunet brunette brunettes buns " +
+  "buzzed charm checkered chested choker chubby cigar clad clasp colored corset cravat crests cybernetic demonic drawstring edged eyed fanged feather " +
+  "flak freckled frilled gourd haired headpiece highly lace lanky lensed lidded loafers loincloth medallions mouthed mysterious necktie plating pleated " +
+  "ponytail ponytails protector puffy quills redhead redheaded redheads rimmed ruffled salmon sclera scowling shadowy shaven shins shouldered sleeved " +
+  "smirking soled spear stockings summon tabard tailed tassels thorned toe toed toothed topknot tribal trident trough veined whisker whiskers"
 ).split(" "));

@@ -143,10 +143,23 @@ export function animeReferenceWords(r: AnimeReference, use: boolean | RefUse, ca
 export const animeReferenceStyle = (r: AnimeReference) => `STYLE (copied from the person's reference clip): ${r.style}`;
 
 export type AnimeRefDeps = ShortsDeps & { light?: (file: string, out: string, seconds: number) => Promise<void>; probe?: (file: string) => Promise<number> };
-/** A small copy the model can take inline: 480p (360p for a long clip), low bitrate, quiet sound kept. */
+/** A small copy the model can take inline: 480p (360p for a long clip), low bitrate, quiet sound kept.
+ *  The clip is a link, opened twice: once for the picture, once for the sound. Some phone editors save all the picture
+ *  first and all the sound after it; read as one, every moment jumped between the two ends of the file, a new request each
+ *  time (Dec 26 2026, a 129 s clip of 20 MB: not done in the 240 s it gets; opened twice, 10 s, the same copy). */
 export async function lightCopy(file: string, out: string, seconds: number) {
   const h = seconds > 90 ? 360 : 480, crf = seconds > 90 ? 32 : 30;
-  await command("ffmpeg", ["-v", "error", "-nostdin", "-y", "-i", file, "-t", String(ANIME_REF_LIMITS.max_seconds), "-vf", `scale=-2:${h}`, "-c:v", "libx264", "-preset", "veryfast", "-crf", String(crf), "-c:a", "aac", "-b:a", "48k", "-ac", "1", "-movflags", "+faststart", out], undefined, 240_000);
+  await command("ffmpeg", ["-v", "error", "-nostdin", "-y", "-i", file, "-i", file, "-map", "0:V:0", "-map", "1:a:0?", "-t", String(ANIME_REF_LIMITS.max_seconds), "-vf", `scale=-2:${h}`, "-c:v", "libx264", "-preset", "veryfast", "-crf", String(crf), "-c:a", "aac", "-b:a", "48k", "-ac", "1", "-movflags", "+faststart", out], undefined, 240_000);
+}
+/** The small copy, whole or not at all. One that was stopped part way is a file no one can open, and the reader answers it
+ *  with "403 Blocked by Google": a customer was told five times to try another clip, for a clip that was fine (Dec 26 2026). */
+export async function wholeLightCopy(light: NonNullable<AnimeRefDeps["light"]>, file: string, out: string, seconds: number, log: (l: string) => void, id: string): Promise<void> {
+  const t = Date.now();
+  try { await light(file, out, seconds); }
+  catch (e) { await rm(out, { force: true }).catch(() => undefined);
+    const why = String((e as Error)?.message ?? e).replace(/https?:\S+/g, "(link)").slice(0, 200), ms = Date.now() - t; log(`[anime] small copy not made ${JSON.stringify({ asset: id, seconds, ms, error: why })}`);
+    // (a file that is no video fails at once and is theirs to change; one that ran out of time is ours)
+    if (why === "process_aborted" || ms > 60_000) throw new ShortsError("anime_reference_slow", "Your clip is fine, but preparing it took too long on our side. Try again in a minute; nothing was charged.", 502, true); }
 }
 
 /** The person's reference, watched (or the read kept on the upload; a read from before `avoid` is read again). Refused with a plain reason when it cannot be used. */
@@ -182,7 +195,7 @@ async function watchReference(sb: SupabaseClient, d: AnimeRefDeps, u: string, id
       seconds = r1((await (d.probe ?? probeSeconds)(f).catch(() => 0)) || 0);
       if (!(seconds > 0.5)) throw new ShortsError("anime_reference", "That video could not be read. Try an MP4 or MOV.", 422);
       if (seconds > ANIME_REF_LIMITS.max_seconds) throw new ShortsError("anime_reference", `That clip is ${Math.round(seconds)} seconds. Use one of up to ${ANIME_REF_LIMITS.max_seconds / 60} minutes, or the part you want.`, 422);
-      await (d.light ?? lightCopy)(f, small, seconds).catch(() => undefined);
+      await wholeLightCopy(d.light ?? lightCopy, f, small, seconds, d.log ?? ((l: string) => console.log(l)), id);
       const size = await stat(small).then((s) => s.size).catch(() => 0);
       if (!size) throw new ShortsError("anime_reference", "That video could not be read. Try an MP4 or MOV.", 422);
       if (size > ANIME_REF_LIMITS.inline_bytes) throw new ShortsError("anime_reference", "That clip is too heavy to read. Try a shorter part of it.", 422);
@@ -205,6 +218,7 @@ async function watchReference(sb: SupabaseClient, d: AnimeRefDeps, u: string, id
       const j: any = await r.json().catch(() => null);
       const usd = Number(j?.usage?.cost);
       if (j?.usage) recordCost({ user_id: u, tool: "anime", provider: "fal", product: `openrouter/${ANIME_REF_MODEL}`, source: "anime_reference", units: { input_tokens: Number(j.usage.prompt_tokens) || 0, output_tokens: Number(j.usage.completion_tokens) || 0, calls: 1 }, usd: Number.isFinite(usd) ? usd : 0, basis: Number.isFinite(usd) ? "metered" : "estimated", ref: id });
+      if (r.status === 403) log(`[anime] reference turned down ${JSON.stringify({ asset: id, kind, seconds, said: String(j?.error?.message ?? "").slice(0, 160) })}`);
       if (r.status === 403) throw new ShortsError("anime_reference", "That clip could not be read (the reader turned it down). Try another clip.", 422);
       let raw: any = null; try { raw = JSON.parse(String(j?.choices?.[0]?.message?.content ?? "").replace(/^```(?:json)?\s*|\s*```$/g, "")); } catch { /* asked again */ }
       const read = raw ? animeReferenceFrom(raw, kind, seconds) : null;
