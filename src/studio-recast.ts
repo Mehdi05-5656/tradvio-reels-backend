@@ -110,15 +110,6 @@ export function higgsfieldAuth(key: string): string {
 
 export class RecastError extends Error { constructor(public code: string, message = code, public retry = false) { super(message); } }
 
-/** Higgsfield refusing OUR account rather than the request: 401 is the key, 403 (and 402) the balance (its docs, Errors:
- *  "403 Insufficient balance"; seen Dec 24 2026 as {"detail":"not_enough_credits"}). Until Dec 25 2026 a 403 was read as a
- *  refused key, so an empty account sent the owner to check the key. */
-export function accountRefusal(status: number, body?: unknown): RecastError | null {
-  if (status === 401) return new RecastError("recast_auth", "Higgsfield refused the key (401)");
-  if (status === 402 || status === 403) return new RecastError("recast_balance", `Higgsfield balance exhausted (${status}${body ? `: ${JSON.stringify(body).slice(0, 120)}` : ""})`);
-  return null;
-}
-
 async function hf(deps: RecastDeps, path: string, init: RequestInit & { idempotency?: string } = {}): Promise<any> {
   const key = deps.env?.HIGGSFIELD_API_KEY ?? process.env.HIGGSFIELD_API_KEY;
   if (!key) throw new RecastError("recast_not_configured");
@@ -127,7 +118,8 @@ async function hf(deps: RecastDeps, path: string, init: RequestInit & { idempote
   const r = await (deps.fetch ?? fetch)(path.startsWith("http") ? path : `${HF_BASE}${path}`, { ...init, headers, signal: AbortSignal.timeout(60_000) });
   const text = await r.text();
   let body: any = null; try { body = text ? JSON.parse(text) : null; } catch { body = { raw: text.slice(0, 300) }; }
-  const ours = accountRefusal(r.status, body); if (ours) throw ours;
+  if (r.status === 401 || r.status === 403) throw new RecastError("recast_auth", `Higgsfield refused the key (${r.status})`);
+  if (r.status === 402) throw new RecastError("recast_balance", "Higgsfield balance exhausted");
   if (r.status === 429 || r.status >= 500) throw new RecastError("recast_unavailable", `Higgsfield ${r.status}`, true);
   if (!r.ok) throw new RecastError("recast_rejected", `Higgsfield ${r.status}: ${JSON.stringify(body).slice(0, 200)}`);
   return body;

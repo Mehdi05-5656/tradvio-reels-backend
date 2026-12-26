@@ -20,11 +20,11 @@ const run = (args: string[], timeoutMs = 60_000) => new Promise<Buffer>((resolve
   const t = setTimeout(() => p.kill("SIGKILL"), timeoutMs);
   p.on("close", (c) => { clearTimeout(t); c === 0 ? resolve(Buffer.concat(out)) : reject(new Error(`ffmpeg ${c}: ${err.slice(-200)}`)); });
 });
-const probe = async (file: string) => {
+const probe = async (file: string, stopMs = 0) => {
   const e = await new Promise<string>((resolve, reject) => {
     const p = spawn(process.env.FFPROBE_PATH || "ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", file], { stdio: ["ignore", "pipe", "pipe"] });
     let o = ""; p.stdout.on("data", (d) => { o += d; });
-    const t = setTimeout(() => p.kill("SIGKILL"), 30_000); // (the file can be a link: a stalled one never ended)
+    const t = stopMs ? setTimeout(() => p.kill("SIGKILL"), stopMs) : undefined; // (the file can be a link: a stalled one never ended)
     p.on("close", (c) => { clearTimeout(t); c === 0 ? resolve(o) : reject(new Error("ffprobe")); });
   });
   const [w, h] = e.trim().split(",").map(Number); return { w, h };
@@ -82,9 +82,10 @@ function bands(p: { luma: Float64Array; detail: Float64Array; dark: Float64Array
 }
 
 /** The real picture inside a framed video, or null when the picture fills the frame. `fps`: frames looked at a second (a
- *  long clip needs fewer: the sums run on the server's one thread). `most`: how much of the frame black bars may take (a cinema-wide film in a tall file: 0.77). */
-export async function contentBox(file: string, o: { fps?: number; most?: number } = {}): Promise<ContentBox | null> {
-  const { w: W, h: H } = await probe(file);
+ *  long clip needs fewer: the sums run on the server's one thread). `most`: how much of the frame black bars may take (a cinema-wide film in a tall file: 0.77).
+ *  `stopMs`: give up on a file that does not answer. Without them it is what Editing Studios has always had. */
+export async function contentBox(file: string, o: { fps?: number; most?: number; stopMs?: number } = {}): Promise<ContentBox | null> {
+  const { w: W, h: H } = await probe(file, o.stopMs);
   if (!W || !H) return null;
   const sw = 96, sh = Math.max(2, Math.round((96 * H) / W / 2) * 2);
   const raw = await run(["-v", "error", "-nostdin", "-i", file, "-an", "-vf", `fps=${o.fps ?? 2},scale=${sw}:${sh}:flags=area,format=gray`, "-f", "rawvideo", "-"]);

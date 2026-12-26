@@ -54,7 +54,7 @@ export const copyShape = (picture: CopyPicture | null, file: "16:9" | "9:16"): "
  *  is left must be as wide or as tall as films are. */
 export async function pictureOf(file: string, seconds: number | null, kind: "video" | "image"): Promise<CopyPicture | null> {
   if (kind === "image") return null;
-  const b = await contentBox(file, { most: 0.8, fps: Math.min(2, Math.max(0.1, 60 / Math.max(1, Number(seconds) || 30))) }); if (!b || b.w / b.h < 0.5 || b.w / b.h > 2.8) return null;
+  const b = await contentBox(file, { most: 0.8, stopMs: 30_000, fps: Math.min(2, Math.max(0.1, 60 / Math.max(1, Number(seconds) || 30))) }); if (!b || b.w / b.h < 0.5 || b.w / b.h > 2.8) return null;
   const r = (v: number) => Math.round(v * 1e4) / 1e4; return { x: r(b.x / b.W), y: r(b.y / b.H), w: r(b.w / b.W), h: r(b.h / b.H), ratio: r(b.w / b.h) };
 }
 

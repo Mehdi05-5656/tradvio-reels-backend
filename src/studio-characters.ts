@@ -12,7 +12,7 @@ import { command } from "./video-render.js";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { PLANS } from "./studio.js";
 import { CHARACTER_IMAGE_COST_USD, studioCosts } from "./studio-pricing.js";
-import { accountRefusal, billedUsdOf, failureCode, higgsfieldAuth, isGenericFailure, isTransientFailure, RecastError, HF_BASE } from "./studio-recast.js";
+import { billedUsdOf, failureCode, higgsfieldAuth, isGenericFailure, isTransientFailure, RecastError, HF_BASE } from "./studio-recast.js";
 import { PHOTO_ENDPOINT } from "./studio-influencer.js";
 import { fileSig, keepVerdict, PROMPT_SCREEN_VERSION, screenCharacterPrompt } from "./studio-likeness.js";
 import { claimJob } from "./studio-leases.js";
@@ -52,7 +52,8 @@ async function hf(deps: CharacterDeps, path: string, init: RequestInit & { idemp
   const r = await (deps.fetch ?? fetch)(path.startsWith("http") ? path : `${HF_BASE}${path}`, { ...init, headers, signal: AbortSignal.timeout(60_000) });
   const text = await r.text();
   let body: any = null; try { body = text ? JSON.parse(text) : null; } catch { body = { raw: text.slice(0, 300) }; }
-  const ours = accountRefusal(r.status, body); if (ours) throw ours;
+  if (r.status === 401 || r.status === 403) throw new RecastError("recast_auth", `Higgsfield refused the key (${r.status})`);
+  if (r.status === 402) throw new RecastError("recast_balance", "Higgsfield balance exhausted");
   if (r.status === 429 || r.status >= 500) throw new RecastError("recast_unavailable", `Higgsfield ${r.status}`, true);
   if (!r.ok) throw new RecastError("recast_rejected", `Higgsfield ${r.status}: ${JSON.stringify(body).slice(0, 200)}`);
   return body;

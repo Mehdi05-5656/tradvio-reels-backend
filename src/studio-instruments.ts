@@ -22,7 +22,7 @@ import elevenJson from "./data/eleven-catalog.json";
 import falJson from "./data/fal-catalog.json";
 import { falCheck, falEnabled, falPoll, falRequest, falSubmit, FalSizeError } from "./studio-fal.js";
 import { elevenEnabled, runElevenJob } from "./studio-eleven.js";
-import { HF_BASE, accountRefusal, billedUsdOf, higgsfieldAuth, RecastError, makePoster, probeSeconds } from "./studio-recast.js";
+import { HF_BASE, billedUsdOf, higgsfieldAuth, RecastError, makePoster, probeSeconds } from "./studio-recast.js";
 import { toJpeg } from "./studio-characters.js";
 import { reframe } from "./studios-frame.js";
 import { creditValueFloor, creditsForCost, higgsfieldDiscount, isSeedanceEndpoint, marginForSecond, seedanceDiscount, MARGIN_TARGET, SEEDANCE_MARGIN, type PlanLike } from "./studio-pricing.js";
@@ -362,7 +362,8 @@ export async function hf(deps: InstrumentDeps, path: string, init: RequestInit &
   const r = await (deps.fetch ?? fetch)(path.startsWith("http") ? path : `${HF_BASE}${path}`, { ...init, headers, signal: AbortSignal.timeout(60_000) });
   const text = await r.text();
   let body: any = null; try { body = text ? JSON.parse(text) : null; } catch { body = { raw: text.slice(0, 300) }; }
-  const ours = accountRefusal(r.status, body); if (ours) throw ours;
+  if (r.status === 401 || r.status === 403) throw new RecastError("recast_auth", `Higgsfield refused the key (${r.status})`);
+  if (r.status === 402) throw new RecastError("recast_balance", "Higgsfield balance exhausted");
   if (r.status === 429 || r.status >= 500) throw new RecastError("recast_unavailable", `Higgsfield ${r.status}`, true);
   return { status: r.status, body };
 }
