@@ -47,6 +47,35 @@ export function bookingFor(options: any): number {
   return Math.min(seconds * 210_000, 1.5e9);                                 // the whole video
 }
 
+/** What fetching a whole video needs at its peak: its picture and sound, and the merged file written beside them. */
+export const wholeVideoBytes = (seconds: number, hd: boolean) => 2 * Math.max(60, seconds || 3600) * (hd ? 150_000 : 110_000);
+/** The largest share of the folder one run falling back to the whole video may take. */
+export const WHOLE = { share: 0.35, wait_ms: 10 * 60_000, look_ms: 5_000 };
+let wholeGoing = false;
+/** Fetches a whole video in place of failed stretches: one at a time on the server, once the folder has room for all of
+ *  it. Dec 26 2026: when YouTube refused many stretches at once, long videos came down whole beside each other, the folder
+ *  went from 38 % past its 2 GB in about two minutes and Render stopped the server. Resolves false, with nothing
+ *  fetched, when the video is too big for the folder or no room came in time: the caller goes on without those clips. */
+export async function wholeVideoTurn(id: string, bytes: number, work: () => Promise<unknown>, o: { env?: Record<string, string | undefined>; signal?: AbortSignal; waitMs?: number; lookMs?: number } = {}): Promise<boolean> {
+  const c = tmpGuardConfig(o.env ?? process.env);
+  if (!c.on) { await work(); return true; }
+  if (bytes > WHOLE.share * c.cap) return false;
+  // (kept clear of the line where the guard starts stopping runs)
+  const fits = () => !last.active || last.used == null || last.used + last.booked + bytes <= c.stop * c.cap - TMP_GUARD.min_stop_bytes;
+  for (const until = Date.now() + (o.waitMs ?? WHOLE.wait_ms); wholeGoing || !fits();) {
+    if (o.signal?.aborted || Date.now() >= until) return false;
+    await new Promise((ok) => setTimeout(ok, o.lookMs ?? WHOLE.look_ms));
+  }
+  if (o.signal?.aborted) return false;
+  wholeGoing = true;
+  const r = runs.get(id);
+  // (booked on the run, and at once in the last reading, so nothing else starts into the same room)
+  if (r) r.booked += bytes;
+  last.booked += bytes;
+  try { await work(); return true; }
+  finally { wholeGoing = false; if (r) r.booked -= bytes / 2; /* the parts are gone, the merged file stays */ }
+}
+
 type Run = { id: string; token: string; booked: number; dirs: Set<string>; stop: () => void; settled: Promise<unknown> | null };
 const runs = new Map<string, Run>();
 const stops = new Map<string, number>();
@@ -59,7 +88,7 @@ export function untrackRun(id: string) { runs.delete(id); }
 /** The temp folder a run works in (its size is what the guard weighs when choosing which run to stop). */
 export function noteRunDir(id: string | undefined, dir: string | null | undefined) { if (id && dir) runs.get(id)?.dirs.add(dir); }
 /** For tests. */
-export function resetTmpGuard() { runs.clear(); stops.clear(); last.at = 0; last.used = null; last.booked = 0; last.active = false; }
+export function resetTmpGuard() { runs.clear(); stops.clear(); last.at = 0; last.used = null; last.booked = 0; last.active = false; wholeGoing = false; }
 export const trackedRuns = () => [...runs.values()];
 /** The last reading, for the health snapshot: how full the folder is (share of the cap), what is booked, and how old the
  *  reading is. Null while the guard is not running; `used` null when the folder could not be read. */

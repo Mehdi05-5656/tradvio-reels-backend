@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
-import { claimJob, heldJobs, isStopping, releaseHeld, resetLeases, stopGracefully } from "../src/studio-leases.js";
+import { claimJob, heldJobs, isStopping, markSuperseded, releaseHeld, resetLeases, stopGracefully } from "../src/studio-leases.js";
 
 const U = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
@@ -83,6 +83,7 @@ test("stopGracefully: no more jobs, open requests get their time, then every hel
   resetLeases();
   const sb = fakeSb();
   await claimJob(sb, "clips", "w1");
+  markSuperseded(); // (a deploy: the newer server is up. Without one the jobs go back first: relay-in-use.test.ts)
   const order: string[] = [];
   let exitCode: number | null = null;
   const server = { close(cb?: () => void) { order.push("close"); setTimeout(() => { order.push("closed"); cb?.(); }, 30); }, closeIdleConnections() { order.push("idle"); } };

@@ -73,6 +73,11 @@ export async function stopGracefully(o: { signal: string; sb: () => SupabaseClie
   beginStopping();
   const began = Date.now();
   log(`[shutdown] ${o.signal}: taking no more jobs; holding ${held.size} (${heldJobs().map((h) => `${h.tool} ${h.id}`).join(", ") || "none"})`);
+  // No newer server is up: this is not a deploy but Render taking the server down (the temp folder over its limit, say),
+  // and it may be killed within seconds. Dec 26 2026, 12:22 PT: killed inside the 10 s below, before a single job was
+  // handed back; five Clips runs stood still until their leases ran out. So the jobs go back first, then the requests.
+  let early: { released: string[]; kept: string[] } | null = null;
+  if (!superseded) { try { early = await releaseHeld(o.sb(), `server stopping (${o.signal})`, log); } catch { /* no database configured */ } if (early?.released.length) log(`[shutdown] handed back ${early.released.length} job(s) at once: ${early.released.join(", ")}`); }
   if (o.server) {
     const closed = new Promise<void>((ok) => { try { o.server!.close(() => ok()); o.server!.closeIdleConnections?.(); } catch { ok(); } });
     if (!(await within(closed, o.waitMs ?? 10_000))) log("[shutdown] requests still open after the wait; going on");

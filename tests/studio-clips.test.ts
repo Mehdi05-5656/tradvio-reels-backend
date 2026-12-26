@@ -598,7 +598,7 @@ test("lean prices (owner, Nov 15 2026: the same margins as before, the saving to
 test("a refused download is tried three times before asking for the file; a download without a picture counts as refused", async () => {
   DOWNLOAD_TRIES.splice(0, DOWNLOAD_TRIES.length, 1, 1);
   const { writeFile } = await import("node:fs/promises");
-  const run = async (answers: Array<"refuse" | "sound-only" | "ok">) => {
+  const run = async (answers: Array<"refuse" | "sound-only" | "ok">, extra: any = {}) => {
     const sb = fakeSb(); sb.t.studio_collections.push({ id: "col1", user_id: U, status: "processing" });
     let n = 0; const lines: number[] = [], fresh: boolean[] = [];
     const deps: any = { env: ENV, plans: PLANS, log: () => {}, meta: META, transcript: async () => segs, choose,
@@ -606,7 +606,7 @@ test("a refused download is tried three times before asking for the file; a down
       lines: async () => lines[lines.length - 1] ?? 0,
       extractAudio: writeStub, loudness: async () => [], words: async () => ({ words: WORDS, events: [] }),
       cut: async (_c: any, m: any) => ({ asset_id: `clip${m.rank}`, bytes: 1e6, seconds: m.end - m.start }) };
-    const out = await runClipsJob(sb, deps, JOB({ platform: "youtube", url: "https://www.youtube.com/watch?v=L_Guz73e6fw", seconds: 1800 }) as any);
+    const out = await runClipsJob(sb, deps, JOB({ platform: "youtube", url: "https://www.youtube.com/watch?v=L_Guz73e6fw", seconds: 1800 }, extra) as any);
     return { out, tries: n, fresh };
   };
   const through = await run(["refuse", "refuse", "ok"]);
@@ -614,13 +614,16 @@ test("a refused download is tried three times before asking for the file; a down
   assert.deepEqual(through.fresh, [false, true, true], "the second and third tries on a fresh proxy session");
   const again = await run(["sound-only", "ok"]);
   assert.deepEqual([again.out, again.tries], ["done", 2], "the sound without the picture is fetched again");
-  const gaveUp = await run(["refuse", "refuse", "refuse"]);
+  // refused every time: the run goes back to try again (Dec 26 2026: a run was given up 46 s after a 1 h 50 min wait);
+  // only the last attempt asks for the file
+  assert.equal((await run(["refuse", "refuse", "refuse"])).out, "clips_youtube_refused", "tried again later");
+  const gaveUp = await run(["refuse", "refuse", "refuse"], { attempts: 3 });
   assert.equal(gaveUp.tries, 6, "three tries while reading, three more when cutting");
   assert.equal(gaveUp.out, "needs_file", "only after every try does the person get asked for the file");
   DOWNLOAD_TRIES.splice(0, DOWNLOAD_TRIES.length, 3_000, 10_000);
 });
 
-test("lean's safety switch: two fallbacks in the last ten lean runs pause lean for an hour, for quotes and runs; then it comes back", () => {
+test("lean's safety switch: two fallbacks in the last ten lean runs are said, and lean goes on; STUDIO_CLIPS_LEAN_PAUSE=on pauses it for an hour, for quotes and runs", () => {
   resetLeanBreaker();
   // (the real clock: leanEnv reads Date.now(), so a fixed date made this pass only within the hour it was written)
   const t0 = Date.now(), env = { STUDIO_CLIPS_LEAN: "on" };
@@ -630,8 +633,9 @@ test("lean's safety switch: two fallbacks in the last ten lean runs pause lean f
   const logs: string[] = [];
   noteLeanOutcome(true, (l) => logs.push(l), t0 + 1000);
   assert.equal(leanPaused(t0 + 2000), true);
-  assert.match(logs[0], /lean paused for an hour: 2 of the last 10/);
-  assert.equal(leanEnv(env, "anyone").STUDIO_CLIPS_LEAN, "off", "quotes and runs take the whole download, priced as before");
+  assert.match(logs[0], /lean in trouble: 2 of the last 10/);
+  assert.equal(leanEnv(env, "anyone").STUDIO_CLIPS_LEAN, "on", "YouTube refusing us must not send every run to whole videos (Dec 26 2026)");
+  assert.equal(leanEnv({ ...env, STUDIO_CLIPS_LEAN_PAUSE: "on" }, "anyone").STUDIO_CLIPS_LEAN, "off", "with the pause on: quotes and runs take the whole download, priced as before");
   assert.equal(leanPaused(t0 + 1000 + LEAN_BREAKER.pause_ms + 1), false, "an hour later it tries again");
   resetLeanBreaker();
   assert.equal(leanEnv(env, "anyone").STUDIO_CLIPS_LEAN, "on");
@@ -644,7 +648,7 @@ test("YouTube refusing our servers: chosen from its captions, only choosing is c
     download: async () => { throw new LinkError("link_blocked", "YouTube refused"); },
     extractAudio: async () => { throw new Error("nothing to listen to"); },
     cut: async () => { throw new Error("must not cut"); } };
-  assert.equal(await runClipsJob(sb, deps, JOB({ platform: "youtube", url: "https://www.youtube.com/watch?v=L_Guz73e6fw", seconds: 1800 }) as any), "needs_file");
+  assert.equal(await runClipsJob(sb, deps, JOB({ platform: "youtube", url: "https://www.youtube.com/watch?v=L_Guz73e6fw", seconds: 1800 }, { attempts: 3 }) as any), "needs_file");
   assert.equal(sb.t.studio_collections[0].status, "needs_file");
   assert.match(sb.t.studio_collections[0].note, /picked 2 moments/);
   assert.equal(sb.calls.find((c: any) => c.fn === "studio_complete").args.p_credits_charged, PRICE.lite, "choosing only");
@@ -1052,4 +1056,22 @@ test("Dec 17 2026: with no setting, the retry waits are the defaults (an unset s
   assert.deepEqual(soundRetryMs({}), [3000, 8000, 20000, 45000]);
   assert.deepEqual(stretchRetryMs({ STUDIO_CLIPS_STRETCH_RETRY_MS: "" }), [3000, 8000, 20000, 45000]);
   assert.deepEqual(soundRetryMs({ STUDIO_CLIPS_SOUND_RETRY_MS: "0,0" }), [0, 0]);
+});
+
+test("a run the temp guard stopped ends there, no spare in its place; a video too big for the temp folder is never fetched whole", async () => {
+  const { writeFile } = await import("node:fs/promises"); const logs: string[] = [];
+  const mk = (seconds: number, stretch: any, signal?: AbortSignal) => {
+    const sb = fakeSb(); sb.t.studio_collections.push({ id: "col1", user_id: U, status: "processing" });
+    const got = { whole: 0, cut: 0 };
+    const deps: any = { env: { ...ENV, STUDIO_CLIPS_LEAN: "on", STUDIO_CLIPS_STRETCH_RETRY_MS: "1", STUDIO_CLIPS_SOUND_RETRY_MS: "1", STUDIO_CLIPS_STRETCH_RESCUE_MS: "1" }, plans: PLANS, log: (l: string) => logs.push(l), meta: async (...a: any[]) => { const m = await (META as any)(...a); return { ...m, seconds, duration: seconds }; }, transcript: async () => segs, choose, lines: async () => 720,
+      sound: async (_u: string, t: string) => { await writeFile(`${t}.webm`, "opus"); return `${t}.webm`; }, stretch, download: async (_u: string, t: string) => { got.whole++; await writeFile(t, "mp4"); },
+      extractAudio: writeStub, loudness: async () => [], words: async () => ({ words: WORDS, events: [] }), cut: async (_c: any, m: any) => { got.cut++; return { asset_id: `clip${m.rank}`, bytes: 1e6, seconds: m.end - m.start }; } };
+    return runClipsJob(sb, deps, { ...JOB({ platform: "youtube", lean: true, url: "https://www.youtube.com/watch?v=L_Guz73e6fw", seconds }), signal } as any).then((out) => ({ out, ...got }));
+  };
+  const ac = new AbortController();
+  const stopped = await mk(1800, async () => { ac.abort(); throw new LinkError("link_stopped", "stopped"); }, ac.signal);
+  assert.deepEqual(stopped, { out: "lease_lost", whole: 0, cut: 0 }, logs.join("\n"));
+  const refused = async () => { throw new LinkError("link_blocked", "refused"); };
+  assert.equal((await mk(1800, refused)).whole, 1, "half an hour fits: fetched whole, as before");
+  const big = await mk(2.5 * 3600, refused); assert.equal(big.whole, 0); assert.equal(big.out, "clips_cut_failed", "tried again, never the whole video");
 });
