@@ -14,15 +14,20 @@
 //     attempt given back, its saved work kept: it carries on later, never charged for the stop). One run waits instead
 //     of every run on the server stopping. A run stopped this way twice and too big again the third time ends with its
 //     credits returned, rather than going round forever.
+// Dec 25 2026, later the same day: files left by killed yt-dlp processes filled the folder, and the guard blamed the
+// runs. It ended three runs that held 6-135 MB each, then held every new run for 45 minutes with nothing going. So:
+// what yt-dlp left behind is cleared from the trim line on; a run holding little is never stopped (it would free
+// nothing); only a run that is really big counts towards ending; and the log says what fills the folder.
 // STUDIO_TMP_GUARD=off turns it all off (the admission check then lets everything through, as before).
-import { readdir, rm } from "node:fs/promises";
+import { readdir, rm, stat } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { recordEvent } from "./studio-events.js";
 import { studioFail } from "./studio-fail.js";
+import { ytdlpTemps } from "./ytdlp-temps.js";
 
-export const TMP_GUARD = { admit: 0.85, trim: 0.75, stop: 0.9, every_ms: 5_000, cap_gb: 2, new_run_bytes: 150e6, max_stops: 2, settle_ms: 60_000 };
+export const TMP_GUARD = { admit: 0.85, trim: 0.75, stop: 0.9, every_ms: 5_000, cap_gb: 2, new_run_bytes: 150e6, max_stops: 2, settle_ms: 60_000, min_stop_bytes: 100e6, big_run_share: 0.25, leftover_ms: 10 * 60_000 };
 
 const share = (v: string | undefined, d: number) => (Number(v) > 0 && Number(v) < 1 ? Number(v) : d);
 export function tmpGuardConfig(env: Record<string, string | undefined> = process.env) {
@@ -76,6 +81,43 @@ export function duBytes(path: string): Promise<number | null> {
   });
 }
 
+/** Clears what yt-dlp left behind: its own folders no process uses any more, and unpacked copies (_MEI...) older than
+ *  10 minutes (only short lookups still unpack straight into the temp folder). */
+export async function sweepLeftovers(root: string, log: (l: string) => void, now = Date.now()): Promise<number> {
+  let n = 0;
+  for (const name of await readdir(root).catch(() => [] as string[])) {
+    const path = join(root, name);
+    if (name.startsWith("ytdlp-")) { if (ytdlpTemps.has(path)) continue; }
+    else if (name.startsWith("_MEI")) { const st = await stat(path).catch(() => null); if (!st || now - st.mtimeMs < TMP_GUARD.leftover_ms) continue; }
+    else continue;
+    await rm(path, { recursive: true, force: true }).then(() => { n++; }, () => undefined);
+  }
+  if (n) log(`[tmp-guard] cleared ${n} leftover yt-dlp folder(s)`);
+  return n;
+}
+
+/** What fills the folder, biggest first, by kind of folder ("studio-clips- x4 610 MB"). For the log. */
+export function whatFills(root: string): Promise<string> {
+  return new Promise((ok) => {
+    let out = "";
+    const p = spawn("nice", ["-n", "15", "du", "-k", "-d", "1", root], { stdio: ["ignore", "pipe", "ignore"] });
+    const t = setTimeout(() => { p.kill("SIGKILL"); ok("unknown"); }, 20_000);
+    p.stdout.on("data", (b) => { out += b; });
+    p.on("error", () => { clearTimeout(t); ok("unknown"); });
+    p.on("close", () => {
+      clearTimeout(t);
+      const kinds = new Map<string, { n: number; kb: number }>();
+      for (const line of out.split("\n")) {
+        const m = /^(\d+)\s+(.+)$/.exec(line); if (!m || m[2] === root) continue;
+        const name = m[2].slice(m[2].lastIndexOf("/") + 1);
+        const kind = name.startsWith("_MEI") ? "_MEI" : name.replace(/-[A-Za-z0-9]{6}$/, "-");
+        const k = kinds.get(kind) ?? { n: 0, kb: 0 }; k.n++; k.kb += Number(m[1]); kinds.set(kind, k);
+      }
+      ok([...kinds].sort((a, b) => b[1].kb - a[1].kb).slice(0, 6).map(([k, v]) => `${k} x${v.n} ${Math.round(v.kb / 1000)} MB`).join(", ") || "nothing");
+    });
+  });
+}
+
 type Deps = { measure?: (path: string) => Promise<number | null>; root?: string; cacheDir?: string; now?: () => number };
 
 /** Whether a new run may start, from the last measurement. Lets everything through while the guard is not running
@@ -104,11 +146,16 @@ export async function guardTick(sb: any, env: Record<string, string | undefined>
   last.at = (deps.now ?? Date.now)(); last.used = used; last.booked = booked; last.active = true;
   if (used == null) return { used, booked };
   const out: { used: number | null; booked: number; trimmed?: number; stopped?: string } = { used, booked };
-  if (used >= c.trim * c.cap) out.trimmed = await dropKeptVideos(deps.cacheDir ?? join(root, "clone8-clips-cache"), log);
+  if (used >= c.trim * c.cap) {
+    out.trimmed = await dropKeptVideos(deps.cacheDir ?? join(root, "clone8-clips-cache"), log);
+    // (when something was cleared, the next look decides on the new reading)
+    if (await sweepLeftovers(root, log)) return out;
+  }
   if (used >= c.stop * c.cap) {
     const biggest = [...runs.values()].sort((a, b) => (sizes.get(b.id) ?? 0) - (sizes.get(a.id) ?? 0))[0];
-    if (biggest) { out.stopped = biggest.id; await stopRun(sb, biggest, { used, cap: c.cap, size: sizes.get(biggest.id) ?? 0 }, log); }
-    else log(`[tmp-guard] temp folder ${Math.round((used / c.cap) * 100)}% used and no run to stop`);
+    const size = biggest ? sizes.get(biggest.id) ?? 0 : 0;
+    // (a run holding little is not what fills the folder: stopping it would cost its customer and free nothing)
+    if (biggest && size >= TMP_GUARD.min_stop_bytes) { out.stopped = biggest.id; await stopRun(sb, biggest, { used, cap: c.cap, size }, log); }
   }
   return out;
 }
@@ -123,9 +170,10 @@ async function dropKeptVideos(dir: string, log: (l: string) => void): Promise<nu
 
 async function stopRun(sb: any, r: Run, at: { used: number; cap: number; size: number }, log: (l: string) => void) {
   runs.delete(r.id);
-  const n = (stops.get(r.id) ?? 0) + 1; stops.set(r.id, n);
+  const n = (stops.get(r.id) ?? 0) + (at.size >= TMP_GUARD.big_run_share * at.cap ? 1 : 0); stops.set(r.id, n);
+  // (only a stop of a really big run counts towards ending it)
   const pct = Math.round((at.used / at.cap) * 100), mb = Math.round(at.size / 1e6);
-  log(`[tmp-guard] temp folder ${pct}% used: stopping ${r.id} (${mb} MB, stop ${n})`);
+  log(`[tmp-guard] temp folder ${pct}% used: stopping ${r.id} (${mb} MB, ${n} stop(s) counted)`);
   try { r.stop(); } catch { /* already stopping */ }
   // (the run leaves quietly and clears its folder; only then does the job go back, so no second copy starts beside it)
   if (r.settled) await Promise.race([r.settled.catch(() => undefined), new Promise((ok) => setTimeout(ok, TMP_GUARD.settle_ms))]);
@@ -161,7 +209,7 @@ export function startTmpGuard(sbFn: () => any, env: Record<string, string | unde
       if (r.used != null) { blind = 0; if (!said) { said = true; log(`[tmp-guard] on: ${Math.round(r.used / 1e6)} MB of ${Math.round(c.cap / 1e6)} MB used`); } }
       else if (++blind % 720 === 12) log("[tmp-guard] cannot read the temp folder: new runs are not held back");
       // a line every 5 minutes while the folder is past the admission line, so the log shows the pressure
-      if (r.used != null && r.used + r.booked > c.admit * c.cap && Date.now() - lastNote > 300_000) { lastNote = Date.now(); log(`[tmp-guard] ${Math.round(r.used / 1e6)} MB used + ${Math.round(r.booked / 1e6)} MB booked of ${Math.round(c.cap / 1e6)} MB: new runs wait`); }
+      if (r.used != null && r.used + r.booked > c.admit * c.cap && Date.now() - lastNote > 300_000) { lastNote = Date.now(); log(`[tmp-guard] ${Math.round(r.used / 1e6)} MB used + ${Math.round(r.booked / 1e6)} MB booked of ${Math.round(c.cap / 1e6)} MB: new runs wait. In it: ${await whatFills(deps.root ?? tmpdir())}`); }
     } catch (e: any) { log(`[tmp-guard] look failed: ${String(e?.message ?? e).slice(0, 160)}`); }
     finally { busy = false; }
   };
