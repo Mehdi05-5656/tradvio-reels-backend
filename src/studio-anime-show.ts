@@ -24,6 +24,7 @@ import { CAST_ENDPOINT, CARTOON_LIMITS, addDrawnMember, castMax, counted, addOwn
 import { ANIME_CUSTOM, SCREENPLAY_RATES, ANIME_FORMATS, ANIME_GENRES, ANIME_LANGUAGES, ANIME_MODES, ANIME_RATING, animeRating, animeEnabled, animeEpisodeAllowed, animeGenre, animeOpen, animeStyleRefs, screenplayCredits, shapeAspect, STYLE_REFS_MAX, screenAnimeText, type AnimeGenre, type AnimeMode, type AnimeShape, type AnimeTier } from "./studio-anime.js";
 import { copyIntoOneoff, ensureOneoff, isOneoff } from "./studio-anime-oneoff.js";
 import { SCREENPLAY_LIMITS } from "./studio-anime-screenplay.js";
+import { FILM_CAST_MAX } from "./studio-anime-episode.js";
 import { CHARACTER_USD, ShortsError, askModel, type BibleCharacter, type ShortsDeps, type ShowBible } from "./studio-shorts.js";
 import { creditValueFloor, creditsForCost, type PlanLike } from "./studio-pricing.js";
 import type { PlanId } from "./studio.js";
@@ -96,7 +97,7 @@ export function seriesFrom(out: any, genre: AnimeGenre, idea: string, keep: Show
 const seriesAsked = new Map<string, number[]>();
 export function forgetSeries() { seriesAsked.clear(); }
 /** The director writes (or rewrites) the series of a show. The cast already drawn keeps its parts. */
-export async function writeSeries(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show, raw: { genre?: unknown; idea?: unknown; note?: unknown; style?: ShowStyle; /** the idea names someone else's character (the person went on past the heads-up) */ fan?: boolean } = {}, now = Date.now()): Promise<Show> {
+export async function writeSeries(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show, raw: { genre?: unknown; idea?: unknown; note?: unknown; style?: ShowStyle; /** the idea names someone else's character (the person went on past the heads-up) */ fan?: boolean; /** the finished film it grows from, in words (studio-anime-from-film.ts) */ film?: string } = {}, now = Date.now()): Promise<Show> {
   const had = seriesOf(show), genre = animeGenre(raw.genre ?? had?.genre);
   if (!genre) throw new ShortsError("anime_genre", `Pick a genre: ${ANIME_GENRES.map((g) => g.name).join(", ")}.`, 400);
   const idea = words(raw.idea ?? had?.idea, ANIME_LIMITS.idea_max), note = words(raw.note, ANIME_LIMITS.note_max);
@@ -105,13 +106,15 @@ export async function writeSeries(sb: SupabaseClient, d: ShortsDeps, u: string, 
   const asked = (seriesAsked.get(u) ?? []).filter((t) => now - t < 3600_000);
   if (asked.length >= ANIME_LIMITS.series_per_hour) throw new ShortsError("anime_series_many", "That is a lot of rewrites for one hour. Try again a little later.", 429);
   seriesAsked.set(u, [...asked, now]);
-  const drawn = show.cast.map((c) => `${c.name}: ${c.describe}`);
+  // (a show may hold 50, Dec 26 2026: the series is written around the first twelve; the rest are named)
+  const drawn = show.cast.slice(0, 12).map((c) => `${c.name}: ${c.describe}`), others = show.cast.slice(12).map((c) => c.name);
   // a show with named characters is written by the director that keeps them (studio-anime-director.ts fan)
   const fanShow = raw.fan === true || show.cast.some((c) => (c as any).fan);
   // the director: GPT-6.3 Astra (owner, Dec 15 2026), Claude when Astra does not answer (studio-anime-director.ts)
   const out = await (await import("./studio-anime-director.js")).askDirector(d, { system: SERIES_WRITER(genre) + (fanShow ? `\n${FAN_STORY_RULE}` : ""), fan: fanShow, schema: SERIES_SCHEMA as any, max_tokens: 8000, attempt_ms: 150_000,
     user: [`The person's idea: ${idea}`, raw.style ? `The series is drawn in this look, so write a world, places and characters that suit it: ${raw.style.name}. ${raw.style.bible.slice(0, 600)}` : (show.bible as AnimeBible | null)?.anime?.style ? `The series is drawn in this look: ${(show.bible as AnimeBible).anime!.style!.name}.` : null, show.name && !/^New show/i.test(show.name) ? `The show is called "${show.name}" (keep the name).` : null,
-      drawn.length ? `These characters are already drawn and must stay in the cast exactly as they are: ${drawn.join("; ")}.` : null,
+      drawn.length ? `These characters are already drawn and must stay in the cast exactly as they are: ${drawn.join("; ")}.${others.length ? ` Also drawn, to be used in episodes: ${others.join(", ")}.` : ""}` : null,
+      raw.film || null,
       note ? `What the person wants changed this time: ${note}` : null].filter(Boolean).join("\n\n") }, "anime_series", u);
   // (a new show's look rides in on its first series; a rewrite keeps the look already kept)
   const keep = raw.style ? ({ ...(show.bible ?? {}), anime: { ...((show.bible as AnimeBible | null)?.anime ?? {}), style: raw.style } } as any) : show.bible ?? null;
@@ -219,7 +222,7 @@ export function animeConfig(plan: PlanId | null, floor: number) {
     // screenplayCredits: credits = ceil(usd / ((1 - margin) x floor)), usd = seconds x (draft + upscale or finalize) + writing)
     custom: { ...ANIME_CUSTOM, rates: SCREENPLAY_RATES, floor, margin: 0.5 },
     episodes: animeEpisodeOptions(plan, floor), shorts: animeShortOptions(floor), languages: ANIME_LANGUAGES, default_language: "en" as const, plan, copy_character_credits: creditsForCost(ANIME_CHARACTER_USD - CHARACTER_USD + 0.15, floor), character_credits: creditsForCost(ANIME_CHARACTER_USD, floor), ...(animeFanOn() ? { fan_character_credits: creditsForCost(FAN_CHARACTER_USD, floor) } : {}),
-    limits: { idea_min: ANIME_LIMITS.idea_min, idea_max: ANIME_LIMITS.idea_max, cast_max: CARTOON_LIMITS.cast_max, oneoff_cast_max: CARTOON_LIMITS.oneoff_cast_max, shows_max: CARTOON_LIMITS.shows_max, note_max: 400, script_max: SCREENPLAY_LIMITS.script_max, refs_max: SCREENPLAY_LIMITS.refs_max }, styles: stylesForPage() };
+    limits: { idea_min: ANIME_LIMITS.idea_min, idea_max: ANIME_LIMITS.idea_max, cast_max: CARTOON_LIMITS.anime_cast_max, film_cast_max: FILM_CAST_MAX, oneoff_cast_max: CARTOON_LIMITS.oneoff_cast_max, shows_max: CARTOON_LIMITS.shows_max, note_max: 400, script_max: SCREENPLAY_LIMITS.script_max, refs_max: SCREENPLAY_LIMITS.refs_max }, styles: stylesForPage() };
 }
 /** The person's own things, for whoever is asking: null when a thing is not open to them. */
 export function peopleConfig(floor: number, env: Env = process.env) {
@@ -327,27 +330,50 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
     catch (e) { fail(res, e, "oneoff cast"); }
   });
 
+  // a finished film grown into a show (Dec 26 2026; studio-anime-from-film.ts): who comes along, before anything is made
+  app.get("/api/studio/anime/shows/:id/episodes/:episode/people", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try { const sb = sbFn(), F = await import("./studio-anime-from-film.js"); res.json(await F.filmForPage(sb, await F.readFilm(sb, u, { show_id: req.params.id, episode_id: req.params.episode }))); }
+    catch (e) { fail(res, e, "film people"); }
+  });
+  // more than a show holds: the owner is emailed
+  app.post("/api/studio/anime/shows/:id/more-characters", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try { const sb = sbFn(); res.json(await (await import("./studio-anime-from-film.js")).askForMore(sb, { env, log, ...(deps.fetch ? { fetch: deps.fetch } : {}), plan: await planOf(sb, u).catch(() => null) }, u, { ...(req.body ?? {}), show_id: req.params.id })); }
+    catch (e) { fail(res, e, "more characters"); }
+  });
+
   app.post("/api/studio/anime/shows", async (req: any, res: any) => {
     const u = await gate(req, res); if (!u) return;
     try {
       const sb = sbFn(), idea = words(req.body?.idea, ANIME_LIMITS.idea_max);
       // the look first (Dec 19 2026): a preset, or the person's own pictures learned now; the genre is the look's
       // unless the person chose one
-      const preset = animeStyleOf(req.body?.style), own = req.body?.style === "own";
-      if (req.body?.style != null && !preset && !own) throw new ShortsError("anime_style", "Pick a look for your series.", 400);
-      const genre = animeGenre(req.body?.genre) ?? animeGenre(preset?.genre) ?? (req.body?.style != null ? ANIME_GENRES[0] : null);
+      const F = req.body?.from != null ? await import("./studio-anime-from-film.js") : null, film = F ? await F.readFilm(sb, u, req.body.from) : null;
+      const preset = animeStyleOf(req.body?.style), own = req.body?.style === "own", filmsOwn = !!film && (req.body?.style == null || req.body.style === "film");
+      if (req.body?.style != null && !preset && !own && !filmsOwn) throw new ShortsError("anime_style", "Pick a look for your series.", 400);
+      const genre = animeGenre(req.body?.genre) ?? animeGenre(preset?.genre) ?? (film ? animeGenre(F!.filmGenre(film.ep)) : req.body?.style != null ? ANIME_GENRES[0] : null);
       if (!genre) throw new ShortsError("anime_genre", `Pick a genre: ${ANIME_GENRES.map((g) => g.name).join(", ")}.`, 400);
       if (idea.length < ANIME_LIMITS.idea_min) throw new ShortsError("anime_idea_short", "Tell us your idea in a sentence or two: who it is about and what happens to them.", 400);
+      // (a finished film grown into a show, Dec 26 2026: its people come along, and it starts in the film's look)
       const typed = words(req.body?.name, CARTOON_LIMITS.name_max), refused = screenAnimeText(`${typed} ${idea}`, { written: true }); if (refused) throw new ShortsError("anime_refused", refused, 422);
       if ((await live(sb, u)).length >= CARTOON_LIMITS.shows_max) throw new ShortsError("shows_full", `You can keep up to ${CARTOON_LIMITS.shows_max} shows. Delete one to start another.`, 400);
       if (animeFanOn(env) && req.body?.fan_ok !== true) { const fan = await knownCharacter(`${typed} ${idea}`, { ...d(), user: u }); if (fan) throw new ShortsError("fan_notice", fan, 409); }
       let style: ShowStyle | undefined = preset ? presetStyle(preset) : undefined;
       if (own) { const l = await learnOwnStyle(sb, u, req.body?.style_refs, { env, fetch: deps.fetch, log }); const { short: _s, usd, ...kept } = l; style = kept;
         recordCost({ job_id: null, user_id: u, tool: "instrument", provider: "fal", product: "openrouter google/gemini-4-hydrogen", source: "anime_own_look", units: { calls: 1, images: (l.refs ?? []).length }, usd, basis: usd === 0.03 ? "list" : "metered", note: "SEKAI: the person's own look learned" } as any); }
+      if (filmsOwn) style = await F!.filmLook(sb, d(), u, film!.ep);
+      const come = film ? await F!.castFromFilm(sb, d(), u, film, F!.chosen(film.people, req.body.from.cast)) : null;
+      if (come?.cast.length) { const no = screenAnimeText(come.cast.map((c) => c.name).join(" ")); if (no) throw new ShortsError("anime_refused", no, 422); }
       const name = typed.length >= CARTOON_LIMITS.name_min ? showName(typed) : `New show ${new Date().toISOString().slice(0, 10)}`;
-      const ins = await sb.from("studio_shows").insert({ user_id: u, name, look: "anime", studio: "anime", cast: [], bible: null }).select("id,user_id,name,look,cast,created_at,updated_at,bible,studio").maybeSingle();
+      const ins = await sb.from("studio_shows").insert({ user_id: u, name, look: "anime", studio: "anime", cast: come?.cast ?? [], bible: null }).select("id,user_id,name,look,cast,created_at,updated_at,bible,studio").maybeSingle();
       if (ins.error || !ins.data) throw ins.error ?? new Error("show not made");
-      const show = await writeSeries(sb, d(), u, { ...(ins.data as any), cast: [] }, { genre: genre.id, idea, ...(style ? { style } : {}), ...(animeFanOn(env) && req.body?.fan_ok === true ? { fan: true } : {}) });
+      let show: Show;
+      try { show = await writeSeries(sb, d(), u, { ...(ins.data as any), cast: come?.cast ?? [], ...(come?.parts.length ? { bible: { characters: come.parts } } : {}) }, { genre: genre.id, idea, ...(style ? { style } : {}), ...(film ? { film: F!.filmWords(film.ep, come!.undrawn) } : {}), ...(animeFanOn(env) && req.body?.fan_ok === true ? { fan: true } : {}) }); }
+      // (the film's window stays open to try again: a show with nobody's series in it is not left behind)
+      catch (e) { if (film) await sb.from("studio_shows").update({ state: "removed", updated_at: new Date().toISOString() }).eq("id", (ins.data as any).id).eq("user_id", u); throw e; }
+      // (the parts the series wrote for the people who came along are kept with it, as a drawn one's are)
+      if (film) show = await saveParts(sb, await readShow(sb, u, show.id, "anime"));
       res.status(201).json({ show: await viewAnime(sb, show) });
     } catch (e) { fail(res, e, "make"); }
   });
@@ -522,10 +548,13 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
         //  character's is (studio-cartoon.ts))
         const fan = typeof (m as any).fan === "string" && (m as any).fan ? String((m as any).fan) : null;
         const fanDraw = fan ? await import("./studio-anime-fan.js") : null;
+        // (Dec 26 2026) a character who came along from a film is a whole figure already: it is only cut out of its
+        // background. So is a person's own picture past the sixth: with 50 to a show, a free pose each would be ours to pay
+        const at = show.cast.findIndex((c) => c.id === m.id), cutOnly = (m as any).whole === true || (at >= CARTOON_LIMITS.cast_max && !(m as any).job_id);
         const made = await makePose(sb, { env, fetch: deps.fetch, sleep: deps.sleep, ...(fanDraw ? { draw: (prompt: string, sheetUrl: string) => fanDraw.higgsPicture({ env, fetch: deps.fetch, sleep: deps.sleep }, { prompt: `${fan}. ${prompt}`, image: sheetUrl, aspect: "2:3" }) } : {}) },
-          { sheetUrl: url, n: show.cast.findIndex((c) => c.id === m.id), frame: st?.frame, key: `${u}/poses/${show.id}/${m.id}`, ...(fan ? { who: fan } : {}) });
+          { sheetUrl: url, n: at, ...(cutOnly ? { cutOnly } : {}), frame: st?.frame, key: `${u}/poses/${show.id}/${m.id}`, ...(fan ? { who: fan } : {}) });
         const { key, cutout } = made;
-        bookPose({ user_id: u, ref: `pose:${m.id}`, note: `SEKAI lobby pose: ${m.name}`, cutout, ...(made.drawn === "other" && fanDraw ? { usd: fanDraw.FAN_PICTURE_USD, product: fanDraw.FAN_EDIT_ENDPOINT, provider: "higgsfield" } : {}) });
+        bookPose({ user_id: u, ref: `pose:${m.id}`, note: `SEKAI lobby pose: ${m.name}`, cutout, ...(cutOnly ? { cutOnly } : {}), ...(made.drawn === "other" && fanDraw ? { usd: fanDraw.FAN_PICTURE_USD, product: fanDraw.FAN_EDIT_ENDPOINT, provider: "higgsfield" } : {}) });
         const fresh = await readShow(sb, u, show.id, "anime");
         const saved = await writeCast(sb, fresh, fresh.cast.map((c) => (c.id === m.id ? { ...c, pose_key: key } : c)));
         res.json({ show: await viewAnime(sb, fillParts(saved)) });
