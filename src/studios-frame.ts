@@ -49,7 +49,7 @@ function profile(frames: Uint8Array[], sw: number, sh: number, axis: "rows" | "c
 }
 
 /** Margins along one axis: [start, end) of the picture, and what fills the margins, or null. */
-function bands(p: { luma: Float64Array; detail: Float64Array; dark: Float64Array }): Array<{ a: number; b: number; fill: "bars" | "blur" }> {
+function bands(p: { luma: Float64Array; detail: Float64Array; dark: Float64Array }, most = 0.7): Array<{ a: number; b: number; fill: "bars" | "blur" }> {
   const n = p.luma.length;
   const mid = [...p.detail.slice(Math.floor(n * 0.35), Math.ceil(n * 0.65))].sort((x, y) => x - y);
   const c = mid[Math.floor(mid.length / 2)] || 0;
@@ -73,25 +73,27 @@ function bands(p: { luma: Float64Array; detail: Float64Array; dark: Float64Array
     if (fill === "bars" && !(edgeBlack(0, 1) && edgeBlack(n - 1, -1))) continue;
     // black bars can sit unevenly (a repost often pushes the picture up under a caption); a blurred fill is centred
     if (fill === "blur" && Math.abs(top - bot) > n * 0.04) continue;
-    if (top + bot > n * 0.7) continue;                          // the picture is most of nothing: not a frame
+    if (top + bot > n * (fill === "bars" ? most : 0.7)) continue;                          // the picture is most of nothing: not a frame
     out.push({ a: top, b: n - bot, fill });
   }
   return out;
 }
 
-/** The real picture inside a framed video, or null when the picture fills the frame. */
-export async function contentBox(file: string): Promise<ContentBox | null> {
+/** The real picture inside a framed video, or null when the picture fills the frame. `fps`: frames looked at a second (a
+ *  long clip needs fewer: the sums run on the server's one thread). `still`: the file is a picture (asked for a frame rate,
+ *  ffmpeg gives none of it). `most`: how much of the frame black bars may take (a cinema-wide film in a tall file: 0.77). */
+export async function contentBox(file: string, o: { fps?: number; still?: boolean; most?: number } = {}): Promise<ContentBox | null> {
   const { w: W, h: H } = await probe(file);
   if (!W || !H) return null;
   const sw = 96, sh = Math.max(2, Math.round((96 * H) / W / 2) * 2);
-  const raw = await run(["-v", "error", "-nostdin", "-i", file, "-an", "-vf", `fps=2,scale=${sw}:${sh}:flags=area,format=gray`, "-f", "rawvideo", "-"]);
+  const raw = await run(["-v", "error", "-nostdin", "-i", file, "-an", "-vf", `${o.still ? "" : `fps=${o.fps ?? 2},`}scale=${sw}:${sh}:flags=area,format=gray`, "-f", "rawvideo", "-"]);
   const frames: Uint8Array[] = [];
   for (let o = 0; o + sw * sh <= raw.length; o += sw * sh) frames.push(new Uint8Array(raw.buffer, raw.byteOffset + o, sw * sh));
   if (!frames.length) return null;
   const even = (v: number) => Math.max(2, Math.round(v / 2) * 2);
   const tries: ContentBox[] = [
-    ...bands(profile(frames, sw, sh, "rows")).map((b) => { const y = even((b.a * H) / sh); return { x: 0, y, w: W, h: Math.min(H - y, even(((b.b - b.a) * H) / sh)), W, H, fill: b.fill }; }),
-    ...bands(profile(frames, sw, sh, "cols")).map((b) => { const x = even((b.a * W) / sw); return { x, y: 0, w: Math.min(W - x, even(((b.b - b.a) * W) / sw)), h: H, W, H, fill: b.fill }; }),
+    ...bands(profile(frames, sw, sh, "rows"), o.most).map((b) => { const y = even((b.a * H) / sh); return { x: 0, y, w: W, h: Math.min(H - y, even(((b.b - b.a) * H) / sh)), W, H, fill: b.fill }; }),
+    ...bands(profile(frames, sw, sh, "cols"), o.most).map((b) => { const x = even((b.a * W) / sw); return { x, y: 0, w: Math.min(W - x, even(((b.b - b.a) * W) / sw)), h: H, W, H, fill: b.fill }; }),
   ];
   // the picture left must have a common shape (a sky or a dark floor never does by chance); of the candidates (with and
   // without bridging text, rows or columns) the one closest to a shape wins, snapped to it around its centre (the found

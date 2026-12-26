@@ -22,6 +22,7 @@ import { creditValueFloor, creditsForCost, type PlanLike } from "./studio-pricin
 import { ShortsError, askModel, type ShortsDeps } from "./studio-shorts.js";
 import { ANIME_REF_LIMITS, ANIME_REF_MODEL, lightCopy, readAnimeReference, type AnimeRefDeps } from "./studio-anime-reference.js";
 import { ensureOneoff } from "./studio-anime-oneoff.js";
+import { contentBox } from "./studios-frame.js";
 import { CARTOON_LIMITS, CAST_ENDPOINT, castMax, counted } from "./studio-cartoon.js";
 import { POSE_USD, CUTOUT_USD } from "./studio-anime-pose.js";
 
@@ -40,7 +41,20 @@ export const COPY_CHARACTER_USD = COPY_PICTURE_USD + POSE_USD + CUTOUT_USD;
 export const COPY_DRAW_ENDPOINT = "fal-ai/nano-banana-pro/edit";
 
 export type CopyCharacter = { role: string; name: string; looks: string; known: string | null; at: number; box: [number, number, number, number]; crop_key: string; frame_key: string };
-export type AnimeCopyRead = { v: 1; asset_id: string; kind: "video" | "image"; seconds: number | null; shape: "16:9" | "9:16"; story: string; world: string; style: string; characters: CopyCharacter[] };
+/** The picture inside a clip's black or blurred bars: where it is (fractions of the frame) and its width over its height. */
+export type CopyPicture = { x: number; y: number; w: number; h: number; ratio: number };
+export type AnimeCopyRead = { v: 1; asset_id: string; kind: "video" | "image"; seconds: number | null; /** the picture's own (see copyShape) */ shape: "16:9" | "9:16"; /** set only when the clip has bars */ picture: CopyPicture | null; story: string; world: string; style: string; characters: CopyCharacter[] };
+
+/** The shape a film of this clip starts from: the PICTURE's, not the file's (Dec 25 2026: a wide film saved into a tall file
+ *  with black bars was read as tall, so its copy was filmed tall; 3 of the 8 clips read as tall till then were wide ones).
+ *  A picture about as wide as it is tall says nothing: the file decides. The person can still pick the other on the page. */
+export const copyShape = (picture: CopyPicture | null, file: "16:9" | "9:16"): "16:9" | "9:16" => (!picture || (picture.ratio > 0.9 && picture.ratio < 1.1) ? file : picture.ratio > 1 ? "16:9" : "9:16");
+/** Find the picture inside the bars; null when it fills the frame. At most about 60 frames are looked at. A still counts
+ *  only black bars: in one picture a soft sky and ground look like a blurred fill. */
+export async function pictureOf(file: string, seconds: number | null, kind: "video" | "image"): Promise<CopyPicture | null> {
+  const b = await contentBox(file, { most: 0.8, ...(kind === "image" ? { still: true } : { fps: Math.min(2, Math.max(0.1, 60 / Math.max(1, Number(seconds) || 30))) }) }); if (!b || (kind === "image" && b.fill !== "bars")) return null;
+  const r = (v: number) => Math.round(v * 1e4) / 1e4; return { x: r(b.x / b.W), y: r(b.y / b.H), w: r(b.w / b.W), h: r(b.h / b.H), ratio: r(b.w / b.h) };
+}
 
 const S = { type: "string" } as const, N = { type: "number" } as const;
 export const COPY_SCHEMA = { type: "object", additionalProperties: false, required: ["characters"], properties: { characters: { type: "array", items: { type: "object", additionalProperties: false,
@@ -89,7 +103,7 @@ export function picksFrom(raw: any, times: number[], count: number): Array<{ at:
 /** The seconds tried for a character's frame: five around the reader's, inside the clip. */
 export const candidateSeconds = (at: number, seconds: number | null) => [...new Set(COPY_LIMITS.candidates.map((d) => Math.round(Math.min(Math.max(0, (seconds ?? at + 1) - 0.08), Math.max(0, at + d)) * 100) / 100))];
 
-type CopyDeps = AnimeRefDeps & { ffmpeg?: string; sharpness?: (file: string) => Promise<number>; dims?: (file: string) => Promise<[number, number]> };
+type CopyDeps = AnimeRefDeps & { ffmpeg?: string; sharpness?: (file: string) => Promise<number>; dims?: (file: string) => Promise<[number, number]>; picture?: typeof pictureOf };
 const FFMPEG = () => process.env.FFMPEG_PATH || "ffmpeg";
 /** How sharp a picture is: the mean of its edges at 320 px wide (motion blur and haze read low). */
 async function sharpnessOf(file: string): Promise<number> {
@@ -112,7 +126,16 @@ export async function readAnimeCopy(sb: SupabaseClient, d: CopyDeps, u: string, 
   const row: any = a.data; if (!row) throw new ShortsError("anime_reference", "That clip is not in your library.", 400);
   const kind: "video" | "image" = row.kind === "video" ? "video" : "image";
   const kept = row.probe?.animecopy;
-  if (kept?.v === 1 && Array.isArray(kept.characters) && (kept.picked || kind === "image")) return { v: 1, asset_id: id, kind, seconds: ref.seconds, shape: kept.shape === "9:16" ? "9:16" : "16:9", story: ref.story, world: ref.world, style: ref.style, characters: kept.characters };
+  const measure = d.picture ?? pictureOf;
+  if (kept?.v === 1 && Array.isArray(kept.characters) && (kept.picked || kind === "image")) {
+    // a read from before bars were looked for (its shape is the file's): measured now, once
+    if (kept.picture === undefined) { try {
+      const link = await sb.storage.from("studio-uploads").createSignedUrl(row.object_key, 900); if (link.error || !link.data?.signedUrl) throw link.error ?? new Error("no link");
+      kept.picture = await measure(link.data.signedUrl, ref.seconds, kind); kept.shape = copyShape(kept.picture, kept.shape === "9:16" ? "9:16" : "16:9");
+      await sb.from("studio_assets").update({ probe: { ...row.probe, animecopy: kept }, updated_at: new Date().toISOString() }).eq("id", id).eq("user_id", u);
+    } catch (e) { delete kept.picture; (d.log ?? console.log)(`[anime] copy bars not looked for ${JSON.stringify({ asset: id, error: String((e as Error)?.message ?? e).slice(0, 120) })}`); } }
+    return { v: 1, asset_id: id, kind, seconds: ref.seconds, shape: kept.shape === "9:16" ? "9:16" : "16:9", picture: kept.picture ?? null, story: ref.story, world: ref.world, style: ref.style, characters: kept.characters };
+  }
   const env = d.env ?? process.env, key = String(env.FAL_KEY ?? "").trim(), log = d.log ?? ((l: string) => console.log(l));
   if (!key) throw new ShortsError("anime_not_set_up", "Reading a clip is not set up yet.", 503);
   const dir = await mkdtemp(join(tmpdir(), "c8-animecopy-"));
@@ -164,7 +187,11 @@ export async function readAnimeCopy(sb: SupabaseClient, d: CopyDeps, u: string, 
       } catch (e) { log(`[anime] copy pick not made ${JSON.stringify({ asset: id, error: String((e as Error)?.message ?? e).slice(0, 120) })}`); }
     }
     // each character's frame: the sharpest crop around the picked second (else five around the reader's); kept in studio-outputs
-    const characters: CopyCharacter[] = []; let shape: "16:9" | "9:16" = "16:9";
+    const characters: CopyCharacter[] = []; let file: "16:9" | "9:16" = "16:9";
+    // the picture inside black or blurred bars. Not found out: as if there were none, and looked for again when the clip is
+    // next opened
+    let picture: CopyPicture | null | undefined;
+    try { picture = await measure(kind === "video" ? small : src, ref.seconds, kind); } catch (e) { log(`[anime] copy bars not looked for ${JSON.stringify({ asset: id, error: String((e as Error)?.message ?? e).slice(0, 120) })}`); }
     for (const [i, c] of listed.entries()) {
       const role = clip(c?.role, 80), looks = clip(c?.looks, 900); if (!role || !looks) continue;
       const pick = picks[i], known = clip(c?.known, 120) || null, box = pick?.box ?? copyBox(c?.box), at = pick?.at ?? Math.max(0, Number(c?.at) || 0);
@@ -176,7 +203,7 @@ export async function readAnimeCopy(sb: SupabaseClient, d: CopyDeps, u: string, 
         if (kind === "video") await command(ff, ["-v", "error", "-nostdin", "-y", "-ss", String(t), "-i", src, "-frames:v", "1", "-q:v", "2", frame]).catch(() => undefined);
         else await command(ff, ["-v", "error", "-nostdin", "-y", "-i", src, "-frames:v", "1", "-q:v", "2", frame]).catch(() => undefined);
         if (!(await stat(frame).then((x) => x.size > 0).catch(() => false))) continue;
-        const [W, H] = await dims(frame); shape = W >= H ? "16:9" : "9:16";
+        const [W, H] = await dims(frame); file = W >= H ? "16:9" : "9:16";
         const [x, y, w, h] = cropOf(box, W, H);
         await command(ff, ["-v", "error", "-nostdin", "-y", "-i", frame, "-vf", `crop=${w}:${h}:${x}:${y}`, "-q:v", "2", crop]).catch(() => undefined);
         if (!(await stat(crop).then((x) => x.size > 0).catch(() => false))) continue;
@@ -187,16 +214,17 @@ export async function readAnimeCopy(sb: SupabaseClient, d: CopyDeps, u: string, 
       characters.push({ role, name: copyName(role, known), looks, known, at: best.at, box, crop_key: await put(`${base}.jpg`, best.crop), frame_key: await put(`${base}-frame.jpg`, best.frame) });
     }
     if (!characters.length) throw new ShortsError("anime_copy_none", "No characters could be found in it. Try a clip where they are seen clearly.", 422);
-    await sb.from("studio_assets").update({ probe: { ...(row.probe ?? {}), animecopy: { v: 1, picked: kind === "video", shape, characters, at: new Date().toISOString() } }, updated_at: new Date().toISOString() }).eq("id", id).eq("user_id", u);
-    log(`[anime] copy read ${JSON.stringify({ asset: id, kind, seconds: ref.seconds, characters: characters.map((c) => `${c.role}${c.known ? ` (${c.known})` : ""} @${c.at}s`), picked: picks.filter(Boolean).length })}`);
-    return { v: 1, asset_id: id, kind, seconds: ref.seconds, shape, story: ref.story, world: ref.world, style: ref.style, characters };
+    const shape = copyShape(picture ?? null, file);
+    await sb.from("studio_assets").update({ probe: { ...(row.probe ?? {}), animecopy: { v: 1, picked: kind === "video", shape, ...(picture !== undefined ? { picture } : {}), characters, at: new Date().toISOString() } }, updated_at: new Date().toISOString() }).eq("id", id).eq("user_id", u);
+    log(`[anime] copy read ${JSON.stringify({ asset: id, kind, seconds: ref.seconds, shape, ...(picture ? { bars: picture } : {}), characters: characters.map((c) => `${c.role}${c.known ? ` (${c.known})` : ""} @${c.at}s`), picked: picks.filter(Boolean).length })}`);
+    return { v: 1, asset_id: id, kind, seconds: ref.seconds, shape, picture: picture ?? null, story: ref.story, world: ref.world, style: ref.style, characters };
   } finally { await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
 }
 
 /** The read, for the page: each character's crop as a signed link (an hour). */
 export async function copyForPage(sb: SupabaseClient, r: AnimeCopyRead) {
   const characters = await Promise.all(r.characters.map(async (c, i) => { const s = await sb.storage.from("studio-outputs").createSignedUrl(c.crop_key, 3600); return { index: i, role: c.role, name: c.name, looks: c.looks, known: c.known, crop_url: s.data?.signedUrl ?? null }; }));
-  return { asset_id: r.asset_id, kind: r.kind, seconds: r.seconds, shape: r.shape, story: r.story, world: r.world, style: r.style, characters };
+  return { asset_id: r.asset_id, kind: r.kind, seconds: r.seconds, shape: r.shape, picture: r.picture, story: r.story, world: r.world, style: r.style, characters };
 }
 
 /** How the clip is drawn, for a character sheet: its line, colour and shading without its places and camera, which came

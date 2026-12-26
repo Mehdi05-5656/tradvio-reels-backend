@@ -1,7 +1,11 @@
 // Copy an animation (Dec 21 2026; src/studio-anime-copy.ts, docs/anime/COPY_ANIMATION_PLAN.md).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { copyLabel, pickTimes, picksFrom, COPY_PICK_FRAMES, candidateSeconds, copyBox, copyCasting, copyChoiceOf, copyDrawPrompt, copyForPage, copyName, cropOf, quoteCopyCharacter, readAnimeCopy, COPY_CHARACTER_USD, animeCopyOpen, designCopyCharacters, styledDrawPrompt, styleFrames, whole } from "../src/studio-anime-copy.js";
+import { execFileSync } from "node:child_process";
+import { copyFileSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { copyShape, pictureOf, copyLabel, pickTimes, picksFrom, COPY_PICK_FRAMES, candidateSeconds, copyBox, copyCasting, copyChoiceOf, copyDrawPrompt, copyForPage, copyName, cropOf, quoteCopyCharacter, readAnimeCopy, COPY_CHARACTER_USD, animeCopyOpen, designCopyCharacters, styledDrawPrompt, styleFrames, whole } from "../src/studio-anime-copy.js";
 import { animeReferenceWords, type AnimeReference } from "../src/studio-anime-reference.js";
 import { screenplayAsk } from "../src/studio-anime-screenplay.js";
 import { fanAllowed, animeScope } from "../src/studio-anime-scope.js";
@@ -351,4 +355,58 @@ test("a character sheet is told how the clip is drawn, not where it plays", asyn
   const s = drawnStyle("Sharp hand-drawn 2D character animation composited over 3D-assisted geometric backgrounds, blending clean, tapered black line art. Characters use hard-edged cel shading. Backgrounds combine painted crowd stands with arena geometry. Motion mixes held poses and heavy handheld camera shake.");
   assert.equal(s, "Sharp hand-drawn 2D character animation blending clean, tapered black line art. Characters use hard-edged cel shading.");
   assert.equal(drawnStyle(null), "");
+});
+
+// a wide film saved into a tall file (owner, Dec 25 2026: his 1:01 clip was read as tall, so its copy was filmed tall)
+const ff = (...a: string[]) => execFileSync("ffmpeg", ["-v", "error", "-y", ...a]);
+const has = (() => { try { execFileSync("ffmpeg", ["-version"], { stdio: "ignore" }); return true; } catch { return false; } })();
+const shapes = mkdtempSync(join(tmpdir(), "copy-shape-")), WIDE = "testsrc2=size=1280x720:rate=24:duration=3";
+const made = (name: string, src: string, vf: string, ...a: string[]) => { const f = join(shapes, name); ff("-f", "lavfi", "-i", src, "-filter_complex", vf, ...a, ...(/jpg$/.test(name) ? ["-frames:v", "1"] : ["-pix_fmt", "yuv420p"]), f); return f; };
+const TALL_BARS = "scale=720:-2,pad=720:1280:0:(oh-ih)/2:black";
+
+test("copy: the film's shape is the picture's, not the file's", () => {
+  const p = (ratio: number) => ({ x: 0, y: 0.3, w: 1, h: 0.3, ratio });
+  assert.equal(copyShape(null, "9:16"), "9:16"); assert.equal(copyShape(null, "16:9"), "16:9");
+  assert.equal(copyShape(p(1.78), "9:16"), "16:9", "a wide film in a tall file");
+  assert.equal(copyShape(p(0.56), "16:9"), "9:16", "a tall film in a wide file");
+  assert.equal(copyShape(p(0.75), "9:16"), "9:16"); assert.equal(copyShape(p(2.39), "16:9"), "16:9");
+  assert.equal(copyShape(p(1.0), "9:16"), "9:16", "a square one says nothing: the file decides"); assert.equal(copyShape(p(1.0), "16:9"), "16:9");
+});
+
+test("copy: the picture is found inside black and blurred bars, in clips and in stills", { skip: !has }, async () => {
+  const shape = async (f: string, file: "16:9" | "9:16", kind: "video" | "image" = "video") => copyShape(await pictureOf(f, kind === "video" ? 3 : null, kind), file);
+  assert.equal(await shape(made("bars.mp4", WIDE, TALL_BARS), "9:16"), "16:9");
+  assert.equal(await shape(made("caption.mp4", WIDE, "scale=720:-2,pad=720:1280:0:300:black,drawbox=x=160:y=200:w=400:h=50:color=white@1:t=fill"), "9:16"), "16:9", "a caption in the bar");
+  assert.equal(await shape(made("cinema.mp4", WIDE, "crop=iw:iw/2.39,scale=720:-2,pad=720:1280:0:(oh-ih)/2:black"), "9:16"), "16:9", "a cinema-wide film: three quarters of the file is bars");
+  assert.equal(await shape(made("blur.mp4", WIDE, "split[a][b];[b]scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,boxblur=30:2[g];[a]scale=720:-2[f];[g][f]overlay=0:(H-h)/2"), "9:16"), "16:9");
+  assert.equal(await shape(made("side.mp4", "testsrc2=size=720x1280:rate=24:duration=3", "scale=-2:720,pad=1280:720:(ow-iw)/2:0:black"), "16:9"), "9:16", "a tall film in a wide file");
+  assert.equal(await pictureOf(made("tall.mp4", "testsrc2=size=720x1280:rate=24:duration=3", "null"), 3, "video"), null, "a tall film fills its file");
+  assert.equal(await shape(made("still.jpg", WIDE, TALL_BARS), "9:16", "image"), "16:9", "a still");
+  assert.equal(await pictureOf(made("tallstill.jpg", "testsrc2=size=720x1280:rate=24:duration=3", "null"), null, "image"), null);
+});
+
+test("copy: a read kept from before is measured once, then kept; when it cannot be, the old shape stands and it is tried again", async () => {
+  const { sb, t } = memDb({ kept: structuredClone(KEPT) }); let n = 0, down = true;
+  const d: any = { env: {}, log: () => undefined, picture: async (f: string, s: number, kind: string) => { n++; assert.deepEqual([f, s, kind], ["https://s/u1/clip.mp4", 46.1, "video"]); if (down) throw new Error("no answer"); return { x: 0, y: 0.34, w: 1, h: 0.32, ratio: 1.78 }; } };
+  const a = await readAnimeCopy(sb, d, "u1", CLIP); assert.deepEqual([a.shape, a.picture, n], ["9:16", null, 1]);
+  assert.ok(!("picture" in t.studio_assets[0].probe.animecopy), "not kept as measured");
+  down = false;
+  const b = await readAnimeCopy(sb, d, "u1", CLIP); assert.deepEqual([b.shape, b.picture?.ratio, n], ["16:9", 1.78, 2]);
+  assert.equal(b.characters.length, 2); assert.equal(t.studio_assets[0].probe.animecopy.shape, "16:9"); assert.ok(t.studio_assets[0].probe.animeref, "the rest of the upload's reads stay");
+  const c = await readAnimeCopy(sb, d, "u1", CLIP); assert.deepEqual([c.shape, n], ["16:9", 2], "not measured again");
+  assert.deepEqual((await copyForPage(sb, c)).picture, { x: 0, y: 0.34, w: 1, h: 0.32, ratio: 1.78 }, "the page can leave the bars out");
+});
+
+test("copy: a first read of a wide film in a tall file comes out wide, end to end", { skip: !has }, async () => {
+  const f = made("first.mp4", WIDE, TALL_BARS), { sb, t } = memDb();
+  sb.storage = { from: () => ({ createSignedUrl: async () => ({ data: { signedUrl: f }, error: null }), upload: async () => ({ error: null }) }) };
+  const answer = { characters: [{ role: "the runner", looks: "a tall runner in red", at: 1, box: [0.1, 0.35, 0.8, 0.3], known: "" }] };
+  const d = (o: any = {}): any => ({ env: { FAL_KEY: "f" }, log: () => undefined, light: async (_: string, out: string) => { copyFileSync(f, out); }, sharpness: async () => 1, fetch: async () => new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) } }] })), ...o });
+  const r = await readAnimeCopy(sb, d(), "u1", CLIP);
+  assert.deepEqual([r.shape, r.characters.length], ["16:9", 1]); assert.ok(Math.abs(r.picture!.ratio - 1.78) < 0.05, JSON.stringify(r.picture));
+  assert.equal(t.studio_assets[0].probe.animecopy.shape, "16:9");
+  // the bars cannot be looked for: the read still comes back, with the file's shape, and nothing is kept as measured
+  const two = memDb(); two.sb.storage = sb.storage;
+  const s = await readAnimeCopy(two.sb, d({ picture: async () => { throw new Error("x"); } }), "u1", CLIP);
+  assert.deepEqual([s.shape, s.picture, s.characters.length], ["9:16", null, 1]); assert.ok(!("picture" in two.t.studio_assets[0].probe.animecopy));
 });
