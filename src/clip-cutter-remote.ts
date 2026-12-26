@@ -134,7 +134,7 @@ export class TempFiles {
   }
   /** A link the machine can write one file to. */
   async slot(name: string): Promise<{ key: string; put: string }> {
-    const key = this.key(name), s = await this.sb.storage.from(BUCKET).createSignedUploadUrl(key);
+    const key = this.key(name), s = await this.sb.storage.from(BUCKET).createSignedUploadUrl(key, { upsert: true }); // (a repeat after a lost answer writes over the first: without this, storage refuses it, seen on live storage Dec 26)
     if (s.error || !s.data?.signedUrl) throw new RemoteCutError("no link to write a temporary file");
     return { key, put: s.data.signedUrl };
   }
