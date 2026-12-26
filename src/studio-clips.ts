@@ -39,6 +39,7 @@ import { checkUpload } from "./studio-limits.js";
 import { claimJob } from "./studio-leases.js";
 import { bookingFor, noteRunDir, runSettled, trackRun, untrackRun } from "./studio-tmp-guard.js";
 import { LONG, LongError, longClipsOn, isLongRun, longSound, longClipSound, dropLongSound, sweepLongSound, longCaptions, longLoudness, longTranscribe, sampleCands, wordsFromSegments, regionsFrom, hearRegions, keptRegionSound, type Cand, type Piece, type LongCtx } from "./studio-clips-long.js";
+import { ASS_TOKEN, FONTS_TOKEN, RemoteClip, noteRemote, remoteCutOn, remoteGate, remotePaused, remotePerRun, sweepTemp } from "./clip-cutter-remote.js";
 import { OPENING_CUT, firstOpeningCut, openingCuts } from "./opening-cut.js";
 
 // ---------------------------------------------------------------------------------------------------
@@ -446,6 +447,7 @@ export type ClipsDeps = {
   extractAudio?: (input: SourceInput, target: string) => Promise<void>;
   choose?: (input: ChooseInput) => Promise<RawMoment[]>;
   cut?: (ctx: CutCtx, m: Moment) => Promise<CutResult>;
+  /** the remote cutter's turn at a clip (tests) */ cutFar?: (ctx: CutCtx, m: Moment) => Promise<CutResult>;
   frame?: (input: TrackInput) => Promise<TrackRead[]>;
   download?: (url: string, target: string, maxHeight: number, signal?: AbortSignal, fresh?: boolean) => Promise<void>;
   /** the height in lines of a local video file (ffprobe) */
@@ -881,6 +883,11 @@ export function inputArgs(src: SourceInput, start: number | null, seconds: numbe
   args.push("-map", "0:v:0", "-map", src.audio ? "1:a:0" : "0:a:0?");
   return args;
 }
+/** The clip's piece of the sound alone, from exactly `start` (what the remote cutter is handed). */
+export function soundArgs(src: SourceInput, start: number, seconds: number): string[] {
+  const at = start - (src.audioOffset ?? 0);
+  return [...(at > 0 ? ["-ss", at.toFixed(3)] : []), ...(src.audio!.endsWith(".ffconcat") ? ["-f", "concat", "-safe", "0"] : []), "-i", src.audio!, "-t", seconds.toFixed(3), "-map", "0:a:0", "-vn"];
+}
 /** ffmpeg below the web server (nice 5 in the cutter, 15 otherwise: niceFor), with the tail of its complaints kept for the log. */
 export function ffmpeg(args: string[], o: { timeoutMs?: number; proxy?: string | null; bin?: string } = {}): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -1065,6 +1072,7 @@ export type CutCtx = { sb: SupabaseClient; deps: ClipsDeps; u: string; dir: stri
   /** 1080x1920 out instead of 720x1280 (Live Clips: the platforms' native size; a portrait IRL source keeps every line) */ tall?: boolean;
   /** a peak limiter after the loudness pass (Live Clips: a clip peaked at +1.4 dBFS on Nov 19 2026) */ limiter?: boolean;
   /** a paragraph added to the framing model's instructions (Live Clips: hold both people when the speaker talks to someone in the picture) */ framingHint?: string | null;
+  /** this clip's ffmpeg work goes to the remote cutter (clip-cutter-remote.ts); without it, everything runs here */ far?: RemoteClip | null;
   /** what the caller saw when it chose the layout, kept in the clip's project (editor thread: studio-projects.ts LiveSeen) */ edit?: import("./studio-projects.js").LiveSeen | null };
 /** The time map of a trim: a clip-relative time to its time in the trimmed clip (a time inside a cut pause lands at the cut), and the kept total. */
 export function trimRemap(segs: Array<[number, number]>): { map: (t: number) => number; total: number } {
@@ -1130,27 +1138,44 @@ export async function probeLocal(file: string): Promise<{ w: number; h: number; 
   const st = Number(j.format?.start_time);
   return { w: Number(v.width) || 0, h: Number(v.height) || 0, fps: d ? n / d : null, seconds: Number(j.format?.duration) || 0, start: Number.isFinite(st) ? st : null, vSeconds: Number(v.duration) || 0 };
 }
-async function sceneCutsLocal(file: string): Promise<number[]> {
+// The cutter's ffmpeg commands, each in one place: this server and the remote cutter (clip-cutter-worker.ts) run the same.
+/** The stretch, cut exactly, near-lossless at up to 1080 lines. */
+export const mezzArgs = (src: SourceInput, start: number, seconds: number, fps: number | null, mezz: string): string[] =>
+  ["-v", "error", "-nostdin", "-y", ...inputArgs(src, start, seconds), "-vf", `scale='if(gt(iw,ih),-2,min(1080,iw))':'if(gt(iw,ih),min(1080,ih),-2)'${mezzFps(fps)}`,
+    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", "-threads", "2", "-c:a", "aac", "-b:a", "192k", "-ac", "2", mezz];
+/** The finished clip. Threads capped: on a 1-CPU server ffmpeg would start one per core it sees on the host, each holding
+ *  frames (two clips at once with uncapped threads went past 2 GB and the server was killed, Oct 31 2026). */
+export const renderArgs = (mezz: string, graph: string, audio: string, out: string): string[] =>
+  ["-v", "error", "-nostdin", "-y", "-threads", "2", "-i", mezz, "-filter_complex_threads", "1", "-filter_complex", graph, "-map", "[v]", "-map", "0:a:0?", "-af", audio,
+    "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-threads", "2", "-rc-lookahead", "20", "-profile:v", "high", "-pix_fmt", "yuv420p", "-g", "60", "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2", "-movflags", "+faststart", out];
+export const posterArgs = (out: string, at: number, still: string): string[] => ["-v", "error", "-nostdin", "-y", "-ss", at.toFixed(2), "-i", out, "-frames:v", "1", "-vf", "scale=540:-2", "-q:v", "4", still];
+/** Whether a cut must be framed: only when a wide picture becomes a tall one. */
+export const needsFraming = (w: number, h: number) => w / Math.max(1, h) > 0.75 && h / Math.max(1, w) < 1.7;
+/** A small still at each time, four at once. */
+export async function grabStills(mezz: string, times: number[], dir: string, tag: string | number): Promise<Array<{ t: number; jpg: Buffer }>> {
+  const frames: Array<{ t: number; jpg: Buffer }> = new Array(times.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: 4 }, async () => {
+    while (next < times.length) {
+      const k = next++, f = join(dir, `f${tag}_${k}.jpg`);
+      await ffmpeg(["-v", "error", "-nostdin", "-y", "-ss", times[k].toFixed(3), "-threads", "1", "-i", mezz, "-frames:v", "1", "-vf", "scale=512:-2", "-q:v", "5", f], { timeoutMs: 60_000 });
+      frames[k] = { t: times[k], jpg: await readFile(f) };
+      await rm(f, { force: true }).catch(() => undefined);
+    }
+  }));
+  return frames;
+}
+export async function sceneCutsLocal(file: string): Promise<number[]> {
   const err = await ffmpeg(["-v", "info", "-nostdin", "-threads", "2", "-i", file, "-an", "-filter_threads", "1", "-vf", "scale=320:-2,select='gt(scene,0.3)',showinfo", "-f", "null", "-"], { timeoutMs: 120_000 });
   return [...err.matchAll(/pts_time:([0-9.]+)/g)].map((m) => Number(m[1])).filter((t) => Number.isFinite(t) && t > 0);
 }
 /** The camera path for one cut stretch: its shots, a still a second, who is talking in each, the path that follows them.
  *  Anything failing here shows the whole picture (never a crop on the wrong spot). */
-async function frameClip(ctx: CutCtx, m: Moment, mezz: string, dur: number): Promise<Seg[]> {
+async function frameClip(ctx: CutCtx, m: Moment, mezz: string, dur: number, seen?: { cuts: number[]; frames: Array<{ t: number; jpg: Buffer }> } | null): Promise<Seg[]> {
   const log = ctx.deps.log ?? (() => undefined);
   try {
-    const cuts = await sceneCutsLocal(mezz).catch(() => [] as number[]);
-    const times = sampleTimes(dur, cuts);
-    const frames: Array<{ t: number; jpg: Buffer }> = new Array(times.length);
-    let next = 0;
-    await Promise.all(Array.from({ length: 4 }, async () => {
-      while (next < times.length) {
-        const k = next++, f = join(ctx.dir, `f${m.rank}_${k}.jpg`);
-        await ffmpeg(["-v", "error", "-nostdin", "-y", "-ss", times[k].toFixed(3), "-threads", "1", "-i", mezz, "-frames:v", "1", "-vf", "scale=512:-2", "-q:v", "5", f], { timeoutMs: 60_000 });
-        frames[k] = { t: times[k], jpg: await readFile(f) };
-        await rm(f, { force: true }).catch(() => undefined);
-      }
-    }));
+    const cuts = seen ? seen.cuts : await sceneCutsLocal(mezz).catch(() => [] as number[]);
+    const frames = seen ? seen.frames : await grabStills(mezz, sampleTimes(dur, cuts), ctx.dir, m.rank);
     const speech: Speech[] = (m.speech ?? []).map(([a, b, who, text]) => [round2(Math.max(0, a - m.start)), round2(Math.min(dur, b - m.start)), who, text] as Speech).filter((x) => x[1] > 0 && x[0] < dur);
     const reads = await (ctx.deps.frame ?? ((x) => readTrack(ctx.deps, x)))({ frames, speech, userId: ctx.u, hint: ctx.framingHint ?? null });
     const switches = speech.filter((x, k) => k > 0 && x[2] && speech[k - 1][2] && x[2] !== speech[k - 1][2]).map((x) => x[0]);
@@ -1185,10 +1210,17 @@ export async function cutClip(ctx: CutCtx, m: Moment): Promise<CutResult> {
   // fps is brought to 30 here instead of in step 3 (the clip is 30 fps either way): half the frames to write, frame and
   // render. Measured Nov 22 2026 on 1080p60 stretches: this step 9.1 s -> 5.2 s, the clip identical against the best
   // source (SSIM 0.9722 both ways).
-  const srcFps = await sourceFps(ctx.src);
-  await ffmpeg(["-v", "error", "-nostdin", "-y", ...inputArgs(ctx.src, m.start, seconds), "-vf", `scale='if(gt(iw,ih),-2,min(1080,iw))':'if(gt(iw,ih),min(1080,ih),-2)'${mezzFps(srcFps)}`,
-    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", "-threads", "2", "-c:a", "aac", "-b:a", "192k", "-ac", "2", mezz], { timeoutMs: 8 * 60_000, proxy: ctx.src.proxy });
-  const info = await probeLocal(mezz);
+  const far = ctx.far ?? null;
+  let seen: { cuts: number[]; frames: Array<{ t: number; jpg: Buffer }> } | null = null;
+  let info: Awaited<ReturnType<typeof probeLocal>>;
+  if (far) {
+    await far.handOver(ctx.src, m.start, (f) => ffmpeg(["-v", "error", "-nostdin", "-y", ...soundArgs(ctx.src, m.start, seconds), "-c:a", "flac", f], { timeoutMs: 60_000 }));
+    const l = await far.look(m.start, seconds, ctx.format === "vertical" && !ctx.layout);
+    info = l.info; if (l.looked) seen = l;
+  } else {
+    await ffmpeg(mezzArgs(ctx.src, m.start, seconds, await sourceFps(ctx.src), mezz), { timeoutMs: 8 * 60_000, proxy: ctx.src.proxy });
+    info = await probeLocal(mezz);
+  }
   const dur = info.seconds || seconds;
   // the cut must hold its picture (Nov 27 2026: 3 clips of 2 runs came out as sound only, then failed in the framing
   // with "[0:v] matches no streams"; two were the runs' best clips): the worker fetches that stretch again
@@ -1199,7 +1231,7 @@ export async function cutClip(ctx: CutCtx, m: Moment): Promise<CutResult> {
   if (ctx.length === "minute" && dur < CLIP_LENGTHS.minute.min - 0.5) throw new ClipsError("clip_too_short", `the cut came out at ${dur.toFixed(1)} s, under a minute`, 502);
   // 2. framing: only needed when a wide picture becomes a tall one
   let segs: Seg[] = [{ start: 0, end: dur, mode: "crop", x0: 0.5, x1: 0.5 }];
-  if (ctx.format === "vertical" && !ctx.layout && info.w / Math.max(1, info.h) > 0.75 && info.h / Math.max(1, info.w) < 1.7) segs = await frameClip(ctx, m, mezz, dur);
+  if (ctx.format === "vertical" && !ctx.layout && needsFraming(info.w, info.h)) segs = await frameClip(ctx, m, mezz, dur, seen);
   // 3. the clip: framed, 720x1280 (or the original shape), loudness evened out, soft edges on the sound
   const lay = ctx.layout ? ctx.layout({ w: info.w, h: info.h, fps: info.fps }) : null;
   const tallOut = ctx.tall ? outputSize(info.w, info.h, "vertical", true) : undefined;
@@ -1219,23 +1251,26 @@ export async function cutClip(ctx: CutCtx, m: Moment): Promise<CutResult> {
   const outDur = trim && trim.total > 1 && trim.total < dur - 0.3 ? trim.total : dur;
   let keys: number[] = [];
   const burned = !!ctx.captions && rel.length > 0;
+  let ass: string | null = null;
   if (burned) {
     const cv = await import("./studio-caption-video.js");
     if (ctx.captions.keywords) keys = await cv.markKeywords(ctx.deps, rel, u).catch(() => []);
     const fr = frame;
     const assPath = join(dir, `c${m.rank}.ass`);
-    await writeFile(assPath, cv.captionAss(rel.map((w, i) => ({ ...w, key: keys.includes(i) })), ctx.captions, fr, ctx.deps.env ?? process.env));
-    graph = graph.replace(/\[v\]$/, `,${cv.assFilter(assPath, ctx.deps.env ?? process.env)}[v]`);
+    ass = cv.captionAss(rel.map((w, i) => ({ ...w, key: keys.includes(i) })), ctx.captions, fr, ctx.deps.env ?? process.env);
+    if (!far) await writeFile(assPath, ass);
+    graph = graph.replace(/\[v\]$/, `,${far ? `ass=${ASS_TOKEN}:fontsdir=${FONTS_TOKEN}` : cv.assFilter(assPath, ctx.deps.env ?? process.env)}[v]`);
   }
   if (ctx.overlay) graph = graph.replace(/\[v\]$/, `,${ctx.overlay}[v]`);
   const af = `${apre}afade=t=in:d=0.06,afade=t=out:st=${Math.max(0, outDur - 0.25).toFixed(3)}:d=0.25`;
-  // threads capped: on a 1-CPU server ffmpeg would start one per core it sees on the host, each holding frames
-  // (two clips at once with uncapped threads went past 2 GB and the server was killed, Oct 31 2026)
-  const enc = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-threads", "2", "-rc-lookahead", "20", "-profile:v", "high", "-pix_fmt", "yuv420p", "-g", "60", "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2", "-movflags", "+faststart"];
-  const render = (audio: string) => ffmpeg(["-v", "error", "-nostdin", "-y", "-threads", "2", "-i", mezz, "-filter_complex_threads", "1", "-filter_complex", graph, "-map", "[v]", "-map", "0:a:0?", "-af", audio, ...enc, out], { timeoutMs: 8 * 60_000 });
   // (the limiter: loudnorm's single pass can still let a sample through over its true-peak ceiling)
-  await render(`loudnorm=I=-14:TP=-1.5:LRA=11,${ctx.limiter ? "alimiter=limit=0.891:level=false," : ""}${af}`).catch(() => render(af));
-  await ffmpeg(["-v", "error", "-nostdin", "-y", "-ss", Math.min(1, outDur / 3).toFixed(2), "-i", out, "-frames:v", "1", "-vf", "scale=540:-2", "-q:v", "4", still], { timeoutMs: 60_000 });
+  const loud = `loudnorm=I=-14:TP=-1.5:LRA=11,${ctx.limiter ? "alimiter=limit=0.891:level=false," : ""}${af}`, posterAt = Math.min(1, outDur / 3);
+  if (far) await far.render({ start: m.start, seconds, graph, ass, af, loud, posterAt, out, still });
+  else {
+    const render = (audio: string) => ffmpeg(renderArgs(mezz, graph, audio, out), { timeoutMs: 8 * 60_000 });
+    await render(loud).catch(() => render(af));
+    await ffmpeg(posterArgs(out, posterAt, still), { timeoutMs: 60_000 });
+  }
   const final = await probeLocal(out);
   if (ctx.length === "minute" && (final.seconds || dur) < CLIP_LENGTHS.minute.min - 0.5) throw new ClipsError("clip_too_short", "the clip came out under a minute", 502);
   const bytes = (await stat(out)).size;
@@ -1834,6 +1869,32 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
         }
       }
     };
+    // The remote cutter (clip-cutter-remote.ts; off unless STUDIO_REMOTE_CUT covers this account): the clip's ffmpeg work
+    // on a machine of its own, a few clips of a run side by side. Null when it could not, and the clip is cut here.
+    const remote = (!deps.cut || !!deps.cutFar) && remoteCutOn(env, u);
+    const farTimes: Array<[number, number]> = []; let farBack = 0;
+    const cutFar = async (m: Moment, from: SourceInput): Promise<CutResult | null> => {
+      if (!remote || remotePaused()) return null;
+      const far = new RemoteClip({ env, fetch: deps.fetch, log, signal: job.signal }, sb, dir!, String(m.rank));
+      try {
+        const t0 = Date.now();
+        const r = await remoteGate(env).run(() => (deps.cutFar ?? cutClip)({ ...ctx, src: from, far }, m), undefined, { book: false, order: Date.parse(String((job as any).created_at ?? "")) || undefined });
+        farTimes.push([Math.round(r.seconds * 10) / 10, Math.round((Date.now() - t0) / 100) / 10]);
+        noteRemote(true); return r;
+      } catch (e: any) {
+        if (job.signal?.aborted) throw new ClipsError("lease_lost", "lease lost");
+        if (e instanceof ClipsError && ["lease_lost", "storage_full", "too_many_files", "clip_too_short", "clip_no_picture"].includes(e.code)) throw e;
+        farBack++; if (e?.counts !== false) noteRemote(false, log);
+        log(`[clips] clip ${m.rank} of ${job.id} cut here instead of remotely: ${String(e?.message ?? e).slice(0, 200)}`);
+        return null;
+      } finally { await far.done().catch(() => undefined); }
+    };
+    // One at a time within the run, whatever is cut side by side: fetching a clip's part (the lean fallback counts
+    // failures in order; two at once could send the run to the whole video), this server's own cutter (a run takes one
+    // place in its line, as always), and saving the progress (an older save must not land on a newer one).
+    const inLine = () => { let last: Promise<unknown> = Promise.resolve(); return <T>(f: () => Promise<T>): Promise<T> => { const p = last.then(f, f); last = p.catch(() => undefined); return p; }; };
+    const fetchLine = inLine(), hereLine = inLine(), sayLine = inLine();
+    const say = (progress: () => Record<string, any>) => sayLine(() => renew(sb, job, progress()));
     const queue = [...todo];
     // lean: each clip's stretch (a second either side), fetched a few clips ahead; null when it could not be fetched
     let leanOff = !lean || soundFailed;
@@ -1955,28 +2016,29 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     const replace = (m: Moment) => { const s = spares.shift(); if (!s) return; replaced.push([m.rank, s.rank]); noteProblem("clip_replaced", `clip ${m.rank} replaced by spare ${s.rank}`, { rank: m.rank, spare: s.rank }); queue.push(s); if (!leanOff) void stretchOf(s); log(`[clips] clip ${m.rank} of ${job.id} replaced by spare ${s.rank} (${Math.round(s.start)} s, score ${s.score})`); };
     const madeNow: number[] = [];
     const clipTimes: Array<[number, number]> = [];
+    let stopped = false;
     const worker = async () => {
-      while (queue.length && !full && made.length < target) {
+      while (queue.length && !full && !stopped && made.length < target) {
         const m = queue.shift()!;
         if (!leanOff) for (const next of queue.slice(0, LEAN.ahead)) void stretchOf(next);
         try {
-          const from = lean ? await sourceFor(m) : src;
+          const from = lean ? await fetchLine(() => sourceFor(m)) : src;
           const n = Math.min(made.length + 1, p.moments.length);
           let waited = false;
-          const r = await cutGate(env).run(async () => {
-            if (waited) await renew(sb, job, { message: `Cutting clip ${n} of ${p.moments.length}` });
+          const r = await cutFar(m, from) ?? await hereLine(() => cutGate(env).run(async () => {
+            if (waited) await say(() => ({ message: `Cutting clip ${n} of ${p.moments.length}` }));
             // timed inside the cutter: waiting for a turn is not cutting, and must not slow the next estimates
             const t0 = Date.now();
             const res = await cutOne(m, from);
             clipTimes.push([Math.round(res.seconds * 10) / 10, Math.round((Date.now() - t0) / 100) / 10]);
             return res;
-          }, () => { waited = true; return renew(sb, job, { message: `Clip ${n} of ${p.moments.length} · in the queue` }); }, { order: Date.parse(String((job as any).created_at ?? "")) || undefined });
+          }, () => { waited = true; return say(() => ({ message: `Clip ${n} of ${p.moments.length} · in the queue` })); }, { order: Date.parse(String((job as any).created_at ?? "")) || undefined }));
           if (from.offset != null) await rm(from.video, { force: true }).catch(() => undefined);
           for (const f of from.cleanup ?? []) await rm(f, { force: true }).catch(() => undefined);
           sLeft = Math.max(0, sLeft - Math.round(m.end - m.start));
           made.push({ rank: m.rank, asset_id: r.asset_id, seconds: r.seconds });
           madeNow.push(r.seconds);
-          await renew(sb, job, { clip_at: new Date().toISOString(), clip_s_left: sLeft, done: made.length, total: p.moments.length, message: made.length < p.moments.length ? `Cutting clip ${made.length + 1} of ${p.moments.length}` : "Finishing", made });
+          await say(() => ({ clip_at: new Date().toISOString(), clip_s_left: sLeft, done: made.length, total: p.moments.length, message: made.length < p.moments.length ? `Cutting clip ${made.length + 1} of ${p.moments.length}` : "Finishing", made }));
         } catch (e: any) {
           if (e instanceof ClipsError && (e.code === "storage_full" || e.code === "too_many_files")) { full = e; break; }
           if (e instanceof ClipsError && e.code === "lease_lost") throw e;
@@ -1993,12 +2055,18 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
         }
       }
     };
-    await worker();
+    const crew = async () => {
+      // every clip under way ends before an error leaves: the run's folder is removed after it
+      const ends = await Promise.allSettled(Array.from({ length: remote ? remotePerRun(env) : 1 }, () => worker().catch((e) => { stopped = true; throw e; })));
+      const bad = ends.find((x) => x.status === "rejected") as PromiseRejectedResult | undefined;
+      if (bad) throw bad.reason;
+    };
+    await crew();
     // a single failed stretch: its clip is not made (the whole video for one clip would cost more than the run earns);
     // a spare takes its place, and a second failed stretch sends the rest to the whole video as before
     while (setAside.length && spares.length && !full && made.length < target) {
       for (const m of setAside.splice(0)) { skipped.push(m.rank); sLeft = Math.max(0, sLeft - Math.round(m.end - m.start)); log(`[clips] clip ${m.rank} of ${job.id} skipped: its stretch failed every try`); replace(m); }
-      await worker();
+      await crew();
     }
     for (const m of setAside.splice(0)) { skipped.push(m.rank); sLeft = Math.max(0, sLeft - Math.round(m.end - m.start)); log(`[clips] clip ${m.rank} of ${job.id} skipped: its stretch failed every try`); }
     if (!made.length) throw new ClipsError(full ? (full as ClipsError).code : "clips_cut_failed", full ? (full as ClipsError).message : "None of the clips could be cut.", full ? 409 : 502, !full);
@@ -2032,6 +2100,8 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
         : { fetch_s: ff?.s ?? 0, fetch_mb: ff ? Math.round(ff.bytes / 1e5) / 10 : 0, fetch_mb_s: ff && ff.s ? Math.round((ff.bytes / 1e6 / ff.s) * 100) / 100 : 0 }),
       listen_s: span("transcribing", "choosing"), choose_s: span("choosing", "cutting"),
       cut_s: clipTimes.length ? Math.round(clipTimes.reduce((a, c) => a + c[1], 0)) : 0, clips: clipTimes.length, clip_s: Math.round(clipTimes.reduce((a, c) => a + c[0], 0)), cuts: clipTimes,
+      // cut remotely: [seconds of clip, seconds it took], apart from `cuts`, which this server's estimates learn from
+      ...(remote ? { remote: { cuts: farTimes, back: farBack } } : {}),
       // how this attempt went against what the person was told (the quote's estimate, made when they started)
       attempt: job.attempts ?? 1, run_s: Math.round((end - attemptAt) / 1000), eta_s: Number(o.eta_seconds) || null,
       total_s: (job.attempts ?? 1) === 1 && job.created_at ? Math.round((end - Date.parse(job.created_at)) / 1000) : null };
@@ -2097,7 +2167,7 @@ export function startClipsLoop(sbFn: () => SupabaseClient, deps: ClipsDeps = {},
     try {
       const sb = sbFn();
       // a long run's sound pieces left behind by a run that died (studio-clips-long.ts), every 6 hours
-      if (Date.now() - lastSweep > 6 * 3600_000) { lastSweep = Date.now(); void sweepLongSound(sb, log); }
+      if (Date.now() - lastSweep > 6 * 3600_000) { lastSweep = Date.now(); void sweepLongSound(sb, log); if (env.STUDIO_REMOTE_CUT_WORKFLOW) void sweepTemp(sb, log); }
       // one new run per tick at most: the next tick's memory reading then includes the run just started
       // (long runs waiting their turn to read hold no place: short runs keep starting)
       if (active.size - longReadGate(env).queued < capacity(env).runs) {
