@@ -13,7 +13,7 @@ import { SOCIAL_TOOLS } from "../src/studio-mcp-social.ts";
 import { StoryError, parseStoryOptions, quoteStory, storyByoCostUsd, storyByoMargin, storyByoMinMargin } from "../src/studio-stories.ts";
 import { PLANS as LIVE_PLANS } from "../src/studio.ts";
 import { creditValueFloor, creditsForCost } from "../src/studio-pricing.ts";
-import { nudgeDue, nudgeMail } from "../src/byo-park-watch.js";
+import { nudgeDue, nudgeMail, parkTick } from "../src/byo-park-watch.js";
 
 const PLANS = [{ id: "starter", monthly_usd: 29, annual_usd_per_month: 24, credits: 1000 }, { id: "studio", monthly_usd: 199, annual_usd_per_month: 166, credits: 10000 }];
 const LIVE = { STUDIO_STORIES_ENABLED: "true", STUDIO_KAGE_MOTION_ENABLED: "true", STUDIO_STORY_EXPLAINER_ENABLED: "true", STUDIO_STORY_EXPLAINER_OPEN: "true", STUDIO_STORY_PREMIUM_ENABLED: "true", STUDIO_STORY_PREMIUM_OPEN: "true", STUDIO_STORY_PREMIUM_COST_USD: "2.95", STUDIO_STORY_PREMIUM_MARGIN: "0.6095" };
@@ -191,4 +191,26 @@ test("parked: the person is emailed once after 10 minutes, reminded after 3 days
   const m = nudgeMail(j, "first", t0 + 11 * 60_000); assert.equal(m.subject, "Your film is waiting for your Claude");
   assert.match(m.text, /"A town where nobody is ever late"[\s\S]*say: continue[\s\S]*7 days[\s\S]*credits go back/);
   assert.match(nudgeMail(told, "reminder", t0 + 4 * 86_400_000).subject, /3 days left/);
+});
+
+test("a film whose chat came back and stopped again: a new email and a new reminder for each wait, never two in one wait", async () => {
+  const t0 = Date.parse("2026-12-25T12:00:00Z"), MIN = 60_000, DAY = 86_400_000, iso = (t: number) => new Date(t).toISOString();
+  const film = (progress: any) => ({ id: "f", user_id: "u", options: { story: { topic: "A town with no music" } }, progress: { parked: true, ...progress }, updated_at: iso(t0) });
+  const again = t0 + 30 * 3_600_000; // came back, stopped again
+  const second = film({ parked_at: iso(again), nudged_at: iso(t0 + 11 * MIN), unparked_at: iso(again - 20 * MIN) });
+  assert.equal(nudgeDue(second, again + 9 * MIN), null, "ten minutes' grace each time"); assert.equal(nudgeDue(second, again + 11 * MIN), "first");
+  const told = film({ parked_at: iso(again), nudged_at: iso(again + 11 * MIN) });
+  assert.equal(nudgeDue(told, again + 26 * MIN), null, "not again at the next look"); assert.equal(nudgeDue(told, again + 2.9 * DAY), null); assert.equal(nudgeDue(told, again + 3.1 * DAY), "reminder");
+  const third = film({ parked_at: iso(again + 4 * DAY), nudged_at: iso(again + 11 * MIN), reminded_at: iso(again + 3.1 * DAY) });
+  assert.equal(nudgeDue(third, again + 4 * DAY + 11 * MIN), "first", "a reminder from an earlier wait does not count either");
+  assert.equal(nudgeDue(film({ parked_at: iso(again), nudged_at: "x" }), again + DAY), null, "a mark that cannot be read counts as sent");
+
+  // the whole tick against a stand-in database: one email per wait, however often it looks
+  const row: any = second; const sentTo: string[] = [];
+  const chain = (result: () => any): any => { const c: any = { then: (ok: any, no: any) => Promise.resolve(result()).then(ok, no) }; for (const m of ["eq", "limit"]) c[m] = () => c; c.select = () => c; return c; };
+  const sb: any = { rpc: async () => ({ data: 0, error: null }), auth: { admin: { getUserById: async () => ({ data: { user: { email: "person@example.test" } } }) } },
+    from: () => ({ select: () => chain(() => ({ data: [JSON.parse(JSON.stringify(row))], error: null })), update: (u: any) => { Object.assign(row, u); return chain(() => ({ data: [{ id: "f" }], error: null })); }, insert: async () => ({ error: null }) }) };
+  const deps: any = { env: { RESEND_API_KEY: "test" }, log: () => undefined, fetch: async (_u: string, o: any) => { sentTo.push(String(o?.body ?? "")); return new Response(JSON.stringify({ id: "m" }), { status: 200 }); } };
+  for (const m of [11, 26, 41, 56]) await parkTick(sb, { ...deps, now: () => again + m * MIN });
+  assert.equal(sentTo.length, 1, "one email in this wait"); assert.match(sentTo[0], /Your film is waiting for your Claude/);
 });

@@ -62,6 +62,18 @@ test("a whole stream short enough to hear, with no chat kept at all, is heard wh
   assert.equal(r.hourSecs.length, 3, "every hour of a 3-hour stream heard");
 });
 
+test("a whole stream short enough to hear, with a thin chat, is heard whole (Dec 26 2026: refused twice before)", async () => {
+  const thin: ChatMsg[] = Array.from({ length: 1370 }, (_, k) => ({ t: Math.floor(k * 12.5), u: `u${k % 90}`, c: "hi", e: 0 }));
+  const f = fakeSb(), r = runDeps(thin);
+  assert.equal(await runStreamClipsJob(f.sb, r.deps, job(null, 17201)), "done");
+  assert.equal(r.hourSecs.length, 5, "all 4.8 hours heard");
+  assert.equal(Math.round(r.hourSecs.reduce((a, b) => a + b, 0)), 17201);
+  assert.ok(r.cuts.length >= 1 && r.heads.every((h) => !/No chat is available/.test(h)), "there is a chat, only a quiet one");
+  const none = fakeSb();
+  assert.equal(await runStreamClipsJob(none.sb, runDeps(thin, { pick: async () => [] }).deps, job(null, 17201)), "clips_none_found");
+  assert.ok(!none.calls.some(([fn]: any) => fn === "studio_complete"), "nothing charged when nothing is found");
+});
+
 test("what cannot be heard whole still stops, and says why and what will work", async () => {
   const f = fakeSb();
   const r = runDeps([], { hearHour: async () => { throw new Error("must not read"); } });
@@ -83,14 +95,16 @@ test("what cannot be heard whole still stops, and says why and what will work", 
   assert.doesNotMatch(JSON.stringify(off.updates), /Pick a part/);
 });
 
-test("listenOnly: parts up to the hearing's hours; whole streams only with no chat at all; a busy chat never", () => {
+test("listenOnly: parts up to the hearing's hours; whole streams that short too; a busy chat never", () => {
   assert.deepEqual(listenOnly(0, 0, { from: 0, to: 7200 }, SECONDS, ENV), { from: 0, to: 7200 });
   assert.deepEqual(listenOnly(8, 900, { from: 0, to: 7200 }, SECONDS, ENV), { from: 0, to: 7200 }, "a thin chat in a part");
   assert.equal(listenOnly(20, 900, { from: 0, to: 7200 }, SECONDS, ENV), null, "over the floor: the chat leads as always");
   assert.equal(listenOnly(0, 0, { from: 0, to: 6 * 3600 + 61 }, SECONDS, ENV), null, "longer than the hearing reaches");
   assert.equal(listenOnly(0, 0, { from: 0, to: 300 }, SECONDS, ENV), null, "shorter than an hour's least hearing");
   assert.deepEqual(listenOnly(0, 0, null, 3 * 3600, ENV), { from: 0, to: 10800 });
-  assert.equal(listenOnly(1.7, 100, null, 3600, ENV), null, "a whole stream with a thin chat keeps its old answer");
+  assert.deepEqual(listenOnly(4.8, 1370, null, 17201, ENV), { from: 0, to: 17201 }, "a whole 4.8-hour stream with a thin chat (Dec 26 2026)");
+  assert.equal(listenOnly(4.8, 9000, null, SECONDS, ENV), null, "a thin chat over 13 hours is too long to hear");
+  assert.equal(listenOnly(4.8, 1370, null, 17201, { ...ENV, STUDIO_LIVE_HYBRID: "off" }), null, "the hearing switched off");
   assert.equal(listenOnly(0, 0, null, SECONDS, ENV), null, "a whole 13-hour stream is too long to hear");
   assert.deepEqual(listenOnly(0, 0, { from: 0, to: 7200 }, SECONDS, { ...ENV, STUDIO_LIVE_QUIET: "off" }), { from: 0, to: 7200 });
   assert.equal(listenOnly(0, 0, { from: 0, to: 3 * 3600 }, SECONDS, { ...ENV, STUDIO_LIVE_QUIET: "off" }), null, "without the quiet rule: the hybrid's 2 hours");

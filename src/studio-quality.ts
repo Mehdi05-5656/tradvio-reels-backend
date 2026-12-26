@@ -5,8 +5,8 @@
 // from 1080). STUDIO_CLIPS_HD=off holds every run at 720 without a deploy.
 export type ClipQuality = "720" | "1080";
 export const qualityOf = (v: unknown): ClipQuality => (String(v ?? "") === "1080" ? "1080" : "720");
-export const HD_PLANS: readonly string[] = ["creator", "studio"];
-/** Whether this customer may pick 1080p: Creator and up, the owner pass, or the owner's account. */
+export const HD_PLANS: readonly string[] = ["creator", "studio", "business"];
+/** Whether this customer may pick 1080p: Creator and up (Business too: its plan sells it), the owner pass, or the owner's account. */
 export function hdAllowed(c: { plan_id?: string | null; owner_pass?: boolean | null } | null | undefined, owner = false): boolean {
   return owner || !!c?.owner_pass || HD_PLANS.includes(String(c?.plan_id ?? ""));
 }

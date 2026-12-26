@@ -10,6 +10,7 @@ import { cutClip, ffmpeg, runClipsJob, ClipsError, probeLocal } from "../src/stu
 import { cleanSettings } from "../src/studio-caption-video.js";
 import { RemoteClip, RemoteCutError, noteRemote, remoteCutOn, remotePaused, resetRemote, runTask, sweepTemp } from "../src/clip-cutter-remote.js";
 import { look, render } from "../src/clip-cutter-worker.js";
+import { markSuperseded, resetLeases } from "../src/studio-leases.js";
 
 const U = "00000000-0000-4000-8000-000000000001";
 const ON = { STUDIO_REMOTE_CUT: "on", STUDIO_REMOTE_CUT_KEY: "k-secret", STUDIO_REMOTE_CUT_WORKFLOW: "clip-cutter" };
@@ -193,4 +194,21 @@ test("the lease lost while clips are cut: the run leaves quietly, nothing is cha
   let live = 0; resetRemote();
   const r = await go({ far: async () => { live++; await new Promise((x) => setTimeout(x, 30)); live--; throw new ClipsError("lease_lost", "lease lost"); } });
   assert.equal(r.charged, undefined); assert.equal(live, 0);
+});
+test("a newer server comes up while clips are cut remotely: those under way are finished and kept, no other is started, the run goes back uncharged", async () => {
+  resetLeases(); let live = 0, begun = 0;
+  try {
+    const r = await go({ far: async () => { live++; if (++begun === 2) markSuperseded(); await new Promise((x) => setTimeout(x, 20)); live--; } });
+    assert.equal(r.out, "handed over"); assert.equal(r.charged, undefined); assert.equal(live, 0);
+    assert.ok(r.made.length >= 2 && r.made.length <= 4, `${r.made.length} kept`); assert.equal(r.st.farRanks.length, r.made.length, "nothing cut is lost, nothing new is started");
+    assert.equal(r.st.hereRanks.length, 0, "and none is cut here instead");
+  } finally { resetLeases(); }
+});
+test("the newer server comes while clips wait for a remote place: they are left to it, not cut here", async () => {
+  resetLeases(); let begun = 0;
+  try {
+    const r = await go({ env: { STUDIO_REMOTE_CUT_SLOTS: "1" }, far: async () => { if (++begun === 1) markSuperseded(); } });
+    assert.equal(r.out, "handed over"); assert.equal(r.st.farRanks.length, 1); assert.equal(r.made.length, 1); assert.equal(r.st.hereRanks.length, 0);
+    assert.ok(!r.log.some((l) => /instead of remotely/.test(l)), "it is not taken for a failure");
+  } finally { resetLeases(); }
 });

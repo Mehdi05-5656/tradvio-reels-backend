@@ -36,8 +36,8 @@ import { hearWords, scribeDown } from "./studio-stt.js";
 import { dav1dReady, youtubeAudio, youtubeDownload, youtubeId, youtubeInfo, youtubeSound, youtubeStretch, LinkError } from "./studio-youtube.js";
 import { noteScrapeCreators } from "./vendor-alerts.js";
 import { checkUpload } from "./studio-limits.js";
-import { claimJob } from "./studio-leases.js";
-import { bookingFor, noteRunDir, runSettled, trackRun, untrackRun } from "./studio-tmp-guard.js";
+import { claimJob, handBack, handoverOn, heldElsewhere, keepSound, shouldHandOver, takeSound } from "./studio-leases.js";
+import { bookingFor, noteRunDir, runSettled, trackRun, untrackRun, wholeVideoBytes, wholeVideoTurn } from "./studio-tmp-guard.js";
 import { LONG, LongError, longClipsOn, isLongRun, longSound, longClipSound, dropLongSound, sweepLongSound, longCaptions, longLoudness, longTranscribe, sampleCands, wordsFromSegments, regionsFrom, hearRegions, keptRegionSound, type Cand, type Piece, type LongCtx } from "./studio-clips-long.js";
 import { ASS_TOKEN, FONTS_TOKEN, RemoteClip, noteRemote, remoteCutOn, remoteGate, remotePaused, remotePerRun, sweepTemp } from "./clip-cutter-remote.js";
 import { OPENING_CUT, firstOpeningCut, openingCuts } from "./opening-cut.js";
@@ -128,10 +128,14 @@ export function leanFor(env: Record<string, string | undefined>, userId?: string
   return !!userId && v.split(/[\s,]+/).includes(userId);
 }
 /** The environment as one account's run and quote see it (STUDIO_CLIPS_LEAN resolved to "on" or "off"). */
-export const leanEnv = (env: Record<string, string | undefined>, userId?: string | null): Record<string, string | undefined> => ({ ...env, STUDIO_CLIPS_LEAN: leanFor(env, userId) && !leanPaused() ? "on" : "off" });
+export const leanEnv = (env: Record<string, string | undefined>, userId?: string | null): Record<string, string | undefined> => ({ ...env, STUDIO_CLIPS_LEAN: leanFor(env, userId) && !(leanPaused() && env.STUDIO_CLIPS_LEAN_PAUSE === "on") ? "on" : "off" });
 /** Lean's safety switch (Nov 15 2026: the first live lean runs all fell back to the whole video, priced lean): when 2
  *  of the last 10 lean runs fell back, lean pauses itself for an hour, for quotes and runs alike, and says so in the
- *  log and the event record. The runs themselves never fail on it: they take the whole download, priced as before. */
+ *  log and the event record. The runs themselves never fail on it: they take the whole download, priced as before.
+ *  Dec 26 2026: it only says so now (STUDIO_CLIPS_LEAN_PAUSE=on makes it pause again). The runs fall back when YouTube
+ *  refuses us, and then an hour of whole videos for everyone is the worst answer: ten times the data through the same
+ *  refused connections, long videos that do not fit the 2 GB temp folder (the 12:22 PT crash), higher quotes. At 12:49
+ *  PT it did just that, and a run that had waited 1 h 50 min was refused its whole video three times in 46 s. */
 export const LEAN_BREAKER = { window: 10, trip: 2, pause_ms: 3600_000 };
 const breaker = { recent: [] as boolean[], pausedUntil: 0, loaded: false };
 export const leanPaused = (now = Date.now()) => breaker.pausedUntil > now;
@@ -139,7 +143,7 @@ export function noteLeanOutcome(fellBack: boolean, log: (l: string) => void = (l
   breaker.recent = [...breaker.recent, fellBack].slice(-LEAN_BREAKER.window);
   if (fellBack && breaker.recent.filter(Boolean).length >= LEAN_BREAKER.trip && !leanPaused(now)) {
     breaker.pausedUntil = now + LEAN_BREAKER.pause_ms;
-    log(`[clips] lean paused for an hour: ${breaker.recent.filter(Boolean).length} of the last ${breaker.recent.length} lean runs fell back to the whole video`);
+    log(`[clips] lean in trouble: ${breaker.recent.filter(Boolean).length} of the last ${breaker.recent.length} lean runs fell back to the whole video`);
     recordEvent({ kind: "feature", name: "clips_lean_paused", props: { fell_back: breaker.recent.filter(Boolean).length, of: breaker.recent.length, until: new Date(breaker.pausedUntil).toISOString() } });
   }
 }
@@ -1598,16 +1602,23 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
   const sharp = env.STUDIO_CLIPS_LEAN_SHARP === "on" || hd;
   let soundFile: string | null = null;
   const leanStat = { bytes: 0, sound_bytes: 0, calls: 0, sound_s: 0, stretch_s: 0, wait_s: 0, fallback: false, av1: 0 };
+  // the whole video in place of what failed: one at a time on the server and only when it fits the temp folder (Dec 26 2026)
+  const wholeInstead = (seconds: number) => wholeVideoTurn(job.id, wholeVideoBytes(seconds, hd), () => fetchYouTube(seconds), { env, signal: job.signal });
   // lean: the sound could not be fetched after its tries; the run goes on the whole video (another route, its own tries)
   // rather than asking the person for the file
   let soundFailed = false;
   const soundOrWhole = async (seconds: number): Promise<string> => {
     try { return await fetchSound(); } catch (e: any) {
       if (!blockedByYouTube(e) || job.signal?.aborted) throw e;
-      soundFailed = true; leanStat.fallback = true;
       log(`[clips] lean sound of ${job.id} failed (${e.code}); the whole video instead`);
       await renew(sb, job, { message: "Fetching the video" });
-      await fetchYouTube(seconds);
+      if (!(await wholeInstead(seconds))) {
+        // too big to fetch whole: tried again later, and only the last attempt asks for the file
+        log(`[clips] the whole video of ${job.id} does not fit the temp folder now`);
+        if ((job.attempts ?? 1) < 3) throw new ClipsError("clips_sound_unavailable", "YouTube would not send this video's sound; trying again", 502, true);
+        throw e;
+      }
+      soundFailed = true; leanStat.fallback = true;
       return ytFile!;
     }
   };
@@ -1619,6 +1630,18 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
   const fetchSound = async (): Promise<string> => {
     const language = o.language && o.language !== "original" ? String(o.language) : null;
     const began = Date.now();
+    // handed over by the server before this one with its sound: nothing comes through the proxy again (its size still
+    // counts, so the run settles on the same price)
+    if (job.progress?.sound_kept && handoverOn(env)) {
+      const kept = await takeSound(sb, job.id);
+      if (kept) {
+        const f = join(dir!, "lean-sound-kept");
+        await writeFile(f, kept);
+        leanStat.sound_bytes += kept.length + LEAN.call_bytes;
+        log(`[clips] sound handed over ${JSON.stringify({ job: job.id, mb: Math.round(kept.length / 1e5) / 10 })}`);
+        return (soundFile = f);
+      }
+    }
     const once = (fresh = false) => (deps.sound ?? ((x, t, l, sig, f) => youtubeSound(x, t, { env, fetch: deps.fetch, language: l, signal: sig, fresh: f })))(o.url, join(dir!, "lean-sound"), language, job.signal, fresh);
     // (a retry asks the proxy for a fresh session: the one that failed may be a bad home connection)
     const again = (ms: number) => async (e: any) => { if (e?.code === "link_stopped" || job.signal?.aborted) throw e; await new Promise((ok) => setTimeout(ok, ms)); return once(true); };
@@ -1844,6 +1867,8 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
         src = lean && !soundFailed ? { video: "", audio: soundFile, proxy: null, width: 0, height: 0, fps: null } : { video: ytFile ?? join(dir, "youtube.mp4"), audio: null, proxy: null, width: 0, height: 0, fps: null };
       } catch (e: any) {
         if (!blockedByYouTube(e)) throw e;
+        // (refused now is often let through a little later: the person is asked for the file only on the last attempt)
+        if ((job.attempts ?? 1) < 3) throw new ClipsError("clips_youtube_refused", "YouTube refused the download; trying again", 502, true);
         // YouTube refused our servers: keep the chosen moments, charge for choosing only, ask for the file.
         const charged = Math.min(price.lite, job.credits_reserved);
         const note = `YouTube would not let our servers download this video. We picked ${p.moments.length} ${p.moments.length === 1 ? "moment" : "moments"}; upload the same video and we will cut them (choosing is already paid).`;
@@ -1873,17 +1898,19 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     // on a machine of its own, a few clips of a run side by side. Null when it could not, and the clip is cut here.
     const remote = (!deps.cut || !!deps.cutFar) && remoteCutOn(env, u);
     const farTimes: Array<[number, number]> = []; let farBack = 0;
+    // a newer server is up (studio-leases.ts): it makes the clips still to come; those being cut are finished first
+    const newer = () => { if (shouldHandOver(env)) throw new ClipsError("handed_over", "a newer server carries on", 503, true); };
     const cutFar = async (m: Moment, from: SourceInput): Promise<CutResult | null> => {
       if (!remote || remotePaused()) return null;
       const far = new RemoteClip({ env, fetch: deps.fetch, log, signal: job.signal }, sb, dir!, String(m.rank));
       try {
         const t0 = Date.now();
-        const r = await remoteGate(env).run(() => (deps.cutFar ?? cutClip)({ ...ctx, src: from, far }, m), undefined, { book: false, order: Date.parse(String((job as any).created_at ?? "")) || undefined });
+        const r = await remoteGate(env).run(async () => { newer(); return (deps.cutFar ?? cutClip)({ ...ctx, src: from, far }, m); }, undefined, { book: false, order: Date.parse(String((job as any).created_at ?? "")) || undefined });
         farTimes.push([Math.round(r.seconds * 10) / 10, Math.round((Date.now() - t0) / 100) / 10]);
         noteRemote(true); return r;
       } catch (e: any) {
         if (job.signal?.aborted) throw new ClipsError("lease_lost", "lease lost");
-        if (e instanceof ClipsError && ["lease_lost", "storage_full", "too_many_files", "clip_too_short", "clip_no_picture"].includes(e.code)) throw e;
+        if (e instanceof ClipsError && ["lease_lost", "handed_over", "storage_full", "too_many_files", "clip_too_short", "clip_no_picture"].includes(e.code)) throw e;
         farBack++; if (e?.counts !== false) noteRemote(false, log);
         log(`[clips] clip ${m.rank} of ${job.id} cut here instead of remotely: ${String(e?.message ?? e).slice(0, 200)}`);
         return null;
@@ -1953,7 +1980,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
       })();
       pr.catch(() => undefined); stretches.set(m.rank, pr); return pr;
     };
-    let rescued = false;
+    let rescued = false, wholeRefused = false;
     let whole: Promise<unknown> | null = null;
     // A stretch that fails all its tries costs only its own clip (skipped, its credits back); the whole video (a 30-min video
     // is ~200 MB through the proxy, ~25 stretches' worth) only when a second stretch fails too (the proxy is really down),
@@ -2001,7 +2028,9 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
         }
         // a long run never fetches the whole video (24 hours is ~8 GB on a 2 GB temp disk): the clip is set aside, and a
         // spare takes its place as for any single failed stretch
-        if (longRun) throw new ClipsError("clip_stretch_failed", "this clip's part of the video could not be fetched", 502, true);
+        // (nor does one whose video is too big for the folder, or that found no room in time)
+        if (!longRun && !ytFile && !wholeRefused && !(await wholeInstead(p.seconds))) { wholeRefused = true; log(`[clips] ${job.id} goes on without the whole video: no room for it in the temp folder`); }
+        if (longRun || wholeRefused) throw new ClipsError("clip_stretch_failed", "this clip's part of the video could not be fetched", 502, true);
         leanOff = true; leanStat.fallback = true;
         queue.push(...setAside.splice(0)); // the clips set aside come from the whole video too
       }
@@ -2019,6 +2048,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     let stopped = false;
     const worker = async () => {
       while (queue.length && !full && !stopped && made.length < target) {
+        newer();
         const m = queue.shift()!;
         if (!leanOff) for (const next of queue.slice(0, LEAN.ahead)) void stretchOf(next);
         try {
@@ -2026,6 +2056,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
           const n = Math.min(made.length + 1, p.moments.length);
           let waited = false;
           const r = await cutFar(m, from) ?? await hereLine(() => cutGate(env).run(async () => {
+            newer(); // (its turn at the cutter came after the newer server did)
             if (waited) await say(() => ({ message: `Cutting clip ${n} of ${p.moments.length}` }));
             // timed inside the cutter: waiting for a turn is not cutting, and must not slow the next estimates
             const t0 = Date.now();
@@ -2040,8 +2071,12 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
           madeNow.push(r.seconds);
           await say(() => ({ clip_at: new Date().toISOString(), clip_s_left: sLeft, done: made.length, total: p.moments.length, message: made.length < p.moments.length ? `Cutting clip ${made.length + 1} of ${p.moments.length}` : "Finishing", made }));
         } catch (e: any) {
+          // stopped (by the temp folder's guard, or its lease went to another attempt): the run ends here. Dec 26 2026: the
+          // stop was taken for one more failed clip, a spare took its place, and the run the guard had picked went on
+          // filling the folder until Render stopped the whole server.
+          if (job.signal?.aborted || e?.code === "link_stopped") throw e;
           if (e instanceof ClipsError && (e.code === "storage_full" || e.code === "too_many_files")) { full = e; break; }
-          if (e instanceof ClipsError && e.code === "lease_lost") throw e;
+          if (e instanceof ClipsError && (e.code === "lease_lost" || e.code === "handed_over")) throw e;
           if (e instanceof ClipsError && e.code === "clip_stretch_failed") { setAside.push(m); log(`[clips] clip ${m.rank} of ${job.id} set aside: its stretch could not be fetched`); noteProblem("clip_set_aside", "its stretch could not be fetched", { rank: m.rank }); continue; }
           // a stretch whose picture did not reach the cut: fetched again once, on a fresh proxy session, then cut again
           if (e instanceof ClipsError && e.code === "clip_no_picture" && lean && !refetched.has(m.rank) && stretches.has(m.rank)) {
@@ -2125,6 +2160,12 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     const code = e instanceof ClipsError ? e.code : e instanceof LinkError ? e.code : audioDown ? e.code : "clips_failed";
     // (a download stopped because the lease went to another attempt: that attempt carries on; this one leaves quietly)
     if (code === "lease_lost" || code === "link_stopped" || job.signal?.aborted) return "lease_lost";
+    if (code === "handed_over") {
+      // the plan and every clip made are saved; the sound goes along too, then the run is back in the queue at once
+      const sound = soundFile && !longRun ? await stat(soundFile).then(async (x) => (x.size <= 100e6 ? readFile(soundFile!) : null)).catch(() => null) : null;
+      if (sound && await keepSound(sb, job.id, sound)) await renew(sb, job, { sound_kept: true }).catch(() => undefined);
+      return (await handBack(sb, job)) ? "handed over" : "lease_lost";
+    }
     const retry = e instanceof ClipsError ? e.retry : !(e instanceof LinkError) && !audioDown;
     const last = !retry || (job.attempts ?? 1) >= 3;
     log(`[clips] ${code} ${JSON.stringify({ job: job.id, detail: String(e?.message ?? e).slice(0, 240) })}`);
@@ -2173,6 +2214,9 @@ export function startClipsLoop(sbFn: () => SupabaseClient, deps: ClipsDeps = {},
       if (active.size - longReadGate(env).queued < capacity(env).runs) {
         const room = await (deps.room ?? roomForAnother)(env);
         if (!room.ok) { if (Date.now() - lastHeld > 5 * 60_000) { lastHeld = Date.now(); log(`[clips] holding new runs: ${room.why} (${active.size} running)`); } return; }
+        // (a server just started keeps places for the runs the one before it is about to hand over)
+        const elsewhere = await heldElsewhere(sb, "clips", worker, { env });
+        if (elsewhere && active.size - longReadGate(env).queued + elsewhere >= capacity(env).runs) return;
         const r = await claimJob(sb, "clips", worker);
         if (r.error) throw r.error;
         const job = r.data as Job | null;
@@ -2188,7 +2232,7 @@ export function startClipsLoop(sbFn: () => SupabaseClient, deps: ClipsDeps = {},
         // the temp folder's guard may stop this run (and hand it back) to keep the server under Render's 2 GB cap
         trackRun(job.id, { token: job.lease_token, booked: bookingFor(job.options), stop: () => lost.abort() });
         // every cost recorded while the run works carries its job (the cost ledger: studio-costs.ts withCostRun)
-        const settled = withCostRun({ job_id: job.id, user_id: (job as any).user_id ?? null, tool: "clips" }, () => runClipsJob(sb, { ...deps, log }, job)).then((s) => log(`[clips] ${s} ${job.id}`)).catch((e) => log(`[clips] crashed ${job.id} ${e?.message ?? e}`))
+        const settled = withCostRun({ job_id: job.id, user_id: (job as any).user_id ?? null, tool: "clips" }, () => runClipsJob(sb, { ...deps, log }, job)).then((s) => { log(`[clips] ${s} ${job.id}`); if (s === "handed over") lost.abort(); /* stretches still being fetched stop */ }).catch((e) => log(`[clips] crashed ${job.id} ${e?.message ?? e}`))
           .finally(() => { clearInterval(keep); untrackRun(job.id); active.delete(job.id); busy.clips = active.size > 0; });
         runSettled(job.id, settled);
       }

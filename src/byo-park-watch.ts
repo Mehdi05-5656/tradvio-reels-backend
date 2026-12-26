@@ -1,7 +1,7 @@
 // Films written in the person's own Claude (the Clone8 connector) that are parked (Nov 29 2026,
 // migrations/2026_11_29_byo_park.sql): the chat went quiet before writing the scene, so the worker handed the film back
 // flagged instead of failing it. Every 15 minutes:
-//   - each parked film's person is emailed once (10 minutes after it was parked) and reminded once (after 3 days): the
+//   - each time a film is parked its person is emailed once (10 minutes later) and reminded once (after 3 days): the
 //     script and narrator are ready, open the chat and say "continue" (any chat with the connector works too);
 //   - a film parked for 7 days is failed and its credits go back (studio_expire_parked).
 // The film itself comes back the moment the chat calls any scene tool (src/studio-byo.ts). Off with
@@ -15,12 +15,17 @@ const APP = "https://app.clone8.io";
 
 type Parked = { id: string; user_id: string; options: any; progress: any; updated_at: string };
 
-/** What a parked film's person should get now: the first note, the reminder, or nothing. Pure. */
+/** What a parked film's person should get now: the first note, the reminder, or nothing. Pure.
+ *  Both count per wait, not per film: `nudged_at` and `reminded_at` stay on the film when its chat comes back
+ *  (studio_unpark), so one sent before this wait began does not count (Dec 26 2026: a person came back, their chat
+ *  stopped again, and the film waited with no new email). */
 export function nudgeDue(j: Parked, now: number): "first" | "reminder" | null {
   const p = j.progress ?? {}; const at = Date.parse(p.parked_at ?? j.updated_at);
   if (!Number.isFinite(at)) return null;
-  if (!p.nudged_at) return now - at >= 10 * MIN ? "first" : null;
-  if (!p.reminded_at && now - at >= 3 * DAY) return "reminder";
+  // sent during this wait; a mark that cannot be read counts as sent, so nobody is written to twice by mistake
+  const sent = (v: unknown) => !!v && !(Date.parse(String(v)) < at);
+  if (!sent(p.nudged_at)) return now - at >= 10 * MIN ? "first" : null;
+  if (!sent(p.reminded_at) && now - at >= 3 * DAY) return "reminder";
   return null;
 }
 

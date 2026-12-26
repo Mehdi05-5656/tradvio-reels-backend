@@ -524,13 +524,13 @@ export const isQuiet = (perMinute: number, candidates: number, asked: number) =>
 /** The most a run hears whole: the hybrid's hours, or the quiet chat's when that rule is on. */
 export function listenHours(env: Record<string, string | undefined> = process.env): number { return env.STUDIO_LIVE_QUIET !== "off" ? Math.max(hybridHours(env), QUIET.max_hours) : hybridHours(env); }
 /** A chat under the floor that the run need not stop for (Nov 25 2026): the stretch it would hear whole instead, or null.
- *  A part of up to listenHours() is heard whole whatever its chat; a whole stream that short only when the platform kept
- *  no chat at all for it (under a message a minute), so a stream with a thin chat still says so as before. */
-export function listenOnly(perMinute: number, messages: number, part: { from: number; to: number } | null, seconds: number, env: Record<string, string | undefined> = process.env): { from: number; to: number } | null {
+ *  A part, or a whole stream, of up to listenHours() is heard whole whatever its chat. (Until Dec 26 2026 a whole stream
+ *  with a thin chat was refused: a 4.8-hour Twitch stream at 5 messages a minute was turned away twice and told to pick
+ *  "a part of up to 6 hours", although all of it is shorter than that.) */
+export function listenOnly(perMinute: number, _messages: number, part: { from: number; to: number } | null, seconds: number, env: Record<string, string | undefined> = process.env): { from: number; to: number } | null {
   if (perMinute >= LIVE_LIMITS.min_chat_per_minute || env.STUDIO_LIVE_HYBRID === "off") return null;
   const from = part ? part.from : 0, to = part ? part.to : seconds, span = to - from;
   if (span < HYBRID.min_heard_s || span > listenHours(env) * 3600 + 60) return null;
-  if (!part && perMinute >= 1 && messages > 0) return null;
   return { from, to };
 }
 export const platformName = (p: string) => (p === "kick" ? "Kick" : "Twitch");
