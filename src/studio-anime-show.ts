@@ -336,6 +336,12 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
     try { const sb = sbFn(), F = await import("./studio-anime-from-film.js"); res.json(await F.filmForPage(sb, await F.readFilm(sb, u, { show_id: req.params.id, episode_id: req.params.episode }))); }
     catch (e) { fail(res, e, "film people"); }
   });
+  // four ways on from the film, to tap instead of a blank box (studio-anime-next.ts)
+  app.post("/api/studio/anime/shows/:id/episodes/:episode/next", async (req: any, res: any) => {
+    const u = await gate(req, res); if (!u) return;
+    try { const sb = sbFn(), F = await import("./studio-anime-from-film.js"), N = await import("./studio-anime-next.js"); res.json(await N.nextIdeas(d(), u, await F.readFilm(sb, u, { show_id: req.params.id, episode_id: req.params.episode }), req.body)); }
+    catch (e) { fail(res, e, "next ideas"); }
+  });
   // more than a show holds: the owner is emailed
   app.post("/api/studio/anime/shows/:id/more-characters", async (req: any, res: any) => {
     const u = await gate(req, res); if (!u) return;

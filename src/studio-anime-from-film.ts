@@ -74,7 +74,7 @@ export async function castFromFilm(sb: SupabaseClient, d: ShortsDeps, u: string,
     let asset_id = p.asset_id ?? null;
     if (!asset_id) try { asset_id = await (await import("./studio-assistant.js")).promoteOutput(sb, { env: d.env ?? process.env, log } as any, u, { id: f.job?.id, tool: "kage_motion", outputs: [{ key: p.key, kind: "image" }] }, name); }
       catch (e: any) { log(`[anime] a character's picture did not come along ${JSON.stringify({ film: f.ep.id, error: String(e?.message ?? e).slice(0, 160) })}`); undrawn.push({ ...p, name, how: "words" }); continue; }
-    cast.push({ id, name, describe: p.describe, asset_id, drawn: true, job_id: null, added_at: at, ...(p.fan ? { fan: p.fan, as_drawn: true } : {}), ...(p.bust ? {} : { whole: true }) } as CastMember);
+    cast.push({ id, name, describe: p.describe, asset_id, drawn: true, job_id: null, added_at: at, ...(p.fan ? { fan: p.fan, as_drawn: true } : {}), ...(p.bust ? { bust: true } : { whole: true }) } as CastMember);
   }
   return { cast, parts, undrawn };
 }
@@ -105,7 +105,7 @@ export function filmWords(ep: EpisodeRow, undrawn: FilmPerson[]): string {
   return [`THE FILM THIS SERIES GROWS FROM is already made; the person loved it and wants more of it: "${ep.title}". ${say(ep.logline, 400)}`,
     p ? `What happens in it: ${[p.setup, p.development, p.turn, p.payoff].map((x) => say(x, 300)).filter(Boolean).join(" ")}` : null,
     o.screenplay?.world ? `Its world: ${say(o.screenplay.world, 500)}` : null,
-    "The series continues that world and those people: the first beat of the arc comes AFTER the film, and never retells it.",
+    "The series continues that world and those people: the person's idea is what happens NEXT, so the arc opens on it, AFTER the film, and never retells the film.",
     undrawn.length ? `These people are in the film but have no picture yet, so put them in the cast under these names, with these looks: ${undrawn.map((x) => `${x.name}: ${say(x.describe, 260)}`).join("; ")}.` : null].filter(Boolean).join("\n");
 }
 
@@ -114,10 +114,12 @@ export async function filmForPage(sb: SupabaseClient, f: FilmFrom) {
   const sign = async (bucket: string, k?: string | null) => (k ? (await sb.storage.from(bucket).createSignedUrl(k, 7200)).data?.signedUrl ?? null : null);
   const ids = f.people.map((p) => p.member?.asset_id ?? p.asset_id).filter(Boolean) as string[];
   const rows = ids.length ? ((await sb.from("studio_assets").select("id,object_key,status").eq("user_id", f.show.user_id).in("id", ids)).data ?? []) as any[] : [];
-  const people = await Promise.all(f.people.map(async (p) => ({ id: p.id, name: p.name, describe: cut(p.describe, 160), drawn: p.how !== "words",
+  const people = await Promise.all(f.people.map(async (p) => ({ id: p.id, name: p.name, describe: cut(p.describe, 160), drawn: p.how !== "words", ...(p.bust ? { bust: true } : {}),
     picture: p.key ? await sign("studio-outputs", p.key) : await sign("studio-uploads", rows.find((r) => r.id === (p.member?.asset_id ?? p.asset_id) && r.status === "ready")?.object_key) })));
-  const preset = animeStyleOf(f.ep.outline?.look_id);
-  return { episode_id: f.ep.id, title: f.ep.title, idea: say(f.ep.logline, 600), genre: filmGenre(f.ep), look: f.ep.outline?.ref_ids?.[0] ? { kind: "clip" as const } : preset ? { kind: "preset" as const, id: preset.id, name: preset.name } : { kind: "sekai" as const }, people };
+  const preset = animeStyleOf(f.ep.outline?.look_id), ref = f.ep.outline?.ref_ids?.[0];
+  // (their clip is the show's look, as if they had picked Custom and added it; one deleted since cannot be read again)
+  const clip = ref ? (await sb.from("studio_assets").select("id,object_key,status,kind,probe").eq("user_id", f.show.user_id).eq("id", ref).maybeSingle()).data as any : null, there = !!clip?.object_key && clip.status === "ready";
+  return { episode_id: f.ep.id, title: f.ep.title, idea: say(f.ep.logline, 600), genre: filmGenre(f.ep), look: there ? { kind: "clip" as const, media: clip.kind === "video" ? "video" as const : "image" as const, url: await sign("studio-uploads", clip.object_key), poster: await sign("studio-outputs", clip.probe?.poster_key) } : preset ? { kind: "preset" as const, id: preset.id, name: preset.name } : { kind: "sekai" as const, ...(ref ? { clip_gone: true } : {}) }, people };
 }
 
 // ---------------------------------------------------------------------------------------------------

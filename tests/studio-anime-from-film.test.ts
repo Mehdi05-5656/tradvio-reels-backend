@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { animeConfig, forgetSeries, registerAnime, seriesOf } from "../src/studio-anime-show.js";
 import { FILM_CAST_MAX, forgetEpisodes, mainCast, writeEpisode } from "../src/studio-anime-episode.js";
 import { forgetMoreAsked, nameOf } from "../src/studio-anime-from-film.js";
+import { forgetNext, nextFrom, plainNext } from "../src/studio-anime-next.js";
 import { castMax, counted, forgetBibleColumn } from "../src/studio-cartoon.js";
 import { bookPose, makePose } from "../src/studio-anime-pose.js";
 import { oneoffBible } from "../src/studio-anime-oneoff.js";
@@ -61,7 +62,7 @@ test("the window is told who comes along: the cast, one let go since, one the fi
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.deepEqual(r.body.people.map((p: any) => [p.id, p.name, p.drawn, p.picture]), [["m1", "Kael", true, "https://s/studio-uploads/u1/kael.jpg"], ["gone", "Ash", true, "https://s/studio-uploads/u1/ash.jpg"],
     ["x1", "Hooded girl", true, "https://s/studio-outputs/u1/j1/who-1.jpg"], ["x2", "Old fisherman", false, null]]);
-  assert.deepEqual([r.body.idea, r.body.genre, r.body.look], ["Two rivals fight on a frozen lake until it cracks.", "shonen_action", { kind: "clip" }]); assert.equal(c.sent.length, 0, "nothing is asked or paid for");
+  assert.deepEqual([r.body.idea, r.body.genre, r.body.look.kind], ["Two rivals fight on a frozen lake until it cracks.", "shonen_action", "clip"]); assert.equal(c.sent.length, 0, "nothing is asked or paid for");
 });
 
 test("the show is made with the film's characters in it, in the film's look, and the series is written around them", async () => {
@@ -127,4 +128,32 @@ test("a whole figure is only cut out for the stage: nothing is drawn or paid for
   const r = await makePose(sb, { env: { FAL_KEY: "k" }, fetch, sleep: async () => undefined, trim: async (b) => b }, { sheetUrl: "https://s/girl.jpg", n: 0, key: "u1/poses/s/m", cutOnly: true });
   assert.deepEqual([r.key, r.cutout, [...kept.keys()]], ["u1/poses/s/m.png", true, ["u1/poses/s/m.png"]]); assert.ok(urls.some((u) => /birefnet/.test(u)) && !urls.some((u) => /nano-banana/.test(u)));
   assert.doesNotThrow(() => bookPose({ user_id: "u1", ref: "x", note: "n", cutout: true, cutOnly: true }));
+});
+
+const NEXT_KEY = "POST /api/studio/anime/shows/:id/episodes/:episode/next", P = { params: { id: ONE, episode: EP } };
+const ideasOf = (n: number, tag = "") => ({ ideas: Array.from({ length: n }, (_, i) => ({ title: `Way ${tag}${i + 1}`, idea: `Kael finds the brass lamp under the ice — and Ash Wolf wants it back before dawn ${i}.` })) });
+const claude = (v: any) => ({ model: "m", stop_reason: "end_turn", usage: {}, content: [{ type: "text", text: JSON.stringify(v) }] });
+test("what happens next is offered: four ways on from this film, asked once, four others on request, nobody left out is in them", async () => {
+  reset(); forgetNext(); const { sb } = mem(), c = call(sb, () => claude(ideasOf(5)));
+  const r = await c.go(NEXT_KEY, P); assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.ideas.length, 4); assert.ok(!r.body.plain); assert.ok(!/[—–]/.test(r.body.ideas[0].idea));
+  const said = JSON.stringify(c.sent[0].body); for (const w of ["The Lake", "Kael", "Ash", "They fall."]) assert.ok(said.includes(w), w);
+  await c.go(NEXT_KEY, P); assert.equal(c.sent.length, 1, "kept, not paid for twice");
+  await c.go(NEXT_KEY, { ...P, body: { seen: r.body.ideas.map((x: any) => x.title) } }); assert.equal(c.sent.length, 2); assert.match(JSON.stringify(c.sent[1].body), /Already offered/);
+  await c.go(NEXT_KEY, { ...P, body: { cast: [{ id: "m1" }] } }); assert.equal(c.sent.length, 3); assert.match(JSON.stringify(c.sent[2].body), /Not in the series, so in no idea: Ash, Hooded girl/);
+});
+test("no answer from the writer, a refused idea or too many asks: the plain ones stand in, with the film's own names, and the next ask tries again", async () => {
+  reset(); forgetNext(); const { sb } = mem(); let up = false; const c = call(sb, () => (up ? claude(ideasOf(4)) : new Response("x", { status: 500 })));
+  const r = await c.go(NEXT_KEY, P); assert.equal(r.status, 200); assert.equal(r.body.plain, true); assert.equal(r.body.ideas.length, 4); assert.ok(r.body.ideas.every((x: any) => /Kael|Ash/.test(x.idea) && x.idea.length <= 600));
+  up = true; assert.ok(!(await c.go(NEXT_KEY, P)).body.plain, "a failed answer is not kept");
+  assert.deepEqual(nextFrom({ ideas: [{ title: "Hot", idea: "They have sex on the frozen lake while everybody is watching them." }, { title: "", idea: "x" }] }), []);
+  assert.equal(plainNext(["Kael"], "The Lake").length, 4); assert.ok(plainNext([], "The Lake").every((x) => x.idea.length > 30));
+  for (let i = 0; i < 25; i++) await c.go(NEXT_KEY, { ...P, body: { seen: [`t${i}`] } });
+  const many = await c.go(NEXT_KEY, { ...P, body: { seen: ["z"] } }); assert.equal(many.status, 429); assert.match(many.body.detail, /Pick one/);
+});
+test("the look is never asked for: the person's clip is shown and becomes the show's look; one deleted since is said", async () => {
+  reset(); const a = mem(), r = await call(a.sb, director).go(PEOPLE, P);
+  assert.equal(r.body.look.kind, "clip"); assert.equal(r.body.look.media, "video"); assert.match(r.body.look.url, /studio-uploads\/u1\/clip\.mp4/);
+  const b = mem(); b.t.studio_assets = b.t.studio_assets.filter((x) => x.id !== CLIP); const g = await call(b.sb, director).go(PEOPLE, P);
+  assert.deepEqual(g.body.look, { kind: "sekai", clip_gone: true });
 });
