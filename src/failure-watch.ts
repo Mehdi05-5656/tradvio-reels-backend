@@ -18,6 +18,7 @@ import { ownerAlert } from "./vendor-alerts.js";
 import { recordEvent } from "./studio-events.js";
 import { THEIR_SIDE } from "./clips-watch.js";
 import type { MailDeps } from "./studio-mail.js";
+import { engineCreditAlert, engineOutOfCredit } from "./engine-credit.js";
 import { animeAlert, animeJobIds, animeTold, isAnimeRow, watchAnime } from "./anime-watch.js";
 
 type Env = Record<string, string | undefined>;
@@ -106,10 +107,13 @@ export async function failureTick(sb: SupabaseClient, deps: MailDeps & { now?: (
   const send: { r: FailureRow; who: Who; h: History }[] = [];
   // anything that stops an anime run, whoever's it is and whatever the reason, goes out on its own (owner, Dec 24 2026:
   // "for anyreason that hapens in reagrs to anime that it alerts me"), as a text to the owner and an email
-  const anime = await animeJobIds(sb, rows), ofAnime = rows.filter((r) => isAnimeRow(r, anime)), unsent = new Set<number>();
+  // (our engine account being empty first, on its own: whatever tool met it, one alert that says what to do, engine-credit.ts)
+  const unsent = new Set<number>(), broke = rows.filter(engineOutOfCredit);
+  if (!(await engineCreditAlert(sb, broke, who, { ...deps, env, log, now: () => now }))) for (const r of broke) unsent.add(r.id);
+  const anime = await animeJobIds(sb, rows), ofAnime = rows.filter((r) => !broke.includes(r) && isAnimeRow(r, anime));
   if (ofAnime.length && !(await animeAlert(sb, ofAnime, who, { ...deps, env, log, now: () => now }))) for (const r of ofAnime) unsent.add(r.id);
   for (const r of rows) {
-    if (ofAnime.includes(r)) continue;
+    if (ofAnime.includes(r) || broke.includes(r)) continue;
     const w = (r.user_id && who.get(r.user_id)) || { email: null, internal: false };
     if (!worthEmail(r, w)) continue;
     const since = new Date(now - 30 * 24 * HOUR).toISOString();
@@ -137,7 +141,7 @@ export async function failureTick(sb: SupabaseClient, deps: MailDeps & { now?: (
   if (!told.length) return { looked: rows.length, emailed: 0 };
   const up = await sb.from("studio_failures").update({ alerted_at: new Date(now).toISOString() }).in("id", told);
   if (up.error) log(`[failure-watch] could not mark ${rows.length} rows: ${up.error.message}`);
-  return { looked: rows.length, emailed: send.length + ofAnime.filter((r) => animeTold(r) && !unsent.has(r.id)).length };
+  return { looked: rows.length, emailed: send.length + [...broke, ...ofAnime.filter(animeTold)].filter((r) => !unsent.has(r.id)).length };
 }
 
 export function startFailureWatch(sbFn: () => SupabaseClient, deps: MailDeps & { now?: () => number; everyMs?: number } = {}): ReturnType<typeof setInterval> | null {

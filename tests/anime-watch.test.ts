@@ -4,6 +4,8 @@ import { SCRIPT_STUCK_MS, WATCHED, animeMessage, animeTold, filmLimitMs, isAnime
 import { failureTick } from "../src/failure-watch.js";
 import { OWNER_ID } from "../src/run-health.js";
 import { resetAlertsForTests } from "../src/vendor-alerts.js";
+import { creditMessage, engineOutOfCredit, resetEngineCreditForTests } from "../src/engine-credit.js";
+import { accountRefusal } from "../src/studio-recast.js";
 import { mendTiming, screenplayFrom, beatTimingFaults } from "../src/studio-anime-screenplay.js";
 import { askDirector } from "../src/studio-anime-director.js";
 
@@ -29,7 +31,7 @@ const web = (o: { mail?: boolean; text?: boolean } = {}) => { const mails: any[]
   return { fetchFn, mails, texts }; };
 const links = [{ user_id: OWNER_ID, channel: "telegram", chat_id: "77", status: "linked", last_used_at: "2026-11-25" }, { user_id: OWNER_ID, channel: "imessage", chat_id: "+15550002222", status: "linked", last_used_at: "2026-12-13" }];
 const quiet = () => undefined;
-const fresh = () => { resetAlertsForTests(); resetAnimeWatchForTests(); };
+const fresh = () => { resetAlertsForTests(); resetAnimeWatchForTests(); resetEngineCreditForTests(); };
 
 test("what counts as stopping someone: our side, a refusal, a limit; not a wrong field, a plan, the notice or a closed tool", () => {
   const e = (code: string, status: number) => stoppedSomeone({ code, status });
@@ -86,6 +88,39 @@ test("nothing failed, but someone is left waiting: a lost script, a paused film 
   assert.equal(await watchAnime(sb, { now: NOW + 120_000, log: quiet }), 0, "each once");
   assert.match(t.studio_failures[2].detail, /Kling kept refusing "Saitama"; we could not draw a replacement/);
   assert.ok(SCRIPT_STUCK_MS >= 8 * 60_000 && filmLimitMs(166) > 90 * 60_000 && filmLimitMs(166) < 180 * 60_000);
+});
+
+test("a film that waited for its person is not slow for the hours it waited", async () => {
+  const film = (id: string, answered: number, o: any = {}) => ({ id, tool: "kage_motion", user_id: "u1", status: "running", options: { anime_episode: { seconds: 60 } }, progress: { label: "Mixing", hold_answer: { n: 1, choice: "stop", at: ago(answered) } }, started_at: ago(881), ...o });
+  const t: any = { studio_failures: [], studio_jobs: [film("just answered", 2), film("really slow", 90), film("no date", 0, { progress: { label: "Mixing", hold_answer: { n: 1, choice: "own" } } })], studio_events: [] };
+  assert.equal(await watchAnime(db(t), { now: NOW, log: quiet }), 2); assert.deepEqual(t.studio_failures.map((x: any) => x.job_id), ["really slow", "no date"]); assert.match(t.studio_failures[0].detail, /going for 90 minutes/);
+});
+
+test("a refused character's picture and the voice limit are kept, never told; a check that did not answer still is", async () => {
+  fresh(); const r = (id: number, code: string, detail: string) => ({ id, at: ago(1), alerted_at: null, kind: "failed", tool: "anime", code, stage: "cast", user_id: "u1", job_id: null, detail, fix_status: "open" });
+  const t: any = { studio_events: [], studio_jobs: [], studio_text_links: links, studio_failures: [r(1, "shorts_reference_refused", "cast: Picture 1 shows a bloodied face"), r(2, "voices_many", "voice: a lot of voices")] }, sb = db(t), w = web(), go = (min: number) => failureTick(sb, { env, fetch: w.fetchFn, log: quiet, now: () => NOW + min * 60_000 } as any);
+  assert.deepEqual(await go(0), { looked: 2, emailed: 0 }); assert.deepEqual([w.mails.length, w.texts.length], [0, 0]); assert.equal(t.studio_failures.length, 2); assert.ok(t.studio_failures.every((x: any) => x.alerted_at), "kept on the admin page, not looked at again");
+  t.studio_failures.push(r(3, "shorts_busy", "cast: the check did not answer")); await go(2); assert.deepEqual([w.mails.length, w.texts.length], [1, 1]);
+});
+
+test("our engine account is empty: told at once by name, whatever tool met it and whatever was told before; once an hour while it lasts", async () => {
+  const LIVE = 'higgsfield /kling-video/v4.5-preview/finalize-draft 403 {"detail":"not_enough_credits"}'; // (as kept on Dec 24 2026)
+  const yes: any[] = [["anime_engine", LIVE], ["anime_picture", 'higgsfield /x/y 403 {"detail":"Forbidden"}'], ["recast_balance", accountRefusal(403, { detail: "not_enough_credits" })!.message], ["recast_balance", null], ["anime_route_error", "character: drawing host 403"]];
+  const no: any[] = [["anime_engine", "kling failed"], ["anime_engine_busy", "higgsfield /requests/403/status 502 "], ["recast_balance", "picture host balance exhausted"], ["recast_auth", accountRefusal(401)!.message], ["audio_balance", "the audio service's balance is exhausted"], ["anime_engine", null]];
+  for (const [code, detail] of yes) assert.equal(engineOutOfCredit({ code, detail }), true, `${code} ${detail}`); for (const [code, detail] of no) assert.equal(engineOutOfCredit({ code, detail }), false, `${code} ${detail}`);
+  assert.deepEqual([401, 402, 403, 404, 422, 429, 500].map((s) => accountRefusal(s)?.code ?? null), ["recast_auth", "recast_balance", "recast_balance", null, null, null, null]);
+  fresh(); const r = (id: number, detail: string, o: any = {}) => ({ id, at: ago(1), alerted_at: null, kind: "failed", tool: "kage_motion", code: "anime_engine", stage: "anime", user_id: "u1", job_id: "j1", detail, fix_status: "open", ...o });
+  const t: any = { studio_events: [], studio_customers: [], studio_text_links: links, studio_jobs: [{ id: "j1", options: { anime_episode: { title: "Night Duel" } }, status: "failed" }, { id: "j2", options: {}, status: "failed" }], studio_failures: [r(1, "kling failed")] };
+  const sb = db(t, { u1: "jo@example.com", [OWNER_ID]: "support@clone8.io" }), w = web(), go = (min: number) => failureTick(sb, { env, fetch: w.fetchFn, log: quiet, now: () => NOW + min * 60_000 } as any), n = () => [w.mails.length, w.texts.length];
+  await go(0); assert.deepEqual(n(), [1, 1]); assert.match(w.mails[0].subject, /Night Duel/);
+  // the same code within the hour, and a swap of our own: one alert, its own words
+  t.studio_failures.push(r(2, LIVE), r(3, "Higgsfield balance exhausted (403)", { tool: "swap", code: "recast_balance", stage: null, job_id: "j2", user_id: OWNER_ID })); assert.deepEqual(await go(2), { looked: 2, emailed: 2 }); assert.deepEqual(n(), [2, 2]);
+  assert.equal(w.mails[1].subject, "Higgsfield is out of credit: top up now"); assert.match(w.mails[1].text, /refused 2 runs[\s\S]*open\.higgsfield\.ai[\s\S]*kage_motion · jo@example\.com · job j1\n[\s\S]*swap/); assert.match(w.texts[1].b.content, /out of credit/); assert.doesNotMatch(w.texts[1].b.content, /jo@example/);
+  t.studio_failures.push(r(4, LIVE)); await go(10); assert.deepEqual(n(), [2, 2], "within the hour: counted"); t.studio_failures.push(r(5, LIVE)); await go(63); assert.deepEqual(n(), [3, 3]); assert.match(w.mails[2].text, /refused 2 runs[\s\S]*1 more since the last alert/);
+  assert.ok(t.studio_failures.every((x: any) => x.alerted_at));
+  // neither went out: it stays new and is tried at the next look
+  fresh(); t.studio_failures.push(r(6, LIVE)); await failureTick(sb, { env, fetch: web({ mail: false, text: false }).fetchFn, log: quiet, now: () => NOW + 200 * 60_000 } as any); assert.equal(t.studio_failures.at(-1).alerted_at, null); await go(202); assert.deepEqual(n(), [4, 4]); assert.ok(t.studio_failures.at(-1).alerted_at);
+  assert.match(creditMessage([r(1, LIVE)] as any, new Map()).sms, /refused 1 run because/);
 });
 
 // ---- scripts that put themselves right -------------------------------------------------------------

@@ -35,13 +35,23 @@ export async function answerHold(sb: SupabaseClient, u: string, jobId: string, n
   const r = await sb.rpc("studio_hold_answer", { p_job: jobId, p_user: u, p_n: n, p_choice: choice }); if (r.error) throw r.error; return r.data;
 }
 
+/** A film its person has stopped, whose filmed part is still to be finished (back in the queue, or with a worker). */
+export const stoppingOf = (j: any): boolean => ["queued", "running"].includes(j?.status) && j?.progress?.hold_answer?.choice === "stop";
+
 /** Cancel a job that has not started. A film waiting for its person has: canceling it is their "stop", so its filmed
- *  seconds are finished, given and charged, never given back in full. Every cancel in the app goes through here. */
+ *  seconds are finished, given and charged, never given back in full. Every cancel in the app goes through here.
+ *  A second cancel changes nothing (Dec 25 2026: after a stop the film is a plain queued job until a worker takes it, so a
+ *  second cancel, 2 s later, canceled the job itself, and the 22 s a customer had asked to keep were lost). */
 export async function cancelJob(sb: SupabaseClient, u: string, jobId: string): Promise<{ data: any; error: any }> {
-  const q: any = await sb.from("studio_jobs").select("id,status,progress").eq("id", jobId).eq("user_id", u).maybeSingle();
-  if (q?.error) return { data: null, error: q.error };
-  const h = holdOf(q?.data); if (h) return (await sb.rpc("studio_hold_answer", { p_job: jobId, p_user: u, p_n: Number(h.n), p_choice: "stop" })) as any;
-  return (await sb.rpc("studio_cancel", { p_user: u, p_job: jobId })) as any;
+  const read = async (): Promise<any> => sb.from("studio_jobs").select("*").eq("id", jobId).eq("user_id", u).maybeSingle();
+  const q = await read(); if (q?.error) return { data: null, error: q.error };
+  if (stoppingOf(q?.data)) return { data: q.data, error: null };
+  const h = holdOf(q?.data); if (!h) return (await sb.rpc("studio_cancel", { p_user: u, p_job: jobId })) as any;
+  const r: any = await sb.rpc("studio_hold_answer", { p_job: jobId, p_user: u, p_n: Number(h.n), p_choice: "stop" });
+  if (!r?.error || !/hold_answered/.test(String(r.error.message))) return r;
+  // answered between the read and the stop: by the same stop (two taps, two tabs, the 24 hours), it is done; by another
+  // answer, the film is carrying on and they are told so
+  const now = await read(); return !now?.error && (stoppingOf(now?.data) || now?.data?.status === "canceled") ? { data: now.data, error: null } : r;
 }
 
 const list = (l: string[]) => (l.length > 1 ? `${l.slice(0, -1).join(", ")} and ${l[l.length - 1]}` : l[0] ?? "a famous character");
