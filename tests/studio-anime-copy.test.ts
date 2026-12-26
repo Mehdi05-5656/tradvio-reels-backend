@@ -373,7 +373,7 @@ test("copy: the film's shape is the picture's, not the file's", () => {
   assert.equal(copyShape(p(1.0), "9:16"), "9:16", "a square one says nothing: the file decides"); assert.equal(copyShape(p(1.0), "16:9"), "16:9");
 });
 
-test("copy: the picture is found inside black and blurred bars, in clips and in stills", { skip: !has }, async () => {
+test("copy: the picture is found inside a clip's black and blurred bars; a still and a figure on black are taken as they are", { skip: !has }, async () => {
   const shape = async (f: string, file: "16:9" | "9:16", kind: "video" | "image" = "video") => copyShape(await pictureOf(f, kind === "video" ? 3 : null, kind), file);
   assert.equal(await shape(made("bars.mp4", WIDE, TALL_BARS), "9:16"), "16:9");
   assert.equal(await shape(made("caption.mp4", WIDE, "scale=720:-2,pad=720:1280:0:300:black,drawbox=x=160:y=200:w=400:h=50:color=white@1:t=fill"), "9:16"), "16:9", "a caption in the bar");
@@ -381,8 +381,10 @@ test("copy: the picture is found inside black and blurred bars, in clips and in 
   assert.equal(await shape(made("blur.mp4", WIDE, "split[a][b];[b]scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,boxblur=30:2[g];[a]scale=720:-2[f];[g][f]overlay=0:(H-h)/2"), "9:16"), "16:9");
   assert.equal(await shape(made("side.mp4", "testsrc2=size=720x1280:rate=24:duration=3", "scale=-2:720,pad=1280:720:(ow-iw)/2:0:black"), "16:9"), "9:16", "a tall film in a wide file");
   assert.equal(await pictureOf(made("tall.mp4", "testsrc2=size=720x1280:rate=24:duration=3", "null"), 3, "video"), null, "a tall film fills its file");
-  assert.equal(await shape(made("still.jpg", WIDE, TALL_BARS), "9:16", "image"), "16:9", "a still");
-  assert.equal(await pictureOf(made("tallstill.jpg", "testsrc2=size=720x1280:rate=24:duration=3", "null"), null, "image"), null);
+  // a character standing on plain black is not a tall film in a wide file (review, Dec 26 2026: it was read as one)
+  const FIGURE = "scale=270:720,pad=1280:720:(ow-iw)/2:0:black";
+  assert.equal(await pictureOf(made("figure.jpg", "testsrc2=size=270x720:rate=24:duration=3", FIGURE), null, "image"), null, "a still is taken as it is");
+  assert.equal(await pictureOf(made("figure.mp4", "testsrc2=size=270x720:rate=24:duration=3", FIGURE), 3, "video"), null, "narrower than any film");
 });
 
 test("copy: a read kept from before is measured once, then kept; when it cannot be, the old shape stands and it is tried again", async () => {

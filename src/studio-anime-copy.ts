@@ -49,10 +49,12 @@ export type AnimeCopyRead = { v: 1; asset_id: string; kind: "video" | "image"; s
  *  with black bars was read as tall, so its copy was filmed tall; 3 of the 8 clips read as tall till then were wide ones).
  *  A picture about as wide as it is tall says nothing: the file decides. The person can still pick the other on the page. */
 export const copyShape = (picture: CopyPicture | null, file: "16:9" | "9:16"): "16:9" | "9:16" => (!picture || (picture.ratio > 0.9 && picture.ratio < 1.1) ? file : picture.ratio > 1 ? "16:9" : "9:16");
-/** Find the picture inside the bars; null when it fills the frame. At most about 60 frames are looked at. A still counts
- *  only black bars: in one picture a soft sky and ground look like a blurred fill. */
+/** Find the picture inside a clip's bars; null when it fills the frame. At most about 60 frames are looked at. A still is
+ *  taken as it is: a character drawn on plain black looks the same as bars. So does one on black all through a clip, so what
+ *  is left must be as wide or as tall as films are. */
 export async function pictureOf(file: string, seconds: number | null, kind: "video" | "image"): Promise<CopyPicture | null> {
-  const b = await contentBox(file, { most: 0.8, ...(kind === "image" ? { still: true } : { fps: Math.min(2, Math.max(0.1, 60 / Math.max(1, Number(seconds) || 30))) }) }); if (!b || (kind === "image" && b.fill !== "bars")) return null;
+  if (kind === "image") return null;
+  const b = await contentBox(file, { most: 0.8, fps: Math.min(2, Math.max(0.1, 60 / Math.max(1, Number(seconds) || 30))) }); if (!b || b.w / b.h < 0.5 || b.w / b.h > 2.8) return null;
   const r = (v: number) => Math.round(v * 1e4) / 1e4; return { x: r(b.x / b.W), y: r(b.y / b.H), w: r(b.w / b.W), h: r(b.h / b.H), ratio: r(b.w / b.h) };
 }
 

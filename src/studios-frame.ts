@@ -23,7 +23,9 @@ const run = (args: string[], timeoutMs = 60_000) => new Promise<Buffer>((resolve
 const probe = async (file: string) => {
   const e = await new Promise<string>((resolve, reject) => {
     const p = spawn(process.env.FFPROBE_PATH || "ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", file], { stdio: ["ignore", "pipe", "pipe"] });
-    let o = ""; p.stdout.on("data", (d) => { o += d; }); p.on("close", (c) => (c === 0 ? resolve(o) : reject(new Error("ffprobe"))));
+    let o = ""; p.stdout.on("data", (d) => { o += d; });
+    const t = setTimeout(() => p.kill("SIGKILL"), 30_000); // (the file can be a link: a stalled one never ended)
+    p.on("close", (c) => { clearTimeout(t); c === 0 ? resolve(o) : reject(new Error("ffprobe")); });
   });
   const [w, h] = e.trim().split(",").map(Number); return { w, h };
 };
@@ -80,13 +82,12 @@ function bands(p: { luma: Float64Array; detail: Float64Array; dark: Float64Array
 }
 
 /** The real picture inside a framed video, or null when the picture fills the frame. `fps`: frames looked at a second (a
- *  long clip needs fewer: the sums run on the server's one thread). `still`: the file is a picture (asked for a frame rate,
- *  ffmpeg gives none of it). `most`: how much of the frame black bars may take (a cinema-wide film in a tall file: 0.77). */
-export async function contentBox(file: string, o: { fps?: number; still?: boolean; most?: number } = {}): Promise<ContentBox | null> {
+ *  long clip needs fewer: the sums run on the server's one thread). `most`: how much of the frame black bars may take (a cinema-wide film in a tall file: 0.77). */
+export async function contentBox(file: string, o: { fps?: number; most?: number } = {}): Promise<ContentBox | null> {
   const { w: W, h: H } = await probe(file);
   if (!W || !H) return null;
   const sw = 96, sh = Math.max(2, Math.round((96 * H) / W / 2) * 2);
-  const raw = await run(["-v", "error", "-nostdin", "-i", file, "-an", "-vf", `${o.still ? "" : `fps=${o.fps ?? 2},`}scale=${sw}:${sh}:flags=area,format=gray`, "-f", "rawvideo", "-"]);
+  const raw = await run(["-v", "error", "-nostdin", "-i", file, "-an", "-vf", `fps=${o.fps ?? 2},scale=${sw}:${sh}:flags=area,format=gray`, "-f", "rawvideo", "-"]);
   const frames: Uint8Array[] = [];
   for (let o = 0; o + sw * sh <= raw.length; o += sw * sh) frames.push(new Uint8Array(raw.buffer, raw.byteOffset + o, sw * sh));
   if (!frames.length) return null;
