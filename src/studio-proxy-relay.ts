@@ -64,9 +64,24 @@ export function freshProxySession(proxy: string | null | undefined): string | nu
 /** A tunnel that carries nothing either way for this long is closed (a peer that went silent; ffmpeg has its own
  *  30 s limit, this is the backstop for anything else that reads through the relay). */
 export const TUNNEL_IDLE_MS = 90_000;
-/** Relays kept listening at once: one per proxy session in use (each retry may ask for a fresh one). */
+/** Relays kept listening with nothing using them: one per proxy session in use (each retry may ask for a fresh one).
+ *  One in use is never closed, however many there are (Dec 26 2026: the oldest of six was closed whoever held it, so on a
+ *  busy day a download still waiting its turn, or whose ffmpeg had yet to connect, found "Connection refused" on our own
+ *  server; each such failure asked for one more session, which closed one more relay). A listening relay costs a socket. */
 const MAX_RELAYS = 6;
-const relays = new Map<string, { url: Promise<string>; server: http.Server }>();
+type Relay = { url: Promise<string>; server: http.Server; users: number };
+const relays = new Map<string, Relay>();
+function trimRelays(max: number) {
+  for (const [k, r] of relays) { if (relays.size <= max) return; if (r.users > 0) continue; r.server.close(); relays.delete(k); }
+}
+/** Runs `work` with the address to hand ffmpeg, its relay kept open until the work ends. */
+export async function withFfmpegProxy<T>(upstream: string | null | undefined, work: (proxy: string | null) => Promise<T>): Promise<T> {
+  const url = ffmpegProxy(upstream); // (the relay is in the map before the first await, so it is counted at once)
+  const r = upstream ? relays.get(upstream) : undefined;
+  if (r) r.users++;
+  try { return await work(await url); }
+  finally { if (r) { r.users--; trimRelays(MAX_RELAYS); } }
+}
 const stats = { tunnels: 0, refused: 0, failed: 0, idle: 0, bytes_in: 0, hosts: new Set<string>() };
 /** What the relays have carried since the server started (YouTube's bytes in, through the paid proxy). */
 export const relayStats = () => ({ tunnels: stats.tunnels, refused: stats.refused, failed: stats.failed, idle: stats.idle, bytes_in: stats.bytes_in, hosts: [...stats.hosts], relays: relays.size });
@@ -79,9 +94,10 @@ export async function ffmpegProxy(upstream: string | null | undefined, log: (l: 
   if (up.protocol === "http:") return upstream;
   if (up.protocol !== "https:") return upstream; // (socks5 and others: ffmpeg cannot use them either way; left as they were)
   const have = relays.get(upstream);
-  if (have) return have.url;
-  // the oldest relay stops taking new tunnels (the ones it carries go on to their end)
-  while (relays.size >= MAX_RELAYS) { const [k, r] = relays.entries().next().value!; r.server.close(); relays.delete(k); }
+  // (used again: the newest, so the one longest unused goes first)
+  if (have) { relays.delete(upstream); relays.set(upstream, have); return have.url; }
+  // the relay longest unused stops taking new tunnels (the ones it carries go on to their end)
+  trimRelays(MAX_RELAYS - 1);
   const server = http.createServer((_req, res) => { res.writeHead(405); res.end(); });
   server.on("connect", (req: http.IncomingMessage, client: net.Socket, head: Buffer) => {
     const target = String(req.url ?? "");
@@ -109,8 +125,9 @@ export async function ffmpegProxy(upstream: string | null | undefined, log: (l: 
     server.listen(0, "127.0.0.1", () => { const a = server.address() as net.AddressInfo; resolve(`http://127.0.0.1:${a.port}`); });
   });
   server.unref(); // (never keeps the process alive on its own)
-  relays.set(upstream, { url, server });
-  url.catch(() => { relays.delete(upstream); });
+  const mine: Relay = { url, server, users: 0 };
+  relays.set(upstream, mine);
+  url.catch(() => { if (relays.get(upstream) === mine) relays.delete(upstream); });
   return url;
 }
 /** For tests. */
