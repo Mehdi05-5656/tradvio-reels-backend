@@ -77,3 +77,28 @@ test("a stopped film says why, whose doing it was, and that the credits came bac
   assert.equal(ours.kind, "ours"); assert.match(ours.text, /on our side[\s\S]*we have been told/);
   assert.match(filmWhy({ code: "upload", credits: 100, refunded: false, named: [] }).text, /Nothing was charged/);
 });
+
+// (Dec 26 2026: a customer's 129 s clip saved picture first, sound after; its small copy ran out of time, the cut-off file
+//  was sent all the same, and the reader's "403 Blocked by Google" told them five times to try another clip)
+test("the small copy is whole or it is not sent: out of time is ours and can be tried again, a file that is no video is theirs", async () => {
+  const row = { id: ID, kind: "video", object_key: "k.mov", status: "ready", probe: {}, bytes: 20_000_000 }; let asked = 0; const said: string[] = [];
+  const d = (why: string): any => ({ env: { FAL_KEY: "k" }, log: (l: string) => said.push(l), probe: async () => 129.2, light: async (_f: string, out: string) => { await writeFile(out, Buffer.from("half a file")); throw new Error(why); }, fetch: async () => { asked++; throw new Error("asked"); } });
+  await assert.rejects(readAnimeReference(db(row).sb, d("process_aborted"), "u1", ID), (e: any) => e.code === "anime_reference_slow" && e.status === 502 && /Your clip is fine[\s\S]*nothing was charged/.test(e.message));
+  await assert.rejects(readAnimeReference(db(row).sb, d("media_process_failed"), "u1", ID), (e: any) => e.code === "anime_reference" && /Try an MP4 or MOV/.test(e.message));
+  assert.equal(asked, 0, "the reader never sees a cut-off copy"); assert.match(said[0], /small copy not made .*"asset":".*process_aborted/);
+  // turned down for real: the reader's own words are kept in the log
+  const no: any = { ...d(""), light: async (_f: string, out: string) => { await writeFile(out, Buffer.from("whole")); }, fetch: async () => new Response(JSON.stringify({ error: { message: "Blocked by Google", code: 403 } }), { status: 403 }) };
+  await assert.rejects(readAnimeReference(db(row).sb, no, "u1", ID), /the reader turned it down/); assert.match(said.at(-1)!, /reference turned down .*Blocked by Google/);
+});
+
+test("the small copy keeps picture and sound together, and a clip with no sound is fine", async () => {
+  const { lightCopy } = await import("../src/studio-anime-reference.js"), { command } = await import("../src/video-render.js"), { mkdtemp, rm } = await import("node:fs/promises"), { tmpdir } = await import("node:os"), { join } = await import("node:path");
+  const dir = await mkdtemp(join(tmpdir(), "c8-light-test-"));
+  try {
+    const src = ["-f", "lavfi", "-i", "testsrc=s=640x360:d=3:r=24"], tone = ["-f", "lavfi", "-i", "sine=d=3"], enc = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"];
+    await command("ffmpeg", ["-v", "error", "-y", ...src, ...tone, ...enc, "-c:a", "aac", join(dir, "a.mov")]); await command("ffmpeg", ["-v", "error", "-y", ...src, ...enc, join(dir, "b.mov")]);
+    const streams = async (f: string) => (await command("ffprobe", ["-v", "error", "-show_entries", "stream=codec_type,duration", "-of", "csv=p=0", f])).toString().trim().split("\n").map((l) => { const [t, s] = l.split(","); return [t, Math.round(Number(s))]; });
+    await lightCopy(join(dir, "a.mov"), join(dir, "a.mp4"), 3); assert.deepEqual(await streams(join(dir, "a.mp4")), [["video", 3], ["audio", 3]]);
+    await lightCopy(join(dir, "b.mov"), join(dir, "b.mp4"), 3); assert.deepEqual(await streams(join(dir, "b.mp4")), [["video", 3]]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

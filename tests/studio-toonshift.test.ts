@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { aloneParts, forgetToonReads, insideOf, linesOf, partOf, readToonClip, sameShot, sayExactly, screenRealPeople, TOON_USD, toonExtraUsd, toonFilmOf, toonForPage, toonPrices, toonSameSeconds, toonshiftOpen, toonWriterWords, turnsOf, viewsFrom } from "../src/studio-toonshift.js";
 import { quoteAnimeEpisode } from "../src/studio-anime-order.js";
-import { screenplayAsk, screenplayNames } from "../src/studio-anime-screenplay.js";
+import { screenplayAsk, screenplayNames, screenplayNameFaults } from "../src/studio-anime-screenplay.js";
 import { forgetBibleColumn } from "../src/studio-cartoon.js";
 import { screenplayCredits } from "../src/studio-anime.js";
 import { PLANS } from "../src/studio.js";
@@ -70,6 +70,14 @@ test("the clip staged again says exactly the clip's lines, in order, by who says
 test("someone named after what they wear can be described by it; a real name still never reaches the engine", () => {
   const c = { id: "m1", describe: "A man in a pale blue knit cap and a checked shirt", person: true, role: "the one in the blue beanie" };
   assert.deepEqual(screenplayNames([{ ...c, name: "Blue beanie" }]).written, []); assert.ok(screenplayNames([{ ...c, name: "Mehdi" }]).written.includes("Mehdi")); assert.ok(screenplayNames([{ ...c, name: "Blue beanie", person: false }]).written.length, "someone invented is unchanged");
+});
+
+// (Dec 26 2026: a character called "The Blond Warrior": three films thrown away because their hair was called blond)
+test("a character named after their looks can have those looks; the famous name behind them is still caught", () => {
+  const cast: any = [{ id: "m1", name: "The Blond Warrior", fan: "Naruto Uzumaki", describe: "golden-blond hair", canon: { source: "Naruto Uzumaki (naruto.fandom.com)", moves: [{ name: "Rasengan" }] } }], names = screenplayNames(cast);
+  const sp = (what: string): any => ({ premise: "The blond fighter meets the dark-haired swordsman.", world: "a canyon", cast: [{ id: "m1", label: "the golden-blond fighter", look: "spiky blond hair" }], beats: [{ camera: "low", what, sound: "wind" }] });
+  assert.deepEqual(screenplayNameFaults(sp("the blond fighter leaps, freckled and fanged"), names), []);
+  for (const bad of ["then Naruto leaps", "naruto leaps", "he throws a rasengan", "the Blond Warrior leaps", "Uzumaki falls"]) assert.equal(screenplayNameFaults(sp(bad), names).length, 1, bad);
 });
 
 test("whole clip in anime: a film like the others, with the clip's lines, its length and its own recording; everyone who talks is in it", async () => {
