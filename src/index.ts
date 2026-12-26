@@ -55,6 +55,7 @@ import { startCharacterLoop } from "./studio-characters.js";
 import { startInstrumentLoop, instrumentLoopSettings } from "./studio-instruments.js";
 import { startClipsLoop } from "./studio-clips.js";
 import { startTmpGuard } from "./studio-tmp-guard.js";
+import { startProcessWatch } from "./process-watch.js";
 import { startCaptionsLoop } from "./studio-caption-video.js";
 import { startStuntsLoop } from "./studio-stunts.js";
 import { startSplitLoop } from "./studio-splitscreen-job.js";
@@ -223,6 +224,7 @@ async function main() {
   { const l = instrumentLoopSettings(process.env); startInstrumentLoop(getSb, {}, l.tickMs, l.parallel); } // Studio instruments (every other platform model); off until STUDIO_INSTRUMENTS_ENABLED=true
   startClipsLoop(getSb, { plans: PLANS });
   startTmpGuard(getSb); // Render evicts the whole server past 2 GB of temp files (studio-tmp-guard.ts)
+  startProcessWatch(); // which programs use the CPU and whether their run is still going; only looks (process-watch.ts)
   startPostCaptionsLoop(getSb); // batches of post captions (their own job lane)
   startCaptionsLoop(getSb); // captions burned into videos; one at a time, never while clips are cutting
   startKageLoop(getSb); // Kage remixes (Claude plans, the platform renders every shot at once); off until STUDIO_KAGE_ENABLED=true

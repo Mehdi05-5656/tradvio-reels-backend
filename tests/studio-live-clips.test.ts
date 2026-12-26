@@ -243,8 +243,8 @@ test("a run: chat read, candidates heard and checked, the kept moment cut and ch
   const out10 = await runStreamClipsJob(fakeSb().sb, { ...deps, chat: async () => two2, hear: async () => { if (fails++ === 0) throw new Error("audio service 400: File is corrupted"); const w = words(30); return { words: w, events: [], lines: linesFromWords(w), excess: null, language: "en" }; },
     verify: async (i: any) => graded("Heard one")(i), cut: async (ctx: any, m: any) => { cut10.push(m); return { asset_id: "a10", bytes: 1, seconds: m.end - m.start }; } }, { ...job, options: { ...job.options, count: 1 }, credits_reserved: 40, progress: {} });
   assert.equal(out10, "done"); assert.equal(cut10.length, 1, "an unheard window does not use up the budget");
-  // a quiet chat is refused before anything is heard
-  const out3 = await runStreamClipsJob(fakeSb().sb, { ...deps, chat: async () => msgs.filter((x) => x.t % 10 === 0).slice(0, 100) }, { ...job, progress: {} });
+  // with the hearing switched off, a quiet chat is refused before anything is heard (switched on: live-quiet-chat.test.ts)
+  const out3 = await runStreamClipsJob(fakeSb().sb, { ...deps, env: { ...(deps as any).env, STUDIO_LIVE_HYBRID: "off" }, hear: async () => { throw new Error("must not hear"); }, chat: async () => msgs.filter((x) => x.t % 10 === 0).slice(0, 100) }, { ...job, progress: {} });
   assert.equal(out3, "chat_too_quiet");
 });
 

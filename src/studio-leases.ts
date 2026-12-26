@@ -24,6 +24,8 @@ export const isSuperseded = () => superseded;
 export function beginStopping() { stopping = true; }
 /** For tests. */
 export function resetLeases() { stopping = false; superseded = false; held.clear(); }
+/** For tests. */
+export function markSuperseded() { superseded = true; }
 export const heldJobs = () => [...held.values()];
 
 /** studio_claim for one tool, unless the server is stopping; the job is remembered until the server stops. The answer
@@ -100,7 +102,18 @@ export function newerServer(mark: ServerMark | null, boot: string, at: number): 
   return !!mark && mark.boot !== boot && Number(mark.at) > at;
 }
 
-export function watchSuccessor(sbFn: () => SupabaseClient | any, o: { env?: Record<string, string | undefined>; log?: (l: string) => void; boot?: string; at?: number } = {}): (() => void) | null {
+/** The note naming the newest server. With the hand-over on it is read through a link made for each read, which the
+ *  storage cache has not seen; if that fails, the plain way. */
+async function readMark(bucket: any, env: Record<string, string | undefined>, f: typeof fetch = fetch): Promise<ServerMark | null> {
+  if (handoverOn(env)) try {
+    const l = await bucket.createSignedUrl(SERVER_MARK.key, 60);
+    if (l?.data?.signedUrl) { const r = await f(l.data.signedUrl, { cache: "no-store", signal: AbortSignal.timeout(4_000) }); if (r.ok) return JSON.parse(await r.text()) as ServerMark; }
+  } catch { /* the plain way below */ }
+  const d = await bucket.download(SERVER_MARK.key);
+  return d?.error || !d?.data ? null : JSON.parse(await d.data.text()) as ServerMark;
+}
+
+export function watchSuccessor(sbFn: () => SupabaseClient | any, o: { env?: Record<string, string | undefined>; log?: (l: string) => void; boot?: string; at?: number; fetch?: typeof fetch } = {}): (() => void) | null {
   const env = o.env ?? process.env, log = o.log ?? ((l: string) => console.log(l));
   if (!env.RENDER_INSTANCE_ID || env.STUDIO_SUCCESSOR_WATCH === "off") return null;
   const boot = o.boot ?? `${env.RENDER_INSTANCE_ID}:${Date.now().toString(36)}`, at = o.at ?? Date.now();
@@ -115,9 +128,8 @@ export function watchSuccessor(sbFn: () => SupabaseClient | any, o: { env?: Reco
   const watch = setInterval(async () => {
     if (stopping || superseded) return;
     try {
-      const d = await bucket().download(SERVER_MARK.key);
-      if (d?.error || !d?.data) return;
-      const mark = JSON.parse(await d.data.text()) as ServerMark;
+      const mark = await readMark(bucket(), env, o.fetch);
+      if (!mark) return;
       if (newerServer(mark, boot, at)) {
         superseded = true;
         log(`[handover] a newer server (${mark.instance}, ${String(mark.commit ?? "").slice(0, 7)}) is up: this one takes no more jobs; holding ${held.size} until the stop signal hands them back`);
@@ -126,4 +138,60 @@ export function watchSuccessor(sbFn: () => SupabaseClient | any, o: { env?: Reco
   }, SERVER_MARK.every_ms);
   (announce as any).unref?.(); (watch as any).unref?.();
   return () => { clearTimeout(announce); clearInterval(watch); };
+}
+
+// ---------------------------------------------------------------------------------------------------
+// A deploy costs a run about a minute, whatever is running (Dec 26 2026)
+// ---------------------------------------------------------------------------------------------------
+// Deploys waited hours for a moment with no runs, because one in the middle of the day hurt: on Dec 25 2026 five Clips
+// runs handed back at 20:31:07 UTC were taken again only 14 to 20 minutes later. The new server had filled all its
+// places with queued runs in the minute before the old one let go. Now (STUDIO_HANDOVER=off goes back to before):
+//   - an old server that sees a newer one hands each Clips run back as soon as its current clip is stored
+//     (studio-clips.ts), instead of cutting on until the stop signal breaks off a clip half made;
+//   - for its first minutes a new server counts the runs the old one still holds as its own, so each run handed back
+//     finds a place free, and is first in line (the queue goes by age);
+//   - the sound already fetched goes with the run (keepSound), so it is not fetched and paid for again;
+//   - the "newer server" note is read past the storage cache (it was seen 9 to 42 s late).
+export const handoverOn = (env: Record<string, string | undefined> = process.env) => env.STUDIO_HANDOVER !== "off";
+/** Time for a long run to hand itself back: a newer server is up, or this one has been told to stop. */
+export const shouldHandOver = (env: Record<string, string | undefined> = process.env) => handoverOn(env) && (superseded || stopping);
+
+/** Gives one job back to the queue now, its attempt not counted. False: it was no longer ours, or the call failed (it
+ *  then stays held, and the stop signal or the lease deals with it). */
+export async function handBack(sb: SupabaseClient | any, job: { id: string; lease_token: string }, reason = "handed to the newer server"): Promise<boolean> {
+  try {
+    const r = await sb.rpc("studio_release", { p_job: job.id, p_token: job.lease_token, p_reason: reason });
+    if (r.error) return false;
+    held.delete(job.id);
+    return r.data === true;
+  } catch { return false; }
+}
+
+/** How long after its start a new server keeps places for the old one's runs. Render stops the old server about 2
+ *  minutes after the new one starts (121 s on every deploy measured Dec 24-26 2026). After a crash there is no old server, only
+ *  its locked jobs; this is then the longest that places stay empty. */
+export const HANDOVER_WINDOW_S = 180;
+/** Jobs of one tool another server is still working on, while this server is new; 0 later, when off, or if it cannot be read. */
+export async function heldElsewhere(sb: SupabaseClient | any, tool: string, worker: string, o: { env?: Record<string, string | undefined>; upSeconds?: number } = {}): Promise<number> {
+  if (!handoverOn(o.env ?? process.env) || (o.upSeconds ?? process.uptime()) > HANDOVER_WINDOW_S) return 0;
+  try {
+    const r = await sb.from("studio_jobs").select("id", { count: "exact", head: true }).eq("tool", tool).eq("status", "running").neq("worker", worker).gt("lease_until", new Date().toISOString());
+    return r.error ? 0 : Number(r.count) || 0;
+  } catch { return 0; }
+}
+
+const soundKey = (jobId: string) => `ops/handover/${jobId}.sound`;
+/** The fetched sound of a run being handed over, kept for the server that takes it. */
+export async function keepSound(sb: SupabaseClient | any, jobId: string, body: Buffer): Promise<boolean> {
+  try { const r = await sb.storage.from("studio-outputs").upload(soundKey(jobId), body, { contentType: "video/mp4", upsert: true }); return !r.error; } catch { return false; }
+}
+/** That sound, once: it is removed as it is read. Null when there is none (the run fetches it, as before). */
+export async function takeSound(sb: SupabaseClient | any, jobId: string): Promise<Buffer | null> {
+  try {
+    const b = sb.storage.from("studio-outputs"), r = await b.download(soundKey(jobId));
+    if (r.error || !r.data) return null;
+    const body = Buffer.from(await r.data.arrayBuffer());
+    await Promise.resolve(b.remove([soundKey(jobId)])).catch(() => undefined);
+    return body.length ? body : null;
+  } catch { return null; }
 }

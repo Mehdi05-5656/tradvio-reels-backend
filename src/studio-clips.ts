@@ -36,7 +36,7 @@ import { hearWords, scribeDown } from "./studio-stt.js";
 import { dav1dReady, youtubeAudio, youtubeDownload, youtubeId, youtubeInfo, youtubeSound, youtubeStretch, LinkError } from "./studio-youtube.js";
 import { noteScrapeCreators } from "./vendor-alerts.js";
 import { checkUpload } from "./studio-limits.js";
-import { claimJob } from "./studio-leases.js";
+import { claimJob, handBack, handoverOn, heldElsewhere, keepSound, shouldHandOver, takeSound } from "./studio-leases.js";
 import { bookingFor, noteRunDir, runSettled, trackRun, untrackRun } from "./studio-tmp-guard.js";
 import { LONG, LongError, longClipsOn, isLongRun, longSound, longClipSound, dropLongSound, sweepLongSound, longCaptions, longLoudness, longTranscribe, sampleCands, wordsFromSegments, regionsFrom, hearRegions, keptRegionSound, type Cand, type Piece, type LongCtx } from "./studio-clips-long.js";
 import { OPENING_CUT, firstOpeningCut, openingCuts } from "./opening-cut.js";
@@ -1584,6 +1584,18 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
   const fetchSound = async (): Promise<string> => {
     const language = o.language && o.language !== "original" ? String(o.language) : null;
     const began = Date.now();
+    // handed over by the server before this one with its sound: nothing comes through the proxy again (its size still
+    // counts, so the run settles on the same price)
+    if (job.progress?.sound_kept && handoverOn(env)) {
+      const kept = await takeSound(sb, job.id);
+      if (kept) {
+        const f = join(dir!, "lean-sound-kept");
+        await writeFile(f, kept);
+        leanStat.sound_bytes += kept.length + LEAN.call_bytes;
+        log(`[clips] sound handed over ${JSON.stringify({ job: job.id, mb: Math.round(kept.length / 1e5) / 10 })}`);
+        return (soundFile = f);
+      }
+    }
     const once = (fresh = false) => (deps.sound ?? ((x, t, l, sig, f) => youtubeSound(x, t, { env, fetch: deps.fetch, language: l, signal: sig, fresh: f })))(o.url, join(dir!, "lean-sound"), language, job.signal, fresh);
     // (a retry asks the proxy for a fresh session: the one that failed may be a bad home connection)
     const again = (ms: number) => async (e: any) => { if (e?.code === "link_stopped" || job.signal?.aborted) throw e; await new Promise((ok) => setTimeout(ok, ms)); return once(true); };
@@ -1956,7 +1968,10 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     const madeNow: number[] = [];
     const clipTimes: Array<[number, number]> = [];
     const worker = async () => {
+      // a newer server is up (studio-leases.ts): it makes the clips still to come; the one being cut is finished first
+      const newer = () => { if (shouldHandOver(env)) throw new ClipsError("handed_over", "a newer server carries on", 503, true); };
       while (queue.length && !full && made.length < target) {
+        newer();
         const m = queue.shift()!;
         if (!leanOff) for (const next of queue.slice(0, LEAN.ahead)) void stretchOf(next);
         try {
@@ -1964,6 +1979,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
           const n = Math.min(made.length + 1, p.moments.length);
           let waited = false;
           const r = await cutGate(env).run(async () => {
+            newer(); // (its turn at the cutter came after the newer server did)
             if (waited) await renew(sb, job, { message: `Cutting clip ${n} of ${p.moments.length}` });
             // timed inside the cutter: waiting for a turn is not cutting, and must not slow the next estimates
             const t0 = Date.now();
@@ -1979,7 +1995,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
           await renew(sb, job, { clip_at: new Date().toISOString(), clip_s_left: sLeft, done: made.length, total: p.moments.length, message: made.length < p.moments.length ? `Cutting clip ${made.length + 1} of ${p.moments.length}` : "Finishing", made });
         } catch (e: any) {
           if (e instanceof ClipsError && (e.code === "storage_full" || e.code === "too_many_files")) { full = e; break; }
-          if (e instanceof ClipsError && e.code === "lease_lost") throw e;
+          if (e instanceof ClipsError && (e.code === "lease_lost" || e.code === "handed_over")) throw e;
           if (e instanceof ClipsError && e.code === "clip_stretch_failed") { setAside.push(m); log(`[clips] clip ${m.rank} of ${job.id} set aside: its stretch could not be fetched`); noteProblem("clip_set_aside", "its stretch could not be fetched", { rank: m.rank }); continue; }
           // a stretch whose picture did not reach the cut: fetched again once, on a fresh proxy session, then cut again
           if (e instanceof ClipsError && e.code === "clip_no_picture" && lean && !refetched.has(m.rank) && stretches.has(m.rank)) {
@@ -2055,6 +2071,12 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     const code = e instanceof ClipsError ? e.code : e instanceof LinkError ? e.code : audioDown ? e.code : "clips_failed";
     // (a download stopped because the lease went to another attempt: that attempt carries on; this one leaves quietly)
     if (code === "lease_lost" || code === "link_stopped" || job.signal?.aborted) return "lease_lost";
+    if (code === "handed_over") {
+      // the plan and every clip made are saved; the sound goes along too, then the run is back in the queue at once
+      const sound = soundFile && !longRun ? await stat(soundFile).then(async (x) => (x.size <= 100e6 ? readFile(soundFile!) : null)).catch(() => null) : null;
+      if (sound && await keepSound(sb, job.id, sound)) await renew(sb, job, { sound_kept: true }).catch(() => undefined);
+      return (await handBack(sb, job)) ? "handed over" : "lease_lost";
+    }
     const retry = e instanceof ClipsError ? e.retry : !(e instanceof LinkError) && !audioDown;
     const last = !retry || (job.attempts ?? 1) >= 3;
     log(`[clips] ${code} ${JSON.stringify({ job: job.id, detail: String(e?.message ?? e).slice(0, 240) })}`);
@@ -2103,6 +2125,9 @@ export function startClipsLoop(sbFn: () => SupabaseClient, deps: ClipsDeps = {},
       if (active.size - longReadGate(env).queued < capacity(env).runs) {
         const room = await (deps.room ?? roomForAnother)(env);
         if (!room.ok) { if (Date.now() - lastHeld > 5 * 60_000) { lastHeld = Date.now(); log(`[clips] holding new runs: ${room.why} (${active.size} running)`); } return; }
+        // (a server just started keeps places for the runs the one before it is about to hand over)
+        const elsewhere = await heldElsewhere(sb, "clips", worker, { env });
+        if (elsewhere && active.size - longReadGate(env).queued + elsewhere >= capacity(env).runs) return;
         const r = await claimJob(sb, "clips", worker);
         if (r.error) throw r.error;
         const job = r.data as Job | null;
@@ -2118,7 +2143,7 @@ export function startClipsLoop(sbFn: () => SupabaseClient, deps: ClipsDeps = {},
         // the temp folder's guard may stop this run (and hand it back) to keep the server under Render's 2 GB cap
         trackRun(job.id, { token: job.lease_token, booked: bookingFor(job.options), stop: () => lost.abort() });
         // every cost recorded while the run works carries its job (the cost ledger: studio-costs.ts withCostRun)
-        const settled = withCostRun({ job_id: job.id, user_id: (job as any).user_id ?? null, tool: "clips" }, () => runClipsJob(sb, { ...deps, log }, job)).then((s) => log(`[clips] ${s} ${job.id}`)).catch((e) => log(`[clips] crashed ${job.id} ${e?.message ?? e}`))
+        const settled = withCostRun({ job_id: job.id, user_id: (job as any).user_id ?? null, tool: "clips" }, () => runClipsJob(sb, { ...deps, log }, job)).then((s) => { log(`[clips] ${s} ${job.id}`); if (s === "handed over") lost.abort(); /* stretches still being fetched stop */ }).catch((e) => log(`[clips] crashed ${job.id} ${e?.message ?? e}`))
           .finally(() => { clearInterval(keep); untrackRun(job.id); active.delete(job.id); busy.clips = active.size > 0; });
         runSettled(job.id, settled);
       }
