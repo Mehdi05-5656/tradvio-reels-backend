@@ -78,10 +78,10 @@ const lastProgress = (sb: any) => sb.calls.filter((c: any) => c.fn === "studio_r
 
 test("a deploy during a run: the clip being cut is finished, the new server makes only the rest, nothing is fetched, heard or chosen twice, the price is the same", async () => {
   resetLeases();
-  const whole = world({ STUDIO_HANDOVER: "on" });
+  const whole = world({});
   assert.equal(await runClipsJob(whole.sb, whole.deps, JOB(RUN) as any), "done");
   // the old server: the newer one shows up while clip 1 is being cut
-  const old = world({ STUDIO_HANDOVER: "on" });
+  const old = world({});
   old.sb.rpc = ((f) => async (fn: string, a: any) => (fn === "studio_release" ? (old.sb.calls.push({ fn, args: a }), { data: true, error: null }) : f(fn, a)))(old.sb.rpc);
   old.cutting(() => markSuperseded());
   assert.equal(await runClipsJob(old.sb, old.deps, JOB(RUN) as any), "handed over");
@@ -93,7 +93,7 @@ test("a deploy during a run: the clip being cut is finished, the new server make
   assert.deepEqual([p.made.map((m: any) => m.rank), p.sound_kept], [[1], true]);
   // the new server
   resetLeases();
-  const now = world({ STUDIO_HANDOVER: "on" }, old.sb);
+  const now = world({}, old.sb);
   assert.equal(await runClipsJob(now.sb, now.deps, JOB(RUN, { progress: p, lease_token: "tok2" }) as any), "done");
   assert.deepEqual([now.seen.cut, now.seen.sound, now.seen.heard, now.seen.chose], [[2], 0, 0, 0]);
   assert.deepEqual(now.seen.audio, ["opus sound"], "cut over the very sound that was handed over");
@@ -103,24 +103,24 @@ test("a deploy during a run: the clip being cut is finished, the new server make
 
 test("the sound did not make it: it is fetched again, as before", async () => {
   resetLeases();
-  const a = world({ STUDIO_HANDOVER: "on" });
+  const a = world({});
   a.cutting(() => markSuperseded());
   await runClipsJob(a.sb, a.deps, JOB(RUN) as any);
   const p = lastProgress(a.sb); resetLeases();
   for (const k of [...a.sb.files.keys()]) if (k.includes("ops/handover")) a.sb.files.delete(k);
-  const b = world({ STUDIO_HANDOVER: "on" }, a.sb);
+  const b = world({}, a.sb);
   assert.equal(await runClipsJob(b.sb, b.deps, JOB(RUN, { progress: p }) as any), "done");
   assert.deepEqual([b.seen.sound, b.seen.cut], [1, [2]]);
 });
 
 test("switched off, a newer server changes nothing for a run under way", async () => {
   resetLeases();
-  const w = world({});
+  const w = world({ STUDIO_HANDOVER: "off" });
   w.cutting(() => markSuperseded());
   assert.equal(await runClipsJob(w.sb, w.deps, JOB(RUN) as any), "done");
   assert.deepEqual(w.seen.cut, [1, 2]);
   assert.ok(!w.sb.calls.some((c: any) => c.fn === "studio_release") && ![...w.sb.files.keys()].some((k) => String(k).includes("handover")));
-  assert.equal(shouldHandOver({}), false);
+  assert.equal(shouldHandOver({ STUDIO_HANDOVER: "off" }), false);
   resetLeases();
 });
 
@@ -131,11 +131,11 @@ function countSb(answer: () => any) {
   return { asked, claims: () => claims, from: () => q, rpc: async (fn: string) => { if (fn === "studio_claim") claims++; return { data: null, error: null }; }, storage: { from: () => ({ list: async () => ({ data: [], error: null }) }) } } as any;
 }
 test("places kept for the old server's runs: only while new, only when on, and never a reason to stop working", async () => {
-  const on = { STUDIO_HANDOVER: "on" }, sb = countSb(() => ({ count: 4, error: null }));
+  const on = {}, sb = countSb(() => ({ count: 4, error: null }));
   assert.equal(await heldElsewhere(sb, "clips", "me", { env: on, upSeconds: 30 }), 4);
   assert.ok(sb.asked.some((a: any) => a[0] === "neq" && a[1] === "worker" && a[2] === "me") && sb.asked.some((a: any) => a[0] === "gt" && a[1] === "lease_until"), "others' live runs only");
   assert.equal(await heldElsewhere(sb, "clips", "me", { env: on, upSeconds: HANDOVER_WINDOW_S + 1 }), 0);
-  assert.equal(await heldElsewhere(sb, "clips", "me", { env: {}, upSeconds: 30 }), 0);
+  assert.equal(await heldElsewhere(sb, "clips", "me", { env: { STUDIO_HANDOVER: "off" }, upSeconds: 30 }), 0);
   assert.equal(await heldElsewhere(countSb(() => ({ error: { message: "x" } })), "clips", "me", { env: on, upSeconds: 30 }), 0);
 });
 
@@ -144,11 +144,11 @@ test("the loop: no queued run takes a place the old server's runs will need; the
   let others = 2;
   const loop = (env: any, sb: any) => { const h = startClipsLoop(() => sb, { env: { ...ENV, STUDIO_CLIPS_MAX_RUNS: "2", ...env }, log: () => {}, room: async () => ({ ok: true }) } as any, 15)!; t.after(() => clearInterval(h)); return h; };
   const wait = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
-  const a = countSb(() => ({ count: others, error: null })), h = loop({ STUDIO_HANDOVER: "on" }, a);
+  const a = countSb(() => ({ count: others, error: null })), h = loop({}, a);
   await wait(120); assert.equal(a.claims(), 0, "full: both places are kept");
   others = 1; await wait(120); assert.ok(a.claims() > 0, "one handed over: it can be taken");
   clearInterval(h);
-  const b = countSb(() => ({ count: 2, error: null })), h2 = loop({}, b);
+  const b = countSb(() => ({ count: 2, error: null })), h2 = loop({ STUDIO_HANDOVER: "off" }, b);
   await wait(120); assert.ok(b.claims() > 0, "off: as before"); clearInterval(h2);
 });
 
@@ -157,7 +157,7 @@ test("the note naming the newest server is read through a fresh link, or the pla
     resetLeases();
     const mark = JSON.stringify({ boot: "new", at: 2000, commit: null, instance: "new" }); let plain = 0;
     const sb: any = { storage: { from: () => ({ createSignedUrl: async () => ({ data: { signedUrl: "https://signed/x" } }), download: async () => { plain++; return { data: new Blob([mark]), error: null }; } }) } };
-    const stop = watchSuccessor(() => sb, { env: { RENDER_INSTANCE_ID: "old", STUDIO_HANDOVER: "on" }, log: () => {}, boot: "old", at: 1000, fetch: async () => fetchIt(mark) })!;
+    const stop = watchSuccessor(() => sb, { env: { RENDER_INSTANCE_ID: "old" }, log: () => {}, boot: "old", at: 1000, fetch: async () => fetchIt(mark) })!;
     await new Promise((ok) => setTimeout(ok, SERVER_MARK.every_ms + 300)); stop();
     const r = [isSuperseded(), plain]; resetLeases(); return r;
   };

@@ -145,15 +145,14 @@ export function watchSuccessor(sbFn: () => SupabaseClient | any, o: { env?: Reco
 // ---------------------------------------------------------------------------------------------------
 // Deploys waited hours for a moment with no runs, because one in the middle of the day hurt: on Dec 25 2026 five Clips
 // runs handed back at 20:31:07 UTC were taken again only 14 to 20 minutes later. The new server had filled all its
-// places with queued runs in the minute before the old one let go. With STUDIO_HANDOVER=on:
+// places with queued runs in the minute before the old one let go. Now (STUDIO_HANDOVER=off goes back to before):
 //   - an old server that sees a newer one hands each Clips run back as soon as its current clip is stored
 //     (studio-clips.ts), instead of cutting on until the stop signal breaks off a clip half made;
 //   - for its first minutes a new server counts the runs the old one still holds as its own, so each run handed back
 //     finds a place free, and is first in line (the queue goes by age);
 //   - the sound already fetched goes with the run (keepSound), so it is not fetched and paid for again;
 //   - the "newer server" note is read past the storage cache (it was seen 9 to 42 s late).
-// Off or unset: exactly as before.
-export const handoverOn = (env: Record<string, string | undefined> = process.env) => env.STUDIO_HANDOVER === "on";
+export const handoverOn = (env: Record<string, string | undefined> = process.env) => env.STUDIO_HANDOVER !== "off";
 /** Time for a long run to hand itself back: a newer server is up, or this one has been told to stop. */
 export const shouldHandOver = (env: Record<string, string | undefined> = process.env) => handoverOn(env) && (superseded || stopping);
 
