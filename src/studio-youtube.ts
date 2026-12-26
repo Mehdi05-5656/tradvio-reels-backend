@@ -8,7 +8,7 @@ import { ytdlpTemps } from "./ytdlp-temps.js";
 import { access, chmod, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { arch, platform, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { ffmpegProxy, freshProxySession } from "./studio-proxy-relay.js";
+import { freshProxySession, withFfmpegProxy } from "./studio-proxy-relay.js";
 import { niceFor } from "./studio-capacity.js";
 
 /** yt-dlp (and the ffmpeg it starts) below the cutter on Linux (niceFor: 15 outside the cutter): downloads and sound
@@ -189,17 +189,66 @@ export function pinYoutubeProxy(env: Record<string, string | undefined>, proxy: 
   if (!pinned || pinned.proxy !== proxy) console.log("[youtube] the proxy session was replaced (a fresh one worked after a failure)");
   pinned = { base, proxy };
 }
+/** Home connections that work, remembered (Dec 26 2026). YouTube's "Sign in to confirm you're not a bot" goes with the
+ *  connection, not the video: of 14 fresh sessions tried that day with five customers' videos, 6 were refused and 8
+ *  let through, each the same way both times, while every one of the videos opened from an ordinary home line. Until
+ *  then one session was used for everything and every retry drew a new one blind (about 4 in 10 refused), forgetting
+ *  the ones that had worked: with ~100 stretches an hour some lost every draw (17 given up on that day, 15 the day
+ *  before). Now up to STUDIO_YT_SESSIONS (default 6) sessions share the work; those that have worked are taken first,
+ *  retries too; a refused one is dropped and another tried at once (REFUSED_TRIES), before the slower retries of the
+ *  callers. The proxy bills by the gigabyte: more sessions cost nothing. STUDIO_YT_SESSIONS=1 goes back to the old way. */
+type Session = { base: string; proxy: string; busy: number; last: number; worked: boolean; strikes: number };
+const pool: Session[] = [];
+let turns = 0;
+export const REFUSED_TRIES = 4;
+export const youtubeSessions = (env: Record<string, string | undefined>) => { const n = Math.floor(Number(env.STUDIO_YT_SESSIONS)); return n >= 1 && n <= 40 ? n : 6; };
+/** Runs one download on a session, moving to another at once when YouTube refuses it. */
+export async function withYoutubeSession<T>(env: Record<string, string | undefined>, fresh: boolean, work: (proxy: string | null) => Promise<T>): Promise<T> {
+  const base = env.STUDIO_YT_PROXY || null, size = youtubeSessions(env);
+  // (no proxy, one session, or a login with none to change: as before)
+  if (!base || size === 1 || freshProxySession(base) === base) {
+    const c = youtubeProxy(env, fresh), out = await work(c.proxy);
+    if (c.fresh) pinYoutubeProxy(env, c.proxy);
+    return out;
+  }
+  for (let i = pool.length - 1; i >= 0; i--) if (pool[i].base !== base) pool.splice(i, 1); // (the setting changed)
+  for (let n = 1; ; n++) {
+    const known = pool.filter((x) => x.worked).sort((x, y) => x.busy - y.busy || x.last - y.last)[0];
+    // a first try also fills the pool up to its size, so the work is not all on the first one that worked; a retry
+    // wants one that is known to work
+    let s = known && (fresh || n > 1 || pool.length >= size) ? known : undefined;
+    if (!s) { s = { base, proxy: freshProxySession(base)!, busy: 0, last: 0, worked: false, strikes: 0 }; pool.push(s); }
+    const mine = s; mine.busy++; mine.last = ++turns;
+    const drop = () => { const at = pool.indexOf(mine); if (at >= 0) pool.splice(at, 1); };
+    try {
+      const out = await work(mine.proxy);
+      mine.worked = true; mine.strikes = 0;
+      if (pool.length > size) { const spare = pool.filter((x) => x.busy === 0 && x !== mine).sort((x, y) => x.last - y.last)[0]; if (spare) pool.splice(pool.indexOf(spare), 1); }
+      return out;
+    } catch (e: any) {
+      // refused: out at once. Another failure may be the download's own: out if it has never worked, or at the second in a row.
+      if (e?.code === "link_blocked") { drop(); if (n < REFUSED_TRIES) continue; }
+      else if (e?.code === "link_fetch_failed") { if (!mine.worked || ++mine.strikes >= 2) drop(); }
+      else if (!mine.worked) drop(); // (stopped before it said anything about the session)
+      throw e;
+    } finally { mine.busy--; }
+  }
+}
+export const youtubePool = () => pool.map((s) => ({ proxy: s.proxy, busy: s.busy, worked: s.worked }));
 /** For tests. */
-export function resetYoutubeProxy() { pinned = null; }
+export function resetYoutubeProxy() { pinned = null; pool.length = 0; turns = 0; }
 
 /** yt-dlp run with our usual settings (proxy, cookies, Node for YouTube's challenges); its complaint becomes a LinkError. */
-async function runYtDlp(args: string[], o: { fetch?: typeof fetch; env?: Record<string, string | undefined>; timeoutMs?: number; signal?: AbortSignal; proxy?: string | null; fresh?: boolean }): Promise<string> {
+async function runYtDlp(args: string[], o: Parameters<typeof ytDlpOnce>[1]): Promise<string> {
+  if (o.proxy !== undefined) return ytDlpOnce(args, o);
+  // a retry asks the proxy for a different home connection (freshProxySession): the one that failed may be bad
+  return withYoutubeSession(o.env ?? process.env, !!o.fresh, (proxy) => ytDlpOnce(args, { ...o, proxy }));
+}
+async function ytDlpOnce(args: string[], o: { fetch?: typeof fetch; env?: Record<string, string | undefined>; timeoutMs?: number; signal?: AbortSignal; proxy?: string | null; fresh?: boolean }): Promise<string> {
   const bin = await ensureYtDlp(o);
   const env = o.env ?? process.env;
   const cookies = await cookiesFile(env);
-  // a retry asks the proxy for a different home connection (freshProxySession): the one that failed may be bad
-  const chosen = o.proxy !== undefined ? { proxy: o.proxy, fresh: false } : youtubeProxy(env, !!o.fresh);
-  const proxy = chosen.proxy;
+  const proxy = o.proxy ?? null;
   const full = [
     // not --quiet: when ffmpeg fails inside yt-dlp, its own words are the only clue, and --quiet swallows them
     "--no-playlist", "--no-warnings", "--no-progress", "--force-ipv4", "--socket-timeout", "30", "--retries", "3",
@@ -231,7 +280,6 @@ async function runYtDlp(args: string[], o: { fetch?: typeof fetch; env?: Record<
     console.log(`[youtube] yt-dlp failed: ${said.slice(-900)}`);
     throw classifyYtDlpError(out.stderr || out.stdout);
   }
-  if (chosen.fresh) pinYoutubeProxy(env, chosen.proxy);
   return out.stdout;
 }
 /** Any proxy address with a password in a line of text, the password blanked. */
@@ -394,14 +442,14 @@ export async function youtubeStretch(url: string, start: number, end: number, ta
   // (studio-proxy-relay.ts), or YouTube sees our server's own address and refuses it (403 on Render, Nov 15 2026).
   // yt-dlp itself goes through the same relay, so the address YouTube signs its stream links for is the one ffmpeg uses.
   const env = o.env ?? process.env;
-  const chosen = youtubeProxy(env, !!o.fresh);
-  const proxy = await ffmpegProxy(chosen.proxy);
   // nothing left from an earlier try (a part file or another format's file) can be taken for this try's stretch
   const exts = ["webm", "mp4", "mkv"];
   await Promise.all(exts.flatMap((x) => [`${target}.${x}`, `${target}.${x}.part`]).map((f) => rm(f, { force: true })));
-  const said = await stretchTurn(env, o.signal, () => runYtDlp(["-f", stretchFormat(h, sharp, !!o.av1), "-S", stretchSort(h, sharp), "--downloader-args", `ffmpeg_i:-copyts -rw_timeout ${STRETCH_STALL_US}`,
+  // (the session and its relay are taken when the turn comes, not while waiting for it, and held until yt-dlp ends)
+  return stretchTurn(env, o.signal, () => withYoutubeSession(env, !!o.fresh, (via) => withFfmpegProxy(via, async (proxy) => {
+  const said = await runYtDlp(["-f", stretchFormat(h, sharp, !!o.av1), "-S", stretchSort(h, sharp), "--downloader-args", `ffmpeg_i:-copyts -rw_timeout ${STRETCH_STALL_US}`,
     "--download-sections", `*${Math.max(0, start).toFixed(2)}-${end.toFixed(2)}`, "--print", "after_move:%(format_id)s %(vcodec)s %(protocol)s %(ext)s",
-    "-o", `${target}.%(ext)s`, url], { ...o, proxy, timeoutMs: stretchTimeoutMs(end - Math.max(0, start)) }));
+    "-o", `${target}.%(ext)s`, url], { ...o, proxy, timeoutMs: stretchTimeoutMs(end - Math.max(0, start)) });
   const format = said.trim().split("\n").pop()?.slice(0, 60) ?? "?";
   for (const ext of exts) {
     const file = `${target}.${ext}`;
@@ -411,10 +459,10 @@ export async function youtubeStretch(url: string, start: number, end: number, ta
     //  back with no picture: each is refused here and fetched again; the format is in the message so it can be traced)
     const bad = stretchProblem(info, Math.max(0, start), end);
     if (bad) { await rm(file, { force: true }).catch(() => undefined); throw new LinkError("link_fetch_failed", `${bad}; format ${format}`); }
-    if (chosen.fresh) pinYoutubeProxy(env, chosen.proxy);
     return { file, t0: info!.start!, av1: /\bav01/.test(format) };
   }
   throw new LinkError("link_fetch_failed", "The stretch of the video could not be fetched");
+  })));
 }
 
 /** Which caption tracks to ask for, in order, one at a time: the video's own language's automatic track ("<lang>-orig",
@@ -454,8 +502,7 @@ export async function youtubeCaptions(url: string, target: string, o: { fetch?: 
  *  Checked like a stretch (starts in time, has sound, reaches the end); resolves with the file and the time it starts at. */
 export async function youtubeSoundSection(url: string, start: number, end: number, target: string, o: { fetch?: typeof fetch; env?: Record<string, string | undefined>; signal?: AbortSignal; fresh?: boolean; probe: (file: string) => Promise<{ start: number | null; seconds: number; audio: boolean } | null> }): Promise<{ file: string; t0: number }> {
   const env = o.env ?? process.env;
-  const chosen = youtubeProxy(env, !!o.fresh);
-  const proxy = await ffmpegProxy(chosen.proxy);
+  return withYoutubeSession(env, !!o.fresh, (via) => withFfmpegProxy(via, async (proxy) => {
   const exts = ["webm", "m4a", "mp4", "opus"];
   await Promise.all(exts.flatMap((x) => [`${target}.${x}`, `${target}.${x}.part`]).map((f) => rm(f, { force: true })));
   // (measured Dec 3 2026: 3 minutes of sound in 147 s; 2 s a second of sound, at least 3 minutes, before the next try)
@@ -468,10 +515,10 @@ export async function youtubeSoundSection(url: string, start: number, end: numbe
     const t0 = info?.start;
     const bad = !info ? "the sound could not be read" : !info.audio ? "no sound came" : t0 == null || !(t0 <= Math.max(0, start) + 0.05) || t0 < start - 30 ? `the sound does not start where it should (${t0} for ${start.toFixed(2)})` : !(t0 + info.seconds >= end - 1.5) ? `the sound stops short (${(t0 + info.seconds).toFixed(2)} for ${end.toFixed(2)})` : null;
     if (bad) { await rm(file, { force: true }).catch(() => undefined); throw new LinkError("link_fetch_failed", bad); }
-    if (chosen.fresh) pinYoutubeProxy(env, chosen.proxy);
     return { file, t0: t0! };
   }
   throw new LinkError("link_fetch_failed", "The stretch of sound could not be fetched");
+  }));
 }
 
 /** The 11-character video id, for a clean name when there is no title. */
