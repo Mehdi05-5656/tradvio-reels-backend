@@ -275,17 +275,17 @@ export const readNotes = (r: Omit<AnimeRead, "rewritten">) => [
  *  (acted, narrated, action), tier, language (en default, ja), note, script (the person's own, up to 4000 characters),
  *  cast_ids (which of the show's characters are in it), ref_ids (reference pictures or clips for its look), genre (a
  *  one-off film; a show's films take the show's). */
-export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show, plan: PlanId | null, raw: EpisodeAsk, floor: number, now = Date.now()): Promise<EpisodeRow> {
+export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show, plan: PlanId | null, raw: EpisodeAsk, floor: number, now = Date.now(), /** the storyboard written again in its place (studio-anime-again.ts) */ over?: EpisodeRow): Promise<EpisodeRow> {
   // Dec 23 2026 (a customer's first film): writing takes a minute or two, the page forgot it was writing when they looked
   // at another tab, and the second press was written twice over, then refused by the database. The same request sent again
   // while it is being written gets the one being written; a different one is written beside it.
-  const key = `${u} ${show.id} ${JSON.stringify(raw)}`, going = beingWritten.get(key);
+  const key = `${u} ${show.id} ${over?.id ?? ""}${JSON.stringify(raw)}`, going = beingWritten.get(key);
   if (going) { (d.log ?? console.log)(`[anime] the same film asked for again while it is written: joined ${JSON.stringify({ show: show.id })}`); return going; }
   // (when it began and ended, kept in the database: a script the server lost in a restart leaves a beginning without an
   //  end, which anime-watch.ts tells the owner about; nothing else would, as no job exists yet)
   const id = randomUUID(), mark = (phase: "start" | "end") => recordEvent({ kind: "vendor", name: SCRIPT_EVENT, user_id: u, props: { id, phase } });
   mark("start");
-  const p = writeOne(sb, d, u, show, plan, raw, floor, now); beingWritten.set(key, p);
+  const p = writeOne(sb, d, u, show, plan, raw, floor, now, over); beingWritten.set(key, p);
   try { return await p; } finally { beingWritten.delete(key); mark("end"); }
 }
 export const SCRIPT_EVENT = "anime_script", SCRIPT_LAST_START_MS = 10 * 60_000;
@@ -304,7 +304,7 @@ export async function keepEpisode(sb: SupabaseClient, row: Record<string, unknow
     if ((ins.error as any)?.code !== "23505" || n >= 4) throw ins.error ?? new Error("episode not kept");
   }
 }
-async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show, plan: PlanId | null, raw: EpisodeAsk, floor: number, now: number): Promise<EpisodeRow> {
+async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show, plan: PlanId | null, raw: EpisodeAsk, floor: number, now: number, over?: EpisodeRow): Promise<EpisodeRow> {
   const kind: AnimeKind = raw.kind === "short" ? "short" : "episode";
   let mode = animeMode(raw.mode), language = animeLanguage(raw.language); const tier: AnimeTier = raw.tier === "best" ? "best" : "standard";
   const shape: AnimeShape = kind === "episode" ? "wide" : animeShape(raw.aspect, raw.shape);
@@ -350,7 +350,7 @@ async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show
   asked.set(u, [...recent, now]);
   // the reference, watched once (kept on the upload): its look always; its action and timing when the film follows it
   const read = refs.ids.length ? await (await import("./studio-anime-reference.js")).readAnimeReference(sb, d, u, refs.ids[0]) : null;
-  const past = ((await sb.from("studio_episodes").select("number,title,logline,outline,kind").eq("show_id", show.id).eq("user_id", u).neq("state", "removed").order("number", { ascending: true })).data ?? []) as any[];
+  const past = ((await sb.from("studio_episodes").select("number,title,logline,outline,kind").eq("show_id", show.id).eq("user_id", u).neq("state", "removed").order("number", { ascending: true })).data ?? [] as any[]).filter((e: any) => e.id !== over?.id) as any[];
   const number = (past.at(-1)?.number ?? 0) + 1;
   // a film inspired by a clip takes the clip's kind of film, not the show's default genre (the one-off show is
   // "shonen_action": a gentle clip became a duel, Dec 21 2026)
@@ -380,7 +380,8 @@ async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show
   // a copy talks as much as its clip (heard when the clip was read; owner, Dec 24 2026: "to MATCH it")
   const T = copy && read && follow && !script && mode !== "action" ? await import("./studio-anime-listen.js") : null;
   const talk = T && read ? T.talkWords(await T.hearClip(sb, d, u, refs.ids[0]), { mode, seconds: total, clip: read.seconds, story: copy?.story }) : "";
-  const user = screenplayAsk({ cast, series, ...(toon ? { start: toon.words } : {}), note, script, seconds: total, only: !!pick && members.length > 0, ...(read && R ? { reference: [R.animeReferenceWords(read, follow ? use : "look", cast.length, total, casting, copy ?? undefined), talk].filter(Boolean).join("\n") } : s?.style?.id === "own" && s.style.bible ? { look: s.style.bible } : {}), past: oneoff ? [] : past.map((e) => `${e.number}. ${e.title}: ${e.logline}`) });
+  const before = over ? (await import("./studio-anime-again.js")).againWords(over, { kind, seconds: total, shape, mode, language }) : null;
+  const user = screenplayAsk({ cast, series, ...(toon ? { start: toon.words } : {}), note, script, seconds: total, only: !!pick && members.length > 0, ...(read && R ? { reference: [R.animeReferenceWords(read, follow ? use : "look", cast.length, total, casting, copy ?? undefined), talk].filter(Boolean).join("\n") } : s?.style?.id === "own" && s.style.bible ? { look: s.style.bible } : {}), past: oneoff ? [] : past.map((e) => `${e.number}. ${e.title}: ${e.logline}`), ...(before ? { before } : {}) });
   const art = read && R ? screenplayArt(R.animeReferenceStyle(read), "action", true) : screenplayArt(showLook?.bible);
   let got: ReturnType<typeof screenplayFrom> | null = null, why = "";
   // the writer of named-character storyboards (Gemini, then Astra; never Claude, which renamed famous characters):
@@ -415,7 +416,14 @@ async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show
   (d.log ?? console.log)(`[anime] screenplay ${JSON.stringify({ kind, shape, seconds: total, mode, language, beats: sp.beats.length, cast: sp.cast.length, script: !!script, oneoff, ...(read ? { reference: follow ? "follow" : "look", ref_shots: read.shots.length } : {}) })}`);
   const row = { user_id: u, show_id: show.id, number, title: outline.title, logline: outline.logline, mode, minutes, tier, outline, state: "outline", kind, seconds: total, aspect: shapeAspect(shape), language,
     credits_quoted: screenplayCredits(tier, total, floor, refs.ids.length > 0 || !!showLook) };
-  return keepEpisode(sb, row);
+  if (!over) return keepEpisode(sb, row);
+  // written again in its place: the same film, number and title; not when it was started or thrown away meanwhile
+  const { filmJobs } = await import("./studio-anime-order.js"), busy = (await filmJobs(sb, u, show.id)).some((j) => j.options?.anime_episode?.episode_id === over.id && ["queued", "running", "done"].includes(j.status));
+  const { user_id: _u, show_id: _s, number: _n, state: _st, ...next } = row;
+  const up = busy ? null : await sb.from("studio_episodes").update({ ...next, title: over.title, outline: { ...outline, title: over.title }, updated_at: new Date().toISOString() }).eq("id", over.id).eq("user_id", u).in("state", ["outline", "failed"]).select("*").maybeSingle();
+  if (up?.error) throw up.error;
+  if (!up?.data) throw new ShortsError("episode_made", "This film was started or thrown away while its script was being written, so it was left as it is.", 409);
+  return up.data as EpisodeRow;
 }
 
 /** The storyboard changed by the person, free, before the film is made: a shot's action, narration or line, or a shot
