@@ -486,7 +486,9 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
       sameBoard(ep, req.body?.seen);
       const raw = againAsk(ep, req.body, { oneoff: isOneoff(show), live: show.cast.filter((c) => !(c as any).gone).map((c) => c.id) });
       const episode = await (await import("./studio-anime-episode.js")).writeEpisode(sb, d(), u, show, await planOf(sb, u), raw, await floor(), Date.now(), ep);
-      res.json({ episode, show: await viewAnime(sb, show) });
+      // (saved: the show as it is now, not as it was a minute ago; a read that fails once does not say it was not written)
+      const view = async () => viewAnime(sb, fillParts(await readShow(sb, u, req.params.id, "anime")));
+      res.json({ episode, show: await view().catch(async () => { await new Promise((r) => setTimeout(r, 600)); return view(); }) });
     } catch (e) { fail(res, e, "storyboard again"); }
   });
   // the storyboard changed before making (free): a shot's action, narration or line, or shots taken out; the quality, the

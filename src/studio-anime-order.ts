@@ -240,8 +240,10 @@ export async function filmsOf(sb: SupabaseClient, u: string, show: Show) {
   if (failed.length) try { const f: any = await sb.from("studio_failures").select("job_id,detail,kind").in("job_id", failed);
     for (const x of (f?.data ?? []) as any[]) if (x?.job_id && x.kind !== "degraded" && x.kind !== "retry" && x.detail) reasons.set(String(x.job_id), String(x.detail)); } catch { /* the plain reason still shows */ }
   return Promise.all(((rows.data ?? []) as EpisodeRow[]).map(async (e) => {
-    const job = jobs.find((j) => j.options?.anime_episode?.episode_id === e.id) ?? null;
-    const state = !job ? (e.state === "making" ? "outline" : e.state) : LIVE.includes(job.status) ? "making" : job.status === "done" ? "ready" : e.state === "ready" ? "ready" : "failed";
+    const last = jobs.find((j) => j.options?.anime_episode?.episode_id === e.id) ?? null;
+    // (a try that stopped before the script was written again was about another script: its reason went with it)
+    const old = !!last && ["failed", "canceled"].includes(last.status) && Date.parse(e.outline?.again_at ?? "") > Date.parse(last.updated_at ?? last.created_at), job = old ? null : last;
+    const state = !job ? (e.state === "making" || old ? "outline" : e.state) : LIVE.includes(job.status) ? "making" : job.status === "done" ? "ready" : e.state === "ready" ? "ready" : "failed";
     if (state !== e.state && ["outline", "making", "ready", "failed"].includes(state)) void sb.from("studio_episodes").update({ state, ...(state === "ready" && job ? { credits_charged: Number(job.credits_charged ?? 0) } : {}), updated_at: new Date().toISOString() }).eq("id", e.id).eq("user_id", u).then(() => undefined, () => undefined);
     const outs = (job?.status === "done" ? job.outputs ?? [] : []) as any[];
     const film = outs.find((x) => x?.kind === "video"), subs = outs.find((x) => x?.kind === "file");

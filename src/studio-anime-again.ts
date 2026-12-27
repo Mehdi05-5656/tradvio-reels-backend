@@ -56,9 +56,19 @@ export function againAsk(ep: Row & { logline?: string | null }, raw: any, o: { o
     ...(out.ref_ids?.length ? { ref_ids: out.ref_ids, ref_use: out.ref_use ?? "look" } : {}), ...(inIt.length || o.oneoff ? { cast_ids: inIt } : {}) };
 }
 
+/** The people of the storyboard who are not in the show's cast any more, each with an id of an extra: the script keeps
+ *  them (their look is in it), while only a live character's own id is known to the writer's checks and the worker. */
+export function leftCast(sp: any, live: string[]): Map<string, string> {
+  const ids: string[] = (sp?.cast ?? []).map((c: any) => String(c.id)), used = new Set(ids), out = new Map<string, string>(); let n = 0;
+  for (const id of ids) if (!live.includes(id) && !/^x\d{1,2}$/.test(id)) { do n++; while (used.has(`x${n}`)); out.set(id, `x${n}`); }
+  return out;
+}
+/** What the writer sent, with those people under their extra's id wherever it still used the old one. */
+export const asExtras = (out: any, left: Map<string, string>): any => (left.size ? JSON.parse(JSON.stringify(out), (_k, v) => (typeof v === "string" && left.has(v) ? left.get(v) : v)) : out);
+
 /** What the writer is told about the storyboard the person has: its story stays, told for the new settings. */
-export function againWords(ep: Row, now: FilmSettings): string {
-  const was = settingsOf(ep), sp = ep.outline.screenplay, label = (id: string) => sp.cast.find((c: any) => c.id === id)?.label ?? (id === "narrator" ? "the narrator" : id);
+export function againWords(ep: Row, now: FilmSettings, live?: string[]): string {
+  const was = settingsOf(ep), sp = ep.outline.screenplay, left = live ? leftCast(sp, live) : new Map<string, string>(), label = (id: string) => sp.cast.find((c: any) => c.id === id)?.label ?? (id === "narrator" ? "the narrator" : id);
   const beats = sp.beats.map((b: any) => `${b.from}-${b.to} s: ${b.what}${b.line ? ` [${label(b.line.who)}: "${b.line.text}"]` : ""}`).join("\n");
   const how = [
     now.seconds > was.seconds ? `It was ${was.seconds} seconds and is now ${now.seconds}: give the extra time to the same action (longer exchanges, reactions, camera moves, held moments), never to a new plot, place or character.` : "",
@@ -68,7 +78,7 @@ export function againWords(ep: Row, now: FilmSettings): string {
   return `THE STORYBOARD THE PERSON HAS. They have read it, changed what they wanted in it, and like its story. Tell the SAME story: the same characters with the same labels and looks, the same place, the same events in the same order, the same ending. Where it differs from anything else in this request, the storyboard wins. ${how}
 Premise: ${sp.premise}
 World: ${sp.world}
-Characters: ${sp.cast.map((c: any) => `${c.label} (id ${c.id})`).join("; ") || "none"}
+Characters: ${sp.cast.map((c: any) => `${c.label} (id ${left.get(c.id) ?? c.id}${left.has(c.id) ? `, look: ${c.look}` : ""})`).join("; ") || "none"}
 Beats:
 ${beats}`;
 }
@@ -85,15 +95,24 @@ export function switched(ep: Row, raw: any): { tier?: "standard" | "best"; aspec
 
 const TRANSLATOR = "You translate the lines of an English anime script into natural, spoken Japanese as a Japanese TV anime would say it: casual where the character is casual, short and punchy in action, the right pronouns and sentence endings for the character (`voice` says how they sound; \"the narrator\" tells the story). `how` is how the line is said and `scene` is what happens while it is said: never translate those. The same meaning and about the same length, so it fits the same seconds. Names in katakana. Only the words said: no brackets, notes or romaji. Answer with JSON only: {\"lines\": {\"<id>\": \"<Japanese>\"}} with every id.";
 const JAPANESE = /[\u3040-\u30ff\u3400-\u9fff]/;
+/** "3... 2... 1...", "...", "?!": nothing in it to translate. One word ("OK!") may be the same in both languages. */
+const wordsIn = (t: string) => (t.match(/\p{L}+(?:['’]\p{L}+)*/gu) ?? []).length;
+/** Translations a person can ask for in an hour, across their films: each is a paid call. */
+export const LINES_PER_HOUR = 60;
+const askedLines = new Map<string, number[]>();
+export const forgetLines = () => askedLines.clear();
 /** The screenplay with every line in Japanese too; the lines that have it, and everything else, as they were. The worker
  *  would otherwise read the English words out in a Japanese film. */
 export async function inJapanese(d: ShortsDeps, sp: Screenplay, user: string | null): Promise<Screenplay> {
-  const said = new Map<number, string>(), left = () => sp.beats.flatMap((b, i) => (b.line && !b.line.text_ja && !said.has(i) ? [i] : []));
+  const said = new Map<number, string>(sp.beats.flatMap((b, i): [number, string][] => (b.line && !b.line.text_ja && !wordsIn(b.line.text) ? [[i, b.line.text]] : []))), left = () => sp.beats.flatMap((b, i) => (b.line && !b.line.text_ja && !said.has(i) ? [i] : []));
   const lost = () => new ShortsError("lines_not_translated", "The Japanese lines did not come through, so nothing was changed. Try again.", 502);
+  if (user && left().length) { const now = Date.now(), recent = (askedLines.get(user) ?? []).filter((t) => now - t < 3600_000);
+    if (recent.length >= LINES_PER_HOUR) throw new ShortsError("lines_many", "That is a lot of Japanese lines for one hour. Nothing was changed: try again a little later.", 429);
+    askedLines.set(user, [...recent, now]); }
   for (let n = 0; n < 2 && left().length; n++) {
     const items = left().map((i) => { const b = sp.beats[i], l = b.line!, c = sp.cast.find((x) => x.id === l.who); return { id: String(i), who: c?.label ?? "the narrator", ...(c?.voice ? { voice: c.voice } : {}), ...(l.how ? { how: l.how } : {}), scene: b.what.slice(0, 200), text: l.text }; });
     let got: any; try { got = await askModel(d, { model: "claude-haiku-5-5", max_tokens: 8000, system: TRANSLATOR, messages: [{ role: "user", content: JSON.stringify(items) }] }, "anime_lines_ja", user, { attempt_ms: 45_000 }); } catch { throw lost(); }
-    for (const x of items) { const t = String(got?.lines?.[x.id] ?? "").replace(/[「」\[\]]/g, "").replace(/\s+/g, " ").trim(); if (JAPANESE.test(t) && t.length <= SCREENPLAY_LIMITS.line_max) said.set(Number(x.id), t); }
+    for (const x of items) { const t = String(got?.lines?.[x.id] ?? "").replace(/[「」\[\]]/g, "").replace(/\s+/g, " ").trim(); if (t && (JAPANESE.test(t) || (n > 0 && wordsIn(x.text) === 1)) && t.length <= SCREENPLAY_LIMITS.line_max) said.set(Number(x.id), t); }
   }
   if (left().length) throw lost();
   return said.size ? { ...sp, beats: sp.beats.map((b, i) => (said.has(i) ? { ...b, line: { ...b.line!, text_ja: said.get(i)! } } : b)) } : sp;

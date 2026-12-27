@@ -2,7 +2,7 @@
 // story again in the same storyboard.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { againAsk, againRefused, againWords, boardRev, inJapanese, settingsOf, switched } from "../src/studio-anime-again.js";
+import { LINES_PER_HOUR, againAsk, againRefused, againWords, boardRev, forgetLines, inJapanese, leftCast, settingsOf, switched } from "../src/studio-anime-again.js";
 import { forgetEpisodes, writeEpisode } from "../src/studio-anime-episode.js";
 import { screenplayAsk, SCREENPLAY_WRITER } from "../src/studio-anime-screenplay.js";
 import { registerAnime } from "../src/studio-anime-show.js";
@@ -180,4 +180,35 @@ test("the database not answering for a moment does not lose the new script", asy
   forgetEpisodes(); const x = db(); let fail = 0; const { d } = writer(SP(30), () => { fail = 1; }), from = x.sb.from;
   x.sb.from = (t: string) => { const q = from(t); if (t !== "studio_episodes") return q; const one = q.maybeSingle; q.maybeSingle = async () => (fail-- > 0 ? { data: null, error: new Error("timeout") } : one()); return q; };
   const r = await routes(x, d)(AGAIN, { kind: "short", seconds: 30, seen: boardRev(x.eps[1]) }); assert.equal(r.status, 200, JSON.stringify(r.out)); assert.equal(x.eps[1].seconds, 30);
+});
+test("someone who left the show's cast stays in the story as an extra with their look, whatever id the writer uses; never a film with nobody in it", async () => {
+  const people = [...CAST, { id: "m9", label: "the old lighthouse keeper", look: "Grey beard. Oilskin coat." }], sp = { ...row().outline.screenplay, cast: people };
+  assert.deepEqual([...leftCast(sp, ["m1"])], [["m9", "x1"]]); assert.deepEqual([...leftCast({ cast: [...people, { id: "x1" }] }, ["m1"])], [["m9", "x2"]]);
+  const w = againWords(row({ outline: { screenplay: sp } }), settingsOf(row()), ["m1"]); assert.match(w, /the old lighthouse keeper \(id x1, look: Grey beard\. Oilskin coat\.\)/); assert.match(w, /courier \(id m1\)/); assert.doesNotMatch(w, /m9/);
+  // the writer keeps the old id: he and his line are still there, under the extra's
+  forgetEpisodes(); const x = db({ row: row({ mode: "acted", outline: { screenplay: sp } }) }), out = { ...SP(30, true), cast: people }; out.beats[3] = { ...out.beats[3], line: { who: "m9", text: "The light is out.", how: "grave" } } as any;
+  const r = await routes(x, writer(out).d)(AGAIN, { kind: "short", seconds: 30 }); assert.equal(r.status, 200, JSON.stringify(r.out));
+  const now = x.eps[1].outline.screenplay; assert.deepEqual(now.cast.map((c: any) => c.id), ["m1", "x1"]); assert.deepEqual(now.beats.filter((b: any) => b.line).map((b: any) => b.line.who), ["m1", "x1"]);
+  // a writer that leaves everyone out: asked again, and nothing is saved over the storyboard they have
+  forgetEpisodes(); const y = db(), e = writer({ ...SP(30), cast: [] }), was = JSON.stringify(y.eps[1].outline), bad = await routes(y, e.d)(AGAIN, { kind: "short", seconds: 30 }); assert.equal(bad.status, 502); assert.ok(e.calls.length > 1); assert.equal(JSON.stringify(y.eps[1].outline), was);
+});
+test("a line with nothing to translate never stops the Japanese voice; an English sentence still does", async () => {
+  const say = (a: string, b: string) => { const r = TALKS(); r.outline.screenplay.beats[1].line.text = a; r.outline.screenplay.beats[4].line.text = b; return r; };
+  const t = translator((_id) => "OK!"), x = db({ row: say("3... 2... 1...", "OK!") }), r = await routes(x, t.d)(PATCH, { language: "ja" }); assert.equal(r.status, 200, JSON.stringify(r.out)); assert.deepEqual(x.eps[1].outline.screenplay.beats.filter((b: any) => b.line).map((b: any) => b.line.text_ja), ["3... 2... 1...", "OK!"]); assert.ok(t.asked.every((q: any) => q.length === 1), "the count is not sent");
+  const y = db({ row: say("Go home now.", "OK!") }); assert.equal((await routes(y, translator(() => "Go home now.").d)(PATCH, { language: "ja" })).status, 502);
+});
+test("translations are paid calls: so many an hour, then said plainly, and nothing is changed", async () => {
+  forgetLines(); const x = db({ row: TALKS({ language: "ja" }) }), t = translator((id) => `行くぞ${id}`), call = routes(x, t.d); let last: any;
+  for (let i = 0; i <= LINES_PER_HOUR; i++) last = await call(PATCH, { beats: [{ i: 1, line: { text: `Line number ${i}.` } }] });
+  assert.equal(last.status, 429); assert.match(JSON.stringify(last.out), /Nothing was changed/); assert.equal(t.asked.length, LINES_PER_HOUR); assert.equal(x.eps[1].outline.screenplay.beats[1].line.text, `Line number ${LINES_PER_HOUR - 1}.`); forgetLines();
+});
+test("a save that fails once, or was kept with its answer lost, does not lose the new script or say it was not written", async () => {
+  for (const kept of [false, true]) { forgetEpisodes(); const x = db(), from = x.sb.from; let fail = 1;
+    x.sb.from = (t: string) => { const q = from(t); if (t !== "studio_episodes") return q; const up = q.update, one = q.maybeSingle; let put = false; q.update = (v: any) => { put = !!v.outline; return up(v); }; q.maybeSingle = async () => { if (put && fail-- > 0) { if (kept) await one(); return { data: null, error: new Error("timeout") }; } return one(); }; return q; };
+    const r = await routes(x, writer(SP(30)).d)(AGAIN, { kind: "short", seconds: 30, seen: boardRev(x.eps[1]) }); assert.equal(r.status, 200, JSON.stringify(r.out)); assert.equal(x.eps[1].seconds, 30); }
+});
+test("a stopped try's reason goes with the script it was about", async () => {
+  forgetEpisodes(); const x = db({ row: row({ state: "failed" }), jobs: [{ id: "j", user_id: "u1", status: "failed", error_code: "anime_engine_refused", created_at: "2026-12-26T08:00:00Z", updated_at: "2026-12-26T08:20:00Z", options: { anime_episode: { show_id: SHOW, episode_id: EP } } }] }), call = routes(x, writer(SP(30)).d);
+  const film = (r: any) => r.out.show.films.find((f: any) => f.id === EP), before = film(await call(PATCH, { tier: "best" })); assert.equal(before.state, "failed"); assert.ok(before.job.why);
+  const after = film(await call(AGAIN, { kind: "short", seconds: 30 })); assert.equal(after.state, "outline"); assert.equal(after.job, null);
 });
