@@ -476,7 +476,7 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
       if (up.error) throw up.error; res.json({ ok: true });
     } catch (e) { fail(res, e, "episode out"); }
   });
-  // the storyboard written again for another length, shape, telling or voice (free; studio-anime-again.ts)
+  // the storyboard written again for another length or telling (with a new shape, voice or quality, when they are asked for too; free; studio-anime-again.ts)
   app.post("/api/studio/anime/shows/:id/episodes/:episode/again", async (req: any, res: any) => {
     const u = await gate(req, res); if (!u) return;
     try {
@@ -488,17 +488,26 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
       res.json({ episode, show: await viewAnime(sb, show) });
     } catch (e) { fail(res, e, "storyboard again"); }
   });
-  // the storyboard changed before making (free): a shot's action, narration or line, or shots taken out; the quality
+  // the storyboard changed before making (free): a shot's action, narration or line, or shots taken out; the quality, the
+  // shape and the voice (studio-anime-again.ts: what the script does not depend on)
   app.patch("/api/studio/anime/shows/:id/episodes/:episode", async (req: any, res: any) => {
     const u = await gate(req, res); if (!u) return;
     try {
-      const sb = sbFn(), show = await readShow(sb, u, req.params.id, "anime"), order = await import("./studio-anime-order.js"), ep = await order.readEpisode(sb, u, show, req.params.episode);
-      if (!["outline", "failed"].includes(ep.state)) throw new ShortsError("episode_made", "This film is made or being made; its storyboard can no longer change.", 409);
-      const outline = (await import("./studio-anime-episode.js")).editOutline(ep.outline, req.body ?? {}, { mode: ep.mode, show });
-      const tier = req.body?.tier === "best" || req.body?.tier === "standard" ? req.body.tier as "best" | "standard" : null;
+      const sb = sbFn(), show = await readShow(sb, u, req.params.id, "anime"), order = await import("./studio-anime-order.js"), A = await import("./studio-anime-again.js"), ep = await order.readEpisode(sb, u, show, req.params.episode);
+      const made = () => new ShortsError("episode_made", "This film is made or being made; its storyboard can no longer change.", 409);
+      if (!["outline", "failed"].includes(ep.state)) throw made();
+      const set = A.switched(ep, req.body), tier = set.tier ?? ep.tier, language = set.language ?? ep.language;
       const title = req.body?.title != null ? words(req.body.title, 120) : ep.title;
       const refused = screenAnimeText(title); if (refused) throw new ShortsError("anime_refused", refused, 422);
-      const up = await sb.from("studio_episodes").update({ outline: { ...outline, title }, title, ...(tier ? { tier, ...(outline.screenplay ? { credits_quoted: screenplayCredits(tier, Number(ep.seconds ?? outline.seconds), await floor(), !!(outline.ref_ids?.length || seriesOf(show)?.style || outline.look_id)) } : {}) } : {}), updated_at: new Date().toISOString() }).eq("id", ep.id).eq("user_id", u); if (up.error) throw up.error;
+      let outline = (await import("./studio-anime-episode.js")).editOutline(ep.outline, req.body ?? {}, { mode: ep.mode, show });
+      if (outline.screenplay && set.language) outline = { ...outline, screenplay: A.spokenIn(outline.screenplay, ep.mode, set.language) };
+      // a Japanese film's lines in Japanese: when its voice is switched, and for a line the person changed (its Japanese went with it)
+      if (outline.screenplay && language === "ja" && outline.screenplay.beats.some((b) => b.line && !b.line.text_ja)) {
+        outline = { ...outline, screenplay: await A.inJapanese(d(), outline.screenplay, u) };
+        // (that takes a few seconds: not when the film was started meanwhile)
+        if ((await order.filmJobs(sb, u, show.id)).some((j) => j.options?.anime_episode?.episode_id === ep.id && ["queued", "running", "done"].includes(j.status))) throw made();
+      }
+      const up = await sb.from("studio_episodes").update({ outline: { ...outline, title }, title, ...set, ...(set.tier && outline.screenplay ? { credits_quoted: screenplayCredits(tier as "best" | "standard", Number(ep.seconds ?? outline.seconds), await floor(), !!(outline.ref_ids?.length || seriesOf(show)?.style || outline.look_id)) } : {}), updated_at: new Date().toISOString() }).eq("id", ep.id).eq("user_id", u).in("state", ["outline", "failed"]); if (up.error) throw up.error;
       res.json({ show: await viewAnime(sb, show) });
     } catch (e) { fail(res, e, "storyboard"); }
   });

@@ -1,10 +1,17 @@
-// A storyboard's settings changed after it was written (owner, Dec 26 2026: "anything here that can be editable after
-// the script is ready, allow it to still be an option at this point"). Quality only changes how the film is drawn and
-// its price, so it is switched on the row (PATCH `tier`). The length, the shape, how it is told and the voice are what
-// the script was written FOR (its timing, its framing, its lines), so the script is written again in the same
-// storyboard, free: the same story, as it reads now with the person's own changes, told for the new settings.
-import { ShortsError } from "./studio-shorts.js";
-import type { AnimeMode } from "./studio-anime.js";
+// A storyboard's settings changed after it was written (owner, Dec 26 2026: "only be able to change things that don't
+// impact rewriting the script ... if they change something that requires the script to be rewritten, they are informed").
+// What the script does NOT depend on is switched on the row (PATCH), and not a word of the script changes:
+//   quality   how it is drawn, and its price;
+//   shape     the worker frames each piece for the film's shape when it films (worker/anime-screenplay.ts, "Fill the tall
+//             vertical / widescreen frame"). Tall and wide scripts are staged alike: 165 live films, Dec 12-26 2026: LEFT/RIGHT
+//             in 56 % of the beats of both, "wide" in 26 % and 28 %;
+//   voice     the lines are kept in English for the subtitles; a Japanese film also needs each line in Japanese, so only
+//             the lines that have none are translated.
+// The length and how it is told are what the script was written FOR (its timing; its lines or their absence), so for those
+// it is written again in the same storyboard, free: the same story, with the person's own changes.
+import { ShortsError, askModel, type ShortsDeps } from "./studio-shorts.js";
+import { ANIME_CUSTOM, type AnimeMode } from "./studio-anime.js";
+import { SCREENPLAY_LIMITS, screenplaySound, type Screenplay } from "./studio-anime-screenplay.js";
 
 export type FilmSettings = { kind: "episode" | "short"; seconds: number; shape: "wide" | "tall"; mode: AnimeMode; language: "en" | "ja" };
 type Row = { mode: AnimeMode; language?: string | null; kind?: string | null; aspect?: string | null; seconds?: number | null; minutes?: number | null; tier: string; outline: any };
@@ -48,3 +55,31 @@ Characters: ${sp.cast.map((c: any) => `${c.label} (id ${c.id})`).join("; ") || "
 Beats:
 ${beats}`;
 }
+
+/** The settings switched without touching the script: what of `raw` differs from the row. Refused when the script would
+ *  have to change with it (a tall film is at most a minute) or when the film follows the person's clip. */
+export function switched(ep: Row, raw: any): { tier?: "standard" | "best"; aspect?: "16:9" | "9:16"; language?: "en" | "ja" } {
+  const was = settingsOf(ep), aspect = raw?.aspect === "16:9" || raw?.aspect === "9:16" ? raw.aspect as "16:9" | "9:16" : null, language = raw?.language === "en" || raw?.language === "ja" ? raw.language as "en" | "ja" : null;
+  const out = { ...((raw?.tier === "best" || raw?.tier === "standard") && raw.tier !== ep.tier ? { tier: raw.tier } : {}), ...(aspect && aspect !== (was.shape === "wide" ? "16:9" : "9:16") ? { aspect } : {}), ...(language && language !== was.language ? { language } : {}) };
+  if (out.aspect || out.language) { const no = againRefused(ep); if (no) throw new ShortsError("again_not_this", no, 400); }
+  if (out.aspect === "9:16" && (was.kind === "episode" || was.seconds > ANIME_CUSTOM.tall.max)) throw new ShortsError("shape_length", `A tall film is up to ${ANIME_CUSTOM.tall.max} seconds. Pick a shorter length with it.`, 400);
+  return out;
+}
+
+const TRANSLATOR = "You translate the lines of an English anime script into natural, spoken Japanese as a Japanese TV anime would say it: casual where the character is casual, short and punchy in action, the right pronouns and sentence endings for the character (`voice` says how they sound; \"the narrator\" tells the story). `how` is how the line is said and `scene` is what happens while it is said: never translate those. The same meaning and about the same length, so it fits the same seconds. Names in katakana. Only the words said: no brackets, notes or romaji. Answer with JSON only: {\"lines\": {\"<id>\": \"<Japanese>\"}} with every id.";
+const JAPANESE = /[\u3040-\u30ff\u3400-\u9fff]/;
+/** The screenplay with every line in Japanese too; the lines that have it, and everything else, as they were. The worker
+ *  would otherwise read the English words out in a Japanese film. */
+export async function inJapanese(d: ShortsDeps, sp: Screenplay, user: string | null): Promise<Screenplay> {
+  const said = new Map<number, string>(), left = () => sp.beats.flatMap((b, i) => (b.line && !b.line.text_ja && !said.has(i) ? [i] : []));
+  const lost = () => new ShortsError("lines_not_translated", "The Japanese lines did not come through, so nothing was changed. Try again.", 502);
+  for (let n = 0; n < 2 && left().length; n++) {
+    const items = left().map((i) => { const b = sp.beats[i], l = b.line!, c = sp.cast.find((x) => x.id === l.who); return { id: String(i), who: c?.label ?? "the narrator", ...(c?.voice ? { voice: c.voice } : {}), ...(l.how ? { how: l.how } : {}), scene: b.what.slice(0, 200), text: l.text }; });
+    let got: any; try { got = await askModel(d, { model: "claude-haiku-5-5", max_tokens: 8000, system: TRANSLATOR, messages: [{ role: "user", content: JSON.stringify(items) }] }, "anime_lines_ja", user, { attempt_ms: 45_000 }); } catch { throw lost(); }
+    for (const x of items) { const t = String(got?.lines?.[x.id] ?? "").replace(/[「」\[\]]/g, "").replace(/\s+/g, " ").trim(); if (JAPANESE.test(t) && t.length <= SCREENPLAY_LIMITS.line_max) said.set(Number(x.id), t); }
+  }
+  if (left().length) throw lost();
+  return said.size ? { ...sp, beats: sp.beats.map((b, i) => (said.has(i) ? { ...b, line: { ...b.line!, text_ja: said.get(i)! } } : b)) } : sp;
+}
+/** The film's sound line names the language its people speak. */
+export const spokenIn = (sp: Screenplay, mode: AnimeMode, language: "en" | "ja"): Screenplay => ({ ...sp, sound: screenplaySound(mode, language, sp.tone ?? "action") });

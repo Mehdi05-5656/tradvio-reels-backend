@@ -2,7 +2,7 @@
 // story again in the same storyboard.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { againAsk, againRefused, againWords, settingsOf } from "../src/studio-anime-again.js";
+import { againAsk, againRefused, againWords, inJapanese, settingsOf, switched } from "../src/studio-anime-again.js";
 import { forgetEpisodes, writeEpisode } from "../src/studio-anime-episode.js";
 import { screenplayAsk, SCREENPLAY_WRITER } from "../src/studio-anime-screenplay.js";
 import { registerAnime } from "../src/studio-anime-show.js";
@@ -92,4 +92,37 @@ test("the page's requests: written again; refused once made or for a film that f
   const r = await call(AGAIN, { kind: "short", seconds: 30, aspect: "9:16", mode: "action", language: "en", tier: "standard" }); assert.equal(r.status, 200, JSON.stringify(r.out)); assert.equal(r.out.show.films.find((f: any) => f.id === EP).seconds, 30);
   x.eps[1].state = "making"; const made = await call(AGAIN, { seconds: 15 }); assert.equal(made.status, 409);
   x.eps[1].state = "outline"; x.eps[1].outline = { ...x.eps[1].outline, copy: { characters: "same" } }; const clip = await call(AGAIN, { seconds: 15 }); assert.equal(clip.status, 400); assert.match(JSON.stringify(clip.out), /follows your clip/);
+});
+
+/** answers the translator; keeps what it was asked */
+const translator = (say: (id: string, n: number) => string | null, during?: () => void) => { const asked: any[][] = []; return { asked, d: { env: ENV, log: () => undefined, sleep: async () => undefined, planOf: async () => "creator" as const, fetch: (async (url: string, init: any) => {
+  assert.match(String(url), /anthropic/, "only the translator is asked, never the writer"); const items = JSON.parse(JSON.parse(init.body).messages[0].content); asked.push(items); during?.();
+  const lines = Object.fromEntries(items.map((x: any) => [x.id, say(x.id, asked.length)]).filter((x: any) => x[1])); return { ok: true, status: 200, json: async () => ({ model: "claude-haiku-5-5", stop_reason: "end_turn", usage: {}, content: [{ type: "text", text: JSON.stringify({ lines }) }] }) }; }) as any } }; };
+const TALKS = (o: any = {}) => { const r = row({ mode: "acted", ...o }), sp = r.outline.screenplay; sp.beats = sp.beats.map((b: any, i: number) => (i === 1 || i === 4 ? { ...b, line: { who: "m1", text: `Line ${i}.`, how: "grinning" } } : b)); return r; };
+const actions = (r: any) => JSON.stringify(r.outline.screenplay.beats.map((b: any) => [b.from, b.to, b.camera, b.what, b.line?.text]));
+test("the shape switches at once: the script is not touched and nobody is asked to write", async () => {
+  const x = db(), { d, calls } = writer(SP(30)), call = routes(x, d), before = JSON.stringify(x.eps[1].outline.screenplay), cost = x.eps[1].credits_quoted;
+  const r = await call(PATCH, { aspect: "9:16" }); assert.equal(r.status, 200, JSON.stringify(r.out)); assert.equal(x.eps[1].aspect, "9:16"); assert.equal(JSON.stringify(x.eps[1].outline.screenplay), before); assert.equal(x.eps[1].credits_quoted, cost, "the shape does not change the price"); assert.equal(calls.length, 0);
+  await call(PATCH, { aspect: "16:9", tier: "best" }); assert.deepEqual([x.eps[1].aspect, x.eps[1].tier], ["16:9", "best"]);
+});
+test("a tall film is at most a minute, and a film that follows a clip keeps its shape and voice", async () => {
+  for (const long of [{ seconds: 90 }, { kind: "episode", seconds: 180, minutes: 3 }]) assert.throws(() => switched(row(long), { aspect: "9:16" }), /up to 60 seconds/);
+  const clip = row({ outline: { copy: { characters: "same" } } }); assert.throws(() => switched(clip, { aspect: "9:16" }), /follows your clip/); assert.throws(() => switched(clip, { language: "ja" }), /follows your clip/); assert.deepEqual(switched(clip, { tier: "best" }), { tier: "best" });
+  assert.deepEqual(switched(row(), { aspect: "16:9", tier: "standard", language: "en" }), {}, "what is asked for as it is changes nothing"); assert.deepEqual(switched(row(), { beats: [] }), {});
+});
+test("the voice: only the lines are translated; back to English asks nobody and keeps the Japanese", async () => {
+  const x = db({ row: TALKS() }), t = translator((id) => `行くぞ${id}！`), call = routes(x, t.d), before = actions(x.eps[1]);
+  const r = await call(PATCH, { language: "ja" }); assert.equal(r.status, 200, JSON.stringify(r.out)); assert.equal(x.eps[1].language, "ja"); assert.equal(actions(x.eps[1]), before); assert.deepEqual(x.eps[1].outline.screenplay.beats.filter((b: any) => b.line).map((b: any) => b.line.text_ja), ["行くぞ1！", "行くぞ4！"]); assert.match(x.eps[1].outline.screenplay.sound, /Japanese/);
+  assert.equal(t.asked.length, 1); assert.equal(t.asked[0][0].who, "the white-haired courier"); assert.doesNotMatch(JSON.stringify(t.asked), /Sora/);
+  await call(PATCH, { language: "en" }); assert.equal(x.eps[1].language, "en"); assert.match(x.eps[1].outline.screenplay.sound, /English/); await call(PATCH, { language: "ja" }); assert.equal(t.asked.length, 1, "already translated");
+  // a line the person changes in a Japanese film is said in Japanese too (it went out in English before)
+  await call(PATCH, { beats: [{ i: 1, line: { text: "Not today." } }] }); assert.deepEqual(t.asked[1].map((q: any) => [q.id, q.text]), [["1", "Not today."]]); assert.equal(x.eps[1].outline.screenplay.beats[1].line.text_ja, "行くぞ1！");
+});
+test("a line the translator leaves out, or answers in English, is asked for again; then nothing is changed", async () => {
+  const ok = translator((id, n) => (id === "4" && n === 1 ? "Let's go" : "行くぞ")); const sp = await inJapanese(ok.d as any, TALKS().outline.screenplay, "u1"); assert.equal(ok.asked.length, 2); assert.equal(ok.asked[1].length, 1); assert.equal(sp.beats[4].line!.text_ja, "行くぞ");
+  const x = db({ row: TALKS() }), bad = translator((id) => (id === "4" ? null : "行くぞ")), before = JSON.stringify(x.eps[1]); const r = await routes(x, bad.d)(PATCH, { language: "ja" }); assert.equal(r.status, 502); assert.match(JSON.stringify(r.out), /nothing was changed/); assert.equal(JSON.stringify(x.eps[1]), before);
+});
+test("a film started while its lines are translated is left as it is", async () => {
+  const jobs: any[] = [], x = db({ row: TALKS(), jobs }), t = translator(() => "行くぞ", () => jobs.push({ id: "j", user_id: "u1", status: "queued", options: { anime_episode: { show_id: SHOW, episode_id: EP } } }));
+  const r = await routes(x, t.d)(PATCH, { language: "ja" }); assert.equal(r.status, 409); assert.equal(x.saved.length, 0);
 });
