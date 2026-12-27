@@ -171,3 +171,13 @@ test("a film being made keeps its settings, before the show was read again too",
   const x = db({ jobs: [queued()] }), call = routes(x, writer(SP(30)).d); for (const b of [{ tier: "best" }, { aspect: "9:16" }, { beats: [{ i: 0, what: "the white-haired courier waits" }] }]) assert.equal((await call(PATCH, b)).status, 409);
   assert.equal(x.saved.filter((s) => s.tier || s.aspect || s.outline).length, 0);
 });
+test("what happens is changed beside a spoken line: the line keeps its Japanese and nobody is asked to translate it", async () => {
+  const x = db({ row: TALKS() }), t = translator((id) => `行くぞ${id}`), call = routes(x, t.d); await call(PATCH, { language: "ja" });
+  const down = routes(x, translator(() => null).d), r = await down(PATCH, { beats: [{ i: 1, what: "the white-haired courier trips on a cable", line: { text: "Line 1." } }] }); assert.equal(r.status, 200, JSON.stringify(r.out));
+  const b = x.eps[1].outline.screenplay.beats[1]; assert.equal(b.what, "the white-haired courier trips on a cable"); assert.equal(b.line.text_ja, "行くぞ1"); assert.equal(b.line.how, "grinning"); assert.equal(t.asked.length, 1);
+});
+test("the database not answering for a moment does not lose the new script", async () => {
+  forgetEpisodes(); const x = db(); let fail = 0; const { d } = writer(SP(30), () => { fail = 1; }), from = x.sb.from;
+  x.sb.from = (t: string) => { const q = from(t); if (t !== "studio_episodes") return q; const one = q.maybeSingle; q.maybeSingle = async () => (fail-- > 0 ? { data: null, error: new Error("timeout") } : one()); return q; };
+  const r = await routes(x, d)(AGAIN, { kind: "short", seconds: 30, seen: boardRev(x.eps[1]) }); assert.equal(r.status, 200, JSON.stringify(r.out)); assert.equal(x.eps[1].seconds, 30);
+});

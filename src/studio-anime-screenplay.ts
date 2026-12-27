@@ -463,7 +463,9 @@ export function editScreenplay(sp: Screenplay, raw: any, o: { mode: AnimeMode; c
         if (o.mode === "action") throw new ShortsError("beat_no_words", "This film has no words: it is told by sound alone.", 400);
         const who = b.line?.who ?? words(e.line?.who, 40);
         if (!who || !(sp.cast.some((c) => c.id === who) || (o.mode === "narrated" && who === "narrator"))) throw new ShortsError("beat_no_speaker", "Nobody speaks in this beat. Say who says it.", 400);
-        b.line = { who, text: words(e.line.text, L.line_max), ...(b.line?.how ? { how: b.line.how } : {}) };
+        // (the line as it was keeps its Japanese: only what happens around it was changed)
+        const text = words(e.line.text, L.line_max), ja = b.line?.text === text ? b.line.text_ja : undefined;
+        b.line = { who, text, ...(b.line?.how ? { how: b.line.how } : {}), ...(ja ? { text_ja: ja } : {}) };
         if (!fits(b.line.text, secs)) throw new ShortsError("beat_long", `That line is too long for a ${secs} s beat. Shorten it.`, 400);
       }
     }

@@ -421,7 +421,11 @@ async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show
   const { filmJobs, readEpisode } = await import("./studio-anime-order.js"), { boardRev } = await import("./studio-anime-again.js"), { user_id: _u, show_id: _s, number: _n, state: _st, ...next } = row;
   const gone = () => new ShortsError("episode_made", "This film was started or thrown away while its script was being written, so it was left as it is.", 409);
   for (let n = 0; n < 3; n++) {
-    const cur = await readEpisode(sb, u, show, over.id).catch(() => null), busy = (await filmJobs(sb, u, show.id)).some((j) => j.options?.anime_episode?.episode_id === over.id && ["queued", "running", "done"].includes(j.status));
+    let cur: EpisodeRow | null, busy: boolean;
+    try {
+      cur = await readEpisode(sb, u, show, over.id).catch((e) => { if (e instanceof ShortsError) return null; throw e; });
+      busy = (await filmJobs(sb, u, show.id)).some((j) => j.options?.anime_episode?.episode_id === over.id && ["queued", "running", "done"].includes(j.status));
+    } catch (e) { if (n >= 2) throw e; await (d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(600); continue; } // (a read that failed is no reason to lose the script)
     if (!cur || busy || !["outline", "failed"].includes(cur.state)) throw gone();
     // (a change saved meanwhile, in another tab, is not in the new script: it is never written over)
     if (boardRev(cur) !== boardRev(over)) throw new ShortsError("storyboard_changed", "This storyboard was changed while its new script was being written, so it was left as it is. Try again.", 409);
