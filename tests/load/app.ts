@@ -5,10 +5,10 @@
 import http from "node:http";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { execFile } from "node:child_process";
-import { stat } from "node:fs/promises";
+import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { linesFromWords, startClipsLoop, probeStretch } from "../../src/studio-clips.js";
-import { youtubeStretch } from "../../src/studio-youtube.js";
+import { youtubeSound, youtubeStretch, stretchTurn, youtubeId } from "../../src/studio-youtube.js";
 import { startTmpGuard, tmpReading } from "../../src/studio-tmp-guard.js";
 import { stopGracefully, watchSuccessor } from "../../src/studio-leases.js";
 import { initEvents, flushEvents } from "../../src/studio-events.js";
@@ -66,6 +66,43 @@ const deps: any = {
   },
 };
 if (SMOKE) deps.sound = async (_u: string, t: string) => { await run("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-t", String(secs()), "-i", "sine=f=300:r=16000", "-ac", "1", "-c:a", "aac", "-b:a", "32k", `${t}.m4a`]); await stat(`${t}.m4a`); return `${t}.m4a`; };
+
+// Saved downloads (LOAD_TAPE): "record" fetches for real and keeps each file with the time it took; "replay" hands the
+// same files back after the same time, taking the same turns and filling the temp folder as yt-dlp does (73 MB each), so
+// a second rush and the drills pay for no video data. A file that was not saved is fetched for real, and counted.
+const TAPE = env.LOAD_TAPE ?? "", SCALE = Number(env.LOAD_TAPE_SCALE) || 1;
+const tapeGet = async (k: string) => { const m = await fetch(`${HUB}/fs/tape/${k}.json`); if (!m.ok) return null; const f = await fetch(`${HUB}/fs/tape/${k}.bin`); return f.ok ? { meta: await m.json() as any, body: Buffer.from(await f.arrayBuffer()) } : null; };
+const tapePut = async (k: string, body: Buffer, meta: any) => { await fetch(`${HUB}/fs/tape/${k}.bin`, { method: "PUT", body: body as any }); await fetch(`${HUB}/fs/tape/${k}.json`, { method: "PUT", body: JSON.stringify(meta) }); };
+let going = 0; const queue: Array<() => void> = []; // (outside the server's own turns, so a download is timed without its wait)
+const turn = async <T,>(work: () => Promise<T>) => { if (going < stretchSlots(env)) going++; else await new Promise<void>((ok) => queue.push(ok)); try { return await work(); } finally { const n = queue.shift(); if (n) n(); else going--; } };
+if (TAPE) {
+  const realStretch = deps.stretch, realSound = deps.sound ?? ((x: string, t: string, l: any, signal: any, fresh: any) => youtubeSound(x, t, { env, language: l, signal, fresh }));
+  const work = async (ms: number, target: string) => { const f = `${target}.unpack`; await writeFile(f, Buffer.alloc(SMOKE ? 1e6 : 73e6, 1)); try { await sleep(ms * SCALE); } finally { await rm(f, { force: true }); } };
+  deps.stretch = async (url: string, a: number, b: number, target: string, o: any) => {
+    const k = `v-${youtubeId(url)}-${a.toFixed(1)}-${b.toFixed(1)}-${o.maxHeight}${o.sharp ? "s" : ""}`, kept = TAPE === "replay" ? await tapeGet(k) : null;
+    if (kept) { if (failNow()) { await sleep(5000); throw Object.assign(new Error("load test: download refused"), { code: "link_fetch_failed" }); }
+      return stretchTurn(env, o.signal, async () => { await work(kept.meta.ms, target); const file = `${target}.${kept.meta.ext}`; await writeFile(file, kept.body); return { file, t0: kept.meta.t0, av1: kept.meta.av1 }; }); }
+    if (TAPE === "replay") console.log(`[load] not saved, fetched: ${k}`);
+    return turn(async () => { const t = Date.now(); let r: any; try { r = await realStretch(url, a, b, target, o); } catch (e: any) { console.log(`[load] download refused after ${Math.round((Date.now() - t) / 1000)} s: ${e?.code ?? "?"}`); throw e; }
+      const ms = Date.now() - t; console.log(`[load] download ${Math.round(ms / 1000)} s`); await tapePut(k, await readFile(r.file), { ms, t0: r.t0, av1: r.av1, ext: r.file.split(".").pop() }); return r; });
+  };
+  deps.sound = async (url: string, target: string, l: any, signal: any, fresh: any) => {
+    const k = `s-${youtubeId(url)}`, kept = TAPE === "replay" ? await tapeGet(k) : null;
+    if (kept) { await work(kept.meta.ms, target); const file = `${target}.${kept.meta.ext}`; await writeFile(file, kept.body); return file; }
+    const t = Date.now(), file = await realSound(url, target, l, signal, fresh); await tapePut(k, await readFile(file), { ms: Date.now() - t, ext: file.split(".").pop() }); return file;
+  };
+}
+if (env.LOAD_CHECK) { // downloads only: LOAD_CHECK = {"urls":[...],"levels":[4,6,4,6],"each":12}
+  const c = JSON.parse(env.LOAD_CHECK), out: any[] = []; let n = 0;
+  for (const level of c.levels as number[]) {
+    const e2 = { ...env, STUDIO_YT_STRETCH_SLOTS: String(level) }, t0 = Date.now(), took: number[] = [], refused: string[] = []; let i = 0, bytes = 0;
+    await Promise.all(Array.from({ length: level }, async () => { while (i < c.each) { i++; const k = n++, url = c.urls[k % c.urls.length], a = 60 + ((k * 37) % 400), target = `${process.env.TMPDIR ?? "/tmp"}/check-${k}`, t = Date.now();
+      try { const r: any = SMOKE ? await deps.stretch(url, a, a + 30, target, {}) : await youtubeStretch(url, a, a + 34, target, { env: e2, maxHeight: 720, probe: (f: string) => probeStretch(f).catch(() => null) } as any); took.push((Date.now() - t) / 1000); bytes += (await stat(r.file)).size; await rm(r.file, { force: true }); }
+      catch (e: any) { refused.push(String(e?.message ?? e).replace(/\w+:\/\/\S+/g, "[address]").slice(0, 90)); } } }));
+    took.sort((x, y) => x - y); out.push({ at_once: level, asked: c.each, first_time: took.length, middle_s: Math.round(took[took.length >> 1] ?? 0), slowest_s: Math.round(took.at(-1) ?? 0), per_minute: Math.round(took.length / ((Date.now() - t0) / 60_000) * 10) / 10, mb: Math.round(bytes / 1e6), refused }); console.log("[load] CHECK " + JSON.stringify(out.at(-1)));
+  }
+  await post("/check", out); process.exit(0);
+}
 
 const lag = monitorEventLoopDelay({ resolution: 20 }); lag.enable();
 const server = http.createServer((_q, r) => { const m = lag.max / 1e6; lag.reset(); r.end(JSON.stringify({ lag_ms: Math.round(m), tmp: tmpReading(env) })); });

@@ -17,7 +17,7 @@ const PUB = env.RENDER_EXTERNAL_URL || `http://127.0.0.1:${PORT}`, SECRET = rand
 const LEASE = (Number(env.LOAD_LEASE_S) || 600) * 1000, CLEAR = (Number(env.LOAD_CLEAR_S) || 180) * 1000;
 const APP = join(import.meta.dirname, "app.js"), CHECK = join(process.cwd(), `.load-check-${PORT}`); mkdirSync(CHECK, { recursive: true }); // (outside the temp folder: the check must not fill what is measured)
 type Job = Record<string, any>; type Item = { url?: string; seconds: number; clips: number; quality?: string; stream?: any; at?: number };
-type Scenario = { name: string; runs: number; downloads: number; items: Item[]; drill?: "restart" | "crash" | "downloads" | "storage" | "machines"; drill_at_s?: number; max_min?: number };
+type Scenario = { name: string; runs: number; downloads: number; items: Item[]; drill?: "restart" | "crash" | "downloads" | "storage" | "machines"; drill_at_s?: number; tape?: "record" | "replay"; tape_scale?: number; check?: any; max_min?: number };
 let T: Record<string, any[]> = {}, files = new Map<string, Buffer>(), children: ChildProcess[] = [], port = PORT + 10;
 let state: any = { status: "idle" }, stopWhy = "", clearAt = 0, completes = new Map<string, number>(), checks: any[] = [], samples: any[] = [], lines: string[] = [];
 const U = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", iso = (t = Date.now()) => new Date(t).toISOString(), sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -105,13 +105,17 @@ function report(s: Scenario, t0: number) {
     charged_twice: [...completes.values()].filter((n) => n > 1).length, second_tries: J.filter((j) => j.attempts > 1).length,
     page_ms: { middle: q(samples.map((x) => x.ms), 0.5), p95: q(samples.map((x) => x.ms), 0.95), worst: q(samples.map((x) => x.ms), 1) }, freeze_ms: { p95: q(samples.map((x) => x.lag), 0.95), worst: q(samples.map((x) => x.lag), 1) },
     cpu_of_8: { middle: q(samples.map((x) => x.cpu), 0.5), p95: q(samples.map((x) => x.cpu), 0.95) }, memory_gb: q(samples.map((x) => x.mem / 1e9), 1), folder_pct: q(samples.filter((x) => x.tmp != null).map((x) => x.tmp * 100), 1),
-    log: { guard_stops: has(/\[tmp-guard\].*stopping/), held_back: has(/holding new runs/), machines_paused: has(/remote cutter paused/), crashed: has(/crashed/), unknown_queries: has(/UNKNOWN QUERY/) } };
+    log: { guard_stops: has(/\[tmp-guard\].*stopping/), held_back: has(/holding new runs/), machines_paused: has(/remote cutter paused/), crashed: has(/crashed/), unknown_queries: has(/UNKNOWN QUERY/), downloads_refused: has(/download refused/), fetched_in_replay: has(/not saved, fetched/) } };
 }
-const RESULTS: any[] = [];
+const RESULTS: any[] = []; let checkOut: any = null, startT: (x: Record<string, string>) => ChildProcess = () => { throw new Error("no scenario"); };
 async function go(s: Scenario) {
   T = { studio_jobs: [], studio_assets: [], studio_collections: [], studio_events: [], studio_customers: [{ user_id: U, plan_id: "business", status: "active", owner_pass: true }] };
-  files = new Map(); completes = new Map(); checks = []; samples = []; lines = []; stopWhy = ""; lastCpu = 0;
-  const t0 = Date.now(); state = { status: "running", name: s.name, since: iso() }; start(s, s.drill === "downloads" ? { LOAD_FAIL_DOWNLOADS: "0.3" } : s.drill === "machines" ? { STUDIO_REMOTE_CUT_WORKFLOW: "load-test-no-such-workflow" } : {});
+  if (s.tape !== "replay") files = new Map(); else for (const k of files.keys()) if (!k.startsWith("tape/")) files.delete(k);
+  completes = new Map(); checks = []; samples = []; lines = []; stopWhy = ""; lastCpu = 0;
+  const t0 = Date.now(); state = { status: "running", name: s.name, since: iso() }; const tape: Record<string, string> = s.tape ? { LOAD_TAPE: s.tape, LOAD_TAPE_SCALE: String(s.tape_scale ?? 1) } : {};
+  if (s.check) { const c = start(s, { LOAD_CHECK: JSON.stringify(s.check) }); while (children.includes(c)) { if (Date.now() - clearAt > CLEAR) stopWhy ||= "no all-clear"; if (stopWhy) c.kill("SIGKILL"); await sleep(1000); } const r = { name: s.name, stopped: stopWhy || null, check: checkOut }; checkOut = null; RESULTS.push(r); state = { status: "idle", last: s.name }; console.log("RESULT " + JSON.stringify(r)); return; }
+  startT = (x) => start(s, { ...tape, ...x });
+  startT(s.drill === "downloads" ? { LOAD_FAIL_DOWNLOADS: "0.3" } : s.drill === "machines" ? { STUDIO_REMOTE_CUT_WORKFLOW: "load-test-no-such-workflow" } : {});
   const ticker = setInterval(() => void sample().catch(() => undefined), 5000), todo = [...s.items].sort((a, b) => (a.at ?? 0) - (b.at ?? 0)); let drilled = false; const ballast = join(tmpdir(), "load-ballast");
   for (;;) {
     const el = (Date.now() - t0) / 1000;
@@ -119,8 +123,8 @@ async function go(s: Scenario) {
       T.studio_collections.push({ id: col, user_id: U, status: "processing" });
       T.studio_jobs.push({ id, user_id: U, tool: "clips", status: "queued", attempts: 0, asset_id: null, progress: {}, credits_reserved: 9999, created_at: iso(), started_at: null, options: { collection_id: col, platform: i.stream ? i.stream.platform : "youtube", url: i.url ?? null, seconds: i.seconds, minutes: Math.round(i.seconds / 60), length: "standard", format: "vertical", quality: i.quality ?? "720", count: i.clips, cap: i.clips, max_clips: i.clips, price: { analysis: 10, per_clip: 2, lite: 5 }, ...(i.stream ? { stream: i.stream } : {}) } }); }
     if (!drilled && s.drill && el > (s.drill_at_s ?? 420)) { drilled = true; const old = children[0]; lines.push(`${iso().slice(11, 19)} [load] drill: ${s.drill}`);
-      if (s.drill === "restart") { start(s); setTimeout(() => { old?.kill("SIGTERM"); setTimeout(() => old?.kill("SIGKILL"), 30_000); }, 121_000); }
-      if (s.drill === "crash") { old?.kill("SIGKILL"); setTimeout(() => start(s), 20_000); }
+      if (s.drill === "restart") { startT({}); setTimeout(() => { old?.kill("SIGTERM"); setTimeout(() => old?.kill("SIGKILL"), 30_000); }, 121_000); }
+      if (s.drill === "crash") { old?.kill("SIGKILL"); setTimeout(() => startT({}), 20_000); }
       if (s.drill === "storage") { const h = await open(ballast, "w"); for (let k = 0; k < 11; k++) await h.write(Buffer.alloc(100e6, 1)); await h.close(); setTimeout(() => void rm(ballast, { force: true }), 300_000); } }
     if ((env.LOAD_SMOKE !== "1" || env.LOAD_CLEAR_S) && Date.now() - clearAt > CLEAR) stopWhy ||= "no all-clear from the live line in time";
     if (el > (s.max_min ?? 180) * 60) stopWhy ||= "time limit";
@@ -146,6 +150,7 @@ http.createServer(async (rq, rs) => {
       const b = JSON.parse(String(await body(rq)));
       if (p === "/rpc") return json(rpc[b.fn] ? { data: rpc[b.fn](b.args), error: null } : { data: null, error: { message: `load test: ${b.fn}` } });
       if (p === "/db") return json(query(b.ops));
+      if (p === "/check") { checkOut = b; return json({ ok: true }); }
       if (p === "/fsrm") { for (const k of b.keys) files.delete(k); return json({ data: [], error: null }); }
     }
     if (rq.headers["x-load-token"] !== TOKEN) return json({}, 404);
