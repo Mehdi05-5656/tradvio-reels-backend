@@ -64,7 +64,7 @@ const check = (row: any) => (checking = checking.then(async () => {
   if (!body) bad.push("not stored"); else try {
     await writeFile(f, body);
     const p = JSON.parse((await run("ffprobe", ["-v", "error", "-show_streams", "-show_format", "-of", "json", f])).stdout), v = p.streams.find((s: any) => s.codec_type === "video"), a = p.streams.find((s: any) => s.codec_type === "audio");
-    const want = j?.options.quality === "1080" ? [1080, 1920] : [720, 1280], len = row.probe.clip.end - row.probe.clip.start;
+    const want = j?.options.quality === "1080" || j?.options.stream ? [1080, 1920] : [720, 1280], len = row.probe.clip.end - row.probe.clip.start;
     if (!v || v.width !== want[0] || v.height !== want[1]) bad.push(`size ${v?.width}x${v?.height}`);
     if (!a) bad.push("no sound"); else if (Math.abs(Number(a.duration) - Number(v?.duration)) > 0.35) bad.push(`sound ${a.duration} against picture ${v?.duration}`);
     if (Math.abs(Number(p.format.duration) - len) > 1) bad.push(`${p.format.duration} s, wanted ${len.toFixed(1)}`);
