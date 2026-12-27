@@ -39,8 +39,8 @@ import { checkUpload } from "./studio-limits.js";
 import { claimJob, handBack, handoverOn, heldElsewhere, keepSound, shouldHandOver, takeSound } from "./studio-leases.js";
 import { bookingFor, noteRunDir, runSettled, trackRun, untrackRun, wholeVideoBytes, wholeVideoTurn } from "./studio-tmp-guard.js";
 import { LONG, LongError, longClipsOn, isLongRun, longSound, longClipSound, dropLongSound, sweepLongSound, longCaptions, longLoudness, longTranscribe, sampleCands, wordsFromSegments, regionsFrom, hearRegions, keptRegionSound, type Cand, type Piece, type LongCtx } from "./studio-clips-long.js";
-import { ASS_TOKEN, FONTS_TOKEN, RemoteClip, noteRemote, remoteCutOn, remoteGate, remotePaused, remotePerRun, sweepTemp } from "./clip-cutter-remote.js";
-import { alwaysFar, hereFull, lineNow, overDayLimit, readLine } from "./clip-cutter-standby.js";
+import { ASS_TOKEN, FONTS_TOKEN, RemoteClip, noteRemote, remoteCutOn, remoteGate, remotePaused, remotePerRun, remoteSlots, sweepTemp } from "./clip-cutter-remote.js";
+import { alwaysFar, farSetUp, hereFull, lineNow, overDayLimit, readLine } from "./clip-cutter-standby.js";
 import { OPENING_CUT, firstOpeningCut, openingCuts } from "./opening-cut.js";
 
 // ---------------------------------------------------------------------------------------------------
@@ -271,7 +271,8 @@ export const clipsCharge = (price: ClipsPrice, made: number, o: { analysis?: boo
  *  part per second of video; cutting has a fixed part per clip plus a part per second of clip (framing, rendering). */
 export type ClipTiming = { fetch_per_s: number; listen_per_s: number; choose_base: number; choose_per_s: number; cut_base: number; cut_per_s: number; runs: number;
   /** lean runs (STUDIO_CLIPS_LEAN): reading is the sound alone, and cutting includes each clip's stretch */ lean_fetch_per_s: number; lean_cut_per_s: number;
-  /** lean HD runs (1080 lines at the source's own frame rate, often 60 fps): about three times a 720 run's cut */ lean_hd_cut_per_s: number };
+  /** lean HD runs (1080 lines at the source's own frame rate, often 60 fps): about three times a 720 run's cut */ lean_hd_cut_per_s: number;
+  /** a clip on an extra machine (clip-cutter-remote.ts), from asking for it to the clip being back; several of a run side by side */ far_cut_per_s: number; far_hd_cut_per_s: number };
 /** Before runs are measured, the two TED runs (844 s video, Oct 31-Nov 1 2026): the download took 60 s and 177 s
  *  through the proxy (its speed varies; kept between), hearing and choosing about 70 s, and each clip, cut one at a
  *  time, 45-118 s: 527 s for 270 s of clips, about 1.9 s per second of clip. */
@@ -283,7 +284,9 @@ export const DEFAULT_TIMING: ClipTiming = { fetch_per_s: 0.15, listen_per_s: 0.0
   // HD, measured on Render Nov 8-22 2026 (s per second of clip, stretch included): 720 lines 0.68 (228 clips), 1080
   // at 30 fps 1.18 (210), 1080 at the source's rate ("sharp", every HD run since Nov 21) 2.08 (25). One rate for all
   // put a 53-min HD run (a43cb8fc) at 12.9 min; it took 28.5.
-  lean_hd_cut_per_s: 2.0 };
+  lean_hd_cut_per_s: 2.0,
+  // the extra machines, measured Dec 26 2026 on the owner's two runs (5 clips each, 4 side by side): 1.79 and 2.73
+  far_cut_per_s: 1.8, far_hd_cut_per_s: 2.75 };
 const median = (xs: number[]) => { const v = xs.filter((x) => Number.isFinite(x) && x > 0).sort((a, b) => a - b); return v.length ? v[Math.floor(v.length / 2)] : NaN; };
 /** The timing model from recorded runs (each run's own rates, the median of each); the default fills what is missing. */
 export function timingFrom(runs: Array<Record<string, any>>): ClipTiming {
@@ -300,6 +303,7 @@ export function timingFrom(runs: Array<Record<string, any>>): ClipTiming {
   const leanFetch = pick([...lt, ...lhd].filter((x) => x.fetch_s > 0).map((x) => x.fetch_s / x.video_s), DEFAULT_TIMING.lean_fetch_per_s);
   const leanHdCut = pick(perClipOf(lhd, DEFAULT_TIMING.cut_base), DEFAULT_TIMING.lean_hd_cut_per_s);
   const leanCut = pick(perClipOf(lt, DEFAULT_TIMING.cut_base), DEFAULT_TIMING.lean_cut_per_s);
+  const farOf = (rs: any[]) => perClipOf(rs.map((x) => ({ cuts: x.remote?.cuts })), DEFAULT_TIMING.cut_base);
   const listen = pick(all.filter((x) => x.listen_s > 0).map((x) => x.listen_s / x.video_s), DEFAULT_TIMING.listen_per_s);
   // choosing: the fixed part stays at the default; the rest scales with the video
   const choose = pick(all.filter((x) => x.choose_s > 0).map((x) => Math.max(0, x.choose_s - DEFAULT_TIMING.choose_base) / x.video_s), DEFAULT_TIMING.choose_per_s);
@@ -308,7 +312,8 @@ export function timingFrom(runs: Array<Record<string, any>>): ClipTiming {
   const whole = t.filter((x) => !Array.isArray(x.cuts) && x.cut_s > 0 && x.clip_s > 0 && x.clips > 0).map((x) => Math.max(0.3, (x.cut_s - x.clips * DEFAULT_TIMING.cut_base) / x.clip_s));
   const cut = pick([...perClip, ...whole], DEFAULT_TIMING.cut_per_s);
   return { fetch_per_s: fetch, listen_per_s: listen, choose_base: DEFAULT_TIMING.choose_base, choose_per_s: choose, cut_base: DEFAULT_TIMING.cut_base, cut_per_s: cut, runs: all.length,
-    lean_fetch_per_s: leanFetch, lean_cut_per_s: leanCut, lean_hd_cut_per_s: leanHdCut };
+    lean_fetch_per_s: leanFetch, lean_cut_per_s: leanCut, lean_hd_cut_per_s: leanHdCut,
+    far_cut_per_s: pick(farOf(lt), DEFAULT_TIMING.far_cut_per_s), far_hd_cut_per_s: pick(farOf(lhd), DEFAULT_TIMING.far_hd_cut_per_s) };
 }
 let timingCache: { at: number; timing: ClipTiming } | null = null;
 /** The current model: the last 30 finished runs, read at most every 10 minutes. */
@@ -320,17 +325,20 @@ export async function clipsTiming(sb: SupabaseClient): Promise<ClipTiming> {
   return timing;
 }
 export const resetClipsTiming = () => { timingCache = null; };
-type EtaJob = { options: any; progress?: any; status?: string };
+type EtaJob = { options: any; progress?: any; status?: string; user_id?: string | null };
+const isHdCut = (o: any) => qualityOf(o?.quality) === "1080" && formatOf(o?.format) !== "original";
 /** Seconds per second of clip for this run: whole-video, lean, or lean HD (1080 lines, cut in a vertical shape). */
 export function cutRateOf(o: any, timing: ClipTiming): number {
   if (!(o?.platform === "youtube" && !o?.plan_from && o?.lean === true)) return timing.cut_per_s;
-  return qualityOf(o?.quality) === "1080" && formatOf(o?.format) !== "original" ? timing.lean_hd_cut_per_s ?? timing.lean_cut_per_s : timing.lean_cut_per_s;
+  return isHdCut(o) ? timing.lean_hd_cut_per_s ?? timing.lean_cut_per_s : timing.lean_cut_per_s;
 }
 /** The time one clip takes to cut (a lean run's includes fetching its stretch). */
 const clipSecondsEach = (o: any, timing: ClipTiming, length: ClipLength) => timing.cut_base + cutRateOf(o, timing) * CLIP_LENGTHS[length].target;
 /** Seconds a run still needs, from where it is (a queued run needs all of it). Each stage's own clock (`stage_at`) takes
- *  off what has already passed; a cut in progress uses the clips already made when there are some. */
-export function remainingSeconds(job: EtaJob, timing: ClipTiming, now = Date.now()): number {
+ *  off what has already passed; a cut in progress uses the clips already made when there are some. `helped`: extra
+ *  machines may have made some of them side by side, so a pace quicker than this server's is not taken as its own
+ *  (etaFor adds the machines' help itself, and would count it twice). */
+export function remainingSeconds(job: EtaJob, timing: ClipTiming, now = Date.now(), helped = false): number {
   const o = job.options ?? {}, p = job.progress ?? {};
   const video = Math.max(60, Number(o.seconds) || Number(o.source?.seconds) || 600);
   const length = lengthOf(o.length);
@@ -355,13 +363,14 @@ export function remainingSeconds(job: EtaJob, timing: ClipTiming, now = Date.now
     if (Number.isFinite(sLeft) && Number.isFinite(sAll) && sAll > 0) {
       // the chosen clips' own lengths are known: seconds of clip still to cut, at this run's measured pace once it has one
       const cutSoFar = sAll - sLeft;
-      const pace = cutSoFar > 0 && since > 0 ? since / cutSoFar : cutRateOf(o, timing) + timing.cut_base / Math.max(5, sAll / Math.max(1, total));
+      const usual = cutRateOf(o, timing) + timing.cut_base / Math.max(5, sAll / Math.max(1, total));
+      const pace = cutSoFar > 0 && since > 0 ? Math.max(since / cutSoFar, helped ? usual : 0) : usual;
       left += sLeft * pace;
       const sinceClip = p.clip_at ? (now - Date.parse(p.clip_at)) / 1000 : since;
       left -= Math.min(Math.max(0, sinceClip), (sAll / Math.max(1, total)) * pace * 0.9);
     } else {
       // measured on this run once a clip is made: the time per clip so far
-      const rate = done > 0 && since > 0 ? since / done : perClip;
+      const rate = done > 0 && since > 0 ? Math.max(since / done, helped ? perClip : 0) : perClip;
       left += Math.max(0, total - done) * rate - (done > 0 ? 0 : Math.min(since, perClip * 0.9));
       if (done > 0 && p.clip_at) left -= Math.min(rate * 0.9, Math.max(0, (now - Date.parse(p.clip_at)) / 1000));
     }
@@ -370,7 +379,7 @@ export function remainingSeconds(job: EtaJob, timing: ClipTiming, now = Date.now
 }
 /** Every clips run waiting or working, in the order the servers take them: running first, then queued, oldest first.
  *  studio_claim has taken jobs in arrival order, whatever the plan, since Dec 3 2026 (20261216000000). */
-export async function clipsQueue(sb: SupabaseClient): Promise<Array<{ id: string; status: string; created_at: string; options: any; progress: any }>> {
+export async function clipsQueue(sb: SupabaseClient): Promise<Array<{ id: string; user_id?: string | null; status: string; created_at: string; options: any; progress: any }>> {
   const r = await sb.from("studio_jobs").select("id,user_id,status,created_at,options,progress").eq("tool", "clips").in("status", ["queued", "running"]).order("created_at", { ascending: true }).limit(200);
   if (r.error) throw r.error;
   const rows = (r.data ?? []) as any[];
@@ -378,8 +387,8 @@ export async function clipsQueue(sb: SupabaseClient): Promise<Array<{ id: string
 }
 /** What a run still needs before its cut (fetch, listen, choose: other servers' time, side by side with other runs)
  *  and of cutting (the shared cutter's time). */
-export function remainingParts(job: EtaJob, timing: ClipTiming, now = Date.now()): { pre: number; cut: number } {
-  const total = remainingSeconds(job, timing, now), p = job.progress ?? {};
+export function remainingParts(job: EtaJob, timing: ClipTiming, now = Date.now(), helped = false): { pre: number; cut: number } {
+  const total = remainingSeconds(job, timing, now, helped), p = job.progress ?? {};
   if (job.status !== "queued" && p.stage === "cutting") return { pre: 0, cut: total };
   const o = job.options ?? {};
   const video = Math.max(60, Number(o.seconds) || Number(o.source?.seconds) || 600), length = lengthOf(o.length);
@@ -387,14 +396,26 @@ export function remainingParts(job: EtaJob, timing: ClipTiming, now = Date.now()
   const cut = Math.min(total, planned * clipSecondsEach(o, timing, length));
   return { pre: Math.max(0, total - cut), cut };
 }
+/** The extra machines as the estimate sees them (clip-cutter-standby.ts). `covers`: whose runs they help. */
+export type FarHelp = { covers: (userId?: string | null) => boolean; perRun: number; slots: number; always: boolean };
 /** How long until a run is done (seconds) and how many runs it waits behind before it can start. Up to `cap.runs`
  *  runs are active at once (their fetching and choosing side by side); their cutting shares `cap.cutSlots` slots in
- *  turn. Worked out by stepping the queue forward in time. A number is read as that many servers (runs and slots). */
-export function etaFor(target: { id?: string | null; options: any; progress?: any; status?: string }, queue: Array<{ id: string; status: string; options: any; progress: any }>, timing: ClipTiming, cap: Pick<Capacity, "runs" | "cutSlots"> | number = 1, now = Date.now()): { seconds: number; ahead: number } {
-  const c = typeof cap === "number" ? { runs: Math.max(1, cap), cutSlots: Math.max(1, cap) } : cap;
-  const list = queue.map((q) => ({ id: q.id, running: q.status === "running", ...remainingParts(q, timing, now) }));
+ *  turn. Worked out by stepping the queue forward in time. A number is read as that many servers (runs and slots).
+ *  `cap.far`: the extra machines, by the rules the runs themselves follow (runClipsJob's workers): while runs wait or
+ *  this server's cutter is full, a covered run also cuts there, up to `perRun` clips side by side and never more than it
+ *  has left; its own first clip goes there only when this server has no place for it. Long streams do not use them. */
+export function etaFor(target: { id?: string | null; user_id?: string | null; options: any; progress?: any; status?: string }, queue: Array<{ id: string; user_id?: string | null; status: string; options: any; progress: any }>, timing: ClipTiming, cap: (Pick<Capacity, "runs" | "cutSlots"> & { far?: FarHelp | null }) | number = 1, now = Date.now()): { seconds: number; ahead: number } {
+  const c = typeof cap === "number" ? { runs: Math.max(1, cap), cutSlots: Math.max(1, cap), far: null } : cap;
+  const far = c.far ?? null;
+  const entry = (q: EtaJob & { id: string }) => {
+    const o = q.options ?? {}, helped = !!far && !o.stream && far.covers(q.user_id), length = lengthOf(o.length);
+    const each = clipSecondsEach(o, timing, length), farEach = timing.cut_base + (isHdCut(o) ? timing.far_hd_cut_per_s : timing.far_cut_per_s) * CLIP_LENGTHS[length].target;
+    // `each`: one clip's time here; `gain`: what a machine does in a second, in this server's seconds
+    return { id: q.id, running: q.status === "running", helped, each, gain: each / farEach, ...remainingParts(q, timing, now, helped) };
+  };
+  const list = queue.map(entry);
   let ti = target.id ? list.findIndex((x) => x.id === target.id) : -1;
-  if (ti < 0) { list.push({ id: "(new run)", running: target.status === "running", ...remainingParts({ ...target, status: target.status ?? "queued" }, timing, now) }); ti = list.length - 1; }
+  if (ti < 0) { list.push(entry({ ...target, id: "(new run)", status: target.status ?? "queued" })); ti = list.length - 1; }
   const runningNow = list.filter((x) => x.running).length;
   const waiting = list.map((_, i) => i).filter((i) => !list[i].running);
   const pos = waiting.indexOf(ti);
@@ -406,8 +427,13 @@ export function etaFor(target: { id?: string | null; options: any; progress?: an
   while (t < 48 * 3600) {
     while (active.length < c.runs && qi < waiting.length) active.push(waiting[qi++]);
     const cutters = active.filter((i) => list[i].pre <= 0 && list[i].cut > 0);
-    const share = cutters.length ? Math.min(1, c.cutSlots / cutters.length) : 0;
-    for (const i of active) { const j = list[i]; if (j.pre > 0) j.pre -= dt; else j.cut -= dt * share; }
+    // a line: runs still waiting for a place, or no place free at this server's cutter
+    const helped = far && (far.always || qi < waiting.length || cutters.length >= c.cutSlots) ? cutters.filter((i) => list[i].helped) : [];
+    const away = new Set(far?.always ? helped : helped.slice(helped.length - Math.min(helped.length, Math.max(0, cutters.length - c.cutSlots))));
+    const lanes = new Map(helped.map((i) => [i, Math.min(far!.perRun, Math.max(1, Math.ceil(list[i].cut / list[i].each))) - (away.has(i) ? 0 : 1)]));
+    const asked = [...lanes.values()].reduce((a, n) => a + n, 0), farShare = asked > 0 ? Math.min(1, far!.slots / asked) : 0;
+    const here = cutters.length - away.size, share = here ? Math.min(1, c.cutSlots / here) : 0;
+    for (const i of active) { const j = list[i]; if (j.pre > 0) j.pre -= dt; else j.cut -= dt * ((away.has(i) ? 0 : share) + (lanes.get(i) ?? 0) * farShare * j.gain); }
     t += dt;
     if (list[ti].pre <= 0 && list[ti].cut <= 0) return { seconds: Math.round(t), ahead };
     active = active.filter((i) => list[i].pre > 0 || list[i].cut > 0);
@@ -415,7 +441,10 @@ export function etaFor(target: { id?: string | null; options: any; progress?: an
   return { seconds: Math.round(t), ahead };
 }
 /** How many runs this deployment takes on at once and how many cut at once (studio-capacity). */
-export const clipsCapacity = (env: Record<string, string | undefined> = process.env) => { const c = capacity(env); return { runs: c.runs, cutSlots: c.cutSlots }; };
+export const clipsCapacity = (env: Record<string, string | undefined> = process.env) => { const c = capacity(env); return { runs: c.runs, cutSlots: c.cutSlots, far: farHelp(env) }; };
+/** The extra machines, or null while nobody has them, they are paused after failures, or the day's safety limit is passed. */
+const farHelp = (env: Record<string, string | undefined>): FarHelp | null =>
+  !farSetUp(env) || remotePaused() || overDayLimit(env) ? null : { covers: (u) => remoteCutOn(env, u), perRun: remotePerRun(env), slots: remoteSlots(env), always: alwaysFar(env) };
 
 export class ClipsError extends Error { constructor(public code: string, message: string, public status = 400, public retry = false) { super(message); } }
 

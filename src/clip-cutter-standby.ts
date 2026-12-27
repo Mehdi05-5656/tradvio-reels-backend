@@ -24,7 +24,7 @@ export const FAR_SOURCES = { machine: "clips_remote_cutter", data: "clips_remote
 /** STUDIO_REMOTE_CUT_MODE: "always" cuts every covered clip there (tests); anything else is standby. */
 export const alwaysFar = (env: Env) => env.STUDIO_REMOTE_CUT_MODE === "always";
 /** Set up at all (a workflow named and the switch not off): nothing here is read or sent otherwise. */
-const setUp = (env: Env) => !!env.STUDIO_REMOTE_CUT_WORKFLOW && !["", "off"].includes(String(env.STUDIO_REMOTE_CUT ?? "").trim());
+export const farSetUp = (env: Env) => !!env.STUDIO_REMOTE_CUT_WORKFLOW && !["", "off"].includes(String(env.STUDIO_REMOTE_CUT ?? "").trim());
 
 // ---- the line -----------------------------------------------------------------------------------------------------
 /** A run counts as waiting after this long: one just asked for is taken within seconds when there is room. */
@@ -33,7 +33,7 @@ const line = { waiting: 0, at: 0 };
 /** Read on every turn of the Clips loop. `full`: this server can take no more runs (its places, memory or disk). A run
  *  that waits while places are free waits for its own person's earlier runs, which no machine can help. */
 export async function readLine(sb: SupabaseClient | any, full: boolean, env: Env, now = Date.now()): Promise<void> {
-  if (!setUp(env)) return;
+  if (!farSetUp(env)) return;
   if (!full) { line.waiting = 0; line.at = now; return; }
   try {
     const r = await sb.from("studio_jobs").select("id", { count: "exact", head: true }).eq("tool", "clips").eq("status", "queued").lt("created_at", new Date(now - LINE.after_ms).toISOString());
@@ -101,7 +101,7 @@ let sentFor = "", lastRead = 0, busy = false;
  *  day that ended reported once (kept as an event, so a restart does not send it twice). */
 export function startFarWatch(sbFn: () => SupabaseClient | any, deps: MailDeps & { now?: () => number; everyMs?: number } = {}): ReturnType<typeof setInterval> | null {
   const env = deps.env ?? process.env, log = deps.log ?? ((l: string) => console.log(l)), now = deps.now ?? Date.now;
-  if (!setUp(env)) return null;
+  if (!farSetUp(env)) return null;
   const run = async () => {
     if (busy) return; busy = true;
     try {
