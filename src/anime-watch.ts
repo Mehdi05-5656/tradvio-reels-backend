@@ -66,7 +66,7 @@ export async function watchAnime(sb: SupabaseClient, o: { now: number; log: (l: 
     for (const j of (q?.data ?? []) as any[]) {
       const hold = j.status === "queued" && String(j.progress?.parked ?? "false") === "true" ? j.progress?.hold : null;
       if (hold) { await keep({ code: WATCHED.waiting, stage: "anime", job_id: j.id, user_id: j.user_id, detail: `Kling kept refusing ${(hold.who ?? []).map((w: any) => one(w?.name, 60)).filter(Boolean).map((x: string) => `"${x}"`).join(" and ") || "a character"}; ${hold.offer ? "we drew replacements to say yes to" : "we could not draw a replacement"}; the film is paused with ${Math.round(Number(hold.made_s) || 0)} of ${Math.round(Number(hold.total_s) || 0)} s filmed and waits for the person's choice (24 hours)` }, `question ${hold.n ?? 1}`); continue; }
-      const seconds = Number(j.options?.anime_episode?.seconds) || 60, since = Date.parse(j.started_at);
+      const seconds = Number(j.options?.anime_episode?.seconds) || 60, /* from the person's answer when the film waited for one: started_at stays the first start (Dec 25 2026: a film stopped after a night's wait was told as "going for 881 minutes", 2 minutes into finishing it) */ since = Math.max(Date.parse(j.started_at), Date.parse(j.progress?.hold_answer?.at) || 0);
       if (j.status === "running" && Number.isFinite(since) && o.now - since > filmLimitMs(seconds))
         await keep({ code: WATCHED.slow, stage: "anime", job_id: j.id, user_id: j.user_id, detail: `a ${seconds} s film has been going for ${Math.round((o.now - since) / MIN)} minutes; it is at "${one(j.progress?.label ?? j.progress?.note, 80)}"` }, "slow");
     }

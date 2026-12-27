@@ -88,6 +88,12 @@ test("nothing failed, but someone is left waiting: a lost script, a paused film 
   assert.ok(SCRIPT_STUCK_MS >= 8 * 60_000 && filmLimitMs(166) > 90 * 60_000 && filmLimitMs(166) < 180 * 60_000);
 });
 
+test("a film that waited for its person is not slow for the hours it waited", async () => {
+  const film = (id: string, answered: number, o: any = {}) => ({ id, tool: "kage_motion", user_id: "u1", status: "running", options: { anime_episode: { seconds: 60 } }, progress: { label: "Mixing", hold_answer: { n: 1, choice: "stop", at: ago(answered) } }, started_at: ago(881), ...o });
+  const t: any = { studio_failures: [], studio_jobs: [film("just answered", 2), film("really slow", 90), film("no date", 0, { progress: { label: "Mixing", hold_answer: { n: 1, choice: "own" } } })], studio_events: [] };
+  assert.equal(await watchAnime(db(t), { now: NOW, log: quiet }), 2); assert.deepEqual(t.studio_failures.map((x: any) => x.job_id), ["really slow", "no date"]); assert.match(t.studio_failures[0].detail, /going for 90 minutes/);
+});
+
 // ---- scripts that put themselves right -------------------------------------------------------------
 const beats = (times: number[][]) => times.map(([from, to], i) => ({ from, to, camera: "wide", what: `the fighter moves ${i}`, sound: "wind", hit: false }));
 const total = (b: any[]) => Math.round(b.reduce((n, x) => n + (x.to - x.from), 0) * 10) / 10;
@@ -117,4 +123,21 @@ test("a film that could not be started is kept; another tool's, a plan's no and 
   const t: any = { studio_failures: [] }, sb = db(t), film = { options: { anime_episode: { show_id: "s" } } }, go = (b: any, st: number, step: any) => noteAnimeOrder(() => sb, "u1", b, st, new Error("db down"), step);
   go(film, 500, "start"); go({ options: { cartoon_cast: { studio: "anime" } } }, 500, "price"); go(film, 402, "start"); go(film, 409, "start"); go(film, 422, "price"); go({ options: {} }, 500, "start"); go(undefined, 500, "start");
   await new Promise((r) => setTimeout(r, 5)); assert.deepEqual(t.studio_failures.map((x: any) => [x.code, x.stage]), [["anime_not_started", "start"], ["anime_not_started", "price"]]);
+});
+
+test("the six films told as far too slow on Dec 25 and 26 2026 were waiting for their person: none is told, and one that hangs after the answer still is", async () => {
+  // [film, seconds, first start, the person's answer, when the alert went out]: the live rows (2abfb6a3 was asked twice, and the second question wrote over its first answer: when its worker took it up again)
+  const real: Array<[string, number, string, string, string]> = [
+    ["e789b352", 60, "2026-12-26T21:07:55Z", "2026-12-27T02:24:07Z", "2026-12-27T02:25:05Z"], ["6970afbd", 60, "2026-12-26T22:29:04Z", "2026-12-27T00:40:24Z", "2026-12-27T00:41:32Z"],
+    ["e367eb41", 30, "2026-12-26T18:19:44Z", "2026-12-26T19:57:04Z", "2026-12-26T19:57:25Z"], ["2abfb6a3", 60, "2026-12-25T21:02:35Z", "2026-12-25T23:56:27Z", "2026-12-25T23:57:09Z"],
+    ["80129344", 60, "2026-12-25T08:45:45Z", "2026-12-25T23:25:22Z", "2026-12-25T23:27:08Z"], ["15c107f3", 180, "2026-12-25T16:50:32Z", "2026-12-25T21:09:49Z", "2026-12-25T21:11:07Z"]];
+  for (const [id, seconds, started_at, at, told] of real) {
+    const t: any = { studio_failures: [], studio_events: [], studio_jobs: [{ id, tool: "kage_motion", user_id: "u1", status: "running", options: { anime_episode: { seconds } }, progress: { label: "Sharpening to 1080p", hold_answer: { n: 1, choice: "stop", at } }, started_at }] };
+    assert.equal(await watchAnime(db(t), { now: Date.parse(told), log: quiet }), 0, `${id} was only waiting`);
+    const hung = Date.parse(at) + filmLimitMs(seconds) + 60_000; assert.equal(await watchAnime(db(t), { now: hung, log: quiet }), 1, `${id} hangs after the answer`);
+    assert.equal(await watchAnime(db(t), { now: hung + 300_000, log: quiet }), 0, "told once");
+  }
+  // a film nobody was asked about is watched from its start, as before
+  const t: any = { studio_failures: [], studio_events: [], studio_jobs: [{ id: "never asked", tool: "kage_motion", user_id: "u1", status: "running", options: { anime_episode: { seconds: 60 } }, progress: { label: "Filming part 2 of 6" }, started_at: "2026-12-26T21:00:00Z" }] };
+  assert.equal(await watchAnime(db(t), { now: Date.parse("2026-12-26T22:00:00Z"), log: quiet }), 0); assert.equal(await watchAnime(db(t), { now: Date.parse("2026-12-26T22:20:00Z"), log: quiet }), 1);
 });
