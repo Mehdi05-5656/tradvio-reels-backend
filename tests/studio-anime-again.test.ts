@@ -2,7 +2,7 @@
 // story again in the same storyboard.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { againAsk, againRefused, againWords, inJapanese, settingsOf, switched } from "../src/studio-anime-again.js";
+import { againAsk, againRefused, againWords, boardRev, inJapanese, settingsOf, switched } from "../src/studio-anime-again.js";
 import { forgetEpisodes, writeEpisode } from "../src/studio-anime-episode.js";
 import { screenplayAsk, SCREENPLAY_WRITER } from "../src/studio-anime-screenplay.js";
 import { registerAnime } from "../src/studio-anime-show.js";
@@ -29,7 +29,7 @@ function db(o: { row?: any; jobs?: any[] } = {}) {
     from: (t: string) => { let rows = [...(tables[t] ?? [])], patch: any = null; const run = () => { if (patch) { for (const r of rows) Object.assign(r, patch); if (rows.length) saved.push(patch); } return rows; };
       const q: any = { select: () => q, order: () => q, limit: () => q, or: () => q, gte: () => q, gt: () => q, lt: () => q, not: () => q, is: () => q, contains: () => q, filter: () => q,
         eq: (c: string, v: any) => { if (!c.includes(">") && rows.some((r) => c in r)) rows = rows.filter((r) => r[c] === v); return q; }, neq: (c: string, v: any) => { rows = rows.filter((r) => r[c] !== v); return q; }, in: (c: string, v: any[]) => { if (rows.some((r) => c in r)) rows = rows.filter((r) => v.includes(r[c])); return q; },
-        update: (v: any) => { patch = v; return q; }, insert: (v: any) => { inserted.push([t, v]); return q; }, upsert: () => q, maybeSingle: async () => ({ data: run()[0] ?? null, error: null }), single: async () => ({ data: run()[0] ?? null, error: null }), then: (res: any, rej: any) => Promise.resolve({ data: run(), error: null }).then(res, rej) };
+        update: (v: any) => { patch = v; return q; }, insert: (v: any) => { inserted.push([t, v]); return q; }, upsert: () => q, maybeSingle: async () => { const r = run()[0]; return { data: r ? { ...r } : null, error: null }; }, single: async () => ({ data: run()[0] ?? null, error: null }), then: (res: any, rej: any) => Promise.resolve({ data: run(), error: null }).then(res, rej) };
       return q; }, rpc: async () => ({ data: null, error: null }) };
   return { sb, saved, inserted, eps };
 }
@@ -125,4 +125,49 @@ test("a line the translator leaves out, or answers in English, is asked for agai
 test("a film started while its lines are translated is left as it is", async () => {
   const jobs: any[] = [], x = db({ row: TALKS(), jobs }), t = translator(() => "行くぞ", () => jobs.push({ id: "j", user_id: "u1", status: "queued", options: { anime_episode: { show_id: SHOW, episode_id: EP } } }));
   const r = await routes(x, t.d)(PATCH, { language: "ja" }); assert.equal(r.status, 409); assert.equal(x.saved.length, 0);
+});
+test("a line edited while the lines are translated is kept, and so is the voice", async () => {
+  const x = db({ row: TALKS() }); let once = true; const t = translator((id) => `行くぞ${id}`, () => { if (!once) return; once = false; const ep = x.eps[1], sp = ep.outline.screenplay; ep.outline = { ...ep.outline, screenplay: { ...sp, beats: sp.beats.map((b: any, i: number) => (i === 0 ? { ...b, what: "the white-haired courier trips" } : b)) } }; ep.updated_at = "2026-12-26T10:00:00Z"; });
+  const r = await routes(x, t.d)(PATCH, { language: "ja" }); assert.equal(r.status, 200, JSON.stringify(r.out)); assert.equal(x.eps[1].language, "ja"); assert.equal(x.eps[1].outline.screenplay.beats[0].what, "the white-haired courier trips"); assert.ok(x.eps[1].outline.screenplay.beats[1].line.text_ja);
+});
+test("the translator down: an unrelated change in a Japanese film goes through, a changed line says so and changes nothing", async () => {
+  const x = db({ row: TALKS({ language: "ja" }) }), t = translator(() => null), call = routes(x, t.d);
+  const a = await call(PATCH, { beats: [{ i: 0, what: "the white-haired courier waits" }] }); assert.equal(a.status, 200, JSON.stringify(a.out)); assert.equal(x.eps[1].outline.screenplay.beats[0].what, "the white-haired courier waits");
+  const q = await call(PATCH, { tier: "best" }); assert.equal(q.status, 200); assert.equal(x.eps[1].tier, "best");
+  const before = JSON.stringify(x.eps[1]), l = await call(PATCH, { beats: [{ i: 1, line: { text: "Not today." } }] }); assert.equal(l.status, 502); assert.equal(JSON.stringify(x.eps[1]), before);
+});
+test("what the worker is sent after a switch: the new shape, the Japanese lines, the same moments", async () => {
+  const { filmInput } = await import("../src/studio-anime-order.js"); const x = db({ row: TALKS() }), t = translator((id) => `行くぞ${id}`), was = JSON.parse(JSON.stringify(x.eps[1]));
+  await routes(x, t.d)(PATCH, { language: "ja", aspect: "9:16", tier: "best" }); const send = (ep: any) => (filmInput as any)(x.sb, "u1", show(), ep);
+  const before = await send(was), after = await send(x.eps[1]); assert.deepEqual([before.shape, before.language, before.tier], ["16:9", "en", "standard"]); assert.deepEqual([after.shape, after.language, after.tier], ["9:16", "ja", "best"]);
+  const bare = (i: any) => ({ ...i, shape: 0, language: 0, tier: 0, screenplay: { ...i.screenplay, sound: 0, beats: i.screenplay.beats.map((b: any) => (b.line ? { ...b, line: { ...b.line, text_ja: undefined } } : b)) } }); assert.deepEqual(JSON.parse(JSON.stringify(bare(after))), JSON.parse(JSON.stringify(bare(before))), "nothing else about the film changes");
+  assert.deepEqual(after.screenplay.beats.filter((b: any) => b.line).map((b: any) => b.line.text_ja), ["行くぞ1", "行くぞ4"]);
+});
+const queued = (id = EP) => ({ id: "j", user_id: "u1", status: "queued", options: { anime_episode: { show_id: SHOW, episode_id: id } } });
+test("a film is made only as the person saw it: changed in another tab, nothing is ordered", async () => {
+  const { quoteAnimeEpisode } = await import("../src/studio-anime-order.js"), x = db(), call = routes(x, writer(SP(30)).d), saw = boardRev(x.eps[1]);
+  const order = (seen?: string) => quoteAnimeEpisode(x.sb, "u1", { show_id: SHOW, episode_id: EP, ...(seen ? { seen } : {}) }, PLANS as any, { admin: true, env: ENV, plan: "creator" });
+  const as60 = await order(saw); await call(PATCH, { tier: "best" }); await assert.rejects(order(saw), (e: any) => e.code === "storyboard_changed" && /Nothing was changed or charged/.test(e.message + e.detail));
+  const now = await order(boardRev(x.eps[1])); assert.ok(now.credits > as60.credits); assert.equal((await order()).credits, now.credits, "a client that sends nothing is as before"); assert.equal("seen" in now.options.anime_episode, false, "the worker is not sent it");
+  const r = await call(PATCH, { tier: "standard" }); assert.equal(r.out.show.films.find((f: any) => f.id === EP).rev, saw, "the page reads it with the film");
+});
+test("a moment is changed only in the script they were reading; a switch, or the voice, does not get in its way", async () => {
+  const x = db({ row: TALKS() }), t = translator(() => "行くぞ"), call = routes(x, t.d), saw = boardRev(x.eps[1]);
+  await call(PATCH, { language: "ja", aspect: "9:16", seen: saw }); assert.equal((await call(PATCH, { beats: [{ i: 0, what: "the white-haired courier waits" }], seen: saw })).status, 200);
+  const before = JSON.stringify(x.eps[1].outline.screenplay.beats);
+  for (const stale of [{ beats: [{ i: 0, what: "the white-haired courier falls" }] }, { remove_beats: [2] }]) { const r = await call(PATCH, { ...stale, seen: saw }); assert.equal(r.status, 409); assert.match(JSON.stringify(r.out), /storyboard_changed/); }
+  assert.equal(JSON.stringify(x.eps[1].outline.screenplay.beats), before); assert.equal((await call(PATCH, { tier: "best", seen: saw })).status, 200);
+});
+test("a change saved while the new script is written is never written over; one made on an old view is not written at all", async () => {
+  forgetEpisodes(); const x = db(), { d, calls } = writer(SP(30), () => { const ep = x.eps[1]; ep.outline = { ...ep.outline, screenplay: { ...ep.outline.screenplay, beats: ep.outline.screenplay.beats.map((b: any, i: number) => (i === 0 ? { ...b, what: "the white-haired courier trips" } : b)) } }; }), call = routes(x, d), saw = boardRev(x.eps[1]);
+  const r = await call(AGAIN, { kind: "short", seconds: 30, seen: saw }); assert.equal(r.status, 409, JSON.stringify(r.out)); assert.equal(x.eps[1].seconds, 60); assert.equal(x.eps[1].outline.screenplay.beats[0].what, "the white-haired courier trips");
+  const asked = calls.length; forgetEpisodes(); assert.equal((await call(AGAIN, { kind: "short", seconds: 30, seen: saw })).status, 409); assert.equal(calls.length, asked, "nobody is asked to write");
+});
+test("the page reading the show while a script is written (its row touched, nothing changed) does not lose the script", async () => {
+  forgetEpisodes(); const x = db(), { d } = writer(SP(30), () => { x.eps[1].updated_at = "2026-12-26T11:00:00Z"; });
+  assert.equal((await routes(x, d)(AGAIN, { kind: "short", seconds: 30, seen: boardRev(x.eps[1]) })).status, 200); assert.equal(x.eps[1].seconds, 30);
+});
+test("a film being made keeps its settings, before the show was read again too", async () => {
+  const x = db({ jobs: [queued()] }), call = routes(x, writer(SP(30)).d); for (const b of [{ tier: "best" }, { aspect: "9:16" }, { beats: [{ i: 0, what: "the white-haired courier waits" }] }]) assert.equal((await call(PATCH, b)).status, 409);
+  assert.equal(x.saved.filter((s) => s.tier || s.aspect || s.outline).length, 0);
 });

@@ -9,6 +9,7 @@
 //             the lines that have none are translated.
 // The length and how it is told are what the script was written FOR (its timing; its lines or their absence), so for those
 // it is written again in the same storyboard, free: the same story, with the person's own changes.
+import { createHash } from "node:crypto";
 import { ShortsError, askModel, type ShortsDeps } from "./studio-shorts.js";
 import { ANIME_CUSTOM, type AnimeMode } from "./studio-anime.js";
 import { SCREENPLAY_LIMITS, screenplaySound, type Screenplay } from "./studio-anime-screenplay.js";
@@ -18,6 +19,22 @@ type Row = { mode: AnimeMode; language?: string | null; kind?: string | null; as
 
 export const settingsOf = (ep: Row): FilmSettings => { const kind = ep.kind === "short" ? "short" as const : "episode" as const;
   return { kind, seconds: Number(ep.seconds ?? ep.outline?.seconds ?? Number(ep.minutes) * 60), shape: (ep.aspect ?? (kind === "short" ? "9:16" : "16:9")) === "16:9" ? "wide" : "tall", mode: ep.mode, language: ep.language === "ja" ? "ja" : "en" }; };
+
+/** What a storyboard is, in a few letters: its script, then its settings (the page reads it with the film and sends it back
+ *  as `seen`). A film is made, and a moment changed by its number, only on the storyboard the person was looking at: it can
+ *  have been changed in another tab, or by an answer that never reached the page. Clients that send nothing are as before. */
+export function boardRev(ep: Row): string {
+  const hash = (x: unknown) => createHash("sha256").update(JSON.stringify(x)).digest("hex").slice(0, 12), out = ep.outline ?? {}, s = settingsOf(ep);
+  // (the Japanese of a line is not in it: it comes with the voice, which is)
+  const script = out.screenplay ? (out.screenplay.beats ?? []).map((b: any) => [b.from, b.to, b.what, b.line ? [b.line.who, b.line.text] : null])
+    : (out.scenes ?? []).map((c: any) => (c.shots ?? []).map((x: any) => [x.id, x.action ?? null, x.narration ?? null, x.line?.text ?? null]));
+  return `${hash(script)}.${hash([s.kind, s.seconds, s.shape, s.mode, s.language, ep.tier])}`;
+}
+export function sameBoard(ep: Row, seen: unknown, part: "all" | "script" = "all"): void {
+  if (typeof seen !== "string" || !seen) return;
+  const now = boardRev(ep); if (part === "script" ? now.split(".")[0] === seen.split(".")[0] : now === seen) return;
+  throw new ShortsError("storyboard_changed", "This storyboard was changed after you opened it. You are looking at the newest version now. Nothing was changed or charged: check it and go on.", 409);
+}
 
 /** Whether this storyboard can be written again for other settings, and why not. A film made from the person's clip
  *  (UTSUSHI, Toonshift) takes its length, shape and telling from the clip. */

@@ -418,12 +418,17 @@ async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show
     credits_quoted: screenplayCredits(tier, total, floor, refs.ids.length > 0 || !!showLook) };
   if (!over) return keepEpisode(sb, row);
   // written again in its place: the same film, number and title; not when it was started or thrown away meanwhile
-  const { filmJobs } = await import("./studio-anime-order.js"), busy = (await filmJobs(sb, u, show.id)).some((j) => j.options?.anime_episode?.episode_id === over.id && ["queued", "running", "done"].includes(j.status));
-  const { user_id: _u, show_id: _s, number: _n, state: _st, ...next } = row;
-  const up = busy ? null : await sb.from("studio_episodes").update({ ...next, title: over.title, outline: { ...outline, title: over.title }, updated_at: new Date().toISOString() }).eq("id", over.id).eq("user_id", u).in("state", ["outline", "failed"]).select("*").maybeSingle();
-  if (up?.error) throw up.error;
-  if (!up?.data) throw new ShortsError("episode_made", "This film was started or thrown away while its script was being written, so it was left as it is.", 409);
-  return up.data as EpisodeRow;
+  const { filmJobs, readEpisode } = await import("./studio-anime-order.js"), { boardRev } = await import("./studio-anime-again.js"), { user_id: _u, show_id: _s, number: _n, state: _st, ...next } = row;
+  const gone = () => new ShortsError("episode_made", "This film was started or thrown away while its script was being written, so it was left as it is.", 409);
+  for (let n = 0; n < 3; n++) {
+    const cur = await readEpisode(sb, u, show, over.id).catch(() => null), busy = (await filmJobs(sb, u, show.id)).some((j) => j.options?.anime_episode?.episode_id === over.id && ["queued", "running", "done"].includes(j.status));
+    if (!cur || busy || !["outline", "failed"].includes(cur.state)) throw gone();
+    // (a change saved meanwhile, in another tab, is not in the new script: it is never written over)
+    if (boardRev(cur) !== boardRev(over)) throw new ShortsError("storyboard_changed", "This storyboard was changed while its new script was being written, so it was left as it is. Try again.", 409);
+    const up = await sb.from("studio_episodes").update({ ...next, title: cur.title, outline: { ...outline, title: cur.title }, updated_at: new Date().toISOString() }).eq("id", over.id).eq("user_id", u).eq("updated_at", (cur as any).updated_at).in("state", ["outline", "failed"]).select("*").maybeSingle();
+    if (up.error) throw up.error; if (up.data) return up.data as EpisodeRow;
+  }
+  throw new ShortsError("storyboard_changed", "This storyboard was changed while its new script was being written, so it was left as it is. Try again.", 409);
 }
 
 /** The storyboard changed by the person, free, before the film is made: a shot's action, narration or line, or a shot

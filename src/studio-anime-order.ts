@@ -20,6 +20,7 @@ import { ownVoiceOf } from "./studio-anime-own-voice.js";
 import { creditsForCost, creditValueFloor, type PlanLike } from "./studio-pricing.js";
 import type { PlanId } from "./studio.js";
 import { holdOf, holdView } from "./studio-anime-hold.js";
+import { boardRev, sameBoard } from "./studio-anime-again.js";
 
 type Env = Record<string, string | undefined>;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -161,6 +162,7 @@ export async function quoteAnimeEpisode(sb: SupabaseClient, u: string, raw: any,
   if (!animeEnabled(env) || (!animeOpen(env) && !o.admin)) throw new ShortsError("anime_unknown", "Anime Studio is not open yet", 404);
   const show = fillParts(await readShow(sb, u, raw?.show_id, "anime")), ep = await readEpisode(sb, u, show, raw?.episode_id);
   if (!["outline", "failed"].includes(ep.state)) throw new ShortsError("episode_made", "This film is already made. Open it to watch it.", 409);
+  sameBoard(ep, raw?.seen);
   const jobs = await filmJobs(sb, u, show.id);
   if (jobs.some((j) => LIVE.includes(j.status) && j.options?.anime_episode?.episode_id === ep.id)) throw new ShortsError("episode_making", "This film is being made already. You can leave the page; it carries on.", 409);
   const kind = kindOf(ep), plan = o.plan !== undefined ? o.plan : await planOf(sb, u);
@@ -245,7 +247,7 @@ export async function filmsOf(sb: SupabaseClient, u: string, show: Show) {
     const film = outs.find((x) => x?.kind === "video"), subs = outs.find((x) => x?.kind === "file");
     return { id: e.id, number: e.number, kind: kindOf(e), title: e.title, logline: e.logline, mode: e.mode, minutes: e.minutes, seconds: e.seconds ?? e.outline?.seconds ?? null,
       aspect: e.aspect ?? (kindOf(e) === "short" ? "9:16" : "16:9"), language: e.language === "en" ? "en" : "ja", tier: e.tier, state, credits_quoted: e.credits_quoted,
-      outline: e.outline, created_at: e.created_at,
+      outline: e.outline, created_at: e.created_at, rev: boardRev(e),
       job: job ? { id: job.id, status: job.status, note: job.progress?.note ?? null, ...(holdOf(job) ? { hold: await holdView(job, sign) } : {}),
         // where it is (owner, Dec 20 2026: "step 2 of 4 ... and an estimate that updates"): the worker's own count
         ...(LIVE.includes(job.status) && Number(job.progress?.steps) > 0 ? { step: Number(job.progress.step) || 1, steps: Number(job.progress.steps), label: String(job.progress.label ?? job.progress.note ?? ""), ...(job.progress.eta_at ? { eta_at: String(job.progress.eta_at) } : {}), ...(job.progress.part ? { part: Number(job.progress.part), parts: Number(job.progress.parts) || null } : {}) } : {}),
