@@ -41,7 +41,7 @@ test("scopes are checked against the list, and a key's state decides whether it 
 });
 
 test("the price rule keeps the owner's margin after the card fee, at the smallest top-up", () => {
-  assert.ok(Math.abs(worstFeeShare() - 0.059) < 1e-9, "a $10 top-up loses 5.9 % to the card fee");
+  assert.ok(Math.abs(worstFeeShare() - 0.089) < 1e-9, "a $5 top-up loses 8.9 % to the card fee");
   const p = priceForCost(1, MARGIN_STANDARD);
   assert.ok(Math.abs(marginAt(p, 1) - 0.5) < 1e-9);
   assert.ok(Math.abs(marginAt(priceForCost(1, MARGIN_PREMIUM), 1) - 0.2) < 1e-9);

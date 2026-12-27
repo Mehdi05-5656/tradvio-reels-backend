@@ -101,7 +101,7 @@ test("the catalogue shows prices and nothing about our costs; the generation cat
   const s = await serve(t, OPEN);
   const { test: key } = await s.account(ANN);
   const c = await s.call("GET", "/v1/catalog", { key });
-  assert.deepEqual(c.json.endpoints.map((e: any) => e.id), ["captions", "clips"]);
+  assert.deepEqual(c.json.endpoints.map((e: any) => e.id), ["product_video", "captions", "clips"]);
   assert.ok(!/cost|margin|basis|higgsfield|seedance|genjutsu/i.test(JSON.stringify(c.json)));
   const hidden = await s.call("POST", "/v1/quote", { key, body: { endpoint: "swap", input: {} } });
   assert.deepEqual([hidden.status, hidden.json.error.code], [404, "unknown_endpoint"]);
@@ -109,8 +109,8 @@ test("the catalogue shows prices and nothing about our costs; the generation cat
   // switched on for the owner's account only: a customer still cannot see it, even though the API itself is open
   const g = await serve(t, { ...OPEN, STUDIO_API_GENERATE_ENABLED: "true" });
   const ann = await g.account(ANN), owner = await g.account(OWNER);
-  assert.deepEqual((await g.call("GET", "/v1/catalog", { key: ann.test })).json.endpoints.map((e: any) => e.id), ["captions", "clips"]);
-  assert.deepEqual((await g.call("GET", "/v1/catalog", { key: owner.test })).json.endpoints.map((e: any) => e.id), ["captions", "clips", "swap", "restyle", "character"]);
+  assert.deepEqual((await g.call("GET", "/v1/catalog", { key: ann.test })).json.endpoints.map((e: any) => e.id), ["product_video", "captions", "clips"]);
+  assert.deepEqual((await g.call("GET", "/v1/catalog", { key: owner.test })).json.endpoints.map((e: any) => e.id), ["product_video", "captions", "clips", "swap", "restyle", "character"]);
   assert.equal((await g.call("POST", "/v1/jobs", { key: ann.test, body: { endpoint: "character", input: { prompt: "a friendly robot chef" } } })).status, 404);
   assert.equal((await g.call("POST", "/v1/jobs", { key: owner.test, body: { endpoint: "character", input: { prompt: "a friendly robot chef" } } })).status, 201);
 });

@@ -19,9 +19,9 @@ export function usdText(micros: number): string {
 }
 
 export const MARGIN_STANDARD = 0.5, MARGIN_PREMIUM = 0.2, PREMIUM_30S_USD = 10;
-export const TOPUP_MIN_USD = 10, TOPUP_MAX_USD = 5000;
+export const TOPUP_MIN_USD = 5, TOPUP_MAX_USD = 5000;   // $5 at least, as Higgsfield's API balance (owner, Dec 27 2026: "the same way Higgsfield operates")
 const STRIPE_PCT = 0.029, STRIPE_FIXED_USD = 0.3;
-/** The share of a top-up the card fee takes at its worst, which is the smallest top-up ($10: 5.9 %). */
+/** The share of a top-up the card fee takes at its worst, which is the smallest top-up ($5: 8.9 %). */
 export const worstFeeShare = (minUsd = TOPUP_MIN_USD) => STRIPE_PCT + STRIPE_FIXED_USD / minUsd;
 /** The price that leaves `margin` of what we keep after the card fee. */
 export function priceForCost(costUsd: number, margin: number, feeShare = worstFeeShare()): number {
@@ -41,6 +41,11 @@ export type Endpoint = { id: string; catalogue: Catalogue; title: string; summar
 
 // Our cost per unit. Provisional (see the note at the top of this file).
 export const ENDPOINTS: Endpoint[] = [
+  {
+    // priced by the Studio's own quote for the video, turned into dollars (src/api/products.ts): no cost lines here
+    id: "product_video", catalogue: "create", scope: "create", title: "Product videos", summary: "A finished vertical ad for a product: a story ad from a template or an example, or a presenter video. See GET /v1/product-videos/options.",
+    lines: {},
+  },
   {
     id: "captions", catalogue: "create", scope: "create", title: "Captions", summary: "Word-timed animated captions burned into a video.",
     lines: { minute: { unit: "minute", label: "per minute of video", cost_usd: 0.02, basis: "estimated" } },
@@ -65,6 +70,14 @@ export const ENDPOINTS: Endpoint[] = [
     lines: { image: { unit: "image", label: "per image", cost_usd: 0.094, basis: "unconfirmed" } },
   },
 ];
+/** Dollars one Studio credit costs through the API: what a credit is worth to us on the cheapest plan (the value every
+ *  Studio price is built on, so the app's margin holds), raised for the card fee on the smallest top-up. One rate turns
+ *  any price the Studio quotes in credits into dollars at the same margin. */
+export const usdPerCredit = (creditFloorUsd: number, feeShare = worstFeeShare()) => {
+  if (!(creditFloorUsd > 0)) throw new Error("bad_credit_floor");
+  return creditFloorUsd / (1 - feeShare);
+};
+
 export const endpointById = (id: string) => ENDPOINTS.find((e) => e.id === id) ?? null;
 
 /** The margin a line is sold at: its own if set, the per-second tier for per-second lines, else the standard one. */

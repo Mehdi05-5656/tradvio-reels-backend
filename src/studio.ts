@@ -18,6 +18,7 @@ import { registerMobile } from "./studio-mobile.js";
 import { registerDevices } from "./studio-push.js";
 import { creditsForCost, SEEDANCE_MARGIN, MAX_SOCIAL_EXTRA, SOCIAL_ACCOUNTS, SOCIAL_SEAT_USD, planFeatureLines, studioCosts, unitEconomics, packById, PACKS, type StudioCosts } from "./studio-pricing.js";
 import { MAX_SECONDS as GENJUTSU_MAX, planLongPath } from "./studio-longpath.js";
+import { applyApiTopUp } from "./api/billing.js";
 import { AUTO_MAX_USD, AUTO_MIN_USD, TOPUP_MAX_USD, TOPUP_MIN_USD, chargeAutoTopUp, cleanUsd, maybeAutoTopUp, savedCard, startAutoTopUpLoop, topupCredits, topupInfo, topupRate, type StripeTopUp } from "./studio-topup.js";
 import { isAdmin } from "./auth.js";
 import { communityEnabled } from "./studio-community.js";
@@ -618,6 +619,8 @@ export async function applyStripeEvent(sb: SupabaseClient, stripe: StripeLike, e
       const link = await sb.from("studio_customers").upsert({ user_id: userId, stripe_customer_id: customer, updated_at: new Date().toISOString() }, { onConflict: "user_id" });
       if (link.error) throw link.error;
     }
+    // money added to the Clone8 API's dollar balance (src/api/billing.ts): its own ledger, never Studio credits
+    { const api = await applyApiTopUp(sb, obj); if (api) return api; }
     // A credit pack: one payment, credits on top, never expired by the next renewal. The session id makes the grant unique.
     if (obj.mode === "payment" && obj.metadata?.topup === "1") {
       // a top-up: the credits were worked out by the server when the session was made; the amount paid must match

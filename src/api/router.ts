@@ -23,7 +23,11 @@ import { cleanScopes, hashKey, hasScope, keyUsable, newKey, parseKey, KEY_MODES,
 import { ENDPOINTS, endpointById, publicPrices, usdText, usdToMicros, TOPUP_MIN_USD, type Endpoint } from "./pricing.js";
 import { ApiError, checkRequest, idempotencyKey, publicJob, requestHash, sampleResult } from "./jobs.js";
 import { newWebhookSecret, ROTATION_OVERLAP_MS } from "./webhooks.js";
-import { presentJob } from "./bridge.js";
+import { presentJob, registerAdapter } from "./bridge.js";
+import { studioCaller } from "./internal.js";
+import { PRODUCT_VIDEO, productVideoAdapter, registerProductApi, type ProductKit } from "./products.js";
+import { usdPerCredit as usdPerCreditFrom } from "./pricing.js";
+import { startTopUp, topUpUsd, type StripeCheckout } from "./billing.js";
 
 type Env = Record<string, string | undefined>;
 export const apiEnabled = (env: Env = process.env) => env.STUDIO_API_ENABLED === "true";
@@ -44,6 +48,14 @@ export type ApiDeps = {
   /** The email of a workspace's owner, for the owner-only gate. Default: Supabase's admin API. */
   ownerEmail?: (sb: SupabaseClient, userId: string) => Promise<string | null>;
   log?: (line: string) => void;
+  /** Where the Studio's own routes answer (this same server), and the fetch used to reach them. */
+  loopback?: string; studioFetch?: typeof fetch;
+  /** Dollars per Studio credit through the API. Default: from the plans' credit value (src/api/pricing.ts). */
+  usdPerCredit?: () => Promise<number>;
+  /** Fetch for a caller's picture link; and the library's own ways in, swappable in tests (src/api/products.ts). */
+  fetch?: typeof fetch; storeImage?: ProductKit["storeImage"]; importVideo?: ProductKit["importVideo"];
+  /** Stripe, for card top-ups. Default: made from STRIPE_SECRET_KEY; without one, top-ups answer "not available". */
+  stripe?: StripeCheckout | null;
 };
 
 const SQL_ERRORS: Record<string, [number, string]> = {
@@ -245,6 +257,17 @@ export function registerApi(app: Express, sbFn: () => SupabaseClient, deps: ApiD
     const j = await jobOf(res, req.params.id);
     res.json({ job: publicJob(await rpc<any>(sbFn(), "api_cancel_job", { p_workspace: j.workspace_id, p_job: j.id })) });
   }));
+  // product videos (src/api/products.ts): the Product Ads and TikTok Shop Studio features, through the Studio's own routes
+  let rate: Promise<number> | null = null;
+  const kit: ProductKit = {
+    sbFn, env, now, log, h, ctx, rpc, safeUrl, fetch: deps.fetch, storeImage: deps.storeImage, importVideo: deps.importVideo,
+    studio: (userId) => studioCaller(userId, { env, base: deps.loopback, fetch: deps.studioFetch }),
+    usdPerCredit: deps.usdPerCredit ?? (() => (rate ??= Promise.all([import("../studio.js"), import("../studio-pricing.js")]).then(([st, pr]) => usdPerCreditFrom(pr.creditValueFloor(st.PLANS))).catch((e) => { rate = null; throw e; }))),
+    liveEndpoints: () => liveEndpoints(env),
+  };
+  registerProductApi(app, kit);
+  registerAdapter(PRODUCT_VIDEO, productVideoAdapter(kit));
+
   app.use(V1, (_req, res) => fail(res, new ApiError(404, "not_found", "There is no such route. See the docs at dev.clone8.io."), log));
 
   // -------------------------------------------------------------------------------------------------
@@ -280,7 +303,7 @@ export function registerApi(app: Express, sbFn: () => SupabaseClient, deps: ApiD
     res.json({
       workspace: publicWorkspace(w), balance_usd: usdText(Number(balance)), spent_this_month_usd: usdText(Number(spent)),
       jobs_at_once: { limit: capacity.limit, running: capacity.running, waiting: capacity.queued }, added_28d_usd: usdText(Number(capacity.added_28d_micros)),
-      keys: (keys.data ?? []).map(publicKey), open: apiOpen(env), top_up: { min_usd: TOPUP_MIN_USD, available: false },
+      keys: (keys.data ?? []).map(publicKey), open: apiOpen(env), top_up: { min_usd: TOPUP_MIN_USD, max_usd: 5000, available: !!env.STRIPE_SECRET_KEY || !!deps.stripe },
       catalogue: catalogueFor(env, owner).map((e) => ({ id: e.id, catalogue: e.catalogue, title: e.title, summary: e.summary, takes_live_jobs: liveEndpoints(env).has(e.id), prices: publicPrices(e) })),
     });
   }));
@@ -414,6 +437,26 @@ export function registerApi(app: Express, sbFn: () => SupabaseClient, deps: ApiD
     const r = await sb.from("api_workspaces").update(set).eq("id", w.id);
     if (r.error) throw r.error;
     res.status(rotate ? 201 : 200).json({ secret, ...(w.webhook_secret ? { old_secret_signs_until: set.webhook_secret_prev_until } : {}) });
+  }));
+
+  // A card top-up: a Stripe Checkout page for a whole-dollar amount. The balance grows when Stripe's webhook says it was
+  // paid (src/api/billing.ts applyApiTopUp, called from the Studio's webhook handler).
+  let stripeClient: StripeCheckout | null | undefined = deps.stripe;
+  const stripe = async (): Promise<StripeCheckout | null> => {
+    if (stripeClient === undefined) stripeClient = env.STRIPE_SECRET_KEY ? (new (await import("stripe")).default(env.STRIPE_SECRET_KEY) as unknown as StripeCheckout) : null;
+    return stripeClient;
+  };
+  app.post(`${DEV}/topup`, h(async (req, res) => {
+    const { user, w } = await mine(req), sb = sbFn();
+    const usd = topUpUsd(req.body?.usd);
+    if (usd === null) throw new ApiError(422, "invalid_amount", `A top-up is a whole number of dollars from $${TOPUP_MIN_USD} to $5,000.`);
+    const st = await stripe();
+    if (!st) throw new ApiError(503, "billing_unavailable", "Card top-ups are not switched on yet.");
+    const cust = await sb.from("studio_customers").select("stripe_customer_id").eq("user_id", user).maybeSingle();
+    const email = typeof (req.auth as any)?.email === "string" ? (req.auth as any).email : null;
+    const session = await startTopUp(st, { workspace: w.id, user, usd, customer: cust.error ? null : cust.data?.stripe_customer_id ?? null, email, returnUrl: `${(env.DASHBOARD_URL || "https://app.clone8.io").replace(/\/+$/, "")}/#studio/api` });
+    log(`[api] top-up checkout ${JSON.stringify({ workspace: w.id, usd, session: session.id })}`);
+    res.json({ url: session.url, usd });
   }));
 
   // Money added by hand, for the owner-only stage (card top-ups come with the public opening). The owner only, always.

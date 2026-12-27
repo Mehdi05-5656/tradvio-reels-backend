@@ -30,6 +30,9 @@ export function hasPlanAccess(customer: { status?: string | null; owner_pass?: b
  *  Nov 9 2026). How many jobs run at once is still bounded by studio_customers.parallel_jobs. */
 export const OWNER_LIMITS: PlanLimits = { ...PLAN_LIMITS.studio, jobs_per_hour: 100_000 };
 
+/** What an account keeps when it has no plan but uses the Clone8 API (src/api): a Creator plan's library. */
+export const API_LIMITS: PlanLimits = { ...PLAN_LIMITS.creator, jobs_per_hour: 0 };
+
 export function limitsFor(customer: { plan_id?: string | null; status?: string | null; owner_pass?: boolean | null } | null | undefined): PlanLimits {
   if (customer?.owner_pass) return OWNER_LIMITS;
   const active = customer?.status === "active" || customer?.status === "trialing";
@@ -63,12 +66,19 @@ export async function checkUpload(sb: any, user: string, size: number): Promise<
       sb.rpc("studio_library_usage", { p_user: user }),
     ]);
     if (cust.error) return null;
+    // an account without a plan that uses the Clone8 API (src/api: it pays from its own dollar balance) keeps what a
+    // Creator plan keeps, instead of the 20 files of someone who has not paid. Read only when the API is switched on.
+    let limits = limitsFor(cust.data);
+    if (limits === NO_PLAN_LIMITS && process.env.STUDIO_API_ENABLED === "true") {
+      const ws = await sb.from("api_workspaces").select("id").eq("owner_user_id", user).eq("status", "active").maybeSingle();
+      if (!ws.error && ws.data) limits = API_LIMITS;
+    }
     // exact totals from the database; before that migration, the first 1,000 rows (the old way)
     const row = !usage.error && usage.data ? (Array.isArray(usage.data) ? usage.data[0] : usage.data) : null;
-    if (row && row.files != null && Number.isFinite(Number(row.files))) return usageAllowance(limitsFor(cust.data), Number(row.files), Number(row.bytes ?? 0), size);
+    if (row && row.files != null && Number.isFinite(Number(row.files))) return usageAllowance(limits, Number(row.files), Number(row.bytes ?? 0), size);
     const assets = await sb.from("studio_assets").select("bytes").eq("user_id", user).neq("status", "deleted").limit(1000);
     if (assets.error) return null;
-    return uploadAllowance(limitsFor(cust.data), assets.data ?? [], size);
+    return uploadAllowance(limits, assets.data ?? [], size);
   } catch { return null; }
 }
 /** The same rule from totals: files kept and bytes stored. */

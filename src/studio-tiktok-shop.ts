@@ -28,6 +28,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { viaApi } from "./api/internal.js";
 import { isStudioAdmin } from "./studio-admin-auth.js";
 import { claudeJson } from "./studio-clips.js";
 import { recordCost } from "./studio-costs.js";
@@ -784,7 +785,7 @@ export function registerTikTokShop(app: Express, sbFn: () => SupabaseClient, pla
   // page shows the plans dialog on "subscription_required" (src/lib/api.ts). Admins are never stopped.
   const paid = async (req: Request, res: Response): Promise<string | null> => {
     const u = await gate(req, res); if (!u) return null;
-    if (await isStudioAdmin(req, sbFn(), env)) return u;
+    if (viaApi(req) || (await isStudioAdmin(req, sbFn(), env))) return u; // the Clone8 API pays from the account's own dollar balance (src/api)
     const c = await sbFn().from("studio_customers").select("status").eq("user_id", u).maybeSingle();
     if (!c.error && c.data && ["active", "trialing"].includes(String(c.data.status))) return u;
     res.status(409).json({ error: "subscription_required", detail: "TikTok Shop Studio comes with a Clone8 plan. Pick a plan to start." });

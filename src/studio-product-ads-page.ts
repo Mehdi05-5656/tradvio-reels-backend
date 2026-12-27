@@ -10,6 +10,7 @@
 import type { Express, Request, Response } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isStudioAdmin } from "./studio-admin-auth.js";
+import { viaApi } from "./api/internal.js";
 import { loadImage, normalFacts } from "./studio-products.js";
 import { researchBrief } from "./studio-product-research.js";
 import type { PlanLike } from "./studio-pricing.js";
@@ -65,7 +66,7 @@ export function registerProductAds(app: Express, sbFn: () => SupabaseClient, pla
     const g = await gate(req, res); if (!g) return;
     try {
       const sb = sbFn(), b = req.body ?? {};
-      if (!g.admin) {
+      if (!g.admin && !viaApi(req)) { // (the Clone8 API pays from the account's own dollar balance, src/api)
         const c = await sb.from("studio_customers").select("status").eq("user_id", g.u).maybeSingle();
         if (c.error || !c.data || !["active", "trialing"].includes(String(c.data.status))) return res.status(409).json({ error: "subscription_required", detail: "Product Ads comes with a Clone8 plan. Pick a plan to start." });
       }

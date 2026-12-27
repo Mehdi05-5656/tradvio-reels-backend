@@ -14,13 +14,15 @@ import { createRemoteJWKSet, jwtVerify } from "jose";
 import { supabase } from "./supabase.js";
 import { loadOrgSlots } from "./org-visibility.js";
 import { INTERNAL_HEADER, verifyInternal } from "./text-bot/internal.js";
+import { API_INTERNAL_HEADER, verifyApiInternal } from "./api/internal.js";
 
 // --- Types shared with route handlers -----------------------------------------
 export type AuthCtx =
   | null
   | { admin_secret: true }
   | { user_id: string; email?: string; /** set when the token was issued to an OAuth app (the Claude connector) */ client_id?: string;
-      /** set when the request is the text bot acting for this person (src/text-bot/internal.ts) */ via?: "text" };
+      /** set when the request is the text bot acting for this person (src/text-bot/internal.ts), or the Clone8 API
+       *  acting for an API key's account (src/api/internal.ts) */ via?: "text" | "api" };
 
 export type ProfileCtx = null | {
   user_id: string;
@@ -88,6 +90,23 @@ export async function resolveAuth(req: Request, _res: Response, next: NextFuncti
         const { data, error } = await supabase().from("profiles").select("user_id, external_user_id").eq("user_id", who).maybeSingle();
         if (!error && data) {
           req.auth = { user_id: who, via: "text" };
+          req.profile = { user_id: who, external_user_id: (data as any).external_user_id ?? "", role: "user", email: null, display_name: null };
+          req.orgSlots = new Set();
+        }
+      } catch { /* no profile read: treated as signed out */ }
+    }
+    return next();
+  }
+
+  // the Clone8 API, inside this process, acting for an API key's account on one listed route (src/api/internal.ts):
+  // an ordinary customer identity with no email and never more than a "user" role, like the text bot's above
+  if (req.header(API_INTERNAL_HEADER)) {
+    const who = verifyApiInternal(req);
+    if (who) {
+      try {
+        const { data, error } = await supabase().from("profiles").select("user_id, external_user_id").eq("user_id", who).maybeSingle();
+        if (!error && data) {
+          req.auth = { user_id: who, via: "api" };
           req.profile = { user_id: who, external_user_id: (data as any).external_user_id ?? "", role: "user", email: null, display_name: null };
           req.orgSlots = new Set();
         }

@@ -21,17 +21,20 @@ const enabled = (env: Env) => env.STUDIO_API_ENABLED === "true";
 /** Stops a job for a reason the caller should read. "refused" is for content; "failed" for everything else. Never charged. */
 export class BridgeStop extends Error { constructor(public status: "failed" | "refused", public code: string, message: string) { super(message); } }
 
-export type FileRef = { file_id: string; kind: "video" | "image"; name?: string | null; seconds?: number | null; title?: string | null; score?: number | null };
+/** A file of a result: a library file (file_id), or one kept with the job (_bucket and _key, never shown). */
+export type FileRef = { file_id?: string; _bucket?: string; _key?: string; _poster_key?: string; kind: "video" | "image"; name?: string | null; seconds?: number | null; title?: string | null; score?: number | null };
 export type Prepared = { tool: string; asset_id: string | null; options: Record<string, unknown>; after?: (studioJobId: string) => Promise<void> };
 export type Ctx = { sb: SupabaseClient; deps: BridgeDeps; job: any; owner: string };
 export type Adapter = {
   /** The Studio job this API job becomes. Throw BridgeStop to end it without charge; anything else is tried again. */
   prepare: (c: Ctx) => Promise<Prepared>;
   /** What the finished Studio job made, and how much of each priced unit that is. */
-  collect: (c: Ctx & { studio: any }) => Promise<{ files: FileRef[]; units: Record<string, number> }>;
+  collect: (c: Ctx & { studio: any }) => Promise<{ files: FileRef[]; units: Record<string, number>; /** the charge, when it is not the price list's (a product video is priced by the Studio's quote) */ charge_micros?: number }>;
 };
 export type BridgeDeps = {
   env?: Env; now?: () => number; log?: (line: string) => void; worker?: string; adapters?: Record<string, Adapter>;
+  /** Start jobs without waiting for their preparation (the server's loop does; tests wait). */
+  background?: boolean;
   /** A direct https link fetched into the owner's library (default: the library's own importer, with its safety checks). */
   importFile?: (sb: SupabaseClient, owner: string, url: string, collectionId: string) => Promise<{ asset_id: string }>;
   /** The Clips tool's own check and options for a library video (default: studio-clips.ts quoteClips). */
@@ -146,6 +149,8 @@ const clips: Adapter = {
   },
 };
 export const ADAPTERS: Record<string, Adapter> = { captions, clips };
+/** Endpoints defined elsewhere add themselves here when the API is registered (src/api/products.ts). */
+export function registerAdapter(endpoint: string, adapter: Adapter): void { ADAPTERS[endpoint] = adapter; }
 
 // ---------------------------------------------------------------------------------------------------
 // The loop
@@ -203,7 +208,7 @@ async function finishOne(sb: SupabaseClient, deps: BridgeDeps, job: any, studio:
     if (ws.error) throw ws.error;
     const made = await adapter.collect({ sb, deps, job, owner: ws.data.owner_user_id, studio });
     if (!made.files.length) { await settle(sb, job.id, "failed", { code: "nothing_made", message: "The job finished without a result. Nothing was charged." }); return true; }
-    const charged = quoteUnits(endpoint, made.units).amount_micros;   // api_settle_job caps it at the hold
+    const charged = made.charge_micros ?? quoteUnits(endpoint, made.units).amount_micros;   // api_settle_job caps it at the hold
     const done = await settle(sb, job.id, "done", { charged, result: { files: made.files }, units: made.units });
     log(`[api] done ${JSON.stringify({ job: job.id, endpoint: job.endpoint, files: made.files.length, charged_micros: done.charged_micros })}`);
     return true;
@@ -215,6 +220,7 @@ async function finishOne(sb: SupabaseClient, deps: BridgeDeps, job: any, studio:
   }
 }
 
+const preparing = new Set<string>(), PREPARING_AT_ONCE = 4;
 /** One pass: settle what has ended, then start what may start. */
 export async function bridgeTick(sb: SupabaseClient, deps: BridgeDeps = {}): Promise<{ handed: number; stopped: number; settled: number }> {
   const worker = deps.worker ?? "api-bridge", out = { handed: 0, stopped: 0, settled: 0 };
@@ -229,8 +235,16 @@ export async function bridgeTick(sb: SupabaseClient, deps: BridgeDeps = {}): Pro
   }
   // starting comes second, so a place freed by a job that just ended is taken in the same pass
   for (let i = 0; i < RELEASES_PER_TICK; i++) {
+    if (deps.background && preparing.size >= PREPARING_AT_ONCE) break;
     const job = await rpc<any>(sb, "api_release_next", { p_worker: worker });
     if (!job || !job.id) break;
+    if (deps.background) {
+      // a preparation can take minutes (a product read, a script written): it must not hold up settling the others
+      preparing.add(job.id);
+      void startOne(sb, deps, job).catch(() => undefined).finally(() => preparing.delete(job.id));
+      out.handed++;
+      continue;
+    }
     const r = await startOne(sb, deps, job);
     if (r === "handed") out.handed++; else if (r === "stopped") out.stopped++;
   }
@@ -246,7 +260,7 @@ export function startApiBridgeLoop(sbFn: () => SupabaseClient, deps: BridgeDeps 
   const timer = setInterval(() => {
     if (busy) return;
     busy = true;
-    bridgeTick(sbFn(), { ...deps, worker }).catch((e) => log(`[api] bridge: ${String(e?.message ?? e).slice(0, 200)}`)).finally(() => { busy = false; });
+    bridgeTick(sbFn(), { ...deps, worker, background: true }).catch((e) => log(`[api] bridge: ${String(e?.message ?? e).slice(0, 200)}`)).finally(() => { busy = false; });
   }, tickMs);
   timer.unref?.();
   log("[api] bridge loop on");
@@ -261,17 +275,20 @@ export function startApiBridgeLoop(sbFn: () => SupabaseClient, deps: BridgeDeps 
 export async function presentJob(sb: SupabaseClient, job: any, deps: Pick<BridgeDeps, "signedUrl" | "now"> = {}): Promise<Record<string, unknown>> {
   const shown = publicJob(job);
   const files: FileRef[] = job.status === "done" && job.mode === "live" && Array.isArray(job.result?.files) ? job.result.files : [];
-  const ids = files.map((f) => f.file_id).filter((x) => typeof x === "string");
-  if (!ids.length) return shown;
+  const ids = files.map((f) => f.file_id).filter((x): x is string => typeof x === "string");
+  if (!files.length) return shown;
   const sign = deps.signedUrl ?? (async (s: SupabaseClient, bucket: string, key: string, seconds: number) => { const r = await s.storage.from(bucket).createSignedUrl(key, seconds); return r.error ? null : r.data?.signedUrl ?? null; });
-  const a = await sb.from("studio_assets").select("id,object_key,status").in("id", ids);
+  const a = ids.length ? await sb.from("studio_assets").select("id,object_key,status").in("id", ids) : { data: [], error: null };
   if (a.error) throw a.error;
   const keys = new Map(((a.data ?? []) as any[]).filter((x) => x.status === "ready").map((x) => [x.id, x.object_key]));
   const expires = new Date((deps.now ?? Date.now)() + LINK_SECONDS * 1000).toISOString();
   const out = await Promise.all(files.map(async (f) => {
-    const key = keys.get(f.file_id);
-    const url = key ? await sign(sb, "studio-uploads", key, LINK_SECONDS).catch(() => null) : null;
-    return { ...f, url, url_expires_at: url ? expires : null, ...(url ? {} : { gone: true }) };
+    // a library file is found by its id; a file kept with the job by where it was stored (never shown)
+    const { _bucket, _key, _poster_key, ...seen } = f;
+    const bucket = _key ? _bucket ?? "studio-outputs" : "studio-uploads", key = _key ?? (f.file_id ? keys.get(f.file_id) : undefined);
+    const url = key ? await sign(sb, bucket, key, LINK_SECONDS).catch(() => null) : null;
+    const poster = _poster_key ? await sign(sb, bucket, _poster_key, LINK_SECONDS).catch(() => null) : null;
+    return { ...seen, url, ...(poster ? { poster_url: poster } : {}), url_expires_at: url ? expires : null, ...(url ? {} : { gone: true }) };
   }));
   return { ...shown, output: { files: out } };
 }

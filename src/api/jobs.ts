@@ -106,6 +106,7 @@ export function checkRequest(endpointId: unknown, rawInput: unknown): Checked {
       units = { image: count };
       break;
     }
+    case "product_video": throw bad("use_product_videos", "Product videos have their own route: POST /v1/product-videos");
     default: throw new ApiError(404, "unknown_endpoint", "There is no endpoint by that name.");
   }
   return { endpoint, input, units, quote: quoteUnits(endpoint, units) };
@@ -138,6 +139,11 @@ export function sampleResult(endpoint: string, input: Record<string, unknown>, b
   }
 }
 
+/** A result without the keys we add for ourselves (they start with "_": where a file is stored). */
+function scrub(result: any): any {
+  if (!result || typeof result !== "object" || !Array.isArray(result.files)) return result;
+  return { ...result, files: result.files.map((f: any) => (f && typeof f === "object" ? Object.fromEntries(Object.entries(f).filter(([k]) => !k.startsWith("_"))) : f)) };
+}
 /** A job as the API shows it. */
 export function publicJob(j: any): Record<string, unknown> {
   const done = ["done", "failed", "refused", "canceled"].includes(j.status);
@@ -148,7 +154,7 @@ export function publicJob(j: any): Record<string, unknown> {
     held_usd: usdText(Number(j.reserved_micros ?? 0)),
     charged_usd: done ? usdText(Number(j.charged_micros ?? 0)) : null,
     input: Object.fromEntries(Object.entries(j.request ?? {}).filter(([k]) => !k.startsWith("_"))),   // keys we add for ourselves start with "_"
-    output: j.status === "done" ? (j.result ?? null) : null,
+    output: j.status === "done" ? scrub(j.result ?? null) : null,
     units: j.units ?? null,
     error: j.error_code ? { code: j.error_code, message: j.error_message ?? null } : null,
     webhook_url: j.webhook_url ?? null,
