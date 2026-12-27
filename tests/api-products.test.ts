@@ -13,7 +13,7 @@ import { usdPerCredit } from "../src/api/pricing.js";
 import { clearAdminCacheForTests } from "../src/studio-admin-auth.js";
 
 const RATE = 0.0175, USD = 1_000_000;
-const usd = (credits: number) => Math.ceil(credits * RATE * USD);
+const usd = (credits: number) => Math.ceil(credits * RATE * 100 - 1e-9) * 10_000;   // dollars, rounded up to the cent
 const OWN_CHARACTER = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const STORY_CREDITS: Record<string, number> = { 10: 250, 12: 290, 15: 339 }, STORY_REAL: Record<string, number> = { 10: 262, 12: 302, 15: 351 };
 const SHOP = { draft: { 10: 60, 12: 70, 15: 85 }, standard: { 10: 150, 12: 175, 15: 210 } } as Record<string, Record<string, number>>;

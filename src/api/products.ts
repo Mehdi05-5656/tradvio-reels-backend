@@ -29,6 +29,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SLOW = { timeoutMs: 180_000 };
 const DEMO_MEDIA = "https://n0vjuejp1iev9hnr.public.blob.vercel-storage.com";   // the public store the app's example films are in
 const IMAGE_MAX = 15 * 1024 * 1024;
+/** A credit price in dollars, as micro-dollars, rounded up to the cent (a price is read by people: $5.99, not $5.986867). */
+export const centsUp = (credits: number, usdPerCredit: number) => Math.ceil(credits * usdPerCredit * 100 - 1e-9) * 10_000;
 
 export type ProductKit = {
   sbFn: () => SupabaseClient; env: Record<string, string | undefined>; now: () => number; log: (l: string) => void;
@@ -311,7 +313,7 @@ export function productVideoAdapter(kit: ProductKit): Adapter {
       const files = outs.filter((o) => o && typeof o.key === "string" && (o.kind ?? "video") === "video").map((o) => ({ kind: "video" as const, seconds: Number(o.duration) || null, _bucket: "studio-outputs", _key: String(o.key), ...(o.poster_key ? { _poster_key: String(o.poster_key) } : {}) }));
       // charged what the Studio priced it at when it was handed over, in dollars; api_settle_job never lets that pass the hold
       const rate = await kit.usdPerCredit(), credits = Number(job.request?._credits) || 0;
-      return { files: files as any, units: { video: files.length }, charge_micros: credits > 0 ? Math.ceil(credits * rate * 1_000_000) : Number(job.reserved_micros) };
+      return { files: files as any, units: { video: files.length }, charge_micros: credits > 0 ? centsUp(credits, rate) : Number(job.reserved_micros) };
     },
   };
 }
@@ -321,7 +323,7 @@ export function productVideoAdapter(kit: ProductKit): Adapter {
 // ---------------------------------------------------------------------------------------------------
 export function registerProductApi(app: Express, kit: ProductKit): void {
   const V1 = "/v1", { h, ctx, sbFn, rpc } = kit;
-  const usd = async (credits: number) => Math.ceil(credits * (await kit.usdPerCredit()) * 1_000_000);
+  const usd = async (credits: number) => centsUp(credits, await kit.usdPerCredit());
   const scope = (res: Response, s: "create" | "files") => { if (!ctx(res).key.scopes.includes(s)) throw new ApiError(403, "missing_scope", `This key lacks the "${s}" scope.`); };
   /** Steps that cost us money before any charge (reading a product, writing a script) need an account with funds. */
   const funded = async (res: Response) => {
@@ -333,7 +335,7 @@ export function registerProductApi(app: Express, kit: ProductKit): void {
 
   const options = async (res: Response) => {
     const { call } = me(res), c = await catalogue(call), rate = await kit.usdPerCredit();
-    const price = (credits: Record<string, number> | undefined) => Object.fromEntries(Object.entries(credits ?? {}).map(([s, n]) => [s, usdText(Math.ceil(Number(n) * rate * 1_000_000))]));
+    const price = (credits: Record<string, number> | undefined) => Object.fromEntries(Object.entries(credits ?? {}).map(([s, n]) => [s, usdText(centsUp(Number(n), rate))]));
     const person = (x: any, own: boolean) => ({ id: x.id, name: x.name ?? null, kind: own ? "own" : "presenter", description: x.line ?? null, gender: x.gender ?? null, age: x.age ?? null, good_for: x.niches ?? [], image_url: x.image ?? null, clip_url: x.clip ?? null });
     return {
       templates: [
