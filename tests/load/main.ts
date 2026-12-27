@@ -16,7 +16,10 @@ if (TOKEN.length < 16) { console.log("LOAD_TOKEN missing"); process.exit(2); }
 const PUB = env.RENDER_EXTERNAL_URL || `http://127.0.0.1:${PORT}`, SECRET = randomUUID();
 const LEASE = (Number(env.LOAD_LEASE_S) || 600) * 1000, CLEAR = (Number(env.LOAD_CLEAR_S) || 180) * 1000;
 const APP = join(import.meta.dirname, "app.js"), CHECK = join(process.cwd(), `.load-check-${PORT}`); mkdirSync(CHECK, { recursive: true }); // (outside the temp folder: the check must not fill what is measured)
-type Job = Record<string, any>; type Item = { url?: string; seconds: number; clips: number; quality?: string; stream?: any; at?: number };
+// What a customer's run carries, as on live (Dec 27 2026): YouTube runs are "lean" (the space booked for them depends on it),
+// and 58 % of runs burn captions in, most in this style.
+const CAPTIONS = { style: { x: 0.5, y: 0.7, id: "bold_pop", box: null, dim: null, anim: "pop", font: "montserrat_black", glow: null, name: "Bold Pop", size: 80, color: "#FFFFFF", lines: 1, upper: true, words: 3, active: { box: null, color: "#FFE600", scale: 1.12 }, shadow: { x: 0, y: 5, blur: 8, alpha: 0.55, color: "#000000" }, keyword: "#3DFF8B", lineGap: 0.78, outline: { color: "#000000", width: 7 }, spacing: 0.28, maxWidth: 0.86 }, censor: false, fillers: true, keywords: true };
+type Job = Record<string, any>; type Item = { captions?: boolean; url?: string; seconds: number; clips: number; quality?: string; stream?: any; at?: number };
 type Scenario = { name: string; runs: number; downloads: number; items: Item[]; drill?: "restart" | "crash" | "downloads" | "storage" | "machines"; drill_at_s?: number; tape?: "record" | "replay"; tape_scale?: number; check?: any; max_min?: number };
 let T: Record<string, any[]> = {}, files = new Map<string, Buffer>(), children: ChildProcess[] = [], port = PORT + 10;
 let state: any = { status: "idle" }, stopWhy = "", clearAt = 0, completes = new Map<string, number>(), checks: any[] = [], samples: any[] = [], lines: string[] = [];
@@ -121,7 +124,7 @@ async function go(s: Scenario) {
     const el = (Date.now() - t0) / 1000;
     while (todo.length && (todo[0].at ?? 0) <= el) { const i = todo.shift()!, id = randomUUID(), col = randomUUID();
       T.studio_collections.push({ id: col, user_id: U, status: "processing" });
-      T.studio_jobs.push({ id, user_id: U, tool: "clips", status: "queued", attempts: 0, asset_id: null, progress: {}, credits_reserved: 9999, created_at: iso(), started_at: null, options: { collection_id: col, platform: i.stream ? i.stream.platform : "youtube", url: i.url ?? null, seconds: i.seconds, minutes: Math.round(i.seconds / 60), length: "standard", format: "vertical", quality: i.quality ?? "720", count: i.clips, cap: i.clips, max_clips: i.clips, price: { analysis: 10, per_clip: 2, lite: 5 }, ...(i.stream ? { stream: i.stream } : {}) } }); }
+      T.studio_jobs.push({ id, user_id: U, tool: "clips", status: "queued", attempts: 0, asset_id: null, progress: {}, credits_reserved: 9999, created_at: iso(), started_at: null, options: { collection_id: col, platform: i.stream ? i.stream.platform : "youtube", url: i.url ?? null, seconds: i.seconds, minutes: Math.round(i.seconds / 60), length: "standard", format: "vertical", quality: i.quality ?? "720", count: i.clips, cap: i.clips, max_clips: i.clips, price: { analysis: 10, per_clip: 2, lite: 5 }, youtube_direct: true, captions: i.captions ? CAPTIONS : null, ...(i.stream ? { stream: i.stream } : { lean: true }) } }); }
     if (!drilled && s.drill && el > (s.drill_at_s ?? 420)) { drilled = true; const old = children[0]; lines.push(`${iso().slice(11, 19)} [load] drill: ${s.drill}`);
       if (s.drill === "restart") { startT({}); setTimeout(() => { old?.kill("SIGTERM"); setTimeout(() => old?.kill("SIGKILL"), 30_000); }, 121_000); }
       if (s.drill === "crash") { old?.kill("SIGKILL"); setTimeout(() => startT({}), 20_000); }
