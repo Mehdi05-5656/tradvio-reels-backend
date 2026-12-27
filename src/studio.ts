@@ -1511,7 +1511,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       // how long it would take if started now, counting the runs already waiting (the page says "ready in about...")
       try {
         const [queue, timing] = await Promise.all([clipsQueue(sb), clipsTiming(sb)]);
-        const e = etaFor({ options: q.options, status: "queued" }, queue, timing, clipsCapacity(env));
+        const e = etaFor({ user_id: u, options: q.options, status: "queued" }, queue, timing, clipsCapacity(env));
         q.options.eta_seconds = e.seconds; q.options.ahead = e.ahead;
       } catch { /* no estimate rather than no quote */ }
       return q;

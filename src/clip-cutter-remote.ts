@@ -47,8 +47,9 @@ export function remoteCutOn(env: Env, userId?: string | null): boolean {
 const int = (v: string | undefined, d: number, lo: number, hi: number) => { const n = Math.round(Number(v)); return v && Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
 /** STUDIO_REMOTE_CUT_PER_RUN (default 4): one run's clips cut side by side. STUDIO_REMOTE_CUT_SLOTS (default 16): all runs'. */
 export const remotePerRun = (env: Env) => int(env.STUDIO_REMOTE_CUT_PER_RUN, 4, 1, 10);
+export const remoteSlots = (env: Env) => int(env.STUDIO_REMOTE_CUT_SLOTS, 16, 1, 50);
 let gate: Gate | null = null;
-export const remoteGate = (env: Env): Gate => (gate ??= new Gate(int(env.STUDIO_REMOTE_CUT_SLOTS, 16, 1, 50), false, "remote_cut"));
+export const remoteGate = (env: Env): Gate => (gate ??= new Gate(remoteSlots(env), false, "remote_cut"));
 
 /** The remote cutter could not do this clip: the caller cuts it here. */
 export class RemoteCutError extends Error { constructor(message: string, public counts = true) { super(message); } }
