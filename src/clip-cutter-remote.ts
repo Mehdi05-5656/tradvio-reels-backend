@@ -21,6 +21,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { Gate } from "./studio-capacity.js";
 import { recordCost } from "./studio-costs.js";
 import { recordEvent } from "./studio-events.js";
+import { FAR_SOURCES, noteFarSpend, resetStandby } from "./clip-cutter-standby.js";
+import { ownerAlert } from "./vendor-alerts.js";
 
 type Env = Record<string, string | undefined>;
 /** What the machine is asked (JSON, links and numbers only). `v`: the two sides must agree on the shape. */
@@ -54,15 +56,16 @@ export class RemoteCutError extends Error { constructor(message: string, public 
 export const REMOTE_BREAKER = { trip: 3, window_ms: 10 * 60_000, pause_ms: 10 * 60_000 };
 const breaker = { fails: [] as number[], until: 0 };
 export const remotePaused = (now = Date.now()) => breaker.until > now;
-export function noteRemote(ok: boolean, log: (l: string) => void = () => undefined, now = Date.now()) {
+export function noteRemote(ok: boolean, log: (l: string) => void = () => undefined, now = Date.now(), env: Env = process.env) {
   if (ok) { breaker.fails = []; return; }
   breaker.fails = [...breaker.fails.filter((t) => now - t < REMOTE_BREAKER.window_ms), now];
   if (breaker.fails.length < REMOTE_BREAKER.trip || remotePaused(now)) return;
   breaker.until = now + REMOTE_BREAKER.pause_ms; breaker.fails = [];
   log(`[clips] remote cutter paused for 10 min after ${REMOTE_BREAKER.trip} failures; clips are cut on this server`);
   recordEvent({ kind: "vendor", name: "remote_cut_paused", props: { until: new Date(breaker.until).toISOString() } });
+  void ownerAlert("far_cut_failing", "The extra cutting machines are failing", `${REMOTE_BREAKER.trip} clips failed on the extra cutting machines within ten minutes, so they are left alone for ten minutes and then tried again. Nobody loses a clip: those are cut on the main server, but a line may form.\n\nThis email repeats every 6 hours at most while it lasts.`, 6 * 3600_000, { env, log });
 }
-export function resetRemote() { breaker.fails = []; breaker.until = 0; gate = null; starts.next = 0; reads.next = 0; }
+export function resetRemote() { breaker.fails = []; breaker.until = 0; gate = null; starts.next = 0; reads.next = 0; resetStandby(); }
 
 /** Render allows ~30 starts and 400 reads a minute for the whole account: ours are spaced under that. */
 const starts = { next: 0, gap: 2_500 }, reads = { next: 0, gap: 220 };
@@ -113,13 +116,21 @@ export async function runTask<T>(d: RemoteDeps, task: string, input: unknown, ma
       if (!ran && Date.now() - t0 > W.start_ms) throw new RemoteCutError(`${task} did not start in ${Math.round(W.start_ms / 1000)} s`);
       if (Date.now() - (ran || t0) > maxMs) throw new RemoteCutError(`${task} took over ${Math.round(maxMs / 1000)} s`);
     }
-  } catch (e) { void api("DELETE", `/task-runs/${id}`).catch(() => undefined); throw e; }
+  } catch (e: any) {
+    void api("DELETE", `/task-runs/${id}`).catch(() => undefined);
+    // (a machine that ran and gave nothing back is paid for too: its time is counted, or a fault that repeats would cost
+    // money no alarm sees)
+    if (ran && e && typeof e === "object") e.machineMs = Date.now() - ran;
+    throw e;
+  }
 }
 
 const BUCKET = "studio-outputs", ROOT = "_cut";
 /** A clip's temporary files: put there for the machine, or by it, and removed when the clip is done. */
 export class TempFiles {
   private keys: string[] = [];
+  /** bytes handed to the machine, and bytes it handed back (the data's cost) */
+  sent = 0; back = 0;
   private dir = `${ROOT}/${new Date().toISOString().slice(0, 10)}/${randomUUID()}`;
   constructor(private sb: SupabaseClient, private f: typeof fetch = fetch) {}
   private key(name: string) { const k = `${this.dir}/${name}`; this.keys.push(k); return k; }
@@ -128,6 +139,7 @@ export class TempFiles {
     const k = this.key(name), b = this.sb.storage.from(BUCKET);
     const up = await b.upload(k, body, { contentType, upsert: false });
     if (up.error) throw new RemoteCutError(`${name} could not be handed over: ${String(up.error.message ?? up.error).slice(0, 120)}`);
+    this.sent += body.length;
     return this.link(k);
   }
   private async link(k: string) {
@@ -146,6 +158,7 @@ export class TempFiles {
     const r = await this.f(await this.link(key), { signal: AbortSignal.timeout(120_000) });
     if (!r.ok || !r.body) throw new RemoteCutError(`the finished file could not be read (${r.status})`);
     await pipeline(Readable.fromWeb(r.body as any), createWriteStream(file));
+    this.back += (await stat(file)).size;
   }
   async clear() { const ks = this.keys.splice(0); if (ks.length) await this.sb.storage.from(BUCKET).remove(ks).then(() => undefined, () => undefined); }
 }
@@ -165,12 +178,21 @@ export async function sweepTemp(sb: SupabaseClient, log: (l: string) => void = (
 
 /** Machine time at the listed rate ($0.40 an hour for 2 CPU / 4 GB), against the run it was for (withCostRun). */
 export const REMOTE_USD_PER_HOUR = 0.4;
+/** Moving a clip's files, at list prices: out of Render $0.15 a GB, out of storage $0.09. What is handed over leaves this
+ *  server once and storage twice (the machine reads it to look, then to render); what comes back leaves the machine
+ *  once and storage once. A customer's own upload, read in place, is not counted: its bytes are not known here. */
+export const dataUsd = (sent: number, back: number) => (sent * (0.15 + 2 * 0.09) + back * (0.15 + 0.09)) / 1e9;
 /** One clip's time with the remote cutter. */
 export class RemoteClip {
   private ms = 0;
   private src: RemoteSource | null = null;
   readonly files: TempFiles;
   constructor(private d: RemoteDeps, sb: SupabaseClient, private dir: string, private tag: string) { this.files = new TempFiles(sb, d.fetch); }
+  /** A task, its machine time counted whether it worked or not. */
+  private async task<T extends { ms: number }>(name: string, input: unknown, maxMs: number): Promise<T> {
+    try { const r = await runTask<T>(this.d, name, input, maxMs); this.ms += Number(r.ms) || 0; return r; }
+    catch (e: any) { this.ms += Number(e?.machineMs) || 0; throw e; }
+  }
   /** `sound`: writes the clip's piece of the sound, starting exactly at the clip's start, to the file given. */
   async handOver(src: { video: string; audio: string | null; offset?: number }, start: number, sound: (file: string) => Promise<unknown>) {
     if (/^https:/.test(src.video) && !src.audio) { this.src = { video: src.video, audio: null, stream: true, offset: 0, audioOffset: 0 }; return; }
@@ -186,8 +208,7 @@ export class RemoteClip {
   }
   async look(start: number, seconds: number, frame: boolean): Promise<LookResult & { frames: Array<{ t: number; jpg: Buffer }> }> {
     const slot = await this.files.slot("stills");
-    const r = await runTask<LookResult>(this.d, "look", { v: 1, src: this.src!, start, seconds, frame, stills: slot.put } satisfies LookInput, { ...REMOTE_WAIT, ...this.d.wait }.look_ms);
-    this.ms += Number(r.ms) || 0;
+    const r = await this.task<LookResult>("look", { v: 1, src: this.src!, start, seconds, frame, stills: slot.put } satisfies LookInput, { ...REMOTE_WAIT, ...this.d.wait }.look_ms);
     if (!r.info || !(r.info.seconds > 0)) throw new RemoteCutError("the stretch could not be read there");
     if (!r.looked) return { ...r, frames: [] };
     const f = join(this.dir, `far-${this.tag}.json`);
@@ -201,14 +222,21 @@ export class RemoteClip {
   async render(p: { start: number; seconds: number; graph: string; ass: string | null; af: string; loud: string; posterAt: number; out: string; still: string }) {
     const out = await this.files.slot("clip"), still = await this.files.slot("poster");
     const ass = p.ass ? await this.files.give("captions", Buffer.from(p.ass), "text/plain") : null;
-    const r = await runTask<RenderResult>(this.d, "render", { v: 1, src: this.src!, start: p.start, seconds: p.seconds, graph: p.graph, ass, af: p.af, loud: p.loud, posterAt: p.posterAt, out: out.put, still: still.put } satisfies RenderInput, { ...REMOTE_WAIT, ...this.d.wait }.render_ms);
-    this.ms += Number(r.ms) || 0;
+    const r = await this.task<RenderResult>("render", { v: 1, src: this.src!, start: p.start, seconds: p.seconds, graph: p.graph, ass, af: p.af, loud: p.loud, posterAt: p.posterAt, out: out.put, still: still.put } satisfies RenderInput, { ...REMOTE_WAIT, ...this.d.wait }.render_ms);
     await Promise.all([this.files.fetchTo(out.key, p.out), this.files.fetchTo(still.key, p.still)]);
     if ((await stat(p.out)).size !== r.bytes) throw new RemoteCutError("the finished file came back incomplete");
   }
   async done() {
-    if (this.ms > 0) { try { recordCost({ provider: "render", product: "workflow clip cutter (2 CPU / 4 GB)", source: "clips_remote_cutter", units: { seconds: Math.round(this.ms / 100) / 10 }, usd: (this.ms / 3600_000) * REMOTE_USD_PER_HOUR, basis: "estimated", note: "the machine's working seconds at the listed hourly rate; start-up and data transfer not included" }); } catch { /* the ledger never fails a run */ } }
-    this.ms = 0;
+    const machine = (this.ms / 3600_000) * REMOTE_USD_PER_HOUR, data = this.ms > 0 ? dataUsd(this.files.sent, this.files.back) : 0;
+    if (this.ms > 0) {
+      try {
+        // (its own provider name: rows named "render" are taken off the server's monthly bill in cost-overheads.ts, and this is a separate bill)
+        recordCost({ provider: "render_workflows", product: "workflow clip cutter (2 CPU / 4 GB)", source: FAR_SOURCES.machine, units: { seconds: Math.round(this.ms / 100) / 10 }, usd: machine, basis: "estimated", note: "the machine's working seconds at the listed hourly rate; start-up not included" });
+        if (data > 0) recordCost({ provider: "render_workflows", product: "workflow clip cutter, data transfer", source: FAR_SOURCES.data, units: { bytes_sent: this.files.sent, bytes_back: this.files.back }, usd: data, basis: "estimated", note: "the clip's temporary files at list prices: out of Render $0.15/GB, out of storage $0.09/GB" });
+      } catch { /* the ledger never fails a run */ }
+      noteFarSpend(machine + data, this.d.env, Date.now(), this.d.log);
+    }
+    this.ms = 0; this.files.sent = 0; this.files.back = 0;
     await this.files.clear();
   }
 }

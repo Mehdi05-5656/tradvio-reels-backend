@@ -40,6 +40,7 @@ import { claimJob, handBack, handoverOn, heldElsewhere, keepSound, shouldHandOve
 import { bookingFor, noteRunDir, runSettled, trackRun, untrackRun, wholeVideoBytes, wholeVideoTurn } from "./studio-tmp-guard.js";
 import { LONG, LongError, longClipsOn, isLongRun, longSound, longClipSound, dropLongSound, sweepLongSound, longCaptions, longLoudness, longTranscribe, sampleCands, wordsFromSegments, regionsFrom, hearRegions, keptRegionSound, type Cand, type Piece, type LongCtx } from "./studio-clips-long.js";
 import { ASS_TOKEN, FONTS_TOKEN, RemoteClip, noteRemote, remoteCutOn, remoteGate, remotePaused, remotePerRun, sweepTemp } from "./clip-cutter-remote.js";
+import { alwaysFar, hereFull, lineNow, overDayLimit, readLine } from "./clip-cutter-standby.js";
 import { OPENING_CUT, firstOpeningCut, openingCuts } from "./opening-cut.js";
 
 // ---------------------------------------------------------------------------------------------------
@@ -1884,10 +1885,14 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     // on a machine of its own, a few clips of a run side by side. Null when it could not, and the clip is cut here.
     const remote = (!deps.cut || !!deps.cutFar) && remoteCutOn(env, u);
     const farTimes: Array<[number, number]> = []; let farBack = 0;
+    // On standby (clip-cutter-standby.ts): used while there is a line, left alone otherwise, when failing, or past the
+    // day's safety limit. STUDIO_REMOTE_CUT_MODE=always: every clip.
+    const farOpen = () => remote && !remotePaused() && !overDayLimit(env);
+    const farHelps = () => farOpen() && (alwaysFar(env) || lineNow(env));
     // a newer server is up (studio-leases.ts): it makes the clips still to come; those being cut are finished first
     const newer = () => { if (shouldHandOver(env)) throw new ClipsError("handed_over", "a newer server carries on", 503, true); };
     const cutFar = async (m: Moment, from: SourceInput): Promise<CutResult | null> => {
-      if (!remote || remotePaused()) return null;
+      if (!farOpen()) return null;
       const far = new RemoteClip({ env, fetch: deps.fetch, log, signal: job.signal }, sb, dir!, String(m.rank));
       try {
         const t0 = Date.now();
@@ -1897,7 +1902,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
       } catch (e: any) {
         if (job.signal?.aborted) throw new ClipsError("lease_lost", "lease lost");
         if (e instanceof ClipsError && ["lease_lost", "handed_over", "storage_full", "too_many_files", "clip_too_short", "clip_no_picture"].includes(e.code)) throw e;
-        farBack++; if (e?.counts !== false) noteRemote(false, log);
+        farBack++; if (e?.counts !== false) noteRemote(false, log, Date.now(), env);
         log(`[clips] clip ${m.rank} of ${job.id} cut here instead of remotely: ${String(e?.message ?? e).slice(0, 200)}`);
         return null;
       } finally { await far.done().catch(() => undefined); }
@@ -2032,16 +2037,20 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     const madeNow: number[] = [];
     const clipTimes: Array<[number, number]> = [];
     let stopped = false;
-    const worker = async () => {
+    // `helper`: takes a clip only while the extra machines are to be used; the run's first worker always works, and cuts
+    // here while this server has a place free
+    const worker = async (helper = false) => {
       while (queue.length && !full && !stopped && made.length < target) {
         newer();
+        if (helper && !farHelps()) { if (job.signal?.aborted) return; await new Promise((ok) => setTimeout(ok, STANDBY_LOOK_MS)); continue; }
         const m = queue.shift()!;
         if (!leanOff) for (const next of queue.slice(0, LEAN.ahead)) void stretchOf(next);
         try {
           const from = lean ? await fetchLine(() => sourceFor(m)) : src;
           const n = Math.min(made.length + 1, p.moments.length);
           let waited = false;
-          const r = await cutFar(m, from) ?? await hereLine(() => cutGate(env).run(async () => {
+          const goFar = helper || alwaysFar(env) || (farHelps() && hereFull(env));
+          const r = (goFar ? await cutFar(m, from) : null) ?? await hereLine(() => cutGate(env).run(async () => {
             newer(); // (its turn at the cutter came after the newer server did)
             if (waited) await say(() => ({ message: `Cutting clip ${n} of ${p.moments.length}` }));
             // timed inside the cutter: waiting for a turn is not cutting, and must not slow the next estimates
@@ -2078,7 +2087,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     };
     const crew = async () => {
       // every clip under way ends before an error leaves: the run's folder is removed after it
-      const ends = await Promise.allSettled(Array.from({ length: remote ? remotePerRun(env) : 1 }, () => worker().catch((e) => { stopped = true; throw e; })));
+      const ends = await Promise.allSettled(Array.from({ length: remote ? remotePerRun(env) : 1 }, (_, k) => worker(k > 0).catch((e) => { stopped = true; throw e; })));
       const bad = ends.find((x) => x.status === "rejected") as PromiseRejectedResult | undefined;
       if (bad) throw bad.reason;
     };
@@ -2176,6 +2185,8 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
   }
 }
 
+/** How often a run looks whether a line has formed. */
+const STANDBY_LOOK_MS = 2_000;
 /** One run at a time per server: cutting is CPU work on the web service (at a lower priority than requests). */
 export function startClipsLoop(sbFn: () => SupabaseClient, deps: ClipsDeps = {}, intervalMs = 10_000): NodeJS.Timeout | null {
   const env = deps.env ?? process.env;
@@ -2194,11 +2205,14 @@ export function startClipsLoop(sbFn: () => SupabaseClient, deps: ClipsDeps = {},
     try {
       const sb = sbFn();
       // a long run's sound pieces left behind by a run that died (studio-clips-long.ts), every 6 hours
-      if (Date.now() - lastSweep > 6 * 3600_000) { lastSweep = Date.now(); void sweepLongSound(sb, log); if (env.STUDIO_REMOTE_CUT_WORKFLOW) void sweepTemp(sb, log); }
+      if (Date.now() - lastSweep > 6 * 3600_000) { lastSweep = Date.now(); void sweepLongSound(sb, log); void import("./studio-live-clips.js").then((m) => m.sweepHalf(sb, log)).catch(() => undefined); if (env.STUDIO_REMOTE_CUT_WORKFLOW) void sweepTemp(sb, log); }
       // one new run per tick at most: the next tick's memory reading then includes the run just started
       // (long runs waiting their turn to read hold no place: short runs keep starting)
-      if (active.size - longReadGate(env).queued < capacity(env).runs) {
+      const placesFull = active.size - longReadGate(env).queued >= capacity(env).runs;
+      if (placesFull) await readLine(sb, true, env);
+      else {
         const room = await (deps.room ?? roomForAnother)(env);
+        await readLine(sb, !room.ok, env);
         if (!room.ok) { if (Date.now() - lastHeld > 5 * 60_000) { lastHeld = Date.now(); log(`[clips] holding new runs: ${room.why} (${active.size} running)`); } return; }
         // (a server just started keeps places for the runs the one before it is about to hand over)
         const elsewhere = await heldElsewhere(sb, "clips", worker, { env });
