@@ -1,0 +1,11 @@
+{
+  "name": "clip-cutter",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "22.x" },
+  "scripts": {
+    "build": "cd .. && npm ci --include=dev && npm ci --prefix cutter && node_modules/.bin/esbuild src/clip-cutter-worker.ts --bundle --platform=node --format=esm --outfile=cutter/dist/worker.mjs --banner:js=\"import{createRequire}from'node:module';const require=createRequire(import.meta.url);\"",
+    "start": "node main.mjs"
+  },
+  "dependencies": { "@renderinc/sdk": "1.18.0" }
+}

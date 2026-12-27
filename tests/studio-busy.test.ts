@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
 import { busyAnswer, busyDetail, runLabel, poolOf } from "../src/studio-busy.js";
-import { queueRank } from "../src/studio-clips.js";
+import { clipsQueue, DEFAULT_TIMING, etaFor } from "../src/studio-clips.js";
 import { PLANS } from "../src/studio.js";
 
 const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"; // Starter
@@ -96,8 +96,17 @@ test("the busy answer: what takes the places, and the plan that would give more"
   assert.equal(poolOf("import"), "import"); assert.equal(poolOf("recast"), "tools");
 });
 
-test("the Clips queue estimate takes runs in the same order as the servers", () => {
-  assert.deepEqual([queueRank({ plan_id: "studio" }), queueRank({ owner_pass: true }), queueRank({ plan_id: "creator" }), queueRank({ plan_id: "starter" }), queueRank(undefined)], [0, 0, 1, 2, 2]);
+test("the Clips queue estimate takes runs in the same order as the servers: arrival, whatever the plan (Dec 26 2026)", async () => {
+  // studio_claim orders by created_at only since Dec 3; the estimate still put a Studio or owner run first
+  const row = (id: string, user_id: string, status: string, min: number) => ({ id, user_id, status, created_at: new Date(Date.UTC(2026, 11, 27, 0, min)).toISOString(), options: { seconds: 1200, count: 5 }, progress: {} });
+  const rows = [row("r1", "starter1", "running", 0), row("q1", "starter2", "queued", 1), row("q2", "creator", "queued", 2), row("q3", "starter3", "queued", 3), row("owner", "studio", "queued", 4)];
+  const tables: string[] = [];
+  const q: any = { select: () => q, eq: () => q, in: () => q, order: () => q, limit: async () => ({ data: rows, error: null }) };
+  const queue = await clipsQueue({ from: (t: string) => { tables.push(t); return q; } } as any);
+  assert.deepEqual(queue.map((x) => x.id), ["r1", "q1", "q2", "q3", "owner"]);
+  assert.deepEqual(tables, ["studio_jobs"], "no plan is looked up");
+  const eta = (id: string) => etaFor(queue.find((x) => x.id === id)!, queue, DEFAULT_TIMING, { runs: 1, cutSlots: 1 });
+  assert.equal(eta("owner").ahead, 4); assert.ok(eta("owner").seconds > eta("q3").seconds && eta("q3").seconds > eta("q1").seconds);
 });
 
 test("a product piece is named by its own title, not 'Instruments'", () => {
