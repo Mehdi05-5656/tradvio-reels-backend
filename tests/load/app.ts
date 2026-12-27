@@ -46,7 +46,7 @@ const spread = (lines: any[], n: number) => { // n moments of ~32 s, evenly apar
   }
   return out;
 };
-const failNow = () => FAIL > 0 && Math.random() < FAIL;
+const failNow = () => { const no = FAIL > 0 && Math.random() < FAIL; if (no) console.log("[load] refused on purpose"); return no; };
 const base = env.LOAD_SMOKE_FILE!;
 const deps: any = {
   plans: PLANS, meta: async (u: string) => ({ id: "x", url: u, title: "Load test", channel: "c", description: "", seconds: secs(), thumbnail_url: null, chapters: [], replay: [] }),
