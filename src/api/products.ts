@@ -321,6 +321,28 @@ export function productVideoAdapter(kit: ProductKit): Adapter {
 // ---------------------------------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------------------------------
+/** What a caller may choose from: templates, presenters, lengths and today's prices (for /v1 and for the console). */
+export async function productOptions(kit: ProductKit, userId: string) {
+  const call = kit.studio(userId), c = await catalogue(call), rate = await kit.usdPerCredit();
+  const price = (credits: Record<string, number> | undefined) => Object.fromEntries(Object.entries(credits ?? {}).map(([s, n]) => [s, usdText(centsUp(Number(n), rate))]));
+  const person = (x: any, own: boolean) => ({ id: x.id, name: x.name ?? null, kind: own ? "own" : "presenter", description: x.line ?? null, gender: x.gender ?? null, age: x.age ?? null, good_for: x.niches ?? [], image_url: x.image ?? null, clip_url: x.clip ?? null });
+  return {
+    templates: [
+      ...c.stories.map((t) => ({ id: t.id, kind: "story", name: t.name, description: t.line, good_for: t.best_for ?? [], example_video_url: `${DEMO_MEDIA}/product-ads/${t.id}.mp4`, needs_example: false, needs_character: false, takes_character: false, takes_pictures: true })),
+      ...c.formats.map((f) => ({ id: f.id, kind: "presenter", name: f.title, description: f.detail ?? f.promise ?? null, good_for: [], example_video_url: null, needs_example: !!f.needs_source, needs_character: !!f.uses_cast, takes_character: !f.hands, takes_pictures: false })),
+      { id: "custom", kind: "presenter", name: "Your own idea", description: "Describe the video you want. One video from your words.", good_for: [], example_video_url: null, needs_example: false, needs_character: false, takes_character: true, takes_pictures: false },
+    ],
+    characters: [...c.cast.map((x) => person(x, false)), ...c.own.map((x) => person(x, true))],
+    seconds: SECONDS, default_seconds: 15,
+    prices_usd: {
+      story: { music: price(c.storyPrices.credits), real: price(c.storyPrices.credits_real) },
+      presenter: Object.fromEntries(c.qualities.map((q) => [q.id, { name: q.title, description: q.line ?? null, per_length: price(q.credits), remaking_an_example: price(q.closer) }])),
+    },
+    limits: { description: 1500, pictures: 3, example_seconds: 60 },
+    takes_live_jobs: kit.liveEndpoints().has(PRODUCT_VIDEO),
+  };
+  }
+
 export function registerProductApi(app: Express, kit: ProductKit): void {
   const V1 = "/v1", { h, ctx, sbFn, rpc } = kit;
   const usd = async (credits: number) => centsUp(credits, await kit.usdPerCredit());
@@ -333,26 +355,7 @@ export function registerProductApi(app: Express, kit: ProductKit): void {
   };
   const me = (res: Response) => { const { workspace } = ctx(res); return { user: workspace.owner_user_id as string, call: kit.studio(workspace.owner_user_id) }; };
 
-  const options = async (res: Response) => {
-    const { call } = me(res), c = await catalogue(call), rate = await kit.usdPerCredit();
-    const price = (credits: Record<string, number> | undefined) => Object.fromEntries(Object.entries(credits ?? {}).map(([s, n]) => [s, usdText(centsUp(Number(n), rate))]));
-    const person = (x: any, own: boolean) => ({ id: x.id, name: x.name ?? null, kind: own ? "own" : "presenter", description: x.line ?? null, gender: x.gender ?? null, age: x.age ?? null, good_for: x.niches ?? [], image_url: x.image ?? null, clip_url: x.clip ?? null });
-    return {
-      templates: [
-        ...c.stories.map((t) => ({ id: t.id, kind: "story", name: t.name, description: t.line, good_for: t.best_for ?? [], example_video_url: `${DEMO_MEDIA}/product-ads/${t.id}.mp4`, needs_example: false, needs_character: false, takes_character: false, takes_pictures: true })),
-        ...c.formats.map((f) => ({ id: f.id, kind: "presenter", name: f.title, description: f.detail ?? f.promise ?? null, good_for: [], example_video_url: null, needs_example: !!f.needs_source, needs_character: !!f.uses_cast, takes_character: !f.hands, takes_pictures: false })),
-        { id: "custom", kind: "presenter", name: "Your own idea", description: "Describe the video you want. One video from your words.", good_for: [], example_video_url: null, needs_example: false, needs_character: false, takes_character: true, takes_pictures: false },
-      ],
-      characters: [...c.cast.map((x) => person(x, false)), ...c.own.map((x) => person(x, true))],
-      seconds: SECONDS, default_seconds: 15,
-      prices_usd: {
-        story: { music: price(c.storyPrices.credits), real: price(c.storyPrices.credits_real) },
-        presenter: Object.fromEntries(c.qualities.map((q) => [q.id, { name: q.title, description: q.line ?? null, per_length: price(q.credits), remaking_an_example: price(q.closer) }])),
-      },
-      limits: { description: 1500, pictures: 3, example_seconds: 60 },
-      takes_live_jobs: kit.liveEndpoints().has(PRODUCT_VIDEO),
-    };
-  };
+  const options = (res: Response) => productOptions(kit, ctx(res).workspace.owner_user_id as string);
   app.get(`${V1}/product-videos/options`, h(async (_req, res) => { scope(res, "create"); res.json(await options(res)); }));
   app.get(`${V1}/characters`, h(async (_req, res) => { scope(res, "create"); res.json({ characters: (await options(res)).characters }); }));
 

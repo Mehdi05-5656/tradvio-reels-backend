@@ -13,6 +13,7 @@ import { usdPerCredit } from "../src/api/pricing.js";
 import { clearAdminCacheForTests } from "../src/studio-admin-auth.js";
 
 const RATE = 0.0175, USD = 1_000_000;
+const BOB = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";   // a second customer, to check one account never reads another's
 const usd = (credits: number) => Math.ceil(credits * RATE * 100 - 1e-9) * 10_000;   // dollars, rounded up to the cent
 const OWN_CHARACTER = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const STORY_CREDITS: Record<string, number> = { 10: 250, 12: 290, 15: 339 }, STORY_REAL: Record<string, number> = { 10: 262, 12: 302, 15: 351 };
@@ -302,4 +303,37 @@ test("product videos stay closed to live keys until switched on, and one account
   assert.equal((await s.call("GET", "/v1/products", { key: owner.live })).json.products.length, 0);
   const theirs = await s.call("POST", "/v1/product-videos/plan", { key: owner.live, body: { product: p, template: "home_cam" } });
   assert.deepEqual([theirs.status, theirs.json.error.code], [404, "product_not_found"]);
+});
+
+test("the console reads the same options, the money in and out, and one job with fresh links; never another account's", async (t) => {
+  const s = await serve(t); const { live: key } = await s.account(ANN);
+  await s.db.query("INSERT INTO auth.users VALUES ($1, $2)", [BOB, "bob@synthetic.invalid"]); await s.account(BOB, 0);
+  // the options a key would get, for the person signed in
+  const viaKey = (await s.call("GET", "/v1/product-videos/options", { key })).json, viaConsole = await s.call("GET", "/api/studio/dev/product-videos/options", { as: ANN });
+  assert.equal(viaConsole.status, 200);
+  assert.deepEqual(viaConsole.json, viaKey);
+  assert.equal((await s.call("GET", "/api/studio/dev/product-videos/options")).status, 401, "signed out");
+
+  const made = await s.call("POST", "/v1/product-videos", { key, body: { product: { url: "https://shop.example.com/cat-wand" }, template: "home_cam" } });
+  await s.tick();
+  const sj = await s.studioJob(made.json.job.id);
+  await s.db.query("UPDATE studio_jobs SET status='done', finished_at=now(), outputs=$2 WHERE id=$1", [sj.id, JSON.stringify([{ index: 0, key: `${ANN}/${sj.id}/t/0.mp4`, poster_key: `${ANN}/${sj.id}/t/0.jpg`, kind: "video", bytes: 900000, duration: 15.04 }])]);
+  await s.tick();
+
+  // money: the top-up in, the hold out; newest first; no payment reference or internal note leaves
+  const led = await s.call("GET", "/api/studio/dev/ledger", { as: ANN });
+  assert.equal(led.status, 200);
+  assert.deepEqual(led.json.entries.map((e: any) => [e.reason, e.direction, Number(e.amount_usd)]), [["hold", "out", usd(339) / USD], ["topup", "in", 50]]);
+  assert.equal(led.json.entries[0].job_id, made.json.job.id);
+  assert.equal(Number(led.json.balance_usd), 50 - usd(339) / USD);
+  assert.ok(!/pi_|"ref"/.test(JSON.stringify(led.json)), "the payment reference stays with us");
+  assert.deepEqual((await s.call("GET", "/api/studio/dev/ledger", { as: BOB })).json.entries, [], "another account sees only its own");
+
+  // one job: the list carries no links, the single read signs fresh ones
+  const one = await s.call("GET", `/api/studio/dev/jobs/${made.json.job.id}`, { as: ANN });
+  assert.deepEqual([one.status, one.json.job.status], [200, "done"]);
+  assert.match(one.json.job.output.files[0].url, /^https:\/\/storage\.test\/studio-outputs\/.+\/0\.mp4/);
+  assert.ok(!/_key|_bucket|_credits|_product/.test(JSON.stringify(one.json)));
+  assert.equal((await s.call("GET", `/api/studio/dev/jobs/${made.json.job.id}`, { as: BOB })).status, 404, "another account's job does not exist for them");
+  assert.equal((await s.call("GET", "/api/studio/dev/jobs/not-an-id", { as: ANN })).status, 404);
 });

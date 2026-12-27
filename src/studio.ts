@@ -245,6 +245,9 @@ export function toolsEnabled(env: Record<string, string | undefined> = process.e
     // the Integrations page (app #studio/integrations; docs/api/INTEGRATIONS_PLAN.md section 5): everyone once
     // STUDIO_INTEGRATIONS_OPEN, and only while the connector's feature tools are open too, since the page promises them
     integrations: /^(1|true|yes|on)$/i.test(String(env.STUDIO_INTEGRATIONS_OPEN ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_MCP_V2 ?? "")) && /^(1|true|yes|on)$/i.test(String(env.STUDIO_MCP_V2_OPEN ?? "")),
+    // The Clone8 API console (app #api; docs/api/STATUS.md): Clone8's own account while only STUDIO_API_ENABLED; everyone once _OPEN too
+    api_on: env.STUDIO_API_ENABLED === "true",
+    api: env.STUDIO_API_ENABLED === "true" && env.STUDIO_API_OPEN === "true",
     // Clone8 Academy (docs/clipping-academy/START_HERE.md): admins see it while only STUDIO_ACADEMY_ENABLED; everyone, signed out
     // too, once _OPEN as well. Text and links only: nothing is charged, nothing is sent to an outside platform.
     academy_on: /^(1|true|yes|on)$/i.test(String(env.STUDIO_ACADEMY_ENABLED ?? "")),

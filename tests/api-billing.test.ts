@@ -20,7 +20,8 @@ test("a top-up is a whole number of dollars from $5 to $5,000", () => {
 test("the checkout is for the dollars asked, names the workspace, and keeps the card for later", async () => {
   let sent: any = null;
   const stripe = { checkout: { sessions: { create: async (p: any) => { sent = p; return { id: "cs_x", url: "https://checkout.test/cs_x" }; } } } };
-  const s = await startTopUp(stripe, { workspace: "w1", user: ANN, usd: 25, customer: "cus_1", returnUrl: "https://app.clone8.io/#studio/api" });
+  const s = await startTopUp(stripe, { workspace: "w1", user: ANN, usd: 25, customer: "cus_1", returnUrl: "https://app.clone8.io/" });
+  assert.deepEqual([sent.success_url, sent.cancel_url], ["https://app.clone8.io/?api_topup=success#api/billing", "https://app.clone8.io/?api_topup=canceled#api/billing"], "back to the console's Billing page");
   assert.equal(s.url, "https://checkout.test/cs_x");
   assert.deepEqual([sent.mode, sent.line_items[0].price_data.unit_amount, sent.line_items[0].price_data.currency, sent.customer, sent.client_reference_id], ["payment", 2500, "usd", "cus_1", ANN]);
   assert.deepEqual(sent.metadata, { user_id: ANN, api_topup: "1", api_workspace: "w1", usd: "25" });

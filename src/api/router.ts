@@ -25,7 +25,7 @@ import { ApiError, checkRequest, idempotencyKey, publicJob, requestHash, sampleR
 import { newWebhookSecret, ROTATION_OVERLAP_MS } from "./webhooks.js";
 import { presentJob, registerAdapter } from "./bridge.js";
 import { studioCaller } from "./internal.js";
-import { PRODUCT_VIDEO, productVideoAdapter, registerProductApi, type ProductKit } from "./products.js";
+import { PRODUCT_VIDEO, productVideoAdapter, registerProductApi, productOptions, type ProductKit } from "./products.js";
 import { usdPerCredit as usdPerCreditFrom } from "./pricing.js";
 import { startTopUp, topUpUsd, type StripeCheckout } from "./billing.js";
 
@@ -384,6 +384,27 @@ export function registerApi(app: Express, sbFn: () => SupabaseClient, deps: ApiD
     if (r.error) throw r.error;
     res.json({ jobs: (r.data ?? []).map((j: any) => ({ ...publicJob(j), key_id: j.key_id })) });
   }));
+  // one job with fresh download links (the list above carries none)
+  app.get(`${DEV}/jobs/:id`, h(async (req, res) => {
+    const { w } = await mine(req);
+    if (!/^[a-f0-9-]{36}$/.test(req.params.id)) throw new ApiError(404, "job_not_found", "There is no job by that id.");
+    const r = await sbFn().from("api_jobs").select("*").eq("id", req.params.id).eq("workspace_id", w.id).maybeSingle();
+    if (r.error) throw r.error;
+    if (!r.data) throw new ApiError(404, "job_not_found", "There is no job by that id.");
+    res.json({ job: { ...(await presentJob(sbFn(), r.data, { now })), key_id: (r.data as any).key_id } });
+  }));
+  // Money in and out, newest first: funds added, a job's hold, what came back when it cost less or failed.
+  app.get(`${DEV}/ledger`, h(async (req, res) => {
+    const { w } = await mine(req), sb = sbFn();
+    const [rows, balance] = await Promise.all([
+      sb.from("api_ledger").select("id,delta_micros,reason,job_id,key_id,note,created_at").eq("workspace_id", w.id).order("created_at", { ascending: false }).order("id", { ascending: false }).limit(Math.min(500, Math.max(1, Number(req.query.limit) || 100))),
+      rpc<number>(sb, "api_balance", { p_workspace: w.id }),
+    ]);
+    if (rows.error) throw rows.error;
+    res.json({ balance_usd: usdText(Number(balance)), entries: ((rows.data ?? []) as any[]).map((e) => ({ id: e.id, reason: e.reason, amount_usd: usdText(Math.abs(Number(e.delta_micros))), direction: Number(e.delta_micros) >= 0 ? "in" : "out", job_id: e.job_id ?? null, key_id: e.key_id ?? null, note: e.reason === "grant" || e.reason === "adjust" ? e.note ?? null : null, created_at: e.created_at })) });
+  }));
+  // What a product video can be made from (templates with their example films, presenters, prices), for the console's pages.
+  app.get(`${DEV}/product-videos/options`, h(async (req, res) => { const { user } = await devUser(req); res.json(await productOptions(kit, user)); }));
   app.get(`${DEV}/requests`, h(async (req, res) => {
     const { w } = await mine(req);
     const r = await sbFn().from("api_requests").select("request_id,key_id,method,route,status,latency_ms,job_id,error_code,created_at").eq("workspace_id", w.id).order("created_at", { ascending: false }).limit(Math.min(500, Math.max(1, Number(req.query.limit) || 100)));
@@ -454,7 +475,7 @@ export function registerApi(app: Express, sbFn: () => SupabaseClient, deps: ApiD
     if (!st) throw new ApiError(503, "billing_unavailable", "Card top-ups are not switched on yet.");
     const cust = await sb.from("studio_customers").select("stripe_customer_id").eq("user_id", user).maybeSingle();
     const email = typeof (req.auth as any)?.email === "string" ? (req.auth as any).email : null;
-    const session = await startTopUp(st, { workspace: w.id, user, usd, customer: cust.error ? null : cust.data?.stripe_customer_id ?? null, email, returnUrl: `${(env.DASHBOARD_URL || "https://app.clone8.io").replace(/\/+$/, "")}/#studio/api` });
+    const session = await startTopUp(st, { workspace: w.id, user, usd, customer: cust.error ? null : cust.data?.stripe_customer_id ?? null, email, returnUrl: `${(env.DASHBOARD_URL || "https://app.clone8.io").replace(/\/+$/, "")}/` });
     log(`[api] top-up checkout ${JSON.stringify({ workspace: w.id, usd, session: session.id })}`);
     res.json({ url: session.url, usd });
   }));

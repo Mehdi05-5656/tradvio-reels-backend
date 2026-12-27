@@ -25,8 +25,8 @@ export async function startTopUp(stripe: StripeCheckout, o: { workspace: string;
     payment_intent_data: { setup_future_usage: "off_session", metadata: { user_id: o.user, api_topup: "1", api_workspace: o.workspace } },
     client_reference_id: o.user,
     metadata: { user_id: o.user, api_topup: "1", api_workspace: o.workspace, usd: String(o.usd) },
-    success_url: `${o.returnUrl}?api_topup=success`,
-    cancel_url: `${o.returnUrl}?api_topup=canceled`,
+    success_url: `${o.returnUrl}?api_topup=success#api/billing`,
+    cancel_url: `${o.returnUrl}?api_topup=canceled#api/billing`,
   });
 }
 
