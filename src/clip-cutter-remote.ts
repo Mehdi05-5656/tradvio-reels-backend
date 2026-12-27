@@ -32,11 +32,14 @@ export type RenderInput = { v: 1; src: RemoteSource; start: number; seconds: num
 export type RenderResult = { seconds: number; bytes: number; ms: number };
 export const ASS_TOKEN = "__ASS__", FONTS_TOKEN = "__FONTS__";
 
+/** The Render API key: its own if set, else the one the admin's server buttons already use (ops-actions.ts). Dec 26 2026:
+ *  both can act on the whole Render account, so a second one would only be one more to lose. */
+const renderKey = (env: Env) => env.STUDIO_REMOTE_CUT_KEY || env.RENDER_API_KEY || "";
 /** STUDIO_REMOTE_CUT: "on" for everyone, a list of account ids for those accounts only, unset or "off" for nobody. Also
- *  needs STUDIO_REMOTE_CUT_KEY (a Render API key) and STUDIO_REMOTE_CUT_WORKFLOW (the workflow's slug). */
+ *  needs a Render API key (renderKey) and STUDIO_REMOTE_CUT_WORKFLOW (the workflow's slug). */
 export function remoteCutOn(env: Env, userId?: string | null): boolean {
   const v = String(env.STUDIO_REMOTE_CUT ?? "").trim();
-  if (!v || v === "off" || !env.STUDIO_REMOTE_CUT_KEY || !env.STUDIO_REMOTE_CUT_WORKFLOW) return false;
+  if (!v || v === "off" || !renderKey(env) || !env.STUDIO_REMOTE_CUT_WORKFLOW) return false;
   return v === "on" || (!!userId && v.split(/[\s,]+/).includes(userId));
 }
 const int = (v: string | undefined, d: number, lo: number, hi: number) => { const n = Math.round(Number(v)); return v && Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
@@ -83,7 +86,7 @@ export type RemoteDeps = { env: Env; fetch?: typeof fetch; log?: (l: string) => 
 export async function runTask<T>(d: RemoteDeps, task: string, input: unknown, maxMs: number): Promise<T> {
   const f = d.fetch ?? fetch, W = { ...REMOTE_WAIT, ...d.wait };
   const api = async (method: string, path: string, body?: unknown) => {
-    const r = await f(`https://api.render.com/v1${path}`, { method, headers: { authorization: `Bearer ${d.env.STUDIO_REMOTE_CUT_KEY}`, accept: "application/json", ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20_000) });
+    const r = await f(`https://api.render.com/v1${path}`, { method, headers: { authorization: `Bearer ${renderKey(d.env)}`, accept: "application/json", ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20_000) });
     return { status: r.status, json: r.status === 204 ? null : await r.json().catch(() => null) as any };
   };
   const idempotencyKey = randomUUID();

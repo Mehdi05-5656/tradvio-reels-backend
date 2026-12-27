@@ -96,6 +96,12 @@ test("off unless the switch, the key and the workflow are all there", () => {
   assert.equal(remoteCutOn({ ...ON, STUDIO_REMOTE_CUT: `x, ${U}` }, U), true); assert.equal(remoteCutOn({ ...ON, STUDIO_REMOTE_CUT: "x" }, U), false);
 });
 
+test("the admin buttons' Render key is used when the cutter has none of its own; with neither it is off", async () => {
+  const { STUDIO_REMOTE_CUT_KEY: _k, ...none } = ON as any; assert.equal(remoteCutOn(none, U), false); assert.equal(remoteCutOn({ ...none, RENDER_API_KEY: "k-admin" }, U), true);
+  const used = async (env: any) => { resetRemote(); let h = ""; const f: any = async (_u: string, i: any) => { h = i.headers.authorization; return new Response(JSON.stringify(i.method === "POST" ? { id: "t" } : { status: "completed", results: [{ ok: 1 }] })); }; await runTask({ env, fetch: f, wait: FAST }, "look", {}, 1000); return h; };
+  assert.equal(await used({ ...none, RENDER_API_KEY: "k-admin" }), "Bearer k-admin"); assert.equal(await used({ ...ON, RENDER_API_KEY: "k-admin" }), `Bearer ${(ON as any).STUDIO_REMOTE_CUT_KEY}`);
+});
+
 test("a task that fails, never starts, runs too long or is refused is an error within its time, and is cancelled", async () => {
   for (const [bad, says, starts] of [[{ status: "failed", error: "boom" }, /failed: boom/, 1], [{ status: "pending" }, /did not start/, 1], [{ status: "running" }, /took over/, 1], [{ start: 401 }, /could not start look \(401\)/, 1]] as any[]) {
     resetRemote(); const w = await world({ break: () => bad });
