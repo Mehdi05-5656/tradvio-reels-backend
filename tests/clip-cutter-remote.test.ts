@@ -11,9 +11,13 @@ import { cleanSettings } from "../src/studio-caption-video.js";
 import { RemoteClip, RemoteCutError, noteRemote, remoteCutOn, remotePaused, resetRemote, runTask, sweepTemp } from "../src/clip-cutter-remote.js";
 import { look, render } from "../src/clip-cutter-worker.js";
 import { markSuperseded, resetLeases } from "../src/studio-leases.js";
+import { cutGate, resetCutGate } from "../src/studio-capacity.js";
+import { resetCostsForTests } from "../src/studio-costs.js";
+import { resetAlertsForTests } from "../src/vendor-alerts.js";
+import { dayText, dayToReport, FAR_SOURCES, farDay, farSpendToday, lineNow, noteFarSpend, overDayLimit, readLine, resetStandby, startFarWatch } from "../src/clip-cutter-standby.js";
 
 const U = "00000000-0000-4000-8000-000000000001";
-const ON = { STUDIO_REMOTE_CUT: "on", STUDIO_REMOTE_CUT_KEY: "k-secret", STUDIO_REMOTE_CUT_WORKFLOW: "clip-cutter" };
+const ON = { STUDIO_REMOTE_CUT: "on", STUDIO_REMOTE_CUT_KEY: "k-secret", STUDIO_REMOTE_CUT_WORKFLOW: "clip-cutter", STUDIO_REMOTE_CUT_MODE: "always" };
 const FONTS = resolve("assets/caption-fonts");
 const hasAss = (() => { try { return / ass /.test(execFileSync("ffmpeg", ["-hide_banner", "-filters"], { stdio: ["ignore", "pipe", "ignore"] }).toString()); } catch { return false; } })();
 
@@ -145,8 +149,8 @@ function runSb() {
 const WORDS = Array.from({ length: 900 }, (_, k) => ({ text: k % 9 === 8 ? `w${k}.` : `w${k}`, start: k * 2, end: k * 2 + 1.5, speaker: "s1" }));
 const N = 8;
 const choose = async () => Array.from({ length: 13 }, (_, k) => ({ start_line: 4 + k * 7, end_line: 5 + k * 7, title: `T${k}`, hook: "h", why: "w", score: 95 - k, tags: [] }));
-async function go(o: { env?: any; far?: any; here?: any; stretch?: any } = {}) {
-  resetRemote();
+async function go(o: { env?: any; far?: any; here?: any; stretch?: any; line?: number; spent?: number } = {}) {
+  resetRemote(); if (o.line) await readLine(lineSb(o.line), true, ON); if (o.spent) noteFarSpend(o.spent, { ...ON, ...o.env });
   const { sb, calls } = runSb(), log: string[] = [], st = { far: 0, farMax: 0, here: 0, hereMax: 0, farRanks: [] as number[], hereRanks: [] as number[], whole: 0 };
   const ok = (m: any) => ({ asset_id: `clip${m.rank}`, bytes: 1, seconds: m.end - m.start });
   const deps: any = { env: { ELEVENLABS_API_KEY: "x", ANTHROPIC_API_KEY: "x", STUDIO_CLIPS_LEAN: "on", STUDIO_CUT_SLOTS: "2", STUDIO_CLIPS_STRETCH_RETRY_MS: "1", ...ON, ...o.env }, plans: [], log: (l: string) => log.push(l),
@@ -217,4 +221,68 @@ test("the newer server comes while clips wait for a remote place: they are left 
     assert.equal(r.out, "handed over"); assert.equal(r.st.farRanks.length, 1); assert.equal(r.made.length, 1); assert.equal(r.st.hereRanks.length, 0);
     assert.ok(!r.log.some((l) => /instead of remotely/.test(l)), "it is not taken for a failure");
   } finally { resetLeases(); }
+});
+
+// ---- on standby (Dec 26 2026) -------------------------------------------------------------------------------------------
+const STANDBY = { STUDIO_REMOTE_CUT_MODE: undefined };
+const lineSb = (count: number) => { const q: any = { select: () => q, eq: () => q, lt: () => q, then: (a: any) => Promise.resolve({ count, error: null }).then(a) }; return { from: () => q }; };
+test("standby, no line: the extra machines are never used and the run cuts one clip at a time here", async () => {
+  resetCutGate();
+  const r = await go({ env: STANDBY });
+  assert.equal(r.out, "done"); assert.equal(r.charged, FULL); assert.equal(r.st.farRanks.length, 0); assert.equal(r.st.hereMax, 1); assert.equal(r.made.length, N);
+});
+test("standby, people waiting: this server and the extra machines cut together, each clip once, the price the same", async () => {
+  resetCutGate();
+  const r = await go({ env: STANDBY, line: 3 });
+  assert.equal(r.out, "done"); assert.equal(r.charged, FULL); assert.equal(r.made.length, N); assert.equal(new Set(r.made).size, N);
+  assert.ok(r.st.farRanks.length >= 3 && r.st.hereRanks.length >= 1, `${r.st.farRanks.length} there, ${r.st.hereRanks.length} here`); assert.equal(r.st.hereMax, 1);
+});
+test("standby, this server's cutter full: the clip goes to an extra machine instead of waiting", async () => {
+  resetCutGate(); const g = cutGate({ STUDIO_CUT_SLOTS: "2" }); let free: any; const held = new Promise((ok) => { free = ok; });
+  const busy = [g.run(() => held as any), g.run(() => held as any)];
+  try { const r = await go({ env: STANDBY }); assert.equal(r.out, "done"); assert.equal(r.st.hereRanks.length, 0); assert.equal(r.st.farRanks.length, N); }
+  finally { free(); await Promise.all(busy); resetCutGate(); }
+});
+test("standby with a line but the account not covered, or the day's limit passed: cut here, no run fails", async () => {
+  for (const o of [{ env: { ...STANDBY, STUDIO_REMOTE_CUT: "someone-else" }, line: 3 }, { env: { ...STANDBY, STUDIO_REMOTE_CUT_DAY_USD: "5" }, line: 3, spent: 6 }]) {
+    resetCutGate(); const r = await go(o); assert.equal(r.out, "done"); assert.equal(r.st.farRanks.length, 0); assert.equal(r.charged, FULL);
+  }
+});
+test("the line: only runs waiting while this server is full; a stale reading is not trusted", async () => {
+  resetCutGate(); resetStandby(); const env: any = { ...ON, STUDIO_CUT_SLOTS: "2" }, t = Date.now();
+  await readLine(lineSb(4), false, env, t); assert.equal(lineNow(env, t), false, "places free: they wait for their own earlier runs");
+  await readLine(lineSb(4), true, env, t); assert.equal(lineNow(env, t), true); assert.equal(lineNow(env, t + 5 * 60_000), false);
+  await readLine(lineSb(0), true, env, t); assert.equal(lineNow(env, t), false);
+});
+test("the safety limit: one email at half, one when it stops, back on after midnight Pacific", async () => {
+  resetStandby(); resetAlertsForTests(); const env: any = { ...ON, STUDIO_REMOTE_CUT_DAY_USD: "100" }, logs: string[] = [], log = (l: string) => { if (l.startsWith("[alert]")) logs.push(l); }, t = Date.parse("2026-12-28T20:00:00Z");
+  noteFarSpend(49, env, t, log); assert.equal(logs.length, 0);
+  noteFarSpend(2, env, t, log); noteFarSpend(2, env, t, log); assert.equal(logs.length, 1); assert.equal(overDayLimit(env, t), false);
+  noteFarSpend(50, env, t, log); noteFarSpend(1, env, t, log); assert.equal(logs.length, 2); assert.match(logs[1], /were stopped/); assert.equal(overDayLimit(env, t), true);
+  assert.equal(overDayLimit(env, Date.parse("2026-12-29T07:59:00Z")), true); assert.equal(overDayLimit(env, Date.parse("2026-12-29T08:01:00Z")), false);
+});
+test("a machine that ran and failed is still counted in the cost", async () => {
+  resetRemote(); resetCostsForTests(); const w = await world({ break: () => ({ status: "failed", error: "boom" }) }), dir = await mkdtemp(join(tmpdir(), "far-cost-"));
+  try {
+    const f: any = async (u: string, i: any = {}) => { const r = await w.f(u, i); if (i.method === "DELETE" || i.method === "POST") return r; f.n = (f.n ?? 0) + 1; return f.n < 4 ? new Response(JSON.stringify({ status: "running" })) : r; };
+    const rc = new RemoteClip({ env: ON, fetch: f, wait: FAST }, w.sb, dir, "1"); await rc.handOver({ video: "https://x/v.mp4", audio: null }, 0, async () => undefined);
+    await assert.rejects(rc.look(0, 5, true)); await rc.done();
+    assert.ok(farSpendToday() > 0);
+  } finally { await w.close(); await rm(dir, { recursive: true, force: true }); }
+});
+test("the midnight email: the day that ended, only the extra machines, once across restarts, a quiet day too", async () => {
+  const at = (s: string) => dayToReport(Date.parse(s));
+  assert.equal(at("2026-12-29T08:01:00Z"), null); assert.equal(at("2026-12-29T08:03:00Z"), "2026-12-28"); assert.equal(at("2026-12-29T22:00:00Z"), null); assert.equal(at("2027-07-02T07:03:00Z"), "2027-07-01", "summer time");
+  const rows = [{ job_id: "a", source: FAR_SOURCES.machine, usd: 0.3 }, { job_id: "a", source: FAR_SOURCES.machine, usd: 0.2 }, { job_id: "b", source: FAR_SOURCES.machine, usd: 0.1 }, { job_id: "a", source: FAR_SOURCES.data, usd: 0.4 }];
+  const seen: any[] = [], events: any[] = [];
+  const sb = { from: (t: string) => { const w: any = { t }; const q: any = { select: () => q, eq: () => q, in: (_c: string, v: any) => { w.in = v; return q; }, gte: (_c: string, v: any) => { w.from = v; return q; }, lt: (_c: string, v: any) => { w.to = v; return q; }, order: () => q, range: () => q, limit: () => q,
+    then: (a: any) => { if (t === "studio_costs") seen.push(w); return Promise.resolve({ data: t === "studio_events" ? events : w.from.startsWith("2026-12-28") ? rows : [], error: null }).then(a); } }; return q; } };
+  const d = await farDay(sb, "2026-12-28"); assert.deepEqual([Math.round(d.usd * 100), d.clips, d.runs], [100, 3, 2]); assert.deepEqual([seen[0].from, seen[0].to], ["2026-12-28T08:00:00.000Z", "2026-12-29T08:00:00.000Z"]);
+  const m = dayText(d); assert.match(m.subject, /\$1\.00 on Monday, December 28/); assert.match(m.text, /3 clips, in 2 runs/); assert.match(dayText({ ...d, usd: 0, clips: 0 }).subject, /\$0\.00/);
+  for (const had of [false, true]) {
+    resetStandby(); resetAlertsForTests(); events.length = 0; if (had) events.push({ id: 1 }); const logs: string[] = [];
+    const timer = startFarWatch(() => sb, { env: ON as any, log: (l: string) => logs.push(l), now: () => Date.parse("2026-12-29T08:03:00Z"), everyMs: 5 }); await new Promise((ok) => setTimeout(ok, 60)); clearInterval(timer!);
+    assert.equal(logs.filter((l) => /^\[alert\] Extra cutting machines/.test(l)).length, had ? 0 : 1, logs.join("|"));
+  }
+  assert.equal(startFarWatch(() => sb, { env: {} }), null, "nothing runs when it is not set up");
 });

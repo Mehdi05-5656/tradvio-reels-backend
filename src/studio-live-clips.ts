@@ -26,6 +26,7 @@ import { transcribeWords } from "./studio-eleven.js";
 import { hearAudio, sttProvider } from "./studio-stt.js";
 import { creditValueFloor, type PlanLike } from "./studio-pricing.js";
 import { recordEvent } from "./studio-events.js";
+import { handBack, shouldHandOver } from "./studio-leases.js";
 import { studioFail } from "./studio-fail.js";
 import { isStudioAdmin } from "./studio-admin-auth.js";
 import { gatherStretch } from "./hls-stretch.js";
@@ -807,6 +808,51 @@ export async function loadLivePlan(sb: SupabaseClient, u: string, collectionId: 
     return p?.job === jobId && Array.isArray(p.kept) && p.kept.length && Array.isArray(p.spares) ? { job: p.job, kept: p.kept, spares: p.spares, checked: Number(p.checked) || 0, unsafe: Number(p.unsafe) || 0 } : null;
   } catch { return null; }
 }
+// A run's choosing, kept while it is under way (Dec 26 2026). Until then only the finished choice was kept, so a deploy in
+// the middle started the stream over: run b9b7fe30 had checked 55 moments (11 kept) when a deploy stopped it, and it read
+// the chat, heard the hours and checked them all again. Two files: what does not change once the chat and the hours are
+// read, and how far the checking is (small, saved every HALF.every_ms and when a newer server takes over).
+export const HALF = { every_ms: 30_000, keep_days: 2 };
+const HALF_DIR = "ops/handover";
+const halfKey = (jobId: string, part: "base" | "at") => `${HALF_DIR}/${jobId}.live-${part}.txt`;
+export type HalfBase = { v: 1; job: string; signals: Pick<ChatSignals, "bins" | "rate" | "perMinute">; hearAll: { from: number; to: number } | null; noChat: boolean; cands: Candidate[]; hourReads: HourRead[]; muted: Array<[number, number]>; timing: Record<string, any> };
+export type HalfAt = { v: 1; job: string; queue: number[]; later: number[]; pass: number; verdicts: Array<[number, { n: number; kept: number }]>; votes: Array<[string, number]>; kept: Moment[]; n: { checked: number; unsafe: number; heardOk: number; checkErrors: number; claudeCalls: number; skippedMuted: number; unheard: number; deferred: number; extended: number }; listen_s: number };
+async function putHalf(sb: SupabaseClient, part: "base" | "at", body: HalfBase | HalfAt, log: (l: string) => void): Promise<boolean> {
+  try {
+    const up = await sb.storage.from("studio-outputs").upload(halfKey(body.job, part), Buffer.from(JSON.stringify(body)), { contentType: "text/plain", upsert: true });
+    if (up.error) log(`[live] progress not saved ${body.job}: ${up.error.message}`);
+    return !up.error;
+  } catch (e: any) { log(`[live] progress not saved ${body.job}: ${String(e?.message ?? e).slice(0, 120)}`); return false; }
+}
+async function getHalf<T extends { v: number; job: string }>(sb: SupabaseClient, jobId: string, part: "base" | "at", f: typeof fetch): Promise<T | null> {
+  try {
+    const b = sb.storage.from("studio-outputs"), key = halfKey(jobId, part);
+    // through a fresh link: a plain download may answer with the copy storage kept from an earlier save (studio-leases.ts)
+    let text: string | null = null;
+    try { const l = await b.createSignedUrl(key, 60); if (l.data?.signedUrl) { const r = await f(l.data.signedUrl, { cache: "no-store", signal: AbortSignal.timeout(30_000) }); if (r.ok) text = await r.text(); } } catch { /* the plain way */ }
+    if (text == null) { const r = await b.download(key); if (r.error || !r.data) return null; text = await r.data.text(); }
+    const p = JSON.parse(text);
+    return p?.v === 1 && p.job === jobId ? p : null;
+  } catch { return null; }
+}
+/** How far this same job got on an earlier attempt; null when there is nothing whole to go on from. */
+export async function loadHalf(sb: SupabaseClient, jobId: string, f: typeof fetch = fetch): Promise<{ base: HalfBase; at: HalfAt | null } | null> {
+  const base = await getHalf<HalfBase>(sb, jobId, "base", f);
+  if (!base || !Array.isArray(base.cands) || !base.cands.length || !Array.isArray(base.signals?.rate) || !Array.isArray(base.hourReads) || !Array.isArray(base.muted)) return null;
+  const at = await getHalf<HalfAt>(sb, jobId, "at", f);
+  return { base, at: at && Array.isArray(at.queue) && Array.isArray(at.later) && Array.isArray(at.kept) && at.n && Number.isFinite(at.n.checked) ? at : null };
+}
+async function dropHalf(sb: SupabaseClient, jobId: string): Promise<void> {
+  try { await sb.storage.from("studio-outputs").remove([halfKey(jobId, "base"), halfKey(jobId, "at")]); } catch { /* the sweep takes it */ }
+}
+/** Progress left behind by runs that were stopped for good: older than HALF.keep_days. */
+export async function sweepHalf(sb: SupabaseClient, log: (l: string) => void = () => undefined, now = Date.now()): Promise<void> {
+  try {
+    const b = sb.storage.from("studio-outputs"), all = (await b.list(HALF_DIR, { limit: 1000 })).data ?? [];
+    const old = all.filter((x: any) => /\.live-(base|at)\.txt$/.test(x.name) && Date.parse(x.updated_at ?? x.created_at ?? "") < now - HALF.keep_days * 86400_000).map((x: any) => `${HALF_DIR}/${x.name}`);
+    if (old.length) { await b.remove(old); log(`[live] removed ${old.length} old progress files`); }
+  } catch { /* the next sweep tries again */ }
+}
 export async function runStreamClipsJob(sb: SupabaseClient, deps: StreamDeps, job: Job): Promise<string> {
   const env = deps.env ?? process.env, log = deps.log ?? ((l: string) => console.log(l));
   const o = job.options ?? {}, u = job.user_id, st = o.stream ?? {};
@@ -822,6 +868,8 @@ export async function runStreamClipsJob(sb: SupabaseClient, deps: StreamDeps, jo
   const bar = VERIFY_BAR[strictnessOf(st.strictness)];
   let dir: string | null = null;
   const t0 = Date.now(); const timing: Record<string, any> = { video_s: Number(o.seconds) || 0 };
+  // a newer server is up (studio-leases.ts): it goes on from what is saved
+  const newer = () => { if (shouldHandOver(env)) throw new ClipsError("handed_over", "a newer server carries on", 503, true); };
   try {
     if (!collectionId) throw new ClipsError("clips_invalid", "the run has no collection");
     dir = await mkdtemp(join(tmpdir(), "studio-live-")); noteRunDir(job.id, dir);
@@ -843,6 +891,21 @@ export async function runStreamClipsJob(sb: SupabaseClient, deps: StreamDeps, jo
       log(`[live] resumed ${JSON.stringify({ job: job.id, kept: kept.length, spares: spares.length, made: made.length })}`);
     } else {
     // (the choosing, A and B, left at its old indent so its history reads)
+    const half = await loadHalf(sb, job.id, deps.fetch);
+    // the run may make this many verdicts; a window that cannot be heard (muted on the platform, unreadable) is not one
+    // of them (the first 35-hour run, Nov 19 2026: 10 of its 21 checks were muted windows, and 2 clips came of 5 asked;
+    // most of those were likely past the 26.5-hour timestamp wrap, not muted: see hls-stretch.ts)
+    const want = checkBudget(count, env);
+    let signals: HalfBase["signals"], hearAll: HalfBase["hearAll"], noChat: boolean, cands: Candidate[], muted: Array<[number, number]>;
+    const hourReads: HourRead[] = [];
+    const langVotes = new Map<string, number>(); // the run's language, from all it hears (runLanguage)
+    const mutedShare = (from: number, to: number) => muted.reduce((acc, [x, y]) => acc + Math.max(0, Math.min(to, y) - Math.max(from, x)), 0) / Math.max(1, to - from);
+    if (half) {
+      ({ signals, hearAll, noChat, cands, muted } = half.base);
+      hourReads.push(...half.base.hourReads); Object.assign(timing, half.base.timing);
+      pl = await playlistsOf(b);
+      log(`[live] picked up ${JSON.stringify({ job: job.id, candidates: cands.length, checked: half.at?.n.checked ?? 0, kept: half.at?.kept.length ?? 0 })}`);
+    } else {
     // A. the chat replay, reduced to signals; the broadcast's playlists
     await renew(sb, job, { collection_id: collectionId, stage: "reading", done: 0, total: 0, message: "Reading the chat replay" });
     const tChat = Date.now(); let lastSaid = 0;
@@ -859,35 +922,28 @@ export async function runStreamClipsJob(sb: SupabaseClient, deps: StreamDeps, jo
     // the read stretch's own signals (its pace, its bursts against its own usual), and the whole stream's clock for
     // the lookups by stream time below (chatAt, baseAt)
     const near = chatSignals(chat.map((m) => ({ ...m, t: m.t - readFrom })), readTo - readFrom);
-    const signals = chatSignals(chat, b.seconds); signals.perMinute = near.perMinute;
+    signals = chatSignals(chat, b.seconds); signals.perMinute = near.perMinute;
     if (signals.perMinute < LIVE_LIMITS.min_chat_per_minute && chatRead) log(`[live] quiet read ${JSON.stringify({ job: job.id, messages: chat.length, read: chatRead })}`);
     // a chat under the floor: a part (or a whole stream with no chat saved at all) the run can hear whole is clipped by
     // listening, as YouTube Clips is; only what cannot be heard whole stops here (Nov 25 2026: a new Starter customer's
     // first run, the first 2 hours of a 13-hour Kick stream whose replay holds no chat before hour 10, was refused here
     // although the hearing below needs no chat)
-    const hearAll = listenOnly(signals.perMinute, chat.length, part, b.seconds, deps.env ?? process.env);
+    hearAll = listenOnly(signals.perMinute, chat.length, part, b.seconds, deps.env ?? process.env);
     if (signals.perMinute < LIVE_LIMITS.min_chat_per_minute && !hearAll) throw new ClipsError("chat_too_quiet", quietChatWords(b, part, chat, signals.perMinute, deps.env ?? process.env), 422);
-    const noChat = !!hearAll && signals.perMinute < 1;
+    noChat = !!hearAll && signals.perMinute < 1;
     if (hearAll) { timing.listen_only = true; log(`[live] listening only ${JSON.stringify({ job: job.id, platform: b.platform, messages: chat.length, per_minute: round2(signals.perMinute), heard: [hearAll.from, hearAll.to] })}`); }
     const listenPart: Part | null = part ?? (hearAll ? { from: 0, to: b.seconds, scope: "range" } : null);
-    const cands = chatCandidates(near, chat.map((m) => ({ ...m, t: m.t - readFrom })))
+    cands = chatCandidates(near, chat.map((m) => ({ ...m, t: m.t - readFrom })))
       .map((c) => ({ ...c, onset: c.onset + readFrom, peak: c.peak + readFrom, last: c.last + readFrom, t_event: c.t_event + readFrom })).filter((c) => inPart(c.t_event));
-    // the run may make this many verdicts; a window that cannot be heard (muted on the platform, unreadable) is not one
-    // of them (the first 35-hour run, Nov 19 2026: 10 of its 21 checks were muted windows, and 2 clips came of 5 asked;
-    // most of those were likely past the 26.5-hour timestamp wrap, not muted: see hls-stretch.ts)
-    const want = checkBudget(count, env);
     log(`[live] chat ${JSON.stringify({ job: job.id, platform: b.platform, messages: chat.length, per_minute: Math.round(signals.perMinute), read: chatRead, candidates: cands.length, checking: want, top: cands.slice(0, 5).map((c) => [c.t_event, c.score]) })}`);
     // a part is read whole below, so a quiet chat there does not end the run (the chat replay runs ~4 min behind live)
     if (!cands.length && !(listenPart && (deps.env ?? process.env).STUDIO_LIVE_HYBRID !== "off")) throw new ClipsError("clips_none_found", part ? "The chat never lit up in that part of the stream: no moment stands out enough to clip" : "The chat never lit up: no moment in this stream stands out enough to clip", 422);
     pl = await playlistsOf(b);
     // the stretches the platform muted (music it recognised): their moments cannot be heard or posted, so they are not checked
-    const muted = deps.muted ?? (b.platform === "twitch" ? await mutedRanges(deps, pl.audio).catch(() => [] as Array<[number, number]>) : []);
-    const mutedShare = (from: number, to: number) => muted.reduce((acc, [x, y]) => acc + Math.max(0, Math.min(to, y) - Math.max(from, x)), 0) / Math.max(1, to - from);
+    muted = deps.muted ?? (b.platform === "twitch" ? await mutedRanges(deps, pl.audio).catch(() => [] as Array<[number, number]>) : []);
     if (muted.length) log(`[live] muted ${JSON.stringify({ job: job.id, stretches: muted.length, seconds: Math.round(muted.reduce((acc, [x, y]) => acc + y - x, 0)) })}`);
     // the hybrid (HYBRID): the strongest hours heard whole and read by Clips' own picker; its moments join the candidates
     // (a chat candidate within 90 s takes the picker's cut instead), the two orders interleaved, the chat's first
-    const hourReads: HourRead[] = [];
-    const langVotes = new Map<string, number>(); // the run's language, from all it hears (runLanguage)
     if ((deps.env ?? process.env).STUDIO_LIVE_HYBRID !== "off") {
       // a part of up to the hybrid's hours is read whole, newest first (what nobody has clipped yet); otherwise the
       // clock hours the chat reacted to most, inside the part
@@ -927,6 +983,8 @@ export async function runStreamClipsJob(sb: SupabaseClient, deps: StreamDeps, jo
       }
     }
     if (!cands.length) throw new ClipsError("clips_none_found", "Nothing in that part of the stream stands out enough to clip yet", 422);
+    await putHalf(sb, "base", { v: 1, job: job.id, signals: { bins: signals.bins, rate: signals.rate, perMinute: signals.perMinute }, hearAll, noChat, cands, hourReads, muted, timing }, log);
+    }
     // B. each candidate's window heard, then checked by the model, until `count` are kept
     await renew(sb, job, { stage: "transcribing", message: hearAll && cands.every((c) => c.source === "words") ? `Checking the ${Math.min(want, cands.length)} best moments it heard` : `Listening to the ${want} moments the chat pointed at` });
     const chatAt = (abs: number) => { const bin = Math.floor(abs / 10); return bin >= 0 && bin < signals.bins ? signals.rate[bin] : 0; };
@@ -940,8 +998,23 @@ export async function runStreamClipsJob(sb: SupabaseClient, deps: StreamDeps, jo
     const queue = [...cands]; const later: Candidate[] = []; let pass = 0;
     const verdicts = new Map<number, { n: number; kept: number }>();
     const hourOf = (c: Candidate) => Math.floor(c.t_event / COLD.bucket_s);
+    let listenedBefore = 0;
+    if (half?.at) {
+      const at = half.at, by = new Map(cands.map((c) => [c.rank, c])), of = (rs: number[]) => rs.map((r) => by.get(r)).filter((c): c is Candidate => !!c);
+      queue.splice(0, queue.length, ...of(at.queue)); later.push(...of(at.later)); pass = at.pass; kept = at.kept;
+      for (const [h, v] of at.verdicts) verdicts.set(h, v);
+      for (const [l, n] of at.votes) langVotes.set(l, n);
+      ({ checked, unsafe, heardOk, checkErrors, claudeCalls, skippedMuted, unheard, deferred, extended } = at.n); listenedBefore = at.listen_s;
+    }
+    const listened = () => listenedBefore + Math.round((Date.now() - tListen) / 1000);
+    let halfAt = Date.now();
+    const saveHalf = async () => { halfAt = Date.now(); await putHalf(sb, "at", { v: 1, job: job.id, queue: queue.map((c) => c.rank), later: later.map((c) => c.rank), pass, verdicts: [...verdicts], votes: [...langVotes], kept, n: { checked, unsafe, heardOk, checkErrors, claudeCalls, skippedMuted, unheard, deferred, extended }, listen_s: listened() }, log); };
     const isCold = (c: Candidate) => { const v = verdicts.get(hourOf(c)); return !!v && v.kept === 0 && v.n >= COLD.after; };
     while (queue.length || later.length) {
+      // (a run whose job went to another attempt saves nothing: it would write over that one's progress)
+      if (job.signal?.aborted) throw new ClipsError("lease_lost", "lease lost");
+      if (shouldHandOver(env)) { await saveHalf(); newer(); }
+      if (Date.now() - halfAt > HALF.every_ms) await saveHalf();
       if (!queue.length) { if (pass++) break; queue.push(...later.splice(0)); }
       const c = queue.shift()!;
       if (checked >= want || kept.length >= count + OVERSHOOT(count)) break;
@@ -1059,7 +1132,7 @@ export async function runStreamClipsJob(sb: SupabaseClient, deps: StreamDeps, jo
         speech: inside.length ? speechOf(inside.map((w) => ({ ...w, start: w.start + start, end: w.end + start }))) : undefined,
         words: inside.map((w) => [w.text, round2(w.start + start), round2(w.end + start), w.speaker ?? null] as [string, number, number, string | null]) });
     }
-    timing.listen_s = Math.round((Date.now() - tListen) / 1000); timing.checked = checked; timing.heard = heardOk; timing.verify_calls = claudeCalls; timing.unheard = unheard; timing.skipped_muted = skippedMuted; timing.deferred = deferred; timing.extended = extended;
+    timing.listen_s = listened(); timing.checked = checked; timing.heard = heardOk; timing.verify_calls = claudeCalls; timing.unheard = unheard; timing.skipped_muted = skippedMuted; timing.deferred = deferred; timing.extended = extended;
     // (no clip at all: the reason still says when it was the stream's content, as the fewer-clips note does)
     timing.check_errors = checkErrors;
     // no moment could be judged at all (every check failed on our side): say so (the person runs it again; a retry here would pay for the hearing again) and never blame the stream
@@ -1078,6 +1151,7 @@ export async function runStreamClipsJob(sb: SupabaseClient, deps: StreamDeps, jo
     kept.forEach((m, k) => { m.rank = k + 1; });
     spares.forEach((m, k) => { m.rank = kept.length + k + 1; });
     await saveLivePlan(sb, u, collectionId, { job: job.id, kept, spares, checked, unsafe }, log);
+    await dropHalf(sb, job.id);
     }
     // C. the cuts: each moment's stretch fetched from the recording, then the Clips cutter
     const todo = kept.filter((m) => !made.some((x) => x.rank === m.rank));
@@ -1101,6 +1175,7 @@ export async function runStreamClipsJob(sb: SupabaseClient, deps: StreamDeps, jo
     const windowDoor = "scribe" as const; const rehear = (windowDoor as string) !== "scribe";
     for (const m of todo) {
       if (job.signal?.aborted) throw new ClipsError("lease_lost", "lease lost");
+      newer(); // (between clips: the one being cut was finished)
       if (rehear) {
         const snd = join(dir, `rh${m.rank}.mp3`);
         try {
@@ -1160,11 +1235,13 @@ export async function runStreamClipsJob(sb: SupabaseClient, deps: StreamDeps, jo
   } catch (err: any) {
     const code = err instanceof ClipsError ? err.code : err instanceof LiveSourceError ? err.code : "clips_failed";
     if (code === "lease_lost" || job.signal?.aborted) return "lease_lost";
+    if (code === "handed_over") return (await handBack(sb, job)) ? "handed over" : "lease_lost";
     const retry = err instanceof ClipsError || err instanceof LiveSourceError ? !!err.retry : true;
     const last = !retry || (job.attempts ?? 1) >= 3;
     log(`[live] ${code} ${JSON.stringify({ job: job.id, detail: String(err?.message ?? err).slice(0, 240) })}`);
     const said = String(err?.message ?? code).replace(/[.\s]+$/, "");
     if (last) await setCollection({ status: made.length ? "ready" : "failed", note: made.length ? `${made.length} clips made before it stopped: ${said.slice(0, 160)}. You were charged for those; the rest went back.` : `${said.slice(0, 240)}.` });
+    if (last) await dropHalf(sb, job.id);
     if (last && made.length) {
       const charged = Math.min(job.credits_reserved, clipsCharge(price, made.length));
       await renew(sb, job, { stage: "done", outcome: "partial", made_count: made.length, charged }).catch(() => undefined);
