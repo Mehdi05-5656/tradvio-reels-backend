@@ -229,6 +229,18 @@ export async function signedOnce(sb: SupabaseClient, k?: string | null, now: num
   if (url) { SIGNED.set(k, { url, until: now + 7200_000 }); if (SIGNED.size > 5000) for (const [x, v] of SIGNED) if (v.until - now < 3600_000) SIGNED.delete(x); }
   return url;
 }
+/** What is finished of a film that is being made (kage-motion worker/anime-shown.ts; owner, Dec 26 2026), for its page:
+ *  each filmed part with a picture of its shots, and the characters' pictures. Links only to the person's own files. */
+export async function shownView(job: { progress?: any }, user: string, sign: (k?: string | null) => Promise<string | null>): Promise<Record<string, unknown>> {
+  const p = job.progress ?? {}, x = p.shown, again = Math.max(0, Math.floor(Number(p.again) || 0)), out: Record<string, unknown> = again ? { again } : {};
+  if (!x || typeof x !== "object") return out;
+  const num = (v: unknown) => (Number.isFinite(Number(v)) ? Math.round(Number(v) * 100) / 100 : 0), list = (v: unknown, most: number): any[] => (Array.isArray(v) ? v.slice(0, most) : []);
+  const mine = async (k: unknown) => { try { return typeof k === "string" && k.startsWith(`${user}/`) && !k.includes("..") ? await sign(k) : null; } catch { return null; } };
+  const [parts, cast] = await Promise.all([
+    Promise.all(list(x.parts, 60).map(async (y) => { const [clip, strip] = await Promise.all([mine(y?.clip), mine(y?.strip)]); return { n: num(y?.n), from: num(y?.from), to: num(y?.to), seconds: num(y?.seconds), clip, strip, shots: list(y?.shots, 80).map((z) => ({ at: num(z?.at), t: num(z?.t) })) }; })),
+    Promise.all(list(x.cast, 20).map(async (y) => ({ id: String(y?.id ?? "").slice(0, 80), how: ["drawn", "own", "filmed"].includes(y?.how) ? y.how : "drawn", url: await mine(y?.pic) })))]);
+  return { ...out, shown: { plan: list(x.plan, 60).map((y) => [num(y?.[0]), num(y?.[1])]), parts: parts.filter((y) => y.clip && y.strip && y.shots.length), cast: cast.filter((y) => y.url) } };
+}
 export async function filmsOf(sb: SupabaseClient, u: string, show: Show) {
   const [rows, jobs] = await Promise.all([
     sb.from("studio_episodes").select("*").eq("show_id", show.id).eq("user_id", u).neq("state", "removed").order("number", { ascending: true }),
@@ -253,6 +265,7 @@ export async function filmsOf(sb: SupabaseClient, u: string, show: Show) {
       job: job ? { id: job.id, status: job.status, note: job.progress?.note ?? null, ...(holdOf(job) ? { hold: await holdView(job, sign) } : {}),
         // where it is (owner, Dec 20 2026: "step 2 of 4 ... and an estimate that updates"): the worker's own count
         ...(LIVE.includes(job.status) && Number(job.progress?.steps) > 0 ? { step: Number(job.progress.step) || 1, steps: Number(job.progress.steps), label: String(job.progress.label ?? job.progress.note ?? ""), ...(job.progress.eta_at ? { eta_at: String(job.progress.eta_at) } : {}), ...(job.progress.part ? { part: Number(job.progress.part), parts: Number(job.progress.parts) || null } : {}) } : {}),
+        ...(LIVE.includes(job.status) ? await shownView(job, u, sign) : {}),
         ...(job.status === "canceled" && job.progress?.hold_answer ? { why: STOPPED_AT_START } : {}),
         ...(job.status === "failed" ? { why: filmWhy({ code: job.error_code ?? null, detail: reasons.get(job.id) ?? null, credits: Number(job.credits_reserved ?? 0), refunded: !Number(job.credits_charged ?? 0), named: (e.outline?.screenplay?.cast ?? []).map((c: any) => show.cast.find((m) => m.id === c.id)).filter((m: any) => m?.fan).map((m: any) => String(m.name)) }) } : {}),
         // (a film engine that refused someone else's character: the page offers inspired versions of the named ones)

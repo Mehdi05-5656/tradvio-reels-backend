@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { askDirector, astraAnswer, astraBody, ASTRA_URL } from "../src/studio-anime-director.js";
 import { EPISODE_WRITER, editOutline, episodeSchema, forgetEpisodes, outlineFrom, writeEpisode } from "../src/studio-anime-episode.js";
-import { filmInput, filmsOf, quoteAnimeEpisode, SEX_VOICE, styleRefs, voiceSex } from "../src/studio-anime-order.js";
+import { shownView, filmInput, filmsOf, quoteAnimeEpisode, SEX_VOICE, styleRefs, voiceSex } from "../src/studio-anime-order.js";
 import { forgetBibleColumn } from "../src/studio-cartoon.js";
 import { PLANS } from "../src/studio.js";
 
@@ -271,4 +271,15 @@ test("films: a film's link stays the same between reads for an hour (owner, Dec 
   assert.equal(a, b, "the same link while it has over an hour left");
   const c = await signedOnce(sb, "u/f/once.mp4", t0 + 61 * 60_000);
   assert.notEqual(c, a, "a fresh one before it runs short"); assert.equal(await signedOnce(sb, null), null);
+});
+
+test("a film being made: what is finished reaches its page, with links to the person's own files only", async () => {
+  const signed: string[] = [], sign = async (k?: string | null) => { signed.push(String(k)); return `https://x/${k}`; };
+  const shown = { plan: [[0, 10], [10, 20]], parts: [{ n: 1, from: 0, to: 10, seconds: 10.04, clip: "u1/j/p1-show.mp4", strip: "u1/j/p1-show.jpg", shots: [{ at: 0, t: 0 }, { at: 4.5, t: 4.52 }] }, { n: 2, from: 10, to: 20, seconds: 10, clip: "u2/j/p2.mp4", strip: "u1/j/../../u2/p2.jpg", shots: [{ at: 10, t: 0 }] }], cast: [{ id: "a", pic: "u1/j/who-1.jpg", how: "filmed" }, { id: "b", pic: "u2/secret.jpg", how: "drawn" }] };
+  const v: any = await shownView({ progress: { again: 2, shown } }, "u1", sign);
+  assert.deepEqual(v, { again: 2, shown: { plan: [[0, 10], [10, 20]], parts: [{ n: 1, from: 0, to: 10, seconds: 10.04, clip: "https://x/u1/j/p1-show.mp4", strip: "https://x/u1/j/p1-show.jpg", shots: [{ at: 0, t: 0 }, { at: 4.5, t: 4.52 }] }], cast: [{ id: "a", how: "filmed", url: "https://x/u1/j/who-1.jpg" }] } });
+  assert.ok(signed.every((k) => k.startsWith("u1/") && !k.includes("..")), "someone else's file is never even asked for");
+  assert.deepEqual(await shownView({ progress: { step: 2 } }, "u1", sign), {}, "an older worker"); assert.deepEqual(await shownView({}, "u1", sign), {});
+  const broken: any = await shownView({ progress: { shown: { parts: "x", cast: [null] } } }, "u1", sign); assert.deepEqual(broken.shown, { plan: [], parts: [], cast: [] });
+  const down: any = await shownView({ progress: { shown } }, "u1", async () => { throw new Error("storage away"); }); assert.deepEqual(down.shown.parts, [], "storage away: the page still opens");
 });

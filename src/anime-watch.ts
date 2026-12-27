@@ -85,15 +85,17 @@ export async function animeJobIds(sb: SupabaseClient, rows: Pick<FailureRow, "jo
   } catch { return new Set(); }
 }
 export const isAnimeRow = (r: Pick<FailureRow, "job_id" | "tool" | "code" | "stage">, jobs: Set<string>) => (!!r.job_id && jobs.has(r.job_id)) || r.tool === "anime" || r.stage === "anime" || /^anime_/.test(r.code);
-/** Kling or our own rules said no, and the person was told: the page working as meant. */
-const REFUSED = new Set(["anime_engine_refused", "recast_nsfw", "fan_refused", "anime_refused", "shorts_refused"]);
+/** Kling or our own rules said no, and the person was told: the page working as meant. shorts_reference_refused is the
+ *  check of a character's picture (blood, a real person, a child): 55 of them, from 25 people, in the two days to Dec 25 2026;
+ *  a check that did not answer is shorts_busy, still told. voices_many is the hourly limit on voices. */
+const REFUSED = new Set(["anime_engine_refused", "recast_nsfw", "fan_refused", "anime_refused", "shorts_refused", "shorts_reference_refused", "voices_many"]);
 /** Told: only what needs the owner (Dec 24 2026: two emails in four minutes about a film that was waiting for its customer:
  *  "they can be documented/logged but this is overdone"). A retry that may still work, a film waiting for its person (the
  *  person is emailed, studio-anime-hold.ts) and a refusal are kept in studio_failures and seen on the admin page. */
 export const animeTold = (r: Pick<FailureRow, "kind" | "code">) => !REFUSED.has(r.code) && (r.kind !== "retry" || r.code === WATCHED.script || r.code === WATCHED.slow);
 
 const PLAIN: Record<string, string> = {
-  anime_engine_refused: "Kling refused a part on every try, so the film stopped", recast_nsfw: "a character drawing was refused", fan_refused: "a character drawing was refused",
+  anime_engine_refused: "Kling refused a part on every try, so the film stopped", recast_nsfw: "a character drawing was refused", fan_refused: "a character drawing was refused", shorts_reference_refused: "a character's picture was refused",
   episode_failed: "a script could not be written in three drafts", anime_director_busy: "no script writer answered", shorts_busy: "a check did not answer",
   anime_refused: "our rules refused what was asked for", shorts_refused: "our rules refused what was asked for", anime_route_error: "something broke on our side", anime_not_started: "a film or drawing could not be started",
   [WATCHED.script]: "a script never came back", [WATCHED.waiting]: "a film is paused, waiting for its person", [WATCHED.slow]: "a film is taking far too long",

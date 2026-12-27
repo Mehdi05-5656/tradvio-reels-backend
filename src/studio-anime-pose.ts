@@ -61,6 +61,7 @@ export async function trimToFigure(png: Buffer, ffmpeg = process.env.FFMPEG_PATH
 export async function makePose(sb: SupabaseClient, d: { env: Env; fetch?: Fetch; sleep?: (ms: number) => Promise<void>; now?: () => number; trim?: (png: Buffer) => Promise<Buffer | null>;
   /** someone else's character: the pose drawn by this instead (the engine that accepts it; studio-anime-fan.ts) */ draw?: (prompt: string, sheetUrl: string) => Promise<Buffer> }, o: { sheetUrl: string; n: number; frame?: string; key: string; request?: any; onRequest?: (q: any) => Promise<void>;
   /** the look's own frames (studio-anime-styles.ts lookRefUrls, or the person's own reference) */ styleUrls?: string[];
+  /** nothing is drawn: the picture is a whole figure already and is only cut out (Dec 26 2026) */ cutOnly?: boolean;
   /** someone else's character: its name leads the request (plain, never disguised) */ who?: string }): Promise<{ key: string; cutout: boolean; drawn: "nano" | "other" }> {
   const fx = d.fetch ?? fetch, sleep = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))), now = d.now ?? Date.now;
   const wait = async (q: any) => { const t0 = now(); for (;;) { if (now() - t0 > 5 * 60_000) throw new Error("pose timeout"); const r = await falPoll(fx, d.env, q); if (r.state === "done") return r.result; await sleep(2500); } };
@@ -73,7 +74,8 @@ export async function makePose(sb: SupabaseClient, d: { env: Env; fetch?: Fetch;
     const up = await sb.storage.from("studio-outputs").upload(`${base}.jpg`, pic, { contentType: "image/jpeg", upsert: true }); if (up.error) throw up.error;
     const sg = await sb.storage.from("studio-outputs").createSignedUrl(`${base}.jpg`, 3600); return sg.data?.signedUrl ?? null;
   };
-  try {
+  if (o.cutOnly) url = o.sheetUrl;
+  else try {
     let q = o.request ?? null;
     if (!q) { q = await falSubmit(fx, d.env, POSE_ENDPOINT, poseBody(prompt, o.sheetUrl, styleUrls)); await o.onRequest?.(q); }
     const got = (await wait(q))?.images?.[0]?.url; if (!got) throw new Error("no pose came back");
@@ -99,7 +101,7 @@ export async function makePose(sb: SupabaseClient, d: { env: Env; fetch?: Fetch;
     return { key: `${base}.jpg`, cutout: false, drawn: by.drawn };
   }
 }
-export const bookPose = (o: { job_id?: string | null; user_id: string; ref: string; note: string; cutout?: boolean; usd?: number; product?: string; provider?: string }) => {
-  recordCost({ job_id: o.job_id ?? null, user_id: o.user_id, tool: "instrument", provider: o.provider ?? "fal", product: o.product ?? POSE_ENDPOINT, source: "anime_pose", units: { images: 1 }, usd: o.usd ?? POSE_USD, basis: "list", ref: o.ref, note: o.note } as any);
+export const bookPose = (o: { job_id?: string | null; user_id: string; ref: string; note: string; cutout?: boolean; usd?: number; product?: string; provider?: string; /** only the cut-out was paid for */ cutOnly?: boolean }) => {
+  if (!o.cutOnly) recordCost({ job_id: o.job_id ?? null, user_id: o.user_id, tool: "instrument", provider: o.provider ?? "fal", product: o.product ?? POSE_ENDPOINT, source: "anime_pose", units: { images: 1 }, usd: o.usd ?? POSE_USD, basis: "list", ref: o.ref, note: o.note } as any);
   if (o.cutout) recordCost({ job_id: o.job_id ?? null, user_id: o.user_id, tool: "instrument", provider: "fal", product: CUTOUT_ENDPOINT, source: "anime_pose_cutout", units: { images: 1 }, usd: CUTOUT_USD, basis: "list", ref: o.ref, note: `${o.note} (cut out)` } as any);
 };

@@ -48,7 +48,9 @@ export const CARTOON_ASPECTS: ShortsAspect[] = ["9:16", "16:9"];
 /** Six in a cast; three in one scene until more is tested (two held in the engine test, docs/shorts-studio/BAKEOFF.md). */
 // (owner, Dec 21 2026: "lets figure this out without users needing to delete any characters") a show keeps its six;
 // the one-off films' characters (every copy and picture lands there, four at most in a film) hold far more
-export const CARTOON_LIMITS = { name_min: 2, name_max: 40, shows_max: 20, cast_max: 6, oneoff_cast_max: 100, scene_cast_max: 3, member_name_max: 24, describe_min: 12, describe_max: 300 };
+// (owner, Dec 26 2026: "increase the limit of characters per show ... a hard rule 50") an anime show holds 50; a Cartoon
+// show keeps its six
+export const CARTOON_LIMITS = { name_min: 2, name_max: 40, shows_max: 20, cast_max: 6, anime_cast_max: 50, oneoff_cast_max: 100, scene_cast_max: 3, member_name_max: 24, describe_min: 12, describe_max: 300 };
 
 export type CastMember = { id: string; name: string; /** the character alone, in words a video model can draw from */ describe: string; /** its picture in the person's library */ asset_id: string;
   /** drawn by us from the description (false: the person's own picture) */ drawn: boolean; /** the job that drew it */ job_id?: string | null; added_at: string;
@@ -125,8 +127,9 @@ export const filmOnly = (m: unknown) => !!(m as any)?.copied?.fresh;
 /** The characters that count toward a cast's limit (the person's own, not film-only ones). */
 export const counted = (cast: CastMember[]) => cast.filter((m) => !filmOnly(m));
 export const FILM_ONLY_KEEP = 6;
-/** How many characters a show holds: a series show six, the one-off films' cast many more (Dec 21 2026). */
-export const castMax = (show: Pick<Show, "bible"> | null | undefined) => ((show?.bible as any)?.oneoff === true ? CARTOON_LIMITS.oneoff_cast_max : CARTOON_LIMITS.cast_max);
+/** How many characters a show holds: a Cartoon show six, an anime show 50 (Dec 26 2026), the one-off films' cast more
+ *  still (Dec 21 2026). A new anime show has no series yet: its row says which studio it is. */
+export const castMax = (show: (Pick<Show, "bible"> & { studio?: unknown }) | null | undefined) => ((show?.bible as any)?.oneoff === true ? CARTOON_LIMITS.oneoff_cast_max : show?.studio === "anime" || (show?.bible as any)?.anime ? CARTOON_LIMITS.anime_cast_max : CARTOON_LIMITS.cast_max);
 const room = (show: Show) => { const max = castMax(show); if (counted(show.cast).length >= max) throw new ShortsError("cast_full", (show.bible as any)?.oneoff === true ? `You have ${max} characters in your one-off films. Take one out to add another.` : `A show has up to ${max} characters. Take one out to add another.`, 400); };
 
 // ---------------------------------------------------------------------------------------------------

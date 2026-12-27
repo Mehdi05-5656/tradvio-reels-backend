@@ -305,6 +305,16 @@ export async function keepEpisode(sb: SupabaseClient, row: Record<string, unknow
     if ((ins.error as any)?.code !== "23505" || n >= 4) throw ins.error ?? new Error("episode not kept");
   }
 }
+/** The most characters one film of a show is written with (what a whole show was, until Dec 26 2026). */
+export const FILM_CAST_MAX = 6;
+/** A show of up to six: everyone, as before. A bigger one, with nobody named or tagged: the six its films have used
+ *  most, then the first to join, so a film is never written around fifty people. */
+export function mainCast<M extends { id: string }>(live: M[], past: any[]): M[] {
+  if (live.length <= FILM_CAST_MAX) return live;
+  const used = new Map<string, number>(); for (const e of past) for (const c of e?.outline?.screenplay?.cast ?? []) used.set(String(c?.id), (used.get(String(c?.id)) ?? 0) + 1);
+  const top = new Set(live.map((m, i) => ({ id: m.id, n: used.get(m.id) ?? 0, i })).sort((a, b) => b.n - a.n || a.i - b.i).slice(0, FILM_CAST_MAX).map((x) => x.id));
+  return live.filter((m) => top.has(m.id));
+}
 async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show, plan: PlanId | null, raw: EpisodeAsk, floor: number, now: number, over?: EpisodeRow): Promise<EpisodeRow> {
   const kind: AnimeKind = raw.kind === "short" ? "short" : "episode";
   let mode = animeMode(raw.mode), language = animeLanguage(raw.language); const tier: AnimeTier = raw.tier === "best" ? "best" : "standard";
@@ -326,7 +336,10 @@ async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show
   const live = show.cast.filter((c) => !(c as any).gone);
   const pick = Array.isArray(raw.cast_ids) ? new Set(raw.cast_ids.map(String)) : null;
   if (pick && [...pick].some((id) => !live.some((c) => c.id === id))) throw new ShortsError("cast_unknown", "A character you picked is not in this show any more.", 400);
-  const members = pick ? live.filter((c) => pick.has(c.id)) : live;
+  // (a show may hold 50, Dec 26 2026; one film is written with six at most, as ever)
+  if (!oneoff && pick && pick.size > FILM_CAST_MAX) throw new ShortsError("film_cast_many", `Up to ${FILM_CAST_MAX} characters in one film. Take some out of this one; they stay in your show.`, 400);
+  const made = !oneoff && !pick && live.length > FILM_CAST_MAX ? ((await sb.from("studio_episodes").select("outline").eq("show_id", show.id).eq("user_id", u).neq("state", "removed")).data ?? []) as any[] : [];
+  const members = pick ? live.filter((c) => pick.has(c.id)) : oneoff ? live : mainCast(live, made);
   if (!oneoff && !members.length) throw new ShortsError("episode_cast", "Draw at least one character first.", 400);
   // Copy an animation: a new setting goes to the writer with the person's words (changes to the reference win over it)
   const copy = (await import("./studio-anime-copy.js")).copyChoiceOf(raw.copy);
@@ -360,7 +373,7 @@ async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show
   // a one-off film with someone drawn from a photo is made in the look they were drawn in (Dec 23 2026); a reference the
   // person added says the look instead
   const photoLook = oneoff && pick && !read && !s?.style ? animeStyleOf(members.find((c) => c.photo?.look)?.photo?.look) ?? (toon ? animeStyleOf(toon.keep.look) : null) : null, showLook = s?.style ?? photoLook;
-  const cast: ScreenplayCastIn[] = members.map((c) => ({ id: c.id, name: c.name, describe: c.describe, personality: c.personality ?? null, fan: (c as any).fan ?? null, canon: (c as any).canon ?? null, ...((c as any).copied && !(c as any).copied.fresh ? { copied: true } : {}), ...((c as any).copied?.fresh && (c as any).fan ? { drawn_as: c.describe } : {}), ...((c as any).drawn === false && c.asset_id ? { own: true } : {}), ...(c.photo ? { person: true } : {}), ...(toon?.roles[c.id] ? { role: toon.roles[c.id] } : {}) }));
+  const cast: ScreenplayCastIn[] = members.map((c) => ({ id: c.id, name: c.name, describe: c.describe, personality: c.personality ?? null, fan: (c as any).fan ?? null, canon: (c as any).canon ?? null, ...((c as any).copied && !(c as any).copied.fresh ? { copied: true } : {}), ...(((c as any).copied?.fresh || (c as any).as_drawn) && (c as any).fan ? { drawn_as: c.describe } : {}), ...((c as any).drawn === false && c.asset_id ? { own: true } : {}), ...(c.photo ? { person: true } : {}), ...(toon?.roles[c.id] ? { role: toon.roles[c.id] } : {}) }));
   const series = oneoff ? null : [show.bible?.logline, show.bible?.world, show.bible?.rules?.length ? `Rules: ${show.bible.rules.join("; ")}.` : ""].filter(Boolean).join(" ");
   const R = read ? await import("./studio-anime-reference.js") : null;
   // who plays whom in a copy (same or mixed characters): each of the clip's characters, by the copy read's order, played

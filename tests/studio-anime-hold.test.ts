@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
-import { cancelJob, holdMail, holdOf, holdTick, holdView } from "../src/studio-anime-hold.js";
+import { cancelJob, stoppingOf, holdMail, holdOf, holdTick, holdView } from "../src/studio-anime-hold.js";
 import { fanNotice } from "../src/studio-anime-fan.js";
 import { parkTick } from "../src/byo-park-watch.js";
 
@@ -71,6 +71,28 @@ test("canceling a waiting film is their stop, never a full refund; any other que
   const calls: any[] = [], sb = (row: any): any => ({ from: () => { const q: any = { select: () => q, eq: () => q, maybeSingle: async () => ({ data: row, error: null }) }; return q; }, rpc: async (n: string, a: any) => { calls.push([n, a.p_choice, a.p_n]); return { data: {}, error: null }; } });
   await cancelJob(sb({ status: "queued", progress: { parked: true, hold: { ...HOLD, n: 3 } } }), ANN, "j"); await cancelJob(sb({ status: "queued", progress: {} }), ANN, "j"); await cancelJob(sb({ status: "queued", progress: { parked: true } }), ANN, "j"); await cancelJob(sb(null), ANN, "j");
   assert.deepEqual(calls, [["studio_hold_answer", "stop", 3], ["studio_cancel", undefined, undefined], ["studio_cancel", undefined, undefined], ["studio_cancel", undefined, undefined]]);
+});
+
+test("a second cancel never throws the filmed part away: the real database, one tap after another and two at once", async (t) => {
+  const { db, film, rpc, balance, again } = await setup(t);
+  // the client's calls, on this database
+  const row = async (id: string) => (await db.query<any>("SELECT to_jsonb(j) r FROM studio_jobs j WHERE id=$1", [id])).rows[0]?.r ?? null;
+  const client = (stale?: any): any => { let first = stale; return { from: () => { let id = ""; const q: any = { select: () => q, eq: (k: string, v: string) => { if (k === "id") id = v; return q; }, maybeSingle: async () => { const r = first ?? (await row(id)); first = null; return { data: r, error: null }; } }; return q; },
+    rpc: async (n: string, a: any) => { try { return { data: await rpc(n, n === "studio_cancel" ? [a.p_user, a.p_job] : [a.p_job, a.p_user, a.p_n, a.p_choice]), error: null }; } catch (e: any) { return { data: null, error: { message: String(e.message) } }; } } }; };
+  const f = await film(), one = await cancelJob(client(), ANN, f.id); assert.equal(one.error, null); assert.ok(stoppingOf(one.data));
+  for (let i = 0; i < 3; i++) { const r = await cancelJob(client(), ANN, f.id); assert.equal(r.error, null); assert.equal(r.data.status, "queued"); assert.equal(r.data.id, f.id); assert.equal(r.data.credits_reserved, 717, "the whole row, as the page is given"); }
+  assert.equal(await balance(ANN), 283, "nothing given back while it is being finished");
+  // a worker has it: the same answer, and the film is finished and charged for its seconds only
+  const tk = await again(f.id); assert.equal((await cancelJob(client(), ANN, f.id)).data.status, "running"); await rpc("studio_complete", [f.id, tk, "[]", 311]); assert.equal(await balance(ANN), 1000 - 311);
+  assert.match((await cancelJob(client(), ANN, f.id)).error.message, /job_not_cancelable/, "a finished film cannot be canceled");
+  // two taps at once: both read the question before either answered it
+  const g = await film(), seen = await row(g.id); assert.equal((await cancelJob(client(seen), ANN, g.id)).error, null); const two = await cancelJob(client(seen), ANN, g.id); assert.equal(two.error, null); assert.ok(stoppingOf(two.data)); assert.ok(stoppingOf(await row(g.id)));
+  // the same with nothing filmed: canceled once, all of it back once
+  const e = await film({ ...HOLD, made_s: 0, stop_credits: 0, own_credits: 0 }), was = await row(e.id); await cancelJob(client(was), ANN, e.id); const twice = await cancelJob(client(was), ANN, e.id); assert.equal(twice.error, null); assert.equal(twice.data.status, "canceled"); assert.equal(await balance(ANN), 1000, "given back once (a new period's grant starts the balance at 1000)");
+  // they said "use ours" in another tab: this tap is told so, and the film goes on
+  const o = await film({ ...HOLD, own_credits: 5 }), asked = await row(o.id); await rpc("studio_hold_answer", [o.id, ANN, 1, "own"]); assert.match((await cancelJob(client(asked), ANN, o.id)).error.message, /hold_answered/); assert.equal((await row(o.id)).status, "queued");
+  // a job that never waited is canceled as before
+  const p = (await db.query<any>("INSERT INTO studio_jobs(user_id,tool,options,credits_reserved,status) VALUES ($1,'kage_motion','{}',0,'queued') RETURNING id", [ANN])).rows[0]; assert.equal((await cancelJob(client(), ANN, p.id)).data.status, "canceled");
 });
 
 test("the page and the email say what each choice costs; only the person's own pictures are signed", async () => {

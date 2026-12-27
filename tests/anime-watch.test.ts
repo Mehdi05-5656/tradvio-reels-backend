@@ -96,6 +96,13 @@ test("a film that waited for its person is not slow for the hours it waited", as
   assert.equal(await watchAnime(db(t), { now: NOW, log: quiet }), 2); assert.deepEqual(t.studio_failures.map((x: any) => x.job_id), ["really slow", "no date"]); assert.match(t.studio_failures[0].detail, /going for 90 minutes/);
 });
 
+test("a refused character's picture and the voice limit are kept, never told; a check that did not answer still is", async () => {
+  fresh(); const r = (id: number, code: string, detail: string) => ({ id, at: ago(1), alerted_at: null, kind: "failed", tool: "anime", code, stage: "cast", user_id: "u1", job_id: null, detail, fix_status: "open" });
+  const t: any = { studio_events: [], studio_jobs: [], studio_text_links: links, studio_failures: [r(1, "shorts_reference_refused", "cast: Picture 1 shows a bloodied face"), r(2, "voices_many", "voice: a lot of voices")] }, sb = db(t), w = web(), go = (min: number) => failureTick(sb, { env, fetch: w.fetchFn, log: quiet, now: () => NOW + min * 60_000 } as any);
+  assert.deepEqual(await go(0), { looked: 2, emailed: 0 }); assert.deepEqual([w.mails.length, w.texts.length], [0, 0]); assert.equal(t.studio_failures.length, 2); assert.ok(t.studio_failures.every((x: any) => x.alerted_at), "kept on the admin page, not looked at again");
+  t.studio_failures.push(r(3, "shorts_busy", "cast: the check did not answer")); await go(2); assert.deepEqual([w.mails.length, w.texts.length], [1, 1]);
+});
+
 // ---- scripts that put themselves right -------------------------------------------------------------
 const beats = (times: number[][]) => times.map(([from, to], i) => ({ from, to, camera: "wide", what: `the fighter moves ${i}`, sound: "wind", hit: false }));
 const total = (b: any[]) => Math.round(b.reduce((n, x) => n + (x.to - x.from), 0) * 10) / 10;
