@@ -522,6 +522,13 @@ test("a film of its own: told as cut shots, drawn not lit, colour by place, no s
   assert.match(own, /every beat you write is ONE SHOT/); assert.doesNotMatch(own, /pieces of about 10 seconds|CONTINUOUS camera/);
   assert.match(own, /DRAWN, NOT LIT/); assert.match(own, /COLOUR TELLS WHO AND WHERE/); assert.match(own, /THE FIGHT IS AN IDEA/); assert.match(own, /In an action film nobody is shown talking/);
   assert.match(own, /acts of about 45 seconds/); assert.match(own, /real action \(blows, a chase\) under way within the first 10/);
+  // the long shot after a burst is one big move, never two people squaring off (the owner on the castle fight: "they just do nothing")
+  assert.match(own, /BURSTS, THEN ONE BIG MOVE/); assert.match(own, /NO beat is about people facing each other/); assert.match(own, /two long ones never follow each other/); assert.doesNotMatch(clip, /ONE BIG MOVE|NO beat is about people/);
+  // (Dec 27 2026: "Seeing the broken blade, the vampire charges" put the swordsman's sword in the vampire's hand; and a
+  // Japanese line takes about 2 s to say, longer than a quick beat)
+  assert.match(own, /WHOSE WEAPON: [^\n]*never names the other one's weapon/); assert.doesNotMatch(clip, /WHOSE WEAPON|TALK HAS ITS OWN TIME/);
+  { const w = (mode: "action" | "acted" | "narrated", follow = false) => SCREENPLAY_WRITER({ seconds: 60, shape: "wide", mode, language: "ja", genre: "x", follow });
+    assert.match(w("acted"), /TALK HAS ITS OWN TIME: a beat with a line lasts as long as the line takes/); for (const m of ["action", "narrated"] as const) assert.doesNotMatch(w(m), /TALK HAS ITS OWN TIME/); assert.doesNotMatch(w("acted", true), /TALK HAS ITS OWN TIME|WHOSE WEAPON/); }
   // a quiet film keeps its looks and its light
   assert.match(own, /WHEN THE TONE IS DRAMA below replaces THE CRAFT, THE FIGHT IS AN IDEA, THE RHYTHM, DRAWN NOT LIT and INTENSITY/); assert.match(clip, /below replaces THE CRAFT, THE RHYTHM and INTENSITY/);
   // the opening of a short film is the writer's (owner, Dec 21 2026)
