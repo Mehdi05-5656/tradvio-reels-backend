@@ -65,6 +65,17 @@ test("written again in its place: same film, number and title, new script, setti
   assert.equal(r.credits_quoted, screenplayCredits("standard", 30, FLOOR, true)); assert.equal(saved.length, 1); assert.equal(inserted.filter(([t]) => t === "studio_episodes").length, 0);
   const said = JSON.stringify(calls[0]); assert.match(said, /SIGNAL FIRE/); assert.match(said, /The First One/); assert.doesNotMatch(said, /2\. Rooftop Run/, "it is not told to avoid its own story");
 });
+test("a show of nine: a film's script written again keeps the film's own characters, not the ones used most (the anime batch's rule for new films)", async () => {
+  // m9 joined last and is in one film only: the six a new film would get (used most, then first to join) leave them out
+  forgetEpisodes(); const nine = [...cast, ...[4, 5, 6, 7, 8, 9, 10].map((n) => ({ id: `m${n}`, name: `Guard${n} Ode`, describe: `a tall guard, coat number ${n}`, asset_id: `a${n}`, drawn: true }))], live = nine.map((c) => c.id), big = { ...show(), cast: nine };
+  const theirs = [{ id: "m9", label: "the ninth guard", look: "A tall guard." }], ep = row({ outline: { screenplay: { ...row().outline.screenplay, cast: theirs } } }), { sb, eps } = db({ row: ep }), { d, calls } = writer({ ...SP(30), cast: theirs });
+  const r = await writeEpisode(sb, d, "u1", big, "creator", againAsk(ep, { seconds: 30 }, { oneoff: false, live }), FLOOR, Date.now(), eps[1]);
+  assert.deepEqual([r.id, r.outline.screenplay!.cast.map((c: any) => c.id)], [EP, ["m9"]]); const said = JSON.stringify(calls[0]); assert.match(said, /coat number 9/); assert.doesNotMatch(said, /coat number 4|yellow rain jacket/i);
+  // a new film of the same show, nobody named: six of them, the first to join
+  forgetEpisodes(); const n = db(), w = writer(SP(30)); await writeEpisode(n.sb, w.d, "u1", big, "creator", { kind: "short", seconds: 30, mode: "action", note: "they guard the gate" } as any, FLOOR, Date.now());
+  const all = JSON.stringify(w.calls[0]); assert.match(all, /coat number 7/); assert.doesNotMatch(all, /coat number (8|9|10)/);
+});
+
 test("started, or thrown away, while it is written: left as it is", async () => {
   for (const [name, during] of [["started", (x: any) => x.jobs.push({ id: "j", user_id: "u1", status: "queued", options: { anime_episode: { show_id: SHOW, episode_id: EP } } })], ["thrown away", (x: any) => { x.eps[1].state = "removed"; }]] as const) {
     forgetEpisodes(); const jobs: any[] = [], x = { ...db({ jobs }), jobs }, { d } = writer(SP(30), () => during(x)), ep = { ...x.eps[1] };
