@@ -520,12 +520,14 @@ test("a film of its own: told as cut shots, drawn not lit, colour by place, no s
   const ask = (seconds: number, x: any = {}) => SCREENPLAY_WRITER({ seconds, shape: "wide" as any, mode: "action", language: "en", genre: "Shonen action", ...x });
   const own = ask(180), clip = ask(180, { follow: true });
   assert.match(own, /every beat you write is ONE SHOT/); assert.doesNotMatch(own, /pieces of about 10 seconds|CONTINUOUS camera/);
-  assert.match(own, /DRAWN, NOT LIT/); assert.match(own, /COLOUR TELLS WHO AND WHERE/); assert.match(own, /THE FIGHT IS AN IDEA/); assert.match(own, /Nobody is ever shown talking/);
+  assert.match(own, /DRAWN, NOT LIT/); assert.match(own, /COLOUR TELLS WHO AND WHERE/); assert.match(own, /THE FIGHT IS AN IDEA/); assert.match(own, /In an action film nobody is shown talking/);
   assert.match(own, /acts of about 45 seconds/); assert.match(own, /real action \(blows, a chase\) under way within the first 10/);
+  // a quiet film keeps its looks and its light
+  assert.match(own, /WHEN THE TONE IS DRAMA below replaces THE CRAFT, THE FIGHT IS AN IDEA, THE RHYTHM, DRAWN NOT LIT and INTENSITY/); assert.match(clip, /below replaces THE CRAFT, THE RHYTHM and INTENSITY/);
   // the opening of a short film is the writer's (owner, Dec 21 2026)
   assert.doesNotMatch(ask(45), /under way within|acts of about/); assert.match(ask(45), /The film may open on a stand-off/);
-  assert.doesNotMatch(ask(45, { mode: "acted" }), /Nobody is ever shown talking/);
-  for (const t of [/DRAWN, NOT LIT/, /COLOUR TELLS/, /ONE SHOT, and/, /THE FIGHT IS AN IDEA/, /Nobody is ever shown talking/]) assert.doesNotMatch(clip, t);
+  assert.doesNotMatch(ask(45, { mode: "acted" }), /In an action film nobody is shown talking/);
+  for (const t of [/DRAWN, NOT LIT/, /COLOUR TELLS/, /ONE SHOT, and/, /THE FIGHT IS AN IDEA/, /In an action film nobody is shown talking/]) assert.doesNotMatch(clip, t);
   assert.match(clip, /prefer CONTINUOUS camera moves/); assert.match(clip, /in pieces of about 10 seconds, each piece continuing/);
   // the house look says how things are drawn before MOTION:, whole within what a take is told (720 characters)
   const look = SCREENPLAY_CRAFT.split(" MOTION:")[0];
