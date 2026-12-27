@@ -178,7 +178,7 @@ export const SCREENPLAY_WRITER = (o: { seconds: number; shape: AnimeShape; mode:
  *  look only: a preset's words told to the writer were repeated in every beat and pushed Retro 90s' lines heavier than its
  *  own frames (7.0 -> 4.5); its four frames carry it better. */
 export const screenplayLook = (bible: string) => `THE LOOK every frame of this film is drawn in (the show's own): ${words(bible, 1400)}\nWrite every character's \`look\`, the \`world\`, the places and the beats in THIS look's own drawing terms: its body proportions, faces and eyes, line and palette (a round, simple face where the look draws round, simple faces). Use only colours the look uses, and say how a sky, sea, fire or light looks in its palette. Never call anything realistic, photographic, 3D or in another drawing style.`;
-export function screenplayAsk(o: { cast: ScreenplayCastIn[]; series?: string | null; note?: string; script?: string; past?: string[]; seconds: number; only?: boolean; /** what the writer is told about a reference clip */ reference?: string; /** the show's look (its style bible) */ look?: string | null; /** Toonshift: the real clip its people come from, and where the film starts */ start?: string }): string {
+export function screenplayAsk(o: { cast: ScreenplayCastIn[]; series?: string | null; note?: string; script?: string; past?: string[]; seconds: number; only?: boolean; /** what the writer is told about a reference clip */ reference?: string; /** the show's look (its style bible) */ look?: string | null; /** Toonshift: the real clip its people come from, and where the film starts */ start?: string; /** the storyboard they have, written again for other settings (studio-anime-again.ts) */ before?: string }): string {
   // (a copied character, Dec 21 2026: the copy of the owner's clip had the cast copied white-and-teal and red, and the
   //  writer, told only "a famous character", wrote their usual yellow-and-blue and red-and-white costumes into every
   //  part; Kling drew those. A copy's look is the copy's.)
@@ -200,6 +200,7 @@ export function screenplayAsk(o: { cast: ScreenplayCastIn[]; series?: string | n
     o.reference ?? null, o.start ?? null,
     o.note ? `What the person wants${o.reference ? " (changes to the reference win over it)" : ""}: ${o.note}` : null,
     o.script ? `THE PERSON'S OWN SCRIPT (keep its events, order and lines; fill it out to ${o.seconds} seconds with detail only):\n${o.script}` : null,
+    o.before ?? null,
     `Write the ${o.seconds}-second screenplay.`].filter(Boolean).join("\n\n");
 }
 
@@ -462,7 +463,9 @@ export function editScreenplay(sp: Screenplay, raw: any, o: { mode: AnimeMode; c
         if (o.mode === "action") throw new ShortsError("beat_no_words", "This film has no words: it is told by sound alone.", 400);
         const who = b.line?.who ?? words(e.line?.who, 40);
         if (!who || !(sp.cast.some((c) => c.id === who) || (o.mode === "narrated" && who === "narrator"))) throw new ShortsError("beat_no_speaker", "Nobody speaks in this beat. Say who says it.", 400);
-        b.line = { who, text: words(e.line.text, L.line_max), ...(b.line?.how ? { how: b.line.how } : {}) };
+        // (the line as it was keeps its Japanese: only what happens around it was changed)
+        const text = words(e.line.text, L.line_max), ja = b.line?.text === text ? b.line.text_ja : undefined;
+        b.line = { who, text, ...(b.line?.how ? { how: b.line.how } : {}), ...(ja ? { text_ja: ja } : {}) };
         if (!fits(b.line.text, secs)) throw new ShortsError("beat_long", `That line is too long for a ${secs} s beat. Shorten it.`, 400);
       }
     }
