@@ -17,7 +17,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Show } from "./studio-cartoon.js";
 import { ANIME_EPISODE_MINUTES, ANIME_FAN_RATES, ANIME_RATES, ANIME_MOTION_PER_MIN, ANIME_RATING, animeRating, ANIME_SHAPE, ANIME_SHORT_SECONDS, animeEpisodeAllowed, animeEpisodeCredits, animeGenre, animeLanguage, animeShortCredits, screenAnimeText, goreIn, type AnimeKind, type AnimeLanguage, type AnimeMode, type AnimeTier } from "./studio-anime.js";
 import { seriesOf } from "./studio-anime-show.js";
-import { askDirector } from "./studio-anime-director.js";
+import { ASTRA_MODEL, askDirector } from "./studio-anime-director.js";
+import { castSwapped, screenplayRoom } from "./studio-anime-swapped.js";
 import { ShortsError, askModel, type ShortsDeps } from "./studio-shorts.js";
 import { FAN_STORY_RULE, canonText, fanOutlineFaults } from "./studio-anime-fan.js";
 import { ANIME_CUSTOM, ANIME_FORMATS, animeMode, animeShape, screenplayCredits, shapeAspect, type AnimeShape } from "./studio-anime.js";
@@ -407,11 +408,14 @@ async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show
   //  cast name or a missing title is put right here instead. No new draft is begun after SCRIPT_LAST_START_MS.)
   const began = Date.now();
   for (let n = 0; n < 3 && !got && (n < 2 || Date.now() - began < SCRIPT_LAST_START_MS); n++) {
-    const out = await askDirector(d, { system, fan: true, schema: screenplaySchema(language === "ja"), max_tokens: Math.min(48000, 4000 + total * 110), ...(total > 90 ? { attempt_ms: 420_000 } : {}),
+    let writer = "";
+    const out = await askDirector(d, { system, fan: true, by: (m) => { writer = m; }, schema: screenplaySchema(language === "ja"), max_tokens: Math.min(48000, 4000 + total * 110), gemini_room: screenplayRoom(total), ...(total > 90 ? { attempt_ms: 420_000 } : {}),
       user: n ? `${user}\n\nYour last screenplay was not usable: ${why}. Write it again, fixing exactly that.` : user }, "anime_screenplay", u);
     const r = screenplayFrom(A && left ? A.asExtras(out, left) : out, { seconds: total, mode, language, cast, art, last: n > 0 });
     if (had && !r.screenplay.cast.length) r.faults.push("`cast` is empty: the people in the storyboard are missing from it");
     if (toon?.same) r.faults.push(...toon.same.check(r.screenplay.beats));
+    // (the second writer, asked when the first one is lost, puts people of its own in a famous character's place)
+    if (writer === ASTRA_MODEL) { const other = castSwapped(out, cast); if (other.length) { r.faults.unshift(...other); (d.log ?? console.log)(`[anime] screenplay with other people in it, not used ${JSON.stringify({ attempt: n + 1, who: other.length })}`); } }
     const slips = n === 0 ? [...r.faults, ...r.craft] : r.faults;
     if (slips.length) { why = slips.slice(0, 8).join("; ").slice(0, 900); (d.log ?? console.log)(`[anime] screenplay rewritten ${JSON.stringify({ attempt: n + 1, why: why.slice(0, 300) })}`); }
     else { got = r; if (r.craft.length) (d.log ?? console.log)(`[anime] screenplay kept with craft slips ${JSON.stringify(r.craft.slice(0, 6))}`); }
