@@ -19,6 +19,7 @@ import { ANIME_EPISODE_MINUTES, ANIME_FAN_RATES, ANIME_RATES, ANIME_MOTION_PER_M
 import { seriesOf } from "./studio-anime-show.js";
 import { ASTRA_MODEL, askDirector } from "./studio-anime-director.js";
 import { castSwapped, screenplayRoom } from "./studio-anime-swapped.js";
+import { sayOutside } from "./studio-anime-outside.js";
 import { ShortsError, askModel, type ShortsDeps } from "./studio-shorts.js";
 import { FAN_STORY_RULE, canonText, fanOutlineFaults } from "./studio-anime-fan.js";
 import { ANIME_CUSTOM, ANIME_FORMATS, animeMode, animeShape, screenplayCredits, shapeAspect, type AnimeShape } from "./studio-anime.js";
@@ -435,6 +436,8 @@ async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show
   // the shots nobody could stage, written again before anyone sees them (Dec 27 2026); a person's own script and a redraw of
   // a clip (Toonshift) are left as they are
   if (!script && !toon) await (await import("./studio-anime-staging.js")).mendStaging(d, sp, u);
+  // (a shot outside a building, among shots inside it, says so in its own words: Dec 28 2026)
+  if (!script && !toon) { const said = sayOutside(sp); if (said.length) (d.log ?? console.log)(`[anime] shots said to be outside ${JSON.stringify(said)}`); }
   const outline: AnimeOutline = { title: got.title, logline: got.logline, previously: "", cliffhanger: "", hook: sp.beats[0]?.what ?? "", ...(got.plot ? { plot: got.plot } : {}), props: [], scenes: [], seconds: total, motion_seconds: total,
     screenplay: sp, ...(gore ? { toned: GORE_TONED } : {}), ...(words(raw.note, EPISODE_LIMITS.note_max) ? { asked: words(raw.note, EPISODE_LIMITS.note_max) } : {}), ...(script ? { script } : {}), ...(refs.ids.length ? { ref_ids: refs.ids, ref_use: follow ? use : "look" as const } : {}), ...(photoLook ? { look_id: photoLook.id } : {}), ...(copy ? { copy } : {}), ...(toon ? { toon: toon.keep } : {}), ...(over ? { again_at: new Date().toISOString() } : {}) };
   (d.log ?? console.log)(`[anime] screenplay ${JSON.stringify({ kind, shape, seconds: total, mode, language, beats: sp.beats.length, cast: sp.cast.length, script: !!script, oneoff, ...(read ? { reference: follow ? "follow" : "look", ref_shots: read.shots.length } : {}) })}`);
