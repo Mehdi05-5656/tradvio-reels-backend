@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { wantOf, classifyCharge, refineSubscriptionKinds, loadSales, themeOfVideo, themesOfBuyer, accountThemes, summarizeSales, sanitizeCreatorPay, type BuyerInfo, type SaleRow } from "../src/studio-content-sales.js";
+import { wantOf, classifyCharge, refineSubscriptionKinds, loadCharges, loadSales, themeOfVideo, themesOfBuyer, accountThemes, summarizeSales, sanitizeCreatorPay, type BuyerInfo, type SaleRow } from "../src/studio-content-sales.js";
 import type { Match } from "../src/studio-content-attribution.js";
 import { stepsOfPerson, summarize, HOUR, DAY, type AccountRow, type VideoRow, type SnapshotRow, type SignupRow } from "../src/studio-content-perf.js";
 
@@ -32,7 +32,7 @@ test("Stripe's charges are read page by page; failed and test charges are left o
   ];
   const urls: string[] = [];
   const f = (async (u: string) => { urls.push(u); return { ok: true, json: async () => pages[urls.length - 1] }; }) as any;
-  const rows = await loadSales({ env: { STRIPE_SECRET_KEY: "sk_test_x" }, fetch: f }, (c) => (c === "cus_A" ? "user-a" : null));
+  const rows = await loadSales({ env: { STRIPE_SECRET_KEY: "sk_test_x" }, fetch: f, now: () => Date.UTC(2026, 9, 31) }, (c) => (c === "cus_A" ? "user-a" : null));
   assert.equal(urls.length, 2);
   assert.match(urls[1], /starting_after=ch_2/);
   assert.deepEqual(rows.map((r) => [r.id, r.kind, r.usd, r.refunded_usd, r.user_id]), [["ch_1", "new", 29, 0, "user-a"], ["ch_3", "topup", 5, 5, "11111111-2222-3333-4444-555555555555"]]);
@@ -272,4 +272,21 @@ test("presses kept by the app come before the page event, and one that says some
   assert.deepEqual(stepsOfPerson("chat anime clips", { pressed: "clips", opened: ["clips"], made: null }), { pressed: "anime", opened: ["clips"], made: null });
   assert.deepEqual(stepsOfPerson(undefined, { pressed: "chat", opened: [], made: null }).pressed, "chat");
   assert.deepEqual(stepsOfPerson("<b> anime", undefined), { pressed: "anime", opened: [], made: null }); assert.equal(stepsOfPerson(5, undefined).pressed, null);
+});
+
+test("charges are read a week at a time side by side: none missed, none twice, newest first, four asks at once at most", async () => {
+  const start = Date.UTC(2026, 9, 29) / 1000, now = start + 60 * 86400;
+  // one every 3 hours, the first and last second of a week among them, newest first as Stripe lists them
+  const all = Array.from({ length: 480 }, (_, i) => ({ id: `ch_${i}`, status: "succeeded", paid: true, livemode: true, amount: 100, created: start + i * 3 * 3600 })).concat([{ id: "ch_edge", status: "succeeded", paid: true, livemode: true, amount: 100, created: start + 7 * 86400 - 1 }]).sort((a, b) => b.created - a.created);
+  let at = 0, most = 0;
+  const f = (async (u: string) => {
+    most = Math.max(most, ++at); await new Promise((r) => setTimeout(r, 1)); at--;
+    const q = new URL(u).searchParams, lt = q.get("created[lt]"), after = q.get("starting_after");
+    let list = all.filter((c) => c.created >= Number(q.get("created[gte]")) && (!lt || c.created < Number(lt)));
+    if (after) list = list.slice(list.findIndex((c) => c.id === after) + 1);
+    return { ok: true, json: async () => ({ data: list.slice(0, 20), has_more: list.length > 20 }) };
+  }) as any;
+  const got = await loadCharges({ env: { STRIPE_SECRET_KEY: "sk_test_x" }, fetch: f, now: () => now * 1000 });
+  assert.deepEqual(got.map((c) => c.id), all.map((c) => c.id));
+  assert.ok(most > 1 && most <= 4, `${most} at once`);
 });

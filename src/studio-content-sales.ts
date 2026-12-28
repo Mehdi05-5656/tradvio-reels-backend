@@ -12,7 +12,7 @@
 // gaining before it, weighed by what they gained between readings, how their account converts and what the person came
 // for, in full. It is an estimate and the page says so.
 import type { Match, MatchBasis, Want, WantKind } from "./studio-content-attribution.js";
-import { readAll } from "./read-all.js";
+import { gate, readAll } from "./read-all.js";
 import { GROUPS, groupOf, readCaption, type Group } from "./studio-content-features.js";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
@@ -74,28 +74,46 @@ export function refineSubscriptionKinds(rows: SaleRow[]): SaleRow[] {
   return out;
 }
 
-/** Every successful charge from SALES_START to now, as sale rows. The user comes from our metadata or the customer. */
-export async function loadSales(deps: { env?: Record<string, string | undefined>; fetch?: typeof fetch; now?: () => number }, userOfCustomer: (c: string | null) => string | null): Promise<SaleRow[]> {
+const WEEK_S = 7 * 86_400;
+/** Stripe's charges from SALES_START to now, newest first: a week at a time, four weeks side by side (Dec 28 2026: one page
+ *  after the other they took about 33 s of the page's 120 s). */
+export async function loadCharges(deps: SalesDeps): Promise<any[]> {
   const env = deps.env ?? process.env, f = deps.fetch ?? fetch;
   const key = env.STRIPE_SECRET_KEY;
   if (!key) throw new Error("stripe_unconfigured");
-  const out: SaleRow[] = [];
-  let after: string | null = null;
-  for (let page = 0; page < 60; page++) {
-    const q = new URLSearchParams({ limit: "100", "created[gte]": String(Math.floor(SALES_START / 1000)) });
-    if (after) q.set("starting_after", after);
-    const r = await f(`https://api.stripe.com/v1/charges?${q}`, { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(30_000) });
-    if (!r.ok) throw new Error(`stripe_charges_${r.status}`);
-    const j: any = await r.json(); const data: any[] = Array.isArray(j?.data) ? j.data : [];
-    for (const c of data) {
-      if (c?.status !== "succeeded" || !c?.paid || c?.livemode === false) continue;
-      const cust = typeof c.customer === "string" ? c.customer : c.customer?.id ?? null;
-      const meta = c.metadata ?? {};
-      const uid = typeof meta.user_id === "string" && /^[0-9a-f-]{36}$/i.test(meta.user_id) ? meta.user_id : userOfCustomer(cust);
-      out.push({ id: c.id, at: new Date(Number(c.created) * 1000).toISOString(), usd: Number(c.amount ?? 0) / 100, refunded_usd: Number(c.amount_refunded ?? 0) / 100, kind: classifyCharge(c), customer: cust, user_id: uid ?? null, country: c.billing_details?.address?.country ?? null });
+  const go = gate(4), start = Math.floor(SALES_START / 1000), now = Math.floor((deps.now?.() ?? Date.now()) / 1000);
+  const weeks = Math.max(1, Math.ceil((now - start) / WEEK_S));
+  const week = async (w: number) => {
+    const out: any[] = []; let after: string | null = null;
+    for (let page = 0; page < 60; page++) {
+      const q = new URLSearchParams({ limit: "100", "created[gte]": String(start + w * WEEK_S) });
+      if (w < weeks - 1) q.set("created[lt]", String(start + (w + 1) * WEEK_S)); // the newest week has no end
+      if (after) q.set("starting_after", after);
+      const j: any = await go(async () => {
+        const r = await f(`https://api.stripe.com/v1/charges?${q}`, { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(30_000) });
+        if (!r.ok) throw new Error(`stripe_charges_${r.status}`);
+        return r.json();
+      });
+      const data: any[] = Array.isArray(j?.data) ? j.data : [];
+      out.push(...data);
+      if (!j?.has_more || !data.length) break;
+      after = data[data.length - 1].id;
     }
-    if (!j?.has_more || !data.length) break;
-    after = data[data.length - 1].id;
+    return out;
+  };
+  return (await Promise.all(Array.from({ length: weeks }, (_, i) => week(weeks - 1 - i)))).flat();
+}
+type SalesDeps = { env?: Record<string, string | undefined>; fetch?: typeof fetch; now?: () => number };
+/** Every successful charge from SALES_START to now, as sale rows. The user comes from our metadata or the customer.
+ *  charges: a read of Stripe already under way. */
+export async function loadSales(deps: SalesDeps, userOfCustomer: (c: string | null) => string | null, charges: Promise<any[]> = loadCharges(deps)): Promise<SaleRow[]> {
+  const out: SaleRow[] = [];
+  for (const c of await charges) {
+    if (c?.status !== "succeeded" || !c?.paid || c?.livemode === false) continue;
+    const cust = typeof c.customer === "string" ? c.customer : c.customer?.id ?? null;
+    const meta = c.metadata ?? {};
+    const uid = typeof meta.user_id === "string" && /^[0-9a-f-]{36}$/i.test(meta.user_id) ? meta.user_id : userOfCustomer(cust);
+    out.push({ id: c.id, at: new Date(Number(c.created) * 1000).toISOString(), usd: Number(c.amount ?? 0) / 100, refunded_usd: Number(c.amount_refunded ?? 0) / 100, kind: classifyCharge(c), customer: cust, user_id: uid ?? null, country: c.billing_details?.address?.country ?? null });
   }
   return refineSubscriptionKinds(out);
 }

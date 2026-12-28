@@ -7,7 +7,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isInternalEmail } from "./studio-admin-auth.js";
 import { attributeAsync, type Attribution } from "./studio-content-attribution.js";
-import { loadCreatorPay, loadFirstTools, loadSales, loadTools } from "./studio-content-sales.js";
+import { loadCharges, loadCreatorPay, loadFirstTools, loadSales, loadTools } from "./studio-content-sales.js";
 import { featureReport } from "./studio-content-feature-report.js";
 import { attributionInput, loadContent, rangeBetween, rangeFor, summarize, FEATURES, type Deps, type Loaded, type SalesInput } from "./studio-content-perf.js";
 
@@ -45,10 +45,15 @@ export function contentAnswerer(sbFn: () => SupabaseClient, deps: ContentDeps = 
   let salesCache: { at: number; data: SalesInput } | null = null;
   let salesLoading: Promise<SalesInput> | null = null;
   const SALES_TTL_MS = 5 * 60_000;
+  const stale = (now: number, fresh: boolean) => !salesCache || fresh || now - salesCache.at >= SALES_TTL_MS;
+  // Stripe is asked while the rows are still being read (Dec 28 2026: it used to start after them)
+  let charges: Promise<any[]> | null = null;
+  const askStripe = (now: number, fresh: boolean) => { if (deps.sales || charges || salesLoading || !stale(now, fresh)) return; charges = loadCharges(deps); charges.catch(() => {}); };
   const readSales = deps.sales ?? (async (sb: SupabaseClient, data: Loaded): Promise<SalesInput> => {
+    const asked = charges ?? loadCharges(deps); charges = null;
     const byCustomer = new Map(data.signups.filter((x) => x.stripe_customer_id).map((x) => [x.stripe_customer_id!, x.user_id]));
     const [rows, creatorPay] = await Promise.all([
-      loadSales(deps, (c) => (c ? byCustomer.get(c) ?? null : null)).then((r) => ({ r, error: null as string | null })).catch((e) => ({ r: null, error: String(e?.message ?? e).slice(0, 120) })),
+      loadSales(deps, (c) => (c ? byCustomer.get(c) ?? null : null), asked).then((r) => ({ r, error: null as string | null })).catch((e) => ({ r: null, error: String(e?.message ?? e).slice(0, 120) })),
       loadCreatorPay(sb).catch((e) => { console.log(`[content] creator pay: ${String(e?.message ?? e).slice(0, 120)}`); return { rows: [], ready: false }; }),
     ]);
     const buyerIds = rows.r ? rows.r.map((x) => x.user_id!).filter(Boolean) : [];
@@ -67,12 +72,12 @@ export function contentAnswerer(sbFn: () => SupabaseClient, deps: ContentDeps = 
     return matching;
   };
   const salesFor = async (sb: SupabaseClient, data: Loaded, now: number, fresh: boolean): Promise<SalesInput> => {
-    if (!salesCache || fresh || now - salesCache.at >= SALES_TTL_MS) {
+    if (stale(now, fresh)) {
       salesLoading ??= readSales(sb, data).then((d) => { salesCache = { at: now, data: d }; return d; }).finally(() => { salesLoading = null; });
-      const d = await salesLoading;
-      return { ...d, attribution: await matchFor(data, now, fresh) };
+      const [d, attribution] = await Promise.all([salesLoading, matchFor(data, now, fresh)]);
+      return { ...d, attribution };
     }
-    return { ...salesCache.data, attribution: await matchFor(data, now, fresh) };
+    return { ...salesCache!.data, attribution: await matchFor(data, now, fresh) };
   };
   const rows = async (sb: SupabaseClient, now: number, fresh: boolean): Promise<Loaded> => {
     if (cache && !fresh && now - cache.at <= KEEP_MS) return cache.data;
@@ -87,6 +92,7 @@ export function contentAnswerer(sbFn: () => SupabaseClient, deps: ContentDeps = 
     // one load at a time: reads that arrive together wait for the same one (Dec 10 2026: two or three of the page's
     // reads each loaded every sign-up at once, 0.4 GB more memory, while the server was already held)
     const t0 = Date.now();
+    askStripe(now, c.fresh);
     const data = await rows(sb, now, c.fresh);
     const loadedMs = Date.now() - t0;
     const tracking = data.accounts.map((a) => a.tracking_since).filter(Boolean).sort()[0] ?? null;
@@ -114,6 +120,7 @@ export function contentAnswerer(sbFn: () => SupabaseClient, deps: ContentDeps = 
   };
   const featuresOf = async (c: ContentAsk, now: number) => {
     const sb = sbFn(), { days, tz } = c;
+    askStripe(now, c.fresh);
     const data = await rows(sb, now, c.fresh);
     const tracking = data.accounts.map((a) => a.tracking_since).filter(Boolean).sort()[0] ?? null;
     const custom = c.from != null && c.to != null ? rangeBetween(c.from, c.to, tz, now) : null;
