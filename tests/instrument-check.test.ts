@@ -54,6 +54,6 @@ test("reasons: the real answers in words, never the host's name; three voices fi
   const said = engineReason({ error: "The image dimensions or aspect ratio are not supported by this model. Resize the image and try again." });
   assert.match(customerReason("Kling O3", "failed", said), /shape or size/); assert.match(customerReason("Wan 3.0", "failed", "The total duration of your reference audio files exceeds this model's limit."), /sound sent to Wan 3\.0 was longer/);
   assert.match(customerReason("Ideogram 4", "failed", "Generation failed"), /gave no reason/); assert.match(customerReason("Seedance 2.5", "nsfw", ""), /content rules/);
-  for (const n of [1, 2, 3, 4, 5]) assert.ok(voiceSeconds(n) * n <= VOICES_TOTAL_S); assert.equal(voiceSeconds(2), 6, "two voices go as they always did"); assert.equal(voiceSeconds(3), 4);
+  for (const n of [1, 2, 3, 4, 5]) assert.ok(voiceSeconds(n) * n <= VOICES_TOTAL_S); assert.equal(voiceSeconds(2), 6, "two voices go as they always did"); assert.equal(voiceSeconds(3), 3.9, "a cut file comes out a little long: 3 x 3.95 stays under 12");
   assert.equal(featureOf("instrument", { shorts: {} }), "AI Shorts"); assert.equal(featureOf("instrument", { studios: {} }), "Editing Studios");
 });

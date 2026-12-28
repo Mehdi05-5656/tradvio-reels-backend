@@ -959,7 +959,7 @@ test("three voices in one scene: each sample is cut so that together they stay a
     const r = await runShortsJob(d.sb, deps, { id: "j9", user_id: U, lease_token: "t9", credits_reserved: 97, options: { endpoint: SHORTS_ENDPOINT, shorts }, progress: {} }, h as any);
     return { r, cuts, progress, failed, posts };
   };
-  const ok = await go(3, null); assert.equal(ok.r, "done"); assert.deepEqual(ok.cuts, [4, 4, 4]);
+  const ok = await go(3, null); assert.equal(ok.r, "done"); assert.deepEqual(ok.cuts, [3.9, 3.9, 3.9]);
   assert.deepEqual((await go(2, null)).cuts, [], "two voices are sent exactly as before");
   const no = await go(3, "The total duration of your reference audio files exceeds this model's limit."); assert.equal(no.failed.code, "recast_failed");
   assert.match(no.failed.detail, /^Wan 3\.0 refused 3 takes: The total duration/); assert.match(no.progress.why, /sound sent to Wan 3\.0 was longer/);

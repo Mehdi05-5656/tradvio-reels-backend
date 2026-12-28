@@ -118,7 +118,10 @@ export function customerReason(title: string, status: string, reason: string): s
 /** Voice samples sent together must fit what the model takes of sound in all: the length each may have. Wan 3.0's notes say
  *  30 s, but it refused 18 s every time (four Shorts, Dec 27 2026) and has taken 12 s every time, so 12 it is. Pure. */
 export const VOICES_TOTAL_S = 12;
-export const voiceSeconds = (count: number): number => Math.floor((VOICES_TOTAL_S / Math.max(1, count)) * 10) / 10;
+export const voiceSeconds = (count: number): number => { const n = Math.max(1, count);
+  // two 6 s samples (12.07 s as files) are the most it is known to take. A cut MP3 comes out up to 0.05 s longer than asked:
+  // the four failed Shorts' own voices at 4 s each made 12.15 s, so a cut leaves room for that
+  return n <= 2 ? VOICES_TOTAL_S / n : Math.floor((VOICES_TOTAL_S / n - 0.06) * 10) / 10; };
 
 /** Which part of the site a job came from, by name, from its options. Pure. */
 export function featureOf(tool: string | null | undefined, o: any): string {
