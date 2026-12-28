@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
-import { ANIME_REF_READER, animeReferenceFrom, animeReferenceWords, readAnimeReference } from "../src/studio-anime-reference.js";
+import { ANIME_REF_READER, animeReferenceFrom, animeReferenceWords, offBlankEnd, readAnimeReference } from "../src/studio-anime-reference.js";
 
 const ID = "11111111-1111-4111-8111-111111111111";
 const ANSWER = { story: "the challenger punches the calm one, who flicks him through a mesa", world: "a red canyon at sunset", style: "crisp modern cel shading with warm rim light, painted canyon backgrounds, bold glowing effects and heavy smears on impact",
@@ -101,4 +101,16 @@ test("the small copy keeps picture and sound together, and a clip with no sound 
     await lightCopy(join(dir, "a.mov"), join(dir, "a.mp4"), 3); assert.deepEqual(await streams(join(dir, "a.mp4")), [["video", 3], ["audio", 3]]);
     await lightCopy(join(dir, "b.mov"), join(dir, "b.mp4"), 3); assert.deepEqual(await streams(join(dir, "b.mp4")), [["video", 3]]);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("a clip that stops on a black screen (the owner's painted clip, Dec 27 2026): the black is not one of its shots", () => {
+  const r = animeReferenceFrom(ANSWER, "video", 60)!, shot = (from: number, to: number, what: string) => ({ from, to, camera: "static", what, effects: "", sound: "" }), base = [shot(0, 5, "A builder lifts a stone."), shot(5, 9, "He sets it down."), shot(9, 20, "He opens the door.")];
+  const clip = (...end: ReturnType<typeof shot>[]) => ({ ...r, seconds: 24, shots: [...base, ...end], scenes: [{ from: 0, to: 20, place: "a valley", who: "", crowd: "", what: "He builds." }, { from: 20, to: 24, place: "", who: "", crowd: "", what: "The screen cuts to solid black." }] });
+  for (const what of ["The screen cuts to solid black.", "Black screen.", "The screen fades to black.", "Cut to black", "The frame is completely black.", "Solid black", "The image fades out to a black screen."]) {
+    const c = clip(shot(20, 24, what)), o = offBlankEnd(c); assert.equal(o.shots.length, 3, what); assert.equal(o.seconds, 20); assert.equal(o.scenes!.length, 1); assert.equal(c.shots.length, 4, "the saved read is not touched");
+    for (const use of ["follow", "inspire"] as const) { const w = animeReferenceWords(c, use, 0, 30); assert.doesNotMatch(w, new RegExp(what.replace(/[.]/g, "\\."))); assert.match(w, /with no black screen after it/); }
+    assert.match(animeReferenceWords(c, "follow", 0, 30), /It runs 20 s and this film is 30 s/); }
+  // a real last picture stays, whatever it says about black; so does a black moment inside the clip
+  for (const what of ["She takes his hand as the screen fades to black.", "The black dragon lands.", "A black screen lights up with his face.", "He fades into the dark.", "The black cat."]) assert.equal(offBlankEnd(clip(shot(20, 24, what))).shots.length, 4, what);
+  const mid = { ...r, seconds: 24, shots: [base[0], shot(5, 6, "Cut to black."), base[2]] }; assert.equal(offBlankEnd(mid), mid); assert.doesNotMatch(animeReferenceWords(mid, "follow", 0, 30), /with no black screen after it/);
 });
