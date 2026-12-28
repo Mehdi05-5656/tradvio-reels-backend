@@ -1271,32 +1271,73 @@ function speechOf(words: Array<{ text: string; start: number; end: number; speak
 // Routes: the Streams page (top live streams by niche) and a link's channel or broadcast
 // ---------------------------------------------------------------------------------------------------
 const OFF_TOPIC = /slots|casino|gambl|poker|betting|crypto|trading/i;
-let discovery: { at: number; streams: Array<LiveStream & { niche: string; permission: Permission }> } | null = null;
-export async function discoverStreams(deps: LiveDeps, env: Record<string, string | undefined>): Promise<Array<LiveStream & { niche: string; permission: Permission }>> {
-  if (discovery && Date.now() - discovery.at < 120_000) return discovery.streams;
-  // English streams; the top 100 of each platform, and IRL, Just Chatting and GTA VI read on their own so each fills up
-  // (Nov 21 2026: the top 100 held 3 IRL and 7 Just Chatting; each category on its own has ~100); Twitch's top 300, so
-  // Games fills too, and Kick's games read one by one
-  const none = [] as LiveStream[];
+type Found = LiveStream & { niche: string; permission: Permission };
+/** How the live lists are kept. Dec 27 2026: every request that met an expired copy built the whole list itself, up to 36
+ *  calls each through Kick's single paced line (one call per 250 ms), so a few visitors at once kept each other waiting
+ *  3.5 to 11 minutes, Twitch's list included, even after a fresh list was in. Now each platform has its own copy and at
+ *  most one rebuild at a time; a copy up to `stale_ms` old is answered at once while its rebuild runs behind it; and
+ *  nobody waits past `wait_ms`: then the last copy (up to `keep_ms` old), or a plain "still loading". */
+export const LIVE_LIST = { fresh_ms: 120_000, stale_ms: 10 * 60_000, keep_ms: 30 * 60_000, wait_ms: 15_000, retry_ms: 30_000 };
+type LiveList = { at: number; streams: LiveStream[]; tried: number; building: Promise<void> | null };
+const emptyList = (): LiveList => ({ at: 0, streams: [], tried: 0, building: null });
+let lists: Record<Platform, LiveList> = { twitch: emptyList(), kick: emptyList() };
+const NONE = [] as LiveStream[];
+// English streams; the top 100 of each platform, and IRL, Just Chatting and GTA VI read on their own so each fills up
+// (Nov 21 2026: the top 100 held 3 IRL and 7 Just Chatting; each category on its own has ~100); Twitch's top 300, so
+// Games fills too, and Kick's games read one by one
+async function buildTwitch(deps: LiveDeps): Promise<LiveStream[]> {
   const gta = await twitchGameId(deps, "Grand Theft Auto VI").catch(() => null);
-  const [tw, twIrl, twChat, twGta, kkApi, kkSite, kkIrl, kkChat] = await Promise.all([
-    twitchTopStreams(deps, 100, { language: "en", pages: 3 }).catch(() => none), twitchTopStreams(deps, 100, { language: "en", gameId: TWITCH_GAME.irl }).catch(() => none),
-    twitchTopStreams(deps, 100, { language: "en", gameId: TWITCH_GAME.chatting }).catch(() => none), gta ? twitchTopStreams(deps, 100, { language: "en", gameId: gta }).catch(() => none) : Promise.resolve(none),
-    kickTopStreams(deps, 100).then((l) => l.filter((x) => !x.language || /^en/i.test(x.language))).catch(() => none),
-    kickSiteLive(deps, { pages: 6 }).catch(() => none), kickSiteLive(deps, { subcategory: "irl", pages: 5 }).catch(() => none), kickSiteLive(deps, { subcategory: "just-chatting", pages: 5 }).catch(() => none),
+  return (await Promise.all([
+    twitchTopStreams(deps, 100, { language: "en", pages: 3 }).catch(() => NONE), twitchTopStreams(deps, 100, { language: "en", gameId: TWITCH_GAME.irl }).catch(() => NONE),
+    twitchTopStreams(deps, 100, { language: "en", gameId: TWITCH_GAME.chatting }).catch(() => NONE), gta ? twitchTopStreams(deps, 100, { language: "en", gameId: gta }).catch(() => NONE) : Promise.resolve(NONE),
+  ])).flat();
+}
+// Kick: its official list (when the keys are set) and its site's, and GTA VI on its own; most of Kick is not in English,
+// so it takes more pages to fill
+async function buildKick(deps: LiveDeps): Promise<LiveStream[]> {
+  const first = await Promise.all([
+    kickTopStreams(deps, 100).then((l) => l.filter((x) => !x.language || /^en/i.test(x.language))).catch(() => NONE),
+    kickSiteLive(deps, { pages: 6 }).catch(() => NONE), kickSiteLive(deps, { subcategory: "irl", pages: 5 }).catch(() => NONE), kickSiteLive(deps, { subcategory: "just-chatting", pages: 5 }).catch(() => NONE),
   ]);
-  // Kick: its official list (when the keys are set) and its site's, and GTA VI on its own; most of Kick is not in English,
-  // so it takes more pages to fill
-  const [kkGta, kkGames] = await Promise.all([kickSiteLive(deps, { subcategory: "grand-theft-auto-vi", pages: 5 }).catch(() => none), kickGames(deps).catch(() => none)]);
-  const kk = [...kkApi, ...kkSite, ...kkIrl, ...kkChat, ...kkGta, ...kkGames];
+  const then = await Promise.all([kickSiteLive(deps, { subcategory: "grand-theft-auto-vi", pages: 5 }).catch(() => NONE), kickGames(deps).catch(() => NONE)]);
+  return [...first, ...then].flat();
+}
+/** One platform's list, rebuilt: the rebuild already running is shared. An empty answer (the platform is down or refuses
+ *  us) never replaces a list we have, and is not asked again for `retry_ms`. */
+function rebuild(deps: LiveDeps, platform: Platform): Promise<void> {
+  const l = lists[platform];
+  if (l.building) return l.building;
+  if (Date.now() - l.tried < LIVE_LIST.retry_ms) return Promise.resolve();
+  return (l.building = (platform === "twitch" ? buildTwitch(deps) : buildKick(deps)).catch(() => NONE).then((streams) => {
+    l.tried = Date.now(); l.building = null;
+    if (streams.length) { l.streams = streams; l.at = l.tried; }
+  }));
+}
+/** Who is live, on the platforms asked for: the streams, when the oldest of their lists was read, and the platforms whose
+ *  list is not in yet (they are never passed off as "nobody is live"). */
+export async function discoverStreams(deps: LiveDeps, env: Record<string, string | undefined>, only: Platform | null = null): Promise<{ streams: Found[]; at: number; missing: Platform[] }> {
+  const asked: Platform[] = only ? [only] : ["twitch", "kick"];
+  const age = (p: Platform) => Date.now() - lists[p].at;
+  const wait: Array<Promise<void>> = [];
+  for (const p of asked) {
+    if (age(p) < LIVE_LIST.fresh_ms) continue;
+    const building = rebuild(deps, p);
+    if (age(p) >= LIVE_LIST.stale_ms) wait.push(building);
+  }
+  if (wait.length) {
+    let t: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([Promise.all(wait), new Promise<void>((ok) => { t = setTimeout(ok, LIVE_LIST.wait_ms); })]);
+    clearTimeout(t);
+  }
+  // the other platform's list comes along when we hold it (the page's counts name both), but is never waited for
+  const have = (["twitch", "kick"] as Platform[]).filter((p) => age(p) < LIVE_LIST.keep_ms);
   const seen = new Set<string>();
-  const all = [...tw, ...twIrl, ...twChat, ...twGta, ...kk].filter((s) => { const k = `${s.platform}:${s.login}`; if (!s.login || seen.has(k)) return false; seen.add(k); return true; });
+  const all = have.flatMap((p) => lists[p].streams).filter((s) => { const k = `${s.platform}:${s.login}`; if (!s.login || seen.has(k)) return false; seen.add(k); return true; });
   // gambling and trading streams are not offered (Kick's front page has many; they would fill "Games")
   const streams = all.filter((s) => !OFF_TOPIC.test(s.category ?? "")).map((s) => ({ ...s, niche: nicheOf(s.category), permission: streamerPermission(s.platform, s.login, env) })).filter((s) => s.permission !== "blocked").sort((a, b) => b.viewers - a.viewers);
-  discovery = { at: Date.now(), streams };
-  return streams;
+  return { streams, at: Math.min(Date.now(), ...asked.filter((p) => have.includes(p)).map((p) => lists[p].at)), missing: asked.filter((p) => !have.includes(p)) };
 }
-export const resetDiscovery = () => { discovery = null; };
+export const resetDiscovery = () => { lists = { twitch: emptyList(), kick: emptyList() }; };
 export function registerLiveClips(app: Express, sbFn: () => SupabaseClient, deps: LiveDeps = {}) {
   const env = deps.env ?? process.env;
   const userId = (req: Request): string | null => (req.auth && "user_id" in req.auth ? (req.auth as any).user_id : null);
@@ -1318,10 +1359,12 @@ export function registerLiveClips(app: Express, sbFn: () => SupabaseClient, deps
   app.get("/api/studio/live/streams", async (req, res) => {
     if (!(await gate(req, res))) return;
     try {
-      const streams = await discoverStreams(deps, env);
       const niche = typeof req.query.niche === "string" && NICHES.some((n) => n.id === req.query.niche) ? req.query.niche : null;
       const platform = req.query.platform === "twitch" || req.query.platform === "kick" ? req.query.platform : null;
-      res.json({ niches: NICHES.map((n) => ({ id: n.id, label: n.label, live: streams.filter((s) => s.niche === n.id).length })), streams: streams.filter((s) => (!niche || s.niche === niche) && (!platform || s.platform === platform)).slice(0, 72), counts: Object.fromEntries((["twitch", "kick"] as const).map((p) => [p, Object.fromEntries(NICHES.map((n) => [n.id, streams.filter((s) => s.platform === p && s.niche === n.id).length]))])), fresh_at: new Date(discovery?.at ?? Date.now()).toISOString(), open: liveClipsOpen(env), live_mode: liveNowOpen(env) || (await isStudioAdmin(req, sbFn(), env).catch(() => false)) });
+      const { streams, at, missing } = await discoverStreams(deps, env, platform);
+      // nothing to show yet: said as it is, never as "nobody is live"
+      if (missing.length === (platform ? 1 : 2)) throw new LiveSourceError("live_list_loading", `${platform === "kick" ? "Kick's" : platform === "twitch" ? "Twitch's" : "The"} live list is taking longer than usual; try again in a moment`, 503, true);
+      res.json({ niches: NICHES.map((n) => ({ id: n.id, label: n.label, live: streams.filter((s) => s.niche === n.id).length })), streams: streams.filter((s) => (!niche || s.niche === niche) && (!platform || s.platform === platform)).slice(0, 72), counts: Object.fromEntries((["twitch", "kick"] as const).map((p) => [p, Object.fromEntries(NICHES.map((n) => [n.id, streams.filter((s) => s.platform === p && s.niche === n.id).length]))])), fresh_at: new Date(at).toISOString(), open: liveClipsOpen(env), live_mode: liveNowOpen(env) || (await isStudioAdmin(req, sbFn(), env).catch(() => false)) });
     } catch (err) { fail(res, err); }
   });
   // creators by name as someone types (Twitch's official search); blocked streamers are left out
