@@ -288,7 +288,7 @@ async function designVoices(d: VoiceDeps, description: string): Promise<Array<{ 
   if (!previews.length) (d.log ?? (() => undefined))(`[cartoon] voice design refused ${JSON.stringify({ status: r.status, why: String(b?.detail?.status ?? b?.detail?.message ?? "").slice(0, 80) })}`);
   return previews.slice(0, 3).map((p: any) => ({ audio: Buffer.from(String(p.audio_base_64 ?? ""), "base64"), seconds: Number(p.duration_secs) || 0 })).filter((p: any) => p.audio.length > 1000);
 }
-async function trimMp3(mp3: Buffer, seconds: number): Promise<Buffer> {
+export async function trimMp3(mp3: Buffer, seconds: number): Promise<Buffer> {
   const { mkdtemp, writeFile, readFile, rm } = await import("node:fs/promises"), { tmpdir } = await import("node:os"), { join } = await import("node:path");
   const dir = await mkdtemp(join(tmpdir(), "cartoon-voice-"));
   try { await writeFile(join(dir, "a.mp3"), mp3); await command("ffmpeg", ["-v", "error", "-y", "-i", join(dir, "a.mp3"), "-t", String(seconds), "-c:a", "libmp3lame", "-b:a", "128k", join(dir, "b.mp3")], undefined, 60_000); return await readFile(join(dir, "b.mp3")); }

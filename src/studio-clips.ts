@@ -89,6 +89,8 @@ async function hasPicture(file: string, deps: ClipsDeps): Promise<boolean | null
   try { return (deps.lines ? await deps.lines(file) : (await probeLocal(file)).h) > 0; } catch { return null; }
 }
 /** Waits before each retry of a stretch (each on a fresh proxy session). STUDIO_CLIPS_STRETCH_RETRY_MS="3000,8000,20000,45000". */
+/** What the person reads when their video disappears from YouTube while we work on it. */
+export const VIDEO_GONE = "The channel made this video private or took it down while we were making your clips";
 /** The pause before the one more try a failed stretch gets when a second one fails (lean rescue, Nov 29 2026). */
 export const stretchRescueMs = (env: Record<string, string | undefined>) => { const n = Number(env.STUDIO_CLIPS_STRETCH_RESCUE_MS); return Number.isFinite(n) && n >= 0 ? Math.min(n, 120_000) : 30_000; };
 export const stretchRetryMs = (env: Record<string, string | undefined>) => { const v = String(env.STUDIO_CLIPS_STRETCH_RETRY_MS ?? "").split(",").filter((s) => s.trim() !== "").map(Number).filter((x) => Number.isFinite(x) && x >= 0); return v.length ? v.slice(0, 6) : [3000, 8000, 20000, 45000]; };
@@ -1951,11 +1953,19 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     //  runs: framing timed out on two clips. HD and sharp stretches keep today's track.)
     const av1 = !leanOff && !sharp && clipsAv1On(env, u) && await (deps.dav1d ?? dav1dReady)().catch(() => false);
     const stretches = new Map<number, Promise<{ file: string; t0: number } | null>>();
+    // The video went private or was taken down while the run was going (Dec 27 2026, run 461848c9: the sound came at 2:37,
+    // YouTube answered "Private video" from 2:40, and the person was told at 2:56, after every spare, a ten-minute wait
+    // for room for the whole video and a second attempt). Said twice, the second time on a fresh session, it is true for
+    // the whole run: what is already fetched is still cut, nothing more is asked for, and the run is not started again.
+    let gone = false;
+    const isGone = (e: any) => e instanceof LinkError && e.gone;
     const stretchOf = (m: Moment) => {
       let pr = stretches.get(m.rank);
       if (!pr) {
         pr = (async () => {
+          if (gone) return null;
           const began = Date.now();
+          let saidGone = 0;
           // (YouTube refuses a request now and then and lets the same one through seconds later: through the real proxy
           // on Nov 15 2026, 4 of ~30 calls were refused once and every retry went through; two more tries, 3 s and 8 s apart)
           const once = (fresh = false) => (deps.stretch ?? ((x, a, b, t, so) => youtubeStretch(x, a, b, t, { env, fetch: deps.fetch, ...so, probe: (f) => probeStretch(f).catch(() => null) })))(
@@ -1965,7 +1975,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
             //  failed; Nov 23 2026 run ff37f63e: the proxy was refusing for a few minutes, four stretches got through on a
             //  fresh session and one ran out of its three tries in 11 s, sending the run to a 194 MB whole download.
             //  Now two more tries, 20 s and 45 s later, before a stretch counts as failed)
-            const again = (ms: number) => async (e: any) => { if (e?.code === "link_stopped" || job.signal?.aborted) throw e; await new Promise((ok) => setTimeout(ok, ms)); return once(true); };
+            const again = (ms: number) => async (e: any) => { if (e?.code === "link_stopped" || job.signal?.aborted) throw e; if (isGone(e) && (gone || ++saidGone >= 2)) { gone = true; throw e; } await new Promise((ok) => setTimeout(ok, ms)); return once(true); };
             let tries = once();
             for (const ms of stretchRetryMs(env)) tries = tries.catch(again(ms));
             const r = await tries;
@@ -1974,7 +1984,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
           } catch (e: any) {
             if (e?.code === "link_stopped" || job.signal?.aborted) throw e;
             log(`[clips] lean stretch ${m.rank} of ${job.id} failed every try: ${String(e?.message ?? e).slice(0, 200)}`);
-            noteProblem("stretch_failed", String(e?.message ?? e), { rank: m.rank });
+            if (!gone) noteProblem("stretch_failed", String(e?.message ?? e), { rank: m.rank });
             return null;
           }
         })();
@@ -2021,6 +2031,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
         const st = await stretchOf(m);
         leanStat.wait_s += (Date.now() - began) / 1000;
         if (st) return withSound(m, st);
+        if (gone) throw new ClipsError("clip_video_gone", VIDEO_GONE, 410);
         stretchFails++;
         if (!leanOff && stretchFails < 2 && p.moments.length > 1) throw new ClipsError("clip_stretch_failed", "this clip's part of the video could not be fetched", 502, true);
         // The lean rescue (Nov 29 2026): a second failed stretch is not proof the proxy is down. Run 81b563c4 (Nov 28, 29 min
@@ -2035,6 +2046,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
           log(`[clips] lean rescue for ${job.id}: ${failed.length} failed stretch(es) tried once more in ${Math.round(stretchRescueMs(env) / 1000)} s`);
           await new Promise((ok) => setTimeout(ok, stretchRescueMs(env)));
           const back = await Promise.all(failed.map((x) => rescue(x)));
+          if (gone && !back[0]) throw new ClipsError("clip_video_gone", VIDEO_GONE, 410);
           if (back.some(Boolean)) {
             stretchFails = back.filter((x) => !x).length;
             // the clips set aside whose stretch came through go back in line; one that failed again stays set aside (a spare
@@ -2054,7 +2066,11 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
         leanOff = true; leanStat.fallback = true;
         queue.push(...setAside.splice(0)); // the clips set aside come from the whole video too
       }
-      if (!ytFile) { whole ??= fetchYouTube(p.seconds); await whole; }
+      if (!ytFile) {
+        if (gone) throw new ClipsError("clip_video_gone", VIDEO_GONE, 410);
+        whole ??= fetchYouTube(p.seconds);
+        try { await whole; } catch (e: any) { if (!isGone(e)) throw e; gone = true; throw new ClipsError("clip_video_gone", VIDEO_GONE, 410); }
+      }
       return { video: ytFile!, audio: null, proxy: null, width: 0, height: 0, fps: null };
     };
     if (!leanOff) for (const m of queue.slice(0, LEAN.ahead + 1)) void stretchOf(m);
@@ -2062,7 +2078,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     const replaced: Array<[number, number]> = [];
     const refetched = new Set<number>();
     // a clip that cannot be made: the next spare takes its place (its stretch fetched like any other)
-    const replace = (m: Moment) => { const s = spares.shift(); if (!s) return; replaced.push([m.rank, s.rank]); noteProblem("clip_replaced", `clip ${m.rank} replaced by spare ${s.rank}`, { rank: m.rank, spare: s.rank }); queue.push(s); if (!leanOff) void stretchOf(s); log(`[clips] clip ${m.rank} of ${job.id} replaced by spare ${s.rank} (${Math.round(s.start)} s, score ${s.score})`); };
+    const replace = (m: Moment) => { if (gone) return; const s = spares.shift(); if (!s) return; replaced.push([m.rank, s.rank]); noteProblem("clip_replaced", `clip ${m.rank} replaced by spare ${s.rank}`, { rank: m.rank, spare: s.rank }); queue.push(s); if (!leanOff) void stretchOf(s); log(`[clips] clip ${m.rank} of ${job.id} replaced by spare ${s.rank} (${Math.round(s.start)} s, score ${s.score})`); };
     const madeNow: number[] = [];
     const clipTimes: Array<[number, number]> = [];
     let stopped = false;
@@ -2123,11 +2139,13 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     await crew();
     // a single failed stretch: its clip is not made (the whole video for one clip would cost more than the run earns);
     // a spare takes its place, and a second failed stretch sends the rest to the whole video as before
-    while (setAside.length && spares.length && !full && made.length < target) {
+    while (setAside.length && spares.length && !full && !gone && made.length < target) {
       for (const m of setAside.splice(0)) { skipped.push(m.rank); sLeft = Math.max(0, sLeft - Math.round(m.end - m.start)); log(`[clips] clip ${m.rank} of ${job.id} skipped: its stretch failed every try`); replace(m); }
       await crew();
     }
     for (const m of setAside.splice(0)) { skipped.push(m.rank); sLeft = Math.max(0, sLeft - Math.round(m.end - m.start)); log(`[clips] clip ${m.rank} of ${job.id} skipped: its stretch failed every try`); }
+    if (gone) noteProblem("video_gone", `the video went private or was taken down; ${made.length} of ${p.moments.length} clips made`);
+    if (!made.length && gone && !full) throw new ClipsError("link_no_media", VIDEO_GONE, 410);
     if (!made.length) throw new ClipsError(full ? (full as ClipsError).code : "clips_cut_failed", full ? (full as ClipsError).message : "None of the clips could be cut.", full ? 409 : 502, !full);
     // D. Settle on what was made: reading once (at the video's real size), and each clip made. What was reserved for
     //    clips not made, or for a bigger video than this one, goes back.
@@ -2140,6 +2158,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     const asked = Number(o.count ?? o.max_clips) || p.moments.length;
     const word = (n: number) => `${n} ${n === 1 ? "clip" : "clips"}`;
     const note = full ? `${made.length} of ${p.moments.length} clips made: ${(full as ClipsError).message}. You were charged for the ${word(made.length)} made; the rest went back.`
+      : gone && made.length < target ? `${word(made.length)} made before the channel took the video down or made it private. You were charged for the ${word(made.length)} made; the rest went back.`
       : made.length < target && skipped.length ? `${word(made.length)} made; ${target - made.length} could not be cut. You were charged for the ${word(made.length)} made; the rest went back.`
       : made.length < asked && !o.plan_from ? `This video had ${word(made.length)} strong enough to post, of the ${asked} you asked for. You were charged for ${word(made.length)}; the rest went back.`
       : null;

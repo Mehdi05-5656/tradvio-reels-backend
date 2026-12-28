@@ -26,6 +26,7 @@ import { registerHandoffRoutes } from "./handoff-routes.js";
 import { startManagedProvisioningWorker } from "./managed-provisioning.js";
 import { startIngestionWorker } from "./ingestion-worker.js";
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
+import { dbFetch } from "./db-body.js";
 import { configurePublerRate } from "./publer-rate.js";
 import { corsMiddleware } from "./cors.js";
 import { registerStudio } from "./studio.js";
@@ -146,6 +147,7 @@ async function main() {
       sb = createClient(url, key, {
         auth: { persistSession: false, autoRefreshToken: false },
         realtime: { params: { eventsPerSecond: 0 } },
+        global: { fetch: dbFetch },
       });
     }
     return sb;

@@ -34,7 +34,8 @@ import { LABEL_NOTE, formatOf } from "./shorts-formats.js";
 import { CHARACTER_ENDPOINT, CHARACTER_USD, ENGINES, ShortsError, castOf, storyScene, revoiced, linesVerdict, talking, cameraClockStart, cameraOverlayAss, characterBody, characterPrompt, checkFrames, checkInput, engineRequest, referencesOf, screenIdea, shortsConfig, shortsUsd, speechVerdict, videoPrompt, writePlan, type SceneMemory,
   type ShortsCharacter, type ShortsDeps, type ShortsInput, type ShortsPlan, type ShortsVerdict } from "./studio-shorts.js";
 import { ownOpen, ownReferences, signOwn, smallJpeg, type OwnDeps } from "./studio-shorts-own.js";
-import { joinOf, sceneOf, storyOf, warmScene, type SceneJoin } from "./studio-cartoon.js";
+import { VOICE_LIMITS, joinOf, sceneOf, storyOf, trimMp3, warmScene, type SceneJoin } from "./studio-cartoon.js";
+import { customerReason, engineReason, voiceSeconds } from "./instrument-check.js";
 
 type Env = Record<string, string | undefined>;
 const on = (v: unknown) => /^(1|true|yes|on)$/i.test(String(v ?? ""));
@@ -122,7 +123,7 @@ export async function quoteShorts(sb: SupabaseClient, u: string, raw: any, plans
     summary: `${f.name} · ${input.seconds} s · ${e.name} · about ${e.minutes[0]}-${e.minutes[1]} min · not charged if it cannot be made`, floor: creditValueFloor(plans) };
 }
 
-type Deps = ShortsDeps & { /** a small JPEG of a picture, for the look */ small?: (bytes: Buffer) => Promise<Buffer>; /** a show's finished scene, brought into the library */ warm?: typeof warmScene; /** the scenes either side of a show's scene */ joinOf?: typeof joinOf; now?: () => number; run?: (args: string[]) => Promise<unknown>; probe?: (file: string) => Promise<{ seconds: number; audio: boolean; width?: number; height?: number; fps?: number | null }>;
+type Deps = ShortsDeps & { /** a voice sample cut shorter */ trimVoice?: (b: Buffer, seconds: number) => Promise<Buffer>; /** a small JPEG of a picture, for the look */ small?: (bytes: Buffer) => Promise<Buffer>; /** a show's finished scene, brought into the library */ warm?: typeof warmScene; /** the scenes either side of a show's scene */ joinOf?: typeof joinOf; now?: () => number; run?: (args: string[]) => Promise<unknown>; probe?: (file: string) => Promise<{ seconds: number; audio: boolean; width?: number; height?: number; fps?: number | null }>;
   write?: typeof writePlan; check?: typeof checkFrames;
   /** a few frames of a take, in order, as JPEGs */ frames?: (file: string, seconds: number, dir: string) => Promise<Buffer[]>;
   /** the words heard in a take; null when it cannot be listened to */ heard?: (file: string, dir: string) => Promise<string | null>;
@@ -235,12 +236,14 @@ export async function runShortsJob(sb: SupabaseClient, deps: Deps, job: any, h: 
     let voices: { urls: string[]; pictures: number[] } = p.voices ?? { urls: [], pictures: [] };
     if (talking(input) && plan.lines?.length && !p.voices) {
       const cast = castOf(input), who = [...new Set(plan.lines.map((l) => l.who))].sort((a, b) => a - b).filter((n) => cast[n - 1]?.voice);
+      // three 6 s samples were refused every time for their total length (Dec 27 2026): together they stay at 12 s
+      const each = voiceSeconds(Math.min(5, who.length));
       for (const n of who.slice(0, 5)) {
         const dl = await sb.storage.from("studio-outputs").download(cast[n - 1].voice!);
         if (dl.error || !dl.data) throw new ShortsError("voice_gone", `${cast[n - 1].name}'s voice could not be read. Make it again under Characters.`, 404);
         const up = await h.hf("/files/generate-upload-url", { method: "POST", body: JSON.stringify({ content_type: "audio/mpeg" }) });
         if (up.status !== 200 || !up.body?.upload_url || !up.body?.public_url) throw new RecastError("recast_rejected", `no upload address for a voice (${up.status})`, true);
-        const put = await fx(String(up.body.upload_url), { method: "PUT", headers: { "Content-Type": "audio/mpeg", ...(up.body.upload_headers ?? {}) }, body: Buffer.from(await dl.data.arrayBuffer()), signal: AbortSignal.timeout(120_000) } as any);
+        const put = await fx(String(up.body.upload_url), { method: "PUT", headers: { "Content-Type": "audio/mpeg", ...(up.body.upload_headers ?? {}) }, body: each < VOICE_LIMITS.ref_seconds ? await (deps.trimVoice ?? trimMp3)(Buffer.from(await dl.data.arrayBuffer()), each) : Buffer.from(await dl.data.arrayBuffer()), signal: AbortSignal.timeout(120_000) } as any);
         if (!put.ok) throw new RecastError("recast_rejected", `voice upload ${put.status}`, true);
         voices.urls.push(String(up.body.public_url)); voices.pictures.push(n);
       }
@@ -268,7 +271,7 @@ export async function runShortsJob(sb: SupabaseClient, deps: Deps, job: any, h: 
         await h.renew({ take, stage: "film", engine: ENGINES[rq.speed].name, note: paid ? "Filming it once more" : "Filming your Short" });
       }
       // wait for this take
-      let url: string | null = null, refused: string | null = null, billed: number | null = null, renewed = now();
+      let url: string | null = null, refused: string | null = null, said = "", billed: number | null = null, renewed = now();
       for (;;) {
         if (now() - take.started > MAX_WAIT_MS) throw new RecastError("recast_timeout");
         if (now() - renewed >= LEASE_RENEW_MS) { await h.renew({}); renewed = now(); }
@@ -276,7 +279,7 @@ export async function runShortsJob(sb: SupabaseClient, deps: Deps, job: any, h: 
           if (take.host === "hf") {
             const q = await h.hf(`/requests/${encodeURIComponent(take.request)}/status`, { method: "GET" });
             const status = String(q.body?.status ?? "").toLowerCase();
-            if (["failed", "nsfw", "canceled", "cancelled"].includes(status)) { refused = status === "nsfw" ? "recast_nsfw" : "recast_failed"; log(`[shorts] take refused ${JSON.stringify({ job: job.id, take: take.n, status, detail: JSON.stringify(q.body?.error ?? q.body?.detail ?? "").slice(0, 200) })}`); break; }
+            if (["failed", "nsfw", "canceled", "cancelled"].includes(status)) { refused = status === "nsfw" ? "recast_nsfw" : "recast_failed"; said = engineReason(q.body); log(`[shorts] take refused ${JSON.stringify({ job: job.id, take: take.n, status, detail: JSON.stringify(q.body?.error ?? q.body?.detail ?? "").slice(0, 200) })}`); break; }
             if (status === "completed") { billed = billedUsdOf(q.body); url = videoUrlOf(q.body); if (!url) throw new RecastError("recast_failed", `take ${take.n}: no video in the answer`); break; }
           } else {
             const r = await falPoll(fx, env, { status_url: take.status_url!, response_url: take.response_url! });
@@ -290,8 +293,12 @@ export async function runShortsJob(sb: SupabaseClient, deps: Deps, job: any, h: 
         await sleep(POLL_MS);
       }
       if (refused) {
-        refusals += 1;
-        if (refusals > MAX_REFUSALS) throw new RecastError(refused, `the engine refused ${refusals} takes`);
+        refusals += 1; const refusedBy = take.endpoint;
+        if (refusals > MAX_REFUSALS) {
+          const name = (Object.values(ENGINES).find((x) => [x.text, x.reference, (x as any).frames].includes(refusedBy)) ?? ENGINES.standard).name;
+          await h.renew({ why: customerReason(name, refused === "recast_nsfw" ? "nsfw" : "failed", said) });
+          throw new RecastError(refused, `${name} refused ${refusals} takes: ${said || "no reason given"}`);
+        }
         take = null; await h.renew({ take: null, refusals, note: "Filming it again" });
         continue;
       }

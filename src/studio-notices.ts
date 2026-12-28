@@ -117,6 +117,7 @@ function houseNotice(j: any, title: string, url: string): { subject: string; hea
  *  and why; the audit found the email said only "did not finish"). The page says more (studio-anime-order.ts filmWhy). */
 export function failedWhy(job: any): string | null {
   const o = job.options ?? {}, code = String(job.error_code ?? "");
+  if (job.tool === "instrument" && typeof job.progress?.why === "string" && job.progress.why) return job.progress.why;
   if (o.anime_episode) return code === "anime_engine_refused" ? "Kling, the video engine, refused part of it: its check blocks some scenes and characters owned by other studios. That is Kling's rule, not a fault in your film."
     : code === "anime_engine_busy" || code === "anime_engine_timeout" ? "Kling, the video engine, was too busy to finish it in time. Make it again in a few minutes; it usually goes through."
     : "It stopped on our side, and we have been told.";
