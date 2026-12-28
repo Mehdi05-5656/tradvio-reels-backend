@@ -291,6 +291,8 @@ export async function writeEpisode(sb: SupabaseClient, d: ShortsDeps, u: string,
   const p = writeOne(sb, d, u, show, plan, raw, floor, now, over); beingWritten.set(key, p);
   try { return await p; } finally { beingWritten.delete(key); mark("end"); }
 }
+/** How long one try at a script may take. A five-minute film's took the second writer 400 and 413 s (Dec 28 2026). */
+export const scriptWaitMs = (seconds: number) => (seconds > 180 ? 600_000 : seconds > 90 ? 420_000 : 240_000);
 export const SCRIPT_EVENT = "anime_script", SCRIPT_LAST_START_MS = 10 * 60_000;
 type EpisodeAsk = { kind?: unknown; mode?: unknown; minutes?: unknown; seconds?: unknown; tier?: unknown; language?: unknown; note?: unknown; aspect?: unknown; shape?: unknown; script?: unknown; cast_ids?: unknown; ref_ids?: unknown; ref_use?: unknown; genre?: unknown; /** Copy an animation (Dec 21 2026): the person's choices, and who plays each of the clip's characters (by the read's index) */ copy?: unknown; copy_roles?: unknown };
 const beingWritten = new Map<string, Promise<EpisodeRow>>();
@@ -410,7 +412,7 @@ async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show
   const began = Date.now();
   for (let n = 0; n < 3 && !got && (n < 2 || Date.now() - began < SCRIPT_LAST_START_MS); n++) {
     let writer = "";
-    const out = await askDirector(d, { system, fan: true, by: (m) => { writer = m; }, schema: screenplaySchema(language === "ja"), max_tokens: Math.min(48000, 4000 + total * 110), gemini_room: screenplayRoom(total), ...(total > 90 ? { attempt_ms: 420_000 } : {}),
+    const out = await askDirector(d, { system, fan: true, by: (m) => { writer = m; }, schema: screenplaySchema(language === "ja"), max_tokens: Math.min(48000, 4000 + total * 110), gemini_room: screenplayRoom(total), attempt_ms: scriptWaitMs(total),
       user: n ? `${user}\n\nYour last screenplay was not usable: ${why}. Write it again, fixing exactly that.` : user }, "anime_screenplay", u);
     const r = screenplayFrom(A && left ? A.asExtras(out, left) : out, { seconds: total, mode, language, cast, art, last: n > 0 });
     if (had && !r.screenplay.cast.length) r.faults.push("`cast` is empty: the people in the storyboard are missing from it");

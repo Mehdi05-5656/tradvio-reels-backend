@@ -7,6 +7,7 @@
 // Each Astra answer's cost is logged the way Claude's are ([cost] lines read by the cost ledger).
 import { ShortsError, askModel, type ShortsDeps } from "./studio-shorts.js";
 import { recordCost } from "./studio-costs.js";
+import { FETCH_GIVES_UP_MS, patientPost } from "./patient-fetch.js";
 
 export const ASTRA_MODEL = "openai/gpt-6.3-astra";
 /** Named-character shows (studio-anime-fan.ts FAN_WRITER_MODEL). */
@@ -53,8 +54,9 @@ export async function askDirector(d: ShortsDeps, a: DirectorAsk, feature: string
     const rest = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
     for (let n = 1; n <= models.length; n++) { const model = models[n - 1], began = Date.now(); let down = false;
       try {
-        const r = await (d.fetch ?? fetch)(ASTRA_URL, { method: "POST", redirect: "error", signal: AbortSignal.timeout(a.attempt_ms ?? 240_000),
-          headers: { authorization: `Key ${String(env.FAL_KEY).trim()}`, "content-type": "application/json" }, body: JSON.stringify(astraBody(a, model)) });
+        const wait = a.attempt_ms ?? 240_000, asked = { signal: AbortSignal.timeout(wait), headers: { authorization: `Key ${String(env.FAL_KEY).trim()}`, "content-type": "application/json" }, body: JSON.stringify(astraBody(a, model)) };
+        // (fetch gives up by itself at five minutes, before a very long script is finished: Dec 28 2026, patient-fetch.ts)
+        const r = !d.fetch && wait >= FETCH_GIVES_UP_MS ? await patientPost(ASTRA_URL, asked) : await (d.fetch ?? fetch)(ASTRA_URL, { method: "POST", redirect: "error", ...asked });
         const body: any = r.ok ? await r.json() : null;
         const usd = Number(body?.usage?.cost);
         if (body) {
