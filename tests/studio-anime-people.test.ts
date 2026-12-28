@@ -160,6 +160,10 @@ test("a one-off film with someone from a photo: made in the look they were drawn
   const free: any = await filmInput(x.sb, "u1", oneoff([{ ...m, photo: null, own_voice: null }]), { ...ep, outline: { ...ep.outline, look_id: undefined } }); assert.equal(free.style_id, undefined); assert.equal(free.cast[0].person, undefined); assert.equal(free.screenplay.cast[0].voice, undefined);
   // (Dec 24 2026: what a copy keeps of its clip goes to the film server, which shows the engine that place and that moment; no copy, nothing said)
   assert.equal(free.keeps, undefined); const keeps = async (copy: any) => { const y: any = await filmInput(x.sb, "u1", oneoff([m]), { ...ep, outline: { ...ep.outline, ref_ids: [PIC], copy } }); return [y.keeps, y.copy]; };
+  // (Dec 27 2026: a SEKAI film that follows its clip: the engine was told "their look, not their place", frames of any moment)
+  const follows = async (more: any) => ((await filmInput(x.sb, "u1", oneoff([m]), { ...ep, outline: { ...ep.outline, ref_ids: [PIC], ref_use: "follow", ...more } })) as any).keeps;
+  assert.deepEqual(await follows({ asked: undefined, script: undefined }), { place: true, story: true }); assert.deepEqual(await follows({ asked: "on the moon", script: undefined }), { place: false, story: true }, "their words may move it");
+  assert.deepEqual(await follows({ asked: undefined, script: "He runs." }), { place: false, story: false }); assert.equal(await follows({ ref_use: "look" }), undefined, "only its look: its place is the story's own"); assert.equal(await follows({ ref_ids: [] }), undefined);
   assert.deepEqual(await keeps({ characters: "same", setting: "same", story: "same" }), [{ place: true, story: true }, true]); assert.deepEqual(await keeps({ characters: "mine", setting: "new", story: "new" }), [{ place: false, story: false }, undefined]);
 });
 

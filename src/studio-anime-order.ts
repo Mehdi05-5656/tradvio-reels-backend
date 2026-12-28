@@ -134,6 +134,9 @@ async function screenplayInput(sb: SupabaseClient, u: string, show: Show, ep: Ep
     ...((outline as any).copy && ["same", "mix"].includes(String((outline as any).copy.characters)) ? { copy: true } : {}),
     // what a copy keeps of its clip (Dec 24 2026): the worker shows the engine frames of the clip's own place, from the same moment
     ...((outline as any).copy && refs.keys.length ? { keeps: { place: (outline as any).copy.setting !== "new", story: (outline as any).copy.story !== "new" } } : {}),
+    // the same for a SEKAI film that follows its clip (Dec 27 2026: the writer was told to keep the clip's world and timing, the
+    // engine "take their look, not their place", from frames of any moment): its place unless the person's own words may move it
+    ...(!(outline as any).copy && !(outline as any).toon && outline.ref_use === "follow" && refs.keys.length ? { keeps: { place: !outline.asked && !outline.script, story: !outline.script } } : {}),
     v: 3 as const, show_id: show.id, episode_id: ep.id, number: ep.number, title: ep.title, genre: genre.name, genre_id: genre.id, oneoff: isOneoff(show),
     mode: ep.mode, tier: ep.tier, shape, language: ep.language === "ja" ? "ja" : "en", kind, seconds: Number(ep.seconds ?? outline.seconds),
     screenplay: voices.size ? { ...sp, cast: sp.cast.map((c) => (voices.has(c.id) ? { ...c, voice: voices.get(c.id)!.describe } : c)) } : sp, cast, places: [] as any[], scenes: [] as any[], narrator: null, props: [] as any[] };
