@@ -262,8 +262,11 @@ export function screenplayNames(cast: ScreenplayCastIn[]): { written: string[]; 
   for (const c of cast) {
     // (Dec 23 2026: someone from a clip is named after what they wear, "Blue beanie", and a label may say just that: every
     //  film with one was sent back twice and failed. A word that only describes a real person is no name)
-    const plainly = c.person && !c.fan ? new Set(`${c.describe} ${c.role ?? ""}`.toLowerCase().split(/[^\p{L}\p{N}']+/u)) : null;
-    for (const p of parts(words(c.name, 60))) if (!plainly || !p.toLowerCase().split(/[^\p{L}\p{N}']+/u).filter(Boolean).every((w) => plainly.has(w))) written.add(p);
+    //  (Dec 27 2026: so is someone copied from a clip whose name nobody knows. They are called by their part, "Elderly
+    //  man", and their look says "elderly man": three drafts paid for one. Several ordinary words together are no name)
+    const plainly = (c.person || c.copied) && !c.fan ? new Set(`${c.describe} ${c.role ?? ""}`.toLowerCase().split(/[^\p{L}\p{N}']+/u)) : null;
+    const onlyDescribes = (p: string) => { const ws = p.toLowerCase().split(/[^\p{L}\p{N}']+/u).filter(Boolean); return !!plainly && ws.every((w) => plainly.has(w) || (!!c.copied && ws.length > 1 && isWord(w))); };
+    for (const p of parts(words(c.name, 60))) if (!onlyDescribes(p)) written.add(p);
     if (c.fan) {
       const fanNames = [...parts(words(c.fan, 60)), ...String(c.canon?.source ?? "").split(/\s*\+\s*/).map((t) => t.replace(/\(.*?\)/g, "").replace(/\/.*$/, "").replace(/^list of\s+|\s+(characters|wiki)\s*$/gi, "").trim()).filter((t) => t.length >= 3).flatMap(parts),
         // a move's or a form's own name (capitalised: "Rasengan", "Krampuslauf"), never a plain word a card lists as one

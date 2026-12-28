@@ -461,7 +461,9 @@ export function editOutline(outline: AnimeOutline, raw: any, o: { mode?: AnimeMo
   // a SEKAI v3 film: its beats (`beats: [{ i, what?, line? }]`, `remove_beats: [i]`; studio-anime-screenplay.ts)
   if (outline.screenplay) {
     if (raw?.shots != null || raw?.remove != null) throw new ShortsError("storyboard_beats", "This film is written in beats: change its beats.", 400);
-    const cast: ScreenplayCastIn[] = (o.show?.cast ?? []).map((c) => ({ id: c.id, name: c.name, describe: c.describe, fan: (c as any).fan ?? null, canon: (c as any).canon ?? null }));
+    const cast: ScreenplayCastIn[] = (o.show?.cast ?? []).map((c) => ({ id: c.id, name: c.name, describe: c.describe, fan: (c as any).fan ?? null, canon: (c as any).canon ?? null,
+      // (as the writer had them: someone called by their looks may be written by those looks)
+      ...((c as any).copied && !(c as any).copied.fresh ? { copied: true } : {}), ...(c.photo ? { person: true } : {}) }));
     return { ...outline, screenplay: editScreenplay(outline.screenplay, raw, { mode: o.mode ?? "acted", cast }) };
   }
   if (raw?.beats != null || raw?.remove_beats != null) throw new ShortsError("storyboard_shots", "This film is written in shots: change its shots.", 400);

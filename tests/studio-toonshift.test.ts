@@ -162,3 +162,15 @@ test("several frames of one person: the best face first, other moments beside it
     const page: any = await toonForPage(x.sb, r); assert.equal(page.people[0].views.length, 2); assert.equal("view_keys" in page.people[0], false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// (Dec 27 2026: UTSUSHI, a copied character nobody knows is called by their part, "Elderly man": a 60 s script was written three times)
+test("someone copied from a clip and called by their part can be described by it; a name they were given still never reaches the engine", () => {
+  const copied = (name: string, describe: string) => ({ id: "m1", name, describe, copied: true }) as any, sp = (what: string): any => ({ premise: "Two neighbours.", world: "a courtyard", cast: [{ id: "m1", label: "the aproned elder", look: "Slender elderly man, olive apron" }], beats: [{ camera: "low", what, sound: "wind" }] });
+  const man = screenplayNames([copied("Elderly man", "Slender elderly man with short white hair and an olive-green apron")]);
+  assert.deepEqual(screenplayNameFaults(sp("the elderly man sweeps the bricks"), man), []);
+  assert.deepEqual(screenplayNames([copied("Dark warrior", "A tall figure in black plate")]).written.filter((n) => n.includes(" ")), [], "ordinary words together are no name, even when the look says it otherwise");
+  assert.equal(screenplayNameFaults(sp("Kenji sweeps the bricks"), screenplayNames([copied("Kenji", "Slender elderly man")])).length, 1, "a given name is caught");
+  assert.equal(screenplayNameFaults(sp("Santa Claus sweeps"), screenplayNames([copied("Muscular Santa Claus", "Bulky elderly man, muscular")])).length, 1, "a known name inside the part is caught");
+  assert.equal(screenplayNameFaults(sp("he throws a black flash at Gojo"), screenplayNames([{ ...copied("Gojo", "a tall man"), fan: "Satoru Gojo", canon: { source: "Satoru Gojo", moves: [{ name: "Black Flash" }] } }])).length, 1, "a famous one is unchanged");
+  assert.ok(screenplayNames([{ id: "m1", name: "Elderly man", describe: "an elderly man" } as any]).written.includes("Elderly man"), "someone invented is unchanged");
+});
