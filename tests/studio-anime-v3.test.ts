@@ -38,7 +38,10 @@ function writerDb(assets: any[] = []) {
     insert: (v: any) => { inserted.push(v); return { select: () => ({ maybeSingle: async () => ({ data: { id: EP, ...v }, error: null }) }) }; } }; return q; } };
   return { sb, inserted };
 }
-const writer = (answers: any[]) => { const calls: any[] = []; const fetch = async (_u: string, init: any) => { calls.push(JSON.parse(init.body)); return reply(answers.length > 1 ? answers.shift() : answers[0]); }; return { calls, d: { env: ENV, fetch: fetch as any, log: () => undefined } }; };
+// (a kept script is read once more for shots nobody could stage: studio-anime-staging.ts, its own test)
+const isStaging = (b: any) => typeof b.system === "string" && /continuity supervisor of an animated film/.test(b.system);
+const noFixes = () => new Response(JSON.stringify({ model: "m", usage: {}, stop_reason: "end_turn", content: [{ type: "text", text: '{"fixes":[]}' }] }), { status: 200 });
+const writer = (answers: any[]) => { const calls: any[] = []; const fetch = async (_u: string, init: any) => { const b = JSON.parse(init.body); if (isStaging(b)) return noFixes(); calls.push(b); return reply(answers.length > 1 ? answers.shift() : answers[0]); }; return { calls, d: { env: ENV, fetch: fetch as any, log: () => undefined } }; };
 
 test("lengths by shape: tall 15/30/60 s, wide 30/60/90 s and 3/5 min; English first and by default, named in English", () => {
   assert.deepEqual(ANIME_FORMATS, { wide: { seconds: [30, 60, 90], minutes: [3, 5] }, tall: { seconds: [15, 30, 60] } });
@@ -488,7 +491,7 @@ const numberedDb = (rows: any[]) => { const db = { rows, before: null as null | 
   order: async () => ({ data: rows.filter((r) => !hidden || r.state !== "removed").map((r) => ({ ...r })), error: null }), maybeSingle: async () => ({ data: null, error: null }), then: (ok: any) => ok({ data: [], error: null }),
   insert: (v: any) => ({ select: () => ({ maybeSingle: async () => { db.before?.(); db.before = null; if (rows.some((r) => r.show_id === v.show_id && r.number === v.number)) return { data: null, error: { code: "23505", message: 'duplicate key value violates unique constraint "studio_episodes_show_id_number_key"' } };
     const r = { id: `e${rows.length + 1}`, ...v }; rows.push(r); return { data: r, error: null }; } }) }) }; return q; } } as any }; return db; };
-const slowWriter = (sp: any) => { let calls = 0; const w = writer([sp, sp, sp, sp]); const d = { ...w.d, fetch: (async (...a: any[]) => { calls++; await new Promise((r) => setTimeout(r, 20)); return (w.d.fetch as any)(...a); }) as any }; return { d, get calls() { return calls; } }; };
+const slowWriter = (sp: any) => { let calls = 0; const w = writer([sp, sp, sp, sp]); const d = { ...w.d, fetch: (async (...a: any[]) => { if (!isStaging(JSON.parse(a[1].body))) calls++; await new Promise((r) => setTimeout(r, 20)); return (w.d.fetch as any)(...a); }) as any }; return { d, get calls() { return calls; } }; };
 
 test("two scripts written at once for one show are both kept, and the same one asked for twice is written once", async () => {
   forgetEpisodes(); const db = numberedDb([]), w = slowWriter(SP(30)), ask = { kind: "short", seconds: 30, mode: "action", note: "a rooftop fight" };

@@ -40,8 +40,11 @@ const SCREENPLAY = (total: number, len = 3) => ({ title: "The Stolen Lantern", l
 test("episode writer: refuses Starter and lengths that are not offered (10 minutes came off) before any model call; asks again once when the beats do not add up; keeps the row", async () => {
   forgetEpisodes();
   const calls: any[] = [], inserted: any[] = [];
-  let n = 0;
-  const fetch = async (_u: string, init: any) => { const b = JSON.parse(init.body); calls.push(b); const body = n++ === 0 ? SCREENPLAY(150) : SCREENPLAY(180); return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(body) } }], usage: { cost: 0.05 } }), { status: 200 }); };
+  let n = 0, staged = 0;
+  const fetch = async (_u: string, init: any) => { const b = JSON.parse(init.body);
+    // (the finished script is read once more for shots nobody could stage: studio-anime-staging.ts)
+    if (/api\.anthropic\.com/.test(String(_u))) { staged++; return new Response(JSON.stringify({ model: b.model, usage: {}, stop_reason: "end_turn", content: [{ type: "text", text: '{"fixes":[]}' }] }), { status: 200 }); }
+    calls.push(b); const body = n++ === 0 ? SCREENPLAY(150) : SCREENPLAY(180); return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(body) } }], usage: { cost: 0.05 } }), { status: 200 }); };
   const sb: any = { from: () => { const q: any = { select: () => q, eq: () => q, neq: () => q, order: async () => ({ data: [], error: null }), insert: (v: any) => { inserted.push(v); return { select: () => ({ maybeSingle: async () => ({ data: { id: "e1", ...v }, error: null }) }) }; } }; return q; } };
   const d = { env: { ...ENV, FAL_KEY: "f" }, fetch: fetch as any, log: () => undefined };
   await assert.rejects(writeEpisode(sb, d, "u1", show, "starter", { mode: "narrated", minutes: 3 }, 0.01609), /Starter makes shorts/);
@@ -50,6 +53,7 @@ test("episode writer: refuses Starter and lengths that are not offered (10 minut
   assert.equal(calls.length, 0);
   const ep = await writeEpisode(sb, d, "u1", show, "creator", { mode: "narrated", minutes: 3 }, 0.01609);
   assert.equal(calls.length, 2, "one ask again after beats that did not add up");
+  assert.equal(staged, 1, "the kept script, and only it, is read once for its staging");
   assert.match(calls[1].messages[1].content, /not usable: the beats end at 150 s, not 180 s/);
   assert.match(calls[0].messages[0].content, /EXACTLY 180 seconds/);
   assert.deepEqual([ep.number, ep.state, ep.credits_quoted, inserted[0].outline.seconds, inserted[0].kind, inserted[0].aspect, inserted[0].language, inserted[0].outline.scenes.length, inserted[0].outline.screenplay.beats.length], [1, "outline", 1377, 180, "episode", "16:9", "en", 0, 60]);

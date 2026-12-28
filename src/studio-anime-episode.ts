@@ -428,6 +428,9 @@ async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show
       for (const b of got.screenplay.beats) { b.what = swap(b.what)!; b.camera = swap(b.camera)!; if (b.soft) b.soft = swap(b.soft); if (b.after) b.after = swap(b.after); }
       got.screenplay.premise = swap(got.screenplay.premise)!; c.label = to; } }
   const sp = got.screenplay;
+  // the shots nobody could stage, written again before anyone sees them (Dec 27 2026); a person's own script and a redraw of
+  // a clip (Toonshift) are left as they are
+  if (!script && !toon) await (await import("./studio-anime-staging.js")).mendStaging(d, sp, u);
   const outline: AnimeOutline = { title: got.title, logline: got.logline, previously: "", cliffhanger: "", hook: sp.beats[0]?.what ?? "", ...(got.plot ? { plot: got.plot } : {}), props: [], scenes: [], seconds: total, motion_seconds: total,
     screenplay: sp, ...(gore ? { toned: GORE_TONED } : {}), ...(words(raw.note, EPISODE_LIMITS.note_max) ? { asked: words(raw.note, EPISODE_LIMITS.note_max) } : {}), ...(script ? { script } : {}), ...(refs.ids.length ? { ref_ids: refs.ids, ref_use: follow ? use : "look" as const } : {}), ...(photoLook ? { look_id: photoLook.id } : {}), ...(copy ? { copy } : {}), ...(toon ? { toon: toon.keep } : {}), ...(over ? { again_at: new Date().toISOString() } : {}) };
   (d.log ?? console.log)(`[anime] screenplay ${JSON.stringify({ kind, shape, seconds: total, mode, language, beats: sp.beats.length, cast: sp.cast.length, script: !!script, oneoff, ...(read ? { reference: follow ? "follow" : "look", ref_shots: read.shots.length } : {}) })}`);
