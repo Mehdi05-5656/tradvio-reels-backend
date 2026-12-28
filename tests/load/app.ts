@@ -16,6 +16,9 @@ import { currentCostRun } from "../../src/studio-costs.js";
 import { capacity } from "../../src/studio-capacity.js";
 import { stretchSlots } from "../../src/studio-youtube.js";
 import { PLANS } from "../../src/studio.js";
+import { openDoors } from "../../src/doors.js";
+import { startDoorWatch } from "../../src/door-watch.js";
+import { pass } from "./pass.js";
 
 const run = promisify(execFile), env = process.env, HUB = env.LOAD_HUB!, SMOKE = env.LOAD_SMOKE === "1", FAIL = Number(env.LOAD_FAIL_DOWNLOADS) || 0;
 for (const k of ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "ANTHROPIC_API_KEY", "ELEVENLABS_API_KEY", "RESEND_API_KEY"]) if (env[k] && env[k] !== "load-test") { console.log(`[load] refusing to start: ${k} is set`); process.exit(3); }
@@ -105,9 +108,14 @@ if (env.LOAD_CHECK) { // downloads only: LOAD_CHECK = {"urls":[...],"levels":[4,
 }
 
 const lag = monitorEventLoopDelay({ resolution: 20 }); lag.enable();
-const server = http.createServer((_q, r) => { const m = lag.max / 1e6; lag.reset(); r.end(JSON.stringify({ lag_ms: Math.round(m), tmp: tmpReading(env) })); });
-server.listen(Number(env.LOAD_APP_PORT), "127.0.0.1");
+// visitors come in as on live: through the server's own doors (src/doors.ts), on the loop that also runs Clips
+const onward = pass(new URL(HUB).origin);
+const server = http.createServer((q, r) => { const path = (q.url ?? "/").split("?")[0]; if (path === "/ping") return void r.end("ok"); if (path !== "/") return onward(q, r); const m = lag.max / 1e6; lag.reset(); r.end(JSON.stringify({ lag_ms: Math.round(m), tmp: tmpReading(env) })); });
+const doors = await openDoors(server, Number(env.PORT), "0.0.0.0");
+startDoorWatch(server, Number(env.PORT), doors.count, { everyMs: 1000, record: ((e: any) => console.log("[look] " + JSON.stringify(e.props))) as any });
+// the rest of a busy live server: so many ms of work, a fifth of that free, again and again
+const HOLD = Math.min(150, Number(env.LOAD_HOLD_MS) || 0); if (HOLD) { const work = () => { const e = performance.now() + HOLD; while (performance.now() < e); setTimeout(work, HOLD / 4); }; work(); }
 initEvents(() => sb);
 const c = capacity(env); console.log(`[load] app up: ${c.runs} runs, ${stretchSlots(env)} downloads, ${c.cutSlots} cutters here`);
 startClipsLoop(() => sb, deps); startTmpGuard(() => sb); watchSuccessor(() => sb);
-for (const s of ["SIGTERM", "SIGINT"] as const) process.on(s, () => { void stopGracefully({ signal: s, sb: () => sb, server, flush: [flushEvents] }); });
+for (const s of ["SIGTERM", "SIGINT"] as const) process.on(s, () => { void stopGracefully({ signal: s, sb: () => sb, server: doors, flush: [flushEvents] }); });
