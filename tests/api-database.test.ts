@@ -22,7 +22,7 @@ async function world(t: any, user = ANN) {
 test("the migration runs twice, and nothing is reachable without the service role", async (t) => {
   const { db } = await apiDb(t);
   const tables = (await db.query<any>("SELECT tablename, rowsecurity FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'api_%' ORDER BY 1")).rows;
-  assert.deepEqual(tables.map((r: any) => r.tablename), ["api_jobs", "api_keys", "api_ledger", "api_rate_windows", "api_requests", "api_webhook_deliveries", "api_webhook_endpoints", "api_workspaces"]);
+  assert.deepEqual(tables.map((r: any) => r.tablename), ["api_jobs", "api_keys", "api_ledger", "api_rate_windows", "api_requests", "api_takebacks", "api_webhook_deliveries", "api_webhook_endpoints", "api_workspaces"]);
   assert.ok(tables.every((r: any) => r.rowsecurity), "row security is on for every table");
   for (const role of ["anon", "authenticated"]) {
     const t1 = (await db.query<any>("SELECT count(*)::int n FROM information_schema.role_table_grants WHERE grantee = $1 AND table_name LIKE 'api_%'", [role])).rows[0].n;

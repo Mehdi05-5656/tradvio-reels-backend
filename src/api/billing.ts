@@ -2,10 +2,15 @@
 // in US dollars, added to by card from $5, separate from the app's credits. One Stripe Checkout payment per top-up;
 // the balance grows by exactly the dollars paid when Stripe says the payment went through.
 //
-//   startTopUp        makes the Checkout session for a workspace (called by the portal's route)
-//   applyApiTopUp     the Stripe webhook's part: credits the workspace, once per session (api_grant is unique per ref)
+//   startTopUp         makes the Checkout session for a workspace (called by the portal's route)
+//   applyApiTopUp      the Stripe webhook's part: credits the workspace, once per session (api_grant is unique per ref)
+//   applyApiMoneyBack  the webhook's other part: a top-up refunded to its card, or disputed, leaves the balance again
+//   expireFunds        writes off money left 12 months after it was added (the API Terms, 3.6); run once an hour
 //
-// Not built yet: automatic top-ups, and the 12-month expiry of unused funds (PLAN.md 6.2). Both are named in STATUS.md.
+// The rules are the API Terms' (docs/api/API_TERMS_DRAFT.md; the owner decided them on Dec 27 2026): funds last 12
+// months and the ones that end soonest are spent first; refunded or disputed money leaves the balance, never below
+// zero; a disputed payment pauses the account until someone looks.
+// Not built yet: automatic top-ups. Named in STATUS.md.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { MICROS, TOPUP_MAX_USD, TOPUP_MIN_USD, usdText } from "./pricing.js";
 
@@ -42,7 +47,71 @@ export async function applyApiTopUp(sb: SupabaseClient, session: any): Promise<s
   const ws = await sb.from("api_workspaces").select("id,owner_user_id").eq("id", workspace).maybeSingle();
   if (ws.error) throw ws.error;
   if (!ws.data || ws.data.owner_user_id !== user) return "api top-up for a workspace that is not the payer's: not granted";
-  const g = await sb.rpc("api_grant", { p_workspace: workspace, p_micros: usd * MICROS, p_reason: "topup", p_ref: String(session.id), p_note: `Card top-up $${usd}` });
+  // the Stripe payment is kept beside the money, so a refund or a dispute of it can find this workspace later
+  const payment = typeof session.payment_intent === "string" ? session.payment_intent : typeof session.payment_intent?.id === "string" ? session.payment_intent.id : null;
+  const g = await sb.rpc("api_grant", { p_workspace: workspace, p_micros: usd * MICROS, p_reason: "topup", p_ref: String(session.id), p_note: `Card top-up $${usd}`, p_payment: payment, p_expires: null });
   if (g.error) throw g.error;
   return `api top-up → ${g.data?.granted ? "added" : "already added"} $${usd} (balance $${usdText(Number(g.data?.balance_micros ?? 0))})`;
+}
+
+/** Whether a Stripe event is one this file answers for money going back (the Studio's webhook asks before anything else). */
+export const isMoneyBackEvent = (type: string) => type === "charge.refunded" || type === "charge.dispute.created";
+
+/** A top-up that went back to its card. `charge.refunded` carries everything refunded on that payment so far, so a
+ *  second part of a refund takes only the new part and a replayed event takes nothing. `charge.dispute.created` takes
+ *  the disputed amount and pauses the account (the API Terms, 3.9): the bank has the money until the dispute ends.
+ *  The balance never goes below zero; what could not be taken is said in the log line.
+ *  Returns null when the payment was not an API top-up, so the caller can treat the event as not ours. */
+export async function applyApiMoneyBack(sb: SupabaseClient, event: any): Promise<string | null> {
+  const type = String(event?.type ?? ""), obj = event?.data?.object ?? {};
+  if (!isMoneyBackEvent(type)) return null;
+  const payment = typeof obj.payment_intent === "string" ? obj.payment_intent : typeof obj.payment_intent?.id === "string" ? obj.payment_intent.id : null;
+  if (!payment) return null;
+  const top = await sb.from("api_ledger").select("workspace_id,delta_micros").eq("reason", "topup").eq("payment_ref", payment).limit(1);
+  if (top.error) throw top.error;
+  const row = (top.data ?? [])[0] as { workspace_id: string; delta_micros: number } | undefined;
+  if (!row) return null;
+  const dispute = type === "charge.dispute.created";
+  const cents = Math.floor(Number(dispute ? obj.amount : obj.amount_refunded));
+  if (!(cents > 0)) return `api ${dispute ? "dispute" : "refund"} of nothing: balance unchanged`;
+  // never more than that top-up added: a refund in another currency or with a fee on top cannot take other money
+  const total = Math.min(cents * (MICROS / 100), Number(row.delta_micros));
+  const ref = dispute ? `dispute:${String(obj.id)}` : `refund:${payment}`;
+  // a dispute pauses the account first: that stops its waiting jobs and gives their holds back, so the disputed money
+  // is taken from everything the balance holds, not from what is left beside those holds
+  let paused = "";
+  if (dispute) {
+    const s = await sb.rpc("api_set_status", { p_workspace: row.workspace_id, p_status: "suspended", p_note: "A card payment on this account was disputed. Write to support@clone8.io and we will sort it out." });
+    if (s.error) throw s.error;
+    paused = `, account paused (${Number(s.data?.stopped ?? 0)} waiting jobs stopped)`;
+  }
+  const t = await sb.rpc("api_take_back", { p_workspace: row.workspace_id, p_ref: ref, p_total_micros: total, p_note: dispute ? "Card payment disputed" : "Refunded to the card", p_strict: false });
+  if (t.error) throw t.error;
+  const short = Number(t.data?.short_micros ?? 0);
+  return `api ${dispute ? "dispute" : "refund"} → took $${usdText(Number(t.data?.removed_micros ?? 0))} from the balance${short > 0 ? `, $${usdText(short)} was already spent` : ""} (balance $${usdText(Number(t.data?.balance_micros ?? 0))})${paused}`;
+}
+
+/** Write off money left past its date, for every workspace that has any. Safe to run as often as wanted. */
+export async function expireFunds(sb: SupabaseClient): Promise<{ workspaces: number; usd: string }> {
+  const r = await sb.rpc("api_expire_funds", {});
+  if (r.error) throw new Error(String(r.error.message ?? r.error));
+  return { workspaces: Number(r.data?.workspaces ?? 0), usd: usdText(Number(r.data?.micros ?? 0)) };
+}
+
+/** The hourly write-off. Off unless the API is switched on. The first run comes a minute after the server starts. */
+export function startApiFundsLoop(sbFn: () => SupabaseClient, deps: { env?: Record<string, string | undefined>; log?: (l: string) => void } = {}, tickMs = 3600_000): (() => void) | null {
+  const env = deps.env ?? process.env;
+  if (env.STUDIO_API_ENABLED !== "true") return null;
+  const log = deps.log ?? ((l: string) => console.log(l));
+  let busy = false;
+  const run = () => {
+    if (busy) return;
+    busy = true;
+    expireFunds(sbFn()).then((r) => { if (r.workspaces) log(`[api] funds: $${r.usd} written off in ${r.workspaces} workspace(s), unused by its end date`); })
+      .catch((e) => log(`[api] funds: ${String(e?.message ?? e).slice(0, 200)}`)).finally(() => { busy = false; });
+  };
+  const first = setTimeout(run, Math.min(60_000, tickMs)), timer = setInterval(run, tickMs);
+  first.unref?.(); timer.unref?.();
+  log("[api] funds loop on");
+  return () => { clearTimeout(first); clearInterval(timer); };
 }

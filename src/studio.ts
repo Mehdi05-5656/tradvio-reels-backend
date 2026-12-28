@@ -18,7 +18,7 @@ import { registerMobile } from "./studio-mobile.js";
 import { registerDevices } from "./studio-push.js";
 import { creditsForCost, SEEDANCE_MARGIN, MAX_SOCIAL_EXTRA, SOCIAL_ACCOUNTS, SOCIAL_SEAT_USD, planFeatureLines, studioCosts, unitEconomics, packById, PACKS, type StudioCosts } from "./studio-pricing.js";
 import { MAX_SECONDS as GENJUTSU_MAX, planLongPath } from "./studio-longpath.js";
-import { applyApiTopUp } from "./api/billing.js";
+import { applyApiMoneyBack, applyApiTopUp, isMoneyBackEvent } from "./api/billing.js";
 import { AUTO_MAX_USD, AUTO_MIN_USD, TOPUP_MAX_USD, TOPUP_MIN_USD, chargeAutoTopUp, cleanUsd, maybeAutoTopUp, savedCard, startAutoTopUpLoop, topupCredits, topupInfo, topupRate, type StripeTopUp } from "./studio-topup.js";
 import { isAdmin } from "./auth.js";
 import { communityEnabled } from "./studio-community.js";
@@ -248,6 +248,8 @@ export function toolsEnabled(env: Record<string, string | undefined> = process.e
     // The Clone8 API console (app #api; docs/api/STATUS.md): Clone8's own account while only STUDIO_API_ENABLED; everyone once _OPEN too
     api_on: env.STUDIO_API_ENABLED === "true",
     api: env.STUDIO_API_ENABLED === "true" && env.STUDIO_API_OPEN === "true",
+    // whether the API Terms are in force (STUDIO_API_TERMS_VERSION is set): the console shows and asks for them only then
+    api_terms: env.STUDIO_API_ENABLED === "true" && /^[\w.-]{1,40}$/.test(env.STUDIO_API_TERMS_VERSION ?? ""),
     // Clone8 Academy (docs/clipping-academy/START_HERE.md): admins see it while only STUDIO_ACADEMY_ENABLED; everyone, signed out
     // too, once _OPEN as well. Text and links only: nothing is charged, nothing is sent to an outside platform.
     academy_on: /^(1|true|yes|on)$/i.test(String(env.STUDIO_ACADEMY_ENABLED ?? "")),
@@ -613,6 +615,8 @@ async function applySubscription(sb: SupabaseClient, userId: string, sub: any) {
 /** Apply one Stripe event. Returns a short description for the log. Idempotency is the caller's job. */
 export async function applyStripeEvent(sb: SupabaseClient, stripe: StripeLike, event: any): Promise<string> {
   const type = String(event?.type ?? ""), obj = event?.data?.object ?? {};
+  // an API top-up refunded to its card, or disputed, leaves the API's dollar balance (src/api/billing.ts); never Studio credits
+  if (isMoneyBackEvent(type)) return process.env.STUDIO_API_ENABLED === "true" ? (await applyApiMoneyBack(sb, event)) ?? "ignored" : "ignored";
   if (type === "checkout.session.completed") {
     const userId = (obj.metadata?.user_id as string | undefined) ?? (obj.client_reference_id as string | undefined) ?? null;
     const customer = typeof obj.customer === "string" ? obj.customer : obj.customer?.id ?? null;

@@ -115,6 +115,7 @@ import { registerAdStudio } from "./studio-adstudio-routes.js";
 import { registerApi } from "./api/router.js";
 import { startApiWebhookLoop } from "./api/dispatcher.js";
 import { startApiBridgeLoop } from "./api/bridge.js";
+import { startApiFundsLoop } from "./api/billing.js";
 import compression from "compression";
 import { startStallWatch } from "./stall-watch.js";
 import WebSocket from "ws";
@@ -274,6 +275,7 @@ async function main() {
   registerApi(app, getSb); // the Clone8 API (docs/api/PLAN.md): /v1 with API keys and the developer portal's routes; off unless STUDIO_API_ENABLED, owner-only unless STUDIO_API_OPEN
   startApiWebhookLoop(getSb); // the API's signed webhooks for finished jobs; off with the API
   startApiBridgeLoop(getSb); // hands the API's live jobs to the Studio's own Captions and Clips workers and settles them in dollars; off with the API
+  startApiFundsLoop(getSb); // writes off API funds left 12 months after they were added (the API Terms); off with the API
 
   // Sprint 3.3: background ingestion worker (setInterval poller).
   // Disabled by setting INGESTION_WORKER_DISABLED=1 (e.g. in tests).

@@ -10,6 +10,9 @@
 //   STUDIO_API_ENABLED            the routes exist (otherwise every one answers 404)
 //   STUDIO_API_OPEN               customers may use it (otherwise the owner's account only)
 //   STUDIO_API_LIVE_ENDPOINTS     comma-separated endpoints that take live (billed) jobs; none until a runner is wired
+//   STUDIO_API_TERMS_VERSION      the version of the API Terms in force, as its date ("2027-01-15"). Unset while the
+//                                 terms are a draft: nobody is asked to agree. Set, a workspace must agree once before
+//                                 it makes a key or adds funds (docs/api/API_TERMS_DRAFT.md).
 //   STUDIO_API_GENERATE_ENABLED   the generation catalogue exists (owner's account only)
 //   STUDIO_API_GENERATE_OPEN      customers may use the generation catalogue. Needs a supplier's written consent
 //                                 first (docs/api/PLAN.md section 0); do not set it without the owner's yes.
@@ -35,6 +38,8 @@ export const apiOpen = (env: Env = process.env) => apiEnabled(env) && env.STUDIO
 export const generateEnabled = (env: Env = process.env) => apiEnabled(env) && env.STUDIO_API_GENERATE_ENABLED === "true";
 export const generateOpen = (env: Env = process.env) => generateEnabled(env) && apiOpen(env) && env.STUDIO_API_GENERATE_OPEN === "true";
 export const liveEndpoints = (env: Env = process.env) => new Set(String(env.STUDIO_API_LIVE_ENDPOINTS ?? "").split(",").map((x) => x.trim()).filter(Boolean));
+/** The version of the API Terms in force, or null while they are a draft. */
+export const termsVersion = (env: Env = process.env): string | null => apiEnabled(env) && /^[\w.-]{1,40}$/.test(env.STUDIO_API_TERMS_VERSION ?? "") ? String(env.STUDIO_API_TERMS_VERSION) : null;
 export const requestsPerMinute = (env: Env = process.env) => { const n = Number(env.STUDIO_API_RPM); return Number.isInteger(n) && n > 0 && n <= 6000 ? n : 60; };
 
 export const V1 = "/v1", DEV = "/api/studio/dev";
@@ -58,13 +63,16 @@ export type ApiDeps = {
   stripe?: StripeCheckout | null;
 };
 
+const PAUSED = "This account is paused. Nothing was charged. Write to support@clone8.io.";
 const SQL_ERRORS: Record<string, [number, string]> = {
   insufficient_funds: [402, "The balance does not cover this job. Add funds and try again."],
   key_spend_cap: [402, "This key has reached its monthly spend cap."],
   workspace_spend_cap: [402, "This workspace has reached its monthly spend cap."],
   idempotency_mismatch: [422, "That Idempotency-Key was already used with a different request."],
   queue_full: [429, "Too many jobs are waiting. Try again shortly."],
-  workspace_suspended: [403, "This workspace is suspended."],
+  workspace_suspended: [403, PAUSED],
+  takeback_too_much: [422, "The balance does not hold that much. Nothing was taken."],
+  invalid_expiry: [422, "The end date must be in the future."],
   job_not_found: [404, "There is no job by that id."],
   job_not_cancelable: [409, "Only a job that has not started can be canceled."],
   key_mode_mismatch: [400, "That key cannot be used this way."],
@@ -96,7 +104,15 @@ const publicKey = (k: any) => ({
 const publicWorkspace = (w: any) => ({
   id: w.id, name: w.name, status: w.status,
   spend_cap_usd: w.spend_cap_micros === null || w.spend_cap_micros === undefined ? null : usdText(Number(w.spend_cap_micros)),
-  rights_confirmed: !!w.rights_confirmed_at, terms_accepted: !!w.terms_accepted_at, webhook_secret_set: !!w.webhook_secret, created_at: w.created_at,
+  // a paused account reads everything and can do nothing that spends or takes money; its owner is told why
+  paused_note: w.status === "active" ? null : w.suspended_note ?? null,
+  rights_confirmed: !!w.rights_confirmed_at, terms_accepted: !!w.terms_accepted_at, terms_accepted_version: w.terms_version ?? null,
+  webhook_secret_set: !!w.webhook_secret, created_at: w.created_at,
+});
+/** What is left of the money and when the next of it ends, in the shape the API and the console show. */
+const publicFunds = (f: any) => ({
+  balance_usd: usdText(Number(f?.balance_micros ?? 0)),
+  next_expiry: f?.next_expiry_at ? { amount_usd: usdText(Number(f.next_expiry_micros ?? 0)), at: new Date(f.next_expiry_at).toISOString() } : null,
 });
 /** A dollar amount from a request ("25", 25, "12.50"), in micro-dollars; null clears it. */
 function capMicros(v: unknown, field: string): number | null {
@@ -149,7 +165,7 @@ export function registerApi(app: Express, sbFn: () => SupabaseClient, deps: ApiD
       const usable = keyUsable(k.data as any, now());
       if ("code" in usable) throw new ApiError(401, usable.code, "That API key can no longer be used.");
       const workspace = k.data.workspace as any;
-      if (workspace.status !== "active") throw new ApiError(403, "workspace_suspended", "This workspace is suspended.");
+      if (workspace.status !== "active") throw new ApiError(403, "workspace_suspended", PAUSED);
       const owner = await ownedByOwner(sb, workspace.owner_user_id);
       if (!apiOpen(env) && !owner) throw new ApiError(403, "api_not_open", "The Clone8 API is not open yet.");
       (res.locals as any).api = { key: k.data, workspace, owner } as Ctx;
@@ -171,13 +187,13 @@ export function registerApi(app: Express, sbFn: () => SupabaseClient, deps: ApiD
 
   app.get(`${V1}/me`, h(async (_req, res) => {
     const { key, workspace } = ctx(res), sb = sbFn();
-    const [balance, capacity, spent] = await Promise.all([
-      rpc<number>(sb, "api_balance", { p_workspace: workspace.id }), rpc<any>(sb, "api_capacity", { p_workspace: workspace.id }),
+    const [funds, capacity, spent] = await Promise.all([
+      rpc<any>(sb, "api_funds", { p_workspace: workspace.id }), rpc<any>(sb, "api_capacity", { p_workspace: workspace.id }),
       rpc<number>(sb, "api_spent_this_month", { p_workspace: workspace.id, p_key: null }),
     ]);
     res.json({
       workspace: { id: workspace.id, name: workspace.name }, key: publicKey(key),
-      balance_usd: usdText(Number(balance)), spent_this_month_usd: usdText(Number(spent)),
+      ...publicFunds(funds), spent_this_month_usd: usdText(Number(spent)),
       jobs_at_once: { limit: capacity.limit, running: capacity.running, waiting: capacity.queued },
       requests_per_minute: requestsPerMinute(env),
     });
@@ -289,19 +305,25 @@ export function registerApi(app: Express, sbFn: () => SupabaseClient, deps: ApiD
     if (made.error) throw made.error;
     return made.data;
   }
+  /** Refused for a paused account: anything that makes a key or takes money. Reading stays open. */
+  const notPaused = (w: any) => { if (w.status !== "active") throw new ApiError(403, "workspace_suspended", PAUSED); };
+  /** Once the API Terms are in force, a workspace agrees to them once before it makes a key or adds funds. */
+  const agreed = (w: any) => { if (termsVersion(env) && !w.terms_accepted_at) throw new ApiError(403, "terms_required", "Agree to the Clone8 API Terms first. Open the console at dev.clone8.io."); };
   const mine = async (req: Request) => { const who = await devUser(req); const w = await workspaceOf(who.user, false); if (!w) throw new ApiError(404, "no_workspace", "Open the developer page once to create your workspace."); return { ...who, w }; };
 
   app.get(`${DEV}/workspace`, h(async (req, res) => {
     const { user, owner } = await devUser(req), sb = sbFn();
     const w = await workspaceOf(user, true);
-    const [balance, capacity, spent, keys] = await Promise.all([
-      rpc<number>(sb, "api_balance", { p_workspace: w.id }), rpc<any>(sb, "api_capacity", { p_workspace: w.id }),
+    const [funds, capacity, spent, keys] = await Promise.all([
+      rpc<any>(sb, "api_funds", { p_workspace: w.id }), rpc<any>(sb, "api_capacity", { p_workspace: w.id }),
       rpc<number>(sb, "api_spent_this_month", { p_workspace: w.id, p_key: null }),
       sb.from("api_keys").select("*").eq("workspace_id", w.id).is("revoked_at", null).order("created_at", { ascending: false }),
     ]);
     if (keys.error) throw keys.error;
     res.json({
-      workspace: publicWorkspace(w), balance_usd: usdText(Number(balance)), spent_this_month_usd: usdText(Number(spent)),
+      workspace: publicWorkspace(w), ...publicFunds(funds), spent_this_month_usd: usdText(Number(spent)),
+      // owner: Clone8's own account, which also sees every API account (the console's Accounts page)
+      owner, terms: { version: termsVersion(env), required: !!termsVersion(env) && !w.terms_accepted_at },
       jobs_at_once: { limit: capacity.limit, running: capacity.running, waiting: capacity.queued }, added_28d_usd: usdText(Number(capacity.added_28d_micros)),
       keys: (keys.data ?? []).map(publicKey), open: apiOpen(env), top_up: { min_usd: TOPUP_MIN_USD, max_usd: 5000, available: !!env.STRIPE_SECRET_KEY || !!deps.stripe },
       catalogue: catalogueFor(env, owner).map((e) => ({ id: e.id, catalogue: e.catalogue, title: e.title, summary: e.summary, takes_live_jobs: liveEndpoints(env).has(e.id), prices: publicPrices(e) })),
@@ -313,7 +335,8 @@ export function registerApi(app: Express, sbFn: () => SupabaseClient, deps: ApiD
     if (b.name !== undefined) { const n = String(b.name).trim(); if (!n || n.length > 80) throw new ApiError(422, "invalid_input", "name must be 1 to 80 characters"); set.name = n; }
     if (b.spend_cap_usd !== undefined) set.spend_cap_micros = capMicros(b.spend_cap_usd, "spend_cap_usd");
     if (b.rights_confirmed === true && !w.rights_confirmed_at) set.rights_confirmed_at = new Date(now()).toISOString();
-    if (b.terms_accepted === true && !w.terms_accepted_at) set.terms_accepted_at = new Date(now()).toISOString();
+    // agreeing is recorded once, with the version agreed to and who did it; while the terms are a draft there is nothing to agree to
+    if (b.terms_accepted === true && !w.terms_accepted_at && termsVersion(env)) { set.terms_accepted_at = new Date(now()).toISOString(); set.terms_version = termsVersion(env); set.terms_accepted_by = userOf(req); }
     if (!Object.keys(set).length) return res.json({ workspace: publicWorkspace(w) });
     const r = await sbFn().from("api_workspaces").update({ ...set, updated_at: new Date(now()).toISOString() }).eq("id", w.id).select("*").single();
     if (r.error) throw r.error;
@@ -322,6 +345,7 @@ export function registerApi(app: Express, sbFn: () => SupabaseClient, deps: ApiD
 
   app.post(`${DEV}/keys`, h(async (req, res) => {
     const { user, w } = await mine(req), sb = sbFn(), b = req.body ?? {};
+    notPaused(w); agreed(w);
     const name = String(b.name ?? "").trim();
     if (!name || name.length > 80) throw new ApiError(422, "invalid_input", "name must be 1 to 80 characters");
     const mode = b.mode as KeyMode;
@@ -368,7 +392,8 @@ export function registerApi(app: Express, sbFn: () => SupabaseClient, deps: ApiD
   }));
   // A new key with the same settings; the old one keeps working for 24 hours so nothing breaks while it is swapped.
   app.post(`${DEV}/keys/:id/rotate`, h(async (req, res) => {
-    const { user, k } = await keyOf(req), sb = sbFn();
+    const { user, k, w } = await keyOf(req), sb = sbFn();
+    notPaused(w);
     const fresh = newKey(k.mode);
     const made = await sb.from("api_keys").insert({ workspace_id: k.workspace_id, name: k.name, mode: k.mode, prefix: fresh.prefix, secret_hash: fresh.hash, scopes: k.scopes, spend_cap_micros: k.spend_cap_micros, expires_at: k.expires_at, created_by: user }).select("*").single();
     if (made.error) throw made.error;
@@ -397,11 +422,11 @@ export function registerApi(app: Express, sbFn: () => SupabaseClient, deps: ApiD
   app.get(`${DEV}/ledger`, h(async (req, res) => {
     const { w } = await mine(req), sb = sbFn();
     const [rows, balance] = await Promise.all([
-      sb.from("api_ledger").select("id,delta_micros,reason,job_id,key_id,note,created_at").eq("workspace_id", w.id).order("created_at", { ascending: false }).order("id", { ascending: false }).limit(Math.min(500, Math.max(1, Number(req.query.limit) || 100))),
-      rpc<number>(sb, "api_balance", { p_workspace: w.id }),
+      sb.from("api_ledger").select("id,delta_micros,reason,job_id,key_id,note,expires_at,created_at").eq("workspace_id", w.id).order("created_at", { ascending: false }).order("id", { ascending: false }).limit(Math.min(500, Math.max(1, Number(req.query.limit) || 100))),
+      rpc<any>(sb, "api_funds", { p_workspace: w.id }),
     ]);
     if (rows.error) throw rows.error;
-    res.json({ balance_usd: usdText(Number(balance)), entries: ((rows.data ?? []) as any[]).map((e) => ({ id: e.id, reason: e.reason, amount_usd: usdText(Math.abs(Number(e.delta_micros))), direction: Number(e.delta_micros) >= 0 ? "in" : "out", job_id: e.job_id ?? null, key_id: e.key_id ?? null, note: e.reason === "grant" || e.reason === "adjust" ? e.note ?? null : null, created_at: e.created_at })) });
+    res.json({ ...publicFunds(balance), entries: ((rows.data ?? []) as any[]).map((e) => ({ id: e.id, reason: e.reason, amount_usd: usdText(Math.abs(Number(e.delta_micros))), direction: Number(e.delta_micros) >= 0 ? "in" : "out", job_id: e.job_id ?? null, key_id: e.key_id ?? null, expires_at: Number(e.delta_micros) > 0 && e.expires_at ? e.expires_at : null, note: e.reason === "grant" || e.reason === "adjust" ? e.note ?? null : null, created_at: e.created_at })) });
   }));
   // What a product video can be made from (templates with their example films, presenters, prices), for the console's pages.
   app.get(`${DEV}/product-videos/options`, h(async (req, res) => { const { user } = await devUser(req); res.json(await productOptions(kit, user)); }));
@@ -469,6 +494,7 @@ export function registerApi(app: Express, sbFn: () => SupabaseClient, deps: ApiD
   };
   app.post(`${DEV}/topup`, h(async (req, res) => {
     const { user, w } = await mine(req), sb = sbFn();
+    notPaused(w); agreed(w);
     const usd = topUpUsd(req.body?.usd);
     if (usd === null) throw new ApiError(422, "invalid_amount", `A top-up is a whole number of dollars from $${TOPUP_MIN_USD} to $5,000.`);
     const st = await stripe();
@@ -489,6 +515,57 @@ export function registerApi(app: Express, sbFn: () => SupabaseClient, deps: ApiD
     const out = await rpc<any>(sbFn(), "api_grant", { p_workspace: w.id, p_micros: usdToMicros(usd), p_reason: "grant", p_ref: `manual:${randomUUID()}`, p_note: String(req.body?.note ?? "added by hand").slice(0, 200) });
     log(`[api] grant ${JSON.stringify({ workspace: w.id, usd })}`);
     res.status(201).json({ granted: out.granted, balance_usd: usdText(Number(out.balance_micros)) });
+  }));
+
+  // -------------------------------------------------------------------------------------------------
+  // Clone8's own view of every API account (the console's Accounts page). The owner only, always.
+  //   pause / resume an account (the API Terms, 13), and correct a balance by hand (a refund made in Stripe, a mistake).
+  // -------------------------------------------------------------------------------------------------
+  const ownerOnly = async (req: Request) => { const who = await devUser(req); if (!who.owner) throw new ApiError(403, "forbidden", "Only Clone8 can do this."); return who; };
+  const anyWorkspace = async (id: string) => {
+    if (!/^[a-f0-9-]{36}$/.test(id)) throw new ApiError(404, "not_found", "There is no account by that id.");
+    const r = await sbFn().from("api_workspaces").select("*").eq("id", id).maybeSingle();
+    if (r.error) throw r.error;
+    if (!r.data) throw new ApiError(404, "not_found", "There is no account by that id.");
+    return r.data as any;
+  };
+  const account = async (sb: SupabaseClient, w: any) => {
+    const [funds, capacity, email] = await Promise.all([rpc<any>(sb, "api_funds", { p_workspace: w.id }), rpc<any>(sb, "api_capacity", { p_workspace: w.id }), ownerEmail(sb, w.owner_user_id).catch(() => null)]);
+    return {
+      id: w.id, name: w.name, email, status: w.status, paused_note: w.suspended_note ?? null, paused_at: w.suspended_at ?? null,
+      ...publicFunds(funds), added_28d_usd: usdText(Number(capacity.added_28d_micros)), jobs_running: capacity.running, jobs_waiting: capacity.queued,
+      terms_accepted_at: w.terms_accepted_at ?? null, terms_accepted_version: w.terms_version ?? null, created_at: w.created_at,
+    };
+  };
+  app.get(`${DEV}/admin/accounts`, h(async (req, res) => {
+    await ownerOnly(req);
+    const sb = sbFn();
+    const r = await sb.from("api_workspaces").select("*").order("created_at", { ascending: false }).limit(200);
+    if (r.error) throw r.error;
+    res.json({ accounts: await Promise.all(((r.data ?? []) as any[]).map((w) => account(sb, w))) });
+  }));
+  app.post(`${DEV}/admin/accounts/:id/status`, h(async (req, res) => {
+    const { user } = await ownerOnly(req), sb = sbFn(), w = await anyWorkspace(req.params.id);
+    const status = req.body?.status, note = String(req.body?.note ?? "").trim();
+    if (status !== "active" && status !== "suspended") throw new ApiError(422, "invalid_input", "status must be active or suspended");
+    // the note is what the account's owner reads in the console, so a pause always says why (the API Terms, 13.1)
+    if (status === "suspended" && (note.length < 3 || note.length > 300)) throw new ApiError(422, "invalid_input", "Say why in a few words (3 to 300 characters). The account's owner reads it.");
+    const out = await rpc<any>(sb, "api_set_status", { p_workspace: w.id, p_status: status, p_note: status === "suspended" ? note : null });
+    log(`[api] account ${status === "suspended" ? "paused" : "resumed"} ${JSON.stringify({ workspace: w.id, by: user, stopped: out.stopped })}`);
+    res.json({ account: await account(sb, await anyWorkspace(w.id)), stopped: Number(out.stopped ?? 0) });
+  }));
+  // usd above zero adds a gift (it lasts 12 months like any funds); below zero takes money out, refused when the
+  // balance does not hold it. Each call is one line in the account's ledger, with the note its owner reads.
+  app.post(`${DEV}/admin/accounts/:id/adjust`, h(async (req, res) => {
+    const { user } = await ownerOnly(req), sb = sbFn(), w = await anyWorkspace(req.params.id);
+    const usd = Number(req.body?.usd), note = String(req.body?.note ?? "").trim();
+    if (!Number.isFinite(usd) || usd === 0 || Math.abs(usd) > 5000 || Math.round(usd * 100) !== usd * 100) throw new ApiError(422, "invalid_input", "usd must be a dollar amount to the cent, from -5000 to 5000, and not zero");
+    if (note.length < 3 || note.length > 200) throw new ApiError(422, "invalid_input", "Say what this is for in a few words (3 to 200 characters). The account's owner reads it.");
+    const ref = `manual:${randomUUID()}`;
+    if (usd > 0) await rpc<any>(sb, "api_grant", { p_workspace: w.id, p_micros: usdToMicros(usd), p_reason: "grant", p_ref: ref, p_note: note, p_payment: null, p_expires: null });
+    else await rpc<any>(sb, "api_take_back", { p_workspace: w.id, p_ref: ref, p_total_micros: usdToMicros(-usd), p_note: note, p_strict: true });
+    log(`[api] account balance corrected ${JSON.stringify({ workspace: w.id, by: user, usd })}`);
+    res.status(201).json({ account: await account(sb, w) });
   }));
 }
 
