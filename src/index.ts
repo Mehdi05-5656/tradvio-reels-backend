@@ -2,6 +2,8 @@
 // Runs as a normal always-on Node server (no serverless cold-start concerns).
 import express from "express";
 import { createServer } from "node:http";
+import { openDoors } from "./doors.js";
+import { startDoorWatch } from "./door-watch.js";
 import { readFileSync, writeSync } from "node:fs";
 import { registerRoutes } from "./routes.js";
 import { registerV2Routes } from "./v2-routes.js";
@@ -280,9 +282,9 @@ async function main() {
   app.get("/healthz", (_req, res) => res.status(200).send("ok"));
 
   const port = Number(process.env.PORT || 10000);
-  http.listen(port, "0.0.0.0", () => {
-    console.log(`[server] listening on :${port}`);
-  });
+  const doors = await openDoors(http, port, "0.0.0.0"); // one, or several with STUDIO_DOORS (doors.ts)
+  console.log(`[server] listening on :${port}`);
+  startDoorWatch(http, port, doors.count);
   // A deploy or restart (Render: SIGTERM 60 s after the new server takes traffic, then 30 s to SIGKILL): no more jobs
   // taken, requests in flight finish, every Studio job held goes back to the queue at once, buffers are written
   // (studio-leases.ts). process.on, not once: a repeat signal is ignored inside.
@@ -294,7 +296,7 @@ async function main() {
   watchSuccessor(getSb);
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, () => {
     try { writeSync(1, `[signal] ${signal} received by pid ${process.pid}\n`); } catch { /* stdout gone: carry on */ }
-    void stopGracefully({ signal, sb: getSb, server: http, flush: [flushEvents, flushCosts, flushPosthog], waitMs: 10_000 });
+    void stopGracefully({ signal, sb: getSb, server: doors, flush: [flushEvents, flushCosts, flushPosthog], waitMs: 10_000 });
   });
 }
 

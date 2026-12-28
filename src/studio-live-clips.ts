@@ -261,7 +261,7 @@ export function chatSignals(msgs: ChatMsg[], seconds: number): ChatSignals {
   const s: ChatSignals = { bins, rate: z(), distinct: z(), laugh: z(), hype: z(), shock: z(), same: z(), caps: z(), emote: z(), asks: z(), reactors: z(), len: z(), alike: z(), topShare: z(), sameUsers: z(), perMinute: msgs.length / Math.max(1, seconds / 60) };
   for (let b = 0; b < bins; b++) {
     const w = by[b]; s.rate[b] = w.length; if (!w.length) continue;
-    const users = new Map<string, number>(); const same = new Map<string, Set<string>>(); const reactors = new Set<string>(); let chars = 0;
+    const users = new Map<string, number>(); const same = new Map<string, Set<string>>(), times = new Map<string, number>(); const reactors = new Set<string>(); let chars = 0;
     for (const m of w) {
       const t = m.c.trim(); let reacted = false;
       if (LAUGH.test(t)) { s.laugh[b]++; reacted = true; }
@@ -272,11 +272,11 @@ export function chatSignals(msgs: ChatMsg[], seconds: number): ChatSignals {
       if (ASK.test(t)) reacted = true;
       if (reacted) reactors.add(m.u);
       users.set(m.u, (users.get(m.u) ?? 0) + 1);
-      const k = t.toLowerCase(); if (!same.has(k)) same.set(k, new Set()); same.get(k)!.add(m.u);
+      const k = t.toLowerCase(); if (!same.has(k)) same.set(k, new Set()); same.get(k)!.add(m.u); times.set(k, (times.get(k) ?? 0) + 1);
       chars += Math.min(t.length, 200);
     }
     s.distinct[b] = users.size; s.reactors[b] = reactors.size; s.len[b] = chars / w.length;
-    let top = 0, topUsers = 0; for (const [k, u] of same) { const c = w.filter((m) => m.c.trim().toLowerCase() === k).length; if (c > top) { top = c; topUsers = u.size; } }
+    let top = 0, topUsers = 0; for (const [k, u] of same) { const c = times.get(k)!; if (c > top) { top = c; topUsers = u.size; } }
     s.same[b] = top; s.sameUsers[b] = topUsers; s.alike[b] = top / w.length;
     s.topShare[b] = Math.max(...users.values()) / w.length;
     s.asks[b] = new Set(w.filter((m) => ASK.test(m.c)).map((m) => m.u)).size;
