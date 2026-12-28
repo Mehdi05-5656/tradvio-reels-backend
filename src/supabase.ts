@@ -2,6 +2,7 @@
 // middleware and route handlers can both import the same singleton.
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
 import WebSocket from "ws";
+import { dbFetch } from "./db-body.js";
 
 // Node 20 lacks native WebSocket; supabase-js Realtime requires one at import time.
 // @ts-ignore - polyfilling a global for supabase-js internals
@@ -16,6 +17,7 @@ export function supabase(): SupabaseClient {
     sb = createClient(url, key, {
       auth: { persistSession: false, autoRefreshToken: false },
       realtime: { params: { eventsPerSecond: 0 } },
+      global: { fetch: dbFetch },
     });
   }
   return sb;
