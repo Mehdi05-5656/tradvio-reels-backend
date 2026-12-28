@@ -5,7 +5,7 @@
 import { currentCostRun } from "./studio-costs.js";
 import { recordEvent } from "./studio-events.js";
 
-export type ProblemKind = "framing_fallback" | "stretch_failed" | "clip_replaced" | "clip_set_aside";
+export type ProblemKind = "framing_fallback" | "stretch_failed" | "clip_replaced" | "clip_set_aside" | "video_gone";
 /** Called where it happens; the run is taken from the context (withCostRun). Never throws. */
 export function noteProblem(kind: ProblemKind, detail: string, extra: Record<string, any> = {}) {
   try {

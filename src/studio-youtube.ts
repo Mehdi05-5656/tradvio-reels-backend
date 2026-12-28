@@ -26,7 +26,9 @@ function ownTemp(): string | null { try { const d = mkdtempSync(join(tmpdir(), "
 
 export const YT_DLP_RELEASE = "https://github.com/yt-dlp/yt-dlp/releases/latest/download";
 export type DownloadOpts = { maxBytes: number; maxSeconds: number; timeoutMs?: number; fetch?: typeof fetch; env?: Record<string, string | undefined> };
-export class LinkError extends Error { constructor(public code: "link_blocked" | "link_no_media" | "link_too_large" | "link_too_long" | "link_fetch_failed" | "link_stopped", message: string) { super(message); } }
+export class LinkError extends Error { constructor(public code: "link_blocked" | "link_no_media" | "link_too_large" | "link_too_long" | "link_fetch_failed" | "link_stopped", message: string,
+  /** YouTube says the video itself is gone for everybody (private, removed, members only): no other try can bring it back.
+   *  "Video unavailable" alone is not that: it can be this address or this country. */ public gone = false) { super(message); } }
 
 /** The file name of the standalone build for this machine. */
 export function ytDlpAsset(os = platform(), cpu = arch()): string {
@@ -62,6 +64,7 @@ export function classifyYtDlpError(stderr: string): LinkError {
   if (/sign in to confirm|not a bot|captcha|http error 429|too many requests/.test(s)) return new LinkError("link_blocked", "YouTube refused the download from our servers; upload the file instead");
   if (/file is larger than max-filesize|max-filesize/.test(s)) return new LinkError("link_too_large", "That video is over 512 MB");
   if (/does not pass filter|duration/.test(s) && /filter/.test(s)) return new LinkError("link_too_long", "That video is longer than the limit");
+  if (/private video|this video is private|has been removed|removed by the uploader|account associated with this video has been terminated|members-only/.test(s)) return new LinkError("link_no_media", "That video cannot be fetched (private, removed, live or age-restricted)", true);
   if (/private video|video unavailable|this video is not available|removed|members-only|age-restricted|sign in to confirm your age|premieres in|is live|live event/.test(s)) return new LinkError("link_no_media", "That video cannot be fetched (private, removed, live or age-restricted)");
   if (/unsupported url|is not a valid url|no video formats found/.test(s)) return new LinkError("link_no_media", "No video was found at that link");
   return new LinkError("link_fetch_failed", `The video could not be downloaded: ${stderr.replace(/\s+/g, " ").trim().slice(-200)}`);

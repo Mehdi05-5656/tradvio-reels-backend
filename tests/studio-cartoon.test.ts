@@ -940,3 +940,27 @@ test("a long cast's pictures and poses are signed in one call per bucket (Dec 21
   assert.equal(calls.batch, 2, "pictures and poses: one call each"); assert.equal(calls.one, 0);
   assert.equal(v.cast[0].picture, "https://s/studio-uploads/k/a0.jpg"); assert.equal(v.cast[1].pose, "https://s/studio-outputs/p1.png"); assert.equal(v.cast[0].pose, null);
 });
+
+// Dec 27 2026: four Shorts of one person, three talking characters each, refused every time: three 6 s samples are 18 s of sound.
+test("three voices in one scene: each sample is cut so that together they stay at 12 s; a refusal says which model and why", async () => {
+  const three = [...CAST, { ...CAST[1], id: "m-bo", name: "Bo" }].map(({ id, name, describe, asset_id }, i) => ({ id, name, describe, asset_id, voice: `${U}/v${i}-ref.mp3` }));
+  const go = async (n: number, refuse: string | null) => {
+    const d = db({ studio_shows: [], studio_assets: [picture(FOX), picture(PIP)], studio_jobs: [] }), cast = three.slice(0, n), cuts: number[] = []; let progress: any = {}, failed: any = null, posts = 0;
+    for (const c of cast) d.files.set(`studio-outputs/${c.voice}`, Buffer.from("voice"));
+    const h = { renew: async (p: any) => { progress = { ...progress, ...p }; }, fail: async (code: string, _r: boolean, e: any) => { failed = { code, detail: e.message }; return "failed"; },
+      hf: async (path: string, init: any = {}) => { if (path === "/files/generate-upload-url") return { status: 200, body: { upload_url: "https://put/1", public_url: "https://hf/1.mp3" } };
+        if (init.method === "POST") { posts++; return { status: 200, body: { request_id: "r1" } }; }
+        return { status: 200, body: refuse ? { status: "failed", error: refuse } : { status: "completed", video: { url: "https://cdn/take.mp4" } } }; } };
+    const lines = cast.map((c) => ({ who: c.id, text: "Look at the flower" }));
+    const deps: any = { env: ENV, sleep: async () => undefined, now: () => Date.UTC(2026, 11, 28, 2), small, trimVoice: async (b: Buffer, s: number) => { cuts.push(s); return b; },
+      fetch: async (_u: string, init: any = {}) => (init.method === "PUT" ? new Response("", { status: 200 }) : new Response(Buffer.from("x"), { status: 200 })), write: async (_d: any, input: any) => checkPlan({ ...PLAN, shots: [...PLAN.shots, "They laugh."], lines: [] }, input),
+      run: async (args: string[]) => { await writeFile(args[args.length - 1], Buffer.from("x")); }, probe: async () => ({ seconds: 15.02, audio: true }), frames: async () => [Buffer.from("f1")], check: async () => ({ ok: true, why: null, note: "" }), heard: async () => "Look at the flower. ".repeat(3), revoice: async () => null };
+    const shorts = { format: "animated_story", idea: "They find a flower", seconds: 15, speed: "standard", character: null, talk: "own", lines, references: [{ asset_id: FOX, shows: "a" }, { asset_id: PIP, shows: "b" }], cast };
+    const r = await runShortsJob(d.sb, deps, { id: "j9", user_id: U, lease_token: "t9", credits_reserved: 97, options: { endpoint: SHORTS_ENDPOINT, shorts }, progress: {} }, h as any);
+    return { r, cuts, progress, failed, posts };
+  };
+  const ok = await go(3, null); assert.equal(ok.r, "done"); assert.deepEqual(ok.cuts, [4, 4, 4]);
+  assert.deepEqual((await go(2, null)).cuts, [], "two voices are sent exactly as before");
+  const no = await go(3, "The total duration of your reference audio files exceeds this model's limit."); assert.equal(no.failed.code, "recast_failed");
+  assert.match(no.failed.detail, /^Wan 3\.0 refused 3 takes: The total duration/); assert.match(no.progress.why, /sound sent to Wan 3\.0 was longer/);
+});

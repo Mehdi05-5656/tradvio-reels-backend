@@ -183,6 +183,9 @@ test("a failed render refunds through studio_fail and a provider refusal is name
   assert.equal(out, "failed");
   const f = rpc.find((r) => r.name === "studio_fail");
   assert.equal(f.args.p_reason, "recast_failed"); assert.equal(f.args.p_retry, false);
+  // the owner's row carries the model and the engine's own words; the person's page a sentence about what to do
+  assert.match(f.args.p_detail, /: model error$/); const why = rpc.filter((r) => r.name === "studio_renew").at(-1).args.p_progress.why;
+  assert.match(why, /could not make this one/); assert.doesNotMatch(why, /higgsfield|model error/i);
 });
 
 test("instrument loop: 4 at once every 15 s unless STUDIO_INSTRUMENT_PARALLEL raises it (then every 5 s), capped at 16", async () => {

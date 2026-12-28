@@ -135,7 +135,7 @@ export const TOOLS = [
               source: { type: ["string", "null"], description: "Video (or picture) asset id, or \"$N\". For a trend: null for a catalog trend (trend_id), or the video asset of a trend the person brought (a fetched link or an upload). Null for character and text-only instruments." },
               options: {
                 type: "object", additionalProperties: true,
-                description: "blueprint: {copies}. recast/swap: {model: light|full, character: preset id, or character_asset_id: library image id or \"$N\" of a character step; swap also takes prompt}. For several people, each with their own character, give cast instead: [{character or character_asset_id, label}] in left-to-right order, labels from choose_people. restyle: {style_name or style_id, prompt?}. trend: {trend_id (catalog) or a video source, trend_name?, model, character or character_asset_id, or cast as above}. character: {mode: human|animal, prompt}. instrument: {endpoint, params: {...}, inputs: {media_field: asset id or [ids] or \"$N\"}}. clips: {url: a YouTube link, or source = a library video of 2 minutes to 3 hours; format?: vertical|original; length?: short|standard|long|minute (minute = 61-70 s, never under a minute, for TikTok Creator Rewards); count?: how many clips, 1 to 50 (charged only for the clips made); language?: original (default, the video's own voice track) or an ISO code for one of YouTube's dubbed tracks; captions?: {style: {id: a caption style id}} to burn animated captions into every clip (+3 credits a clip)}; a clips step makes a whole collection of clips, so no later step can use it as \"$N\": the person picks clips afterwards. captions: {sources: [library video ids] (clips too; from search_library), style?: one of bold_pop|pill|one_word|karaoke|neon|comic|bubble|boxed|minimal|subtitle|typewriter|luxe|marker|headline (default bold_pop), keywords?: true}; source is null; captions take library videos only, never \"$N\". story: a finished narrated vertical film made from words alone, no footage needed; source is null; {style: \"blocky\" (Block Town: toy-brick people act it out in a town; takes the person's own script word for word as script, 12 to 400 words, or a topic), \"explainer\" (no character: the thing itself is the star, a cut-open 3D scene, from a topic), or \"character\" (the house 3D \"If you...\" story with a narrator, from a topic); script?: their exact words (blocky only); topic: what it is about, one sentence; seconds: blocky 30|45|60|90|120, explainer 30|50, character 30|45|65|90}.",
+                description: "blueprint: {copies}. recast/swap: {model: light|full, character: preset id, or character_asset_id: library image id or \"$N\" of a character step; swap also takes prompt}. For several people, each with their own character, give cast instead: [{character or character_asset_id, label}] in left-to-right order, labels from choose_people. restyle: {style_name or style_id, prompt?}. trend: {trend_id (catalog) or a video source, trend_name?, model, character or character_asset_id, or cast as above}. character: {mode: human|animal, prompt}. instrument: {endpoint, params: {...}, inputs: {media_field: asset id or [ids] or \"$N\"}, trim?: true (only the first part of a video the model says is too long; ask the person first)}. clips: {url: a YouTube link, or source = a library video of 2 minutes to 3 hours; format?: vertical|original; length?: short|standard|long|minute (minute = 61-70 s, never under a minute, for TikTok Creator Rewards); count?: how many clips, 1 to 50 (charged only for the clips made); language?: original (default, the video's own voice track) or an ISO code for one of YouTube's dubbed tracks; captions?: {style: {id: a caption style id}} to burn animated captions into every clip (+3 credits a clip)}; a clips step makes a whole collection of clips, so no later step can use it as \"$N\": the person picks clips afterwards. captions: {sources: [library video ids] (clips too; from search_library), style?: one of bold_pop|pill|one_word|karaoke|neon|comic|bubble|boxed|minimal|subtitle|typewriter|luxe|marker|headline (default bold_pop), keywords?: true}; source is null; captions take library videos only, never \"$N\". story: a finished narrated vertical film made from words alone, no footage needed; source is null; {style: \"blocky\" (Block Town: toy-brick people act it out in a town; takes the person's own script word for word as script, 12 to 400 words, or a topic), \"explainer\" (no character: the thing itself is the star, a cut-open 3D scene, from a topic), or \"character\" (the house 3D \"If you...\" story with a narrator, from a topic); script?: their exact words (blocky only); topic: what it is about, one sentence; seconds: blocky 30|45|60|90|120, explainer 30|50, character 30|45|65|90}.",
               },
             },
             required: ["tool", "label", "options"],
@@ -519,7 +519,7 @@ export async function pricePlan(ctx: Ctx, raw: any): Promise<Plan> {
       }
       o.inputs = resolved;
       if (!hasRef) {
-        const q = await quoteInstrument({ env: ctx.env, fetch: ctx.deps.fetch }, PLANS, { endpoint: inst.id, params: o.params ?? {}, inputs: resolved }, async (ids) => {
+        const q = await quoteInstrument({ env: ctx.env, fetch: ctx.deps.fetch }, PLANS, { endpoint: inst.id, params: o.params ?? {}, inputs: resolved, trim: o.trim === true }, async (ids) => {
           const map = new Map<string, { url: string; kind: string; seconds: number | null }>();
           for (const id of ids) { const a = ctx.assets.get(id.toLowerCase()); if (!a) continue; const s = await ctx.sb.storage.from("studio-uploads").createSignedUrl(a.object_key, 600); if (s.data) map.set(id, { url: s.data.signedUrl, kind: a.kind, seconds: Number(a.probe?.duration) > 0 ? Number(a.probe.duration) : null }); }
           return map;
@@ -1092,7 +1092,9 @@ export async function promoteOutput(sb: SupabaseClient, deps: AssistantDeps, u: 
 }
 
 /** Why a step stopped, in words a person reads (the code stays on the job for the operator console). */
-export function failureWords(code: string | null | undefined): string {
+export function failureWords(code: string | null | undefined, why?: unknown): string {
+  // the reason kept with the job when the model gave one (instrument-check.ts)
+  if (typeof why === "string" && why.trim()) return why.trim().slice(0, 400);
   switch (code) {
     case "light_refused": return "the renderer turned this clip down after trying it more than once.";
     case "target_not_found": return "the person picked could not be found in any shot of the video, so nothing was changed and every credit went back.";
@@ -1136,7 +1138,7 @@ export async function advanceRun(sb: SupabaseClient, deps: AssistantDeps, convo:
         st.status = "done";
       } else if ((j.status === "failed" || j.status === "canceled") && st.status !== j.status) {
         st.status = j.status; st.error_code = j.error_code ?? null;
-        finish(j.status === "failed" ? "failed" : "canceled", j.status === "failed" ? `Step ${st.index} (${plan.steps[st.index - 1].label}) did not finish: ${failureWords(j.error_code)} Its credits were refunded${plan.steps.length > 1 ? " and the later steps did not run" : ""}. Say "try again" to run it once more.` : `Step ${st.index} was canceled, so the later steps did not run.`);
+        finish(j.status === "failed" ? "failed" : "canceled", j.status === "failed" ? `Step ${st.index} (${plan.steps[st.index - 1].label}) did not finish: ${failureWords(j.error_code, j.progress?.why)} Its credits were refunded${plan.steps.length > 1 ? " and the later steps did not run" : ""}. Say "try again" to run it once more.` : `Step ${st.index} was canceled, so the later steps did not run.`);
         break;
       } else if (j.status === "running" || j.status === "queued") st.status = j.status;
     }
@@ -1156,7 +1158,7 @@ export async function advanceRun(sb: SupabaseClient, deps: AssistantDeps, convo:
         if (ps.tool === "instrument" && o.inputs) o.inputs = Object.fromEntries(Object.entries(o.inputs).map(([k, v]) => [k, Array.isArray(v) ? v.map(resolve) : resolve(v)]));
         let credits = ps.credits, options: Record<string, any> = o;
         if (ps.tool === "instrument") {
-          const q = await quoteInstrument({ env, fetch: deps.fetch }, PLANS, { endpoint: o.endpoint, params: o.params ?? {}, inputs: o.inputs ?? {} }, async (ids2) => {
+          const q = await quoteInstrument({ env, fetch: deps.fetch }, PLANS, { endpoint: o.endpoint, params: o.params ?? {}, inputs: o.inputs ?? {}, trim: !!o.trim }, async (ids2) => {
             const r = await sb.from("studio_assets").select("id,kind,object_key,probe,status").eq("user_id", convo.user_id).in("id", ids2);
             const map = new Map<string, { url: string; kind: string; seconds: number | null }>();
             for (const a of (r.data ?? []) as any[]) { if (a.status !== "ready") continue; const s = await sb.storage.from("studio-uploads").createSignedUrl(a.object_key, 600); if (s.data) map.set(a.id, { url: s.data.signedUrl, kind: a.kind, seconds: Number(a.probe?.duration) > 0 ? Number(a.probe.duration) : null }); }
