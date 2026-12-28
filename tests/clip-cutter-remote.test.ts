@@ -149,8 +149,8 @@ function runSb() {
 const WORDS = Array.from({ length: 900 }, (_, k) => ({ text: k % 9 === 8 ? `w${k}.` : `w${k}`, start: k * 2, end: k * 2 + 1.5, speaker: "s1" }));
 const N = 8;
 const choose = async () => Array.from({ length: 13 }, (_, k) => ({ start_line: 4 + k * 7, end_line: 5 + k * 7, title: `T${k}`, hook: "h", why: "w", score: 95 - k, tags: [] }));
-async function go(o: { env?: any; far?: any; here?: any; stretch?: any; line?: number; spent?: number } = {}) {
-  resetRemote(); if (o.line) await readLine(lineSb(o.line), true, ON); if (o.spent) noteFarSpend(o.spent, { ...ON, ...o.env });
+async function go(o: { env?: any; far?: any; here?: any; stretch?: any; line?: number; spent?: number; keep?: boolean; id?: string; hereMs?: number; farMs?: number } = {}) {
+  if (!o.keep) resetRemote(); if (o.line) await readLine(lineSb(o.line), true, ON); if (o.spent) noteFarSpend(o.spent, { ...ON, ...o.env });
   const { sb, calls } = runSb(), log: string[] = [], st = { far: 0, farMax: 0, here: 0, hereMax: 0, farRanks: [] as number[], hereRanks: [] as number[], whole: 0 };
   const ok = (m: any) => ({ asset_id: `clip${m.rank}`, bytes: 1, seconds: m.end - m.start });
   const deps: any = { env: { ELEVENLABS_API_KEY: "x", ANTHROPIC_API_KEY: "x", STUDIO_CLIPS_LEAN: "on", STUDIO_CUT_SLOTS: "2", STUDIO_CLIPS_STRETCH_RETRY_MS: "1", ...ON, ...o.env }, plans: [], log: (l: string) => log.push(l),
@@ -159,9 +159,9 @@ async function go(o: { env?: any; far?: any; here?: any; stretch?: any; line?: n
     stretch: o.stretch ?? (async (_u: string, a: number, _b: number, t: string) => { await writeFile(`${t}.webm`, "vp9"); return { file: `${t}.webm`, t0: a }; }),
     download: async (_u: string, t: string) => { st.whole++; await writeFile(t, "mp4"); },
     extractAudio: async (_s: any, t: string) => writeFile(t, "mp3"), loudness: async () => [], words: async () => ({ words: WORDS, events: [] }), choose,
-    cut: async (c: any, m: any) => { st.here++; st.hereMax = Math.max(st.hereMax, st.here); st.hereRanks.push(m.rank); await new Promise((x) => setTimeout(x, 8)); st.here--; return o.here ? o.here(c, m) : ok(m); },
-    cutFar: async (c: any, m: any) => { st.far++; st.farMax = Math.max(st.farMax, st.far); st.farRanks.push(m.rank); await new Promise((x) => setTimeout(x, 5 + Math.random() * 25)); st.far--; if (o.far) await o.far(c, m); return ok(m); } };
-  const out = await runClipsJob(sb, deps, { id: "job1", user_id: U, lease_token: "tok", asset_id: null, credits_reserved: 400, progress: {}, attempts: 1, options: { collection_id: "c", length: "standard", format: "vertical", price: { analysis: 100, per_clip: 14, lite: 12 }, count: N, platform: "youtube", url: "https://www.youtube.com/watch?v=L_Guz73e6fw", seconds: 1800 } } as any);
+    cut: async (c: any, m: any) => { st.here++; st.hereMax = Math.max(st.hereMax, st.here); st.hereRanks.push(m.rank); await new Promise((x) => setTimeout(x, o.hereMs ?? 8)); st.here--; return o.here ? o.here(c, m) : ok(m); },
+    cutFar: async (c: any, m: any) => { st.far++; st.farMax = Math.max(st.farMax, st.far); st.farRanks.push(m.rank); await new Promise((x) => setTimeout(x, o.farMs ?? 5 + Math.random() * 25)); st.far--; if (o.far) await o.far(c, m); return ok(m); } };
+  const out = await runClipsJob(sb, deps, { id: o.id ?? "job1", user_id: U, lease_token: "tok", asset_id: null, credits_reserved: 400, progress: {}, attempts: 1, options: { collection_id: "c", length: "standard", format: "vertical", price: { analysis: 100, per_clip: 14, lite: 12 }, count: N, platform: "youtube", url: "https://www.youtube.com/watch?v=L_Guz73e6fw", seconds: 1800 } } as any);
   const charged = calls.find((c) => c.fn === "studio_complete")?.args.p_credits_charged;
   const saves = calls.filter((c) => c.fn === "studio_renew").map((c) => c.args.p_progress), made = (saves.at(-1)?.made ?? []).map((x: any) => x.rank);
   return { out, st, log, charged, saves, made };
@@ -285,4 +285,42 @@ test("the midnight email: the day that ended, only the extra machines, once acro
     assert.equal(logs.filter((l) => /^\[alert\] Extra cutting machines/.test(l)).length, had ? 0 : 1, logs.join("|"));
   }
   assert.equal(startFarWatch(() => sb, { env: {} }), null, "nothing runs when it is not set up");
+});
+
+// ---- everyone, at the smaller limit (owner, Dec 26 2026): 2 clips of a run at once, 5 on the machines in all ------------
+const SMALL = { STUDIO_REMOTE_CUT: "on", STUDIO_REMOTE_CUT_MODE: "", STUDIO_REMOTE_CUT_PER_RUN: "2", STUDIO_REMOTE_CUT_SLOTS: "5", STUDIO_CUT_SLOTS: "4" };
+/** Nine runs, five places, as the Clips loop gives them out; one clip takes 60 ms here and 85 on a machine (as measured:
+ *  about 45 s and 64 s). Everything on that clock, 750 times real: a run's look for a line (2 s) and the loop's reading of
+ *  it (10 s) too, or a 2 s pause would weigh as much as 30 clips. */
+const realTimeout = globalThis.setTimeout;
+async function crowd(o: { env?: any; far?: any } = {}) {
+  resetRemote(); resetCutGate(); const env = { ...ON, ...SMALL, ...o.env }, ends: number[] = [], runs: any[] = []; let next = 0, on = 0, onMax = 0; const t0 = Date.now();
+  (globalThis as any).setTimeout = (f: any, ms?: number, ...a: any[]) => realTimeout(f, ms === 2_000 ? 3 : ms, ...a);
+  const reader = setInterval(() => void readLine(lineSb(Math.max(0, 9 - next)), next < 9, env), 13);
+  const seat = async () => { while (next < 9) { const k = next++; await readLine(lineSb(9 - next), next < 9, env);
+    const r = await go({ keep: true, id: `job${k}`, env, hereMs: 60, farMs: 85, far: async (c: any, m: any) => { on++; onMax = Math.max(onMax, on); try { await new Promise((x) => setTimeout(x, 1)); await o.far?.(c, m); } finally { on--; } } });
+    ends.push(Date.now() - t0); runs.push(r); } };
+  try { await Promise.all(Array.from({ length: 5 }, seat)); } finally { clearInterval(reader); globalThis.setTimeout = realTimeout; }
+  return { runs, ends, onMax, busy: cutGate(env).busy, far: runs.reduce((a, r) => a + r.st.farRanks.length, 0) };
+}
+const whole = (c: any) => { for (const r of c.runs) { assert.equal(r.out, "done"); assert.equal(r.made.length, N); assert.equal(new Set(r.made).size, N); assert.equal(r.charged, FULL); } assert.equal(c.busy, 0, "every place given back"); };
+test("a crowd at the smaller limit: nine runs all come out whole and at the same price, sooner than on this server alone", async () => {
+  const off = await crowd({ env: { STUDIO_REMOTE_CUT: "off" } }), on = await crowd();
+  whole(off); whole(on); assert.equal(off.far, 0); assert.ok(on.far > 0); assert.equal(on.runs.length, 9);
+  for (const r of on.runs) assert.ok(r.st.farMax <= 2, `${r.st.farMax} of one run at once`);
+  const avg = (x: number[]) => x.reduce((a, b) => a + b, 0) / x.length;
+  console.log(`# crowd: average end ${Math.round(avg(off.ends))} -> ${Math.round(avg(on.ends))}, last ${Math.max(...off.ends)} -> ${Math.max(...on.ends)}, machines cut ${on.far} of ${9 * N}`);
+  assert.ok(avg(on.ends) < avg(off.ends) * 0.9, `${avg(on.ends)} vs ${avg(off.ends)}`);
+});
+test("a crowd with every machine failing, or one in three: nobody loses a clip or pays more", async () => {
+  whole(await crowd({ far: () => { throw new RemoteCutError("down"); } }));
+  let k = 0; whole(await crowd({ far: () => { if (++k % 3 === 0) throw new Error("machine lost"); } }));
+});
+test("a restart in the middle of a crowd: every run goes back uncharged with its clips kept, none cut twice, no place held", async () => {
+  resetLeases(); const t = setTimeout(markSuperseded, 220);
+  try { const c = await crowd();
+    assert.ok(c.runs.some((r) => r.out === "handed over")); assert.equal(c.busy, 0);
+    for (const r of c.runs) { if (r.out === "handed over") assert.equal(r.charged, undefined); else assert.equal(r.charged, FULL);
+      const cut = [...r.st.farRanks, ...r.st.hereRanks]; assert.equal(new Set(cut).size, cut.length); assert.equal(new Set(r.made).size, r.made.length); assert.ok(cut.length - r.made.length <= 0, "every clip cut is kept"); }
+  } finally { clearTimeout(t); resetLeases(); }
 });

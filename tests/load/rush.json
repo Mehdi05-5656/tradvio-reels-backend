@@ -1,0 +1,234 @@
+[
+{
+"url": "https://www.youtube.com/watch?v=FGCP2F_7rQk",
+"seconds": 5418,
+"clips": 10,
+"at": 0,
+"captions": true
+},
+{
+"url": "https://www.youtube.com/watch?v=LE8iaF8neSk",
+"seconds": 2285,
+"clips": 3,
+"at": 0,
+"captions": false
+},
+{
+"url": "https://www.youtube.com/watch?v=lHai_qaI3HI",
+"seconds": 2041,
+"clips": 20,
+"at": 0,
+"captions": true
+},
+{
+"url": "https://www.youtube.com/watch?v=9WJ-GGD212s",
+"seconds": 4675,
+"clips": 3,
+"at": 0,
+"captions": false
+},
+{
+"url": "https://www.youtube.com/watch?v=AJVv_mtm-98",
+"seconds": 1456,
+"clips": 10,
+"at": 0,
+"captions": true
+},
+{
+"url": "https://www.youtube.com/watch?v=S8l1jGHt_PI",
+"seconds": 3958,
+"clips": 10,
+"quality": "1080",
+"at": 0,
+"captions": false
+},
+{
+"url": "https://www.youtube.com/watch?v=vlJgNKa8qUM",
+"seconds": 492,
+"clips": 4,
+"at": 0,
+"captions": true
+},
+{
+"url": "https://www.youtube.com/watch?v=KGVpKPNUdzA",
+"seconds": 1329,
+"clips": 13,
+"at": 0,
+"captions": true
+},
+{
+"url": "https://www.youtube.com/watch?v=YG5w939A9yQ",
+"seconds": 2701,
+"clips": 10,
+"at": 90,
+"captions": false
+},
+{
+"url": "https://www.youtube.com/watch?v=cgPAAt9Nd7o",
+"seconds": 2370,
+"clips": 5,
+"at": 180,
+"captions": true
+},
+{
+"url": "https://www.youtube.com/watch?v=G4IdW8daReE",
+"seconds": 4350,
+"clips": 4,
+"at": 270,
+"captions": false
+},
+{
+"url": "https://www.youtube.com/watch?v=xhezv3bW604",
+"seconds": 903,
+"clips": 9,
+"at": 360,
+"captions": true
+},
+{
+"url": "https://www.youtube.com/watch?v=onpX6zk1ksc",
+"seconds": 1919,
+"clips": 10,
+"at": 450,
+"captions": false
+},
+{
+"url": "https://www.youtube.com/watch?v=j37wo9w2gUw",
+"seconds": 5703,
+"clips": 5,
+"at": 540,
+"captions": true
+},
+{
+"url": "https://www.youtube.com/watch?v=QMfw8OqroDs",
+"seconds": 1684,
+"clips": 16,
+"at": 630,
+"captions": true
+},
+{
+"url": "https://www.youtube.com/watch?v=m8ZmF1P4Z58",
+"seconds": 3620,
+"clips": 10,
+"at": 720,
+"captions": false
+},
+{
+"url": "https://www.youtube.com/watch?v=kb3fTSKF96Q",
+"seconds": 1132,
+"clips": 8,
+"at": 810,
+"captions": true
+},
+{
+"url": "https://www.youtube.com/watch?v=pSbcJV_o_ko",
+"seconds": 2511,
+"clips": 5,
+"quality": "1080",
+"at": 900,
+"captions": false
+},
+{
+"url": "https://www.youtube.com/watch?v=oaK-LTlADEY",
+"seconds": 2234,
+"clips": 11,
+"at": 990,
+"captions": true
+},
+{
+"url": "https://www.youtube.com/watch?v=KlkT1miAlO8",
+"seconds": 1819,
+"clips": 18,
+"at": 1080,
+"captions": true
+},
+{
+"url": "https://www.youtube.com/watch?v=25VHzDgoNSA",
+"seconds": 1194,
+"clips": 6,
+"at": 1170,
+"captions": false
+},
+{
+"url": "https://www.youtube.com/watch?v=XrpADTRwRS8",
+"seconds": 2976,
+"clips": 15,
+"at": 1260,
+"captions": true
+},
+{
+"url": "https://www.youtube.com/watch?v=9zJL0l99ejQ",
+"seconds": 5097,
+"clips": 10,
+"at": 1350,
+"captions": false
+},
+{
+"url": "https://www.youtube.com/watch?v=L8HdlknRkA4",
+"seconds": 1555,
+"clips": 10,
+"at": 1440,
+"captions": true
+},
+{
+"url": "https://www.youtube.com/watch?v=GZvL1QqEGeE",
+"seconds": 721,
+"clips": 5,
+"at": 1530,
+"captions": false
+},
+{
+"url": "https://www.youtube.com/watch?v=vvzj7-4AxBE",
+"seconds": 2080,
+"clips": 10,
+"at": 1620,
+"captions": true
+},
+{
+"url": "https://www.youtube.com/watch?v=uoj1ezJRUvA",
+"seconds": 7208,
+"clips": 10,
+"at": 1710,
+"captions": true
+},
+{
+"url": "https://www.youtube.com/watch?v=s10fMPJbD3U",
+"seconds": 3315,
+"clips": 10,
+"at": 1800,
+"captions": false
+},
+{
+"url": "https://www.twitch.tv/videos/2961366086",
+"seconds": 17039,
+"clips": 10,
+"at": 0,
+"stream": {
+"platform": "twitch",
+"vod_id": "2961366086",
+"login": "shroud",
+"channel_id": "37402112",
+"framing": "auto",
+"permission": "unknown",
+"strictness": "best",
+"started_at": "2026-12-17T20:00:00Z"
+},
+"captions": true
+},
+{
+"url": "https://www.twitch.tv/videos/2960517530",
+"seconds": 18323,
+"clips": 10,
+"at": 900,
+"stream": {
+"platform": "twitch",
+"vod_id": "2960517530",
+"login": "shroud",
+"channel_id": "37402112",
+"framing": "auto",
+"permission": "unknown",
+"strictness": "best",
+"started_at": "2026-12-17T20:00:00Z"
+},
+"captions": false
+}
+]
