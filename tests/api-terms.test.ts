@@ -165,19 +165,20 @@ async function serve(t: any, env: Record<string, string>) {
   app.use(express.json());
   app.use("/api", (req: any, _res, next) => { const u = req.header("x-test-user"); req.auth = u ? { user_id: u, email: USERS[u]?.email } : null; next(); });
   const logs: string[] = [];
-  const stripe = { checkout: { sessions: { create: async () => ({ id: "cs_t", url: "https://checkout.test/cs_t" }) } } };
+  const sent: any[] = [];
+  const stripe = { checkout: { sessions: { create: async (p: any) => { sent.push(p); return { id: "cs_t", url: "https://checkout.test/cs_t" }; } } } };
   registerApi(app, () => x.sb, { env, ownerEmail: async (_sb, id) => USERS[id]?.email ?? null, log: (l) => logs.push(l), stripe });
   const server = createServer(app);
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   t.after(() => new Promise((r) => server.close(() => r(null))));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const call = async (method: string, path: string, o: { key?: string; as?: string; body?: unknown } = {}) => {
-    const r = await fetch(base + path, { method, headers: { ...(o.body !== undefined ? { "content-type": "application/json" } : {}), ...(o.key ? { authorization: `Bearer ${o.key}` } : {}), ...(o.as ? { "x-test-user": o.as } : {}) }, body: o.body !== undefined ? JSON.stringify(o.body) : undefined });
+  const call = async (method: string, path: string, o: { key?: string; as?: string; body?: unknown; origin?: string } = {}) => {
+    const r = await fetch(base + path, { method, headers: { ...(o.body !== undefined ? { "content-type": "application/json" } : {}), ...(o.key ? { authorization: `Bearer ${o.key}` } : {}), ...(o.as ? { "x-test-user": o.as } : {}), ...(o.origin ? { origin: o.origin } : {}) }, body: o.body !== undefined ? JSON.stringify(o.body) : undefined });
     return { status: r.status, json: (await r.json().catch(() => null)) as any };
   };
   const D = "/api/studio/dev";
   const wsOf = async (user: string) => (await call("GET", `${D}/workspace`, { as: user })).json;
-  return { ...x, call, logs, D, wsOf };
+  return { ...x, call, logs, D, wsOf, sent };
 }
 
 test("while the terms are a draft nobody is asked to agree, and agreeing records nothing", async (t) => {
@@ -262,4 +263,14 @@ test("only Clone8 sees every account, pauses one with a reason, and corrects a b
   assert.deepEqual([back.json.account.status, back.json.account.paused_note], ["active", null]);
   assert.equal((await s.call("GET", "/v1/me", { key: key.secret })).status, 200);
   assert.equal((await s.call("POST", `${s.D}/admin/accounts/not-an-id/status`, { as: OWNER, body: { status: "active" } })).status, 404);
+});
+
+test("a top-up started from dev.clone8.io comes back to dev.clone8.io; from anywhere else, to the app", async (t) => {
+  const s = await serve(t, { ...OPEN, DASHBOARD_URL: "https://app.clone8.io" });
+  await s.wsOf(ANN);
+  const back = async (origin?: string) => { await s.call("POST", `${s.D}/topup`, { as: ANN, body: { usd: 25 }, origin }); const p = s.sent[s.sent.length - 1]; return [p.success_url, p.cancel_url]; };
+  assert.deepEqual(await back("https://dev.clone8.io"), ["https://dev.clone8.io/?api_topup=success#api/billing", "https://dev.clone8.io/?api_topup=canceled#api/billing"]);
+  assert.deepEqual(await back("https://app.clone8.io"), ["https://app.clone8.io/?api_topup=success#api/billing", "https://app.clone8.io/?api_topup=canceled#api/billing"]);
+  assert.deepEqual(await back("https://evil.example"), ["https://app.clone8.io/?api_topup=success#api/billing", "https://app.clone8.io/?api_topup=canceled#api/billing"], "never to an address that is not ours");
+  assert.deepEqual((await back())[0], "https://app.clone8.io/?api_topup=success#api/billing", "no origin sent: the app");
 });

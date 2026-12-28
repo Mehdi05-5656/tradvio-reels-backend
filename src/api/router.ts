@@ -30,7 +30,7 @@ import { presentJob, registerAdapter } from "./bridge.js";
 import { studioCaller } from "./internal.js";
 import { PRODUCT_VIDEO, productVideoAdapter, registerProductApi, productOptions, type ProductKit } from "./products.js";
 import { usdPerCredit as usdPerCreditFrom } from "./pricing.js";
-import { startTopUp, topUpUsd, type StripeCheckout } from "./billing.js";
+import { startTopUp, topUpReturn, topUpUsd, type StripeCheckout } from "./billing.js";
 
 type Env = Record<string, string | undefined>;
 export const apiEnabled = (env: Env = process.env) => env.STUDIO_API_ENABLED === "true";
@@ -501,7 +501,7 @@ export function registerApi(app: Express, sbFn: () => SupabaseClient, deps: ApiD
     if (!st) throw new ApiError(503, "billing_unavailable", "Card top-ups are not switched on yet.");
     const cust = await sb.from("studio_customers").select("stripe_customer_id").eq("user_id", user).maybeSingle();
     const email = typeof (req.auth as any)?.email === "string" ? (req.auth as any).email : null;
-    const session = await startTopUp(st, { workspace: w.id, user, usd, customer: cust.error ? null : cust.data?.stripe_customer_id ?? null, email, returnUrl: `${(env.DASHBOARD_URL || "https://app.clone8.io").replace(/\/+$/, "")}/` });
+    const session = await startTopUp(st, { workspace: w.id, user, usd, customer: cust.error ? null : cust.data?.stripe_customer_id ?? null, email, returnUrl: topUpReturn(req.header("origin"), env) });
     log(`[api] top-up checkout ${JSON.stringify({ workspace: w.id, usd, session: session.id })}`);
     res.json({ url: session.url, usd });
   }));

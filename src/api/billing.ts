@@ -20,6 +20,21 @@ export type StripeCheckout = { checkout: { sessions: { create: (p: any) => Promi
 /** A whole-dollar amount a top-up may be, or null. */
 export const topUpUsd = (v: unknown): number | null => { const n = Number(v); return Number.isInteger(n) && n >= TOPUP_MIN_USD && n <= TOPUP_MAX_USD ? n : null; };
 
+/** Where Stripe sends the person back after the card page: the address they paid from, when it is one of Clone8's own
+ *  (clone8.io or a name under it, over https), otherwise the app. The console lives at two addresses (app.clone8.io
+ *  #api and dev.clone8.io) and a sign-in belongs to one address, so someone who paid from dev.clone8.io and was sent
+ *  back to app.clone8.io could land signed out, looking at no balance (found Dec 27 2026, before either was live).
+ *  `origin` is the browser's Origin header: never trusted beyond this check, and never anything but an origin. */
+export function topUpReturn(origin: string | undefined | null, env: Record<string, string | undefined> = process.env): string {
+  const app = `${(env.DASHBOARD_URL || "https://app.clone8.io").replace(/\/+$/, "")}/`;
+  if (!origin) return app;
+  let u: URL;
+  try { u = new URL(origin); } catch { return app; }
+  if (u.protocol !== "https:" || u.username || u.password || u.port || u.pathname !== "/" || u.search || u.hash) return app;
+  const host = u.hostname.toLowerCase();
+  return host === "clone8.io" || host.endsWith(".clone8.io") ? `https://${host}/` : app;
+}
+
 /** The Checkout session for one top-up. The card is kept on the Stripe customer so a later automatic top-up can use it. */
 export async function startTopUp(stripe: StripeCheckout, o: { workspace: string; user: string; usd: number; customer?: string | null; email?: string | null; returnUrl: string }): Promise<{ id: string; url: string | null }> {
   if (topUpUsd(o.usd) === null) throw new Error("invalid_amount");

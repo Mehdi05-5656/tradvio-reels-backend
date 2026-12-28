@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { apiDb, ANN, OWNER } from "./helpers/api-db.js";
-import { applyApiTopUp, startTopUp, topUpUsd } from "../src/api/billing.js";
+import { applyApiTopUp, startTopUp, topUpReturn, topUpUsd } from "../src/api/billing.js";
 
 const USD = 1_000_000;
 async function world(t: any) {
@@ -30,6 +30,21 @@ test("the checkout is for the dollars asked, names the workspace, and keeps the 
   await startTopUp(stripe, { workspace: "w1", user: ANN, usd: 5, email: "a@synthetic.invalid", returnUrl: "x" });
   assert.deepEqual([sent.customer, sent.customer_email, sent.customer_creation], [undefined, "a@synthetic.invalid", "always"]);
   await assert.rejects(startTopUp(stripe, { workspace: "w1", user: ANN, usd: 3, returnUrl: "x" }), /invalid_amount/);
+});
+
+test("after the card page, a person goes back to the Clone8 address they paid from, and nowhere else", () => {
+  const env = { DASHBOARD_URL: "https://app.clone8.io" };
+  // the console lives at two addresses; each gets its own people back
+  assert.equal(topUpReturn("https://dev.clone8.io", env), "https://dev.clone8.io/");
+  assert.equal(topUpReturn("https://app.clone8.io", env), "https://app.clone8.io/");
+  assert.equal(topUpReturn("https://DEV.Clone8.io", env), "https://dev.clone8.io/");
+  // anything that is not Clone8's own address over https goes to the app
+  for (const o of [undefined, null, "", "not a url", "http://dev.clone8.io", "https://clone8.io.evil.example", "https://evilclone8.io", "https://dev.clone8.io.evil.example",
+    "https://someone.vercel.app", "http://localhost:5173", "https://user:pw@dev.clone8.io", "https://dev.clone8.io:8443", "https://dev.clone8.io/path", "https://dev.clone8.io/?next=https://evil.example", "javascript:alert(1)"])
+    assert.equal(topUpReturn(o as any, env), "https://app.clone8.io/", String(o));
+  // the app's own address comes from the server's setting, tidied
+  assert.equal(topUpReturn(undefined, { DASHBOARD_URL: "https://app.clone8.io///" }), "https://app.clone8.io/");
+  assert.equal(topUpReturn(undefined, {}), "https://app.clone8.io/");
 });
 
 test("a paid top-up adds its dollars once; anything else adds nothing", async (t) => {
