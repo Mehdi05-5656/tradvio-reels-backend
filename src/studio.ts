@@ -1505,7 +1505,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
     const asset = await loadAsset(sb, u, body?.asset_id);
     if (String(body?.tool ?? "") === "clips" && !asset && isStreamLink(body?.options?.url)) return quoteStreamClips({ env, log, userId: u }, PLANS, body?.options, { owner: o.owner }); // Live Clips
     if (String(body?.tool ?? "") === "clips") {
-      const q = await quoteClips({ env, log, userId: u }, PLANS, asset, body?.options);
+      const q = await quoteClips({ env, log, userId: u, admin: !!o.owner }, PLANS, asset, body?.options);
       // AI hooks chosen with the run (studio-clip-hook-run.ts): carried on the quote, the run's own price unchanged
       if (body?.options?.hooks != null) await (await import("./studio-clip-hook-run.js")).attachRunHooks(q, body.options.hooks, PLANS, { env, admin: !!o.owner, user: u }).catch(() => undefined);
       // how long it would take if started now, counting the runs already waiting (the page says "ready in about...")

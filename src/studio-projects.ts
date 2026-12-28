@@ -7,6 +7,7 @@
 //
 // Phase 1 only writes: the project row and the kept recording, at cut time, behind STUDIO_EDITOR_ENABLED. Nothing here
 // may fail or slow a clip noticeably: every step is caught, and the kept recording is a stream copy (no re-encode).
+import { keptKey } from "./clip-mark.js";
 import { randomUUID } from "node:crypto";
 import { readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -177,7 +178,7 @@ export async function recordClipProject(p: {
       const bytes = (await stat(file)).size;
       const got = await probeLocal(file);
       if (bytes > 0 && bytes <= KEEP.max_bytes && got.seconds >= dur * 0.9) {
-        const key = `${ctx.u}/edit/${id}/source.mp4`;
+        const key = keptKey(ctx.u, id, ctx.mark);
         const up = await ctx.sb.storage.from("studio-outputs").upload(key, await readFile(file), { contentType: "video/mp4", upsert: false });
         if (up.error) throw up.error;
         const days = Number(env.STUDIO_EDITOR_KEEP_DAYS ?? KEEP.days);

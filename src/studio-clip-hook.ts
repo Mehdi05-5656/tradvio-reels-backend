@@ -16,6 +16,7 @@
 //
 // Off until STUDIO_CLIP_HOOKS_ENABLED=true; until STUDIO_CLIP_HOOKS_OPEN=true only Studio admins can use it.
 // NOT yet proven: no job has run through this file against the real database or the real engine (Dec 6 2026).
+import { keptMarked, markAss } from "./clip-mark.js";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { firstOpeningCut, openingCuts } from "./opening-cut.js";
@@ -691,6 +692,8 @@ export async function makeHook(sb: SupabaseClient, deps: HookDeps, c: MakeCtx): 
     const cap: any = comp2.tracks.find((t) => t.kind === "captions");
     if (cap?.on && cap.style && tw.length) { const f = join(dir, "captions.ass"); await writeFile(f, cv.captionAss(tw as any, cv.cleanSettings({ style: cap.style, keywords: true, fillers: true, censor: !!cap.censor }), frame, env)); filters.push(cv.assFilter(f, env)); }
     const txt = textAss(comp2, frame, cv.serverMeasure(env)); if (txt) { const f = join(dir, "text.ass"); await writeFile(f, txt); filters.push(cv.assFilter(f, env)); }
+    // a clip whose run was cheaper for carrying the Clone8 watermark keeps it (clip-mark.ts)
+    if (keptMarked(p.source_key)) { const f = join(dir, "mark.ass"); await writeFile(f, markAss(frame, compositionArgs(comp2, media, "x").seconds)); filters.push(cv.assFilter(f, env)); }
     const out = join(dir, "out.mp4"), plan = compositionArgs(comp2, media, out, { speech: speechFrom(tw), assFilter: filters.length ? filters.join(",") : null });
     const gate = deps.gate ?? (<T>(work: () => Promise<T>, onWait: () => void) => cutGate(env).run(work, onWait, { order: c.created_at ? Date.parse(c.created_at) : undefined } as any));
     await gate(() => run(plan.args, 15 * 60_000), () => { renew({ message: "In the queue" }).catch(() => undefined); });

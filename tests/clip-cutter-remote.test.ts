@@ -68,7 +68,7 @@ test("the same clip, cut here and by the remote cutter: the same picture, sound,
       const w = await world(), dir = await mkdtemp(join(tmpdir(), "far-dir-")); dirs.push(dir); const seen: any[] = [];
       const deps: any = { env: ON, log: (l: string) => { throw new Error(l); }, fetch: w.f, frame: async (x: any) => { seen.push(x.frames.map((y: any) => [y.t, y.jpg.toString("base64").length])); return x.frames.map((y: any) => ({ layout: "person", x: y.t < 3 ? 0.3 : 0.7, speaker_visible: true })); } };
       const rc = far ? new RemoteClip({ env: ON, fetch: w.f, wait: FAST }, w.sb, dir, "1") : null;
-      const r = await cutClip({ sb: w.sb, u: "u1", dir, src: { video, audio, proxy: null, width: 0, height: 0, fps: null, offset: 3.2 }, format: "vertical", length: "standard", collectionId: "c", jobId: "j", sourceTitle: "t", deps, far: rc, captions: hasAss ? { ...cleanSettings({}), keywords: false } : null } as any, m);
+      const r = await cutClip({ sb: w.sb, u: "u1", dir, src: { video, audio, proxy: null, width: 0, height: 0, fps: null, offset: 3.2 }, format: "vertical", length: "standard", collectionId: "c", jobId: "j", sourceTitle: "t", deps, far: rc, mark: hasAss, captions: hasAss ? { ...cleanSettings({}), keywords: false } : null } as any, m);
       await rc?.done();
       const clip = [...w.files].find(([k]) => k.startsWith("studio-uploads/"))![1], out = join(src, far ? "far.mp4" : "here.mp4"); await writeFile(out, clip);
       assert.deepEqual((await readdir(dir)).filter((f) => far || f !== "c1.ass"), [], "the run's folder is empty (this server's cutter keeps the small captions file until the run ends)");

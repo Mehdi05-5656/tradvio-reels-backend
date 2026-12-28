@@ -3,6 +3,7 @@
 // renderer as the Captions tool), the clip's words are moved onto the timeline (for the captions and so music ducks
 // under speech), studios-render.ts builds the ffmpeg command, and the result is saved as a NEW library video beside the
 // original (an export never overwrites what it was made from). Free, with a daily cap; behind the Editing Studios gate.
+import { keptMarked, markAss } from "./clip-mark.js";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -205,6 +206,8 @@ export async function exportProject(sb: SupabaseClient, id: string, deps: Export
 
       const out = join(dir!, "out.mp4"), still = join(dir!, "poster.jpg");
       // the cuts in the footage (cached when the editor opened it): an AI edit's edge on one switches cleanly
+      // (a clip whose run was cheaper for carrying the Clone8 watermark keeps it: clip-mark.ts)
+      if (keptMarked(p.source_key)) { const f = join(dir!, "mark.ass"); await writeFile(f, markAss(frame, compositionArgs(comp, media, out).seconds)); filters.push(cv.assFilter(f, env)); }
       const cuts = cutsOnTimeline(comp, await projectShots(sb, p, comp, { cachedOnly: true }).catch(() => ({})));
       const plan = compositionArgs(comp, media, out, { speech: speechFrom(tw), assFilter: filters.length ? filters.join(",") : null, cuts });
       await run(plan.args, exportTimeoutMs(plan.seconds));

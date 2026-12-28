@@ -8,6 +8,7 @@
 //
 // Paying plans only (and the owner pass); off unless STUDIO_EDITOR_ENABLED. The render reuses the cutter's builders
 // (edit-render.ts) on the kept recording, and replaces the clip in the library rather than adding one.
+import { keptMarked, markAss } from "./clip-mark.js";
 import type { Express, Request, Response } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -313,6 +314,11 @@ export async function renderProject(sb: SupabaseClient, id: string, deps: Editor
           await writeFile(ass, cv.captionAss(words, cv.cleanSettings({ style: doc.captions.style, keywords: doc.captions.keywords, fillers: doc.captions.fillers, censor: doc.captions.censor }), frame, env));
           captionFilter = cv.assFilter(ass, env);
         }
+      }
+      // a clip whose run was cheaper for carrying the Clone8 watermark keeps it (clip-mark.ts)
+      if (keptMarked(p.source_key)) {
+        const f = join(dir, "mark.ass"); await writeFile(f, markAss(frame, len));
+        captionFilter = [captionFilter, cv.assFilter(f, env)].filter(Boolean).join(",");
       }
       const plan = renderArgs(doc, src, info, out, captionFilter, bleeps, keep);
       await run(plan.args);
