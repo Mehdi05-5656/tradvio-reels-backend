@@ -53,7 +53,7 @@ create table if not exists public.studio_show_notes (
   kind text not null check (kind in ('rule', 'person', 'place', 'thing', 'event', 'look')),
   name text not null default '' check (char_length(name) <= 80),
   aka jsonb not null default '[]'::jsonb,
-  body text not null check (char_length(body) between 1 and 24000),
+  body text not null check (char_length(body) <= 24000),
   always boolean not null default false,
   live boolean not null default true,
   by_whom text not null default 'you' check (by_whom in ('you', 'chat', 'file', 'fix')),
@@ -64,7 +64,9 @@ create table if not exists public.studio_show_notes (
   used integer not null default 0,
   state text not null default 'live' check (state in ('live', 'removed')),
   created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
+  updated_at timestamptz not null default now(),
+  -- a place can start from its name: its photo or sketch says the rest
+  check (kind = 'place' or char_length(body) > 0)
 );
 create index if not exists studio_show_notes_show on public.studio_show_notes (show_id, state);
 create index if not exists studio_show_notes_user on public.studio_show_notes (user_id);

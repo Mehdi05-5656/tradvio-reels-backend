@@ -127,7 +127,7 @@ export type NoteAsk = { kind?: unknown; name?: unknown; body?: unknown; aka?: un
 export async function addNote(sb: SupabaseClient, u: string, showId: string, raw: NoteAsk, by: NoteBy, have?: NoteRow[]): Promise<NoteRow> {
   const kind = NOTE_KINDS.find((k) => k === raw.kind); if (!kind) throw new ShortsError("note_kind", "Pick what this is: a rule, a person, a place, a thing, an event or a look.", 400);
   const body = lines(raw.body, ROOM_LIMITS.note_chars), name = line(raw.name, ROOM_LIMITS.name_chars);
-  if (!body) throw new ShortsError("note_empty", "Write something first.", 400);
+  if (!body && kind !== "place") throw new ShortsError("note_empty", "Write something first.", 400); // (a place can start from a photo or a sketch: its picture then says what is there)
   if (kind !== "rule" && kind !== "look" && !name) throw new ShortsError("note_name", "Give it a name, so your films know when it comes up.", 400);
   const notes = have ?? await notesOf(sb, u, showId);
   if (notes.length >= ROOM_LIMITS.notes_max) throw new ShortsError("notes_full", `A show keeps up to ${ROOM_LIMITS.notes_max.toLocaleString("en-US")} entries. Remove some you no longer need.`, 409);
@@ -184,7 +184,7 @@ export async function changeNote(sb: SupabaseClient, u: string, showId: string, 
   const n = await readNote(sb, u, showId, id), set: Partial<NoteRow> = {};
   if (raw?.clash === "a" || raw?.clash === "b") { if (!n.clash) return n; Object.assign(set, { ...settled(n, raw.clash), by_whom: "you" }); }
   if (raw?.name !== undefined) { const name = line(raw.name, ROOM_LIMITS.name_chars); if (!name && n.kind !== "rule" && n.kind !== "look") throw new ShortsError("note_name", "Give it a name, so your films know when it comes up.", 400); set.name = name; }
-  if (raw?.body !== undefined) { const body = lines(raw.body, ROOM_LIMITS.note_chars); if (!body) throw new ShortsError("note_empty", "Write something, or remove the entry.", 400); if (body !== n.body) Object.assign(set, { body, by_whom: "you", ...(n.clash ? { clash: clashIn(n.clash, body) } : {}) }); }
+  if (raw?.body !== undefined) { const body = lines(raw.body, ROOM_LIMITS.note_chars); if (!body && n.kind !== "place") throw new ShortsError("note_empty", "Write something, or remove the entry.", 400); if (body !== n.body) Object.assign(set, { body, by_whom: "you", ...(n.clash ? { clash: clashIn(n.clash, body) } : {}) }); }
   if (raw?.aka !== undefined) set.aka = akaOf(raw.aka, set.name ?? n.name);
   if (raw?.on !== undefined) set.live = raw.on === true;
   if (raw?.always !== undefined) { if (raw.always === true && !n.always && !alwaysRoom((await notesOf(sb, u, showId)).filter((x) => x.id !== n.id), (set.body ?? n.body).length)) throw new ShortsError("always_full", ALWAYS_FULL, 409); set.always = raw.always === true; }

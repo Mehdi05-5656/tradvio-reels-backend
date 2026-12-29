@@ -30,8 +30,8 @@ test("entries: theirs only, never over a newer change, held to their limits", as
   await assert.rejects(changeNote(sb, BOB, id, n.id, { body: "x" }), /not in this show|any more/); await assert.rejects(changeNote(sb, ANN, id, "nonsense", { body: "x" }));
   const newer = await changeNote(sb, ANN, id, n.id, { body: "18 years old." }); assert.equal(newer.by_whom, "you");
   await assert.rejects(patchNote(sb, n, { body: "an old tab's words" }), /just changed somewhere else/); assert.equal((await notesOf(sb, ANN, id))[0].body, "18 years old.");
-  await assert.rejects(addNote(sb, ANN, id, { kind: "place", body: "a room" }, "you"), /Give it a name/); await assert.rejects(addNote(sb, ANN, id, { kind: "spell", body: "x" }, "you"), /Pick what this is/);
-  await removeNote(sb, ANN, id, n.id); assert.equal((await notesOf(sb, ANN, id)).length, 0);
+  await assert.rejects(addNote(sb, ANN, id, { kind: "place", body: "a room" }, "you"), /Give it a name/); assert.equal((await addNote(sb, ANN, id, { kind: "place", name: "The office" }, "you")).body, ""); await assert.rejects(addNote(sb, ANN, id, { kind: "person", name: "Mei" }, "you"), /Write something/); await assert.rejects(addNote(sb, ANN, id, { kind: "spell", body: "x" }, "you"), /Pick what this is/);
+  await removeNote(sb, ANN, id, n.id); assert.deepEqual((await notesOf(sb, ANN, id)).map((x) => x.name), ["The office"]);
 });
 test("the always list has an end: past it a rule is kept, and comes up when it matters", async () => {
   const { sb, id } = await start(); for (let i = 0; i < ROOM_LIMITS.always_max; i++) await addNote(sb, ANN, id, { kind: "rule", body: `Law ${i}.` }, "you");
