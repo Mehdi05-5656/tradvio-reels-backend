@@ -885,12 +885,12 @@ export function placed<T extends { tracks: any[] }>(comp: T, itemId: string, ind
 }
 
 /** A scene's film in the library (brought over once: its id is written on the job's output). */
-async function bring(sb: SupabaseClient, u: string, showName: string, job: any, d: RoomDeps): Promise<string | null> {
+async function bring(sb: SupabaseClient, u: string, showName: string, job: any, d: RoomDeps, title?: string): Promise<string | null> {
   const out = ((job?.outputs ?? []) as any[]).find((o) => o?.kind === "video" && o?.key);
   if (!out) return null;
   if (out.asset_id && UUID.test(String(out.asset_id))) return String(out.asset_id);
   const { promoteOutput } = await import("./studio-assistant.js");
-  const id = await promoteOutput(sb, { env: d.env ?? process.env, log: d.log ?? (() => undefined) } as any, u, { ...job, outputs: [out] }, `${showName} - ${out.title ?? "scene"}`);
+  const id = await promoteOutput(sb, { env: d.env ?? process.env, log: d.log ?? (() => undefined) } as any, u, { ...job, outputs: [out] }, `${showName} - ${title ?? out.title ?? "scene"}`);
   const outs = ((job.outputs ?? []) as any[]).map((o) => (o?.key === out.key ? { ...o, asset_id: id } : o));
   await sb.from("studio_jobs").update({ outputs: outs }).eq("id", job.id).eq("user_id", u);
   job.outputs = outs;

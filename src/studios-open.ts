@@ -62,14 +62,14 @@ async function readAsset(sb: SupabaseClient, u: string, assetId: string, limits 
 }
 
 /** The project for a library video: the one it has, or a new one. Returns the project id. */
-export async function openForAsset(sb: SupabaseClient, u: string, assetId: string, o: { anime?: boolean } = {}): Promise<string> {
+export async function openForAsset(sb: SupabaseClient, u: string, assetId: string, o: { anime?: boolean; /** what the project, and what is exported from it, is called (absent: the file's own name) */ title?: string } = {}): Promise<string> {
   const have = await sb.from("studio_projects").select("id").eq("asset_id", assetId).eq("user_id", u).maybeSingle();
   if (have.data?.id) return have.data.id;
   const autoEdit = o.anime ? ANIME_EDIT : "studios-1";
   const a = await readAsset(sb, u, assetId, editorLimits(autoEdit));
   const m = mediaOf(a);
   const comp = fromUpload(m, formatFor(m.width, m.height));
-  const doc = uploadDoc(a);
+  const doc = uploadDoc(o.title ? { ...a, probe: { ...(a.probe ?? {}), title: o.title } } as Asset : a);
   const ins = await sb.from("studio_projects").insert({ user_id: u, asset_id: a.id, tool: "editor", auto_edit: autoEdit, ai_doc: doc, doc, rev: 1, rendered_rev: 1,
     source_key: a.object_key, composition: comp, composition_rev: 0 }).select("id").maybeSingle();
   if (ins.error) {

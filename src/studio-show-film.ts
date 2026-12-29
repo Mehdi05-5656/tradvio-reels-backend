@@ -46,9 +46,9 @@ type FilmFrames = ShortsDeps & { frames?: typeof smallFrames };
 /** The film opened for editing: one project per film, cut at its own shots the first time. */
 export async function openFilm(sb: SupabaseClient, u: string, show: Show, ep: EpisodeRow, d: FilmFrames & { env?: Env }): Promise<{ project_id: string; cuts: Cut[] }> {
   const { job, out } = await finishedFilm(sb, u, show, ep); shots(ep); const { bringFilm } = await import("./studio-cartoon.js"), { openForAsset } = await import("./studios-open.js"), { compositionOf } = await import("./studio-studios.js");
-  const asset = await bringFilm(sb, u, show.name, job, { env: d.env, log: d.log }); if (!asset) throw new ShortsError("film_gone", "This film's file could not be read.", 404);
+  const asset = await bringFilm(sb, u, show.name, job, { env: d.env, log: d.log }, ep.title || undefined); if (!asset) throw new ShortsError("film_gone", "This film's file could not be read.", 404);
   if (Number(out.width) > 0 && Number(out.height) > 0) { const r = await sb.from("studio_assets").select("probe").eq("id", asset).eq("user_id", u).maybeSingle(), p = (r.data as any)?.probe ?? {}; if (!r.error && r.data && !(Number(p.width) > 0)) await sb.from("studio_assets").update({ probe: { ...p, width: out.width, height: out.height, ...(out.fps ? { fps: out.fps } : {}) } }).eq("id", asset).eq("user_id", u); }
-  const { sp } = await filmShots(sb, u, ep, job, out, asset, d), project_id = await openForAsset(sb, u, asset, { anime: true });
+  const { sp } = await filmShots(sb, u, ep, job, out, asset, d), project_id = await openForAsset(sb, u, asset, { anime: true, title: [show.name, ep.title].filter(Boolean).join(" - ") });
   const row = await sb.from("studio_projects").select("id,composition,doc,composition_rev").eq("id", project_id).eq("user_id", u).maybeSingle(); if (row.error || !row.data) throw row.error ?? new ShortsError("film_project_gone", "The editing room could not be opened. Try again.", 500, true);
   const comp = compositionOf(row.data as any), rev = Number((row.data as any).composition_rev) || 0;
   // (untouched since it was opened: a person's own cuts are never made again)
