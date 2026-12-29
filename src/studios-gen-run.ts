@@ -262,7 +262,10 @@ export function applyJobs(comp: CompositionDoc, jobs: Array<{ id: string; status
     const out = (Array.isArray(j.outputs) ? j.outputs : []).find((o: any) => o?.kind === "video" && o.key);
     if (!out) { next = withVersion(next, it.id, { ...v, state: "failed" }); changed = true; continue; }
     const src = comp.media[it.media];
-    next = withVersion(next, it.id, { ...v, state: "done", key: out.key }, { id: takeMedia(v.id), m: { key: out.key, bucket: "studio-outputs", seconds: Number(out.duration) || v.range.out - v.range.in, width: src?.width ?? 0, height: src?.height ?? 0, fps: 24, has_audio: false } });
+    next = withVersion(next, it.id, { ...v, state: "done", key: out.key }, { id: takeMedia(v.id), m: v.op === "refilm"
+      // an anime film's shots filmed again: its new lines and sounds are the take's own, at the size and rate it was made in
+      ? { key: out.key, bucket: "studio-outputs", seconds: Number(out.duration) || v.range.out - v.range.in, width: Number(out.width) || (src?.width ?? 0), height: Number(out.height) || (src?.height ?? 0), fps: Number(out.fps) || (src?.fps ?? 24), has_audio: out.has_audio !== false, ...(out.has_audio !== false ? { own_sound: true as const } : {}) }
+      : { key: out.key, bucket: "studio-outputs", seconds: Number(out.duration) || v.range.out - v.range.in, width: src?.width ?? 0, height: src?.height ?? 0, fps: 24, has_audio: false } });
     // the first finished take on a piece is shown at once; the person can switch back or to another take
     const cur = (mainTrack(next)?.items ?? []).find((x) => x.id === it.id);
     if (cur && !cur.gen?.take) next = { ...next, tracks: next.tracks.map((tr) => tr.kind !== "video" ? tr : ({ ...tr, items: tr.items.map((x) => x.id === it.id ? { ...x, gen: { ...x.gen!, take: v.id } } : x) } as Track)) };

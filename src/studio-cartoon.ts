@@ -894,6 +894,7 @@ async function bring(sb: SupabaseClient, u: string, showName: string, job: any, 
   job.outputs = outs;
   return id;
 }
+export { bring as bringFilm };
 /** A show's scene that just finished: into the library, with its size written on the file, so the episode's editing
  *  room has nothing to fetch when it is opened. Called by the scene's own job, which knows the film's size. */
 export async function warmScene(sb: SupabaseClient, u: string, show: Pick<SceneShow, "name">, job: any, measured: { width?: number; height?: number; fps?: number | null }, d: RoomDeps = {}): Promise<string | null> {

@@ -129,7 +129,9 @@ async function screenplayInput(sb: SupabaseClient, u: string, show: Show, ep: Ep
   const st: any = s?.style ?? animeStyleOf(outline.look_id), look = st ? { style_id: st.id, style_name: st.name, style_bible: st.bible, ...(st.id === "own" && st.refs?.length ? { style_ref_keys: st.refs.map((r: any) => r.key) } : {}), ...(st.id !== "own" && lookRefUrls(st.id).length ? { style_ref_urls: lookRefUrls(st.id) } : {}) } : {};
   const refs = outline.ref_ids?.length ? await styleRefs(sb, u, outline.ref_ids) : { ids: [], keys: [] };
   const kind = kindOf(ep), shape = (ep.aspect ?? (kind === "short" ? "9:16" : "16:9")) as "16:9" | "9:16";
-  return { ...look, ...(refs.keys.length ? { style_ref_keys: refs.keys, style_ref_ids: refs.ids } : {}),
+  // the pictures the person approved for its places (advanced mode, Dec 29 2026); a film with none is ordered exactly as before
+  const looks = outline.room?.places?.length ? await (await import("./studio-show-use.js")).placeLooks(sb, u, show.id, outline) : null;
+  return { ...look, ...(refs.keys.length ? { style_ref_keys: refs.keys, style_ref_ids: refs.ids } : {}), ...(looks ? { place_looks: looks } : {}),
     // a copy of the clip's own characters (Copy an animation, Dec 21 2026): the worker keeps them in the first frame
     ...((outline as any).copy && ["same", "mix"].includes(String((outline as any).copy.characters)) ? { copy: true } : {}),
     // what a copy keeps of its clip (Dec 24 2026): the worker shows the engine frames of the clip's own place, from the same moment

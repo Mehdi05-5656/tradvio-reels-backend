@@ -35,6 +35,7 @@ import { FAN_CHARACTER_USD, FAN_STORY_RULE, animeFanOn, canonCard, inspiredVersi
 import { animeScope } from "./studio-anime-scope.js";
 import { peopleOpen, WATERMARK_OFF } from "./studio-anime-people.js";
 import { dismissPhoto, photoLooks, photoNotes, photoPrices, PHOTO_LIMITS, readPhoto, waitingPhotos } from "./studio-anime-photo.js";
+import { registerRoom, roomFor } from "./studio-show-routes.js";
 import { addOwnVoice, dropOwnVoice, forgetClip, OWN_VOICE_ASKS, OWN_VOICE_LIMITS, ownVoiceOf } from "./studio-anime-own-voice.js";
 /** A SEKAI character: its sheet and its lobby pose (owner, Dec 19 2026: "8 credits, pose included"). */
 export const ANIME_CHARACTER_USD = CHARACTER_USD + POSE_USD + CUTOUT_USD;
@@ -312,6 +313,8 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
       const sb = sbFn(), read = await T.readToonClip(sb, d(), u, req.body ?? {}); res.json({ ...(await T.toonForPage(sb, read)), prices: T.toonPrices(read, await floor()) });
     } catch (e) { fail(res, e, "toonshift read"); }
   });
+  // advanced mode: the show's production room, its files, chat, places and the film editor (studio-show-routes.ts; Dec 29 2026)
+  registerRoom(app, sbFn, { env, log, gate, fail, d, floor });
   app.get("/api/studio/anime", async (req: any, res: any) => {
     const u = await gate(req, res); if (!u) return;
     try {
@@ -319,7 +322,7 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
       // the one-off films (SEKAI v3): made the first time the page is opened; a failure here never hides the shows
       const oneoff = await ensureOneoff(sb, u).then((s) => viewAnime(sb, s), (e: any) => { log(`[anime] one-off not read ${JSON.stringify({ error: String(e?.message ?? e).slice(0, 200) })}`); return null; });
       const fl = await floor();
-      res.json({ ...animeConfig(await planOf(sb, u), fl), people: peopleConfig(fl, env), toonshift: await toonOpen(req), open: animeOpen(env), style_refs: animeStyleRefs(env) ? { max: STYLE_REFS_MAX } : null, shows: await Promise.all(shows.map((s) => viewAnime(sb, fillParts(s)))), oneoff });
+      res.json({ ...animeConfig(await planOf(sb, u), fl), people: peopleConfig(fl, env), toonshift: await toonOpen(req), room: await roomFor(req, sb, env), open: animeOpen(env), style_refs: animeStyleRefs(env) ? { max: STYLE_REFS_MAX } : null, shows: await Promise.all(shows.map((s) => viewAnime(sb, fillParts(s)))), oneoff });
     } catch (e) { fail(res, e, "list"); }
   });
 

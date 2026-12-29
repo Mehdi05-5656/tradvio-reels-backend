@@ -9,7 +9,7 @@
     "handoff-tick": "node dist/handoff-tick.cjs",
     "build-generation": "esbuild src/generation-tick.ts --bundle --platform=node --format=cjs --outfile=dist/generation-tick.cjs --external:ws",
     "generation-tick": "node dist/generation-tick.cjs",
-    "build": "esbuild src/index.ts --bundle --platform=node --format=cjs --outfile=dist/index.cjs --external:pg-native --external:cardinal --external:@babel/preset-typescript --minify && esbuild src/clip-hook-worker.ts --bundle --platform=node --format=cjs --outfile=dist/clip-hook-worker.cjs --minify && esbuild src/admin-worker.ts --bundle --platform=node --format=cjs --outfile=dist/admin-worker.cjs --external:pg-native --external:cardinal --external:@babel/preset-typescript --minify && esbuild src/content-worker.ts --bundle --platform=node --format=cjs --outfile=dist/content-worker.cjs --external:pg-native --external:cardinal --external:@babel/preset-typescript --minify",
+    "build": "esbuild src/index.ts --bundle --platform=node --format=cjs --outfile=dist/index.cjs --external:pg-native --external:cardinal --external:@babel/preset-typescript --minify && esbuild src/clip-hook-worker.ts --bundle --platform=node --format=cjs --outfile=dist/clip-hook-worker.cjs --minify && esbuild src/admin-worker.ts --bundle --platform=node --format=cjs --outfile=dist/admin-worker.cjs --external:pg-native --external:cardinal --external:@babel/preset-typescript --minify && esbuild src/content-worker.ts --bundle --platform=node --format=cjs --outfile=dist/content-worker.cjs --external:pg-native --external:cardinal --external:@babel/preset-typescript --minify && esbuild src/show-doc-worker.ts --bundle --platform=node --format=cjs --outfile=dist/show-doc-worker.cjs --minify",
     "start": "node dist/index.cjs",
     "publisher-tick": "node dist/publisher-tick.cjs",
     "analytics-tick": "node dist/analytics-tick.cjs",
@@ -27,9 +27,11 @@
     "jose": "^5.10.0",
     "onnxruntime-web": "1.31.1",
     "opentype.js": "^1.3.4",
+    "pdf-lib": "^1.17.1",
     "pdf-parse": "^1.1.1",
     "stripe": "^23.0.1",
     "telegram": "2.26.22",
+    "unpdf": "^3.1.1",
     "ws": "^8.18.0"
   },
   "devDependencies": {

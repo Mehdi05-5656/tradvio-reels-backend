@@ -35,9 +35,11 @@ export function featureOfRun(j: { tool: string; options?: any }): string {
     if (s) return s.engine === "premium" ? "Stories Signature" : "Stories Express";
     if (o.motivation) return "Motivation";
     if (o.anime_episode?.toon) return "Toonshift";
+    if (o.anime_refilm) return "SEKAI new take";
     return o.preset ? "Presets" : "Kage";
   }
   if (j.tool === "clips") return o.stream ? "Live Clips" : "Clips";
+  if (o.anime_place) return "SEKAI place";
   if (j.tool === "instrument") return o.preset ? "Presets" : "Instruments";
   return LABEL[j.tool] ?? String(j.tool);
 }

@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { mainTrack, resolveTakes, takeMedia, type CompositionDoc, type TextItem, type VideoItem } from "./composition.js";
+import { mainTrack, refilmWords, resolveTakes, takeMedia, type CompositionDoc, type TextItem, type VideoItem } from "./composition.js";
 import { compositionArgs, type MediaFacts } from "./studios-render.js";
 import { cutsOnTimeline, projectShots } from "./studios-shots.js";
 import { FONTS, type FontInfo } from "./caption-engine.js";
@@ -80,7 +80,7 @@ export function wordsOnTimeline(doc: CompositionDoc, media: string, words: TWord
   const out: TWord[] = [];
   for (const it of mainTrack(doc)?.items ?? []) {
     if (it.media !== media) continue;
-    for (const w of words) {
+    for (const w of (it.type === "video" ? refilmWords(it) : null) ?? words) {
       const mid = (w.start + w.end) / 2;
       if (mid < it.in || mid >= it.out) continue;
       const a = Math.max(w.start, it.in), b = Math.min(w.end, it.out);

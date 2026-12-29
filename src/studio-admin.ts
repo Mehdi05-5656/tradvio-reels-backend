@@ -550,6 +550,7 @@ export function featureOf(j: any): string {
   if (j.tool === "kage_motion" && j.options?.story) return "Stories";
   if (j.tool === "kage_motion" && j.options?.motivation) return "Motivation";
   if (j.tool === "kage_motion" && j.options?.anime_episode?.toon) return "Toonshift";
+  if (j.options?.anime_refilm) return "SEKAI new take"; if (j.options?.anime_place) return "SEKAI place";
   return TOOL_LABEL[j.tool] ?? String(j.tool);
 }
 /** A run Clone8 made on the person's behalf for free, to make up for one that failed or came out short (owner, Nov 28

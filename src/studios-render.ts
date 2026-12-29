@@ -132,7 +132,7 @@ export function compositionArgs(doc: CompositionDoc, media: Record<string, Media
     g.push(`[${k}:v]trim=start=${f3(it.in)}:end=${f3(it.out)},setpts=PTS-STARTPTS[t${i}]`);
     g.push(itemPicture(it, i, `t${i}`, m, W, H, fps));
     const len = length(it);
-    const h = heard[i] ?? it, ka = index.get(h.media)!, ma = media[h.media];
+    const h = doc.media[it.media]?.own_sound ? it : heard[i] ?? it, ka = index.get(h.media)!, ma = media[h.media];
     if (ma?.has_audio) {
       const tempo = atempoChain(h.speed);
       g.push(`[${ka}:a]atrim=start=${f3(h.in)}:end=${f3(h.in + len * h.speed)},asetpts=PTS-STARTPTS${tempo ? "," + tempo : ""},volume=${f3(h.volume)},aformat=sample_rates=44100:channel_layouts=stereo,apad=whole_dur=${f3(len)},atrim=end=${f3(len)}[a${i}]`);

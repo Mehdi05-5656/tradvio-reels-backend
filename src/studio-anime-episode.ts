@@ -63,6 +63,7 @@ export type AnimeOutline = { title: string; logline: string; previously: string;
    *  what was asked for) */ asked?: string; /** the person's own script, the same way */ script?: string;
   /** studio_assets ids of reference pictures or clips for the film's look (sent to the worker as style_ref_keys) */ ref_ids?: string[];
   /** a one-off film's look: the one its photo character was drawn in (studio-anime-photo.ts) */ look_id?: string;
+  /** what the film was written with from the show's production room (studio-show-use.ts) */ room?: import("./studio-show-use.js").RoomRecord;
   /** how the reference was used: "follow" (its look, action and timing) or "look" (its look only; Dec 20 2026) */ ref_use?: "follow" | "look" | "inspire" };
 export type EpisodeRow = { id: string; user_id: string; show_id: string; number: number; title: string; logline: string; mode: AnimeMode; minutes: number | null; tier: AnimeTier; outline: AnimeOutline; state: string; credits_quoted: number | null; credits_charged: number; project_id: string | null; created_at: string; updated_at: string;
   /** episode (16:9) or short (9:16) */ kind?: AnimeKind; /** its length in seconds */ seconds?: number | null; aspect?: "16:9" | "9:16"; language?: AnimeLanguage };
@@ -401,7 +402,10 @@ async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show
   // (written again: someone who left the show's cast since stays in the story, as an extra with the look they have in it)
   const A = over ? await import("./studio-anime-again.js") : null, left = A && over ? A.leftCast(over.outline.screenplay, cast.map((c) => c.id)) : null, had = over?.outline.screenplay?.cast.length ?? 0;
   const before = A && over ? A.againWords(over, { kind, seconds: total, shape, mode, language }, cast.map((c) => c.id)) : null;
-  const user = screenplayAsk({ cast, series, ...(toon ? { start: toon.words } : {}), note, script, seconds: total, only: !!pick && members.length > 0, ...(read && R ? { reference: [R.animeReferenceWords(read, follow ? use : "look", cast.length, total, casting, copy ?? undefined), talk].filter(Boolean).join("\n") } : s?.style?.id === "own" && s.style.bible ? { look: s.style.bible } : {}), past: oneoff ? [] : past.map((e) => `${e.number}. ${e.title}: ${e.logline}`), ...(before ? { before } : {}) });
+  // the show's production room (advanced mode, Dec 29 2026; studio-show-use.ts): its rules, places and pages for this film.
+  // Nothing in it (every show that never opened it): null, and the writer is asked exactly as before
+  const U = toon ? null : await import("./studio-show-use.js"), room = U ? await U.roomOrNot(sb, d, u, show, { ask: `${note}\n${script}`, seconds: total, cast: cast.map((c) => ({ id: c.id, name: c.name })), script: !!script }) : null;
+  const user = screenplayAsk({ cast, series, ...(room?.block ? { room: room.block } : {}), ...(toon ? { start: toon.words } : {}), note, script, seconds: total, only: !!pick && members.length > 0, ...(read && R ? { reference: [R.animeReferenceWords(read, follow ? use : "look", cast.length, total, casting, copy ?? undefined), talk].filter(Boolean).join("\n") } : s?.style?.id === "own" && s.style.bible ? { look: s.style.bible } : {}), past: oneoff ? [] : past.map((e) => `${e.number}. ${e.title}: ${e.logline}`), ...(before ? { before } : {}) });
   const art = read && R ? screenplayArt(R.animeReferenceStyle(read), "action", true) : screenplayArt(showLook?.bible);
   let got: ReturnType<typeof screenplayFrom> | null = null, why = "";
   // the writer of named-character storyboards (Gemini, then Astra; never Claude, which renamed famous characters):
@@ -440,11 +444,14 @@ async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show
   if (!script && !toon) await (await import("./studio-anime-staging.js")).mendStaging(d, sp, u);
   // (a shot outside a building, among shots inside it, says so in its own words: Dec 28 2026)
   if (!script && !toon) { const said = sayOutside(sp); if (said.length) (d.log ?? console.log)(`[anime] shots said to be outside ${JSON.stringify(said)}`); }
+  // its places are the show's own, and the shots are read once against its rules (a person's own script is only told about)
+  if (U && room?.block) { U.settlePlaces(sp, room); const k = await U.keepRules(d, sp, room, { ask: `${note}\n${script}`, mend: !script, user: u }); if (k.mended) room.record.mended = k.mended; if (k.missed.length) room.record.missed = k.missed; }
   const outline: AnimeOutline = { title: got.title, logline: got.logline, previously: "", cliffhanger: "", hook: sp.beats[0]?.what ?? "", ...(got.plot ? { plot: got.plot } : {}), props: [], scenes: [], seconds: total, motion_seconds: total,
-    screenplay: sp, ...(gore ? { toned: GORE_TONED } : {}), ...(words(raw.note, EPISODE_LIMITS.note_max) ? { asked: words(raw.note, EPISODE_LIMITS.note_max) } : {}), ...(script ? { script } : {}), ...(refs.ids.length ? { ref_ids: refs.ids, ref_use: follow ? use : "look" as const } : {}), ...(photoLook ? { look_id: photoLook.id } : {}), ...(copy ? { copy } : {}), ...(toon ? { toon: toon.keep } : {}), ...(over ? { again_at: new Date().toISOString() } : {}) };
+    screenplay: sp, ...(gore ? { toned: GORE_TONED } : {}), ...(words(raw.note, EPISODE_LIMITS.note_max) ? { asked: words(raw.note, EPISODE_LIMITS.note_max) } : {}), ...(script ? { script } : {}), ...(refs.ids.length ? { ref_ids: refs.ids, ref_use: follow ? use : "look" as const } : {}), ...(photoLook ? { look_id: photoLook.id } : {}), ...(copy ? { copy } : {}), ...(toon ? { toon: toon.keep } : {}), ...(room ? { room: room.record } : {}), ...(over ? { again_at: new Date().toISOString() } : {}) };
   (d.log ?? console.log)(`[anime] screenplay ${JSON.stringify({ kind, shape, seconds: total, mode, language, beats: sp.beats.length, cast: sp.cast.length, script: !!script, oneoff, ...(read ? { reference: follow ? "follow" : "look", ref_shots: read.shots.length } : {}) })}`);
   const row = { user_id: u, show_id: show.id, number, title: outline.title, logline: outline.logline, mode, minutes, tier, outline, state: "outline", kind, seconds: total, aspect: shapeAspect(shape), language,
     credits_quoted: screenplayCredits(tier, total, floor, refs.ids.length > 0 || !!showLook) };
+  if (U && room) void U.countUsed(sb, room).catch(() => undefined);
   if (!over) return keepEpisode(sb, row);
   // written again in its place: the same film, number and title; not when it was started or thrown away meanwhile
   const { filmJobs, readEpisode } = await import("./studio-anime-order.js"), { boardRev } = await import("./studio-anime-again.js"), { user_id: _u, show_id: _s, number: _n, state: _st, ...next } = row;

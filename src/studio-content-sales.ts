@@ -126,13 +126,13 @@ export async function loadCreatorPay(sb: SupabaseClient): Promise<{ rows: Creato
 }
 
 /** The tools each person has run, most used first (studio_jobs, in chunks of ids). */
-export const toolName = (j: { tool: string; anime?: any }) => (j.tool === "kage_motion" && j.anime != null && j.anime !== false ? "sekai" : j.tool);
+export const toolName = (j: { tool: string; anime?: any; take?: any }) => (j.tool === "kage_motion" && ((j.anime != null && j.anime !== false) || j.take != null) ? "sekai" : j.tool); // `take`: a film's shots filmed again
 /** Each buyer's tools in the order they first ran them. */
 export async function loadFirstTools(sb: SupabaseClient, userIds: string[]): Promise<Map<string, string[]>> {
   const out = new Map<string, string[]>();
   const ids = [...new Set(userIds.filter(Boolean))];
   for (let i = 0; i < ids.length; i += 150) {
-    const r = await readAll<any>((a, b) => sb.from("studio_jobs").select("user_id,tool,anime:options->anime_episode,created_at").in("user_id", ids.slice(i, i + 150)).order("created_at").order("id").range(a, b), 100_000);
+    const r = await readAll<any>((a, b) => sb.from("studio_jobs").select("user_id,tool,anime:options->anime_episode,take:options->anime_refilm->v,created_at").in("user_id", ids.slice(i, i + 150)).order("created_at").order("id").range(a, b), 100_000);
     for (const j of r) { const l = out.get(j.user_id) ?? []; const t = toolName(j); if (!l.includes(t)) l.push(t); out.set(j.user_id, l); }
   }
   return out;
@@ -149,7 +149,7 @@ export async function loadTools(sb: SupabaseClient, userIds: string[]): Promise<
   const ids = [...new Set(userIds.filter(Boolean))];
   for (let i = 0; i < ids.length; i += 150) {
     // a SEKAI film runs as kage_motion with anime_episode set: named "sekai" here so it counts for SEKAI, not AI Stories
-    const r = await readAll<any>((a, b) => sb.from("studio_jobs").select("user_id,tool,anime:options->anime_episode").in("user_id", ids.slice(i, i + 150)).order("id").range(a, b), 100_000);
+    const r = await readAll<any>((a, b) => sb.from("studio_jobs").select("user_id,tool,anime:options->anime_episode,take:options->anime_refilm->v").in("user_id", ids.slice(i, i + 150)).order("id").range(a, b), 100_000);
     for (const j of r) { const t = toolName(j); const m = out.get(j.user_id) ?? new Map<string, number>(); m.set(t, (m.get(t) ?? 0) + 1); out.set(j.user_id, m); }
   }
   return new Map([...out].map(([u, m]) => [u, [...m].sort((a, b) => b[1] - a[1])]));

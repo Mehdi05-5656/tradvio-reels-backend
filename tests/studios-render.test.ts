@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -103,8 +103,10 @@ test("every free look is a filter ffmpeg accepts", () => {
 });
 
 test("the backend's composition engine is the app's, line for line (only the import differs)", () => {
-  const app = join(process.cwd(), "..", "tradvio-reels-v2-studios", "src", "lib", "composition.ts");
-  if (!existsSync(app)) return; // the app checkout is not beside this one (CI)
+  // the app checkouts beside this one: a branch's own (it carries the same change) or the studios one
+  const apps = readdirSync(join(process.cwd(), "..")).filter((d) => d.startsWith("tradvio-reels-v2")).map((d) => join(process.cwd(), "..", d, "src", "lib", "composition.ts")).filter((f) => existsSync(f));
+  if (!apps.length) return; // no app checkout beside this one (CI)
   const strip = (s: string) => s.split("\n").filter((l) => !l.startsWith("import type { EditDoc }")).join("\n");
-  assert.equal(strip(readFileSync(join(process.cwd(), "src", "composition.ts"), "utf8")), strip(readFileSync(app, "utf8")));
+  const mine = strip(readFileSync(join(process.cwd(), "src", "composition.ts"), "utf8")); if (apps.some((f) => strip(readFileSync(f, "utf8")) === mine)) return;
+  assert.equal(mine, strip(readFileSync(apps.find((f) => /v2-studios\//.test(f)) ?? apps[0], "utf8")));
 });
