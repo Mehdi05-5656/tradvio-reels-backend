@@ -39,6 +39,8 @@ export function shelf(notes: NoteRow[], said: string, newest = said): { full: No
 }
 export type TalkDeps = ShortsDeps & { now?: () => number };
 
+/** What is left standing when only lines went: the other answer of the question they were part of. Never the whole entry. */
+const stands = (n: NoteRow, was: string[]): string => { const out = new Set(was.map(sameName)); return [...new Set((n.clash ? [n.clash, ...(n.clash.more ?? [])] : []).flatMap((c) => (out.has(sameName(c.a)) && !out.has(sameName(c.b)) ? [c.b] : out.has(sameName(c.b)) && !out.has(sameName(c.a)) ? [c.a] : [])))].join("\n"); };
 /** What the director's answer changes, done one by one; each kept with what was there before. What cannot be done is told. */
 export async function carryOut(sb: SupabaseClient, u: string, showId: string, notes: NoteRow[], order: NoteRow[], raw: any): Promise<{ did: TalkDid[]; notes: NoteRow[]; not: string[] }> {
   const did: TalkDid[] = [], not: string[] = [], now = new Map(notes.map((n) => [n.id, n])), touched = new Map<string, NoteRow>(), keep = (n: NoteRow) => { now.set(n.id, n); touched.set(n.id, n); };
@@ -65,7 +67,7 @@ export async function carryOut(sb: SupabaseClient, u: string, showId: string, no
         const body = lines([...fresh, ...left].join("\n"), ROOM_LIMITS.note_chars); if (!body) { const x = await patchNote(sb, n, { state: "removed" }); now.delete(n.id); touched.set(n.id, x); did.push({ do: "removed", note_id: n.id, kind: n.kind, name: n.name, body: n.body, before: b }); continue; }
         const clash = n.clash ? clashIn(n.clash, body) : null;
         const x = await patchNote(sb, n, { body, aka, by_whom: "chat", ...(renamed ? { name: renamed } : {}), ...(n.clash ? { clash } : {}), ...(wants && alwaysRoom([...now.values()].filter((y) => y.id !== n.id), body.length) ? { always: true } : {}) });
-        keep(x); did.push({ do: "changed", note_id: x.id, kind: x.kind, name: x.name, body: fresh.join("\n") || (renamed ? `Now called ${renamed}.` : x.body), ...(was.length ? { was: was.join("\n") } : renamed ? { was: n.name } : {}), before: b });
+        keep(x); did.push({ do: "changed", note_id: x.id, kind: x.kind, name: x.name, body: fresh.join("\n") || (renamed ? `Now called ${renamed}.` : was.length ? stands(n, was) : x.body), ...(was.length ? { was: was.join("\n") } : renamed ? { was: n.name } : {}), before: b });
       }
     } catch (e) { if (e instanceof ShortsError) not.push(e.message); else throw e; }
   }

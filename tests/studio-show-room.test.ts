@@ -143,6 +143,10 @@ test("the chat: a decision becomes an entry, a correction drops the old line, un
   const r = await talkTo(sb, d, ANN, show, "no this isn't right, the scar is on her LEFT wrist. and lanterns never burn blue"); assert.deepEqual(r.talk.map((t) => t.role), ["you", "director"]); assert.deepEqual(r.talk[1].did.map((x) => x.do), ["changed", "added"]); assert.equal(r.talk[1].did[0].was, "Her scar is on the right wrist.");
   const bodies = async () => (await notesOf(sb, ANN, id)).map((n) => n.body).sort(); assert.deepEqual(await bodies(), ["Her scar is on the left wrist.\n17 years old.", "Lanterns never burn blue."]); assert.match(calls[0].messages[0].content, /2\) Her scar is on the right wrist/);
   const u = await undoTalk(sb, ANN, id, r.talk[1].id); assert.deepEqual(u.left, []); assert.deepEqual(await bodies(), ["17 years old.\nHer scar is on the right wrist."]); assert.equal((await undoTalk(sb, ANN, id, r.talk[1].id)).notes.length, 0, "undone once");
+  // only a line goes: the chat shows that line and what stands instead of it, never the whole entry again
+  const g = await addNote(sb, ANN, id, { kind: "person", name: "Garo", body: "The hook was his brother's.\nThe hook is his father's.\nHe is 34." }, "you"); await patchNote(sb, g, { clash: { a: "The hook was his brother's.", b: "The hook is his father's." } });
+  const one = (say: any) => carryOut(sb, ANN, id, [say], [say], { changes: [{ do: "change", entry: 1, kind: "person", name: "", aka: [], drop: [1], add: [] }] });
+  const h = await one((await notesOf(sb, ANN, id)).find((x) => x.id === g.id)); assert.deepEqual([h.did[0].was, h.did[0].body, h.notes[0].clash], ["The hook was his brother's.", "The hook is his father's.", null]); assert.equal((await one(h.notes[0])).did[0].body, "");
   await assert.rejects(undoTalk(sb, BOB, id, r.talk[1].id), /nothing to undo/); await assert.rejects(talkTo(sb, d, ANN, show, "x".repeat(4001)), /up to 4,000/); await assert.rejects(talkTo(sb, d, ANN, show, "  "), /Write something/);
 });
 test("the chat: what the newest message names is read whole, the rest shortly and by name; a month of talk past its limit says so and keeps nothing", async () => {
