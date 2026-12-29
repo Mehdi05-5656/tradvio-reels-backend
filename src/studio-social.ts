@@ -17,7 +17,7 @@ import { hasPlanAccess } from "./studio-limits.js";
 import { recordEvent } from "./studio-events.js";
 import { attachAutoReplies, resumeAutoReplies, type AutoReplySpec } from "./studio-autoreply.js";
 import { handleComment, parseCommentEvent } from "./studio-reply-only.js";
-import { CLEAR_MESSAGE, clearProfile, keepUntil, recordSocialCosts, socialUpkeep, touchSocial, upkeepFacts, upkeepSettings, type ClearReason } from "./studio-social-upkeep.js";
+import { CLEAR_MESSAGE, clearProfile, errorWithCause, keepUntil, recordSocialCosts, socialUpkeep, touchSocial, upkeepFacts, upkeepSettings, type ClearReason } from "./studio-social-upkeep.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Outputs are kept 30 days after the job finishes; a post must go out a day before that. */
@@ -1244,7 +1244,7 @@ export function startSocialLoop(sbFn: () => SupabaseClient, deps: SocialDeps = {
       if (Date.now() - lastUpkeep < HOUR) return;
       lastUpkeep = Date.now();
       // unused profiles go first, then today's bill is shared out over the ones left
-      await socialUpkeep(sb, deps).catch((e) => console.error("[social] upkeep", String(e?.message ?? e)));
+      await socialUpkeep(sb, deps).catch((e) => console.error("[social] upkeep", errorWithCause(e)));
       await recordSocialCosts(sb, deps).catch((e) => console.error("[social] costs", String(e?.message ?? e)));
     })().then(async () => {
       // uploads already posted, deleted for the people who keep that on (every tick: a quick read when there is none)
