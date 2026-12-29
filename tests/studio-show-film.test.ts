@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { registerRoom } from "../src/studio-show-routes.js";
 import { forgetRefilms, joinPieces, named, refilmUsd, shotsFrom, wholeShots } from "../src/studio-show-film.js";
-import { placesConfig, placeUsd, quoteAnimePlace, runAnimePlaceJob } from "../src/studio-show-place.js";
+import { noCount, placesConfig, placeUsd, quoteAnimePlace, runAnimePlaceJob } from "../src/studio-show-place.js";
 import { addNote, notesOf, placePicture } from "../src/studio-show-room.js";
 import { applyJobs } from "../src/studios-gen-run.js";
 import { mainTrack, mergeTakes, resolveTakes, takeMedia, wordsOnTimeline, type CompositionDoc, type VideoItem } from "../src/composition.js";
@@ -156,4 +156,10 @@ test("a Japanese film: a line the person wrote themself gets its Japanese before
   const cuts = [{ from: 0, to: 3, camera: "close-up", what: "the black-haired girl lifts the lantern and looks back over her shoulder", line: { who: "c1", text: "You should not be here." } }, { from: 3, to: 6, camera: "wide shot", what: "the black-haired girl walks on across the salt flats towards the tower", line: null }], body = { project_id: open.project_id, from: 0, to: 6, note: "she speaks", cuts };
   const kept = lines; lines = {}; const no = await ask("post", "/episodes/:film/refilm", { id, film: ep.id }, body); assert.equal(no.status, 502, JSON.stringify(no.out)); assert.equal(((await sb.from("studio_jobs").select("id").eq("status", "queued")).data ?? []).length, 0); lines = kept;
   const r = await ask("post", "/episodes/:film/refilm", { id, film: ep.id }, body); assert.equal(r.status, 202, JSON.stringify(r.out)); const job = (await sb.from("studio_jobs").select("options").eq("id", r.out.job_id).maybeSingle()).data; assert.match(JSON.stringify(job.options.anime_refilm.episode), /ここにいてはいけない/);
+});
+
+test("a place read from its picture never carries the word count it was asked for into a script (a real one did, Dec 29 2026)", () => {
+  assert.equal(noCount("A drab open-plan office, 45 to 80 words. Left: tan filing cabinets."), "A drab open-plan office. Left: tan filing cabinets.");
+  assert.equal(noCount("A quiet pier (about 60 words). Right: a crane."), "A quiet pier. Right: a crane."); assert.equal(noCount("An alley of 45-80 words, wet."), "An alley of, wet.");
+  for (const as of ["Two desks with beige monitors, 3 lamps and a sign of painted words.", "A hall 40 metres long; 12 to 15 pillars left and right."]) assert.equal(noCount(as), as);
 });

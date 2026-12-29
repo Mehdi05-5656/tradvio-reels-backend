@@ -48,11 +48,13 @@ export function placePrompt(o: { how: PlaceHow; way: number; name: string; body:
 /** The place in a picture in words, for the script: what is where, so the writer stages it in the place that is filmed. */
 export async function seePlace(d: ShortsDeps & { small?: (b: Buffer) => Promise<Buffer> }, bytes: Buffer, name: string, user: string | null): Promise<string | null> {
   const jpg = await (d.small ?? smallJpeg)(bytes);
-  const out: any = await askModel(d, { model: (d.env ?? process.env).STUDIO_SHOW_LOOK_MODEL || "claude-sonnet-5-5", max_tokens: 1500, output_config: { effort: "low", format: { type: "json_schema", schema: { type: "object", additionalProperties: false, required: ["look"], properties: { look: { type: "string" } } } } },
-    system: "Describe this setting of an anime film for the person who stages scenes in it, in 45 to 80 words: what kind of place, what stands left, centre and right, what is near and far, where one can enter and walk, its materials and main colours, and its light and hour. Only what is in the picture. No people, no feelings, no talk of a picture, drawing or camera.",
+  const out: any = await askModel(d, { model: (d.env ?? process.env).STUDIO_SHOW_LOOK_MODEL || "claude-sonnet-5-5", max_tokens: 1500, output_config: { effort: "low", format: { type: "json_schema", schema: { type: "object", additionalProperties: false, required: ["look"], properties: { look: { type: "string", description: "about 60 words, never fewer than 45 or more than 80; the count itself is never written" } } } } },
+    system: "Describe this setting of an anime film for the person who stages scenes in it, shortly: what kind of place, what stands left, centre and right, what is near and far, where one can enter and walk, its materials and main colours, and its light and hour. Only what is in the picture. No people, no feelings, no talk of a picture, drawing or camera.",
     messages: [{ role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/jpeg", data: jpg.toString("base64") } }, { type: "text", text: `It is called: ${name}` }] }] }, "anime_room_place", user);
-  return line(out?.look, 600) || null;
+  return line(noCount(String(out?.look ?? "")), 600) || null;
 }
+/** (a real one read "A drab open-plan office, 45 to 80 words. Left: ...", and that went into a film's script: Dec 29 2026) */
+export const noCount = (t: string): string => t.replace(/\s*[,;:(-]?\s*\b(?:about |in |around )*\d+(?:\s*(?:to|-|\u2013)\s*\d+)?\s+words\b\)?/gi, "");
 
 /** `options.anime_place`: { show_id, note_id, how, words?, asset_id? } screened, then priced. */
 export async function quoteAnimePlace(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env; deps?: ShortsDeps }) {
