@@ -4,6 +4,7 @@ import express from "express";
 import { createServer } from "node:http";
 import { openDoors } from "./doors.js";
 import { startDoorWatch } from "./door-watch.js";
+import { startServerSpeed } from "./server-speed.js";
 import { readFileSync, writeSync } from "node:fs";
 import { registerRoutes } from "./routes.js";
 import { registerV2Routes } from "./v2-routes.js";
@@ -285,6 +286,7 @@ async function main() {
   const doors = await openDoors(http, port, "0.0.0.0"); // one, or several with STUDIO_DOORS (doors.ts)
   console.log(`[server] listening on :${port}`);
   startDoorWatch(http, port, doors.count);
+  startServerSpeed(port); // slow answers with room to spare: an email (docs/incidents/2026-12-28-morning-slow-server.md)
   // A deploy or restart (Render: SIGTERM 60 s after the new server takes traffic, then 30 s to SIGKILL): no more jobs
   // taken, requests in flight finish, every Studio job held goes back to the queue at once, buffers are written
   // (studio-leases.ts). process.on, not once: a repeat signal is ignored inside.
