@@ -14,15 +14,19 @@ const ago = (ms: number) => new Date(NOW - ms).toISOString();
 const uid = (n: number) => `${String(n).padStart(8, "0")}-1111-4111-8111-111111111111`;
 
 /** The database's REST door: filters by `user_id=in.(…)` and `status=in.(…)`, and answers with the headers live sends. */
-async function database(tables: Record<string, any[]>) {
+async function database(tables: Record<string, any[]>, broken?: string) {
   const seen: Array<{ method: string; table: string; length: number }> = [];
   // live takes the long address and answers it; Node's own server would refuse it (431), which is another fault
   const server = createServer({ maxHeaderSize: 65_536 }, (req, res) => {
     const url = new URL(req.url!, "http://x"), table = url.pathname.split("/").pop()!;
     seen.push({ method: req.method!, table, length: req.url!.length });
+    if (table === broken) { res.writeHead(400, { "content-type": "application/json" }); res.end(JSON.stringify({ message: "no answer", code: "XX000" })); return; }
     const list = (k: string) => { const v = url.searchParams.get(k); return v?.startsWith("in.(") ? new Set(v.slice(4, -1).split(",").map((x) => x.replace(/"/g, ""))) : null; };
     const users = list("user_id"), statuses = list("status");
-    const rows = req.method === "GET" ? (tables[table] ?? []).filter((r) => (!users || users.has(r.user_id)) && (!statuses || statuses.has(r.status))) : [];
+    const all = req.method === "GET" ? (tables[table] ?? []).filter((r) => (!users || users.has(r.user_id)) && (!statuses || statuses.has(r.status))) : [];
+    // never more than 1,000 rows in one answer, as live
+    const from = Number(url.searchParams.get("offset") ?? 0), sorted = url.searchParams.get("order")?.startsWith("user_id") ? [...all].sort((a, b) => (a.user_id < b.user_id ? -1 : 1)) : all;
+    const rows = sorted.slice(from, from + Math.min(1000, Number(url.searchParams.get("limit") ?? 1000)));
     res.writeHead(200, { "content-type": "application/json", "content-location": req.url!.replace("/rest/v1", ""), "x-other-headers": "x".repeat(850) });
     res.end(JSON.stringify(rows));
   });
@@ -66,4 +70,27 @@ test("upkeep: a read that fails says which one and why", async () => {
   assert.equal(errorWithCause(new TypeError("fetch failed", { cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }) })), "fetch failed (cause: Error: read ECONNRESET (ECONNRESET))");
   assert.equal(errorWithCause(new Error("plain")), "plain");
   assert.equal(errorWithCause({ message: "permission denied", code: "42501" }), "permission denied (cause: 42501)");
+});
+
+const linked = (u: string, days: number) => ({ user_id: u, provider: "zernio", profile_key: `k-${u}`, created_at: ago(days * DAY), accounts: [{ platform: "tiktok", id: `a-${u}` }] });
+const service = (deleted: string[]): any => ({ name: "zernio", offered: () => ["tiktok"], accounts: async (k: string) => [{ platform: "tiktok", id: k.replace("k-", "a-") }], deleteProfile: async (k: string) => { deleted.push(k); } });
+
+test("upkeep: past 1,000 people everybody is still seen", async () => {
+  const people = Array.from({ length: 2130 }, (_, i) => uid(i)), idle = uid(2100), deleted: string[] = [];
+  const db = await database({ studio_social_profiles: people.map((u) => linked(u, u === idle ? 60 : 1)), studio_customers: people.map((u) => ({ user_id: u, status: "active" })), studio_social_posts: [], studio_creator_accounts: [] });
+  try {
+    const out = await socialUpkeep(db.sb, { env: {}, provider: service(deleted), now: NOW, log: () => {} } as any);
+    assert.equal(out.profiles, 2130); assert.equal(out.kept, 2129);
+    assert.deepEqual(deleted, [`k-${idle}`]);
+  } finally { await db.close(); }
+});
+
+test("upkeep: when the creator program cannot be read, nobody is disconnected", async () => {
+  const creator = uid(1), deleted: string[] = [];
+  const tables = { studio_social_profiles: [linked(creator, 60)], studio_customers: [{ user_id: creator, status: "active" }], studio_social_posts: [], studio_creator_accounts: [{ user_id: creator, status: "active" }] };
+  const db = await database(tables, "studio_creator_accounts");
+  try {
+    await assert.rejects(socialUpkeep(db.sb, { env: {}, provider: service(deleted), now: NOW, log: () => {} } as any), /studio_creator_accounts: no answer/);
+    assert.deepEqual(deleted, []);
+  } finally { await db.close(); }
 });

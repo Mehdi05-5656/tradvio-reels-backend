@@ -179,10 +179,12 @@ async function factsFor(sb: SupabaseClient, users: string[], idleDays: number, n
   if (cust.error) throw readFailed("studio_customers", cust.error);
   if (recent.error) throw readFailed("studio_social_posts (recent)", recent.error);
   if (open.error) throw readFailed("studio_social_posts (waiting)", open.error);
+  // unread, nobody would look to be in the creator program, and a quiet creator would be disconnected: stop instead
+  if (creators.error) throw readFailed("studio_creator_accounts", creators.error);
   const c = new Map(((cust.data ?? []) as any[]).map((r) => [r.user_id, r]));
   const last = new Map<string, string>();
   for (const r of (recent.data ?? []) as any[]) if (!last.has(r.user_id) || r.created_at > last.get(r.user_id)!) last.set(r.user_id, r.created_at);
-  const held = new Set<string>([...((open.data ?? []) as any[]).map((r) => r.user_id), ...(creators.error ? [] : ((creators.data ?? []) as any[]).map((r) => r.user_id))]);
+  const held = new Set<string>([...((open.data ?? []) as any[]).map((r) => r.user_id), ...((creators.data ?? []) as any[]).map((r) => r.user_id)]);
   for (const u of users) facts.set(u, { hasPlan: hasPlanAccess(c.get(u) as any), held: held.has(u), lastPostAt: last.get(u) ?? null });
   return facts;
 }
@@ -193,8 +195,10 @@ export async function socialUpkeep(sb: SupabaseClient, deps: SocialDeps & { prov
   const p = deps.provider !== undefined ? deps.provider : getSocialProvider({ ...deps, env });
   const out: UpkeepResult = { profiles: 0, cleared: [], would_clear: [], kept: 0, mode: s.mode };
   if (!p || s.mode === "off") return out;
-  let r = await sb.from("studio_social_profiles").select("user_id,provider,profile_key,accounts,created_at,last_active_at,perf_viewed_at").limit(5000);
-  if (r.error && /last_active_at/.test(String(r.error.message ?? ""))) r = await sb.from("studio_social_profiles").select("user_id,provider,profile_key,accounts,created_at,perf_viewed_at").limit(5000) as any;
+  // every profile: the database answers 1,000 at most whatever .limit() asks for, and the rest would be skipped unseen
+  const profiles = (cols: string) => readAllResult<any>((a, b) => sb.from("studio_social_profiles").select(cols).order("user_id").range(a, b));
+  let r = await profiles("user_id,provider,profile_key,accounts,created_at,last_active_at,perf_viewed_at");
+  if (r.error && /last_active_at/.test(String(r.error.message ?? ""))) r = await profiles("user_id,provider,profile_key,accounts,created_at,perf_viewed_at");
   if (r.error) throw readFailed("studio_social_profiles", r.error);
   const all = (r.data ?? []) as Array<ProfileFacts & { profile_key: string; provider?: string }>;
   // profiles made with the previous provider: removed there (when its key is still set) and here; the person links again
@@ -258,7 +262,7 @@ export async function recordSocialCosts(sb: SupabaseClient, deps: { env?: Env; n
   const done = await sb.from("studio_costs").select("provider", { count: "exact", head: true }).eq("provider", "ayrshare").gte("spent_at", day.toISOString());
   if (done.error) { log(`[social] cost check failed: ${done.error.message}`); return 0; }
   if ((done.count ?? 0) > 0) return 0;
-  const r = await sb.from("studio_social_profiles").select("user_id").limit(5000);
+  const r = await readAllResult<any>((a, b) => sb.from("studio_social_profiles").select("user_id").order("user_id").range(a, b));
   if (r.error) throw r.error;
   const users = ((r.data ?? []) as any[]).map((x) => x.user_id as string);
   const s = upkeepSettings(env), bill = ayrshareBill(users.length, { plan: s.plan, interval: s.interval });
@@ -279,7 +283,7 @@ export async function recordZernioCosts(sb: SupabaseClient, deps: { env?: Env; n
   const done = await sb.from("studio_costs").select("provider", { count: "exact", head: true }).eq("provider", "zernio").gte("spent_at", day.toISOString());
   if (done.error) { log(`[social] cost check failed: ${done.error.message}`); return 0; }
   if ((done.count ?? 0) > 0) return 0;
-  const r = await sb.from("studio_social_profiles").select("user_id,provider,accounts").eq("provider", "zernio").limit(5000);
+  const r = await readAllResult<any>((a, b) => sb.from("studio_social_profiles").select("user_id,provider,accounts").eq("provider", "zernio").order("user_id").range(a, b));
   if (r.error) throw r.error;
   const rows = ((r.data ?? []) as any[]).map((x) => ({ user_id: x.user_id as string, n: Array.isArray(x.accounts) ? x.accounts.length : 0 })).filter((x) => x.n > 0);
   const total = rows.reduce((a, x) => a + x.n, 0), bill = zernioBill(total);
