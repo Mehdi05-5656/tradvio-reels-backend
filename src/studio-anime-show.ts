@@ -226,7 +226,7 @@ export function animeConfig(plan: PlanId | null, floor: number) {
 }
 /** The person's own things, for whoever is asking: null when a thing is not open to them. */
 export function peopleConfig(floor: number, env: Env = process.env) {
-  return { photo: peopleOpen("photo", env) ? { looks: photoLooks(), looks_max: PHOTO_LIMITS.looks_max, credits: photoPrices(floor) } : null,
+  return { photo: peopleOpen("photo", env) ? { looks: photoLooks(), looks_max: PHOTO_LIMITS.looks_max, credits: photoPrices(floor, env) } : null,
     own_voice: peopleOpen("own_voice", env) ? { asks: OWN_VOICE_ASKS, send_s: OWN_VOICE_LIMITS.send_s, good_min_s: OWN_VOICE_LIMITS.good_min_s, good_max_s: OWN_VOICE_LIMITS.good_max_s } : null,
     watermark: peopleOpen("watermark", env) ? { off: WATERMARK_OFF, every_s: 10 } : null };
 }

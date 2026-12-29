@@ -13,6 +13,9 @@ export function peopleOpen(what: PeopleFeature, env: Env = process.env, admin?: 
   return /^(1|true|yes|on|open|all)$/.test(v) || (admin ?? animeScope.getStore()?.admin ?? false);
 }
 
+/** A photo character is drawn from the photo itself and shown to the film engine (Dec 28 2026); off = from words alone, as before. */
+export const faceFromPhoto = (env: Env = process.env) => !/^(0|false|no|off)$/.test(String(env.STUDIO_ANIME_PHOTO_FACE ?? "").trim().toLowerCase());
+
 /** "Use 20% less of your credits when you add a Clone8 watermark" (owner, Dec 22 2026; approved as an exception to the
  *  50 % margin floor: "im okay with that"). */
 export const WATERMARK_OFF = 0.2;

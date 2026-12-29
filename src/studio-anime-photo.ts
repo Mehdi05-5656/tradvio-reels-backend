@@ -10,6 +10,10 @@
 // about something else, and nobody sees that better than who knows them. None of them right: more photos and a note, one
 // time without a charge (`redo`).
 //
+// DRAWN FROM THE PHOTO AGAIN (Dec 28 2026): the painter sees the photo and the look (studio-anime-likeness.ts, facePrompt), and
+// the film engine now sees the drawing (`people_board`, the film server's anime-people-board.ts), which is what the first
+// version lacked. `photo.face` on the order says so; STUDIO_ANIME_PHOTO_FACE=off goes back to the words alone.
+//
 // Adults only, nobody is ever identified, and the person ticks that it is them or that the one in it agreed.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { CAST_ENDPOINT, CAST_STYLE_EDIT_ENDPOINT, CARTOON_LIMITS, castMax, counted, memberName, readShow, type Show } from "./studio-cartoon.js";
@@ -19,10 +23,10 @@ import { RecastError } from "./studio-recast.js";
 import { falPoll, falSubmit } from "./studio-fal.js";
 import { recordCost } from "./studio-costs.js";
 import { creditValueFloor, creditsForCost, type PlanLike } from "./studio-pricing.js";
-import { ANIME_STYLES, animeStyleOf, type AnimeStyleId, type ShowStyle } from "./studio-anime-styles.js";
+import { ANIME_STYLES, animeStyleOf, lookRefUrls, type AnimeStyleId, type ShowStyle } from "./studio-anime-styles.js";
 import { CUTOUT_USD, POSE_USD } from "./studio-anime-pose.js";
-import { peopleOpen } from "./studio-anime-people.js";
-import { LIKENESS_LIMITS, LIKENESS_USD, PORTRAIT_ENDPOINT, designWords, portraitPrompt, readDesign, type Design } from "./studio-anime-likeness.js";
+import { faceFromPhoto, peopleOpen } from "./studio-anime-people.js";
+import { LIKENESS_LIMITS, LIKENESS_USD, PORTRAIT_ENDPOINT, FACE_ENDPOINT, FACE_USD, HAND_ENDPOINT, HAND_USD, designWords, facePrompt, handPrompt, portraitPrompt, readDesign, type Design } from "./studio-anime-likeness.js";
 
 type Env = Record<string, string | undefined>;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -31,14 +35,16 @@ const plain = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").
 export const PORTRAIT_USD = 0.03;
 /** one drawing: the portrait, one in four drawn again, and the look at each */
 export const PHOTO_LOOK_USD = PORTRAIT_USD * 1.25 + 0.01;
+/** the same, drawn from the photo in two steps (studio-anime-likeness.ts, facePrompt) */
+export const PHOTO_FACE_USD = (FACE_USD + HAND_USD) * 1.25 + 0.01;
 /** in one look, three readings of the person are drawn and the one most like them is tapped */
 export const PHOTO_TAKES = 3;
 /** one in five is put right once with more photos, without a charge */
 const REDO_SHARE = 0.2;
 /** the photos read, every drawing, the lobby pose of the one kept, and the share that is done again */
-export const photoUsd = (drawings: number = PHOTO_TAKES) => (0.01 + LIKENESS_USD + drawings * PHOTO_LOOK_USD + POSE_USD + CUTOUT_USD) * (1 + REDO_SHARE);
+export const photoUsd = (drawings: number = PHOTO_TAKES, face = faceFromPhoto()) => (0.01 + LIKENESS_USD + drawings * (face ? PHOTO_FACE_USD : PHOTO_LOOK_USD) + POSE_USD + CUTOUT_USD) * (1 + REDO_SHARE);
 export const PHOTO_LIMITS = { looks_max: 3, reads_per_hour: 30, /** more photos of the same person, after the first */ more_max: 3 };
-export const photoPrices = (floor: number) => Array.from({ length: PHOTO_LIMITS.looks_max }, () => creditsForCost(photoUsd(), floor));
+export const photoPrices = (floor: number, env: Env = process.env) => Array.from({ length: PHOTO_LIMITS.looks_max }, () => creditsForCost(photoUsd(PHOTO_TAKES, faceFromPhoto(env)), floor));
 
 // ---------------------------------------------------------------------------------------------------
 // The photo, looked at once
@@ -159,19 +165,19 @@ export async function quotePhotoCharacter(sb: SupabaseClient, u: string, raw: an
   const main = await readPhoto(sb, deps, u, first).catch((e) => { if (redo && more.length && (e as any)?.code === "photo_unknown") return null; throw e; });
   const rest = await Promise.all([...more, ...before.filter((x) => !more.includes(x))].filter((x) => x !== first).slice(0, PHOTO_LIMITS.more_max).map(async (id) => ({ id, new: more.includes(id), read: await readPhoto(sb, deps, u, id).catch((e) => { if (!more.includes(id)) return null; throw e; }) })));
   const lead = main ?? rest[0]!.read!, also = rest.filter((x) => x.read && x.read !== lead);
-  const usd = Math.round(photoUsd() * 1e4) / 1e4, floor = creditValueFloor(plans), credits = creditsForCost(usd, floor), free = redo?.free === true;
+  const face = faceFromPhoto(env), usd = Math.round(photoUsd(PHOTO_TAKES, face) * 1e4) / 1e4, floor = creditValueFloor(plans), credits = creditsForCost(usd, floor), free = redo?.free === true;
   const { key, views, ...kept } = lead;
   return { tool: "instrument" as const, credits,
     options: { endpoint: CAST_ENDPOINT, cartoon_cast: { studio: "anime", show_id: show.id, look: "anime", name, describe: lead.looks, pose_n: redo ? Math.max(0, redo.n) : show.cast.length, photo: { asset_id: main ? first : also.length || rest.length ? rest[0]!.id : first, key, ...(views.length ? { views } : {}),
         // (newest first: what the person just added to put it right counts most after the main photo)
-        ...(also.length ? { more: also.map((x) => ({ asset_id: x.id, key: x.read!.key })) } : {}), ...(note ? { note } : {}), ...(redo ? { redo: { ...(redo.id ? { id: redo.id } : { job: redo.job }), ...(redo.design ? { design: redo.design } : {}), free } } : {}), read: kept, looks, consent_at: new Date().toISOString() } },
+        ...(also.length ? { more: also.map((x) => ({ asset_id: x.id, key: x.read!.key })) } : {}), ...(note ? { note } : {}), ...(redo ? { redo: { ...(redo.id ? { id: redo.id } : { job: redo.job }), ...(redo.design ? { design: redo.design } : {}), free } } : {}), read: kept, looks, ...(face ? { face: true } : {}), consent_at: new Date().toISOString() } },
       look_title: redo ? `${name} · put right` : `${name} · from a photo`, usd, cost_usd: usd, priced_by: "table" as const, units: looks.length, output: "image" as const, params: {}, inputs: {} },
     summary: redo ? `${name}, drawn again with ${more.length ? `${more.length > 1 ? "your new photos" : "your new photo"}` : "your note"} · about a minute · ${free ? "no charge this time: the credits are held and given back" : "not charged if it cannot be drawn"}`
       : `${name}, drawn from your photo ${looks.length > 1 ? `in ${looks.length} looks to pick from` : `three ways to pick from`} · about a minute · a drawing that does not come out is not charged`, floor };
 }
 
 type Hooks = { renew: (p: Record<string, any>) => Promise<void>; fail: (code: string, retry: boolean, detail?: unknown) => Promise<string> };
-type LookState = { request?: any; draws: Drawn[]; error?: string };
+type LookState = { request?: any; draws: Drawn[]; error?: string; /** drawn from the photo: the first of the two steps, kept so a restart does not pay for it again */ rough?: { round: number; key: string }; /** the photo could not be drawn from: this one goes on from the words */ words?: true };
 export type PhotoJobDeps = OwnDeps & { now?: () => number; /** the pose of a single look, and joining the cast (studio-cartoon.ts) */ finish: (outputs: any[], charge: number) => Promise<string> };
 /** The job: the photos read as a design, each look drawn from it as a portrait, looked at, drawn again once
  *  when something is wrong. What was paid for is
@@ -200,13 +206,31 @@ export async function runPhotoJob(sb: SupabaseClient, deps: PhotoJobDeps, job: a
     s.request = undefined;
     recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "fal", product: endpoint, source: "anime_photo_character", units: { images: 1 }, usd, basis: "list", ref: `fal:${id}`, note: `Photo to anime: ${l.name}, ${note}` });
     return Buffer.from(await img.arrayBuffer()); };
+  // (as data, never a second copy of someone's photo in the storage; turned upright and made a JPEG on the way)
+  let shots: Promise<string[]> | null = null; const photosFor = () => (shots ??= (async () => { const out: string[] = []; for (const k of [p.key, ...((p.more ?? []) as any[]).map((x) => x.key), ...((p.views ?? []) as string[])].slice(0, 3)) try { const x = await sb.storage.from("studio-uploads").download(k); if (x.data) out.push(`data:image/jpeg;base64,${(await small(Buffer.from(await x.data.arrayBuffer()))).toString("base64")}`); } catch { /* the others are enough */ } return out; })());
+  /** From the photo, in two steps; null when it could not be (the drawing then comes from the words, as before). A photo the
+   *  engine turns down stays turned down: it is not sent another way. */
+  const fromPhoto = async (s: LookState, l: (typeof looks)[number], id: string, n: number, round: number, style: string | null, fault: string): Promise<Buffer | null> => {
+    const [photo, ...more] = await photosFor(), frames = style ? [style] : lookRefUrls(l.id, env).slice(0, 2); if (!photo || !frames.length) return null;
+    const d = designs![n], ask = { frames: frames.length, more: more.length, ...(read.people > 1 && read.main ? { who: read.main } : {}), ...(p.note ? { note: p.note as string } : {}), ...(fault ? { fault } : {}) }, again = round ? ", drawn again" : "";
+    let rough: Buffer | null = null;
+    if (s.rough?.round !== round) {
+      try { rough = await picture(FACE_ENDPOINT, { prompt: facePrompt(d, l.sheet, ask), image_urls: [photo, ...frames, ...more], aspect_ratio: "3:4", resolution: "1K" }, s, FACE_USD, `their face ${n + 1}${again}`, l); }
+      catch (e: any) { if (e instanceof RecastError && (e.code === "lease_lost" || e.code === "recast_nsfw")) throw e; s.request = undefined; log(`[anime] face not drawn from the photo ${JSON.stringify({ job: job.id, look: id, error: String(e?.message ?? e).slice(0, 160) })}`); return null; }
+      const key = `${job.user_id}/${job.id}/photo/${id.replace(":", "-")}-${round + 1}-face.jpg`, up = await sb.storage.from("studio-outputs").upload(key, rough, { contentType: "image/jpeg", upsert: true }); if (up.error) throw up.error;
+      s.rough = { round, key }; await keep(); }
+    const link = await sign("studio-outputs", s.rough!.key);
+    try { return await picture(HAND_ENDPOINT, { prompt: handPrompt(d, l.sheet, ask), image_urls: [photo, link, ...frames, ...more], image_size: { width: 1152, height: 1536 }, quality: "medium" }, s, HAND_USD, `portrait ${n + 1}${again}`, l); }
+    catch (e: any) { if (e instanceof RecastError && e.code === "lease_lost") throw e; s.request = undefined; log(`[anime] the show's hand not put on, the first drawing is used ${JSON.stringify({ job: job.id, look: id, error: String(e?.message ?? e).slice(0, 160) })}`);
+      if (rough) return rough; const x = await sb.storage.from("studio-outputs").download(s.rough!.key); if (x.error || !x.data) throw e; return Buffer.from(await x.data.arrayBuffer()); } };
   const one = async ({ l, id, n }: { l: (typeof looks)[number]; id: string; n: number }) => {
     const s = (st[id] ??= { draws: [] }), style = l.ref_key ? await sign("studio-uploads", l.ref_key) : null, words = designWords(designs![n]);
     for (let round = s.draws.length; round < 2; round++) {
       const last = s.draws[s.draws.length - 1]; if (last && !last.wrong.length) break;
       try {
         const prompt = `${style ? "Image 1 shows a drawing style: take only its line, colour and shading, never its people, clothes or place. " : ""}${portraitPrompt(words, `${l.sheet.replace(/[.]+$/, "")}.`)}${last?.fault ? `\nTHE LAST DRAWING WAS WRONG: ${last.fault}. Get exactly that right this time.` : ""}`;
-        const bytes = await picture(style ? CAST_STYLE_EDIT_ENDPOINT : PORTRAIT_ENDPOINT, { prompt, image_size: { width: 1152, height: 1536 }, ...(style ? { image_urls: [style] } : {}) }, s, PORTRAIT_USD, `portrait ${n + 1}${round ? ", drawn again" : ""}`, l);
+        const seen = p.face && !s.words ? await fromPhoto(s, l, id, n, round, style, last?.fault ?? "") : null; if (p.face && !seen) s.words = true;
+        const bytes = seen ?? await picture(style ? CAST_STYLE_EDIT_ENDPOINT : PORTRAIT_ENDPOINT, { prompt, image_size: { width: 1152, height: 1536 }, ...(style ? { image_urls: [style] } : {}) }, s, PORTRAIT_USD, `portrait ${n + 1}${round ? ", drawn again" : ""}`, l);
         const key = `${job.user_id}/${job.id}/photo/${id.replace(":", "-")}-${round + 1}.jpg`, up = await sb.storage.from("studio-outputs").upload(key, bytes, { contentType: "image/jpeg", upsert: true }); if (up.error) throw up.error;
         const v = await askModel(deps, { model: READ_MODEL(env), max_tokens: 300, system: DRAWING_CHECK, output_config: { format: { type: "json_schema", schema: DRAWING_SCHEMA } },
           messages: [{ role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/jpeg", data: (await small(bytes)).toString("base64") } }] }] }, "anime_photo_check", job.user_id ?? null);
@@ -223,7 +247,7 @@ export async function runPhotoJob(sb: SupabaseClient, deps: PhotoJobDeps, job: a
     const refused = all.every((x) => st[x.id].error === "recast_nsfw");
     throw refused ? new ShortsError("photo_engine_refused", "The drawing engine turned this photo down. Try another photo: a plain one, face to the camera, everyday clothes.", 422) : new ShortsError("photo_not_drawn", "The drawing did not come out right, so nothing was charged. Try another photo.", 502, all.some((x) => st[x.id].draws.length === 0));
   }
-  const charge = Math.min(job.credits_reserved, Math.ceil(job.credits_reserved * (looks.length > 1 ? photoUsd(outputs.length) / photoUsd(looks.length) : 1)));
+  const charge = Math.min(job.credits_reserved, Math.ceil(job.credits_reserved * (looks.length > 1 ? photoUsd(outputs.length, p.face === true) / photoUsd(looks.length, p.face === true) : 1)));
   const said = await deps.finish(outputs, p.redo?.free ? 0 : charge);
   // (the drawings these replace are put away once the new ones are there)
   if (said === "done" && p.redo?.job) await dismissPhoto(sb, job.user_id, c.show_id, p.redo.job).catch((e: any) => log(`[anime] old drawings not put away ${JSON.stringify({ job: job.id, error: String(e?.message ?? e).slice(0, 120) })}`));
