@@ -88,6 +88,20 @@ test("five ages in one person's pages are four questions, not ten; places that o
   const g = groupFound([{ kind: "place", name: "Mizuue salt pans", aka: [], facts: [{ t: "White.", page: 1 }] }, { kind: "place", name: "Mizuue terraces", aka: [], facts: [{ t: "Green.", page: 2 }] }, { kind: "person", name: "Kaoru Mizuhara", aka: [], facts: [{ t: "17.", page: 1 }] }, { kind: "person", name: "Kaoru", aka: [], facts: [{ t: "Left-handed.", page: 3 }] }], []); assert.equal(g.length, 3); assert.equal(g.find((y) => y.kind === "person")!.facts.length, 2);
 });
 
+test("two files dropped together: one person is one entry, and what the files disagree on is asked", async () => {
+  const { sb, id } = await start(), { d } = model((s, u) => { if (/marked pairs/.test(s)) return { real: [1] }; const n = [...u.matchAll(/^(\d+)\. (.*)$/gm)].map((m) => [Number(m[1]), m[2]] as [number, string]), l = n.find(([, t]) => /left/.test(t)), r = n.find(([, t]) => /right/.test(t)); return { keep: n.map(([x]) => x), clash: l && r ? [{ a: l[0], b: r[0] }] : [] }; });
+  const file = (k: string): any => ({ id: k, user_id: ANN, show_id: id }), says = (name: string, t: string) => [{ kind: "person" as const, name, aka: [], facts: [{ t, page: null }] }];
+  const got = await Promise.all([intoBible(sb, d, file("11111111-1111-4111-8111-111111111111"), says("Riku", "The glove is on his left hand.")), intoBible(sb, d, file("22222222-2222-4222-8222-222222222222"), says("RIKU", "The glove is on his right hand."))]);
+  const n = await notesOf(sb, ANN, id); assert.equal(n.length, 1, JSON.stringify(n.map((x) => x.name))); assert.deepEqual(n[0].body.split("\n"), ["The glove is on his left hand.", "The glove is on his right hand."]); assert.ok(n[0].clash); assert.deepEqual(got.map((x) => [x.added, x.grew, x.clashes]), [[1, 0, 0], [0, 1, 1]]);
+});
+test("a person is never merged with their relatives, nor a thing with what only starts like it; a fuller name found later is the same person", () => {
+  const said = (kind: any, name: string) => ({ kind, name, aka: [], facts: [{ t: `About ${name}.`, page: 1 }] }), names = (g: ReturnType<typeof groupFound>) => g.map((x) => x.facts.map((y) => y.t).join(" ")).sort();
+  assert.equal(groupFound([said("person", "Riku"), said("person", "Riku's sister")], []).length, 2); assert.equal(groupFound([said("person", "Riku"), said("person", "The father of Riku")], []).length, 2);
+  assert.equal(groupFound([said("thing", "Lantern"), said("thing", "Lantern oil")], []).length, 2); assert.equal(groupFound([said("place", "Harbour"), said("place", "Harbour office")], []).length, 2);
+  assert.deepEqual(names(groupFound([said("place", "The gate"), said("place", "The drowned gate")], [])), ["About The drowned gate. About The gate."]);
+  const had: any = { id: "x", kind: "person", name: "Kaoru", aka: [], always: false, body: "Left-handed." }, g = groupFound([said("person", "Kaoru Mizuhara")], [had]); assert.equal(g.length, 1); assert.equal(g[0].had, had);
+  assert.equal(groupFound([said("person", "Kaoru's mother")], [had])[0].had, undefined);
+});
 test("a big document leaves room for the person's own rules, and for how the show looks", async () => {
   const { sb, id } = await start(), f: any = { id: no, user_id: ANN, show_id: id }, { d } = model((s) => (/marked pairs/.test(s) ? { real: [] } : { keep: Array.from({ length: 200 }, (_, i) => i + 1), clash: [{ a: 1, b: 2 }] }));
   const many = (kind: any, say: (i: number) => string) => Array.from({ length: 90 }, (_, i) => ({ kind, name: `${kind} ${i}`, aka: [], always: true, facts: [{ t: say(i), page: 1 }] })); await intoBible(sb, d, f, [...many("rule", (i) => `Law ${i} holds.`), ...many("look", (i) => `Colour ${i} is used.`)]);

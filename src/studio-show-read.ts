@@ -127,7 +127,9 @@ export async function lookAtPicture(d: ReadDeps, jpg: Buffer, name: string, user
 // One entry from many mentions
 // ---------------------------------------------------------------------------------------------------
 type Group = { kind: NoteKind; names: string[]; facts: Array<{ t: string; page: number | null }>; always: boolean; had?: NoteRow; places: number };
-const wordsIn = (a: string, b: string) => ` ${b} `.includes(` ${a} `);
+/** Whether `a` can be the short way to say `b`: "Kaoru" for "Kaoru Mizuhara", "the gate" for "the drowned gate".
+ *  Never somebody's something ("Kaoru's mother", "the father of Kaoru"), nor what only starts the same ("lantern", "lantern oil"). */
+const shortFor = (kind: NoteKind, a: string, b: string) => { const x = ` ${a} `, y = ` ${b} `; return a.length > 1 && a !== b && y.includes(x) && !y.includes(`${x}s `) && !y.includes(` of${x}`) && !y.includes(` of the${x}`) && (kind === "person" || y.endsWith(x)); };
 /** The mentions of one person, place or thing brought together by their names: the same name, a name and its other name,
  *  or a first name whose full name belongs to one entry only ("Kaoru" and "Kaoru Mizuhara", when there is one Kaoru). */
 export function groupFound(found: Found[], have: NoteRow[]): Group[] {
@@ -143,11 +145,12 @@ export function groupFound(found: Found[], have: NoteRow[]): Group[] {
     g.names.push(f.name, ...f.aka); g.facts.push(...f.facts); g.places++;
     for (const o of hits.slice(1)) if (!o.had) { g.names.push(...o.names); g.facts.push(...o.facts); g.places += o.places; groups.splice(groups.indexOf(o), 1); }
   }
-  // a part of a name that fits one entry only
+  // a part of a name that fits one entry only; what the bible already has keeps its place, whichever of the two is the fuller name
   for (const g of [...groups]) {
-    if (g.had || g.kind === "event") continue;
-    const mine = sameName(g.names[0]), near = groups.filter((o) => o !== g && o.kind === g.kind && [...keys(o)].some((k) => k !== mine && wordsIn(mine, k)));
-    if (mine.length > 1 && near.length === 1) { near[0].names.push(...g.names); near[0].facts.push(...g.facts); near[0].places += g.places; groups.splice(groups.indexOf(g), 1); }
+    if (g.kind === "event" || !groups.includes(g)) continue;
+    const mine = sameName(g.names[0]), near = groups.filter((o) => o !== g && o.kind === g.kind && [...keys(o)].some((k) => shortFor(g.kind, mine, k)));
+    if (near.length !== 1 || (g.had && near[0].had)) continue;
+    const [to, from] = g.had ? [g, near[0]] : [near[0], g]; to.names.push(...from.names); to.facts.push(...from.facts); to.places += from.places; groups.splice(groups.indexOf(from), 1);
   }
   return groups.filter((g) => g.facts.length);
 }
@@ -218,8 +221,17 @@ const together = (pairs: Array<[Fact, Fact]>): Fact[][] => { const out: Fact[][]
 type Told = Fact & { name?: string; always?: boolean; /** the entry of the person's bible it stands in */ of?: NoteRow };
 /** How many of the always-true places files may fill: the rest are for what the person says themself. */
 export const FILE_ALWAYS = { rule: 28, look: 12 } as const;
-/** What the file says, put into the show's bible. Answers with what changed, for the receipt. */
-export async function intoBible(sb: SupabaseClient, d: ReadDeps, f: FileRow, found: Found[], beat: () => Promise<void> = async () => undefined): Promise<{ added: number; grew: number; clashes: number; people: number; left: number }> {
+type Sum = { added: number; grew: number; clashes: number; people: number; left: number };
+const turns = new Map<string, Promise<unknown>>();
+/** What the file says, put into the show's bible. Answers with what changed, for the receipt.
+ *  One file after the other for each show: two files dropped together would not see each other, and one person
+ *  told about in both would stand there twice, their contradictions never asked. */
+export async function intoBible(sb: SupabaseClient, d: ReadDeps, f: FileRow, found: Found[], beat: () => Promise<void> = async () => undefined): Promise<Sum> {
+  const before = turns.get(f.show_id), waits = before ? setInterval(() => void beat().catch(() => undefined), READ.beat_ms) : null;
+  const mine = (async () => { await before?.catch(() => undefined); if (waits) clearInterval(waits); return putIn(sb, d, f, found, beat); })(); turns.set(f.show_id, mine);
+  try { return await mine; } finally { if (turns.get(f.show_id) === mine) turns.delete(f.show_id); }
+}
+async function putIn(sb: SupabaseClient, d: ReadDeps, f: FileRow, found: Found[], beat: () => Promise<void>): Promise<Sum> {
   const u = f.user_id, have = await notesOf(sb, u, f.show_id), sum = { added: 0, grew: 0, clashes: 0, people: 0, left: 0 };
   const rows: Array<Partial<NoteRow>> = [], live = () => [...have, ...rows.map((r) => ({ always: !!r.always, live: true, body: r.body ?? "" }))];
   // the rules and looks: one list, sorted once; what is told about one law or look is one entry
