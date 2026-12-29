@@ -37,13 +37,13 @@ export const PORTRAIT_USD = 0.03;
 export const PHOTO_LOOK_USD = PORTRAIT_USD * 1.25 + 0.01;
 /** the same, drawn from the photo in two steps (studio-anime-likeness.ts, facePrompt) */
 export const PHOTO_FACE_USD = (FACE_USD + HAND_USD) * 1.25 + 0.01;
-/** in one look, three readings of the person are drawn and the one most like them is tapped */
-export const PHOTO_TAKES = 3;
+/** in one look, two readings of the person are drawn and the one most like them is tapped (owner, Dec 28 2026: two, not three) */
+export const PHOTO_TAKES = 2;
 /** one in five is put right once with more photos, without a charge */
 const REDO_SHARE = 0.2;
 /** the photos read, every drawing, the lobby pose of the one kept, and the share that is done again */
 export const photoUsd = (drawings: number = PHOTO_TAKES, face = faceFromPhoto()) => (0.01 + LIKENESS_USD + drawings * (face ? PHOTO_FACE_USD : PHOTO_LOOK_USD) + POSE_USD + CUTOUT_USD) * (1 + REDO_SHARE);
-export const PHOTO_LIMITS = { looks_max: 3, reads_per_hour: 30, /** more photos of the same person, after the first */ more_max: 3 };
+export const PHOTO_LIMITS = { /** one price for either way, so never more looks than drawings */ looks_max: PHOTO_TAKES, reads_per_hour: 30, /** more photos of the same person, after the first */ more_max: 3 };
 export const photoPrices = (floor: number, env: Env = process.env) => Array.from({ length: PHOTO_LIMITS.looks_max }, () => creditsForCost(photoUsd(PHOTO_TAKES, faceFromPhoto(env)), floor));
 
 // ---------------------------------------------------------------------------------------------------
@@ -153,7 +153,7 @@ export async function quotePhotoCharacter(sb: SupabaseClient, u: string, raw: an
   if (again) { const m = show.cast.find((x) => x.id === again);
     if (m?.photo) redo = { id: m.id, name: m.name, asset_id: m.photo.asset_id, looks: [m.photo.look], more: m.photo.more ?? [], design: m.photo.design ?? null, free: !(m.photo.redone ?? 0), n: show.cast.indexOf(m) };
     else if (!m && UUID.test(again)) { const r = await sb.from("studio_jobs").select("id,status,options,outputs").eq("id", again).eq("user_id", u).maybeSingle(); if (r.error) throw r.error; const j = r.data as any, c = j?.options?.cartoon_cast;
-      if (j?.status === "done" && c?.photo && c.show_id === show.id) redo = { job: j.id, name: String(c.name), asset_id: String(c.photo.asset_id), looks: (c.photo.looks ?? []).map((x: any) => x.id), more: ((c.photo.more ?? []) as any[]).map((x) => String(x.asset_id)), design: ((j.outputs ?? []) as any[]).find((o) => o?.design)?.design ?? null, free: !c.photo.redo, n: Number(c.pose_n) || 0 }; }
+      if (j?.status === "done" && c?.photo && c.show_id === show.id) redo = { job: j.id, name: String(c.name), asset_id: String(c.photo.asset_id), looks: (c.photo.looks ?? []).map((x: any) => x.id).slice(0, PHOTO_LIMITS.looks_max), more: ((c.photo.more ?? []) as any[]).map((x) => String(x.asset_id)), design: ((j.outputs ?? []) as any[]).find((o) => o?.design)?.design ?? null, free: !c.photo.redo, n: Number(c.pose_n) || 0 }; }
     if (!redo) throw new ShortsError("photo_redo", "Only a character drawn from a photo can be put right with more photos.", 400); }
   if (!redo?.id && counted(show.cast).length >= castMax(show)) throw new ShortsError("cast_full", `A show can have up to ${castMax(show)} characters. Take one out to add another.`, 400);
   const st = (show.bible as any)?.anime?.style as ShowStyle | undefined, name = redo ? redo.name : memberName(raw?.name, show.cast), looks = looksFor(show, redo && !st ? redo.looks : raw?.photo?.looks);
@@ -173,7 +173,7 @@ export async function quotePhotoCharacter(sb: SupabaseClient, u: string, raw: an
         ...(also.length ? { more: also.map((x) => ({ asset_id: x.id, key: x.read!.key })) } : {}), ...(note ? { note } : {}), ...(redo ? { redo: { ...(redo.id ? { id: redo.id } : { job: redo.job }), ...(redo.design ? { design: redo.design } : {}), free } } : {}), read: kept, looks, ...(face ? { face: true } : {}), consent_at: new Date().toISOString() } },
       look_title: redo ? `${name} · put right` : `${name} · from a photo`, usd, cost_usd: usd, priced_by: "table" as const, units: looks.length, output: "image" as const, params: {}, inputs: {} },
     summary: redo ? `${name}, drawn again with ${more.length ? `${more.length > 1 ? "your new photos" : "your new photo"}` : "your note"} · about a minute · ${free ? "no charge this time: the credits are held and given back" : "not charged if it cannot be drawn"}`
-      : `${name}, drawn from your photo ${looks.length > 1 ? `in ${looks.length} looks to pick from` : `three ways to pick from`} · about a minute · a drawing that does not come out is not charged`, floor };
+      : `${name}, drawn from your photo ${looks.length > 1 ? `in ${looks.length} looks to pick from` : `two ways to pick from`} · about a minute · a drawing that does not come out is not charged`, floor };
 }
 
 type Hooks = { renew: (p: Record<string, any>) => Promise<void>; fail: (code: string, retry: boolean, detail?: unknown) => Promise<string> };
@@ -189,7 +189,7 @@ export async function runPhotoJob(sb: SupabaseClient, deps: PhotoJobDeps, job: a
   // one look: a drawing of each reading; several looks: the best reading in each
   const plan = () => (looks.length > 1 ? looks.map((l) => ({ l, id: l.id as string, n: 0 })) : (designs ?? [null]).slice(0, PHOTO_TAKES).map((_d, n) => ({ l: looks[0], id: n ? `${looks[0].id}:${n + 1}` : looks[0].id as string, n })));
   const st: Record<string, LookState> = { ...(job.progress?.photo ?? {}) };
-  const keep = () => h.renew({ stage: "character", note: !designs ? `Studying ${c.name}'s photo${p.more?.length || p.views?.length ? "s" : ""}` : looks.length > 1 ? `Drawing ${c.name} in ${looks.length} looks` : `Drawing ${c.name} three ways to pick from`, photo: st, ...(designs ? { designs } : {}) });
+  const keep = () => h.renew({ stage: "character", note: !designs ? `Studying ${c.name}'s photo${p.more?.length || p.views?.length ? "s" : ""}` : looks.length > 1 ? `Drawing ${c.name} in ${looks.length} looks` : `Drawing ${c.name} two ways to pick from`, photo: st, ...(designs ? { designs } : {}) });
   await keep();
   const sign = async (bucket: string, k: string) => { const r = await sb.storage.from(bucket).createSignedUrl(k, 3600); if (r.error || !r.data?.signedUrl) throw new ShortsError("photo_unknown", "Your photo could not be read any more. Add it again.", 404); return r.data.signedUrl; };
   if (!designs) {
@@ -247,7 +247,7 @@ export async function runPhotoJob(sb: SupabaseClient, deps: PhotoJobDeps, job: a
     const refused = all.every((x) => st[x.id].error === "recast_nsfw");
     throw refused ? new ShortsError("photo_engine_refused", "The drawing engine turned this photo down. Try another photo: a plain one, face to the camera, everyday clothes.", 422) : new ShortsError("photo_not_drawn", "The drawing did not come out right, so nothing was charged. Try another photo.", 502, all.some((x) => st[x.id].draws.length === 0));
   }
-  const charge = Math.min(job.credits_reserved, Math.ceil(job.credits_reserved * (looks.length > 1 ? photoUsd(outputs.length, p.face === true) / photoUsd(looks.length, p.face === true) : 1)));
+  const charge = Math.min(job.credits_reserved, Math.ceil(job.credits_reserved * Math.min(1, photoUsd(outputs.length, p.face === true) / photoUsd(looks.length > 1 ? looks.length : PHOTO_TAKES, p.face === true))));
   const said = await deps.finish(outputs, p.redo?.free ? 0 : charge);
   // (the drawings these replace are put away once the new ones are there)
   if (said === "done" && p.redo?.job) await dismissPhoto(sb, job.user_id, c.show_id, p.redo.job).catch((e: any) => log(`[anime] old drawings not put away ${JSON.stringify({ job: job.id, error: String(e?.message ?? e).slice(0, 120) })}`));

@@ -6,7 +6,7 @@
 //   1. their photos are read twice, apart, and looked at again where the two differ, for what is measured (face, neck, shoulders, build, hair, beard, skin, clothes);
 //   2. a portrait is drawn from those WORDS ONLY (studio-anime-photo.ts): what the page shows is what the film will be
 //      told, so a drawing that looks right means a film that does;
-//   3. three readings are drawn and the person taps the one that looks most like them, before anything is
+//   3. two readings are drawn and the person taps the one that looks most like them, before anything is
 //      ordered; none of them right: they add photos or say what is wrong.
 // Rules: adults only; nobody is ever named or recognised; build is said plainly and never as a judgement.
 import { askModel, ShortsError, type ShortsDeps } from "./studio-shorts.js";
@@ -117,7 +117,7 @@ const img = (b: Buffer) => ({ type: "image", source: { type: "base64", media_typ
 const MODEL = (env: Record<string, string | undefined>) => env.STUDIO_LIKENESS_MODEL || "claude-sonnet-5-5";
 /** One real person, from photos of them (best first), as designs: the one looked at twice first, then the two single reads it
  *  came from. Each read is right about most of a face and wrong about something else, and nobody judges that better than
- *  who knows them: the page shows all three drawn and they tap the one. `note`: what the person said was wrong. Throws the words
+ *  who knows them: the page shows the first two drawn and they tap the one. `note`: what the person said was wrong. Throws the words
  *  for the person when the photos cannot be used. */
 export async function readDesign(d: ShortsDeps, u: string | null, o: { photos: Buffer[]; /** which one of several people */ who?: string; note?: string; before?: Design | null }): Promise<Design[]> {
   const photos = o.photos.slice(0, LIKENESS_LIMITS.photos).map(img), model = MODEL(d.env ?? process.env), note = plain(o.note, LIKENESS_LIMITS.note_max);
