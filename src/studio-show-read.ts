@@ -358,7 +358,7 @@ const many = (n: number, one: string, more = `${one}s`) => `${n.toLocaleString("
 export function receipt(f: Pick<FileRow, "name" | "pages" | "pages_read" | "missed" | "scenes">, s: { added: number; grew: number; clashes: number; left: number }): string {
   return [`I read ${f.name}: ${f.pages_read >= f.pages ? many(f.pages, "page") : `${f.pages_read.toLocaleString("en-US")} of ${many(f.pages, "page")}`}.`,
     s.added || s.grew ? `${[s.added ? `${many(s.added, "new entry", "new entries")} in your bible` : "", s.grew ? `${many(s.grew, "entry", "entries")} you already had got more detail` : ""].filter(Boolean).join(", and ")}.` : "It held nothing new for your bible.",
-    s.clashes ? `${s.clashes === 1 ? "One thing is" : `${s.clashes} things are`} told in two ways. They are marked, so you can pick which one is true.` : "",
+    s.clashes ? (s.clashes === 1 ? "One thing is told in two ways. It is marked, so you can pick which one is true." : `${s.clashes} things are told in two ways. They are marked, so you can pick which ones are true.`) : "",
     f.scenes.length ? `It has ${many(f.scenes.length, "scene")} you can film as written.` : "",
     f.missed.length ? `${many(f.missed.length, "page")} could not be read. The file's receipt says which.` : "",
     s.left ? `Your bible is full, so ${many(s.left, "small entry", "small entries")} stayed in the file. Films still look there.` : ""].filter(Boolean).join(" ");
