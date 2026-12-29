@@ -157,29 +157,33 @@ const SORTER = [
   "`clash`: pairs of facts that cannot both be true of the same thing at the same time (a different age, side, colour, number, name or law). Something that changes in the story, two moments, two sides of a person, or one fact being more exact than the other is no clash. Usually empty.",
 ].join("\n");
 const SORT_SCHEMA = { type: "object", additionalProperties: false, required: ["keep", "clash"], properties: { keep: { type: "array", items: { type: "integer" } }, clash: { type: "array", items: { type: "object", additionalProperties: false, required: ["a", "b"], properties: { a: { type: "integer" }, b: { type: "integer" } } } } } } as const;
+/** Asked of the rules and looks only: which of them every film needs in front of it. */
+const FIRST = "`first`: the numbers of the facts that EVERY film of this show must keep to, the most important first, 30 at most: a law any shot or line could break (what may never be shown, said or done; how the world's power works and what it costs; what is always true of its people, its light, its line and colour). Not here: moods and wishes, explanations of why, advice about one scene, one episode's facts, history. Few is good.";
 type Fact = { t: string; page: number | null; /** already in the person's bible */ kept?: boolean };
 /** Which facts repeat, which contradict. When it cannot be asked, every different fact is kept: nothing is lost. */
-export async function sortFacts(d: ReadDeps, about: string, facts: Fact[], user: string | null, model = readerModel(d)): Promise<{ keep: Fact[]; clash: Array<[Fact, Fact]> }> {
+export async function sortFacts(d: ReadDeps, about: string, facts: Fact[], user: string | null, model = readerModel(d), wide = false): Promise<{ keep: Fact[]; clash: Array<[Fact, Fact]>; first: Fact[] | null }> {
   const seen = new Map<string, Fact>(); for (const f of facts) { const k = sameName(f.t); if (k && !seen.has(k)) seen.set(k, f); else if (k && f.kept) seen.set(k, { ...f, page: seen.get(k)!.page ?? f.page }); }
-  let list = [...seen.values()]; const clash: Array<[Fact, Fact]> = [];
-  if (list.length < 2) return { keep: list, clash };
+  let list = [...seen.values()], first: Fact[] | null = null; const clash: Array<[Fact, Fact]> = [];
+  if (list.length < 2) return { keep: list, clash, first };
   for (let round = 0; round < 2; round++) {
     const parts: Fact[][] = [[]]; let size = 0;
     for (const f of list) { if (size + f.t.length > 24_000 || parts[parts.length - 1].length >= 220) { parts.push([]); size = 0; } parts[parts.length - 1].push(f); size += f.t.length; }
-    const out = await pool(parts.map((p) => async () => {
+    const firsts: Fact[][] = [], out = await pool(parts.map((p, at) => async () => {
       if (p.length < 2) return p;
-      let r: any; try { r = await askModel(d, { model, max_tokens: 8000, system: SORTER, output_config: { effort: "low", format: { type: "json_schema", schema: SORT_SCHEMA } }, messages: [{ role: "user", content: `${about}\n\n${p.map((f, i) => `${i + 1}. ${f.t}`).join("\n")}` }] }, "anime_room_sort", user, { attempt_ms: READ.attempt_ms }); }
+      let r: any; try { r = await askModel(d, { model, max_tokens: 8000, system: wide ? `${SORTER}\n${FIRST}` : SORTER, output_config: { effort: "low", format: { type: "json_schema", schema: wide ? { ...SORT_SCHEMA, required: [...SORT_SCHEMA.required, "first"], properties: { ...SORT_SCHEMA.properties, first: { type: "array", items: { type: "integer" } } } } : SORT_SCHEMA } }, messages: [{ role: "user", content: `${about}\n\n${p.map((f, i) => `${i + 1}. ${f.t}`).join("\n")}` }] }, "anime_room_sort", user, { attempt_ms: READ.attempt_ms }); }
       catch { return p; }
       for (const c of (Array.isArray(r?.clash) ? r.clash : []) as any[]) { const a = p[Number(c?.a) - 1], b = p[Number(c?.b) - 1]; if (a && b && a !== b) clash.push([a, b]); }
+      if (wide && Array.isArray(r?.first)) firsts[at] = [...new Set((r.first as any[]).map(Number))].map((n) => p[n - 1]).filter(Boolean);
       const order = [...new Set(((Array.isArray(r?.keep) ? r.keep : []) as any[]).map(Number))].map((n) => p[n - 1]).filter(Boolean) as Fact[], must = p.filter((f) => !order.includes(f) && (f.kept || clash.some((c) => c.includes(f))));
       // (an answer that drops most of what was said is not believed)
       return order.length + must.length >= Math.ceil(p.length * 0.25) ? [...order, ...must] : p;
     }), 3);
+    const said = firsts.filter(Boolean); if (said.length) first = Array.from({ length: Math.max(...said.map((x) => x.length)) }, (_, i) => said.flatMap((x) => (x[i] ? [x[i]] : []))).flat();
     if (parts.length === 1) { list = out[0]; break; }
     // several lists: dealt together, so the second pass sees facts side by side that were in different ones
     list = Array.from({ length: Math.max(...out.map((p) => p.length)) }, (_, i) => out.flatMap((p) => (p[i] ? [p[i]] : []))).flat();
   }
-  return { keep: list, clash };
+  return { keep: list, clash, first };
 }
 const DOUBTER = [
   "Someone sorting the documents of an anime show marked pairs of facts as contradictions. Each pair that stands becomes a question to the show's maker, and its detail is left out of every film until they answer, so a wrong mark does harm. You answer with the form only: `real` = the numbers of the pairs that are plain contradictions.",
@@ -211,18 +215,18 @@ const clashOf = (pairs: Array<[Fact, Fact]>): NoteClash | null => {
 /** Contradicting facts that belong to one question: a with b and b with c are one group. */
 const together = (pairs: Array<[Fact, Fact]>): Fact[][] => { const out: Fact[][] = []; for (const [a, b] of pairs) { const hit = out.filter((g) => g.includes(a) || g.includes(b)), one = [...new Set([...hit.flat(), a, b])]; for (const g of hit) out.splice(out.indexOf(g), 1); out.push(one); } return out; };
 
-type Told = Fact & { name?: string; always?: boolean };
+type Told = Fact & { name?: string; always?: boolean; /** the entry of the person's bible it stands in */ of?: NoteRow };
 /** How many of the always-true places files may fill: the rest are for what the person says themself. */
 export const FILE_ALWAYS = { rule: 28, look: 12 } as const;
 /** What the file says, put into the show's bible. Answers with what changed, for the receipt. */
 export async function intoBible(sb: SupabaseClient, d: ReadDeps, f: FileRow, found: Found[], beat: () => Promise<void> = async () => undefined): Promise<{ added: number; grew: number; clashes: number; people: number; left: number }> {
   const u = f.user_id, have = await notesOf(sb, u, f.show_id), sum = { added: 0, grew: 0, clashes: 0, people: 0, left: 0 };
   const rows: Array<Partial<NoteRow>> = [], live = () => [...have, ...rows.map((r) => ({ always: !!r.always, live: true, body: r.body ?? "" }))];
-  // the rules and looks: one list, sorted once, each kept on its own line of the bible
+  // the rules and looks: one list, sorted once; what is told about one law or look is one entry
   const wide = await pool((["rule", "look"] as const).map((kind) => async () => {
-    const old = have.filter((n) => n.kind === kind), facts: Told[] = [...old.map((n) => ({ t: n.body.replace(/\n+/g, " "), page: null, kept: true })), ...found.filter((x) => x.kind === kind).flatMap((x) => x.facts.map((y) => ({ ...y, name: x.name, always: !!x.always })))];
+    const facts: Told[] = [...have.filter((n) => n.kind === kind).flatMap((n) => n.body.split("\n").filter((x) => x.trim()).map((t) => ({ t, page: null, kept: true, name: n.name, of: n }))), ...found.filter((x) => x.kind === kind).flatMap((x) => x.facts.map((y) => ({ ...y, name: x.name, always: !!x.always })))];
     if (!facts.some((x) => !x.kept)) return null;
-    const got = await sortFacts(d, kind === "rule" ? "The rules of this show, from different pages." : "How this show looks and sounds, from different pages.", facts, u, wideModel(d)); await beat(); return { kind, old, got };
+    const got = await sortFacts(d, kind === "rule" ? "The rules of this show, from different pages." : "How this show looks and sounds, from different pages.", facts, u, wideModel(d), true); await beat(); return { kind, got };
   }), 2);
   const groups = groupFound(found, have), sorted = await pool(groups.map((g) => async () => {
     const old: Fact[] = g.had ? g.had.body.split("\n").filter((x) => x.trim()).map((t) => ({ t, page: null, kept: true })) : [];
@@ -231,15 +235,17 @@ export async function intoBible(sb: SupabaseClient, d: ReadDeps, f: FileRow, fou
   const real = await plainOnes(d, [...wide.flatMap((w) => (w ? w.got.clash.map((pair) => ({ about: w.kind === "rule" ? "A rule" : "How it looks and sounds", pair })) : [])), ...sorted.flatMap((x, i) => x.clash.map((pair) => ({ about: `${groups[i].names[0]} (a ${groups[i].kind})`, pair })))], u); await beat();
   for (const x of [...wide.flatMap((w) => (w ? [w.got] : [])), ...sorted]) x.clash = x.clash.filter((c) => real.has(c));
   for (const w of wide) {
-    if (!w) continue; const { kind, old, got } = w, done = new Set<Fact>();
-    // (facts that contradict each other are one entry with its question; a rule of theirs keeps its words and gets the question)
-    for (const g of together(got.clash).map((x) => x.slice(0, 8)) as Told[][]) {
-      const pairs = got.clash.filter(([a, b]) => g.includes(a) && g.includes(b)), mine = g.find((x) => x.kept), n = mine ? old.find((o) => o.body.replace(/\n+/g, " ") === mine.t) : null, fresh = g.filter((x) => !x.kept), clash = clashOf(pairs);
-      if (n && clash) { if (fresh.length && !n.clash) { await patchNote(sb, n, { clash, source: sourcesOf(f.id, fresh, n.source) }).then(() => { sum.clashes++; for (const x of fresh) done.add(x); }, () => undefined); } continue; }
-      if (fresh.length < 2 || !clash) continue;
-      rows.push({ kind, name: fresh.find((x) => x.name)?.name ?? "", aka: [], body: fresh.map((x) => x.t).join("\n"), always: fresh.some((x) => x.always), clash, source: sourcesOf(f.id, fresh) }); sum.clashes++; for (const x of fresh) done.add(x);
+    if (!w) continue; const { kind, got } = w, first = got.first as Told[] | null, rank = (x: Told) => { const n = first ? first.indexOf(x) : x.always ? 0 : -1; return n < 0 ? Infinity : n; };
+    // by its name; facts that contradict each other stand together whatever they were called, so the question has both
+    const subjects: Told[][] = [], at = new Map<string, Told[]>(), home = new Map<Told, Told[]>();
+    for (const x of got.keep as Told[]) { const k = x.of ? x.of.id : sameName(x.name ?? "") ? `n ${sameName(x.name!)}` : ""; let g = k ? at.get(k) : undefined; if (!g) { subjects.push((g = [])); if (k) at.set(k, g); if (x.of?.name && !at.has(`n ${sameName(x.of.name)}`)) at.set(`n ${sameName(x.of.name)}`, g); } g.push(x); home.set(x, g); }
+    for (const g of together(got.clash) as Told[][]) { const lead = g.find((x) => x.kept) ?? g[0], to = home.get(lead); if (to) for (const x of g) { const from = home.get(x); if (x.kept || !from || from === to) continue; from.splice(from.indexOf(x), 1); to.push(x); home.set(x, to); } }
+    for (const g of subjects) {
+      const fresh = g.filter((x) => !x.kept).sort((a, b) => rank(a) - rank(b) || 0), had = g.find((x) => x.of)?.of ?? null, clash = clashOf(got.clash.filter((c) => c.every((x) => g.includes(x)))); if (!fresh.length) continue;
+      if (had) { const more = bodyOf(fresh, ROOM_LIMITS.note_chars - had.body.length - 1) as Told[]; if (more.length) await patchNote(sb, had, { body: lines([had.body, ...more.map((x) => x.t)].join("\n"), ROOM_LIMITS.note_chars), source: sourcesOf(f.id, more, had.source), ...(clash && !had.clash ? { clash } : {}) }).then(() => { sum.grew++; if (clash && !had.clash) sum.clashes++; }, () => undefined); continue; }
+      const body = bodyOf(fresh) as Told[], n = Math.min(...body.map(rank)); if (clash) sum.clashes++;
+      rows.push({ kind, name: fresh.find((x) => x.name)?.name ?? "", aka: [], body: body.map((x) => x.t).join("\n"), always: n < Infinity, clash, source: sourcesOf(f.id, body), used: Math.min(n, 9999) });
     }
-    for (const x of got.keep as Told[]) if (!x.kept && !done.has(x)) rows.push({ kind, name: x.name ?? "", aka: [], body: x.t, always: !!x.always, clash: null, source: sourcesOf(f.id, [x]) });
     await beat();
   }
   const weight: Record<NoteKind, number> = { rule: 0, look: 0, person: 1, place: 2, thing: 3, event: 4 };
@@ -256,7 +262,8 @@ export async function intoBible(sb: SupabaseClient, d: ReadDeps, f: FileRow, fou
     rows.push({ kind: g.kind, name, aka: aka.slice(0, ROOM_LIMITS.aka_max), body: body.map((x) => x.t).join("\n"), always: false, clash, source: sourcesOf(f.id, body) }); if (clash) sum.clashes++; if (g.kind === "person") sum.people++;
   }), READ.at_once);
   // the bible's room: rules and people first, then what is told about most
-  rows.sort((a, b) => weight[a.kind!] - weight[b.kind!] || (b.source?.length ?? 0) - (a.source?.length ?? 0));
+  // (`used` holds a law's place in the list of what every film needs, until it is written)
+  rows.sort((a, b) => weight[a.kind!] - weight[b.kind!] || (a.always && b.always ? a.used! - b.used! : Number(!!b.always) - Number(!!a.always)) || (b.source?.length ?? 0) - (a.source?.length ?? 0));
   let chars = have.reduce((a, n) => a + n.body.length, 0); const room = Math.max(0, ROOM_LIMITS.notes_max - have.length), take = rows.filter((r) => { const fits = chars + (r.body?.length ?? 0) <= ROOM_LIMITS.bible_chars; if (fits) chars += r.body?.length ?? 0; return fits; }).slice(0, room); sum.left = rows.length - take.length;
   const put: Array<Record<string, unknown>> = []; rows.length = 0;
   const taken = { rule: 0, look: 0 }; for (const n of have) if (n.always && n.by_whom === "file" && (n.kind === "rule" || n.kind === "look")) taken[n.kind]++;
@@ -385,8 +392,9 @@ export function startRoomReader(sbFn: () => SupabaseClient, deps: ReadDeps & { e
 }
 /** What reading one person's files cost us lately, from the cost ledger (every page, every second look, every re-read). */
 const READING = ["anime_room_file", "anime_room_look", "anime_room_read", "anime_room_sort", "anime_room_doubt"];
-export async function readingSpent(sb: SupabaseClient, u: string, days: number, now = Date.now()): Promise<number> {
-  return (await all<{ usd: number }>((a, b) => sb.from("studio_costs").select("usd").eq("user_id", u).in("source", READING).gte("spent_at", new Date(now - days * 86_400_000).toISOString()).order("id").range(a, b))).reduce((n, r) => n + (Number(r.usd) || 0), 0);
+export const readingSpent = (sb: SupabaseClient, u: string, days: number, now = Date.now()): Promise<number> => spentOn(sb, u, READING, days, now);
+export async function spentOn(sb: SupabaseClient, u: string, what: string[], days: number, now = Date.now()): Promise<number> {
+  return (await all<{ usd: number }>((a, b) => sb.from("studio_costs").select("usd").eq("user_id", u).in("source", what).gte("spent_at", new Date(now - days * 86_400_000).toISOString()).order("id").range(a, b))).reduce((n, r) => n + (Number(r.usd) || 0), 0);
 }
 /** Past what one person's files may cost us in a day or in thirty (far above any real show): why the rest waits. */
 export async function readingRests(sb: SupabaseClient, u: string, now = Date.now()): Promise<string | null> {

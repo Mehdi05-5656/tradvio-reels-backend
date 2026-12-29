@@ -6,10 +6,13 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { askModel, ShortsError, type ShortsDeps } from "./studio-shorts.js";
 import { addNote, alwaysRoom, clashIn, heldWhy, line, lines, linesFor, NOTE_KINDS, notesOf, patchNote, ROOM_LIMITS, sameName, type NoteKind, type NoteRow, type TalkDid, type TalkRow } from "./studio-show-room.js";
+import { spentOn } from "./studio-show-read.js";
 import { pagesAbout, speaksOf, termsOf } from "./studio-show-use.js";
 import type { Show } from "./studio-cartoon.js";
 
-export const TALK = { chars: 4000, hour: 60, day: 200, full: 60, index: 900, past: 12, changes: 24, shown: 5000, bible: 48_000 };
+/** `shown`: characters of an entry the newest message names; `glance`: of any other. `usd_month`: what one person's chats may
+ *  cost us in thirty days, some four hundred messages about a big show (it is free to them). */
+export const TALK = { chars: 4000, hour: 60, day: 200, full: 40, index: 900, past: 12, changes: 24, shown: 12_000, glance: 1200, bible: 30_000, usd_month: 15 };
 export const DIRECTOR = [
   "You are the director's assistant of one person's anime show. You talk with them about their show, and you keep its bible: the entries every film of the show is written from. You answer with the form only.",
   "WHAT YOU KEEP. When they state, decide, correct or drop something about the show, change the bible in `changes`. Keep it in their own words, exact in every number, side, colour and name; one fact a line; nothing they did not say. A question, a wish to talk something over, an idea they are only weighing, or something about one film only (\"in this one, make it rain\") changes nothing: answer it, and say in a few words that a wish for one film goes in that film's own box.",
@@ -27,12 +30,12 @@ export const TALK_SCHEMA = { type: "object", additionalProperties: false, requir
 
 const split = (n: Pick<NoteRow, "body">) => n.body.split("\n").filter((x) => x.trim());
 /** The entries the director reads whole: named or close in words, the always ones, and the latest changed; the rest by name. */
-export function shelf(notes: NoteRow[], said: string): { full: NoteRow[]; index: NoteRow[] } {
-  const t = sameName(said), words = new Set(t.split(" ").filter((w) => w.length > 3)), score = (n: NoteRow) => (speaksOf(n, t) ? 50 : 0) + (n.always ? 6 : 0) + [...new Set(sameName(`${n.name} ${n.body}`).split(" "))].filter((w) => words.has(w)).length * 4;
+export function shelf(notes: NoteRow[], said: string, newest = said): { full: NoteRow[]; index: NoteRow[]; room: (n: NoteRow) => number } {
+  const t = sameName(said), named = new Set(notes.filter((n) => speaksOf(n, sameName(newest))).slice(0, 4).map((n) => n.id)), room = (n: NoteRow) => (named.has(n.id) ? TALK.shown : TALK.glance), words = new Set(t.split(" ").filter((w) => w.length > 3)), score = (n: NoteRow) => (speaksOf(n, t) ? 50 : 0) + (n.always ? 6 : 0) + [...new Set(sameName(`${n.name} ${n.body}`).split(" "))].filter((w) => words.has(w)).length * 4;
   const recent = new Set([...notes].sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, 10).map((n) => n.id));
-  const ranked = notes.map((n) => ({ n, s: score(n) + (recent.has(n.id) ? 5 : 0) })).sort((a, b) => b.s - a.s), full: NoteRow[] = []; let size = 0;
-  for (const { n, s } of ranked) { if (full.length >= TALK.full || s <= 0 && full.length >= 25 || size + Math.min(n.body.length, TALK.shown) > TALK.bible) break; full.push(n); size += Math.min(n.body.length, TALK.shown); }
-  const has = new Set(full.map((n) => n.id)); return { full, index: ranked.map((r) => r.n).filter((n) => !has.has(n.id)).slice(0, TALK.index) };
+  const ranked = notes.map((n) => ({ n, s: score(n) + (named.has(n.id) ? 100 : 0) + (recent.has(n.id) ? 5 : 0) })).sort((a, b) => b.s - a.s), full: NoteRow[] = []; let size = 0;
+  for (const { n, s } of ranked) { if (full.length >= TALK.full || s <= 0 && full.length >= 25 || full.length && size + Math.min(n.body.length, room(n)) > TALK.bible) break; full.push(n); size += Math.min(n.body.length, room(n)); }
+  const has = new Set(full.map((n) => n.id)); return { full, index: ranked.map((r) => r.n).filter((n) => !has.has(n.id)).slice(0, TALK.index), room };
 }
 export type TalkDeps = ShortsDeps & { now?: () => number };
 
@@ -76,13 +79,14 @@ export async function talkTo(sb: SupabaseClient, d: TalkDeps, u: string, show: S
   const since = async (ms: number) => { const r = await sb.from("studio_show_talk").select("id", { count: "exact", head: true }).eq("user_id", u).eq("role", "you").gte("created_at", new Date(now - ms).toISOString()); if (r.error) throw r.error; return r.count ?? 0; };
   const [hour, day, notes, before] = await Promise.all([since(3600_000), since(24 * 3600_000), notesOf(sb, u, show.id), sb.from("studio_show_talk").select("*").eq("show_id", show.id).eq("user_id", u).order("created_at", { ascending: false }).limit(TALK.past).then((r) => { if (r.error) throw r.error; return ((r.data ?? []) as TalkRow[]).reverse(); })]);
   if (hour >= TALK.hour || day >= TALK.day) throw new ShortsError("talk_many", `That is ${hour >= TALK.hour ? `${TALK.hour} messages in an hour` : `${TALK.day} messages in a day`}. You can still write entries yourself in the Bible; the chat is back ${hour >= TALK.hour ? "in a little while" : "tomorrow"}.`, 429);
-  const { full, index } = shelf(notes, `${said} ${before.slice(-2).map((t) => t.body).join(" ")}`), order = [...full, ...index];
+  if ((await spentOn(sb, u, ["anime_room_talk"], 30, now)) >= TALK.usd_month) throw new ShortsError("talk_many", "You have talked with the director a great deal this month. The chat comes back by itself as the month moves on; until then you can write and change entries yourself in the Bible.", 429);
+  const { full, index, room } = shelf(notes, `${said} ${before.slice(-2).map((t) => t.body).join(" ")}`, said), order = [...full, ...index];
   const pages = await pagesAbout(sb, u, show.id, termsOf(said, notes.filter((n) => speaksOf(n, sameName(said))).map((n) => n.name)), 4).catch(() => []);
-  const entry = (n: NoteRow, i: number) => `#${i + 1} ${n.kind}${n.name ? `: ${n.name}` : ""}${n.aka.length ? ` (also ${n.aka.join(", ")})` : ""}${n.always ? " [always]" : ""}${n.live ? "" : " [off]"}${n.clash ? ` [told two ways: "${n.clash.a}" / "${n.clash.b}"]` : ""}`;
+  const entry = (n: NoteRow, i: number, brief = false) => `#${i + 1} ${n.kind}${n.name ? `: ${n.name}` : ""}${n.aka.length ? ` (also ${n.aka.join(", ")})` : ""}${n.always ? " [always]" : ""}${n.live ? "" : " [off]"}${n.clash ? (brief ? " [told two ways]" : ` [told two ways: "${n.clash.a}" / "${n.clash.b}"]`) : ""}`;
   const about = [show.bible?.logline, show.bible?.world, show.bible?.rules?.length ? `Its rules in the show's settings: ${show.bible.rules.join("; ")}` : ""].filter(Boolean).join(" ");
   const out: any = await askModel(d, { model: (d.env ?? process.env).STUDIO_SHOW_DIRECTOR_MODEL || "claude-sonnet-5-5", max_tokens: 8000, system: DIRECTOR, output_config: { effort: "low", format: { type: "json_schema", schema: TALK_SCHEMA } },
     messages: [{ role: "user", content: [`THE SHOW: ${show.name}. ${about}`.trim(), show.cast.length ? `ITS CAST (drawn characters): ${show.cast.slice(0, 60).map((c) => `${c.name}: ${line(c.describe, 160)}`).join(" | ")}` : "",
-      `THE BIBLE\n${full.length ? full.map((n, i) => { const L = linesFor(n.body, said, TALK.shown); return `${entry(n, i)}\n${L.lines.map((x) => `   ${x.n}) ${x.t}`).join("\n")}${L.more ? `\n   (${L.more} more lines, not shown)` : ""}`; }).join("\n") : "(empty)"}`, index.length ? `MORE ENTRIES, BY NAME ONLY (ask about one before changing its lines)\n${index.map((n, i) => `${entry(n, full.length + i)}: ${line(n.body, 90)}`).join("\n")}` : "",
+      `THE BIBLE\n${full.length ? full.map((n, i) => { const L = linesFor(n.body, said, room(n)); return `${entry(n, i)}\n${L.lines.map((x) => `   ${x.n}) ${x.t}`).join("\n")}${L.more ? `\n   (${L.more} more lines, not shown)` : ""}`; }).join("\n") : "(empty)"}`, index.length ? `MORE ENTRIES, BY NAME ONLY (ask about one before changing its lines)\n${index.map((n, i) => `${entry(n, full.length + i, true)}${n.name ? "" : `: ${line(n.body, 90)}`}`).join("\n")}` : "",
       pages.length ? `FROM THEIR FILES\n${pages.map((p) => `[${p.file}${p.page ? `, page ${p.page}` : ""}] ${line(p.body, 1200)}`).join("\n")}` : "", before.length ? `EARLIER IN THIS CHAT\n${before.map((t) => `${t.role === "you" ? "Person" : "You"}: ${line(t.body, 700)}${t.undone ? " (they undid this)" : ""}`).join("\n")}` : "", `THE PERSON'S NEWEST MESSAGE\n${said}`].filter(Boolean).join("\n\n") }] }, "anime_room_talk", u, { attempt_ms: 60_000 });
   // (an entry known by name only is never changed by line numbers nobody showed)
   for (const c of (out?.changes ?? []) as any[]) if (c?.do === "change" && Number(c.entry) > full.length) c.drop = [];

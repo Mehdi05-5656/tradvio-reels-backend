@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { registerRoom } from "../src/studio-show-routes.js";
-import { forgetRefilms, joinPieces, refilmUsd, shotsFrom, wholeShots } from "../src/studio-show-film.js";
+import { forgetRefilms, joinPieces, named, refilmUsd, shotsFrom, wholeShots } from "../src/studio-show-film.js";
 import { placesConfig, placeUsd, quoteAnimePlace, runAnimePlaceJob } from "../src/studio-show-place.js";
 import { addNote, notesOf, placePicture } from "../src/studio-show-room.js";
 import { applyJobs } from "../src/studios-gen-run.js";
@@ -108,4 +108,9 @@ test("the watchers know the new runs; a watermarked film's new take is held to i
   const take = { tool: "kage_motion", options: { anime_refilm: { v: 1, from: 0, to: 6, episode: { watermark: true } }, look_title: "t" } }, place = { tool: "instrument", options: { anime_place: { name: "Bell tower" } } }; assert.deepEqual([featureOf(take), featureOf(place), toolName({ tool: "kage_motion", take: 1 }), toolName({ tool: "kage_motion" })], ["SEKAI new take", "SEKAI place", "sekai", "kage_motion"]);
   const run = (w: boolean) => underFloor([{ id: "1", ...take, options: { anime_refilm: { ...take.options.anime_refilm, episode: w ? { watermark: true } : {} } }, credits_charged: 100 }], [{ job_id: "1", provider: "higgsfield", usd: 100 * 0.016 * 0.55 }], 0.5, 0.016).length; assert.deepEqual([run(false), run(true)], [1, 0]); assert.match(failedWhy({ ...take, error_code: "anime_engine_refused" })!, /Nothing was charged/); assert.match(failedWhy({ ...place, error_code: "x" })!, /Nothing was charged/);
   const { sb } = await start(), q: any = await quoteKageMotion(sb, ANN, ENV, PLANS, { brief: "a film about salt", anime_refilm: { v: 1, source_job: "x", from: 0, to: 45, episode: {} } }).catch((e: any) => ({ refused: e.code })); assert.equal(JSON.stringify(q).includes("anime_refilm"), false);
+});
+
+test("a rule offered from a refilm calls people by the person's names", () => {
+  const sp: any = { cast: [{ id: "c1", label: "the girl in the grey coat" }, { id: "x1", label: "the old boatwright" }] }, cast = [{ id: "c1", name: "Kaoru" }];
+  assert.equal(named("The girl in the grey coat (c1) is left-handed.", sp, cast), "Kaoru is left-handed."); assert.equal(named("The old boatwright never smiles.", sp, cast), "The old boatwright never smiles."); assert.equal(named("Lanterns never burn blue.", sp, cast), "Lanterns never burn blue."); assert.equal(named("", sp, cast), "");
 });
