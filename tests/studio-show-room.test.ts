@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { addFile, addNote, alwaysRoom, bringOwn, changeNote, clashWithout, fileArrived, linesFor, notesOf, patchNote, placePicture, removeFile, removeNote, roomForPage, ROOM_LIMITS, sceneText, settled, filesOf, type NoteRow } from "../src/studio-show-room.js";
-import { groupFound, intoBible, READ, readAgain, readShowFile, roomTick, stretchesOf, sweepFiles } from "../src/studio-show-read.js";
+import { foundFrom, groupFound, intoBible, READ, readAgain, readShowFile, roomTick, stretchesOf, sweepFiles } from "../src/studio-show-read.js";
 import { carryOut, shelf, TALK, talkTo, undoTalk } from "../src/studio-show-talk.js";
 import { keepRules, placeId, placeLooks, roomForFilm, roomOrNot, settlePlaces } from "../src/studio-show-use.js";
 import { readShow } from "../src/studio-cartoon.js";
@@ -101,6 +101,11 @@ test("a question says which file tells which; a later file's question waits behi
   for (const k of Object.keys(says)) { await drop(sb, id, pdfless(`Notes ${k}. ${says[k].join(" ")}`, `${k}.txt`)); await roomTick(sb, d); }
   const n = await notesOf(sb, ANN, id); assert.equal(n.length, 1); assert.deepEqual(n[0].clash, { a: says.alpha[0], b: says.bravo[0], pa: "alpha.txt", pb: "bravo.txt", more: [{ a: "Riku is 17.", b: "Riku is 19.", pa: "bravo.txt", pb: "charlie.txt" }] });
   const talk = (await sb.from("studio_show_talk").select("body").eq("show_id", id).order("created_at")).data.map((x: any) => x.body); assert.doesNotMatch(talk[0], /two ways/); assert.match(talk[2], /One thing is told in two ways/);
+});
+test("a script's capitals read as names", () => {
+  const say = (kind: string, name: string) => foundFrom({ entries: [{ kind, name, aka: [], facts: [{ p: 1, t: "x" }] }] }, [{ page: 1 }])[0].name;
+  assert.deepEqual([say("person", "OLD TAMI"), say("place", "TAMI'S BOATHOUSE"), say("place", "boathouse"), say("person", "JEAN-LUC MOREAU"), say("place", "THE CRACKED ROAD")], ["Old Tami", "Tami's Boathouse", "Boathouse", "Jean-Luc Moreau", "The Cracked Road"]);
+  assert.deepEqual([say("place", "NERV"), say("event", "INT. BELL TOWER - NIGHT"), say("person", "Kaoru Mizuhara"), say("person", "郁"), say("person", "McCoy")], ["NERV", "INT. BELL TOWER - NIGHT", "Kaoru Mizuhara", "郁", "McCoy"]);
 });
 test("a person is never merged with their relatives, nor a thing with what only starts like it; a fuller name found later is the same person", () => {
   const said = (kind: any, name: string) => ({ kind, name, aka: [], facts: [{ t: `About ${name}.`, page: 1 }] }), names = (g: ReturnType<typeof groupFound>) => g.map((x) => x.facts.map((y) => y.t).join(" ")).sort();

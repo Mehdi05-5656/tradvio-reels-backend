@@ -44,9 +44,11 @@ const FOUND_SCHEMA = { type: "object", additionalProperties: false, required: ["
   kind: { type: "string", enum: ["rule", "person", "place", "thing", "event", "look"] }, name: { type: "string" }, aka: { type: "array", items: { type: "string" } }, always: { type: "boolean" },
   facts: { type: "array", items: { type: "object", additionalProperties: false, required: ["p", "t"], properties: { p: { type: "integer" }, t: { type: "string" } } } } } } } } } as const;
 const KINDS = new Set(["rule", "person", "place", "thing", "event", "look"]);
+/** A name as an entry shows it: a script's "OLD TAMI" is Old Tami, "boathouse" is Boathouse. Scene headings and short capitals ("NERV", "UFO") stay. */
+const tidy = (kind: string, name: string): string => { const caps = (kind === "person" || kind === "place") && name === name.toUpperCase() && /\p{Lu}{5}|\p{Lu}{3}\S*\s+\S*\p{Lu}{3}/u.test(name); return (caps ? name.toLowerCase().replace(/(^|[\s\-–(])(\p{L})/gu, (_m, a, b) => a + b.toUpperCase()) : name).replace(/^\p{Ll}/u, (c) => c.toUpperCase()); };
 export function foundFrom(raw: any, ps: Array<{ page: number | null }>): Found[] {
   return ((Array.isArray(raw?.entries) ? raw.entries : []) as any[]).flatMap((e): Found[] => {
-    const kind = String(e?.kind) as NoteKind, name = line(e?.name, ROOM_LIMITS.name_chars);
+    const kind = String(e?.kind) as NoteKind, name = tidy(kind, line(e?.name, ROOM_LIMITS.name_chars));
     const facts = ((Array.isArray(e?.facts) ? e.facts : []) as any[]).map((f) => ({ t: line(f?.t, 600), page: ps[Math.min(ps.length, Math.max(1, Number(f?.p) || 1)) - 1]?.page ?? null })).filter((f) => f.t);
     if (!KINDS.has(kind) || !facts.length || (!name && kind !== "rule" && kind !== "look")) return [];
     return [{ kind, name, aka: ((Array.isArray(e?.aka) ? e.aka : []) as any[]).map((x) => line(x, ROOM_LIMITS.name_chars)).filter((x) => x && sameName(x) !== sameName(name)).slice(0, 8), facts, ...(e?.always === true ? { always: true } : {}) }];
