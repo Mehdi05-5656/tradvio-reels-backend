@@ -16,6 +16,7 @@ import { creditsForCost, creditValueFloor, type PlanLike } from "./studio-pricin
 import { recordCost } from "./studio-costs.js";
 import { RecastError } from "./studio-recast.js";
 import { falPoll, falSubmit, SEEDREAM_55_USD } from "./studio-fal.js";
+import { showLooks } from "./studio-show-use.js";
 import { line, readNote, roomOpen, ROOM_LIMITS, type NotePicture, type NoteRow } from "./studio-show-room.js";
 
 type Env = Record<string, string | undefined>;
@@ -31,13 +32,13 @@ const WAYS: Record<PlaceHow, string[]> = {
   drawing: ["Seen exactly as in the drawing.", "The same layout with richer light: a different hour of the day than the first idea the drawing gives.", "The same layout, seen from a few steps back, so more of what is around it shows."],
   photo: ["The light and hour of the photo.", "The same place late in the day, long warm light and deep shadows.", "The same place at night, lit only by the lights it has."],
 };
-export function placePrompt(o: { how: PlaceHow; way: number; name: string; body: string; words: string; frame: string; style?: string }): string {
+export function placePrompt(o: { how: PlaceHow; way: number; name: string; body: string; words: string; frame: string; style?: string; /** the show's own rules of look */ looks?: string }): string {
   return [
     o.how === "words" ? `A background painting of one place, drawn as ${o.frame}.`
       : o.how === "drawing" ? `Turn this rough drawing of a place into a finished background painting, drawn as ${o.frame}. Keep the drawing's layout: every building, wall, opening, piece of furniture and landmark stays where it was drawn and keeps its shape. Scribbles become the real things they stand for; written labels say what a thing is and are not drawn.`
       : `Redraw this real place as a background painting, drawn as ${o.frame}. Keep the camera, the room's or street's layout, and every large object where the photo has it, so someone who knows the place knows it at once; draw everything new in line and paint, nothing photographic.`,
     `The place: ${[o.name, o.body].filter(Boolean).join(". ")}`, o.words ? `What the person wants: ${o.words}` : "", WAYS[o.how][o.way] ?? WAYS[o.how][0],
-    o.style ? `The look, in full: ${o.style}` : "",
+    o.style ? `The look, in full: ${o.style}` : "", o.looks ? `The show's own rules for how it is drawn. They come before every other word about drawing, colour and light here: ${o.looks}` : "",
     "Nobody in the picture: no people, no figures, no silhouettes. No readable text, no logos, no brand names, no letterbox bars, no frame.",
   ].filter(Boolean).join("\n");
 }
@@ -63,10 +64,10 @@ export async function quoteAnimePlace(sb: SupabaseClient, u: string, raw: any, p
     if (!a?.object_key || a.kind !== "image" || a.status !== "ready") throw new ShortsError("picture_unknown", how === "photo" ? "Add a photo of the place first." : "Add your drawing first.", 400); key = a.object_key;
   }
   const s = seriesOf(show), frame = s?.style?.frame || `a frame from a hand-drawn ${animeGenre(s?.genre)?.name ?? ""} TV anime: clean line work, cel shading, painted backgrounds, cinematic light`.replace(/\s+/g, " ");
-  const usd = placeUsd(), floor = creditValueFloor(plans), body = n.body.replace(/\s+/g, " ").slice(0, 1200);
+  const looks = await showLooks(sb, env, u, show.id), usd = placeUsd(), floor = creditValueFloor(plans), body = n.body.replace(/\s+/g, " ").slice(0, 1200);
   return { tool: "instrument" as const, credits: creditsForCost(usd, floor),
     options: { endpoint: how === "words" ? PLACE.words : PLACE.edit, anime_place: { v: 1, show_id: show.id, note_id: n.id, name: n.name, how, ...(said ? { words: said } : {}), ...(key ? { key } : {}),
-      prompts: Array.from({ length: PLACE.count }, (_, way) => placePrompt({ how, way, name: n.name, body, words: said, frame, style: s?.style?.bible ? s.style.bible.slice(0, 900) : undefined })) },
+      prompts: Array.from({ length: PLACE.count }, (_, way) => placePrompt({ how, way, name: n.name, body, words: said, frame, style: s?.style?.bible ? s.style.bible.slice(0, 900) : undefined, looks: looks ?? undefined })) },
       look_title: `${n.name} · ${show.name}`, usd, cost_usd: usd, priced_by: "table" as const, units: PLACE.count, output: "image" as const, params: {}, inputs: {} },
     summary: `${n.name}: ${PLACE.count} settings to pick from · about a minute · you pay only for the ones that come out`, floor };
 }

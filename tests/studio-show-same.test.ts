@@ -41,3 +41,7 @@ test("a place with an approved picture is filmed from it; without one the order 
   await sb.from("studio_show_notes").update({ pictures: [{ id: "p1", key: `${ANN}/x/1.jpg`, bucket: "studio-outputs", how: "words", seen: "Grey stone left, black water right.", at: "2026-12-29T00:00:00Z" }], chosen: "p1" }).eq("id", n.id);
   const got = await film(sb, id, {}, raw, "bell-tower"); assert.deepEqual((got.order as any).place_looks, [{ id: "bell-tower", name: "Bell tower", key: `${ANN}/x/1.jpg`, bucket: "studio-outputs" }]); assert.equal(got.ep.outline.screenplay.places[0].look, "Grey stone left, black water right."); assert.match(JSON.stringify(got.sent[0].b), /Grey stone left, black water right/);
 });
+test("a show whose maker wrote down how it is drawn: only the film's look changes, and it is their look", async () => {
+  db ??= await studioDb(); const sb = pgSb(db), id = (await animeShow(sb)).id, raw = ASKS[0], off: any = (await film(sb, id, { STUDIO_ANIME_ROOM: "off" }, raw)).order; await addNote(sb, ANN, id, { kind: "look", name: "Look", body: "Only black, white and one warm colour.", always: true }, "you");
+  const on: any = (await film(sb, id, {}, raw)).order, A = JSON.stringify(off), art = JSON.stringify(on).match(/"art":"(.*?)(?<!\\)"/)![1], was = A.match(/"art":"(.*?)(?<!\\)"/)![1]; assert.match(art, /^Only black, white and one warm colour\./); assert.ok(art.endsWith(was)); assert.equal(plain(JSON.parse(JSON.stringify(on).replace(art, was))), plain(off), "everything else the film worker gets is the same");
+});

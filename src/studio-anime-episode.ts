@@ -406,7 +406,9 @@ async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show
   // Nothing in it (every show that never opened it): null, and the writer is asked exactly as before
   const U = toon ? null : await import("./studio-show-use.js"), room = U ? await U.roomOrNot(sb, d, u, show, { ask: `${note}\n${script}`, seconds: total, cast: cast.map((c) => ({ id: c.id, name: c.name })), script: !!script }) : null;
   const user = screenplayAsk({ cast, series: seriesWords(!!room?.own), ...(room?.block ? { room: room.block } : {}), ...(toon ? { start: toon.words } : {}), note, script, seconds: total, only: !!pick && members.length > 0, ...(read && R ? { reference: [R.animeReferenceWords(read, follow ? use : "look", cast.length, total, casting, copy ?? undefined), talk].filter(Boolean).join("\n") } : s?.style?.id === "own" && s.style.bible ? { look: s.style.bible } : {}), past: oneoff ? [] : past.map((e) => `${e.number}. ${e.title}: ${e.logline}`), ...(before ? { before } : {}) });
-  const art = read && R ? screenplayArt(R.animeReferenceStyle(read), "action", true) : screenplayArt(showLook?.bible);
+  const houseArt = read && R ? screenplayArt(R.animeReferenceStyle(read), "action", true) : screenplayArt(showLook?.bible);
+  // (the show's own rules of look are in the film's look too, asked while the script is written; a clip they added for this film leads)
+  const theirArt = !read && room?.looks ? U!.inTheirLook(d, houseArt, room.looks, u) : null;
   let got: ReturnType<typeof screenplayFrom> | null = null, why = "";
   // the writer of named-character storyboards (Gemini, then Astra; never Claude, which renamed famous characters):
   // written again once when it names someone or its beats do not cover the length, or when its craft slips (too
@@ -418,7 +420,7 @@ async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show
     let writer = "";
     const out = await askDirector(d, { system, fan: true, by: (m) => { writer = m; }, schema: screenplaySchema(language === "ja"), max_tokens: Math.min(48000, 4000 + total * 110), gemini_room: screenplayRoom(total), attempt_ms: scriptWaitMs(total),
       user: n ? `${user}\n\nYour last screenplay was not usable: ${why}. Write it again, fixing exactly that.` : user }, "anime_screenplay", u);
-    const r = screenplayFrom(A && left ? A.asExtras(out, left) : out, { seconds: total, mode, language, cast, art, last: n > 0 });
+    const art = (await theirArt) ?? houseArt, r = screenplayFrom(A && left ? A.asExtras(out, left) : out, { seconds: total, mode, language, cast, art, last: n > 0 });
     if (had && !r.screenplay.cast.length) r.faults.push("`cast` is empty: the people in the storyboard are missing from it");
     if (toon?.same) r.faults.push(...toon.same.check(r.screenplay.beats));
     // (the second writer, asked when the first one is lost, puts people of its own in a famous character's place)

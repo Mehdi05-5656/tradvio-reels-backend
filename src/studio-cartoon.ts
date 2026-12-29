@@ -744,11 +744,13 @@ export async function runCastJob(sb: SupabaseClient, deps: CastDeps, job: any, h
       q = filmDraw ? await falSubmit(fx, env, styled.COPY_DRAW_ENDPOINT, { prompt, image_urls: frames, aspect_ratio: "3:4", num_images: 1 }) : await falSubmit(fx, env, CAST_STYLE_EDIT_ENDPOINT, { ...characterBody(prompt), image_urls: frames });
       await h.renew({ request: q }); }
     if (!q && !fanSheet) {
+      // (a show whose maker wrote down how it is drawn: their rules, in the anime production room's bible)
+      const theirs = typeof c.own_look === "string" && c.own_look ? ` The show's own rules for how it is drawn come first wherever they fit one character on a plain background: ${c.own_look.slice(0, 700)}` : "";
       const sheet = typeof c.style_sheet === "string" && c.style_sheet ? `${c.style_sheet.slice(0, 400)}, plain light grey background. One character, full body, front view, standing: ${String(c.describe)}. An original character. No text, no labels, no logos.` : null;
       let refUrl: string | null = null;
       if (sheet && typeof c.style_ref_key === "string" && c.style_ref_key) { const s = await sb.storage.from("studio-uploads").createSignedUrl(c.style_ref_key, 3600); refUrl = s.data?.signedUrl ?? null; }
-      q = refUrl ? await falSubmit(fx, env, CAST_STYLE_EDIT_ENDPOINT, { ...characterBody(`Draw a new original character in exactly the drawing style of this image: only its style (line, colour, shading), never its people, place or story. ${sheet}`), image_urls: [refUrl] })
-        : await falSubmit(fx, env, CHARACTER_ENDPOINT, characterBody(sheet ?? characterPrompt(f, c.describe)));
+      q = refUrl ? await falSubmit(fx, env, CAST_STYLE_EDIT_ENDPOINT, { ...characterBody(`Draw a new original character in exactly the drawing style of this image: only its style (line, colour, shading), never its people, place or story. ${sheet}${theirs}`), image_urls: [refUrl] })
+        : await falSubmit(fx, env, CHARACTER_ENDPOINT, characterBody((sheet ?? characterPrompt(f, c.describe)) + theirs));
       await h.renew({ request: q }); }
     let picture: Buffer; let copyAgain = false;
     if (fanSheet) picture = fanSheet;
