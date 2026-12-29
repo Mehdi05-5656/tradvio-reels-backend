@@ -16,7 +16,7 @@ import { creditsForCost, creditValueFloor, type PlanLike } from "./studio-pricin
 import { recordCost } from "./studio-costs.js";
 import { RecastError } from "./studio-recast.js";
 import { falPoll, falSubmit, SEEDREAM_55_USD } from "./studio-fal.js";
-import { showLooks } from "./studio-show-use.js";
+import { forPainter, settledIn, showLooks } from "./studio-show-use.js";
 import { line, readNote, roomOpen, ROOM_LIMITS, type NotePicture, type NoteRow } from "./studio-show-room.js";
 
 type Env = Record<string, string | undefined>;
@@ -33,12 +33,15 @@ const WAYS: Record<PlaceHow, string[]> = {
   photo: ["The light and hour of the photo.", "The same place late in the day, long warm light and deep shadows.", "The same place at night, lit only by the lights it has."],
 };
 export function placePrompt(o: { how: PlaceHow; way: number; name: string; body: string; words: string; frame: string; style?: string; /** the show's own rules of look */ looks?: string }): string {
+  // (their look stands first and once more after the light: said only late, one setting of three came out in full colour in a
+  // show of black, white and one warm colour, Dec 29 2026)
   return [
+    o.looks ? `The look of this show, kept by the whole picture, its sky, ground and far background too: ${o.looks}` : "",
     o.how === "words" ? `A background painting of one place, drawn as ${o.frame}.`
-      : o.how === "drawing" ? `Turn this rough drawing of a place into a finished background painting, drawn as ${o.frame}. Keep the drawing's layout: every building, wall, opening, piece of furniture and landmark stays where it was drawn and keeps its shape. Scribbles become the real things they stand for; written labels say what a thing is and are not drawn.`
+      : o.how === "drawing" ? `Turn this rough drawing of a place into a finished background painting, drawn as ${o.frame}. Keep the drawing's layout: every building, wall, opening, piece of furniture and landmark stays where it was drawn and keeps its shape. Scribbles become the real things they stand for. Any handwriting on the drawing is a note to you about what a thing is: rub out every word of it and paint the ground, water, wall or sky that is behind it.`
       : `Redraw this real place as a background painting, drawn as ${o.frame}. Keep the camera, the room's or street's layout, and every large object where the photo has it, so someone who knows the place knows it at once; draw everything new in line and paint, nothing photographic.`,
     `The place: ${[o.name, o.body].filter(Boolean).join(". ")}`, o.words ? `What the person wants: ${o.words}` : "", WAYS[o.how][o.way] ?? WAYS[o.how][0],
-    o.style ? `The look, in full: ${o.style}` : "", o.looks ? `The show's own rules for how it is drawn. They come before every other word about drawing, colour and light here: ${o.looks} They say how a thing is drawn when it is there: nothing they name (rain, snow, smoke, light, a thing, a person) is added to this place because of them.` : "",
+    o.style ? `The look, in full: ${o.style}` : "", o.looks ? `Whatever the hour and the light, the look of this show comes before every other word about colour, line and light here: ${o.looks}` : "",
     "Nobody in the picture: no people, no figures, no silhouettes. No readable text, no logos, no brand names, no letterbox bars, no frame.",
   ].filter(Boolean).join("\n");
 }
@@ -52,7 +55,7 @@ export async function seePlace(d: ShortsDeps & { small?: (b: Buffer) => Promise<
 }
 
 /** `options.anime_place`: { show_id, note_id, how, words?, asset_id? } screened, then priced. */
-export async function quoteAnimePlace(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env }) {
+export async function quoteAnimePlace(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env; deps?: ShortsDeps }) {
   const env = o.env ?? process.env; gateOpen(env, o.admin); if (!roomOpen(env, o.admin)) throw new ShortsError("tool_not_open", "Building your show's places opens soon.", 503);
   const show = await readShow(sb, u, raw?.show_id, "anime"), n = await readNote(sb, u, show.id, raw?.note_id); if (n.kind !== "place") throw new ShortsError("place_only", "Pictures are made for places.", 400);
   const how = (["words", "drawing", "photo"] as const).find((x) => x === raw?.how); if (!how) throw new ShortsError("place_how", "Start from words, a drawing or a photo.", 400);
@@ -64,7 +67,9 @@ export async function quoteAnimePlace(sb: SupabaseClient, u: string, raw: any, p
     if (!a?.object_key || a.kind !== "image" || a.status !== "ready") throw new ShortsError("picture_unknown", how === "photo" ? "Add a photo of the place first." : "Add your drawing first.", 400); key = a.object_key;
   }
   const s = seriesOf(show), frame = s?.style?.frame || `a frame from a hand-drawn ${animeGenre(s?.genre)?.name ?? ""} TV anime: clean line work, cel shading, painted backgrounds, cinematic light`.replace(/\s+/g, " ");
-  const looks = await showLooks(sb, env, u, show.id), usd = placeUsd(), floor = creditValueFloor(plans), body = n.body.replace(/\s+/g, " ").slice(0, 1200);
+  const usd = placeUsd(), floor = creditValueFloor(plans);
+  // what is told in two ways stays out until they answer; who lives there acts in the films and is no part of the background
+  const told = settledIn(n).join("\n").slice(0, 1200), { looks, place } = await forPainter({ ...(o.deps ?? {}), env }, { looks: await showLooks(sb, env, u, show.id), place: told, what: `A place, with nobody in it${how === "words" ? "" : `, painted after the person's own ${how}`}: ${[n.name, told, said].filter(Boolean).join(". ")}` }, u), body = line(place, 1200);
   return { tool: "instrument" as const, credits: creditsForCost(usd, floor),
     options: { endpoint: how === "words" ? PLACE.words : PLACE.edit, anime_place: { v: 1, show_id: show.id, note_id: n.id, name: n.name, how, ...(said ? { words: said } : {}), ...(key ? { key } : {}),
       prompts: Array.from({ length: PLACE.count }, (_, way) => placePrompt({ how, way, name: n.name, body, words: said, frame, style: s?.style?.bible ? s.style.bible.slice(0, 900) : undefined, looks: looks ?? undefined })) },

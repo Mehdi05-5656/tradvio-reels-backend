@@ -163,7 +163,7 @@ export async function quoteAnimeCast(sb: SupabaseClient, u: string, raw: any, pl
   if (fan && raw?.fan_ok !== true) throw new ShortsError("fan_notice", fan, 409);
   // (a film-only one costs the same famous or not: no lobby pose, a better picture instead; studio-anime-copy.ts)
   const usd = fan && !o.filmOnly ? FAN_CHARACTER_USD : ANIME_CHARACTER_USD, floor = creditValueFloor(plans), credits = creditsForCost(usd, floor);
-  const st = (show.bible as AnimeBible | null)?.anime?.style, looks = o.filmOnly || fan ? null : await (await import("./studio-show-use.js")).showLooks(sb, env, u, show.id);
+  const st = (show.bible as AnimeBible | null)?.anime?.style, looks = o.filmOnly || fan ? null : await (await import("./studio-show-use.js")).showLooks(sb, env, u, show.id, { d: { ...(o.deps ?? {}), env }, what: `One character, full body, standing on a plain grey background: ${name}: ${describe}` });
   return { tool: "instrument" as const, credits,
     options: { endpoint: CAST_ENDPOINT, cartoon_cast: { studio: "anime", show_id: show.id, look: "anime", name, describe, ...styleForCast(show), pose_n: show.cast.length, ...(st ? { style_frame: st.frame } : {}), ...(looks ? { own_look: looks } : {}), ...(fan ? { fan } : {}) }, look_title: `${name} · ${show.name}`, usd, cost_usd: usd, priced_by: "table" as const, units: 1, output: "image" as const, params: {}, inputs: {} },
     summary: `${name}, drawn for ${show.name} · about a minute · not charged if it cannot be drawn`, floor };
