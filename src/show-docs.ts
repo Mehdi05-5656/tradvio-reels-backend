@@ -39,8 +39,12 @@ export function decodeText(b: Buffer): string {
   if (bad(sj) <= b.length / 500 && (sj.match(/[\u3040-\u30ff]/g) ?? []).length > sj.length / 50) return sj;
   return western(b);
 }
-/** The words of an RTF file: groups that hold no text (fonts, colours, pictures) left out. */
+/** The words of an RTF file: groups that hold no text (fonts, colours, pictures) left out. Its letters are in the code
+ *  page it names (a Japanese one takes two bytes a letter, and the second may be written as a plain character). */
 export function rtfText(src: string): string {
+  const cpg = Number(/\\ansicpg(\d+)/.exec(src.slice(0, 2000))?.[1] ?? 1252), wide = ({ 932: "shift_jis", 936: "gbk", 949: "euc-kr", 950: "big5" } as Record<number, string>)[cpg];
+  const lead = (n: number) => !!wide && n > 0x80 && n < 0xff && !(cpg === 932 && n > 0x9f && n < 0xe0);
+  const letters = (b: number[]) => { const u = Uint8Array.from(b); if (cpg !== 1252) try { return new TextDecoder(wide ?? (cpg === 10000 ? "macintosh" : `windows-${cpg}`)).decode(u); } catch { /* a page we do not know */ } return western(u); };
   let out = "", i = 0, skip = 0, uc = 1; const stack: Array<{ skip: number; uc: number }> = [];
   const HIDDEN = /^(fonttbl|colortbl|stylesheet|info|pict|object|header|footer|themedata|colorschememapping|latentstyles|datastore|generator|listtable|listoverridetable|rsidtbl|xmlnstbl)$/;
   while (i < src.length) {
@@ -48,8 +52,13 @@ export function rtfText(src: string): string {
     if (c === "{") { stack.push({ skip, uc }); i++; if (src.startsWith("\\*", i)) { skip = 1; i += 2; } continue; }
     if (c === "}") { const s = stack.pop(); if (s) ({ skip, uc } = s); i++; continue; }
     if (c === "\\") {
-      const hex = /^\\'([0-9a-f]{2})/i.exec(src.slice(i, i + 4));
-      if (hex) { if (!skip) out += western(Uint8Array.from([parseInt(hex[1], 16)])); i += 4; continue; }
+      if (src[i + 1] === "'") { const b: number[] = []; let half = false;
+        for (;;) { const hex = /^\\'([0-9a-f]{2})/i.exec(src.slice(i, i + 4));
+          if (hex) { const n = parseInt(hex[1], 16); b.push(n); half = !half && lead(n); i += 4; }
+          else if (half && /[@-~]/.test(src[i] ?? "") && !/[\\{}]/.test(src[i])) { b.push(src.charCodeAt(i++)); half = false; }
+          else break; }
+        if (!b.length) { i += 2; continue; }
+        if (!skip) out += letters(b); continue; }
       const w = /^\\([a-z]+)(-?\d+)? ?/i.exec(src.slice(i, i + 48));
       if (w) { i += w[0].length; const n = Number(w[2]);
         if (HIDDEN.test(w[1])) skip = 1;
@@ -97,30 +106,38 @@ export function unzip(b: Buffer, want: (name: string) => boolean): Map<string, B
 }
 export function docxRead(b: Buffer): DocRead {
   if (b.length > 8 && b.readUInt32BE(0) === 0xd0cf11e0) throw new DocError("doc_locked", "This Word file has a password, or is an old .doc. Save a copy as .docx without a password.");
-  const z = unzip(b, (n) => /^word\/(document|footnotes|endnotes|comments)\.xml$|^word\/_rels\/document\.xml\.rels$|^word\/media\/[^/]+\.(png|jpe?g)$/i.test(n));
-  const doc = z.get("word/document.xml")?.toString("utf8");
+  const z = unzip(b, (n) => /^word\/(document|footnotes|endnotes|comments)\.xml$|^word\/diagrams\/data\d*\.xml$|^word\/_rels\/document\.xml\.rels$|^word\/media\/[^/]+\.(png|jpe?g)$/i.test(n));
+  // (a text box is written twice, for new and for old Word: once is enough; and it sits inside a paragraph, whose own
+  //  words went missing after it: a box is taken out, and comes after the paragraph it hangs on)
+  const boxes: string[] = [], doc = z.get("word/document.xml")?.toString("utf8").replace(/<mc:Fallback\b[^>]*>[\s\S]*?<\/mc:Fallback>/g, "").replace(/<w:txbxContent\b[^>]*>([\s\S]*?)<\/w:txbxContent>/g, (_m, t) => `<box n="${boxes.push(t) - 1}"/>`);
   if (!doc) throw new DocError("doc_broken", "This Word file has no text we can open.");
   const rels = new Map([...(z.get("word/_rels/document.xml.rels")?.toString("utf8") ?? "").matchAll(/<Relationship\b[^>]*>/g)].map((m) => [/\bId="([^"]+)"/.exec(m[0])?.[1] ?? "", `word/${/\bTarget="([^"]+)"/.exec(m[0])?.[1] ?? ""}`]));
   const pages: DocPage[] = [{ page: 1, text: "" }], pictures: DocPicture[] = [], missed: Array<{ page: number; why: string }> = []; let broke = false;
   const turn = () => { pages.push({ page: pages.length + 1, text: "" }); broke = true; };
   // paragraphs in order; a table row's cells stay on one line
-  for (const m of doc.matchAll(/<w:p\b[^>]*?(?:\/>|>([\s\S]*?)<\/w:p>)|<\/w:tc>|<\/w:tr>/g)) {
+  const write = (xml: string) => { for (const m of xml.matchAll(/<w:p\b[^>]*?(?:\/>|>([\s\S]*?)<\/w:p>)|<\/w:tc>|<\/w:tr>/g)) {
     const cur = () => pages[pages.length - 1];
     if (m[0] === "</w:tc>") { cur().text = `${cur().text.replace(/\n$/, "")} | `; continue; }
     if (m[0] === "</w:tr>") { cur().text = `${cur().text.replace(/ \| $/, "")}\n`; continue; }
     const body = m[1] ?? "", level = /<w:pStyle w:val="(?:Heading|heading|Titre|berschrift)?\s?(\d)"/.exec(body)?.[1] ?? (/<w:pStyle w:val="Title"/.test(body) ? "1" : "");
-    let line = "";
-    for (const t of body.matchAll(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>|<w:tab\/>|<w:br\b([^>]*)\/>|<w:lastRenderedPageBreak\/>|<w:cr\/>|<a:blip\b[^>]*r:embed="([^"]+)"/g)) {
+    let line = ""; const hung: string[] = [];
+    for (const t of body.matchAll(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>|<box n="(\d+)"\/>|<w:noBreakHyphen\/>|<w:tab\/>|<w:br\b([^>]*)\/>|<w:lastRenderedPageBreak\/>|<w:cr\/>|<a:blip\b[^>]*r:embed="([^"]+)"/g)) {
       if (t[1] !== undefined) line += unxml(t[1]);
-      else if (t[0] === "<w:tab/>") line += "\t";
-      else if (t[3]) { const file = rels.get(t[3]), data = file ? z.get(file) : undefined, type = /\.png$/i.test(file ?? "") ? "image/png" as const : "image/jpeg" as const;
+      else if (t[2] !== undefined) hung.push(boxes[Number(t[2])]);
+      else if (t[0] === "<w:tab/>") line += "\t"; else if (t[0] === "<w:noBreakHyphen/>") line += "-";
+      else if (t[4]) { const file = rels.get(t[4]), data = file ? z.get(file) : undefined, type = /\.png$/i.test(file ?? "") ? "image/png" as const : "image/jpeg" as const;
         if (data && data.length > 6000 && data.length <= DOC_LIMITS.picture_bytes && pictures.length < DOC_LIMITS.pictures) pictures.push({ type, data, after: cur().page });
         else if (!data || data.length > DOC_LIMITS.picture_bytes || pictures.length >= DOC_LIMITS.pictures) missed.push({ page: cur().page, why: "a picture in it could not be opened" }); }
-      else if (/lastRenderedPageBreak/.test(t[0]) || /w:type="page"/.test(t[2] ?? "")) { if (line.trim()) cur().text += `${line}\n`; line = ""; if (cur().text.trim() || pages.length > 1) turn(); }
+      else if (/lastRenderedPageBreak/.test(t[0]) || /w:type="page"/.test(t[3] ?? "")) { if (line.trim()) cur().text += `${line}\n`; line = ""; if (cur().text.trim() || pages.length > 1) turn(); }
       else line += "\n";
     }
     cur().text += line.trim() && level ? `\n${"#".repeat(Math.min(6, Number(level)))} ${line.trim()}\n` : `${line}\n`;
-  }
+    for (const x of hung) write(x);
+  } };
+  write(doc);
+  // the words in its diagrams (a family tree, who fights whom), which are kept in files of their own
+  const drawn = [...z].filter(([n]) => /diagrams\//.test(n)).map(([, x]) => [...x.toString("utf8").matchAll(/<a:p\b[^>]*>([\s\S]*?)<\/a:p>/g)].map((q) => [...q[1].matchAll(/<a:t\b[^>]*>([\s\S]*?)<\/a:t>/g)].map((y) => unxml(y[1])).join("")).filter((q) => q.trim()).join("\n")).filter(Boolean);
+  if (drawn.length) pages[pages.length - 1].text += `\n## Diagrams\n${drawn.join("\n\n")}\n`;
   for (const [f, what] of [["word/footnotes.xml", "Footnotes"], ["word/endnotes.xml", "Endnotes"], ["word/comments.xml", "Comments"]] as const) {
     const t = [...(z.get(f)?.toString("utf8") ?? "").matchAll(/<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g)].map((x) => [...x[1].matchAll(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g)].map((y) => unxml(y[1])).join("")).filter((x) => x.trim()).join("\n");
     if (t) pages[pages.length - 1].text += `\n## ${what}\n${t}\n`;
@@ -162,12 +179,15 @@ export async function pdfRead(b: Buffer): Promise<DocRead> {
         page.cleanup();
       } catch { pages.push({ page: n, text: "", look: true }); }
     }
+    // (closed against copying: its words can be read, its pages cannot be taken out to be looked at. They came out blank, and nobody was told)
+    if (pages.some((p) => p.look) && (await pdf.getMetadata().catch(() => null))?.info?.EncryptFilterName) for (const p of pages) if (p.look) { delete p.look; if (p.text.trim().length < 40) missed.push({ page: p.page, why: "it is a picture in a protected PDF. Save a copy without protection and drop that one" }); }
     return { kind: "pdf", pages, paged: true, ...(missed.length ? { missed } : {}) };
   } finally { await pdf.destroy?.().catch?.(() => undefined); }
 }
 /** Some pages of a PDF as small PDFs of their own (one per group), to be looked at. A group that cannot be cut is null. */
 export async function pdfCut(b: Buffer, groups: number[][]): Promise<Array<Buffer | null>> {
   const { PDFDocument } = await import("pdf-lib"), src = await PDFDocument.load(b, { ignoreEncryption: true, updateMetadata: false }), res: Array<Buffer | null> = [];
+  if (src.isEncrypted) return groups.map(() => null);
   for (const g of groups) try {
     const out = await PDFDocument.create(), want = g.map((n) => n - 1).filter((n) => n >= 0 && n < src.getPageCount());
     for (const p of await out.copyPages(src, want)) out.addPage(p);

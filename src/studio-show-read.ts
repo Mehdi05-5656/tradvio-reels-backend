@@ -330,7 +330,7 @@ export async function readShowFile(sb: SupabaseClient, deps: ReadDeps, f0: FileR
       await beat({ pages: doc.paged ? doc.pages.length : pagesIn(doc.pages.reduce((a, p) => a + p.text.length, 0)) });
       await lookOver(d, doc, bytes, f.user_id, missed, () => beat());
     }
-    const pieces = passagesOf(doc); if (!pieces.length) throw new DocError("doc_empty", missed.size ? "Every page is a picture we could not read. Try a clearer scan, or the original file." : "There is no text in this file.");
+    const pieces = passagesOf(doc); if (!pieces.length) throw new DocError("doc_empty", [...missed.values()].some((w) => /protected/.test(w)) ? "Its pages are pictures, and the PDF is protected. Save a copy without protection and drop that one." : missed.size ? "Every page is a picture we could not read. Try a clearer scan, or the original file." : "There is no text in this file.");
     scenes = f.kind === "image" ? [] : scenesOf(pieces);
     for (let i = Math.floor((pieces.length - 1) / 200) * 200; i >= 0; i -= 200) { const r = await sb.from("studio_show_passages").insert(pieces.slice(i, i + 200).map((p, k) => ({ file_id: f.id, n: i + k, user_id: f.user_id, show_id: f.show_id, page: p.page, heading: p.heading, body: p.body }))); if (r.error) throw r.error; }
     await beat({ pages: f.kind === "image" ? 1 : doc.paged ? doc.pages.length : pagesIn(pieces.reduce((a, p) => a + p.body.length, 0)), scenes: scenes.slice(0, 1000), looks_like: looks, missed: [...missed].map(([page, why]) => ({ page, why })) });
