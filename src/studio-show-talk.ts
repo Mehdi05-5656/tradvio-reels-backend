@@ -9,6 +9,7 @@ import { addNote, alwaysRoom, clashIn, fromShow, heldWhy, line, lines, linesFor,
 import { spentOn } from "./studio-show-read.js";
 import { pagesAbout, speaksOf, termsOf } from "./studio-show-use.js";
 import type { Show } from "./studio-cartoon.js";
+import { isOneoff } from "./studio-anime-oneoff.js";
 
 /** `shown`: characters of an entry the newest message names; `glance`: of any other. `usd_month`: what one person's chats may
  *  cost us in thirty days, some 250 messages about a 200-page show, thousands about an ordinary one (it is free to them). */
@@ -87,7 +88,7 @@ export async function talkTo(sb: SupabaseClient, d: TalkDeps, u: string, show: S
   const entry = (n: NoteRow, i: number, brief = false) => `#${i + 1} ${n.kind}${n.name ? `: ${n.name}` : ""}${n.aka.length ? ` (also ${n.aka.join(", ")})` : ""}${n.always ? " [always]" : ""}${n.live ? "" : " [off]"}${n.clash ? (brief ? " [told two ways]" : ` [told two ways: "${n.clash.a}" / "${n.clash.b}"]`) : ""}`;
   const about = [show.bible?.logline, show.bible?.world, show.bible?.rules?.length && !notes.some(fromShow) ? `Its rules in the show's settings: ${show.bible.rules.join("; ")}` : ""].filter(Boolean).join(" ");
   const out: any = await askModel(d, { model: (d.env ?? process.env).STUDIO_SHOW_DIRECTOR_MODEL || "claude-sonnet-5-5", max_tokens: 8000, system: DIRECTOR, output_config: { effort: "low", format: { type: "json_schema", schema: TALK_SCHEMA } },
-    messages: [{ role: "user", content: [`THE SHOW: ${show.name}. ${about}`.trim(), show.cast.length ? `ITS CAST (drawn characters): ${show.cast.slice(0, 60).map((c) => `${c.name}: ${line(c.describe, 160)}`).join(" | ")}` : "",
+    messages: [{ role: "user", content: [isOneoff(show) ? "THIS PERSON MAKES ONE-OFF FILMS, NOT A SHOW: separate films that keep to this one bible. Say \"your films\" and never \"the show\"." : `THE SHOW: ${show.name}. ${about}`.trim(), show.cast.length ? `ITS CAST (drawn characters): ${show.cast.slice(0, 60).map((c) => `${c.name}: ${line(c.describe, 160)}`).join(" | ")}` : "",
       `THE BIBLE\n${full.length ? full.map((n, i) => { const L = linesFor(n.body, said, room(n)); return `${entry(n, i)}\n${L.lines.map((x) => `   ${x.n}) ${x.t}`).join("\n")}${L.more ? `\n   (${L.more} more lines, not shown)` : ""}`; }).join("\n") : "(empty)"}`, index.length ? `MORE ENTRIES, BY NAME ONLY (ask about one before changing its lines)\n${index.map((n, i) => `${entry(n, full.length + i, true)}${n.name ? "" : `: ${line(n.body, 90)}`}`).join("\n")}` : "",
       pages.length ? `FROM THEIR FILES\n${pages.map((p) => `[${p.file}${p.page ? `, page ${p.page}` : ""}] ${line(p.body, 1200)}`).join("\n")}` : "", before.length ? `EARLIER IN THIS CHAT\n${before.map((t) => `${t.role === "you" ? "Person" : "You"}: ${line(t.body, 700)}${t.undone ? " (they undid this)" : ""}`).join("\n")}` : "", `THE PERSON'S NEWEST MESSAGE\n${said}`].filter(Boolean).join("\n\n") }] }, "anime_room_talk", u, { attempt_ms: 60_000 });
   // (an entry known by name only is never changed by line numbers nobody showed)
