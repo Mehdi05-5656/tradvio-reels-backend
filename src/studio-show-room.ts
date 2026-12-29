@@ -193,9 +193,10 @@ export async function changeNote(sb: SupabaseClient, u: string, showId: string, 
 async function changeOnce(sb: SupabaseClient, u: string, showId: string, id: unknown, raw: any): Promise<NoteRow> {
   const n = await readNote(sb, u, showId, id), set: Partial<NoteRow> = {};
   if (raw?.clash === "a" || raw?.clash === "b") {
-    if (!n.clash) return n;
+    const decided = () => Object.assign(new ShortsError("note_changed", "This was already decided somewhere else.", 409), { asked: true }), of = Array.isArray(raw.of) ? raw.of.map((x: unknown) => sameName(String(x))) : null;
+    if (!n.clash) { if (of && !sameName(n.body).includes(of[raw.clash === "a" ? 0 : 1])) throw decided(); return n; }
     // the question they looked at, which another tab may have answered or moved back
-    if (Array.isArray(raw.of)) { const [a, b] = raw.of.map((x: unknown) => sameName(String(x))), all = pairsOf(n.clash), at = all.findIndex((p) => sameName(p.a) === a && sameName(p.b) === b); if (at < 0) throw Object.assign(new ShortsError("note_changed", "This was already decided somewhere else.", 409), { asked: true }); n.clash = queued([all[at], ...all.filter((_p, i) => i !== at)]); }
+    if (of) { const [a, b] = of, all = pairsOf(n.clash), at = all.findIndex((p) => sameName(p.a) === a && sameName(p.b) === b); if (at < 0) throw decided(); n.clash = queued([all[at], ...all.filter((_p, i) => i !== at)]); }
     Object.assign(set, { ...settled(n, raw.clash), by_whom: "you" });
   }
   if (raw?.name !== undefined) { const name = line(raw.name, ROOM_LIMITS.name_chars); if (!name && n.kind !== "rule" && n.kind !== "look") throw new ShortsError("note_name", "Give it a name, so your films know when it comes up.", 400); set.name = name; }

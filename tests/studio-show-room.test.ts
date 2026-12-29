@@ -89,6 +89,8 @@ test("five ages in one person's pages are four questions, not ten; places that o
   const pairs: any[] = []; for (let a = 1; a <= 5; a++) for (let b = a + 1; b <= 5; b++) pairs.push({ a, b }); const { d } = model((s) => (/marked pairs/.test(s) ? { real: pairs.map((_, i) => i + 1) } : { keep: [1, 2, 3, 4, 5], clash: pairs }));
   await intoBible(sb, d, f, [{ kind: "person", name: "Mio", aka: [], facts: ages }]); const n = (await notesOf(sb, ANN, id))[0]; assert.equal(1 + (n.clash?.more?.length ?? 0), 4); assert.equal(n.clash!.pa, "page 1");
   let x: NoteRow = n; for (let i = 0; i < 4; i++) x = await changeNote(sb, ANN, id, n.id, { clash: "a" }); assert.equal(x.clash, null); assert.equal(x.body.split("\n").length, 1, "one age is left");
+  const [kept, gone] = [x.body, ages.map((y) => y.t).find((t) => t !== x.body)!]; assert.equal((await changeNote(sb, ANN, id, n.id, { clash: "a", of: [kept, gone] })).body, kept, "answered twice the same way: nothing to say");
+  await assert.rejects(changeNote(sb, ANN, id, n.id, { clash: "b", of: [kept, gone] }), (e: any) => e.code === "note_changed" && /already decided/.test(e.message), "decided the other way in another tab: said, not swallowed");
   const g = groupFound([{ kind: "place", name: "Mizuue salt pans", aka: [], facts: [{ t: "White.", page: 1 }] }, { kind: "place", name: "Mizuue terraces", aka: [], facts: [{ t: "Green.", page: 2 }] }, { kind: "person", name: "Kaoru Mizuhara", aka: [], facts: [{ t: "17.", page: 1 }] }, { kind: "person", name: "Kaoru", aka: [], facts: [{ t: "Left-handed.", page: 3 }] }], []); assert.equal(g.length, 3); assert.equal(g.find((y) => y.kind === "person")!.facts.length, 2);
 });
 
