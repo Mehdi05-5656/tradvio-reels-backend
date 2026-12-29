@@ -28,7 +28,7 @@ export type NoteSource = { file_id: string; page: number | null };
 export const FROM_SHOW = "show";
 export const fromShow = (n: Pick<NoteRow, "source">): boolean => n.source.some((s) => s.file_id === FROM_SHOW);
 export type NotePicture = { id: string; key: string; bucket: "studio-outputs" | "studio-uploads"; how: "words" | "drawing" | "photo" | "own"; words?: string; /** what is in it, seen by us: told to the writer so the words and the picture agree */ seen?: string; at: string };
-export type NoteClash = { a: string; b: string; /** where each is told: "page 5", "your bible" */ pa?: string; pb?: string; /** the questions after this one */ more?: Array<{ a: string; b: string; pa?: string; pb?: string }> };
+export type NoteClash = { a: string; b: string; /** where each is told: "notes.docx, page 5", "your bible" */ pa?: string; pb?: string; /** the questions after this one */ more?: Array<{ a: string; b: string; pa?: string; pb?: string }> };
 export type NoteRow = { id: string; user_id: string; show_id: string; kind: NoteKind; name: string; aka: string[]; body: string; always: boolean; live: boolean; by_whom: NoteBy; source: NoteSource[]; pictures: NotePicture[]; chosen: string | null; clash: NoteClash | null; used: number; state: "live" | "removed"; created_at: string; updated_at: string };
 export type FileRow = { id: string; user_id: string; show_id: string; name: string; kind: "pdf" | "docx" | "text" | "image"; bytes: number; object_key: string | null; asset_id: string | null; state: "uploading" | "waiting" | "reading" | "read" | "failed" | "removed"; pages: number; pages_read: number; missed: Array<{ page: number; why: string }>; scenes: DocScene[]; found: number; looks_like: "place" | "person" | "look" | null; tries: number; error: string | null; beat_at: string | null; created_at: string; updated_at: string };
 export type TalkDid = { do: "added" | "changed" | "removed" | "off" | "on"; note_id: string; kind: NoteKind; name: string; body: string; was?: string; /** the whole entry before, to undo with (never sent to the page) */ before?: Partial<NoteRow> | null };
@@ -84,7 +84,7 @@ export async function noteForPage(sb: SupabaseClient, n: NoteRow, o: { cast: Sho
   return { id: n.id, kind: n.kind, name: n.name, aka: n.aka, body: n.body, always: n.always, on: n.live, by: n.by_whom, held: heldWhy(n),
     source: n.source.filter((s) => s.file_id === FROM_SHOW || o.files.has(s.file_id)).slice(0, 40).map((s) => ({ file_id: s.file_id, file: s.file_id === FROM_SHOW ? "Your show's page" : o.files.get(s.file_id)!, page: s.page })),
     pictures: await Promise.all(n.pictures.map(async (p) => ({ id: p.id, url: await sign(p.bucket, p.key), how: p.how, ...(p.words ? { words: p.words } : {}), chosen: p.id === n.chosen }))),
-    member_id: memberOf(n, o.cast)?.id ?? null, clash: n.clash ? { a: n.clash.a, b: n.clash.b, ...(n.clash.pa || n.clash.pb ? { where: [n.clash.pa, n.clash.pb].filter(Boolean).join(" and ") } : {}), ...(n.clash.more?.length ? { more: n.clash.more.length } : {}) } : null, used: n.used, updated_at: n.updated_at };
+    member_id: memberOf(n, o.cast)?.id ?? null, clash: n.clash ? { a: n.clash.a, b: n.clash.b, ...(n.clash.pa ? { pa: n.clash.pa } : {}), ...(n.clash.pb ? { pb: n.clash.pb } : {}), ...(n.clash.more?.length ? { more: n.clash.more.length } : {}) } : null, used: n.used, updated_at: n.updated_at };
 }
 export async function fileForPage(sb: SupabaseClient, f: FileRow, sign = signer(sb)) {
   let url: string | null = null;
@@ -148,6 +148,11 @@ export async function patchNote(sb: SupabaseClient, n: NoteRow, set: Partial<Not
 type Pair = Omit<NoteClash, "more">;
 const pairsOf = (c: NoteClash | null): Pair[] => (c ? [{ a: c.a, b: c.b, ...(c.pa ? { pa: c.pa } : {}), ...(c.pb ? { pb: c.pb } : {}) }, ...(c.more ?? [])] : []);
 export const queued = (p: Pair[]): NoteClash | null => (p.length ? { ...p[0], ...(p.length > 1 ? { more: p.slice(1, 40) } : {}) } : null);
+/** One question less for every version already asked about: five ages are four questions, not ten. */
+const asker = () => { const root = new Map<string, string>(), top = (k: string): string => { const r = root.get(k); return r === undefined || r === k ? k : top(r); }; return (p: Pair): boolean => { const a = top(sameName(p.a)), b = top(sameName(p.b)); if (a === b) return false; root.set(a, b); return true; }; };
+export const questions = (p: Pair[]): Pair[] => p.filter(asker());
+/** New questions behind the ones already open. */
+export function clashWith(had: NoteClash | null, more: NoteClash | null): { clash: NoteClash | null; added: number } { const old = pairsOf(had), all = questions([...old, ...pairsOf(more)]), n = questions(old).length; return { clash: queued(all), added: all.length - n }; }
 /** The questions left when one of the told versions is gone. */
 export function clashWithout(c: NoteClash | null, gone: string): NoteClash | null {
   const k = sameName(gone), all = pairsOf(c), hit = all.filter((p) => sameName(p.a) === k || sameName(p.b) === k); if (!hit.length) return c;

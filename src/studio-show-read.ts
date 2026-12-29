@@ -14,7 +14,7 @@ import { askModel, ShortsError, type ShortsDeps } from "./studio-shorts.js";
 import { smallJpeg } from "./studio-shorts-own.js";
 import { DocError, passagesOf, scenesOf, type DocPage, type DocRead, type Passage } from "./show-docs.js";
 import { cutDoc, openDoc } from "./show-doc-thread.js";
-import { all, alwaysRoom, eraseFile, filesOf, line, lines, noTable, notesOf, patchNote, queued, ROOM_BUCKET, ROOM_LIMITS, sameName, setFile, type FileRow, type NoteClash, type NoteKind, type NoteRow, type NoteSource } from "./studio-show-room.js";
+import { all, alwaysRoom, eraseFile, filesOf, clashWith, line, lines, noTable, notesOf, patchNote, questions, queued, ROOM_BUCKET, ROOM_LIMITS, sameName, setFile, type FileRow, type NoteClash, type NoteKind, type NoteRow, type NoteSource } from "./studio-show-room.js";
 
 export type ReadDeps = ShortsDeps & { small?: (b: Buffer) => Promise<Buffer>; open?: typeof openDoc; cut?: typeof cutDoc; now?: () => number };
 export const READ = { stretch: 12_000, second_look: true, at_once: 5, look_pages: 6, look_at_once: 3, usd_day: 8, usd_month: 20, beat_ms: 20_000, stale_ms: 4 * 60_000, tries: 4, tick_ms: 60_000, files_at_once: 2, attempt_ms: 100_000 };
@@ -162,7 +162,7 @@ const SORTER = [
 const SORT_SCHEMA = { type: "object", additionalProperties: false, required: ["keep", "clash"], properties: { keep: { type: "array", items: { type: "integer" } }, clash: { type: "array", items: { type: "object", additionalProperties: false, required: ["a", "b"], properties: { a: { type: "integer" }, b: { type: "integer" } } } } } } as const;
 /** Asked of the rules and looks only: which of them every film needs in front of it. */
 const FIRST = "`first`: the numbers of the facts that EVERY film of this show must keep to, the most important first, 30 at most: a law any shot or line could break (what may never be shown, said or done; how the world's power works and what it costs; what is always true of its people, its light, its line and colour). Not here: moods and wishes, explanations of why, advice about one scene, one episode's facts, history. Few is good.";
-type Fact = { t: string; page: number | null; /** already in the person's bible */ kept?: boolean };
+type Fact = { t: string; page: number | null; /** already in the person's bible */ kept?: boolean; /** the file and page an older line came from */ at?: string };
 /** Which facts repeat, which contradict. When it cannot be asked, every different fact is kept: nothing is lost. */
 export async function sortFacts(d: ReadDeps, about: string, facts: Fact[], user: string | null, model = readerModel(d), wide = false): Promise<{ keep: Fact[]; clash: Array<[Fact, Fact]>; first: Fact[] | null }> {
   const seen = new Map<string, Fact>(); for (const f of facts) { const k = sameName(f.t); if (k && !seen.has(k)) seen.set(k, f); else if (k && f.kept) seen.set(k, { ...f, page: seen.get(k)!.page ?? f.page }); }
@@ -211,10 +211,18 @@ const namesFor = (names: string[]) => { const uniq = [...new Map(names.map((n) =
   uniq.sort((a, b) => b[0].split(" ").length - a[0].split(" ").length || (count.get(b[0]) ?? 0) - (count.get(a[0]) ?? 0)); return uniq.map(([, n]) => n); };
 const sourcesOf = (file: string, facts: Fact[], had: NoteSource[] = []): NoteSource[] => { const out = [...had]; for (const f of facts) if (!f.kept && !out.some((s) => s.file_id === file && s.page === f.page)) out.push({ file_id: file, page: f.page }); return out.slice(0, 60); };
 /** The open questions of one entry: of many versions told, each is asked against another once (four pairs for five ages, not ten). */
-const clashOf = (pairs: Array<[Fact, Fact]>): NoteClash | null => {
-  const root = new Map<string, string>(), top = (k: string): string => { const r = root.get(k); return r === undefined || r === k ? k : top(r); }, where = (f: Fact) => (f.page ? `page ${f.page}` : f.kept ? "your bible" : undefined);
-  return queued(pairs.flatMap(([x, y]) => { const a = top(sameName(x.t)), b = top(sameName(y.t)); if (a === b) return []; root.set(a, b); return [{ a: x.t.slice(0, 300), b: y.t.slice(0, 300), ...(where(x) ? { pa: where(x) } : {}), ...(where(y) ? { pb: where(y) } : {}) }]; }));
+const clashOf = (pairs: Array<[Fact, Fact]>, file = ""): NoteClash | null => {
+  const where = (x: Fact) => x.at ?? (x.kept ? "your bible" : [file, x.page ? `page ${x.page}` : ""].filter(Boolean).join(", ")), at = (k: "pa" | "pb", x: Fact) => (where(x) ? { [k]: where(x).slice(0, 200) } : {});
+  return queued(questions(pairs.map(([x, y]) => ({ a: x.t.slice(0, 300), b: y.t.slice(0, 300), ...at("pa", x), ...at("pb", y) }))));
 };
+/** Which file and page an older line was read from, so a question says "old-notes.docx", not "your bible" twice. */
+async function toldIn(sb: SupabaseClient, f: FileRow, list: Array<{ x: Fact; of: NoteRow | null | undefined }>): Promise<void> {
+  const old = list.filter((y) => y.x.kept && y.of), ids = [...new Set(old.flatMap((y) => y.of!.source.map((s) => s.file_id)))].filter((id) => /^[0-9a-f-]{36}$/i.test(id)); if (!ids.length) return;
+  const names = new Map<string, string>(((await sb.from("studio_show_files").select("id,name").eq("show_id", f.show_id).in("id", ids)).data ?? []).map((r: any) => [r.id, r.name])), at = new Map<string, string>();
+  for (const p of await all<{ file_id: string; got: Found[] | null }>((a, b) => sb.from("studio_show_passages").select("file_id,got").eq("show_id", f.show_id).in("file_id", ids).not("got", "is", null).order("file_id").order("n").range(a, b)))
+    for (const x of (p.got ?? []).flatMap((g) => g.facts)) { const k = `${p.file_id} ${sameName(x.t)}`; if (!at.has(k)) at.set(k, [names.get(p.file_id) ?? "", x.page ? `page ${x.page}` : ""].filter(Boolean).join(", ")); }
+  for (const { x, of } of old) for (const s of of!.source) { const told = at.get(`${s.file_id} ${sameName(x.t)}`); if (told) { x.at = told; break; } }
+}
 /** Contradicting facts that belong to one question: a with b and b with c are one group. */
 const together = (pairs: Array<[Fact, Fact]>): Fact[][] => { const out: Fact[][] = []; for (const [a, b] of pairs) { const hit = out.filter((g) => g.includes(a) || g.includes(b)), one = [...new Set([...hit.flat(), a, b])]; for (const g of hit) out.splice(out.indexOf(g), 1); out.push(one); } return out; };
 
@@ -246,6 +254,7 @@ async function putIn(sb: SupabaseClient, d: ReadDeps, f: FileRow, found: Found[]
   }), READ.at_once);
   const real = await plainOnes(d, [...wide.flatMap((w) => (w ? w.got.clash.map((pair) => ({ about: w.kind === "rule" ? "A rule" : "How it looks and sounds", pair })) : [])), ...sorted.flatMap((x, i) => x.clash.map((pair) => ({ about: `${groups[i].names[0]} (a ${groups[i].kind})`, pair })))], u); await beat();
   for (const x of [...wide.flatMap((w) => (w ? [w.got] : [])), ...sorted]) x.clash = x.clash.filter((c) => real.has(c));
+  await toldIn(sb, f, [...wide.flatMap((w) => (w ? w.got.clash.flat().map((x) => ({ x, of: (x as Told).of })) : [])), ...sorted.flatMap((g, i) => g.clash.flat().map((x) => ({ x, of: groups[i].had })))]).catch(() => undefined); // (the question stands without it)
   for (const w of wide) {
     if (!w) continue; const { kind, got } = w, first = got.first as Told[] | null, rank = (x: Told) => { const n = first ? first.indexOf(x) : x.always ? 0 : -1; return n < 0 ? Infinity : n; };
     // by its name; facts that contradict each other stand together whatever they were called, so the question has both
@@ -253,8 +262,8 @@ async function putIn(sb: SupabaseClient, d: ReadDeps, f: FileRow, found: Found[]
     for (const x of got.keep as Told[]) { const k = x.of ? x.of.id : sameName(x.name ?? "") ? `n ${sameName(x.name!)}` : ""; let g = k ? at.get(k) : undefined; if (!g) { subjects.push((g = [])); if (k) at.set(k, g); if (x.of?.name && !at.has(`n ${sameName(x.of.name)}`)) at.set(`n ${sameName(x.of.name)}`, g); } g.push(x); home.set(x, g); }
     for (const g of together(got.clash) as Told[][]) { const lead = g.find((x) => x.kept) ?? g[0], to = home.get(lead); if (to) for (const x of g) { const from = home.get(x); if (x.kept || !from || from === to) continue; from.splice(from.indexOf(x), 1); to.push(x); home.set(x, to); } }
     for (const g of subjects) {
-      const fresh = g.filter((x) => !x.kept).sort((a, b) => rank(a) - rank(b) || 0), had = g.find((x) => x.of)?.of ?? null, clash = clashOf(got.clash.filter((c) => c.every((x) => g.includes(x)))); if (!fresh.length) continue;
-      if (had) { const more = bodyOf(fresh, ROOM_LIMITS.note_chars - had.body.length - 1) as Told[]; if (more.length) await patchNote(sb, had, { body: lines([had.body, ...more.map((x) => x.t)].join("\n"), ROOM_LIMITS.note_chars), source: sourcesOf(f.id, more, had.source), ...(clash && !had.clash ? { clash } : {}) }).then(() => { sum.grew++; if (clash && !had.clash) sum.clashes++; }, () => undefined); continue; }
+      const fresh = g.filter((x) => !x.kept).sort((a, b) => rank(a) - rank(b) || 0), had = g.find((x) => x.of)?.of ?? null, clash = clashOf(got.clash.filter((c) => c.every((x) => g.includes(x))), f.name); if (!fresh.length) continue;
+      if (had) { const more = bodyOf(fresh, ROOM_LIMITS.note_chars - had.body.length - 1) as Told[], ask = clashWith(had.clash, clash); if (more.length) await patchNote(sb, had, { body: lines([had.body, ...more.map((x) => x.t)].join("\n"), ROOM_LIMITS.note_chars), source: sourcesOf(f.id, more, had.source), ...(ask.added ? { clash: ask.clash } : {}) }).then(() => { sum.grew++; if (ask.added) sum.clashes++; }, () => undefined); continue; }
       const body = bodyOf(fresh) as Told[], n = Math.min(...body.map(rank)); if (clash) sum.clashes++;
       rows.push({ kind, name: fresh.find((x) => x.name)?.name ?? "", aka: [], body: body.map((x) => x.t).join("\n"), always: n < Infinity, clash, source: sourcesOf(f.id, body), used: Math.min(n, 9999) });
     }
@@ -262,12 +271,12 @@ async function putIn(sb: SupabaseClient, d: ReadDeps, f: FileRow, found: Found[]
   }
   const weight: Record<NoteKind, number> = { rule: 0, look: 0, person: 1, place: 2, thing: 3, event: 4 };
   await pool(groups.map((g, i) => async () => {
-    const got = sorted[i], told = (list: Fact[]) => clashOf(got.clash.filter((c) => c.every((x) => x.kept || list.includes(x)))); await beat();
+    const got = sorted[i], told = (list: Fact[]) => clashOf(got.clash.filter((c) => c.every((x) => x.kept || list.includes(x))), f.name); await beat();
     if (g.had) {
       // their entry as it is, then what is new
-      const fresh = bodyOf(got.keep.filter((x) => !x.kept), ROOM_LIMITS.note_chars - g.had.body.length - 1); const clash = told(fresh); if (!fresh.length && !clash) return;
+      const fresh = bodyOf(got.keep.filter((x) => !x.kept), ROOM_LIMITS.note_chars - g.had.body.length - 1); const ask = clashWith(g.had.clash, told(fresh)); if (!fresh.length && !ask.added) return;
       const n = g.had, aka = [...new Map([...n.aka, ...namesFor(g.names)].filter((x) => sameName(x) !== sameName(n.name)).map((x) => [sameName(x), x])).values()].slice(0, ROOM_LIMITS.aka_max);
-      await patchNote(sb, n, { body: lines([n.body, ...fresh.map((x) => x.t)].join("\n"), ROOM_LIMITS.note_chars), aka, source: sourcesOf(f.id, fresh, n.source), ...(clash && !n.clash ? { clash } : {}) }).then(() => { sum.grew++; if (clash) sum.clashes++; }, () => undefined);
+      await patchNote(sb, n, { body: lines([n.body, ...fresh.map((x) => x.t)].join("\n"), ROOM_LIMITS.note_chars), aka, source: sourcesOf(f.id, fresh, n.source), ...(ask.added ? { clash: ask.clash } : {}) }).then(() => { sum.grew++; if (ask.added) sum.clashes++; }, () => undefined);
       return;
     }
     const body = bodyOf(got.keep), [name, ...aka] = namesFor(g.names), clash = told(body); if (!body.length) return;

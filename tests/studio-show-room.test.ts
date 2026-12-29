@@ -90,9 +90,17 @@ test("five ages in one person's pages are four questions, not ten; places that o
 
 test("two files dropped together: one person is one entry, and what the files disagree on is asked", async () => {
   const { sb, id } = await start(), { d } = model((s, u) => { if (/marked pairs/.test(s)) return { real: [1] }; const n = [...u.matchAll(/^(\d+)\. (.*)$/gm)].map((m) => [Number(m[1]), m[2]] as [number, string]), l = n.find(([, t]) => /left/.test(t)), r = n.find(([, t]) => /right/.test(t)); return { keep: n.map(([x]) => x), clash: l && r ? [{ a: l[0], b: r[0] }] : [] }; });
-  const file = (k: string): any => ({ id: k, user_id: ANN, show_id: id }), says = (name: string, t: string) => [{ kind: "person" as const, name, aka: [], facts: [{ t, page: null }] }];
-  const got = await Promise.all([intoBible(sb, d, file("11111111-1111-4111-8111-111111111111"), says("Riku", "The glove is on his left hand.")), intoBible(sb, d, file("22222222-2222-4222-8222-222222222222"), says("RIKU", "The glove is on his right hand."))]);
+  const file = (k: string, name: string): any => ({ id: k, user_id: ANN, show_id: id, name }), says = (name: string, t: string) => [{ kind: "person" as const, name, aka: [], facts: [{ t, page: null }] }];
+  const got = await Promise.all([intoBible(sb, d, file("11111111-1111-4111-8111-111111111111", "old.docx"), says("Riku", "The glove is on his left hand.")), intoBible(sb, d, file("22222222-2222-4222-8222-222222222222", "new.pdf"), says("RIKU", "The glove is on his right hand."))]);
   const n = await notesOf(sb, ANN, id); assert.equal(n.length, 1, JSON.stringify(n.map((x) => x.name))); assert.deepEqual(n[0].body.split("\n"), ["The glove is on his left hand.", "The glove is on his right hand."]); assert.ok(n[0].clash); assert.deepEqual(got.map((x) => [x.added, x.grew, x.clashes]), [[1, 0, 0], [0, 1, 1]]);
+});
+test("a question says which file tells which; a later file's question waits behind it, and is counted once", async () => {
+  const { sb, id } = await start(), says: Record<string, string[]> = { alpha: ["Riku wears the glove on his left hand."], bravo: ["Riku wears the glove on his right hand.", "Riku is 17."], charlie: ["Riku is 19."] };
+  const { d } = model((s, u) => { if (/marked pairs/.test(s)) return { real: [1, 2, 3] }; if (isReader(s)) return { entries: /ALREADY WRITTEN DOWN/.test(u) ? [] : Object.keys(says).filter((k) => u.includes(`Notes ${k}`)).map((k) => ({ kind: "person", name: "Riku", aka: [], always: false, facts: says[k].map((t) => ({ p: 1, t })) })) };
+    const n = [...u.matchAll(/^(\d+)\. (.*)$/gm)].map((m) => [Number(m[1]), m[2]] as [number, string]), at = (r: RegExp) => n.find(([, t]) => r.test(t))?.[0], pair = (a?: number, b?: number) => (a && b ? [{ a, b }] : []); return { keep: n.map(([x]) => x), clash: [...pair(at(/left/), at(/right/)), ...pair(at(/17/), at(/19/))] }; });
+  for (const k of Object.keys(says)) { await drop(sb, id, pdfless(`Notes ${k}. ${says[k].join(" ")}`, `${k}.txt`)); await roomTick(sb, d); }
+  const n = await notesOf(sb, ANN, id); assert.equal(n.length, 1); assert.deepEqual(n[0].clash, { a: says.alpha[0], b: says.bravo[0], pa: "alpha.txt", pb: "bravo.txt", more: [{ a: "Riku is 17.", b: "Riku is 19.", pa: "bravo.txt", pb: "charlie.txt" }] });
+  const talk = (await sb.from("studio_show_talk").select("body").eq("show_id", id).order("created_at")).data.map((x: any) => x.body); assert.doesNotMatch(talk[0], /two ways/); assert.match(talk[2], /One thing is told in two ways/);
 });
 test("a person is never merged with their relatives, nor a thing with what only starts like it; a fuller name found later is the same person", () => {
   const said = (kind: any, name: string) => ({ kind, name, aka: [], facts: [{ t: `About ${name}.`, page: 1 }] }), names = (g: ReturnType<typeof groupFound>) => g.map((x) => x.facts.map((y) => y.t).join(" ")).sort();
