@@ -19,6 +19,7 @@ import type { Show } from "./studio-cartoon.js";
 import type { EpisodeRow } from "./studio-anime-episode.js";
 import { addNote, line, sameName, type NoteRow } from "./studio-show-room.js";
 import { keepRules, roomForFilm } from "./studio-show-use.js";
+import { filmCuts, inFilm, inScript, type FilmCut, type smallFrames } from "./studio-show-cuts.js";
 
 type Env = Record<string, string | undefined>;
 export const REFILM = { min: 5, max: 45, note: 1200, running: 3, plans_hour: 40, checks_usd: 0.15 };
@@ -35,13 +36,19 @@ export async function finishedFilm(sb: SupabaseClient, u: string, show: Show, ep
   const out = ((full?.outputs ?? []) as any[]).find((o) => o?.kind === "video" && o?.key); if (!full || !out) throw new ShortsError("film_unmade", "Make this film first, then edit it.", 409); return { job: full, out };
 }
 const shots = (ep: EpisodeRow): Screenplay => { const sp = ep.outline?.screenplay; if (!sp?.beats?.length) throw new ShortsError("film_no_shots", "This film was made before shots could be edited one by one.", 409); return sp; };
+/** The film's shots where they really are in it (studio-show-cuts.ts), and how those moments read in the script. */
+async function filmShots(sb: SupabaseClient, u: string, ep: EpisodeRow, job: any, out: any, asset: string, d: FilmFrames): Promise<{ sp: Screenplay; script: Screenplay; cuts: FilmCut[] }> {
+  const script = shots(ep), x = job.options?.anime_episode ?? {}; if (x.lead || x.real || x.opening) throw new ShortsError("film_no_shots", "A Toonshift clip can't be edited cut by cut yet.", 409);
+  const cuts = await filmCuts(sb, u, job, out, asset, script, { log: d.log, frames: d.frames }); return { sp: inFilm(script, cuts), script, cuts };
+}
+type FilmFrames = ShortsDeps & { frames?: typeof smallFrames };
 
 /** The film opened for editing: one project per film, cut at its own shots the first time. */
-export async function openFilm(sb: SupabaseClient, u: string, show: Show, ep: EpisodeRow, d: ShortsDeps & { env?: Env }): Promise<{ project_id: string; cuts: Cut[] }> {
-  const { job, out } = await finishedFilm(sb, u, show, ep), sp = shots(ep), { bringFilm } = await import("./studio-cartoon.js"), { openForAsset } = await import("./studios-open.js"), { compositionOf } = await import("./studio-studios.js");
+export async function openFilm(sb: SupabaseClient, u: string, show: Show, ep: EpisodeRow, d: FilmFrames & { env?: Env }): Promise<{ project_id: string; cuts: Cut[] }> {
+  const { job, out } = await finishedFilm(sb, u, show, ep); shots(ep); const { bringFilm } = await import("./studio-cartoon.js"), { openForAsset } = await import("./studios-open.js"), { compositionOf } = await import("./studio-studios.js");
   const asset = await bringFilm(sb, u, show.name, job, { env: d.env, log: d.log }); if (!asset) throw new ShortsError("film_gone", "This film's file could not be read.", 404);
   if (Number(out.width) > 0 && Number(out.height) > 0) { const r = await sb.from("studio_assets").select("probe").eq("id", asset).eq("user_id", u).maybeSingle(), p = (r.data as any)?.probe ?? {}; if (!r.error && r.data && !(Number(p.width) > 0)) await sb.from("studio_assets").update({ probe: { ...p, width: out.width, height: out.height, ...(out.fps ? { fps: out.fps } : {}) } }).eq("id", asset).eq("user_id", u); }
-  const project_id = await openForAsset(sb, u, asset, { anime: true });
+  const { sp } = await filmShots(sb, u, ep, job, out, asset, d), project_id = await openForAsset(sb, u, asset, { anime: true });
   const row = await sb.from("studio_projects").select("id,composition,doc,composition_rev").eq("id", project_id).eq("user_id", u).maybeSingle(); if (row.error || !row.data) throw row.error ?? new ShortsError("film_project_gone", "The editing room could not be opened. Try again.", 500, true);
   const comp = compositionOf(row.data as any), rev = Number((row.data as any).composition_rev) || 0;
   // (untouched since it was opened: a person's own cuts are never made again)
@@ -110,7 +117,7 @@ export function named(rule: string, sp: Pick<Screenplay, "cast">, cast: Array<Pi
 }
 const planned = new Map<string, number[]>(); export const forgetRefilms = () => planned.clear();
 export type RefilmPlan = { from: number; to: number; seconds: number; credits: number; widened: boolean; cuts: Cut[]; rule: string | null };
-export type FilmDeps = ShortsDeps & { env?: Env; plans: PlanLike[]; admin?: boolean };
+export type FilmDeps = FilmFrames & { env?: Env; plans: PlanLike[]; admin?: boolean };
 const project = async (sb: SupabaseClient, u: string, id: unknown): Promise<any> => { const { COLS } = await import("./studio-studios.js"), r = /^[0-9a-f-]{36}$/i.test(String(id ?? "")) ? await sb.from("studio_projects").select(COLS).eq("id", String(id)).eq("user_id", u).maybeSingle() : { data: null, error: null } as any; if (r.error) throw r.error; if (!r.data) throw new ShortsError("film_project_gone", "Open the film's editing room again.", 404); return r.data; };
 const refilmed = (comp: CompositionDoc) => (mainTrack(comp).items as VideoItem[]).flatMap((it) => { const v = it.gen?.versions.find((x) => (x.op as string) === "refilm" && x.state !== "failed"); return v ? [{ from: Number((v.params as any).from), to: Number((v.params as any).to) }] : []; });
 const refilmPrice = (ep: EpisodeRow, job: any, seconds: number, d: FilmDeps) => { const film = job.options?.anime_episode ?? {}, look = !!(film.style_ref_keys?.length || film.style_ref_urls?.length), usd = refilmUsd(ep.tier as AnimeTier, seconds, look), full = creditsForCost(usd, creditValueFloor(d.plans), 0.5); return { usd, credits: film.watermark && peopleOpen("watermark", d.env ?? process.env, d.admin) ? watermarkedCredits(full) : full }; };
@@ -120,7 +127,7 @@ export async function planRefilm(sb: SupabaseClient, u: string, show: Show, ep: 
   const note = line(raw?.note, REFILM.note + 1); if (!note) throw new ShortsError("refilm_note", "Say what should be different.", 400); if (note.length > REFILM.note) throw new ShortsError("refilm_long", `Say it in up to ${REFILM.note.toLocaleString("en-US")} characters.`, 400);
   const refused = screenAnimeText(note, { written: true }); if (refused) throw new ShortsError("anime_refused", refused, 422);
   const asked = (planned.get(u) ?? []).filter((t) => now - t < 3600_000); if (asked.length >= REFILM.plans_hour) throw new ShortsError("refilm_many", "That is a lot of new shots for one hour. Try again a little later.", 429); planned.set(u, [...asked, now]);
-  const { job } = await finishedFilm(sb, u, show, ep), { compositionOf } = await import("./studio-studios.js"), comp = compositionOf(await project(sb, u, raw?.project_id)), sp = filmNow(shots(ep), comp), range = wholeShots(sp.beats, Number(raw?.from), Number(raw?.to), refilmed(comp));
+  const { job, out: file } = await finishedFilm(sb, u, show, ep), { compositionOf } = await import("./studio-studios.js"), p = await project(sb, u, raw?.project_id), comp = compositionOf(p), sp = filmNow((await filmShots(sb, u, ep, job, file, p.asset_id, d)).sp, comp), range = wholeShots(sp.beats, Number(raw?.from), Number(raw?.to), refilmed(comp));
   if (!range) throw new ShortsError("refilm_range", `Pick between ${REFILM.min} and ${REFILM.max} seconds of the film.`, 400);
   const cast = castIn(show, sp), inside = sp.beats.filter((b) => b.from >= range.from - 0.05 && b.to <= range.to + 0.05), before = sp.beats.filter((b) => b.to <= range.from + 0.05).slice(-3), after = sp.beats.filter((b) => b.from >= range.to - 0.05).slice(0, 3);
   const room = await roomForFilm(sb, d, u, show, { ask: `${note}\n${inside.map((b) => b.what).join(" ")}`, seconds: range.to - range.from, cast: cast.map((c) => ({ id: c.id, name: c.name })) }).catch(() => null);
@@ -155,16 +162,17 @@ const versionId = () => `r${randomUUID().replace(/-/g, "").slice(0, 10)}`;
 
 /** The stretch filmed again: the job, and the project with the new take on its piece. */
 export async function refilm(sb: SupabaseClient, u: string, show: Show, ep: EpisodeRow, raw: any, d: FilmDeps): Promise<{ project: any; note: NoteRow | null; job_id: string }> {
-  const log = d.log ?? console.log, note = line(raw?.note, REFILM.note), { job } = await finishedFilm(sb, u, show, ep), { compositionOf, COLS } = await import("./studio-studios.js"), p = await project(sb, u, raw?.project_id), comp = compositionOf(p), sp = filmNow(shots(ep), comp);
+  const log = d.log ?? console.log, note = line(raw?.note, REFILM.note), { job, out: file } = await finishedFilm(sb, u, show, ep), { compositionOf, COLS } = await import("./studio-studios.js"), p = await project(sb, u, raw?.project_id), comp = compositionOf(p), made = await filmShots(sb, u, ep, job, file, p.asset_id, d), sp = filmNow(made.sp, comp);
   const range = wholeShots(sp.beats, Number(raw?.from), Number(raw?.to), refilmed(comp)); if (!range || range.widened) throw new ShortsError("refilm_range", "The film changed since these shots were written. Write them again.", 409);
   const got = shotsFrom(raw?.shots ?? raw?.cuts, sp, range.from, range.to, castIn(show, sp)); if (got.faults.length) throw new ShortsError("refilm_shots", "One of these shots cannot be filmed as it is now. Write them again.", 400);
   // (a line the person wrote themself in a Japanese film has no Japanese yet: the film would speak it in English)
   if (ep.language === "ja" && got.cuts.some((c) => c.line && !c.line.text_ja)) got.cuts = (await (await import("./studio-anime-again.js")).inJapanese(d, { ...sp, beats: got.cuts }, u)).beats;
   if ((mainTrack(comp).items as VideoItem[]).flatMap((i) => i.gen?.versions ?? []).filter((v) => v.state === "queued" || v.state === "running").length >= REFILM.running) throw new ShortsError("too_many_takes", `Wait for one of your ${REFILM.running} takes to finish first.`, 409);
   const media = Object.keys(comp.media).find((k) => !/^(take_|lib_)/.test(k)) ?? "m1", joined = joinPieces(comp, media, range.from, range.to); if (!joined) throw new ShortsError("refilm_apart", "These shots are not side by side on the timeline any more, or play at different speeds. Put them back as they were, or pick others.", 409);
-  const { filmInput } = await import("./studio-anime-order.js"), whole = { ...sp, beats: [...sp.beats.filter((b) => b.to <= range.from + 0.05), ...got.cuts, ...sp.beats.filter((b) => b.from >= range.to - 0.05)] }, input: any = await filmInput(sb, u, show, { ...ep, outline: { ...ep.outline, screenplay: whole } } as EpisodeRow), film = job.options?.anime_episode ?? {};
+  // (the worker reads the film by its script; where the stretch really is in the film goes with it, so the take fits to the frame)
+  const { filmInput } = await import("./studio-anime-order.js"), order = inScript(made.script, made.cuts, [...sp.beats.filter((b) => b.to <= range.from + 0.05), ...got.cuts, ...sp.beats.filter((b) => b.from >= range.to - 0.05)], range), whole = { ...sp, beats: order.beats }, input: any = await filmInput(sb, u, show, { ...ep, outline: { ...ep.outline, screenplay: whole } } as EpisodeRow), film = job.options?.anime_episode ?? {};
   const seconds = r2(range.to - range.from), price = refilmPrice(ep, job, seconds, d), version = versionId();
-  const options = { anime_refilm: { v: 1, source_job: job.id, from: range.from, to: range.to, episode: { ...input, ...(film.watermark ? { watermark: true } : {}), ...(film.people_board ? { people_board: true } : {}) }, studios: { project_id: p.id, item: joined.item.id, version } }, studios: { project_id: p.id, item: joined.item.id, version, op: "refilm" }, look_title: `${ep.title} · new take`, usd: price.usd, cost_usd: price.usd, priced_by: "table" as const };
+  const options = { anime_refilm: { v: 1, source_job: job.id, from: order.from, to: order.to, length: "film" as const, film: { from: range.from, to: range.to }, episode: { ...input, ...(film.watermark ? { watermark: true } : {}), ...(film.people_board ? { people_board: true } : {}) }, studios: { project_id: p.id, item: joined.item.id, version } }, studios: { project_id: p.id, item: joined.item.id, version, op: "refilm" }, look_title: `${ep.title} · new take`, usd: price.usd, cost_usd: price.usd, priced_by: "table" as const };
   const r = await sb.rpc("studio_create_job", { p_user: u, p_tool: "kage_motion", p_asset: null, p_options: options, p_credits: price.credits });
   if (r.error) { const m = String(r.error.message ?? ""); if (/insufficient|credits/i.test(m)) throw new ShortsError("insufficient_credits", `This needs ${price.credits.toLocaleString("en-US")} credits, more than you have left.`, 402); if (/too_many_jobs/.test(m)) throw new ShortsError("too_many_jobs", "Your plan's runs are all busy. This can start when one finishes.", 429); if (/subscription_required/.test(m)) throw new ShortsError("subscription_required", "Filming again comes with a plan.", 402); throw r.error; }
   const jobId = String((r.data as any)?.id ?? ""); if (!jobId) throw new ShortsError("refilm_unstarted", "It could not be started. Nothing was charged. Try again.", 500, true);

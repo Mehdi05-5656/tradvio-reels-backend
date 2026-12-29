@@ -121,6 +121,7 @@ export function failedWhy(job: any): string | null {
   if (job.tool === "instrument" && typeof job.progress?.why === "string" && job.progress.why) return job.progress.why;
   if (o.anime_refilm) return code === "anime_engine_refused" ? "Kling, the video engine, refused these shots. Nothing was charged and your film is as it was. Say it another way and film it again."
     : code === "anime_engine_busy" || code === "anime_engine_timeout" ? "Kling, the video engine, was too busy. Nothing was charged. Film it again in a few minutes; it usually goes through."
+    : code === "anime_refilm_gone" ? "The film's own footage is not kept any more, so new shots cannot be fitted into it. Nothing was charged and your film is as it was. You can still cut it, or make it again."
     : "It stopped on our side, and we have been told. Nothing was charged and your film is as it was.";
   if (o.anime_place) return "The painting engine did not finish these settings. Nothing was charged. Try once more, or say it in other words.";
   if (o.anime_episode) return code === "anime_engine_refused" ? "Kling, the video engine, refused part of it: its check blocks some scenes and characters owned by other studios. That is Kling's rule, not a fault in your film."

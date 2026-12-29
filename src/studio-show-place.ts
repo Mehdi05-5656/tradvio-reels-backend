@@ -38,7 +38,7 @@ export function placePrompt(o: { how: PlaceHow; way: number; name: string; body:
       : o.how === "drawing" ? `Turn this rough drawing of a place into a finished background painting, drawn as ${o.frame}. Keep the drawing's layout: every building, wall, opening, piece of furniture and landmark stays where it was drawn and keeps its shape. Scribbles become the real things they stand for; written labels say what a thing is and are not drawn.`
       : `Redraw this real place as a background painting, drawn as ${o.frame}. Keep the camera, the room's or street's layout, and every large object where the photo has it, so someone who knows the place knows it at once; draw everything new in line and paint, nothing photographic.`,
     `The place: ${[o.name, o.body].filter(Boolean).join(". ")}`, o.words ? `What the person wants: ${o.words}` : "", WAYS[o.how][o.way] ?? WAYS[o.how][0],
-    o.style ? `The look, in full: ${o.style}` : "", o.looks ? `The show's own rules for how it is drawn. They come before every other word about drawing, colour and light here: ${o.looks}` : "",
+    o.style ? `The look, in full: ${o.style}` : "", o.looks ? `The show's own rules for how it is drawn. They come before every other word about drawing, colour and light here: ${o.looks} They say how a thing is drawn when it is there: nothing they name (rain, snow, smoke, light, a thing, a person) is added to this place because of them.` : "",
     "Nobody in the picture: no people, no figures, no silhouettes. No readable text, no logos, no brand names, no letterbox bars, no frame.",
   ].filter(Boolean).join("\n");
 }

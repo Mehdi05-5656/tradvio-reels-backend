@@ -745,7 +745,7 @@ export async function runCastJob(sb: SupabaseClient, deps: CastDeps, job: any, h
       await h.renew({ request: q }); }
     if (!q && !fanSheet) {
       // (a show whose maker wrote down how it is drawn: their rules, in the anime production room's bible)
-      const theirs = typeof c.own_look === "string" && c.own_look ? ` The show's own rules for how it is drawn come first wherever they fit one character on a plain background: ${c.own_look.slice(0, 700)}` : "";
+      const theirs = typeof c.own_look === "string" && c.own_look ? ` The show's own rules for how it is drawn come first wherever they fit one character on a plain background: ${c.own_look.slice(0, 700)} They say how a thing is drawn when it is there: nothing they name (weather, light, a thing) is added because of them.` : "";
       const sheet = typeof c.style_sheet === "string" && c.style_sheet ? `${c.style_sheet.slice(0, 400)}, plain light grey background. One character, full body, front view, standing: ${String(c.describe)}. An original character. No text, no labels, no logos.` : null;
       let refUrl: string | null = null;
       if (sheet && typeof c.style_ref_key === "string" && c.style_ref_key) { const s = await sb.storage.from("studio-uploads").createSignedUrl(c.style_ref_key, 3600); refUrl = s.data?.signedUrl ?? null; }
