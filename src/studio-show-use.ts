@@ -10,10 +10,10 @@ import { askModel, ShortsError, type ShortsDeps } from "./studio-shorts.js";
 import { screenAnimeText } from "./studio-anime.js";
 import type { Screenplay } from "./studio-anime-screenplay.js";
 import type { Show } from "./studio-cartoon.js";
-import { commonWord, heldWhy, line, linesFor, memberOf, noTable, notesOf, sameName, type NoteRow } from "./studio-show-room.js";
+import { commonWord, fromShow, heldWhy, line, linesFor, memberOf, noTable, notesOf, sameName, type NoteRow } from "./studio-show-room.js";
 
 export type RoomRecord = { rules: number; used: Array<{ id: string; kind: string; name: string }>; pages: Array<{ file: string; page: number | null }>; /** the room could not be read when this was written */ unread?: true; places?: Array<{ id: string; note_id: string }>; missed?: Array<{ rule: string; beat: number; why: string }>; mended?: number };
-export type RoomForFilm = { block: string; rules: Array<{ id: string; text: string }>; facts: Array<{ id: string; name: string; text: string }>; places: Map<string, NoteRow>; record: RoomRecord };
+export type RoomForFilm = { block: string; rules: Array<{ id: string; text: string }>; facts: Array<{ id: string; name: string; text: string }>; places: Map<string, NoteRow>; record: RoomRecord; /** the show's own rules are entries now: their old copy is not sent beside them */ own?: boolean };
 export const USE = { picked: 24, block: 34_000, about: 18_000, passages: 6, passage_chars: 1500, places: 40, terms: 8, index: 500 };
 
 const Str = { type: "string" } as const;
@@ -83,7 +83,7 @@ export async function roomForFilm(sb: SupabaseClient, d: ShortsDeps, u: string, 
     places.length ? `THE SHOW'S PLACES. When a scene happens in one of these, use it: the same \`id\`, letter for letter, and its look as written here. Give another \`id\` to a place that is not here, and to another room or side of one that is.\n${places.map((n) => { const p = approved(n); return `- id ${ids.get(n.id)}: ${n.name}. ${(p?.seen && (here.includes(n) || places.indexOf(n) < 8) ? `${p.seen} ` : "")}${here.includes(n) ? facts(n, o.ask).replace(/\n+/g, " ") : facts(n).replace(/\s+/g, " ").slice(0, 220)}`; }).join("\n")}` : null,
     pages.length ? `FROM THEIR OWN PAGES (for how this world feels and what already happened; do not retell them):\n${pages.map((p) => `[${p.file}${p.page ? `, page ${p.page}` : ""}] ${p.body.replace(/\s+/g, " ")}`).join("\n")}` : null];
   let block = parts.filter(Boolean).join("\n\n"); if (block.length > USE.block && pages.length) { pages = pages.slice(0, 2); parts[4] = `FROM THEIR OWN PAGES:\n${pages.map((p) => `[${p.file}] ${p.body.replace(/\s+/g, " ").slice(0, 900)}`).join("\n")}`; block = parts.filter(Boolean).join("\n\n"); }
-  return { block, rules: rules.map((n) => ({ id: n.id, text: `${n.name && n.kind !== "rule" ? `${n.name}: ` : ""}${linesFor(n.body, o.ask, 2000).lines.map((x) => x.t).join(" ")}` })), facts: [...about, ...here].filter((n) => !rules.includes(n)).map((n) => ({ id: n.id, name: n.name, text: (told.get(n.id) ?? facts(n, o.ask)).replace(/\n+/g, " ") })),
+  return { block, ...(all.some(fromShow) ? { own: true } : {}), rules: rules.map((n) => ({ id: n.id, text: `${n.name && n.kind !== "rule" ? `${n.name}: ` : ""}${linesFor(n.body, o.ask, 2000).lines.map((x) => x.t).join(" ")}` })), facts: [...about, ...here].filter((n) => !rules.includes(n)).map((n) => ({ id: n.id, name: n.name, text: (told.get(n.id) ?? facts(n, o.ask)).replace(/\n+/g, " ") })),
     places: new Map(places.map((n) => [ids.get(n.id)!, n])), record: { rules: rules.length, used: [...rules, ...about, ...here.filter((n) => !rules.includes(n))].slice(0, 60).map((n) => ({ id: n.id, kind: n.kind, name: n.name || n.body.slice(0, 60) })), pages: pages.map((p) => ({ file: p.file, page: p.page })) } };
 }
 /** The room for a film being written. A hiccup is asked again once; if it still cannot be read the film is written without

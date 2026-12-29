@@ -114,3 +114,11 @@ test("a rule offered from a refilm calls people by the person's names", () => {
   const sp: any = { cast: [{ id: "c1", label: "the girl in the grey coat" }, { id: "x1", label: "the old boatwright" }] }, cast = [{ id: "c1", name: "Kaoru" }];
   assert.equal(named("The girl in the grey coat (c1) is left-handed.", sp, cast), "Kaoru is left-handed."); assert.equal(named("The old boatwright never smiles.", sp, cast), "The old boatwright never smiles."); assert.equal(named("Lanterns never burn blue.", sp, cast), "Lanterns never burn blue."); assert.equal(named("", sp, cast), "");
 });
+
+test("a Japanese film: a line the person wrote themself gets its Japanese before it is filmed; without it nothing is charged", async () => {
+  const { sb, show, id } = await start(), { ep } = await madeFilm(sb, show); await sb.from("studio_episodes").update({ language: "ja" }).eq("id", ep.id); let lines: any = { "0": "ここにいてはいけない。" };
+  const m = claude((b) => (/breaks/.test(JSON.stringify(b.output_config)) ? { breaks: [] } : /anslat/.test(JSON.stringify(b.system)) ? { lines } : {})), ask = page(sb, m), open = (await ask("post", "/episodes/:film/edit", { id, film: ep.id })).out;
+  const cuts = [{ from: 0, to: 3, camera: "close-up", what: "the black-haired girl lifts the lantern and looks back over her shoulder", line: { who: "c1", text: "You should not be here." } }, { from: 3, to: 6, camera: "wide shot", what: "the black-haired girl walks on across the salt flats towards the tower", line: null }], body = { project_id: open.project_id, from: 0, to: 6, note: "she speaks", cuts };
+  const kept = lines; lines = {}; const no = await ask("post", "/episodes/:film/refilm", { id, film: ep.id }, body); assert.equal(no.status, 502, JSON.stringify(no.out)); assert.equal(((await sb.from("studio_jobs").select("id").eq("status", "queued")).data ?? []).length, 0); lines = kept;
+  const r = await ask("post", "/episodes/:film/refilm", { id, film: ep.id }, body); assert.equal(r.status, 202, JSON.stringify(r.out)); const job = (await sb.from("studio_jobs").select("options").eq("id", r.out.job_id).maybeSingle()).data; assert.match(JSON.stringify(job.options.anime_refilm.episode), /ここにいてはいけない/);
+});

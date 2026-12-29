@@ -20,8 +20,8 @@ export async function studioDb(): Promise<PGlite> {
   (db as any).skipped = skipped; return db;
 }
 
-const COL = /^[a-z_][a-z0-9_]*((->>?)[a-z_][a-z0-9_]*)*$/i;
-const col = (c: string) => { if (!COL.test(c)) throw new Error(`pg-sb: column "${c}"`); return c.split(/(->>?)/).map((p, i) => (i === 0 ? `"${p}"` : /^->/.test(p) ? p : `'${p}'`)).join(""); };
+const COL = /^[a-z_][a-z0-9_]*((->>?)([a-z_][a-z0-9_]*|\d+))*$/i;
+const col = (c: string) => { if (!COL.test(c)) throw new Error(`pg-sb: column "${c}"`); return c.split(/(->>?)/).map((p, i) => (i === 0 ? `"${p}"` : /^->/.test(p) || /^\d+$/.test(p) ? p : `'${p}'`)).join(""); };
 const val = (v: unknown) => (v !== null && typeof v === "object" ? JSON.stringify(v) : v);
 type Out = { data: any; error: any; count?: number | null };
 class Query implements PromiseLike<Out> {

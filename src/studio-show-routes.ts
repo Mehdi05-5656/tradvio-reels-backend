@@ -6,7 +6,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { ShortsError, type ShortsDeps } from "./studio-shorts.js";
 import { readShow, type Show } from "./studio-cartoon.js";
 import { placesConfig, seePlace } from "./studio-show-place.js";
-import { addFile, addNote, changeNote, fileArrived, fileForPage, filesOf, noteForPage, placePicture, readNote, removeFile, removeNote, roomForPage, roomOpen, sceneText, talkForPage, type FileRow, type NoteRow } from "./studio-show-room.js";
+import { addFile, addNote, bringOwn, changeNote, fileArrived, fileForPage, filesOf, noteForPage, placePicture, readNote, removeFile, removeNote, roomForPage, roomOpen, sceneText, talkForPage, type FileRow, type NoteRow } from "./studio-show-room.js";
 import { kickReader, readAgain } from "./studio-show-read.js";
 import { talkTo, undoTalk } from "./studio-show-talk.js";
 
@@ -33,6 +33,7 @@ export function registerRoom(app: Express, sbFn: () => SupabaseClient, o: RoomRo
   // `?files=1`: the files alone, for the page to ask often while one is being read (a big bible is only sent when it changed)
   route("get", "/room", "room", async ({ sb, u, show, req }) => (req.query?.files ? { files: await Promise.all((await filesOf(sb, u, show.id)).map((f) => fileForPage(sb, f))) } : roomForPage(sb, u, show, placesConfig(await o.floor()))));
 
+  route("post", "/room/start", "room start", async ({ sb, u, show, res }) => { res.status(201); return { notes: await page(sb, u, show, await bringOwn(sb, u, show)) }; });
   route("post", "/room/notes", "room note", async ({ sb, u, show, req, res }) => { res.status(201); return one(sb, u, show, await addNote(sb, u, show.id, req.body ?? {}, "you")); });
   route("patch", "/room/notes/:note", "room note change", async ({ sb, u, show, req }) => one(sb, u, show, await changeNote(sb, u, show.id, req.params.note, req.body ?? {})));
   route("delete", "/room/notes/:note", "room note out", async ({ sb, u, show, req }) => { await removeNote(sb, u, show.id, req.params.note); return { ok: true }; });

@@ -24,6 +24,9 @@ export type NoteKind = "rule" | "person" | "place" | "thing" | "event" | "look";
 export const NOTE_KINDS: NoteKind[] = ["rule", "person", "place", "thing", "event", "look"];
 export type NoteBy = "you" | "chat" | "file" | "fix";
 export type NoteSource = { file_id: string; page: number | null };
+/** Where an entry brought in from the show's own page came from (in place of a file's id). */
+export const FROM_SHOW = "show";
+export const fromShow = (n: Pick<NoteRow, "source">): boolean => n.source.some((s) => s.file_id === FROM_SHOW);
 export type NotePicture = { id: string; key: string; bucket: "studio-outputs" | "studio-uploads"; how: "words" | "drawing" | "photo" | "own"; words?: string; /** what is in it, seen by us: told to the writer so the words and the picture agree */ seen?: string; at: string };
 export type NoteClash = { a: string; b: string; /** where each is told: "page 5", "your bible" */ pa?: string; pb?: string; /** the questions after this one */ more?: Array<{ a: string; b: string; pa?: string; pb?: string }> };
 export type NoteRow = { id: string; user_id: string; show_id: string; kind: NoteKind; name: string; aka: string[]; body: string; always: boolean; live: boolean; by_whom: NoteBy; source: NoteSource[]; pictures: NotePicture[]; chosen: string | null; clash: NoteClash | null; used: number; state: "live" | "removed"; created_at: string; updated_at: string };
@@ -79,7 +82,7 @@ const signer = (sb: SupabaseClient) => { const had = new Map<string, Promise<str
 export async function noteForPage(sb: SupabaseClient, n: NoteRow, o: { cast: Show["cast"]; files: Map<string, string>; sign?: ReturnType<typeof signer> }) {
   const sign = o.sign ?? signer(sb);
   return { id: n.id, kind: n.kind, name: n.name, aka: n.aka, body: n.body, always: n.always, on: n.live, by: n.by_whom, held: heldWhy(n),
-    source: n.source.filter((s) => o.files.has(s.file_id)).slice(0, 40).map((s) => ({ file_id: s.file_id, file: o.files.get(s.file_id)!, page: s.page })),
+    source: n.source.filter((s) => s.file_id === FROM_SHOW || o.files.has(s.file_id)).slice(0, 40).map((s) => ({ file_id: s.file_id, file: s.file_id === FROM_SHOW ? "Your show's page" : o.files.get(s.file_id)!, page: s.page })),
     pictures: await Promise.all(n.pictures.map(async (p) => ({ id: p.id, url: await sign(p.bucket, p.key), how: p.how, ...(p.words ? { words: p.words } : {}), chosen: p.id === n.chosen }))),
     member_id: memberOf(n, o.cast)?.id ?? null, clash: n.clash ? { a: n.clash.a, b: n.clash.b, ...(n.clash.pa || n.clash.pb ? { where: [n.clash.pa, n.clash.pb].filter(Boolean).join(" and ") } : {}), ...(n.clash.more?.length ? { more: n.clash.more.length } : {}) } : null, used: n.used, updated_at: n.updated_at };
 }
@@ -90,12 +93,26 @@ export async function fileForPage(sb: SupabaseClient, f: FileRow, sign = signer(
     scenes: f.scenes.map(({ n, title, page, chars }) => ({ n, title, page, chars })), error: f.error, url, looks_like: f.looks_like, created_at: f.created_at };
 }
 export const talkForPage = (t: TalkRow) => ({ id: t.id, role: t.role, body: t.body, did: t.did.map(({ before: _b, ...d }) => d), undone: t.undone, ...(t.from_files.length ? { from: t.from_files } : {}), created_at: t.created_at });
+/** What the show already has on its own page, as entries: its rules, and the places its series was written with. */
+export function ownOf(show: Pick<Show, "bible">): NoteAsk[] {
+  const b = show.bible as any, places = Array.isArray(b?.anime?.places) ? b.anime.places as any[] : [];
+  return [...((b?.rules ?? []) as unknown[]).map((r) => ({ kind: "rule", body: lines(r, 600) })), ...places.map((p) => ({ kind: "place", name: line(p?.name, ROOM_LIMITS.name_chars), body: lines([p?.describe, p?.layout].filter(Boolean).join("\n"), 1200) }))].filter((x: any) => x.body && (x.kind === "rule" || x.name));
+}
+const brought = async (sb: SupabaseClient, u: string, showId: string): Promise<boolean> => { const r = await sb.from("studio_show_notes").select("id").eq("show_id", showId).eq("user_id", u).eq("source->0->>file_id", FROM_SHOW).limit(1); if (r.error) throw r.error; return !!r.data?.length; }; // (removed ones count: what they took out is not offered again)
+/** Put into the bible when the person asks, once: opening the room by itself changes nothing about their films. */
+export async function bringOwn(sb: SupabaseClient, u: string, show: Pick<Show, "id" | "bible">): Promise<NoteRow[]> {
+  if (await brought(sb, u, show.id)) throw new ShortsError("own_there", "They are in your bible already.", 409);
+  const have = await notesOf(sb, u, show.id), out: NoteRow[] = [], said = new Set(have.map((n) => sameName(n.kind === "rule" ? n.body : n.name)));
+  for (const x of ownOf(show)) { if (said.has(sameName(String(x.kind === "rule" ? x.body : x.name)))) continue; const n = await addNote(sb, u, show.id, x, "you", [...have, ...out]); out.push(await patchNote(sb, n, { source: [{ file_id: FROM_SHOW, page: null }] })); }
+  return out;
+}
 export async function roomForPage(sb: SupabaseClient, u: string, show: Show, places: { credits: number; count: number }) {
-  const [notes, files, talk] = await Promise.all([notesOf(sb, u, show.id), filesOf(sb, u, show.id),
+  const own = ownOf(show);
+  const [there, notes, files, talk] = await Promise.all([own.length ? brought(sb, u, show.id) : true, notesOf(sb, u, show.id), filesOf(sb, u, show.id),
     sb.from("studio_show_talk").select("*").eq("show_id", show.id).eq("user_id", u).order("created_at", { ascending: false }).limit(ROOM_LIMITS.talk_shown).then((r) => { if (r.error) throw r.error; return ((r.data ?? []) as TalkRow[]).reverse(); })]);
   const names = new Map(files.map((f) => [f.id, f.name])), sign = signer(sb);
   return { notes: await Promise.all(notes.map((n) => noteForPage(sb, n, { cast: show.cast, files: names, sign }))), files: await Promise.all(files.map((f) => fileForPage(sb, f, sign))), talk: talk.map(talkForPage),
-    limits: { always_max: ROOM_LIMITS.always_max, notes_max: ROOM_LIMITS.notes_max, file_mb: ROOM_LIMITS.file_mb, files_max: ROOM_LIMITS.files_max, note_chars: ROOM_LIMITS.note_chars }, places };
+    limits: { always_max: ROOM_LIMITS.always_max, notes_max: ROOM_LIMITS.notes_max, file_mb: ROOM_LIMITS.file_mb, files_max: ROOM_LIMITS.files_max, note_chars: ROOM_LIMITS.note_chars }, places, own: there ? null : { rules: own.filter((x) => x.kind === "rule").length, places: own.filter((x) => x.kind === "place").length } };
 }
 
 // ---------------------------------------------------------------------------------------------------

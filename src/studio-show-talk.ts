@@ -5,13 +5,13 @@
 // a long entry cannot lose a fact in passing. Every answer keeps what was there before it: Undo puts it back.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { askModel, ShortsError, type ShortsDeps } from "./studio-shorts.js";
-import { addNote, alwaysRoom, clashIn, heldWhy, line, lines, linesFor, NOTE_KINDS, notesOf, patchNote, ROOM_LIMITS, sameName, type NoteKind, type NoteRow, type TalkDid, type TalkRow } from "./studio-show-room.js";
+import { addNote, alwaysRoom, clashIn, fromShow, heldWhy, line, lines, linesFor, NOTE_KINDS, notesOf, patchNote, ROOM_LIMITS, sameName, type NoteKind, type NoteRow, type TalkDid, type TalkRow } from "./studio-show-room.js";
 import { spentOn } from "./studio-show-read.js";
 import { pagesAbout, speaksOf, termsOf } from "./studio-show-use.js";
 import type { Show } from "./studio-cartoon.js";
 
 /** `shown`: characters of an entry the newest message names; `glance`: of any other. `usd_month`: what one person's chats may
- *  cost us in thirty days, some four hundred messages about a big show (it is free to them). */
+ *  cost us in thirty days, some 250 messages about a 200-page show, thousands about an ordinary one (it is free to them). */
 export const TALK = { chars: 4000, hour: 60, day: 200, full: 40, index: 900, past: 12, changes: 24, shown: 12_000, glance: 1200, bible: 30_000, usd_month: 15 };
 export const DIRECTOR = [
   "You are the director's assistant of one person's anime show. You talk with them about their show, and you keep its bible: the entries every film of the show is written from. You answer with the form only.",
@@ -83,7 +83,7 @@ export async function talkTo(sb: SupabaseClient, d: TalkDeps, u: string, show: S
   const { full, index, room } = shelf(notes, `${said} ${before.slice(-2).map((t) => t.body).join(" ")}`, said), order = [...full, ...index];
   const pages = await pagesAbout(sb, u, show.id, termsOf(said, notes.filter((n) => speaksOf(n, sameName(said))).map((n) => n.name)), 4).catch(() => []);
   const entry = (n: NoteRow, i: number, brief = false) => `#${i + 1} ${n.kind}${n.name ? `: ${n.name}` : ""}${n.aka.length ? ` (also ${n.aka.join(", ")})` : ""}${n.always ? " [always]" : ""}${n.live ? "" : " [off]"}${n.clash ? (brief ? " [told two ways]" : ` [told two ways: "${n.clash.a}" / "${n.clash.b}"]`) : ""}`;
-  const about = [show.bible?.logline, show.bible?.world, show.bible?.rules?.length ? `Its rules in the show's settings: ${show.bible.rules.join("; ")}` : ""].filter(Boolean).join(" ");
+  const about = [show.bible?.logline, show.bible?.world, show.bible?.rules?.length && !notes.some(fromShow) ? `Its rules in the show's settings: ${show.bible.rules.join("; ")}` : ""].filter(Boolean).join(" ");
   const out: any = await askModel(d, { model: (d.env ?? process.env).STUDIO_SHOW_DIRECTOR_MODEL || "claude-sonnet-5-5", max_tokens: 8000, system: DIRECTOR, output_config: { effort: "low", format: { type: "json_schema", schema: TALK_SCHEMA } },
     messages: [{ role: "user", content: [`THE SHOW: ${show.name}. ${about}`.trim(), show.cast.length ? `ITS CAST (drawn characters): ${show.cast.slice(0, 60).map((c) => `${c.name}: ${line(c.describe, 160)}`).join(" | ")}` : "",
       `THE BIBLE\n${full.length ? full.map((n, i) => { const L = linesFor(n.body, said, room(n)); return `${entry(n, i)}\n${L.lines.map((x) => `   ${x.n}) ${x.t}`).join("\n")}${L.more ? `\n   (${L.more} more lines, not shown)` : ""}`; }).join("\n") : "(empty)"}`, index.length ? `MORE ENTRIES, BY NAME ONLY (ask about one before changing its lines)\n${index.map((n, i) => `${entry(n, full.length + i, true)}${n.name ? "" : `: ${line(n.body, 90)}`}`).join("\n")}` : "",
