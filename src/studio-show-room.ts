@@ -180,11 +180,28 @@ export function linesFor(body: string, said: string, room: number): { lines: Arr
   if (!got.size) return { lines: [{ n: 1, t: all[0].t.slice(0, room) }], more: all.length - 1 };
   return { lines: all.filter((x) => got.has(x.n)), more: all.length - got.size };
 }
+/** An entry's words saved by someone who began from `was` while it changed under them (a file being read, the chat, another
+ *  tab): their words, without the lines the other took out, with the lines the other put in. Changed by both: both stay. */
+export function together(was: string, mine: string, now: string): string {
+  const L = (t: string) => t.split("\n").map((x) => x.trim()).filter(Boolean), of = (t: string) => new Set(L(t).map(sameName)), base = of(was), there = of(now), said = of(mine);
+  return [...L(mine).filter((x) => !base.has(sameName(x)) || there.has(sameName(x))), ...L(now).filter((x) => !base.has(sameName(x)) && !said.has(sameName(x)))].join("\n");
+}
 export async function changeNote(sb: SupabaseClient, u: string, showId: string, id: unknown, raw: any): Promise<NoteRow> {
+  // (what is asked is one change to one thing: on an entry that moved in the same moment it is simply made again)
+  for (let t = 1; ; t++) try { return await changeOnce(sb, u, showId, id, raw); } catch (e) { if (t >= 4 || (e as any)?.code !== "note_changed" || (e as any)?.asked) throw e; }
+}
+async function changeOnce(sb: SupabaseClient, u: string, showId: string, id: unknown, raw: any): Promise<NoteRow> {
   const n = await readNote(sb, u, showId, id), set: Partial<NoteRow> = {};
-  if (raw?.clash === "a" || raw?.clash === "b") { if (!n.clash) return n; Object.assign(set, { ...settled(n, raw.clash), by_whom: "you" }); }
+  if (raw?.clash === "a" || raw?.clash === "b") {
+    if (!n.clash) return n;
+    // the question they looked at, which another tab may have answered or moved back
+    if (Array.isArray(raw.of)) { const [a, b] = raw.of.map((x: unknown) => sameName(String(x))), all = pairsOf(n.clash), at = all.findIndex((p) => sameName(p.a) === a && sameName(p.b) === b); if (at < 0) throw Object.assign(new ShortsError("note_changed", "This was already decided somewhere else.", 409), { asked: true }); n.clash = queued([all[at], ...all.filter((_p, i) => i !== at)]); }
+    Object.assign(set, { ...settled(n, raw.clash), by_whom: "you" });
+  }
   if (raw?.name !== undefined) { const name = line(raw.name, ROOM_LIMITS.name_chars); if (!name && n.kind !== "rule" && n.kind !== "look") throw new ShortsError("note_name", "Give it a name, so your films know when it comes up.", 400); set.name = name; }
-  if (raw?.body !== undefined) { const body = lines(raw.body, ROOM_LIMITS.note_chars); if (!body && n.kind !== "place") throw new ShortsError("note_empty", "Write something, or remove the entry.", 400); if (body !== n.body) Object.assign(set, { body, by_whom: "you", ...(n.clash ? { clash: clashIn(n.clash, body) } : {}) }); }
+  if (raw?.body !== undefined) {
+    const whole = typeof raw.was === "string" && raw.was.trim() !== n.body ? together(raw.was, String(raw.body ?? ""), n.body) : raw.body, body = lines(whole, ROOM_LIMITS.note_chars); if (whole !== raw.body && String(whole).length > ROOM_LIMITS.note_chars) throw Object.assign(new ShortsError("note_changed", "This entry was just changed somewhere else, and both together are too long for one entry. Look at it again.", 409), { asked: true });
+    if (!body && n.kind !== "place") throw new ShortsError("note_empty", "Write something, or remove the entry.", 400); if (body !== n.body) Object.assign(set, { body, by_whom: "you", ...(n.clash ? { clash: clashIn(n.clash, body) } : {}) }); }
   if (raw?.aka !== undefined) set.aka = akaOf(raw.aka, set.name ?? n.name);
   if (raw?.on !== undefined) set.live = raw.on === true;
   if (raw?.always !== undefined) { if (raw.always === true && !n.always && !alwaysRoom((await notesOf(sb, u, showId)).filter((x) => x.id !== n.id), (set.body ?? n.body).length)) throw new ShortsError("always_full", ALWAYS_FULL, 409); set.always = raw.always === true; }

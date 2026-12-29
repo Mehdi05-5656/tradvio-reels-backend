@@ -2,7 +2,7 @@
 // from it. On a real Postgres with the real migrations (tests/helpers/pg-sb.ts); the models' answers are given here.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { addFile, addNote, alwaysRoom, bringOwn, changeNote, clashWithout, fileArrived, linesFor, notesOf, patchNote, placePicture, removeFile, removeNote, roomForPage, ROOM_LIMITS, sceneText, settled, filesOf, type NoteRow } from "../src/studio-show-room.js";
+import { addFile, addNote, alwaysRoom, bringOwn, changeNote, clashWithout, fileArrived, linesFor, notesOf, patchNote, placePicture, removeFile, removeNote, roomForPage, ROOM_LIMITS, sceneText, settled, filesOf, type NoteRow, together } from "../src/studio-show-room.js";
 import { foundFrom, groupFound, intoBible, READ, readAgain, readShowFile, roomTick, stretchesOf, sweepFiles } from "../src/studio-show-read.js";
 import { carryOut, shelf, TALK, talkTo, undoTalk } from "../src/studio-show-talk.js";
 import { inTheirLook, keepRules, looksIn, placeId, placeLooks, roomForFilm, roomOrNot, settlePlaces, showLooks } from "../src/studio-show-use.js";
@@ -31,6 +31,10 @@ test("entries: theirs only, never over a newer change, held to their limits", as
   const newer = await changeNote(sb, ANN, id, n.id, { body: "18 years old." }); assert.equal(newer.by_whom, "you");
   await assert.rejects(patchNote(sb, n, { body: "an old tab's words" }), /just changed somewhere else/); assert.equal((await notesOf(sb, ANN, id))[0].body, "18 years old.");
   await assert.rejects(addNote(sb, ANN, id, { kind: "place", body: "a room" }, "you"), /Give it a name/); assert.equal((await addNote(sb, ANN, id, { kind: "place", name: "The office" }, "you")).body, ""); await assert.rejects(addNote(sb, ANN, id, { kind: "person", name: "Mei" }, "you"), /Write something/); await assert.rejects(addNote(sb, ANN, id, { kind: "spell", body: "x" }, "you"), /Pick what this is/);
+  // saved from an old copy: what a file, the chat or another tab put in meanwhile stays, what it took out stays out
+  assert.equal(together("a\nb\nc", "a\nB, but better\nc", "a\nb\nd"), "a\nB, but better\nd"); assert.equal(together("a", "a", "a\nb"), "a\nb"); assert.equal(together("Red door.", "Blue door.", "Green door."), "Blue door.\nGreen door.", "changed by both: both stay, never one lost");
+  await changeNote(sb, ANN, id, n.id, { body: "18 years old.\nLeft-handed." }); const old = await changeNote(sb, ANN, id, n.id, { body: "18 years old.\nLeft-handed, always.", was: "18 years old." }); assert.equal(old.body, "18 years old.\nLeft-handed, always.\nLeft-handed.");
+  await Promise.all(["on", "always", "name", "aka", "body"].map((k) => changeNote(sb, ANN, id, n.id, { [k]: ({ on: false, always: true, name: "Kaoru", aka: "Kao", body: "19 years old." } as any)[k] }))); const all = (await notesOf(sb, ANN, id)).find((x) => x.id === n.id)!; assert.deepEqual([all.live, all.always, all.name, all.body], [false, true, "Kaoru", "19 years old."], "five changes in the same moment: every one kept");
   await removeNote(sb, ANN, id, n.id); assert.deepEqual((await notesOf(sb, ANN, id)).map((x) => x.name), ["The office"]);
 });
 test("the always list has an end: past it a rule is kept, and comes up when it matters", async () => {
