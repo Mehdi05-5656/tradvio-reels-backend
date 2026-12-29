@@ -144,10 +144,29 @@ export async function clearProfile(sb: SupabaseClient, p: SocialProvider | null,
 // ---------------------------------------------------------------------------------------------------
 export type UpkeepResult = { profiles: number; cleared: Array<{ user_id: string; reason: ClearReason }>; would_clear: Array<{ user_id: string; reason: ClearReason }>; kept: number; mode: "on" | "dry" | "off" };
 
+/** What went wrong with the cause under it: "fetch failed" alone hid the reason of 20 failed sweeps (Dec 28 2026). The
+ *  database client keeps the cause as a line in `details`; Node keeps it in `cause`. */
+export function errorWithCause(e: any): string {
+  const c = e?.cause;
+  const cause = /Caused by: ([^\n]+)/.exec(String(e?.details ?? ""))?.[1] ?? (c ? `${c.name ?? "Error"}: ${c.message ?? c}${c.code ? ` (${c.code})` : ""}` : e?.code);
+  return `${String(e?.message ?? e)}${cause ? ` (cause: ${cause})` : ""}`.slice(0, 400);
+}
+const readFailed = (table: string, e: any) => new Error(`${table}: ${errorWithCause(e)}`, { cause: e });
+
+type Facts = Map<string, { hasPlan: boolean; held: boolean; lastPostAt: string | null }>;
+/** People asked about in one read. Their ids go in the address (39 characters each), the database repeats the address
+ *  in a reply header, and Node throws away a reply whose headers pass 16 KB: from 393 people on, every sweep failed
+ *  although the database had answered (Dec 28 2026). 100 people is about 4 KB. */
+const PEOPLE_PER_READ = 100;
+
 /** Facts the sweep and the Publish page both need, for the given people. */
-export async function upkeepFacts(sb: SupabaseClient, users: string[], idleDays: number, now = Date.now()) {
-  const facts = new Map<string, { hasPlan: boolean; held: boolean; lastPostAt: string | null }>();
-  if (!users.length) return facts;
+export async function upkeepFacts(sb: SupabaseClient, users: string[], idleDays: number, now = Date.now()): Promise<Facts> {
+  const facts: Facts = new Map();
+  for (let i = 0; i < users.length; i += PEOPLE_PER_READ) for (const [u, f] of await factsFor(sb, users.slice(i, i + PEOPLE_PER_READ), idleDays, now)) facts.set(u, f);
+  return facts;
+}
+async function factsFor(sb: SupabaseClient, users: string[], idleDays: number, now: number): Promise<Facts> {
+  const facts: Facts = new Map();
   const since = new Date(now - (idleDays + 1) * 86400_000).toISOString();
   const [cust, recent, open, creators] = await Promise.all([
     sb.from("studio_customers").select("user_id,status,owner_pass").in("user_id", users),
@@ -157,9 +176,9 @@ export async function upkeepFacts(sb: SupabaseClient, users: string[], idleDays:
     readAllResult<any>((a, b) => sb.from("studio_social_posts").select("user_id").in("user_id", users).in("status", ["scheduled", "sending"]).order("id").range(a, b), 100_000),
     sb.from("studio_creator_accounts").select("user_id").in("user_id", users).in("status", ["pending_bio", "active"]),
   ]);
-  if (cust.error) throw cust.error;
-  if (recent.error) throw recent.error;
-  if (open.error) throw open.error;
+  if (cust.error) throw readFailed("studio_customers", cust.error);
+  if (recent.error) throw readFailed("studio_social_posts (recent)", recent.error);
+  if (open.error) throw readFailed("studio_social_posts (waiting)", open.error);
   const c = new Map(((cust.data ?? []) as any[]).map((r) => [r.user_id, r]));
   const last = new Map<string, string>();
   for (const r of (recent.data ?? []) as any[]) if (!last.has(r.user_id) || r.created_at > last.get(r.user_id)!) last.set(r.user_id, r.created_at);
@@ -176,7 +195,7 @@ export async function socialUpkeep(sb: SupabaseClient, deps: SocialDeps & { prov
   if (!p || s.mode === "off") return out;
   let r = await sb.from("studio_social_profiles").select("user_id,provider,profile_key,accounts,created_at,last_active_at,perf_viewed_at").limit(5000);
   if (r.error && /last_active_at/.test(String(r.error.message ?? ""))) r = await sb.from("studio_social_profiles").select("user_id,provider,profile_key,accounts,created_at,perf_viewed_at").limit(5000) as any;
-  if (r.error) throw r.error;
+  if (r.error) throw readFailed("studio_social_profiles", r.error);
   const all = (r.data ?? []) as Array<ProfileFacts & { profile_key: string; provider?: string }>;
   // profiles made with the previous provider: removed there (when its key is still set) and here; the person links again
   const foreign = all.filter((x) => x.provider && x.provider !== p.name);
