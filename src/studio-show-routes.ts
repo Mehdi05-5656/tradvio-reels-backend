@@ -55,6 +55,7 @@ export function registerRoom(app: Express, sbFn: () => SupabaseClient, o: RoomRo
   // the film's own editing room, and shots filmed again (studio-show-film.ts)
   const film = async (x: In) => { const { readEpisode } = await import("./studio-anime-order.js"); return readEpisode(x.sb, x.u, x.show, x.req.params.film); };
   const deps = async (x: In) => ({ ...o.d(), env, log, plans: (await import("./studio.js")).PLANS, admin: await admin(x.req, x.sb, env) });
+  route("get", "/episodes/:film/edit", "film as edited", async (x) => ({ edit: await (await import("./studio-show-film.js")).editedFilm(x.sb, x.u, x.show, await film(x)) }));
   route("post", "/episodes/:film/edit", "film edit", async (x) => (await import("./studio-show-film.js")).openFilm(x.sb, x.u, x.show, await film(x), { ...o.d(), env, log }));
   route("post", "/episodes/:film/refilm/plan", "refilm plan", async (x) => (await import("./studio-show-film.js")).planRefilm(x.sb, x.u, x.show, await film(x), x.req.body ?? {}, await deps(x)));
   route("post", "/episodes/:film/refilm", "refilm", async (x) => {

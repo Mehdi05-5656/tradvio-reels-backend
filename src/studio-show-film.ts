@@ -59,6 +59,17 @@ export async function openFilm(sb: SupabaseClient, u: string, show: Show, ep: Ep
   return { project_id, cuts: cutsOf(sp, show) };
 }
 
+/** The film as its person last exported it from its editing room, or null. (A before-and-after is not the film.) `newer`:
+ *  they went on editing after it. */
+export async function editedFilm(sb: SupabaseClient, u: string, show: Show, ep: EpisodeRow): Promise<{ url: string; poster: string | null; at: string; seconds: number | null; newer: boolean } | null> {
+  const { out } = await finishedFilm(sb, u, show, ep); if (!out.asset_id) return null;
+  const p = await sb.from("studio_projects").select("id,composition_rev").eq("asset_id", out.asset_id).eq("user_id", u).maybeSingle(); if (p.error) throw p.error; if (!p.data) return null;
+  const r = await sb.from("studio_assets").select("id,name,object_key,probe,created_at").eq("user_id", u).eq("kind", "video").eq("status", "ready").eq("probe->edited_from->>project_id", (p.data as any).id).order("created_at", { ascending: false }).limit(8); if (r.error) throw r.error;
+  const a = ((r.data ?? []) as any[]).find((x) => !/\(before and after\)/.test(x.name)); if (!a) return null;
+  const link = async (bucket: string, key: unknown) => (key ? (await sb.storage.from(bucket).createSignedUrl(String(key), 7200)).data?.signedUrl ?? null : null), [url, poster] = await Promise.all([link("studio-uploads", a.object_key), link("studio-outputs", a.probe?.poster_key)]);
+  return url ? { url, poster, at: a.created_at, seconds: Number(a.probe?.duration) || null, newer: (Number((p.data as any).composition_rev) || 0) > (Number(a.probe?.edited_from?.rev) || 0) } : null;
+}
+
 // ---------------------------------------------------------------------------------------------------
 // Which shots, and the film as it now stands
 // ---------------------------------------------------------------------------------------------------
