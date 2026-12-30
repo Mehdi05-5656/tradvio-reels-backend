@@ -57,7 +57,8 @@ function fakeDb(project: any, files: Record<string, Buffer>) {
   const storage = { from: (b: string) => ({
     download: async (k: string) => (files[`${b}/${k}`] ? { data: new Blob([files[`${b}/${k}`]]), error: null } : { data: null, error: new Error("not found") }),
     upload: async (k: string, body: Buffer) => { files[`${b}/${k}`] = Buffer.from(body); return { error: null }; },
-    remove: async () => ({ error: null }), createSignedUrl: async () => ({ data: null }),
+    remove: async () => ({ error: null }), // (a link that really gives the file)
+    createSignedUrl: async (k: string) => { const f = files[`${b}/${k}`]; return f ? { data: { signedUrl: `data:video/mp4;base64,${f.toString("base64")}` }, error: null } : { data: null, error: new Error("not found") }; },
   }) };
   return { sb: { from: q, storage } as any, rows, files };
 }

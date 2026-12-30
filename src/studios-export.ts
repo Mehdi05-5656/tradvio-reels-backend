@@ -3,6 +3,7 @@
 // renderer as the Captions tool), the clip's words are moved onto the timeline (for the captions and so music ducks
 // under speech), studios-render.ts builds the ffmpeg command, and the result is saved as a NEW library video beside the
 // original (an export never overwrites what it was made from). Free, with a daily cap; behind the Editing Studios gate.
+import { noLinks, storedVideo } from "./storage-file.js";
 import { keptMarked, markAss } from "./clip-mark.js";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -170,10 +171,8 @@ export async function exportProject(sb: SupabaseClient, id: string, deps: Export
         const bucket = mid === "m1" && p.source_key ? (p.doc?.source?.bucket === "studio-uploads" ? "studio-uploads" : "studio-outputs") : m?.bucket === "studio-uploads" ? "studio-uploads" : "studio-outputs";
         if (!key) throw new Error(`no file for ${mid}`);
         if (!key.startsWith(`${p.user_id}/`) && !(mid === "m1" && key === p.source_key)) throw new Error(`file for ${mid} is not the person's`);
-        const dl = await sb.storage.from(bucket).download(key);
-        if (dl.error || !dl.data) throw new Error(`could not read the file for ${mid}`);
-        const file = join(dir!, `${mid.replace(/[^a-z0-9_-]/gi, "_")}${/\.(m4a|mp3|wav|aac)$/i.test(key) ? ".m4a" : ".mp4"}`);
-        await writeFile(file, Buffer.from(await dl.data.arrayBuffer()));
+        const target = join(dir!, `${mid.replace(/[^a-z0-9_-]/gi, "_")}${/\.(m4a|mp3|wav|aac)$/i.test(key) ? ".m4a" : ".mp4"}`);
+        const file = await storedVideo(sb, bucket, key, target).catch(() => { throw new Error(`could not read the file for ${mid}`); });
         const info = await probeLocal(file);
         media[mid] = { path: file, w: info.w, h: info.h, fps: info.fps, has_audio: await hasAudio(file) };
       }
@@ -238,8 +237,8 @@ export async function exportProject(sb: SupabaseClient, id: string, deps: Export
       return assetId;
     });
   } catch (e: any) {
-    log(`[studios] export of ${id} failed: ${String(e?.message ?? e).slice(0, 200)}`);
-    await sb.from("studio_projects").update({ export_state: "failed", export_error: String(e?.message ?? e).slice(0, 200) }).eq("id", id);
+    log(`[studios] export of ${id} failed: ${noLinks(e?.message ?? e).slice(0, 200)}`);
+    await sb.from("studio_projects").update({ export_state: "failed", export_error: noLinks(e?.message ?? e).slice(0, 200) }).eq("id", id);
     return null;
   } finally {
     running.delete(id);

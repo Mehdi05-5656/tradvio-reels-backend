@@ -105,7 +105,7 @@ function fake(rows: Record<string, any[]>, files: Record<string, Buffer> = {}, p
       upload: async (k: string, b: Buffer) => { log.uploads[`${bucket}:${k}`] = b.length; files[`${bucket}:${k}`] = b; if (k.endsWith(".json")) log.bodies[k] = JSON.parse(String(b)); return { error: null }; },
       remove: async (k: string[]) => { log.removed.push(...k.map((x) => `${bucket}:${x}`)); return { error: null }; },
       // a "link" to a stored file: the test's local path for it
-      createSignedUrl: async (k: string) => (paths[`${bucket}:${k}`] ? { data: { signedUrl: paths[`${bucket}:${k}`] }, error: null } : { data: null, error: { message: "missing" } }),
+      createSignedUrl: async (k: string) => (log.downloads.push(`${bucket}:${k}`), files[`${bucket}:${k}`]) ? { data: { signedUrl: `data:video/mp4;base64,${files[`${bucket}:${k}`].toString("base64")}` }, error: null } : (paths[`${bucket}:${k}`] ? { data: { signedUrl: paths[`${bucket}:${k}`] }, error: null } : { data: null, error: { message: "missing" } }),
     }) },
   };
   return { sb, log, rows };

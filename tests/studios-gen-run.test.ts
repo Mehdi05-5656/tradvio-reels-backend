@@ -68,6 +68,9 @@ test("the person's edits and the server's takes merge both ways", () => {
 
 /** A stand-in for Supabase storage and the job RPC. */
 function fakeDb(files: Record<string, Buffer>, rpc: (name: string, args: any) => any) {
+  // its links really give the files
+  const net = globalThis.fetch;
+  globalThis.fetch = (async (u: any, o: any) => { const m = /^https:\/\/signed\.example\/(.+)\?t=1$/.exec(String(u)); return m ? (files[m[1]] ? new Response(new Uint8Array(files[m[1]])) : new Response("", { status: 404 })) : net(u, o); }) as any;
   return { storage: { from: (b: string) => ({
     download: async (k: string) => (files[`${b}/${k}`] ? { data: new Blob([files[`${b}/${k}`]]), error: null } : { data: null, error: new Error("nf") }),
     upload: async (k: string, body: Buffer) => { files[`${b}/${k}`] = Buffer.from(body); return { error: null }; },
