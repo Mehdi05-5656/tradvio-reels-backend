@@ -30,7 +30,7 @@ export function registerRoom(app: Express, sbFn: () => SupabaseClient, o: RoomRo
   const one = async (sb: SupabaseClient, u: string, show: Show, n: NoteRow) => ({ note: (await page(sb, u, show, [n]))[0] });
   const file = async (sb: SupabaseClient, f: FileRow) => ({ file: await fileForPage(sb, f) });
 
-  // `?files=1`: the files alone, for the page to ask often while one is being read (a big bible is only sent when it changed)
+  // `?files=1`: the files alone, for the page to ask often while one is being read (a big rulebook is only sent when it changed)
   route("get", "/room", "room", async ({ sb, u, show, req }) => (req.query?.files ? { files: await Promise.all((await filesOf(sb, u, show.id)).map((f) => fileForPage(sb, f))) } : roomForPage(sb, u, show, placesConfig(await o.floor()))));
 
   route("post", "/room/start", "room start", async ({ sb, u, show, res }) => { res.status(201); return { notes: await page(sb, u, show, await bringOwn(sb, u, show)) }; });

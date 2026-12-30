@@ -28,13 +28,13 @@ export type NoteSource = { file_id: string; page: number | null };
 export const FROM_SHOW = "show";
 export const fromShow = (n: Pick<NoteRow, "source">): boolean => n.source.some((s) => s.file_id === FROM_SHOW);
 export type NotePicture = { id: string; key: string; bucket: "studio-outputs" | "studio-uploads"; how: "words" | "drawing" | "photo" | "own"; words?: string; /** what is in it, seen by us: told to the writer so the words and the picture agree */ seen?: string; at: string };
-export type NoteClash = { a: string; b: string; /** where each is told: "notes.docx, page 5", "your bible" */ pa?: string; pb?: string; /** the questions after this one */ more?: Array<{ a: string; b: string; pa?: string; pb?: string }> };
+export type NoteClash = { a: string; b: string; /** where each is told: "notes.docx, page 5", "your rulebook" */ pa?: string; pb?: string; /** the questions after this one */ more?: Array<{ a: string; b: string; pa?: string; pb?: string }> };
 export type NoteRow = { id: string; user_id: string; show_id: string; kind: NoteKind; name: string; aka: string[]; body: string; always: boolean; live: boolean; by_whom: NoteBy; source: NoteSource[]; pictures: NotePicture[]; chosen: string | null; clash: NoteClash | null; used: number; state: "live" | "removed"; created_at: string; updated_at: string };
 export type FileRow = { id: string; user_id: string; show_id: string; name: string; kind: "pdf" | "docx" | "text" | "image"; bytes: number; object_key: string | null; asset_id: string | null; state: "uploading" | "waiting" | "reading" | "read" | "failed" | "removed"; pages: number; pages_read: number; missed: Array<{ page: number; why: string }>; scenes: DocScene[]; found: number; looks_like: "place" | "person" | "look" | null; tries: number; error: string | null; beat_at: string | null; created_at: string; updated_at: string };
 export type TalkDid = { do: "added" | "changed" | "removed" | "off" | "on"; note_id: string; kind: NoteKind; name: string; body: string; was?: string; /** the whole entry before, to undo with (never sent to the page) */ before?: Partial<NoteRow> | null };
 export type TalkRow = { id: string; user_id: string; show_id: string; role: "you" | "director"; body: string; did: TalkDid[]; from_files: Array<{ file: string; page: number | null }>; undone: boolean; created_at: string };
 
-export const ROOM_LIMITS = { notes_max: 3000, note_chars: 24_000, /** all of a show's entries together */ bible_chars: 2_000_000, name_chars: 80, aka_max: 12, always_max: 60, always_chars: 14_000, files_max: 200, file_mb: DOC_LIMITS.bytes / 1024 / 1024, user_bytes: 1024 ** 3, pictures_max: 24, talk_shown: 80 };
+export const ROOM_LIMITS = { notes_max: 3000, note_chars: 24_000, /** all of a show's entries together */ book_chars: 2_000_000, name_chars: 80, aka_max: 12, always_max: 60, always_chars: 14_000, files_max: 200, file_mb: DOC_LIMITS.bytes / 1024 / 1024, user_bytes: 1024 ** 3, pictures_max: 24, talk_shown: 80 };
 export const ROOM_BUCKET = "studio-show-files";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const line = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max).trim();
@@ -58,9 +58,9 @@ export const notesOf = (sb: SupabaseClient, u: string, showId: string): Promise<
 export const filesOf = (sb: SupabaseClient, u: string, showId: string): Promise<FileRow[]> =>
   all<FileRow>((a, b) => sb.from("studio_show_files").select("*").eq("show_id", showId).eq("user_id", u).neq("state", "removed").order("created_at", { ascending: true }).order("id").range(a, b));
 export async function readNote(sb: SupabaseClient, u: string, showId: string, id: unknown): Promise<NoteRow> {
-  if (!UUID.test(String(id ?? ""))) throw new ShortsError("note_unknown", "That entry is not in your bible any more.", 404);
+  if (!UUID.test(String(id ?? ""))) throw new ShortsError("note_unknown", "That entry is not in your rulebook any more.", 404);
   const r = await sb.from("studio_show_notes").select("*").eq("id", String(id)).eq("show_id", showId).eq("user_id", u).eq("state", "live").maybeSingle();
-  if (r.error) throw r.error; if (!r.data) throw new ShortsError("note_unknown", "That entry is not in your bible any more.", 404);
+  if (r.error) throw r.error; if (!r.data) throw new ShortsError("note_unknown", "That entry is not in your rulebook any more.", 404);
   return r.data as NoteRow;
 }
 export async function readFileRow(sb: SupabaseClient, u: string, showId: string, id: unknown): Promise<FileRow> {
@@ -99,9 +99,9 @@ export function ownOf(show: Pick<Show, "bible">): NoteAsk[] {
   return [...((b?.rules ?? []) as unknown[]).map((r) => ({ kind: "rule", body: lines(r, 600) })), ...places.map((p) => ({ kind: "place", name: line(p?.name, ROOM_LIMITS.name_chars), body: lines([p?.describe, p?.layout].filter(Boolean).join("\n"), 1200) }))].filter((x: any) => x.body && (x.kind === "rule" || x.name));
 }
 const brought = async (sb: SupabaseClient, u: string, showId: string): Promise<boolean> => { const r = await sb.from("studio_show_notes").select("id").eq("show_id", showId).eq("user_id", u).eq("source->0->>file_id", FROM_SHOW).limit(1); if (r.error) throw r.error; return !!r.data?.length; }; // (removed ones count: what they took out is not offered again)
-/** Put into the bible when the person asks, once: opening the room by itself changes nothing about their films. */
+/** Put into the rulebook when the person asks, once: opening the room by itself changes nothing about their films. */
 export async function bringOwn(sb: SupabaseClient, u: string, show: Pick<Show, "id" | "bible">): Promise<NoteRow[]> {
-  if (await brought(sb, u, show.id)) throw new ShortsError("own_there", "They are in your bible already.", 409);
+  if (await brought(sb, u, show.id)) throw new ShortsError("own_there", "They are in your rulebook already.", 409);
   const have = await notesOf(sb, u, show.id), out: NoteRow[] = [], said = new Set(have.map((n) => sameName(n.kind === "rule" ? n.body : n.name)));
   for (const x of ownOf(show)) { if (said.has(sameName(String(x.kind === "rule" ? x.body : x.name)))) continue; const n = await addNote(sb, u, show.id, x, "you", [...have, ...out]); out.push(await patchNote(sb, n, { source: [{ file_id: FROM_SHOW, page: null }] })); }
   return out;
@@ -245,7 +245,7 @@ export async function addFile(sb: SupabaseClient, u: string, showId: string, raw
   // (a removed show's files are kept 30 days in case it was a slip, and take none of the person's room)
   const ls = await sb.from("studio_shows").select("id").eq("user_id", u).eq("state", "live").limit(1000); if (ls.error) throw ls.error; const live = new Set([showId, ...((ls.data ?? []) as any[]).map((x) => String(x.id))]);
   const held = (await all<{ bytes: number; show_id: string }>((a, b) => sb.from("studio_show_files").select("bytes,show_id").eq("user_id", u).neq("state", "removed").order("id").range(a, b))).filter((f) => live.has(f.show_id)).reduce((a, f) => a + (Number(f.bytes) || 0), 0);
-  if (held + bytes > ROOM_LIMITS.user_bytes) throw new ShortsError("files_room", "Your show files have reached 1 GB. Remove some you no longer need; what was read from them stays in your bible.", 409);
+  if (held + bytes > ROOM_LIMITS.user_bytes) throw new ShortsError("files_room", "Your show files have reached 1 GB. Remove some you no longer need; what was read from them stays in your rulebook.", 409);
   const id = randomUUID(), key = `${u}/${showId}/${id}.${k.ext}`, file = await keep({ id, name, kind: k.kind, bytes, object_key: key });
   const up = await sb.storage.from(ROOM_BUCKET).createSignedUploadUrl(key);
   if (up.error || !up.data) { await sb.from("studio_show_files").delete().eq("id", id); throw up.error ?? new Error("upload link not made"); }
@@ -274,7 +274,7 @@ export async function sceneText(sb: SupabaseClient, u: string, showId: string, i
   for (const p of body) { const last = parts[parts.length - 1]; if (last !== undefined && last.length + p.length + 2 <= max) parts[parts.length - 1] = `${last}\n\n${p}`; else parts.push(p); }
   return { title: s.title, text, parts };
 }
-/** A file taken out. What was read from it stays in the bible unless they say otherwise; then only entries that came from
+/** A file taken out. What was read from it stays in the rulebook unless they say otherwise; then only entries that came from
  *  this file alone, and were never changed by them, go too. */
 export async function removeFile(sb: SupabaseClient, u: string, showId: string, id: unknown, notes: "keep" | "drop"): Promise<number> {
   const f = await readFileRow(sb, u, showId, id); let gone = 0;

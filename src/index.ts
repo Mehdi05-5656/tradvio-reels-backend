@@ -249,7 +249,7 @@ async function main() {
   startFailureWatch(getSb); // emails the owner about every customer failure in any tool (with the full reason and repeats); a daily summary at 07:30 PT
   startByoParkWatch(getSb); // films written in the person's own Claude that were parked: emails them to continue, expires them after 7 days (credits back)
   startHoldWatch(getSb); // anime films waiting for their person (a famous character refused): one email, and the stop after 24 hours (studio-anime-hold.ts)
-  void import("./studio-show-read.js").then((m) => m.startRoomReader(getSb)).catch(() => undefined); // the files of an Anime Studio show, read into its bible (advanced mode; studio-show-read.ts)
+  void import("./studio-show-read.js").then((m) => m.startRoomReader(getSb)).catch(() => undefined); // the files of an Anime Studio show, read into its rulebook (advanced mode; studio-show-read.ts)
   startMarginWatch(getSb); // any paid run of any feature (Clips aside: clips-watch) that ends under the 50 % margin floor is emailed to the owner
   startSourceCheck(); // every Clips source (Twitch, Kick, YouTube) walked from this server every 6 hours; the owner is emailed when one fails (src/source-check.ts)
   startAssistantLoop(getSb); // Studio assistant runs: chains one job per confirmed step

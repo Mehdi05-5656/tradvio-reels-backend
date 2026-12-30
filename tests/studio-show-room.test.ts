@@ -1,9 +1,9 @@
-// The production room of an anime show (docs/anime/ADVANCED_MODE): its bible, its files, its chat, and what a film gets
+// The production room of an anime show (docs/anime/ADVANCED_MODE): its rulebook, its files, its chat, and what a film gets
 // from it. On a real Postgres with the real migrations (tests/helpers/pg-sb.ts); the models' answers are given here.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { addFile, addNote, alwaysRoom, bringOwn, changeNote, clashWithout, fileArrived, linesFor, notesOf, patchNote, placePicture, removeFile, removeNote, roomForPage, ROOM_LIMITS, sceneText, settled, filesOf, type NoteRow, together } from "../src/studio-show-room.js";
-import { foundFrom, groupFound, intoBible, READ, readAgain, readShowFile, roomTick, stretchesOf, sweepFiles } from "../src/studio-show-read.js";
+import { foundFrom, groupFound, intoRulebook, READ, readAgain, readShowFile, roomTick, stretchesOf, sweepFiles } from "../src/studio-show-read.js";
 import { carryOut, shelf, TALK, talkTo, undoTalk } from "../src/studio-show-talk.js";
 import { inTheirLook, keepRules, looksIn, placeId, placeLooks, roomForFilm, roomOrNot, settlePlaces, showLooks } from "../src/studio-show-use.js";
 import { readShow } from "../src/studio-cartoon.js";
@@ -55,9 +55,9 @@ test("a long entry is given by the lines that matter, each with its own number; 
   assert.deepEqual(linesFor("one\ntwo", "x", 3000), { lines: [{ n: 1, t: "one" }, { n: 2, t: "two" }], more: 0 }); assert.equal(linesFor("y".repeat(9000), "x", 500).lines[0].t.length, 500);
 });
 
-const pdfless = (text: string, name = "bible.txt") => ({ bytes: Buffer.from(text), name });
+const pdfless = (text: string, name = "world.txt") => ({ bytes: Buffer.from(text), name });
 const drop = async (sb: any, id: string, f: { bytes: Buffer; name: string }, u = ANN) => { const { file, upload } = await addFile(sb, u, id, { name: f.name, bytes: f.bytes.length }); assert.equal(upload!.bucket, "studio-show-files"); assert.equal((await fileArrived(sb, u, id, file.id).catch((e) => e.code)) as any, "file_missing"); await sb.storage.from(upload!.bucket).upload(upload!.path, f.bytes); return fileArrived(sb, u, id, file.id); };
-test("a file: uploaded, read whole, its facts in the bible with their source, its receipt in the chat, its scenes to film", async () => {
+test("a file: uploaded, read whole, its facts in the rulebook with their source, its receipt in the chat, its scenes to film", async () => {
   const { sb, show, id } = await start(), text = `The lanterns\n\nLanterns never burn blue.\n\nKaoru Mizuhara is seventeen and left-handed.\n\nEpisode 1: The Tide Bell\n\nINT. BELL TOWER - NIGHT\n\nKaoru climbs. The bell is cracked.\n\nKAORU\nIt rang by itself.\n\nEXT. SALT FLATS - DAWN\n\nShe walks home.`;
   const { d } = model((s, u) => isReader(s) ? (/ALREADY WRITTEN DOWN/.test(u) ? { entries: [] } : { entries: [{ kind: "rule", name: "Lantern fire", aka: [], always: true, facts: [{ p: 1, t: "Lanterns never burn blue." }] }, { kind: "person", name: "Kaoru Mizuhara", aka: ["Kaoru"], always: false, facts: [{ p: 1, t: "Kaoru is seventeen." }, { p: 1, t: "Kaoru is left-handed." }] }] }) : { keep: [1, 2], clash: [] });
   const f = await drop(sb, id, pdfless(text)); assert.equal(f.state, "waiting"); await roomTick(sb, d);
@@ -65,11 +65,11 @@ test("a file: uploaded, read whole, its facts in the bible with their source, it
   const notes = await notesOf(sb, ANN, id), k = notes.find((n) => n.kind === "person")!; assert.match(k.body, /left-handed/); assert.equal(k.source[0].file_id, f.id); assert.equal(k.by_whom, "file"); assert.ok(notes.some((n) => n.kind === "rule" && n.always));
   const all = (await sb.from("studio_show_passages").select("body").eq("file_id", f.id).order("n")).data.map((p: any) => p.body).join(" ").replace(/\s+/g, " "); for (const w of text.split(/\s+/)) assert.ok(all.includes(w), `"${w}" is kept`);
   const s = await sceneText(sb, ANN, id, f.id, done.scenes.find((x) => /BELL TOWER/.test(x.title))!.n); assert.match(s.text, /bell is cracked[\s\S]*It rang by itself/); assert.doesNotMatch(s.text, /walks home/);
-  const page: any = await roomForPage(sb, ANN, show, { credits: 9, count: 3 }); assert.match(page.talk.at(-1).body, /I read bible\.txt/); assert.ok(!JSON.stringify(page).includes(done.object_key!), "where a file is kept is never sent to the page");
+  const page: any = await roomForPage(sb, ANN, show, { credits: 9, count: 3 }); assert.match(page.talk.at(-1).body, /I read world\.txt/); assert.ok(!JSON.stringify(page).includes(done.object_key!), "where a file is kept is never sent to the page");
   // taken out: its text and the upload go; what only it said goes when they ask for that, what they changed stays
   await changeNote(sb, ANN, id, k.id, { body: "Kaoru is sixteen." }); assert.equal(await removeFile(sb, ANN, id, f.id, "drop"), notes.length - 1); assert.deepEqual((await notesOf(sb, ANN, id)).map((n) => n.body), ["Kaoru is sixteen."]); assert.equal(sb.files.has(`studio-show-files/${done.object_key}`), false); assert.equal((await sb.from("studio_show_passages").select("n").eq("file_id", f.id)).data.length, 0);
 });
-test("a restart half way: what was read is not read again, nothing is in the bible twice", async () => {
+test("a restart half way: what was read is not read again, nothing is in the rulebook twice", async () => {
   const { sb, id } = await start(), text = Array.from({ length: 24 }, (_, i) => `Chapter ${i + 1}\n\nThe lantern of house ${i + 1} is kept by keeper number ${i + 1}. ${"The tide comes and goes over the salt. ".repeat(70)}`).join("\n\n");
   let up = true, reads = 0; const asked: string[] = []; const { d } = model((s, u) => { if (!isReader(s)) return { keep: [1, 2, 3, 4], clash: [] }; if (/ALREADY WRITTEN DOWN/.test(u)) return { entries: [] }; const m = [...u.matchAll(/keeper number (\d+)/g)].map((x) => x[1]); if (!up && !asked.includes(m[0])) return undefined; reads++; asked.push(m[0]); if (reads >= 3) up = false; return { entries: m.map((n) => ({ kind: "thing", name: `Lantern ${n}`, aka: [], always: false, facts: [{ p: 1, t: `Kept by keeper number ${n}.` }] })) }; });
   const f = await drop(sb, id, pdfless(text)); const first = await readShowFile(sb, d, (await sb.from("studio_show_files").update({ state: "reading", tries: 1 }).eq("id", f.id).select("*").maybeSingle()).data);
@@ -87,7 +87,7 @@ test("a file that cannot be opened says why at once; a file taken out while it i
 test("five ages in one person's pages are four questions, not ten; places that only share a word stay apart", async () => {
   const { sb, id } = await start(), f: any = { id: no, user_id: ANN, show_id: id }, ages = [14, 15, 16, 17, 18].map((n, i) => ({ t: `Mio is ${n}.`, page: i + 1 }));
   const pairs: any[] = []; for (let a = 1; a <= 5; a++) for (let b = a + 1; b <= 5; b++) pairs.push({ a, b }); const { d } = model((s) => (/marked pairs/.test(s) ? { real: pairs.map((_, i) => i + 1) } : { keep: [1, 2, 3, 4, 5], clash: pairs }));
-  await intoBible(sb, d, f, [{ kind: "person", name: "Mio", aka: [], facts: ages }]); const n = (await notesOf(sb, ANN, id))[0]; assert.equal(1 + (n.clash?.more?.length ?? 0), 4); assert.equal(n.clash!.pa, "page 1");
+  await intoRulebook(sb, d, f, [{ kind: "person", name: "Mio", aka: [], facts: ages }]); const n = (await notesOf(sb, ANN, id))[0]; assert.equal(1 + (n.clash?.more?.length ?? 0), 4); assert.equal(n.clash!.pa, "page 1");
   let x: NoteRow = n; for (let i = 0; i < 4; i++) x = await changeNote(sb, ANN, id, n.id, { clash: "a" }); assert.equal(x.clash, null); assert.equal(x.body.split("\n").length, 1, "one age is left");
   const [kept, gone] = [x.body, ages.map((y) => y.t).find((t) => t !== x.body)!]; assert.equal((await changeNote(sb, ANN, id, n.id, { clash: "a", of: [kept, gone] })).body, kept, "answered twice the same way: nothing to say");
   await assert.rejects(changeNote(sb, ANN, id, n.id, { clash: "b", of: [kept, gone] }), (e: any) => e.code === "note_changed" && /already decided/.test(e.message), "decided the other way in another tab: said, not swallowed");
@@ -97,7 +97,7 @@ test("five ages in one person's pages are four questions, not ten; places that o
 test("two files dropped together: one person is one entry, and what the files disagree on is asked", async () => {
   const { sb, id } = await start(), { d } = model((s, u) => { if (/marked pairs/.test(s)) return { real: [1] }; const n = [...u.matchAll(/^(\d+)\. (.*)$/gm)].map((m) => [Number(m[1]), m[2]] as [number, string]), l = n.find(([, t]) => /left/.test(t)), r = n.find(([, t]) => /right/.test(t)); return { keep: n.map(([x]) => x), clash: l && r ? [{ a: l[0], b: r[0] }] : [] }; });
   const file = (k: string, name: string): any => ({ id: k, user_id: ANN, show_id: id, name }), says = (name: string, t: string) => [{ kind: "person" as const, name, aka: [], facts: [{ t, page: null }] }];
-  const got = await Promise.all([intoBible(sb, d, file("11111111-1111-4111-8111-111111111111", "old.docx"), says("Riku", "The glove is on his left hand.")), intoBible(sb, d, file("22222222-2222-4222-8222-222222222222", "new.pdf"), says("RIKU", "The glove is on his right hand."))]);
+  const got = await Promise.all([intoRulebook(sb, d, file("11111111-1111-4111-8111-111111111111", "old.docx"), says("Riku", "The glove is on his left hand.")), intoRulebook(sb, d, file("22222222-2222-4222-8222-222222222222", "new.pdf"), says("RIKU", "The glove is on his right hand."))]);
   const n = await notesOf(sb, ANN, id); assert.equal(n.length, 1, JSON.stringify(n.map((x) => x.name))); assert.deepEqual(n[0].body.split("\n"), ["The glove is on his left hand.", "The glove is on his right hand."]); assert.ok(n[0].clash); assert.deepEqual(got.map((x) => [x.added, x.grew, x.clashes]), [[1, 0, 0], [0, 1, 1]]);
 });
 test("a question says which file tells which; a later file's question waits behind it, and is counted once", async () => {
@@ -123,7 +123,7 @@ test("a person is never merged with their relatives, nor a thing with what only 
 });
 test("a big document leaves room for the person's own rules, and for how the show looks", async () => {
   const { sb, id } = await start(), f: any = { id: no, user_id: ANN, show_id: id }, { d } = model((s) => (/marked pairs/.test(s) ? { real: [] } : { keep: Array.from({ length: 200 }, (_, i) => i + 1), clash: [{ a: 1, b: 2 }] }));
-  const many = (kind: any, say: (i: number) => string) => Array.from({ length: 90 }, (_, i) => ({ kind, name: `${kind} ${i}`, aka: [], always: true, facts: [{ t: say(i), page: 1 }] })); await intoBible(sb, d, f, [...many("rule", (i) => `Law ${i} holds.`), ...many("look", (i) => `Colour ${i} is used.`)]);
+  const many = (kind: any, say: (i: number) => string) => Array.from({ length: 90 }, (_, i) => ({ kind, name: `${kind} ${i}`, aka: [], always: true, facts: [{ t: say(i), page: 1 }] })); await intoRulebook(sb, d, f, [...many("rule", (i) => `Law ${i} holds.`), ...many("look", (i) => `Colour ${i} is used.`)]);
   const n = await notesOf(sb, ANN, id), on = (k: string) => n.filter((x) => x.kind === k && x.always).length; assert.deepEqual([n.length, on("rule"), on("look")], [180, 28, 12]); assert.ok(n.every((x) => !x.clash), "a pair that is no real contradiction is not marked"); assert.equal((await addNote(sb, ANN, id, { kind: "rule", body: "Mine." }, "chat")).always, true);
 });
 test("reading has an end: past its cost a person's files wait and say so, somebody else's are read; they go on when the day has moved on", async () => {
@@ -143,7 +143,7 @@ test("a removed show's files: no room taken at once, kept 30 days in case it was
 test("what is told about one law on many pages is one entry; the sorter's pick of what every film needs goes first; a law they already have grows", async () => {
   const { sb, id } = await start(), f: any = { id: no, user_id: ANN, show_id: id }, own = await addNote(sb, ANN, id, { kind: "rule", name: "The bell", body: "It rings once at dusk." }, "you"), { d, calls } = model((s, u) => { if (/marked pairs/.test(s)) return { real: [1] }; const n = [...u.matchAll(/^(\d+)\. (.*)$/gm)].map((m) => [Number(m[1]), m[2]] as [number, string]), at = (x: string) => n.find(([, t]) => t === x)?.[0]; return { keep: n.map(([i]) => i), clash: at("Lanterns burn gold.") ? [{ a: at("Lanterns burn gold."), b: at("Lanterns burn white.") }] : [], first: [at("Nobody says the word magic."), at("Lanterns never burn blue.")].filter(Boolean) }; });
   const said = (name: string, ...facts: string[]) => ({ kind: "rule" as const, name, aka: [], always: true, facts: facts.map((t, i) => ({ t, page: i + 1 })) });
-  await intoBible(sb, d, f, [said("Lantern fire", "Lanterns burn gold.", "Lanterns never burn blue."), said("Magic", "Nobody says the word magic."), said("lantern FIRE", "They smell of salt."), said("Oil", "Lanterns burn white."), said("Bell", "Children fear it."), said("the bell", "It is never rung twice."), said("Mood", "Evenings are slow.")]);
+  await intoRulebook(sb, d, f, [said("Lantern fire", "Lanterns burn gold.", "Lanterns never burn blue."), said("Magic", "Nobody says the word magic."), said("lantern FIRE", "They smell of salt."), said("Oil", "Lanterns burn white."), said("Bell", "Children fear it."), said("the bell", "It is never rung twice."), said("Mood", "Evenings are slow.")]);
   const n = (await notesOf(sb, ANN, id)).filter((x) => x.kind === "rule"), get = (x: string) => n.filter((y) => y.name.toLowerCase() === x); assert.ok(/`first`/.test(calls[0].system)); assert.equal(n.length, 4, JSON.stringify(n.map((x) => [x.name, x.body])));
   assert.deepEqual(get("lantern fire").map((x) => x.body), ["Lanterns never burn blue.\nLanterns burn gold.\nThey smell of salt.\nLanterns burn white."]); assert.deepEqual([get("lantern fire")[0].clash!.a, get("lantern fire")[0].clash!.b], ["Lanterns burn gold.", "Lanterns burn white."]); assert.deepEqual(n.filter((x) => x.always).map((x) => x.name).sort(), ["Lantern fire", "Magic", "The bell"]);
   assert.equal(n.find((x) => x.id === own.id)!.body, "It rings once at dusk.\nChildren fear it.\nIt is never rung twice."); assert.equal(get("oil").length, 0, "a contradiction stands with what it contradicts");
@@ -222,7 +222,7 @@ test("big shows stay quick: 3,000 entries, a million characters", async () => {
   const { d } = model(() => ({ ids: [1, 2, 3] })); let t = Date.now(); const r = (await roomForFilm(sb, d, ANN, show, { ask: "Entry 1234 meets entry 77 at entry 9", seconds: 60, cast: [] }))!; const film = Date.now() - t; assert.ok(r.block.length <= 34_000, `${r.block.length}`); assert.match(r.block, /Entry 1234/); assert.match(r.block, /Entry 77\b/);
   t = Date.now(); const page = JSON.stringify(await roomForPage(sb, ANN, show, { credits: 9, count: 3 })), ms = Date.now() - t; await assert.rejects(addNote(sb, ANN, id, { kind: "thing", name: "One more", body: "x" }, "you"), /keeps up to 3,000/); console.log(`# room: film ${film} ms, page ${ms} ms, ${(page.length / 1e6).toFixed(2)} MB`); assert.ok(film < 4000 && ms < 4000);
 });
-test("what the show already has: offered while the bible is without it, brought in once by the person, and its rules are then sent from the bible alone", async () => {
+test("what the show already has: offered while the rulebook is without it, brought in once by the person, and its rules are then sent from the rulebook alone", async () => {
   const { sb, show, id } = await start(), pg = () => roomForPage(sb, ANN, show, { credits: 9, count: 3 }); assert.deepEqual((await pg()).own, { rules: show.bible.rules.length, places: show.bible.anime.places.length }); assert.equal(await roomForFilm(sb, model(() => ({ ids: [] })).d, ANN, show, { ask: "x", seconds: 30, cast: [] }), null, "looking at the room changes no film");
   await addNote(sb, ANN, id, { kind: "place", name: show.bible.anime.places[0].name, body: "Theirs already." }, "you"); const n = await bringOwn(sb, ANN, show); assert.equal(n.length, show.bible.rules.length + show.bible.anime.places.length - 1, "one they wrote themself is left as it is"); assert.ok(n.filter((x) => x.kind === "rule").every((x) => x.always));
   const p = await pg(); assert.equal(p.own, null); assert.ok(p.notes.some((x) => x.source[0]?.file === "Your show's page")); await assert.rejects(bringOwn(sb, ANN, show), /already/); const room = (await roomForFilm(sb, model(() => ({ ids: [] })).d, ANN, show, { ask: "x", seconds: 30, cast: [] }))!; assert.equal(room.own, true); assert.match(room.block, /The sea took the old village/);

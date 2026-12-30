@@ -1,4 +1,4 @@
-// A show's files read in full, into its bible (owner, Dec 29 2026: "it'll read / go through it in detail (not leaving out
+// A show's files read in full, into its rulebook (owner, Dec 29 2026: "it'll read / go through it in detail (not leaving out
 // any of their - up to years of work"). docs/anime/ADVANCED_MODE/PLAN.md.
 //   1  the document is opened off the main thread (show-doc-thread.ts) and its whole text kept, piece by piece, with pages
 //   2  pages that are a scan or hold pictures are looked at, and what they show joins the text
@@ -147,7 +147,7 @@ export function groupFound(found: Found[], have: NoteRow[]): Group[] {
     g.names.push(f.name, ...f.aka); g.facts.push(...f.facts); g.places++;
     for (const o of hits.slice(1)) if (!o.had) { g.names.push(...o.names); g.facts.push(...o.facts); g.places += o.places; groups.splice(groups.indexOf(o), 1); }
   }
-  // a part of a name that fits one entry only; what the bible already has keeps its place, whichever of the two is the fuller name
+  // a part of a name that fits one entry only; what the rulebook already has keeps its place, whichever of the two is the fuller name
   for (const g of [...groups]) {
     if (g.kind === "event" || !groups.includes(g)) continue;
     const mine = sameName(g.names[0]), near = groups.filter((o) => o !== g && o.kind === g.kind && [...keys(o)].some((k) => shortFor(g.kind, mine, k)));
@@ -164,7 +164,7 @@ const SORTER = [
 const SORT_SCHEMA = { type: "object", additionalProperties: false, required: ["keep", "clash"], properties: { keep: { type: "array", items: { type: "integer" } }, clash: { type: "array", items: { type: "object", additionalProperties: false, required: ["a", "b"], properties: { a: { type: "integer" }, b: { type: "integer" } } } } } } as const;
 /** Asked of the rules and looks only: which of them every film needs in front of it. */
 const FIRST = "`first`: the numbers of the facts that EVERY film of this show must keep to, the most important first, 30 at most: a law any shot or line could break (what may never be shown, said or done; how the world's power works and what it costs; what is always true of its people, its light, its line and colour). Not here: moods and wishes, explanations of why, advice about one scene, one episode's facts, history. Few is good.";
-type Fact = { t: string; page: number | null; /** already in the person's bible */ kept?: boolean; /** the file and page an older line came from */ at?: string };
+type Fact = { t: string; page: number | null; /** already in the person's rulebook */ kept?: boolean; /** the file and page an older line came from */ at?: string };
 /** Which facts repeat, which contradict. When it cannot be asked, every different fact is kept: nothing is lost. */
 export async function sortFacts(d: ReadDeps, about: string, facts: Fact[], user: string | null, model = readerModel(d), wide = false): Promise<{ keep: Fact[]; clash: Array<[Fact, Fact]>; first: Fact[] | null }> {
   const seen = new Map<string, Fact>(); for (const f of facts) { const k = sameName(f.t); if (k && !seen.has(k)) seen.set(k, f); else if (k && f.kept) seen.set(k, { ...f, page: seen.get(k)!.page ?? f.page }); }
@@ -214,10 +214,10 @@ const namesFor = (names: string[]) => { const uniq = [...new Map(names.map((n) =
 const sourcesOf = (file: string, facts: Fact[], had: NoteSource[] = []): NoteSource[] => { const out = [...had]; for (const f of facts) if (!f.kept && !out.some((s) => s.file_id === file && s.page === f.page)) out.push({ file_id: file, page: f.page }); return out.slice(0, 60); };
 /** The open questions of one entry: of many versions told, each is asked against another once (four pairs for five ages, not ten). */
 const clashOf = (pairs: Array<[Fact, Fact]>, file = ""): NoteClash | null => {
-  const where = (x: Fact) => x.at ?? (x.kept ? "your bible" : [file, x.page ? `page ${x.page}` : ""].filter(Boolean).join(", ")), at = (k: "pa" | "pb", x: Fact) => (where(x) ? { [k]: where(x).slice(0, 200) } : {});
+  const where = (x: Fact) => x.at ?? (x.kept ? "your rulebook" : [file, x.page ? `page ${x.page}` : ""].filter(Boolean).join(", ")), at = (k: "pa" | "pb", x: Fact) => (where(x) ? { [k]: where(x).slice(0, 200) } : {});
   return queued(questions(pairs.map(([x, y]) => ({ a: x.t.slice(0, 300), b: y.t.slice(0, 300), ...at("pa", x), ...at("pb", y) }))));
 };
-/** Which file and page an older line was read from, so a question says "old-notes.docx", not "your bible" twice. */
+/** Which file and page an older line was read from, so a question says "old-notes.docx", not "your rulebook" twice. */
 async function toldIn(sb: SupabaseClient, f: FileRow, list: Array<{ x: Fact; of: NoteRow | null | undefined }>): Promise<void> {
   const old = list.filter((y) => y.x.kept && y.of), ids = [...new Set(old.flatMap((y) => y.of!.source.map((s) => s.file_id)))].filter((id) => /^[0-9a-f-]{36}$/i.test(id)); if (!ids.length) return;
   const names = new Map<string, string>(((await sb.from("studio_show_files").select("id,name").eq("show_id", f.show_id).in("id", ids)).data ?? []).map((r: any) => [r.id, r.name])), at = new Map<string, string>();
@@ -228,15 +228,15 @@ async function toldIn(sb: SupabaseClient, f: FileRow, list: Array<{ x: Fact; of:
 /** Contradicting facts that belong to one question: a with b and b with c are one group. */
 const together = (pairs: Array<[Fact, Fact]>): Fact[][] => { const out: Fact[][] = []; for (const [a, b] of pairs) { const hit = out.filter((g) => g.includes(a) || g.includes(b)), one = [...new Set([...hit.flat(), a, b])]; for (const g of hit) out.splice(out.indexOf(g), 1); out.push(one); } return out; };
 
-type Told = Fact & { name?: string; always?: boolean; /** the entry of the person's bible it stands in */ of?: NoteRow };
+type Told = Fact & { name?: string; always?: boolean; /** the entry of the person's rulebook it stands in */ of?: NoteRow };
 /** How many of the always-true places files may fill: the rest are for what the person says themself. */
 export const FILE_ALWAYS = { rule: 28, look: 12 } as const;
 type Sum = { added: number; grew: number; clashes: number; people: number; left: number };
 const turns = new Map<string, Promise<unknown>>();
-/** What the file says, put into the show's bible. Answers with what changed, for the receipt.
+/** What the file says, put into the show's rulebook. Answers with what changed, for the receipt.
  *  One file after the other for each show: two files dropped together would not see each other, and one person
  *  told about in both would stand there twice, their contradictions never asked. */
-export async function intoBible(sb: SupabaseClient, d: ReadDeps, f: FileRow, found: Found[], beat: () => Promise<void> = async () => undefined): Promise<Sum> {
+export async function intoRulebook(sb: SupabaseClient, d: ReadDeps, f: FileRow, found: Found[], beat: () => Promise<void> = async () => undefined): Promise<Sum> {
   const before = turns.get(f.show_id), waits = before ? setInterval(() => void beat().catch(() => undefined), READ.beat_ms) : null;
   const mine = (async () => { await before?.catch(() => undefined); if (waits) clearInterval(waits); return putIn(sb, d, f, found, beat); })(); turns.set(f.show_id, mine);
   try { return await mine; } finally { if (turns.get(f.show_id) === mine) turns.delete(f.show_id); }
@@ -284,10 +284,10 @@ async function putIn(sb: SupabaseClient, d: ReadDeps, f: FileRow, found: Found[]
     const body = bodyOf(got.keep), [name, ...aka] = namesFor(g.names), clash = told(body); if (!body.length) return;
     rows.push({ kind: g.kind, name, aka: aka.slice(0, ROOM_LIMITS.aka_max), body: body.map((x) => x.t).join("\n"), always: false, clash, source: sourcesOf(f.id, body) }); if (clash) sum.clashes++; if (g.kind === "person") sum.people++;
   }), READ.at_once);
-  // the bible's room: rules and people first, then what is told about most
+  // the rulebook's room: rules and people first, then what is told about most
   // (`used` holds a law's place in the list of what every film needs, until it is written)
   rows.sort((a, b) => weight[a.kind!] - weight[b.kind!] || (a.always && b.always ? a.used! - b.used! : Number(!!b.always) - Number(!!a.always)) || (b.source?.length ?? 0) - (a.source?.length ?? 0));
-  let chars = have.reduce((a, n) => a + n.body.length, 0); const room = Math.max(0, ROOM_LIMITS.notes_max - have.length), take = rows.filter((r) => { const fits = chars + (r.body?.length ?? 0) <= ROOM_LIMITS.bible_chars; if (fits) chars += r.body?.length ?? 0; return fits; }).slice(0, room); sum.left = rows.length - take.length;
+  let chars = have.reduce((a, n) => a + n.body.length, 0); const room = Math.max(0, ROOM_LIMITS.notes_max - have.length), take = rows.filter((r) => { const fits = chars + (r.body?.length ?? 0) <= ROOM_LIMITS.book_chars; if (fits) chars += r.body?.length ?? 0; return fits; }).slice(0, room); sum.left = rows.length - take.length;
   const put: Array<Record<string, unknown>> = []; rows.length = 0;
   const taken = { rule: 0, look: 0 }; for (const n of have) if (n.always && n.by_whom === "file" && (n.kind === "rule" || n.kind === "look")) taken[n.kind]++;
   for (const r of take) { const k = r.kind === "rule" || r.kind === "look" ? r.kind : null, always = !!r.always && !!k && taken[k] < FILE_ALWAYS[k] && alwaysRoom(live(), r.body!.length); if (always) taken[k!]++; rows.push({ ...r, always }); put.push({ user_id: u, show_id: f.show_id, kind: r.kind, name: r.name ?? "", aka: r.aka ?? [], body: lines(r.body, ROOM_LIMITS.note_chars), always, by_whom: "file", source: r.source ?? [], clash: r.clash ?? null }); }
@@ -347,7 +347,7 @@ export async function readShowFile(sb: SupabaseClient, deps: ReadDeps, f0: FileR
     s[0].got = got; for (const p of s) p.read = true; await beat({ pages_read: count() });
   }), READ.at_once);
   if (failed && !ps.some((p) => p.read)) throw new ShortsError("shorts_busy", "The reader is busy. We try again by ourselves in a few minutes.", 503, true);
-  const unread = ps.filter((p) => !p.read), sum = await intoBible(sb, d, f, ps.flatMap((p) => p.got ?? []), () => beat());
+  const unread = ps.filter((p) => !p.read), sum = await intoRulebook(sb, d, f, ps.flatMap((p) => p.got ?? []), () => beat());
   for (const n of new Set(unread.map((p) => p.page ?? 1))) if (!missed.has(n)) missed.set(n, "it was not read this time. Read the file again to try once more");
   f = await setFile(sb, f, { state: "read", pages_read: count(), missed: [...missed].sort((a, b) => a[0] - b[0]).map(([page, why]) => ({ page, why })), found: sum.added + sum.grew, error: null, beat_at: null });
   await sb.from("studio_show_talk").insert({ user_id: f.user_id, show_id: f.show_id, role: "director", body: receipt(f, sum), did: [] }).then((r) => { if (r.error) log(`[anime] a file's receipt was not kept in the chat: ${r.error.message}`); });
@@ -357,11 +357,11 @@ export async function readShowFile(sb: SupabaseClient, deps: ReadDeps, f0: FileR
 const many = (n: number, one: string, more = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : more}`;
 export function receipt(f: Pick<FileRow, "name" | "pages" | "pages_read" | "missed" | "scenes">, s: { added: number; grew: number; clashes: number; left: number }): string {
   return [`I read ${f.name}: ${f.pages_read >= f.pages ? many(f.pages, "page") : `${f.pages_read.toLocaleString("en-US")} of ${many(f.pages, "page")}`}.`,
-    s.added || s.grew ? `${[s.added ? `${many(s.added, "new entry", "new entries")} in your bible` : "", s.grew ? `${many(s.grew, "entry", "entries")} you already had got more detail` : ""].filter(Boolean).join(", and ")}.` : "It held nothing new for your bible.",
+    s.added || s.grew ? `${[s.added ? `${many(s.added, "new entry", "new entries")} in your rulebook` : "", s.grew ? `${many(s.grew, "entry", "entries")} you already had got more detail` : ""].filter(Boolean).join(", and ")}.` : "It held nothing new for your rulebook.",
     s.clashes ? (s.clashes === 1 ? "One thing is told in two ways. It is marked, so you can pick which one is true." : `${s.clashes} things are told in two ways. They are marked, so you can pick which ones are true.`) : "",
     f.scenes.length ? `It has ${many(f.scenes.length, "scene")} you can film as written.` : "",
     f.missed.length ? `${many(f.missed.length, "page")} could not be read. The file's receipt says which.` : "",
-    s.left ? `Your bible is full, so ${many(s.left, "small entry", "small entries")} stayed in the file. Films still look there.` : ""].filter(Boolean).join(" ");
+    s.left ? `Your rulebook is full, so ${many(s.left, "small entry", "small entries")} stayed in the file. Films still look there.` : ""].filter(Boolean).join(" ");
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -421,8 +421,8 @@ export async function spentOn(sb: SupabaseClient, u: string, what: string[], day
 }
 /** Past what one person's files may cost us in a day or in thirty (far above any real show): why the rest waits. */
 export async function readingRests(sb: SupabaseClient, u: string, now = Date.now()): Promise<string | null> {
-  if ((await readingSpent(sb, u, 30, now)) >= READ.usd_month) return "It waits its turn: I have read thousands of your pages this month. I carry on by myself as the month moves on. Everything read so far is in your bible.";
-  if ((await readingSpent(sb, u, 1, now)) >= READ.usd_day) return "It waits its turn: I have read about 3,000 of your pages today. I carry on by myself tomorrow. Everything read so far is in your bible.";
+  if ((await readingSpent(sb, u, 30, now)) >= READ.usd_month) return "It waits its turn: I have read thousands of your pages this month. I carry on by myself as the month moves on. Everything read so far is in your rulebook.";
+  if ((await readingSpent(sb, u, 1, now)) >= READ.usd_day) return "It waits its turn: I have read about 3,000 of your pages today. I carry on by myself tomorrow. Everything read so far is in your rulebook.";
   return null;
 }
 /** Files nobody can reach any more, erased: those of a show removed over 30 days ago (until then a removal can be taken
