@@ -4,6 +4,7 @@
 // the credits, submits, polls, stores the result, writes the cost row and refunds a failure. The take is recorded on
 // the item as a version; its progress is synced into the project on read, without touching the save revision (takes
 // are server-owned; composition.ts mergeTakes brings them into whatever the person is editing).
+import { storedVideo } from "./storage-file.js";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -163,11 +164,9 @@ export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc,
   try {
     dir = await mkdtemp(join(tmpdir(), "studios-gen-"));
     const cut = join(dir, "range.mp4");
-    const fetchTo = async (mediaId: string, file: string) => {
+    const fetchTo = (mediaId: string, file: string) => {
       const f = fileOf(p, comp, mediaId);
-      const dl = await sb.storage.from(f.bucket).download(f.key);
-      if (dl.error || !dl.data) throw new GenError("source_missing", "The file for this piece could not be read");
-      await writeFile(file, Buffer.from(await dl.data.arrayBuffer()));
+      return storedVideo(sb, f.bucket, f.key, file).catch(() => { throw new GenError("source_missing", "The file for this piece could not be read"); });
     };
     let src: string, from: number;
     if (layer) {
@@ -175,13 +174,13 @@ export async function startGen(sb: SupabaseClient, p: any, comp: CompositionDoc,
       const w = windowDoc(comp, layer);
       const used = new Set<string>([...(mainTrack(w)?.items ?? []).map((i) => i.media), ...(w.layers ?? []).filter((l) => l.gen.take).map((l) => takeMedia(l.gen.take!))]);
       const facts: Record<string, MediaFacts> = {};
-      for (const mid of used) { if (!comp.media[mid] && mid !== "m1") continue; const file = join(dir, `${mid}.mp4`); await fetchTo(mid, file); const i = await probeLocal(file); facts[mid] = { path: file, w: i.w, h: i.h, fps: i.fps, has_audio: await hasAudio(file) }; }
+      for (const mid of used) { if (!comp.media[mid] && mid !== "m1") continue; const file = await fetchTo(mid, join(dir, `${mid}.mp4`)); const i = await probeLocal(file); facts[mid] = { path: file, w: i.w, h: i.h, fps: i.fps, has_audio: await hasAudio(file) }; }
       src = join(dir, "window.mp4");
       const plan = compositionArgs({ ...w, media: comp.media }, facts, src, { level: -16 });
       await run(plan.args);
       from = 0;
     } else {
-      src = join(dir, "src.mp4"); await fetchTo(item!.media, src); from = item!.in;
+      src = await fetchTo(item!.media, join(dir, "src.mp4")); from = item!.in;
     }
     const info = await probeLocal(src);
     // the range at its own rate (24-30 fps), the sound kept, at most 1280 on the long side

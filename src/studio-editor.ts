@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { ffmpeg, probeLocal } from "./studio-clips.js";
 import { cutGate } from "./studio-capacity.js";
+import { noLinks, storedVideo } from "./storage-file.js";
 import { recordEvent } from "./studio-events.js";
 import { isStudioAdmin } from "./studio-admin-auth.js";
 import { renderArgs } from "./edit-render.js";
@@ -123,7 +124,7 @@ export function registerEditor(app: Express, sbFn: () => SupabaseClient, deps: E
   };
   const fail = (res: Response, err: any) => {
     if (err instanceof EditorError) return res.status(err.status).json({ error: err.code, detail: err.message });
-    console.error("[editor]", err); return res.status(500).json({ error: "editor_failed", detail: String(err?.message ?? err).slice(0, 200) });
+    console.error("[editor]", noLinks(err?.stack ?? err)); return res.status(500).json({ error: "editor_failed", detail: noLinks(err?.message ?? err).slice(0, 200) });
   };
   const view = async (sb: SupabaseClient, p: any) => {
     let preview_url: string | null = null;
@@ -234,10 +235,7 @@ export function registerEditor(app: Express, sbFn: () => SupabaseClient, deps: E
       const key = (r.data as any)?.source_key;
       if (!key) throw new EditorError("no_source", "The recording for this clip was not kept", 409);
       dir = await mkdtemp(join(tmpdir(), "edit-ds-"));
-      const file = join(dir, "s.mp4");
-      const dl = await sb.storage.from(bucketOf((r.data as any)?.doc)).download(key);
-      if (dl.error || !dl.data) throw new EditorError("no_source", "The kept recording could not be read", 409);
-      await writeFile(file, Buffer.from(await dl.data.arrayBuffer()));
+      const file = await storedVideo(sb, bucketOf((r.data as any)?.doc), key, join(dir, "s.mp4")).catch(() => { throw new EditorError("no_source", "The kept recording could not be read", 409); });
       const info = await probeLocal(file);
       const log = await (deps.run ?? ((args: string[]) => ffmpeg(args, { timeoutMs: 60_000 })))(deadSpaceArgs(file));
       res.json({ box: deadSpaceBox(String(log ?? ""), info) });
@@ -285,10 +283,8 @@ export async function renderProject(sb: SupabaseClient, id: string, deps: Editor
         recordEvent({ user_id: p.user_id, kind: "feature", name: "editor_render", props: { project_id: id, job_id: p.job_id, tool: "splitscreen", rev: p.rev, seconds, ms: Date.now() - t0 } });
         return true;
       }
-      const src = join(dir, "source.mp4"), out = join(dir, "out.mp4"), still = join(dir, "poster.jpg");
-      const dl = await sb.storage.from(bucketOf(p.doc)).download(p.source_key);
-      if (dl.error || !dl.data) throw new EditorError("no_source", "The kept recording could not be read");
-      await writeFile(src, Buffer.from(await dl.data.arrayBuffer()));
+      const out = join(dir, "out.mp4"), still = join(dir, "poster.jpg");
+      const src = await storedVideo(sb, bucketOf(p.doc), p.source_key, join(dir, "source.mp4")).catch(() => { throw new EditorError("no_source", "The kept recording could not be read"); });
       const info = await probeLocal(src);
       const doc: EditDoc = p.doc, ai: EditDoc = p.ai_doc;
       // captions: the clip's words, moved to the edited clip's time, laid out for the frame the layout makes
@@ -352,8 +348,8 @@ export async function renderProject(sb: SupabaseClient, id: string, deps: Editor
       return true;
     });
   } catch (e: any) {
-    log(`[editor] render of ${id} failed: ${String(e?.message ?? e).slice(0, 200)}`);
-    await sb.from("studio_projects").update({ render_state: "failed", render_error: String(e?.message ?? e).slice(0, 200) }).eq("id", id);
+    log(`[editor] render of ${id} failed: ${noLinks(e?.message ?? e).slice(0, 200)}`);
+    await sb.from("studio_projects").update({ render_state: "failed", render_error: noLinks(e?.message ?? e).slice(0, 200) }).eq("id", id);
     return false;
   } finally {
     running.delete(id);
@@ -381,10 +377,8 @@ export async function makePreview(sb: SupabaseClient, id: string, deps: EditorDe
     if (!p?.source_key || p.preview_state === "ready" || p.preview_state === "making") return false;
     await sb.from("studio_projects").update({ preview_state: "making" }).eq("id", id);
     dir = await mkdtemp(join(tmpdir(), "edit-pv-"));
-    const src = join(dir, "s.mp4"), out = join(dir, "p.mp4");
-    const dl = await sb.storage.from(bucketOf(p.doc)).download(p.source_key);
-    if (dl.error || !dl.data) throw new Error("kept recording unreadable");
-    await writeFile(src, Buffer.from(await dl.data.arrayBuffer()));
+    const out = join(dir, "p.mp4");
+    const src = await storedVideo(sb, bucketOf(p.doc), p.source_key, join(dir, "s.mp4")).catch(() => { throw new Error("kept recording unreadable"); });
     await cutGate(deps.env ?? process.env).run(() => run(["-v", "error", "-nostdin", "-y", "-threads", "2", "-i", src, "-vf", "scale='min(1280,iw)':-2,fps=30", "-c:v", "libx264", "-preset", "veryfast",
       "-crf", "23", "-g", "30", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-movflags", "+faststart", out]));
     // beside the project, never beside its source (a Captions project reads a library video in place)
@@ -394,7 +388,7 @@ export async function makePreview(sb: SupabaseClient, id: string, deps: EditorDe
     await sb.from("studio_projects").update({ preview_key: key, preview_state: "ready" }).eq("id", id);
     return true;
   } catch (e: any) {
-    (deps.log ?? console.log)(`[editor] preview of ${id} failed: ${String(e?.message ?? e).slice(0, 160)}`);
+    (deps.log ?? console.log)(`[editor] preview of ${id} failed: ${noLinks(e?.message ?? e).slice(0, 160)}`);
     await sb.from("studio_projects").update({ preview_state: "failed" }).eq("id", id);
     return false;
   } finally {
