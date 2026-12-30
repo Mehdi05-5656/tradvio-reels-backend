@@ -189,7 +189,8 @@ export async function exportProject(sb: SupabaseClient, id: string, deps: Export
       // a library video opened here: the words the Captions tool heard in it, if it has been heard
       if (!clipItem && p.asset_id) {
         const wd = await (await import("./studio-caption-video.js")).readWords(sb, p.user_id, p.asset_id).catch(() => null);
-        if (wd) tw = wordsOnTimeline(comp, "m1", clipWordsInRecording(wd.words as any, 0, wd.keys ?? []));
+        // (a shot filmed again says its own new line, so it is asked for also when nobody has listened to the film)
+        tw = wordsOnTimeline(comp, "m1", wd ? clipWordsInRecording(wd.words as any, 0, wd.keys ?? []) : []);
       }
       const frame = { w: comp.canvas.w, h: comp.canvas.h };
       const cv = await import("./studio-caption-video.js");

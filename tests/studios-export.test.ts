@@ -4,7 +4,8 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { applyAll, fromUpload, type CompositionDoc } from "../src/composition.js";
+import { applyAll, fromUpload, takeMedia, type CompositionDoc } from "../src/composition.js";
+import { wordsKey } from "../src/studio-caption-video.js";
 import { assColor, clipWordsInRecording, exportProject, speechFrom, textAss, wordsOnTimeline, wrapText } from "../src/studios-export.js";
 
 const ff = (args: string[]) => spawnSync("ffmpeg", args, { encoding: "utf8" });
@@ -90,6 +91,22 @@ test("Export renders the composition and saves a NEW library video beside the or
     assert.ok(files[`studio-outputs/${u}/assets/${id}.jpg`]);
     // the original upload is untouched
     assert.equal(files[`studio-uploads/${u}/a.mp4`].length, (await readFile(src)).length);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("a shot filmed again keeps its captions in the export, also when the film was never listened to; an unheard film has none", async () => {
+  const u = "11111111-1111-4111-8111-111111111111", dir = await mkdtemp(join(tmpdir(), "studios-cap-"));
+  try {
+    const src = join(dir, "a.mp4"); assert.equal(ff(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=24:d=6", "-f", "lavfi", "-i", "sine=frequency=300:duration=6", "-shortest", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", src]).status, 0); const file = await readFile(src);
+    const captions = async (again: boolean, heard: boolean) => {
+      const comp: any = applyAll(fromUpload({ key: `${u}/a.mp4`, bucket: "studio-uploads", seconds: 6, width: 320, height: 180, fps: 24, has_audio: true }), [{ op: "captions", on: true, style: { id: "bold" } }]); const it = comp.tracks.find((x: any) => x.kind === "video").items[0];
+      if (again) { it.gen = { take: "t1", versions: [{ id: "t1", op: "refilm", params: { from: 0, to: 6, cuts: [{ from: 1, to: 4, line: { by: "x", text: "Not again" } }] }, range: { in: 0, out: 6 }, quality: "final", job_id: "j", key: `${u}/t.mp4`, state: "done" }] }; comp.media[takeMedia("t1")] = { key: `${u}/t.mp4`, bucket: "studio-outputs", seconds: 6, width: 320, height: 180, fps: 24, has_audio: true, sound: true }; }
+      const files: Record<string, Buffer> = { [`studio-uploads/${u}/a.mp4`]: file, [`studio-outputs/${u}/t.mp4`]: file }; if (heard) files[`studio-outputs/${wordsKey(u, "as1")}`] = Buffer.from(JSON.stringify({ v: 1, at: "", words: [["Old", 1, 2, null], ["words", 2, 3, null]], keys: [] }));
+      const project: any = { id: "p3", user_id: u, asset_id: "as1", doc: null, ai_doc: null, source_key: null, composition: comp, composition_rev: 1, export_state: "queued" }; let ass = "none", asked = false;
+      await exportProject(fakeDb(project, files).sb, "p3", { log: () => {}, run: async (args) => { asked = true; const f = /([^='",;:]*captions\.ass)/.exec(args.join(" ")); if (f) ass = await readFile(f[1], "utf8"); throw new Error("seen enough"); } }); assert.ok(asked, `never came to the render: ${project.export_error}`); return ass === "none" ? ass : ass.split("\n").filter((l) => l.startsWith("Dialogue:")).map((l) => l.replace(/\{[^}]*\}/g, "")).join(" ").toLowerCase();
+    };
+    const [again, both, plain, silent] = [await captions(true, false), await captions(true, true), await captions(false, true), await captions(false, false)];
+    assert.match(again, /\bnot\b/, "the new line, though nobody listened to the film"); assert.match(both, /\bnot\b/); assert.doesNotMatch(both, /\bold\b/); assert.match(plain, /\bold\b/); assert.equal(silent, "none");
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
