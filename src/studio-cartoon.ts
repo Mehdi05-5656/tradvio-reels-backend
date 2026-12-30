@@ -591,7 +591,7 @@ async function writeBibleRow(sb: SupabaseClient, show: Show, bible: ShowBible): 
 export async function setBible(sb: SupabaseClient, show: Show, raw: any): Promise<Show> {
   if (!bibleColumn) throw new ShortsError("bible_off", "About this show cannot be changed just yet. Try again in a moment.", 503, true);
   const had = show.bible ?? null;
-  if (!had) throw new ShortsError("bible_none", "This show's bible is not written yet. Open the show again in a moment.", 409, true);
+  if (!had) throw new ShortsError("bible_none", "This show's rulebook is not written yet. Open the show again in a moment.", 409, true);
   const top = raw?.show && typeof raw.show === "object" ? bibleShow({ ...had, ...raw.show }, had) : bibleShow(had, had);
   const characters = had.characters.filter((b) => show.cast.some((c) => c.id === b.id)).map((b) => {
     const x = (Array.isArray(raw?.characters) ? raw.characters : []).find((y: any) => y?.id === b.id);
