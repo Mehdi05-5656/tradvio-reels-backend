@@ -91,7 +91,7 @@ export function registerMobile(app: Express, d: Deps): void {
       // log and any unused connect codes (the privacy policy, section 2C, promises this)
       for (const t of ["studio_text_links", "studio_text_chats", "studio_text_events", "studio_text_codes"]) await sb.from(t).delete().eq("user_id", u).then(() => undefined, () => undefined);
       let files = 0;
-      for (const bucket of ["studio-outputs", "studio-uploads"]) files += await removeFiles(sb, bucket, u, d.log).catch(() => 0);
+      for (const bucket of ["studio-outputs", "studio-uploads", "studio-show-files"]) files += await removeFiles(sb, bucket, u, d.log).catch(() => 0);
       const del = await sb.auth.admin.deleteUser(u);
       if (del.error) {
         // agency and managed records keep a login on purpose; those people are helped by hand

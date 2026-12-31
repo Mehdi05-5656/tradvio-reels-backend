@@ -70,7 +70,42 @@ export function applySave(current: CompositionDoc, ops: Op[], limits = editorLim
   return next;
 }
 
-const COLS = "id,user_id,asset_id,job_id,tool,auto_edit,source_key,preview_state,doc,ai_doc,composition,composition_rev,preview_key,updated_at,export_state,export_error,exported_at,exported_rev,export_asset_id,export_day,export_count";
+/** The most shots priced in one request: a guard on the size of the answer, far above a real range. */
+export const MAX_QUOTE_PARTS = 2000;
+/** The price of one range: `b` says which edit, `r` which seconds. The person sees credits and time, never the engine
+ *  or our cost. */
+export function quotePart(b: any, r: any) {
+  const from = Number(r?.from), to = Number(r?.to);
+  if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) throw new StudiosError("bad_range", "Pick a part of the video first");
+  const q = quoteGen(String(b.op) as GenOp, to - from, PLANS, { res: (b.res === "1080p" || b.res === "720p" || b.res === "480p" ? b.res : undefined) as Res | undefined, speed: (b.speed === "fast" ? "fast" : "standard") as Speed, pad: b.pad === true, refs: b.refs === true });
+  return { credits: q.credits, seconds: q.seconds, res: q.res, minutes: q.minutes, billed_note: q.billed_note };
+}
+/** The price of each shot, in order; one that can't run refuses the whole, as it would refuse at Generate. */
+export function quoteParts(b: any) {
+  if (!Array.isArray(b.parts) || !b.parts.length) throw new StudiosError("bad_range", "Pick a part of the video first");
+  if (b.parts.length > MAX_QUOTE_PARTS) throw new StudiosError("too_many_parts", "That range has too many shots to price at once. Pick a shorter one.");
+  return b.parts.map((r: any) => quotePart(b, r));
+}
+
+export const COLS = "id,user_id,asset_id,job_id,tool,auto_edit,source_key,preview_state,doc,ai_doc,composition,composition_rev,preview_key,updated_at,export_state,export_error,exported_at,exported_rev,export_asset_id,export_day,export_count";
+
+/** A project as the editor's page gets it. */
+export async function projectView(sb: SupabaseClient, p: any, o: { env: Record<string, string | undefined>; log: (l: string) => void }) {
+  let preview_url: string | null = null;
+  // a library video opened here for the first time: its light copy for the browser, made once (the editor's)
+  if (p.source_key && !p.preview_key && (p.preview_state ?? "none") === "none") void import("./studio-editor.js").then((ed) => ed.makePreview(sb, p.id, o)).catch(() => undefined);
+  if (p.preview_key) { const s = await sb.storage.from("studio-outputs").createSignedUrl(p.preview_key, 3600); preview_url = s.data?.signedUrl ?? null; }
+  // every file the project uses, as a link the browser can play (the main recording through its light preview copy)
+  const comp = compositionOf(p), media_urls: Record<string, string> = {};
+  for (const [mid, m] of Object.entries(comp.media)) {
+    if (mid === "m1" && preview_url) { media_urls[mid] = preview_url; continue; }
+    if (!m.key) continue;
+    const s = await sb.storage.from(m.bucket === "studio-uploads" ? "studio-uploads" : "studio-outputs").createSignedUrl(m.key, 3600);
+    if (s.data?.signedUrl) media_urls[mid] = s.data.signedUrl;
+  }
+  const exp = { state: p.export_state ?? "idle", error: p.export_error ?? null, at: p.exported_at ?? null, rev: p.exported_rev ?? null, asset_id: p.export_asset_id ?? null };
+  return { id: p.id, asset_id: p.asset_id, tool: p.tool, title: String(p.doc?.meta?.title ?? "").slice(0, 200) || null, rev: p.composition_rev, composition: comp, preview_url, preview_state: p.preview_state ?? null, media_urls, export: exp, updated_at: p.updated_at };
+}
 
 export function registerStudios(app: Express, sbFn: () => SupabaseClient, deps: { env?: Record<string, string | undefined>; log?: (l: string) => void } = {}) {
   const env = deps.env ?? process.env;
@@ -110,22 +145,7 @@ export function registerStudios(app: Express, sbFn: () => SupabaseClient, deps: 
     const up = await sb.from("studio_projects").update({ composition: next }).eq("id", p.id).eq("composition_rev", p.composition_rev).select(COLS).maybeSingle();
     return up.data ?? p;
   };
-  const view = async (sb: SupabaseClient, p: any) => {
-    let preview_url: string | null = null;
-    // a library video opened here for the first time: its light copy for the browser, made once (the editor's)
-    if (p.source_key && !p.preview_key && (p.preview_state ?? "none") === "none") void import("./studio-editor.js").then((ed) => ed.makePreview(sb, p.id, { env, log })).catch(() => undefined);
-    if (p.preview_key) { const s = await sb.storage.from("studio-outputs").createSignedUrl(p.preview_key, 3600); preview_url = s.data?.signedUrl ?? null; }
-    // every file the project uses, as a link the browser can play (the main recording through its light preview copy)
-    const comp = compositionOf(p), media_urls: Record<string, string> = {};
-    for (const [mid, m] of Object.entries(comp.media)) {
-      if (mid === "m1" && preview_url) { media_urls[mid] = preview_url; continue; }
-      if (!m.key) continue;
-      const s = await sb.storage.from(m.bucket === "studio-uploads" ? "studio-uploads" : "studio-outputs").createSignedUrl(m.key, 3600);
-      if (s.data?.signedUrl) media_urls[mid] = s.data.signedUrl;
-    }
-    const exp = { state: p.export_state ?? "idle", error: p.export_error ?? null, at: p.exported_at ?? null, rev: p.exported_rev ?? null, asset_id: p.export_asset_id ?? null };
-    return { id: p.id, asset_id: p.asset_id, tool: p.tool, title: String(p.doc?.meta?.title ?? "").slice(0, 200) || null, rev: p.composition_rev, composition: comp, preview_url, preview_state: p.preview_state ?? null, media_urls, export: exp, updated_at: p.updated_at };
-  };
+  const view = (sb: SupabaseClient, p: any) => projectView(sb, p, { env, log });
 
   // a library video's project (made the first time it is opened here): the page opens #studio/editing?asset=<id>
   app.post("/api/studio/studios/open", async (req, res) => {
@@ -244,17 +264,15 @@ export function registerStudios(app: Express, sbFn: () => SupabaseClient, deps: 
     } catch (e) { fail(res, e); }
   });
 
-  // the price on a paid edit's button, before anything runs
+  // the price on a paid edit's button, before anything runs. An edit that runs one per shot sends all its shots in one
+  // request (`parts`) and gets a price for each: a request per shot, again at every step of a drag, was ~1,800 prices
+  // in two minutes from one tab (Dec 28 2026)
   app.post("/api/studio/studios/:id/quote", async (req, res) => {
     const u = await gate(req, res); if (!u) return;
     try {
       const sb = sbFn(), b = req.body ?? {};
       await load(sb, u, req.params.id);
-      const from = Number(b.from), to = Number(b.to);
-      if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) throw new StudiosError("bad_range", "Pick a part of the video first");
-      const q = quoteGen(String(b.op) as GenOp, to - from, PLANS, { res: (b.res === "1080p" || b.res === "720p" || b.res === "480p" ? b.res : undefined) as Res | undefined, speed: (b.speed === "fast" ? "fast" : "standard") as Speed, pad: b.pad === true, refs: b.refs === true });
-      // the person sees credits and time, never the engine or our cost
-      res.json({ credits: q.credits, seconds: q.seconds, res: q.res, minutes: q.minutes, billed_note: q.billed_note });
+      res.json(b.parts === undefined ? quotePart(b, b) : { parts: quoteParts(b) });
     } catch (e) { fail(res, e); }
   });
 

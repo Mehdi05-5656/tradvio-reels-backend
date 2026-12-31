@@ -3,6 +3,7 @@
 // original sound back (the full model returns silent video), stores the result in studio-outputs and
 // charges the exact seconds. Runs inside the web service as a timer loop, like the intake loop: Higgsfield
 // does the heavy work, we only wait. Nothing here is reachable from HTTP.
+import { storageToFile } from "./storage-file.js";
 import { piecePresence, presenceOn, selection, shotsOf, verifyShots, type PresenceDeps } from "./studio-presence.js";
 import { scrubText } from "./scrub-text.js";
 import { recordCost, withCostRun } from "./studio-costs.js";
@@ -240,10 +241,8 @@ export async function detectCuts(sb: SupabaseClient, userId: string, assetId: st
   if (Number(a.data.bytes) > 536_870_912 || Number(a.data.probe?.duration) > 600 || a.data.probe?.long_source) return null;
   const dir = await mkdtemp(join(tmpdir(), "studio-cuts-"));
   try {
-    const src = await sb.storage.from("studio-uploads").download(a.data.object_key);
-    if (src.error || !src.data) return null;
     const file = join(dir, "v.mp4");
-    await writeFile(file, Buffer.from(await src.data.arrayBuffer()));
+    await storageToFile(sb, "studio-uploads", a.data.object_key, file);
     const within = Math.min(LIGHT_WINDOW_MAX, Number(a.data.probe?.duration) || LIGHT_WINDOW_MAX);
     const cuts = await (deps.sceneCuts ?? sceneCuts)(file, within);
     const fresh = await sb.from("studio_assets").select("probe").eq("id", assetId).eq("user_id", userId).maybeSingle();

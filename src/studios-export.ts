@@ -3,13 +3,15 @@
 // renderer as the Captions tool), the clip's words are moved onto the timeline (for the captions and so music ducks
 // under speech), studios-render.ts builds the ffmpeg command, and the result is saved as a NEW library video beside the
 // original (an export never overwrites what it was made from). Free, with a daily cap; behind the Editing Studios gate.
+import { noLinks, storedVideo } from "./storage-file.js";
+import { keptMarked, markAss } from "./clip-mark.js";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { mainTrack, resolveTakes, takeMedia, type CompositionDoc, type TextItem, type VideoItem } from "./composition.js";
+import { mainTrack, refilmWords, resolveTakes, takeMedia, type CompositionDoc, type TextItem, type VideoItem } from "./composition.js";
 import { compositionArgs, type MediaFacts } from "./studios-render.js";
 import { cutsOnTimeline, projectShots } from "./studios-shots.js";
 import { FONTS, type FontInfo } from "./caption-engine.js";
@@ -79,7 +81,7 @@ export function wordsOnTimeline(doc: CompositionDoc, media: string, words: TWord
   const out: TWord[] = [];
   for (const it of mainTrack(doc)?.items ?? []) {
     if (it.media !== media) continue;
-    for (const w of words) {
+    for (const w of (it.type === "video" ? refilmWords(it) : null) ?? words) {
       const mid = (w.start + w.end) / 2;
       if (mid < it.in || mid >= it.out) continue;
       const a = Math.max(w.start, it.in), b = Math.min(w.end, it.out);
@@ -169,10 +171,8 @@ export async function exportProject(sb: SupabaseClient, id: string, deps: Export
         const bucket = mid === "m1" && p.source_key ? (p.doc?.source?.bucket === "studio-uploads" ? "studio-uploads" : "studio-outputs") : m?.bucket === "studio-uploads" ? "studio-uploads" : "studio-outputs";
         if (!key) throw new Error(`no file for ${mid}`);
         if (!key.startsWith(`${p.user_id}/`) && !(mid === "m1" && key === p.source_key)) throw new Error(`file for ${mid} is not the person's`);
-        const dl = await sb.storage.from(bucket).download(key);
-        if (dl.error || !dl.data) throw new Error(`could not read the file for ${mid}`);
-        const file = join(dir!, `${mid.replace(/[^a-z0-9_-]/gi, "_")}${/\.(m4a|mp3|wav|aac)$/i.test(key) ? ".m4a" : ".mp4"}`);
-        await writeFile(file, Buffer.from(await dl.data.arrayBuffer()));
+        const target = join(dir!, `${mid.replace(/[^a-z0-9_-]/gi, "_")}${/\.(m4a|mp3|wav|aac)$/i.test(key) ? ".m4a" : ".mp4"}`);
+        const file = await storedVideo(sb, bucket, key, target).catch(() => { throw new Error(`could not read the file for ${mid}`); });
         const info = await probeLocal(file);
         media[mid] = { path: file, w: info.w, h: info.h, fps: info.fps, has_audio: await hasAudio(file) };
       }
@@ -189,7 +189,8 @@ export async function exportProject(sb: SupabaseClient, id: string, deps: Export
       // a library video opened here: the words the Captions tool heard in it, if it has been heard
       if (!clipItem && p.asset_id) {
         const wd = await (await import("./studio-caption-video.js")).readWords(sb, p.user_id, p.asset_id).catch(() => null);
-        if (wd) tw = wordsOnTimeline(comp, "m1", clipWordsInRecording(wd.words as any, 0, wd.keys ?? []));
+        // (a shot filmed again says its own new line, so it is asked for also when nobody has listened to the film)
+        tw = wordsOnTimeline(comp, "m1", wd ? clipWordsInRecording(wd.words as any, 0, wd.keys ?? []) : []);
       }
       const frame = { w: comp.canvas.w, h: comp.canvas.h };
       const cv = await import("./studio-caption-video.js");
@@ -205,6 +206,8 @@ export async function exportProject(sb: SupabaseClient, id: string, deps: Export
 
       const out = join(dir!, "out.mp4"), still = join(dir!, "poster.jpg");
       // the cuts in the footage (cached when the editor opened it): an AI edit's edge on one switches cleanly
+      // (a clip whose run was cheaper for carrying the Clone8 watermark keeps it: clip-mark.ts)
+      if (keptMarked(p.source_key)) { const f = join(dir!, "mark.ass"); await writeFile(f, markAss(frame, compositionArgs(comp, media, out).seconds)); filters.push(cv.assFilter(f, env)); }
       const cuts = cutsOnTimeline(comp, await projectShots(sb, p, comp, { cachedOnly: true }).catch(() => ({})));
       const plan = compositionArgs(comp, media, out, { speech: speechFrom(tw), assFilter: filters.length ? filters.join(",") : null, cuts });
       await run(plan.args, exportTimeoutMs(plan.seconds));
@@ -235,8 +238,8 @@ export async function exportProject(sb: SupabaseClient, id: string, deps: Export
       return assetId;
     });
   } catch (e: any) {
-    log(`[studios] export of ${id} failed: ${String(e?.message ?? e).slice(0, 200)}`);
-    await sb.from("studio_projects").update({ export_state: "failed", export_error: String(e?.message ?? e).slice(0, 200) }).eq("id", id);
+    log(`[studios] export of ${id} failed: ${noLinks(e?.message ?? e).slice(0, 200)}`);
+    await sb.from("studio_projects").update({ export_state: "failed", export_error: noLinks(e?.message ?? e).slice(0, 200) }).eq("id", id);
     return null;
   } finally {
     running.delete(id);

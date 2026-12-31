@@ -140,17 +140,21 @@ export function gainsOf(v: AttrSource): Gain[] {
   }
   return out;
 }
-/** How strongly a video's gains pull at each instant (per hour, instants oldest first). */
-function pullAt(gains: Gain[], at: number[], FADE_MS: number): Float64Array {
-  const out = new Float64Array(at.length); let closed = 0, tc = 0, i = 0;
-  for (let k = 0; k < at.length; k++) {
+/** How strongly a video's gains pull at each instant (per hour, instants oldest first), from the first instant after a gain
+ *  began to the one where the last has faded under what counts (outside first..end nothing is above MIN_PULL). */
+function pullAt(gains: Gain[], at: Float64Array, FADE_MS: number): { pull: Float64Array; first: number; end: number } {
+  const out = new Float64Array(at.length); let closed = 0, tc = 0, i = 0, start = Infinity, first = 0, end = at.length;
+  for (const s of gains) if (s.from < start) start = s.from;
+  for (let hi = at.length; first < hi; ) { const mid = (first + hi) >> 1; if (at[mid] > start) hi = mid; else first = mid + 1; }
+  for (let k = first; k < at.length; k++) {
     const t = at[k];
     while (i < gains.length && gains[i].to <= t) { const s = gains[i], len = s.to - s.from; closed = closed * Math.exp(-(s.to - tc) / FADE_MS) + (s.g / len) * FADE_MS * (1 - Math.exp(-len / FADE_MS)); tc = s.to; i++; }
     let x = closed > 0 ? closed * Math.exp(-(t - tc) / FADE_MS) : 0;
     if (i < gains.length && gains[i].from < t) { const s = gains[i]; x += (s.g / (s.to - s.from)) * FADE_MS * (1 - Math.exp(-(t - s.from) / FADE_MS)); }
     out[k] = x / (FADE_MS / HOUR);
+    if (i === gains.length && out[k] < MIN_PULL / 2) { end = k + 1; break; } // from here it only fades
   }
-  return out;
+  return { pull: out, first, end };
 }
 /** The pull added up over a period: what the sign-ups there are measured against. */
 function pullOver(gains: Gain[], from: number, to: number, FADE_MS: number): number {
@@ -234,7 +238,7 @@ export function* attributeSteps(input: Input): Generator<void, Attribution> {
 
   // each person's candidates: the videos pulling when they came (on the platform they named, else on any), once per fade
   type Row = { p: AttrPerson; at: number; /** what they said, and what their link proves (places) */ said: number; sure: number; block: number; by: number; kind: number; country: number; who?: { accounts?: Set<string>; video?: number }; vi: number[] | Int32Array; x: number[] | Float32Array };
-  const at = people.map(came), rows: Array<Row | null> = people.map((p, k) => {
+  const at = Float64Array.from(people, came), rows: Array<Row | null> = people.map((p, k) => {
     const named = namedOf(p, input.accounts, byPost), proof = provenPlace(p), sure = proof ? places.indexOf(proof) : -1;
     // a partner's link: the partner brought them, not one of our videos
     if (!named && p.aff && !input.accounts.some((a) => plain(a.handle) === plain(p.aff!))) { match.set(p.id, { basis: "elsewhere", videos: [], fit: 1, places: [{ place: "partner", share: 1 }], proven: true }); return null; }
@@ -243,16 +247,17 @@ export function* attributeSteps(input: Input): Generator<void, Attribution> {
   for (let i = 0; i < V.length; i++) {
     if (!gains[i].length) continue;
     for (let f = 0; f < F; f++) {
-      const pull = pullAt(gains[i], at, FADES_MS[f]);
-      for (let k = 0; k < rows.length; k++) {
-        const r = rows[k]; if (!r || !(pull[k] > MIN_PULL) || (r.said >= 0 && r.said !== vp[i] && !r.who && pull[k] < MIN_PULL * OTHER_PLATFORM)) continue;
+      const { pull, first, end } = pullAt(gains[i], at, FADES_MS[f]);
+      for (let k = first; k < end; k++) {
+        if (!(pull[k] > MIN_PULL)) continue;
+        const r = rows[k]; if (!r || (r.said >= 0 && r.said !== vp[i] && !r.who && pull[k] < MIN_PULL * OTHER_PLATFORM)) continue;
         if (r.who ? !(r.who.video === i || r.who.accounts?.has(V[i].account_id)) : !V[i].promotes || (r.sure >= 0 && r.sure !== vp[i])) continue;
         (r.vi as number[]).push(i * F + f); (r.x as number[]).push(pull[k]);
       }
     }
     if (i % 20 === 19) yield;
   }
-  for (const r of rows) if (r?.vi.length) { r.vi = Int32Array.from(r.vi); r.x = Float32Array.from(r.x); } // a third of the memory
+  for (const r of rows) if (r) { r.vi = Int32Array.from(r.vi); r.x = Float32Array.from(r.x); } // a third of the memory
   yield;
 
   // learn from the people who told us a place, or the account, in the period the readings cover
@@ -284,24 +289,46 @@ export function* attributeSteps(input: Input): Generator<void, Attribution> {
   yield;
 
   const blockOf = (r: Row) => Math.max(0, Math.min(blocks - 1, r.block));
-  const y: number[] = [], fits = zeros(5), away = zeros(Q);
+  // Dec 28 2026: what a candidate needs is looked up once per round, by its number (video x fade), not once per person: the
+  // same products in the same order, so the same numbers to the last digit (27 s of the page's 120 s were this loop)
+  const N = V.length * F, y = zeros(N), fits = zeros(5), away = zeros(Q), base = zeros(N), aud = zeros(C * A), sayAt = zeros(Q * P);
+  const cv = new Int32Array(N), ca = new Int32Array(N), ct = new Int32Array(N), cp = new Int32Array(N), cf = new Int32Array(N);
+  for (let c = 0; c < N; c++) { const i = Math.floor(c / F); cv[c] = i; ca[c] = va[i]; ct[c] = vt[i]; cp[c] = vp[i]; cf[c] = c % F; }
+  for (let h = 0; h < Q; h++) for (let p = 0; p < P; p++) sayAt[h * P + p] = says[p][h];
+  const learned = () => {
+    for (let c = 0; c < N; c++) base[c] = rate[ca[c]] * own[cv[c]] * speed[cp[c]][cf[c]];
+    for (let a = 0; a < A; a++) for (let c = 0; c < C; c++) aud[c * A + a] = audience[a][c];
+  };
   /** The weight of each candidate (in y), of "no tracked video", and of that by place (in away). */
   const weigh = (r: Row): { rest: number; total: number } => {
     let rest = 0; away.fill(0);
     if (!r.who) { const b = blockOf(r); for (let p = 0; p < Q; p++) { away[p] = r.sure >= 0 && r.sure !== p ? 0 : other[p][b] * (r.said >= 0 ? says[p][r.said] : 1) * (r.by >= 0 ? otherKind[p][b * L + r.by][r.kind] : 1) * (r.country >= 0 ? otherAudience[p][b][r.country] : 1); rest += away[p]; } }
     for (let f = 0; f < 5; f++) fits[f] = r.by >= 0 ? kindOf[f][r.by][r.kind] : 1;
     let total = rest;
-    for (let j = 0; j < r.vi.length; j++) { const i = Math.floor(r.vi[j] / F), a = va[i]; total += y[j] = rate[a] * own[i] * speed[vp[i]][r.vi[j] % F] * r.x[j] * fits[vt[i]] * (r.country >= 0 ? audience[a][r.country] : 1) * (r.said >= 0 && !r.who ? says[vp[i]][r.said] : 1); }
+    const { vi, x } = r, len = vi.length, from = r.country * A, said = r.said >= 0 && !r.who ? r.said * P : -1;
+    for (let j = 0; j < len; j++) {
+      const c = vi[j]; let w = base[c] * x[j] * fits[ct[c]];
+      if (from >= 0) w *= aud[from + ca[c]];
+      if (said >= 0) w *= sayAt[said + cp[c]];
+      y[j] = w; total += w;
+    }
     return { rest, total };
   };
   for (let it = 0; it < ITERATIONS; it++) {
+    learned();
     const got = zeros(A), gotOwn = zeros(V.length), gotSpeed = platforms.map(() => zeros(F)), gotOther = places.map(() => zeros(blocks)), gotKind = KINDS.map(() => WANT_BY.map(() => zeros(K))), gotOtherKind = places.map(() => Array.from({ length: blocks * L }, () => zeros(K)));
     const gotAudience = Array.from({ length: A }, () => zeros(C)), gotOtherAudience = places.map(() => Array.from({ length: blocks }, () => zeros(C)));
     for (let k = 0; k < fit.length; k++) {
       if (k % 3000 === 2999) yield;
       const r = fit[k], { total } = weigh(r); if (!(total > 0)) continue;
       const b = blockOf(r); for (let p = 0; p < Q; p++) { if (!(away[p] > 0)) continue; const s0 = away[p] / total; gotOther[p][b] += s0; if (r.by >= 0) gotOtherKind[p][b * L + r.by][r.kind] += s0; if (r.country >= 0) gotOtherAudience[p][b][r.country] += s0; }
-      for (let j = 0; j < r.vi.length; j++) { const i = Math.floor(r.vi[j] / F), s = y[j] / total; got[va[i]] += s; gotOwn[i] += s; gotSpeed[vp[i]][r.vi[j] % F] += s; if (r.by >= 0) gotKind[vt[i]][r.by][r.kind] += s; if (r.country >= 0) gotAudience[va[i]][r.country] += s; }
+      const { vi, by, kind, country } = r;
+      for (let j = 0; j < vi.length; j++) {
+        const c = vi[j], a = ca[c], s = y[j] / total;
+        got[a] += s; gotOwn[cv[c]] += s; gotSpeed[cp[c]][cf[c]] += s;
+        if (by >= 0) gotKind[ct[c]][by][kind] += s;
+        if (country >= 0) gotAudience[a][country] += s;
+      }
     }
     const seen = zeros(V.length), seenAccount = zeros(A); // what each was given the chance to bring, at the present speeds
     exposure.forEach((e, i) => { if (e) { for (let f = 0; f < F; f++) seen[i] += e[f] * speed[vp[i]][f]; seenAccount[va[i]] += seen[i] * own[i]; } });
@@ -325,6 +352,7 @@ export function* attributeSteps(input: Input): Generator<void, Attribution> {
 
   // everyone's match with what was learned. First the people no moving video reached: they get candidates too, from what our
   // videos gained before they came, however long ago (on the platform their link proves, when we have videos there)
+  learned();
   const total = V.map((_, i) => gains[i].reduce((a, g) => a + g.g, 0));
   const quiet = new Set<Row>();
   for (let k = 0; k < rows.length; k++) {

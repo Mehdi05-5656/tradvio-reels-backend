@@ -1444,6 +1444,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       if (body?.options?.anime_take != null) return (await (await import("./studio-anime-take.js")).quoteAnimeTake(sb, u, body.options.anime_take, PLANS, { admin: !!o.owner, env })) as any; // an Anime Studio take on Kling 4.5: draft, pickup, 1080p or upscale (studio-anime-take.ts)
       if (body?.options?.anime_episode != null) return (await (await import("./studio-anime-order.js")).quoteAnimeEpisode(sb, u, body.options.anime_episode, PLANS, { admin: !!o.owner, env })) as any; // an Anime Studio film, made whole on the Kage Motion worker (studio-anime-order.ts)
       if (body?.options?.anime_paint != null) return (await (await import("./studio-anime-art.js")).quoteAnimePaint(sb, u, body.options.anime_paint, PLANS, { admin: !!o.owner, env })) as any; // an Anime Studio painting: a view, a keyframe or a manga page (studio-anime-art.ts)
+      if (body?.options?.anime_place != null) return (await (await import("./studio-show-place.js")).quoteAnimePlace(sb, u, body.options.anime_place, PLANS, { admin: !!o.owner, env, deps: { log } })) as any; // a place of an Anime Studio show, three settings to pick from (studio-show-place.ts)
       if (body?.options?.brand_film != null) return (await (await import("./studio-adstudio-routes.js")).quoteBrandFilm(sb, u, body.options.brand_film, PLANS, { admin: !!o.owner, env })) as any; // a Brand Studio film, made whole on the Kage Motion worker
       if (body?.options?.shorts != null) return (await (await import("./studio-shorts-run.js")).quoteShorts(sb, u, body.options.shorts, PLANS, { admin: !!o.owner, env, deps: { log } })) as any; // a Short (studio-shorts-run.ts): screened, then priced; admins only until STUDIO_SHORTS_OPEN
       // a product look (studio-product-looks.ts) or a hook (studio-hooks.ts): the same path, the recipe joins at run time
@@ -1505,7 +1506,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
     const asset = await loadAsset(sb, u, body?.asset_id);
     if (String(body?.tool ?? "") === "clips" && !asset && isStreamLink(body?.options?.url)) return quoteStreamClips({ env, log, userId: u }, PLANS, body?.options, { owner: o.owner }); // Live Clips
     if (String(body?.tool ?? "") === "clips") {
-      const q = await quoteClips({ env, log, userId: u }, PLANS, asset, body?.options);
+      const q = await quoteClips({ env, log, userId: u, admin: !!o.owner }, PLANS, asset, body?.options);
       // AI hooks chosen with the run (studio-clip-hook-run.ts): carried on the quote, the run's own price unchanged
       if (body?.options?.hooks != null) await (await import("./studio-clip-hook-run.js")).attachRunHooks(q, body.options.hooks, PLANS, { env, admin: !!o.owner, user: u }).catch(() => undefined);
       // how long it would take if started now, counting the runs already waiting (the page says "ready in about...")

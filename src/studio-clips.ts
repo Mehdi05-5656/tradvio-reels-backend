@@ -17,6 +17,7 @@
 //  - Price: reading the video (by its length) plus a price per clip, reserved for the clips asked for. A run is charged
 //    for the clips it makes; what it does not make goes back. About 2-2.5x OpusClip per video (CLIP_RATES), with
 //    safety nets so a vendor price change can never sell a run at a loss.
+import { CLIP_MARK, clipMarkOpen, clipRunCredits, markAss } from "./clip-mark.js";
 import { claudeBody } from "./claude-body.js";
 import { withCostRun } from "./studio-costs.js";
 import { cutLines, qualityOf } from "./studio-quality.js";
@@ -1089,6 +1090,7 @@ export function buildClipFilter(p: { w: number; h: number; format: ClipFormat; s
 export type CutCtx = { sb: SupabaseClient; deps: ClipsDeps; u: string; dir: string; src: SourceInput; format: ClipFormat; collectionId: string; sourceTitle: string | null; jobId: string; length?: ClipLength;
   /** captions burned in, in this style (the Clips page's "Captions" switch) */ captions?: any | null;
   /** an ffmpeg filter appended after the captions (Live Clips burns the streamer's name in: studio-live-clips.ts attributionFilter) */ overlay?: string | null;
+  /** the Clone8 watermark, for 20 % fewer credits (clip-mark.ts) */ mark?: boolean;
   /** the whole filter graph ([0:v] to [v]) in place of the usual crop or fit (Live Clips' stacked facecam-over-game framing); it may name its own frame size, which the captions are laid out for */ layout?: ((info: { w: number; h: number; fps: number | null }) => string | { graph: string; w: number; h: number } | null) | null;
   /** only these stretches of the clip are kept (seconds from the clip's start, ascending): pauses cut out before the layout, the words re-timed (Live Clips' format step) */ trim?: Array<[number, number]> | null;
   /** 1080x1920 out instead of 720x1280 (Live Clips: the platforms' native size; a portrait IRL source keeps every line) */ tall?: boolean;
@@ -1278,8 +1280,11 @@ export async function cutClip(ctx: CutCtx, m: Moment): Promise<CutResult> {
     const cv = await import("./studio-caption-video.js");
     if (ctx.captions.keywords) keys = await cv.markKeywords(ctx.deps, rel, u).catch(() => []);
     const fr = frame;
-    const assPath = join(dir, `c${m.rank}.ass`);
     ass = cv.captionAss(rel.map((w, i) => ({ ...w, key: keys.includes(i) })), ctx.captions, fr, ctx.deps.env ?? process.env);
+  }
+  if (ctx.mark) ass = markAss(frame, outDur, ass);
+  if (ass) {
+    const cv = await import("./studio-caption-video.js"), assPath = join(dir, `c${m.rank}.ass`);
     if (!far) await writeFile(assPath, ass);
     graph = graph.replace(/\[v\]$/, `,${far ? `ass=${ASS_TOKEN}:fontsdir=${FONTS_TOKEN}` : cv.assFilter(assPath, ctx.deps.env ?? process.env)}[v]`);
   }
@@ -1339,7 +1344,7 @@ const youtubeUrl = (v: unknown): string | null => {
 };
 const LENGTH_WORDS: Record<ClipLength, string> = { short: "short", standard: "30-second", long: "long", minute: "one-minute" };
 /** Prices a run before it starts: reading the video, plus each clip asked for. The run is charged for the clips it makes. */
-export async function quoteClips(deps: ClipsDeps, plans: PlanLike[], asset: { id: string; kind: string; name?: string | null; bytes?: number | null; probe?: any } | null, options: any): Promise<ClipsQuote> {
+export async function quoteClips(deps: ClipsDeps & { /** a Studio admin */ admin?: boolean }, plans: PlanLike[], asset: { id: string; kind: string; name?: string | null; bytes?: number | null; probe?: any } | null, options: any): Promise<ClipsQuote> {
   let env = leanEnv(deps.env ?? process.env, deps.userId);
   const o = options && typeof options === "object" ? options : {};
   const length = lengthOf(o.length), format = formatOf(o.format);
@@ -1391,7 +1396,9 @@ export async function quoteClips(deps: ClipsDeps, plans: PlanLike[], asset: { id
   // captions burned into every clip: the words are already heard, so a small add-on per clip
   const captions = o.captions && typeof o.captions === "object" ? o.captions : null;
   if (captions) price.per_clip += captionsPerClip(env);
-  const credits = youtube_direct ? clipsCharge(price, count) : price.lite;
+  // the Clone8 watermark for 20 % off the run (clip-mark.ts); not when only the moments are chosen: no clip is cut then
+  const offer = youtube_direct && clipMarkOpen(env, deps.admin), marked = offer && o.watermark === true;
+  const full = youtube_direct ? clipsCharge(price, count) : price.lite, credits = clipRunCredits(full, marked);
   const what = LENGTH_WORDS[length];
   const warning = Number.isFinite(asked) && asked > cap
     ? `A ${minutes}-minute video fits at most ${cap} ${what} clips, so we'll aim for ${cap}. You're only charged for the clips we make.`
@@ -1404,7 +1411,7 @@ export async function quoteClips(deps: ClipsDeps, plans: PlanLike[], asset: { id
   if (longRun && language !== "original") throw new ClipsError("clip_language_long", "A dubbed voice track can be used for videos up to 3 hours; over that, clips keep the video's own voice");
   // lean (the sound, then each clip's stretch) runs about twice as fast as the whole download: the estimate needs to know
   const lean = platform === "youtube" && youtube_direct && leanOn(env);
-  return { tool: "clips", credits, options: { platform, url, format, length, count, likely, cap, max_clips: count, seconds: Math.round(seconds), minutes, source, youtube_direct, quality: platform === "youtube" ? qualityOf(o.quality) : "720", ...(lean ? { lean: true } : {}), ...(longRun ? { long: true } : {}), price, warning, language, captions: captions ? (await import("./studio-caption-video.js")).cleanSettings(captions) : null },
+  return { tool: "clips", credits, options: { platform, url, format, length, count, likely, cap, max_clips: count, seconds: Math.round(seconds), minutes, source, youtube_direct, quality: platform === "youtube" ? qualityOf(o.quality) : "720", ...(lean ? { lean: true } : {}), ...(longRun ? { long: true } : {}), ...(offer ? { mark_offer: { ...CLIP_MARK, full } } : {}), ...(marked ? { watermark: true } : {}), price, warning, language, captions: captions ? (await import("./studio-caption-video.js")).cleanSettings(captions) : null },
     summary: `${minutes} min · up to ${count} ${count === 1 ? "clip" : "clips"}` };
 }
 /** The re-run that cuts moments already chosen, from an uploaded copy of the same video: each clip, no reading. */
@@ -1902,7 +1909,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     await renew(sb, job, { collection_id: collectionId, stage: "cutting", done: made.length, total: p.moments.length, message: `Cutting clip ${Math.min(made.length + 1, p.moments.length)} of ${p.moments.length}`, made, clip_s_total: sLeft, clip_s_left: sLeft, stage_at: new Date().toISOString() }); // a fresh clock for this attempt's cutting
     // C. Cut: each clip through the server's cutter (cutGate), which several runs share clip by clip, first come first
     //    served. Two renders at once on one CPU are no faster, and ran it out of memory (Oct 31 2026).
-    const ctx: CutCtx = { sb, deps, u, dir, src, format, collectionId, sourceTitle: p.title, jobId: job.id, length, ...(hd ? { tall: true } : {}), captions: o.captions ? (await import("./studio-caption-video.js")).cleanSettings(o.captions) : null };
+    const ctx: CutCtx = { sb, deps, u, dir, src, format, collectionId, sourceTitle: p.title, jobId: job.id, length, ...(hd ? { tall: true } : {}), ...(o.watermark === true ? { mark: true } : {}), captions: o.captions ? (await import("./studio-caption-video.js")).cleanSettings(o.captions) : null };
     let full: ClipsError | null = null;
     const cutOne = async (m: Moment, from: SourceInput) => {
       for (let attempt = 0; ; attempt++) {
@@ -2154,7 +2161,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     // (the stretches are priced in each clip, so the reading settles on the sound, plus the whole video if a fallback
     //  fetched it: never more than was reserved, so a fallback costs us, not the person)
     const settled = youtube && (ytFile || lean) && plans.length ? { ...price, analysis: settledAnalysis(plans, price, { seconds: p.seconds, length, env, videoBytes: lean ? leanStat.sound_bytes + wholeBytes : wholeBytes }) } : price;
-    const charged = Math.min(job.credits_reserved, clipsCharge(settled, made.length, { analysis: !o.plan_from }));
+    const charged = Math.min(job.credits_reserved, clipRunCredits(clipsCharge(settled, made.length, { analysis: !o.plan_from }), o.watermark));
     const asked = Number(o.count ?? o.max_clips) || p.moments.length;
     const word = (n: number) => `${n} ${n === 1 ? "clip" : "clips"}`;
     const note = full ? `${made.length} of ${p.moments.length} clips made: ${(full as ClipsError).message}. You were charged for the ${word(made.length)} made; the rest went back.`
@@ -2216,7 +2223,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     if (last) await setCollection({ status: made.length ? "ready" : "failed", note: made.length ? `${made.length} clips made before it stopped: ${said.slice(0, 160)}. You were charged for those; the rest went back.` : `${said.slice(0, 240)}.` });
     // Some clips already in the library on a final failure: charge for those, refund the rest; otherwise fail (refund all).
     if (last && made.length) {
-      const charged = Math.min(job.credits_reserved, clipsCharge(priceOf(o, plans, env, plan?.seconds ?? Number(o.seconds) ?? 0), made.length, { analysis: !o.plan_from }));
+      const charged = Math.min(job.credits_reserved, clipRunCredits(clipsCharge(priceOf(o, plans, env, plan?.seconds ?? Number(o.seconds) ?? 0), made.length, { analysis: !o.plan_from }), o.watermark));
       await renew(sb, job, { stage: "done", outcome: "partial", made_count: made.length, charged }).catch(() => undefined);
       const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: [], p_credits_charged: charged });
       if (done.error) log(`[clips] could not settle ${job.id}: ${done.error.message}`);

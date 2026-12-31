@@ -2,6 +2,9 @@
 // by Claude, which answers in a fixed JSON shape: the caption, a few hashtags and, when YouTube is in the mix, a title.
 // Used by the Publish page and the chat's publish card; the person can always write their own instead.
 // Raw HTTP to the Messages API like the assistant (studio-assistant.ts), so tests can swap fetch.
+import { createWriteStream } from "node:fs";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { claudeBody } from "./claude-body.js";
 import { recordScribe } from "./studio-stt.js";
 import { logClaudeCost } from "./studio-pricing.js";
@@ -327,9 +330,10 @@ export async function draftCaption(sb: SupabaseClient, u: string, req: DraftRequ
       const dl = await f(s.data.signedUrl, { signal: AbortSignal.timeout(60_000) }).catch(() => null);
       if (!dl?.ok) throw new SocialError("video_unavailable", "That video could not be read", 502);
       if (Number(dl.headers.get("content-length") ?? 0) > 500_000_000) throw new SocialError("video_too_large", "That video is too large to write a caption from", 413);
-      const buf = Buffer.from(await dl.arrayBuffer());
-      if (buf.length > 500_000_000) throw new SocialError("video_too_large", "That video is too large to write a caption from", 413);
-      await writeFile(file, buf);
+      let seen = 0; const big = () => new SocialError("video_too_large", "That video is too large to write a caption from", 413);
+      if (!dl.body) throw new SocialError("video_unavailable", "That video could not be read", 502);
+      const body = Readable.fromWeb(dl.body as any).on("data", (b: Buffer) => { seen += b.length; if (seen > 500_000_000) body.destroy(big()); });
+      await pipeline(body, createWriteStream(file)); // to disk as it comes, never whole in memory
       [frames, speech] = await Promise.all([(deps.frames ?? videoFrames)(file), (deps.speech ?? speechOf(env, f))(file)]);
       if (!frames.length) throw new SocialError("video_unreadable", "No frames could be read from that video", 422);
     }

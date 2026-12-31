@@ -25,7 +25,7 @@ import { ShortsError, askModel, type ShortsDeps } from "./studio-shorts.js";
 
 type Env = Record<string, string | undefined>;
 const words = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
-const gateOpen = (env: Env, admin: boolean) => { if (!animeEnabled(env) || (!animeOpen(env) && !admin)) throw new ShortsError("anime_unknown", "Anime Studio is not open yet", 404); };
+export const gateOpen = (env: Env, admin: boolean) => { if (!animeEnabled(env) || (!animeOpen(env) && !admin)) throw new ShortsError("anime_unknown", "Anime Studio is not open yet", 404); };
 export const placeOf = (show: Show, id: unknown): AnimePlace => {
   const p = seriesOf(show)?.places.find((x) => x.id === String(id ?? ""));
   if (!p) throw new ShortsError("place_unknown", "That place is not in this show", 404);

@@ -591,7 +591,7 @@ async function writeBibleRow(sb: SupabaseClient, show: Show, bible: ShowBible): 
 export async function setBible(sb: SupabaseClient, show: Show, raw: any): Promise<Show> {
   if (!bibleColumn) throw new ShortsError("bible_off", "About this show cannot be changed just yet. Try again in a moment.", 503, true);
   const had = show.bible ?? null;
-  if (!had) throw new ShortsError("bible_none", "This show's bible is not written yet. Open the show again in a moment.", 409, true);
+  if (!had) throw new ShortsError("bible_none", "This show's rulebook is not written yet. Open the show again in a moment.", 409, true);
   const top = raw?.show && typeof raw.show === "object" ? bibleShow({ ...had, ...raw.show }, had) : bibleShow(had, had);
   const characters = had.characters.filter((b) => show.cast.some((c) => c.id === b.id)).map((b) => {
     const x = (Array.isArray(raw?.characters) ? raw.characters : []).find((y: any) => y?.id === b.id);
@@ -744,11 +744,13 @@ export async function runCastJob(sb: SupabaseClient, deps: CastDeps, job: any, h
       q = filmDraw ? await falSubmit(fx, env, styled.COPY_DRAW_ENDPOINT, { prompt, image_urls: frames, aspect_ratio: "3:4", num_images: 1 }) : await falSubmit(fx, env, CAST_STYLE_EDIT_ENDPOINT, { ...characterBody(prompt), image_urls: frames });
       await h.renew({ request: q }); }
     if (!q && !fanSheet) {
+      // (a show whose maker wrote down how it is drawn: their rules, in the anime production room's bible)
+      const theirs = typeof c.own_look === "string" && c.own_look ? ` The show's own rules for how it is drawn come first wherever they fit one character on a plain background: ${c.own_look.slice(0, 700)} They say how a thing is drawn when it is there: nothing they name (weather, light, a thing) is added because of them.` : "";
       const sheet = typeof c.style_sheet === "string" && c.style_sheet ? `${c.style_sheet.slice(0, 400)}, plain light grey background. One character, full body, front view, standing: ${String(c.describe)}. An original character. No text, no labels, no logos.` : null;
       let refUrl: string | null = null;
       if (sheet && typeof c.style_ref_key === "string" && c.style_ref_key) { const s = await sb.storage.from("studio-uploads").createSignedUrl(c.style_ref_key, 3600); refUrl = s.data?.signedUrl ?? null; }
-      q = refUrl ? await falSubmit(fx, env, CAST_STYLE_EDIT_ENDPOINT, { ...characterBody(`Draw a new original character in exactly the drawing style of this image: only its style (line, colour, shading), never its people, place or story. ${sheet}`), image_urls: [refUrl] })
-        : await falSubmit(fx, env, CHARACTER_ENDPOINT, characterBody(sheet ?? characterPrompt(f, c.describe)));
+      q = refUrl ? await falSubmit(fx, env, CAST_STYLE_EDIT_ENDPOINT, { ...characterBody(`Draw a new original character in exactly the drawing style of this image: only its style (line, colour, shading), never its people, place or story. ${sheet}${theirs}`), image_urls: [refUrl] })
+        : await falSubmit(fx, env, CHARACTER_ENDPOINT, characterBody((sheet ?? characterPrompt(f, c.describe)) + theirs));
       await h.renew({ request: q }); }
     let picture: Buffer; let copyAgain = false;
     if (fanSheet) picture = fanSheet;
@@ -883,17 +885,18 @@ export function placed<T extends { tracks: any[] }>(comp: T, itemId: string, ind
 }
 
 /** A scene's film in the library (brought over once: its id is written on the job's output). */
-async function bring(sb: SupabaseClient, u: string, showName: string, job: any, d: RoomDeps): Promise<string | null> {
+async function bring(sb: SupabaseClient, u: string, showName: string, job: any, d: RoomDeps, title?: string): Promise<string | null> {
   const out = ((job?.outputs ?? []) as any[]).find((o) => o?.kind === "video" && o?.key);
   if (!out) return null;
   if (out.asset_id && UUID.test(String(out.asset_id))) return String(out.asset_id);
   const { promoteOutput } = await import("./studio-assistant.js");
-  const id = await promoteOutput(sb, { env: d.env ?? process.env, log: d.log ?? (() => undefined) } as any, u, { ...job, outputs: [out] }, `${showName} - ${out.title ?? "scene"}`);
+  const id = await promoteOutput(sb, { env: d.env ?? process.env, log: d.log ?? (() => undefined) } as any, u, { ...job, outputs: [out] }, `${showName} - ${title ?? out.title ?? "scene"}`);
   const outs = ((job.outputs ?? []) as any[]).map((o) => (o?.key === out.key ? { ...o, asset_id: id } : o));
   await sb.from("studio_jobs").update({ outputs: outs }).eq("id", job.id).eq("user_id", u);
   job.outputs = outs;
   return id;
 }
+export { bring as bringFilm };
 /** A show's scene that just finished: into the library, with its size written on the file, so the episode's editing
  *  room has nothing to fetch when it is opened. Called by the scene's own job, which knows the film's size. */
 export async function warmScene(sb: SupabaseClient, u: string, show: Pick<SceneShow, "name">, job: any, measured: { width?: number; height?: number; fps?: number | null }, d: RoomDeps = {}): Promise<string | null> {
