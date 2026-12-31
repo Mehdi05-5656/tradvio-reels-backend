@@ -34,7 +34,7 @@ export function jobNoun(job: any): string {
   const o = job.options ?? {}, count = copiesOf(job);
   // anime films run as kage_motion jobs (Dec 21 2026: they were called "result")
   if (o.anime_episode) return o.anime_episode.toon ? "Toonshift" : "anime film";
-  if (o.anime_refilm) return "new anime take"; if (o.anime_place) return "anime place";
+  if (o.anime_refilm) return "new anime take"; if (o.anime_place) return "anime place"; if (o.anime_make) return "set of characters and places";
   if (o.cartoon_cast) return o.cartoon_cast.copy ? "character copy" : "character drawing";
   switch (job.tool) {
     case "blueprint": return `${count || ""} Blueprint ${count === 1 ? "copy" : "copies"}`.trim();
@@ -123,6 +123,7 @@ export function failedWhy(job: any): string | null {
     : code === "anime_engine_busy" || code === "anime_engine_timeout" ? "Kling, the video engine, was too busy. Nothing was charged. Film it again in a few minutes; it usually goes through."
     : code === "anime_refilm_gone" ? "The film's own footage is not kept any more, so new shots cannot be fitted into it. Nothing was charged and your film is as it was. You can still cut it, or make it again."
     : "It stopped on our side, and we have been told. Nothing was charged and your film is as it was.";
+  if (o.anime_make) return "None of the characters and places could be made. Nothing was charged. Each one says why on its card.";
   if (o.anime_place) return "The painting engine did not finish these settings. Nothing was charged. Try once more, or say it in other words.";
   if (o.anime_episode) return code === "anime_engine_refused" ? "Kling, the video engine, refused part of it: its check blocks some scenes and characters owned by other studios. That is Kling's rule, not a fault in your film."
     : code === "anime_engine_busy" || code === "anime_engine_timeout" ? "Kling, the video engine, was too busy to finish it in time. Make it again in a few minutes; it usually goes through."

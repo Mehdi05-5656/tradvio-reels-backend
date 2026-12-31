@@ -27,7 +27,7 @@ export function featureOf(j: { tool: string; options?: any }): string {
     if (o.anime_refilm) return "SEKAI new take";
     return "Kage";
   }
-  if (o.anime_place) return "SEKAI place";
+  if (o.anime_place) return "SEKAI place"; if (o.anime_make) return "SEKAI characters and places";
   return j.tool;
 }
 

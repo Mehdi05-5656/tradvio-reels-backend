@@ -74,24 +74,37 @@ export async function quoteAnimePlace(sb: SupabaseClient, u: string, raw: any, p
   const usd = placeUsd(count), floor = creditValueFloor(plans);
   // what is told in two ways stays out until they answer; who lives there acts in the films and is no part of the background
   // (prepared from their files: the look and the layout a painter needs, and nothing of the story)
-  const told = (ready ? [ready.look, ready.layout ?? ""].filter(Boolean) : settledIn(n)).join("\n").slice(0, 1200), { looks, place } = await forPainter({ ...(o.deps ?? {}), env }, { looks: await showLooks(sb, env, u, show.id, undefined, n.scope ?? null), place: told, what: `A place, with nobody in it${how === "words" ? "" : `, painted after the person's own ${how}`}: ${[n.name, told, said].filter(Boolean).join(". ")}` }, u), body = line(place, 1200);
+  const told = (ready ? [ready.look, ready.layout ?? ""].filter(Boolean) : settledIn(n)).join("\n").slice(0, 1200), looks = await showLooks(sb, env, u, show.id, undefined, n.scope ?? null);
+  // (which of their rules this picture needs is asked inside the job: asked here, twenty places kept the page waiting for a
+  // minute before the last one was started, Dec 30 2026. A prepared place holds no people, so only the rules are sorted)
+  const from: PlaceFrom = { body: told, frame, ...(s?.style?.bible ? { style: s.style.bible.slice(0, 900) } : {}), looks, clean: !ready };
   return { tool: "instrument" as const, credits: creditsForCost(usd, floor),
     options: { endpoint: how === "words" ? PLACE.words : PLACE.edit, anime_place: { v: 1, show_id: show.id, note_id: n.id, name, how, ...(count === 1 ? { use: true } : {}), ...(said ? { words: said } : {}), ...(key ? { key } : {}),
-      prompts: Array.from({ length: count }, (_, way) => placePrompt({ how, way, name, body, words: said, frame, style: s?.style?.bible ? s.style.bible.slice(0, 900) : undefined, looks: looks ?? undefined })) },
+      count, from },
       look_title: `${name} · ${show.name}`, usd, cost_usd: usd, priced_by: "table" as const, units: count, output: "image" as const, params: {}, inputs: {} },
     summary: count === 1 ? `${name}, painted for ${show.name} · about a minute · not charged if it cannot be painted` : `${n.name}: ${PLACE.count} settings to pick from · about a minute · you pay only for the ones that come out`, floor };
 }
 
-type Hooks = { renew: (p: Record<string, any>) => Promise<void>; fail: (code: string, retry: boolean, detail?: unknown) => Promise<string> };
+type PlaceFrom = { body: string; frame: string; style?: string; looks: string | null; /** as they wrote it: who lives there is taken out first */ clean: boolean };
+/** What each picture of a place is asked for: their rules this picture needs, and the place without who lives in it. */
+export async function placePrompts(d: ShortsDeps, a: any, user: string): Promise<string[]> {
+  if (Array.isArray(a?.prompts)) return a.prompts as string[]; const f = a?.from as PlaceFrom | undefined; if (!f?.frame) return [];
+  const { looks, place } = await forPainter(d, { looks: f.looks, ...(f.clean ? { place: f.body } : {}), what: `A place, with nobody in it${a.how === "words" ? "" : `, painted after the person's own ${a.how}`}: ${[a.name, f.body, a.words].filter(Boolean).join(". ")}`, ms: 25_000 }, user), body = line(f.clean ? place : f.body, 1200);
+  return Array.from({ length: Number(a.count) === 1 ? 1 : PLACE.count }, (_, way) => placePrompt({ how: a.how, way, name: a.name, body, words: a.words ?? "", frame: f.frame, style: f.style, looks: looks ?? undefined }));
+}
+
+type Hooks = { renew: (p: Record<string, any>) => Promise<void>; fail: (code: string, retry: boolean, detail?: unknown) => Promise<string>; /** one of many in a run (studio-show-make.ts): handed over instead of closing the job */ complete?: (outputs: any[], charge: number) => Promise<void> };
 /** The job: three pictures at once, each looked at, put on the place's entry. The requests are kept in the job, so a
  *  restart never pays twice. Charged by the picture; none is not charged. */
 export async function runAnimePlaceJob(sb: SupabaseClient, deps: ShortsDeps & { now?: () => number; small?: (b: Buffer) => Promise<Buffer> }, job: any, h: Hooks): Promise<string> {
   const env = deps.env ?? process.env, log = deps.log ?? (() => undefined), sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))), now = deps.now ?? Date.now, fx = deps.fetch ?? fetch;
   try {
-    const a = job.options?.anime_place, prompts = (a?.prompts ?? []) as string[]; if (!a?.note_id || !prompts.length) throw new ShortsError("place_request_unknown", "This setting's request could not be read", 400);
-    await h.renew({ stage: "paint", note: `Painting ${prompts.length} settings`, done: 0, total: prompts.length });
+    const a = job.options?.anime_place, n = Array.isArray(a?.prompts) ? a.prompts.length : Number(a?.count) === 1 ? 1 : PLACE.count, painting = n === 1 ? "Painting it" : `Painting ${n} settings`;
+    if (!a?.note_id || !(a.prompts?.length || a.from?.frame)) throw new ShortsError("place_request_unknown", "This setting's request could not be read", 400);
+    await h.renew({ stage: "paint", note: painting, done: 0, total: n });
     const endpoint = a.how === "words" ? PLACE.words : PLACE.edit, had = (job.progress?.requests ?? {}) as Record<string, any>, reqs: Record<string, any> = { ...had };
     let url: string | null = null; if (a.key) { const s = await sb.storage.from("studio-uploads").createSignedUrl(a.key, 3600); url = s.data?.signedUrl ?? null; if (!url) throw new ShortsError("picture_unknown", "Your picture could not be opened. Add it again.", 400); }
+    const prompts = Array.from({ length: n }, (_, i) => i).every((i) => reqs[i]) ? new Array<string>(n).fill("") : await placePrompts({ ...deps, env }, a, job.user_id);
     for (let i = 0; i < prompts.length; i++) if (!reqs[i]) { reqs[i] = await falSubmit(fx, env, endpoint, { prompt: prompts[i], ...(url ? { image_urls: [url] } : {}), image_size: { width: 1920, height: 1080 }, num_images: 1, output_format: "jpeg", enable_safety_checker: true, sync_mode: false }); await h.renew({ requests: { ...reqs } }); }
     const t0 = now(); let done = 0; const errors: any[] = [];
     const made = (await Promise.all(prompts.map(async (_p, i) => {
@@ -104,7 +117,7 @@ export async function runAnimePlaceJob(sb: SupabaseClient, deps: ShortsDeps & { 
           const bytes = Buffer.from(await img.arrayBuffer()), key = `${job.user_id}/${job.id}/${job.lease_token}/${i + 1}.jpg`, up = await sb.storage.from("studio-outputs").upload(key, bytes, { contentType: "image/jpeg", upsert: true }); if (up.error) throw up.error;
           recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "fal", product: endpoint, source: "anime_place", units: { images: 1 }, usd: PLACE.usd_each, basis: "list", ref: `fal:${reqs[i].request_id}`, note: "Anime Studio place" });
           const seen = await seePlace({ ...deps, env }, bytes, String(a.name ?? "the place"), job.user_id ?? null).catch(() => null);
-          await h.renew({ done: ++done, note: `Painting ${prompts.length} settings` }); return { i, key, seen };
+          await h.renew({ done: ++done, note: painting }); return { i, key, seen };
         }
       } catch (e) { errors.push(e); log(`[anime] a setting was not painted ${JSON.stringify({ job: job.id, n: i + 1, error: String((e as any)?.message ?? e).slice(0, 200) })}`); return null; }
     }))).filter((x): x is { i: number; key: string; seen: string | null } => !!x);
@@ -119,7 +132,7 @@ export async function runAnimePlaceJob(sb: SupabaseClient, deps: ShortsDeps & { 
     }
     const outputs = made.map((m, k) => ({ index: k + 1, key: m.key, poster_key: m.key, kind: "image", tool: "instrument", endpoint, title: `${a.name} · setting ${m.i + 1}`, show_id: a.show_id, note_id: a.note_id }));
     const charge = Math.min(Number(job.credits_reserved) || 0, Math.ceil(((Number(job.credits_reserved) || 0) * made.length) / prompts.length));
-    const end = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: charge }); if (end.error) return "completion_unconfirmed";
+    const end = h.complete ? { error: null, data: await h.complete(outputs, charge) } : await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: charge }); if (end.error) return "completion_unconfirmed";
     log(`[anime] a place painted ${JSON.stringify({ job: job.id, show: a.show_id, how: a.how, made: made.length, kept })}`); return "done";
   } catch (e: any) {
     const code = e instanceof ShortsError || e instanceof RecastError ? e.code : "anime_place_failed", retry = e instanceof RecastError ? !!e.retry : e instanceof ShortsError ? !!e.retry : false;

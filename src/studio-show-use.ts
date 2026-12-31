@@ -69,11 +69,11 @@ const PAINTER = [
 /** What one picture is painted from: the show's rules it needs, and a place's words without who lives there. A picture engine
  *  paints what is named: "Rain is drawn as short white strokes" put rain inside an office, and the dog of a boathouse stood in
  *  its background, to be there twice in a film (Dec 29 2026; no wording around the rule stopped it). */
-export async function forPainter(d: ShortsDeps, o: { looks: string | null; what: string; place?: string }, user: string): Promise<{ looks: string | null; place: string }> {
+export async function forPainter(d: ShortsDeps, o: { looks: string | null; what: string; place?: string; /** how long the answer may take: longer inside a job, where nobody waits on the button */ ms?: number }, user: string): Promise<{ looks: string | null; place: string }> {
   const L = (o.looks ?? "").split(/(?<=[.!?。！？])\s+/).filter(Boolean), place = o.place ?? ""; if (!L.length && !place) return { looks: null, place };
   try {
     const out: any = await askModel(d, { model: (d.env ?? process.env).STUDIO_SHOW_PICK_MODEL || "claude-haiku-5-5", max_tokens: 2500, system: PAINTER, output_config: { effort: "low", format: { type: "json_schema", schema: { type: "object", additionalProperties: false, required: ["rules", "place"], properties: { rules: { type: "array", items: { type: "object", additionalProperties: false, required: ["rule", "kind", "in_picture"], properties: { rule: { type: "integer" }, kind: { type: "string", enum: ["every_picture", "forbidden", "sometimes"] }, in_picture: { type: "boolean" } } } }, place: Str } } } },
-      messages: [{ role: "user", content: `THE RULES\n${L.map((x, i) => `${i + 1}. ${x}`).join("\n") || "(none)"}\n\nTHE PICTURE\n${o.what.slice(0, 2500)}${place ? `\n\nTHE PLACE\n${place}` : ""}` }] }, "anime_room_look", user, { attempt_ms: 8_000 });
+      messages: [{ role: "user", content: `THE RULES\n${L.map((x, i) => `${i + 1}. ${x}`).join("\n") || "(none)"}\n\nTHE PICTURE\n${o.what.slice(0, 2500)}${place ? `\n\nTHE PLACE\n${place}` : ""}` }] }, "anime_room_look", user, { attempt_ms: o.ms ?? 8_000 });
     const off = new Set((Array.isArray(out?.rules) ? out.rules : []).filter((r: any) => r?.kind === "sometimes" && r.in_picture === false).map((r: any) => Number(r.rule)));
     // (only words of theirs come back: anything it put in itself, and the entry is used as it stands)
     const said = typeof out?.place === "string" ? out.place.trim() : "", had = new Set(sameName(place).split(" ")), theirs = place && said && sameName(said).split(" ").filter((w) => !had.has(w)).length <= 3;

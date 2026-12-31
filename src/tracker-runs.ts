@@ -39,7 +39,7 @@ export function featureOfRun(j: { tool: string; options?: any }): string {
     return o.preset ? "Presets" : "Kage";
   }
   if (j.tool === "clips") return o.stream ? "Live Clips" : "Clips";
-  if (o.anime_place) return "SEKAI place";
+  if (o.anime_place) return "SEKAI place"; if (o.anime_make) return "SEKAI characters and places";
   if (j.tool === "instrument") return o.preset ? "Presets" : "Instruments";
   return LABEL[j.tool] ?? String(j.tool);
 }
