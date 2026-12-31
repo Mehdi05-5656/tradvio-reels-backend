@@ -11,7 +11,7 @@ import { filesOf, line, notesOf, patchNote, type FileRow } from "./studio-show-r
 
 const COLS = "id,user_id,name,look,cast,created_at,updated_at,bible,studio";
 /** "BREAKFALL_series bible v3.pdf" -> "BREAKFALL series bible v3"; a folder's name as it is. */
-export const nameFrom = (raw: unknown): string => line(String(raw ?? "").replace(/^.*[/\\]/, "").replace(/\.[a-z0-9]{2,5}$/i, "").replace(/[_]+/g, " ").replace(/["“”<>{}\[\]]/g, ""), CARTOON_LIMITS.name_max);
+export const nameFrom = (raw: unknown): string => line(String(raw ?? "").replace(/^.*[/\\]/, "").replace(/\.[a-z0-9]{2,5}$/i, "").replace(/_+|(?<=\S)-+(?=\S)/g, " ").replace(/["“”<>{}\[\]]/g, ""), CARTOON_LIMITS.name_max).replace(/^\p{Ll}/u, (c) => c.toUpperCase());
 /** The page of a show before its files are read. */
 export const emptyBible = (named: boolean) => ({ logline: "", world: "", rules: [], tone: "", relationships: "", places: [], running_gags: [], banned: [], characters: [], anime: { genre: ANIME_GENRES[0].id, idea: "", arc: [], places: [], proposed: [], from: "files" as const, plan: [], ...(named ? { named: true } : {}) } });
 

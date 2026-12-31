@@ -93,6 +93,9 @@ export async function placePrompts(d: ShortsDeps, a: any, user: string): Promise
   return Array.from({ length: Number(a.count) === 1 ? 1 : PLACE.count }, (_, way) => placePrompt({ how: a.how, way, name: a.name, body, words: a.words ?? "", frame: f.frame, style: f.style, looks: looks ?? undefined }));
 }
 
+/** The connection dropped on the way (Dec 31 2026: 1 of 15 places lost to one "fetch failed" after its picture was
+ *  ordered). The order is kept in the run, so another turn asks about the same one and pays for nothing twice. */
+export const dropped = (e: any): boolean => !(e instanceof ShortsError) && !(e instanceof RecastError) && /fetch failed|ECONNRESET|ETIMEDOUT|EPIPE|socket hang up|other side closed|terminated|network/i.test(`${e?.message ?? e} ${e?.cause?.code ?? ""}`);
 type Hooks = { renew: (p: Record<string, any>) => Promise<void>; fail: (code: string, retry: boolean, detail?: unknown) => Promise<string>; /** one of many in a run (studio-show-make.ts): handed over instead of closing the job */ complete?: (outputs: any[], charge: number) => Promise<void> };
 /** The job: three pictures at once, each looked at, put on the place's entry. The requests are kept in the job, so a
  *  restart never pays twice. Charged by the picture; none is not charged. */
@@ -135,7 +138,7 @@ export async function runAnimePlaceJob(sb: SupabaseClient, deps: ShortsDeps & { 
     const end = h.complete ? { error: null, data: await h.complete(outputs, charge) } : await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: charge }); if (end.error) return "completion_unconfirmed";
     log(`[anime] a place painted ${JSON.stringify({ job: job.id, show: a.show_id, how: a.how, made: made.length, kept })}`); return "done";
   } catch (e: any) {
-    const code = e instanceof ShortsError || e instanceof RecastError ? e.code : "anime_place_failed", retry = e instanceof RecastError ? !!e.retry : e instanceof ShortsError ? !!e.retry : false;
+    const code = e instanceof ShortsError || e instanceof RecastError ? e.code : "anime_place_failed", retry = e instanceof RecastError ? !!e.retry : e instanceof ShortsError ? !!e.retry : dropped(e);
     log(`[anime] place failed ${JSON.stringify({ job: job.id, code, error: String(e?.message ?? e).slice(0, 300) })}`); return h.fail(code, retry, e);
   }
 }

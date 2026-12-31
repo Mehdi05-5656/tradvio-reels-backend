@@ -91,3 +91,10 @@ test("long texts are kept once and come back as they were; the run has its own n
   assert.equal(p.shared.length, 1); assert.deepEqual(p.items.map((x) => unpack(x.ask, p.shared)), items.map((x) => x.ask));
   const job = { tool: "instrument", options: { anime_make: { items: [] } }, outputs: [] }; assert.equal(featureOf(job as any), "SEKAI characters and places"); assert.equal(jobNoun(job), "set of characters and places"); assert.match(failedWhy(job)!, /Nothing was charged/);
 });
+
+test("a connection that drops while one is being made: the same order is asked about again, never a second one, and it is made", async () => {
+  const { sb, id, items } = await start(), q: any = await quoteAnimeMake(sb, ANN, { show_id: id, items: items.slice(0, 3) }, PLANS, O), job = await begin(sb, q), e = engines(), lost = new Set<string>(), said: any[] = [];
+  const shaky = (async (u: string, i: any = {}) => { if (i.method !== "POST" && /\/status/.test(u) && !lost.has(u)) { lost.add(u); throw new TypeError("fetch failed"); } return e.fetch(u, i); }) as any;
+  assert.equal(await runAnimeMakeJob(sb, { ...deps(e), fetch: shaky }, job, hooks(sb, job, said)), "done"); const done = await jobOf(sb, job.id);
+  assert.deepEqual([done.status, done.credits_charged], ["done", q.credits]); assert.ok(lost.size >= 3); assert.equal(e.sent.filter((x) => /seedream|text-to-image|nano/i.test(x.url)).length, new Set(e.sent.map((x) => x.prompt)).size, "nothing ordered twice");
+});

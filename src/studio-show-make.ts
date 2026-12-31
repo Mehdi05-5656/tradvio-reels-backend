@@ -8,7 +8,7 @@ import { ShortsError, type ShortsDeps } from "./studio-shorts.js";
 import { gateOpen } from "./studio-anime-art.js";
 import { quoteAnimeCast } from "./studio-anime-show.js";
 import { addDrawnMember, castMax, counted, readShow, runCastJob } from "./studio-cartoon.js";
-import { quoteAnimePlace, runAnimePlaceJob } from "./studio-show-place.js";
+import { dropped, quoteAnimePlace, runAnimePlaceJob } from "./studio-show-place.js";
 import { RecastError } from "./studio-recast.js";
 import { creditValueFloor, type PlanLike } from "./studio-pricing.js";
 import { noteAnime } from "./anime-watch.js";
@@ -70,7 +70,7 @@ type Hooks = { renew: (p: Record<string, any>) => Promise<void>; fail: (code: st
 /** The run: a few at a time. How far each is lives in the job's progress, so a restart goes on where it was and pays for
  *  nothing twice. Charged for the ones that came out; the rest goes back when it ends. */
 export async function runAnimeMakeJob(sb: SupabaseClient, deps: ShortsDeps & { now?: () => number; join?: typeof addDrawnMember; beat_ms?: number }, job: any, h: Hooks): Promise<string> {
-  const log = deps.log ?? (() => undefined), a = job.options?.anime_make, items = (a?.items ?? []) as MakeOne[], shared = (a?.shared ?? []) as string[];
+  const log = deps.log ?? (() => undefined), sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))), a = job.options?.anime_make, items = (a?.items ?? []) as MakeOne[], shared = (a?.shared ?? []) as string[];
   if (!a?.show_id || !items.length) return h.fail("make_request_unknown", false, "no items");
   const at: Record<string, any> = { ...(job.progress?.items ?? {}) }, ended = (n: number) => ["done", "failed"].includes(at[n]?.state), count = () => items.filter((x) => ended(x.n)).length;
   let gone = false, last: Promise<void> = Promise.resolve();
@@ -81,12 +81,12 @@ export async function runAnimeMakeJob(sb: SupabaseClient, deps: ShortsDeps & { n
   const lost = () => { if (gone) throw new RecastError("lease_lost"); };
   const one = async (x: MakeOne) => {
     let result: { outputs: any[]; charge: number } | null = null, stop: { code: string; retry: boolean; detail: string } | null = null;
-    for (let turn = 0; turn < 2 && !gone; turn++) {
-      result = null; stop = null;
+    for (let turn = 0; turn < 3 && !gone; turn++) {
+      if (turn) await sleep(3000 * turn); result = null; stop = null;
       const it: any = { id: job.id, item: x.n, user_id: job.user_id, tool: job.tool, lease_token: `${job.lease_token}/${x.n}`, credits_reserved: x.credits, options: unpack(x.ask, shared), progress: { ...(at[x.n] ?? {}) } };
       const hooks = {
         renew: async (p: Record<string, any>) => { lost(); it.progress = { ...it.progress, ...p }; const { stage: _s, note: _n, done: _d, total: _t, ...keep } = p; if (Object.keys(keep).length) { at[x.n] = { ...at[x.n], ...keep }; await save(); lost(); } },
-        fail: async (code: string, retry: boolean, detail?: unknown) => { stop = { code, retry, detail: String((detail as any)?.message ?? detail ?? code) }; return "failed"; },
+        fail: async (code: string, retry: boolean, detail?: unknown) => { stop = { code, retry: retry || dropped(detail), detail: String((detail as any)?.message ?? detail ?? code) }; return "failed"; },
         complete: async (outputs: any[], charge: number) => { lost(); result = { outputs, charge }; } };
       // (alone, a drawing that could not join its cast waits for the page to add it; here it counts as not made, and is not charged)
       const join: typeof addDrawnMember = async (s, u, show, j, d) => { for (let t = 0; ; t++) { try { return await (deps.join ?? addDrawnMember)(s, u, t ? await readShow(s, u, a.show_id, "anime") : show, { ...j, item: x.n }, d); }
