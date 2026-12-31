@@ -122,3 +122,32 @@ export async function gatherStretch(playlist: string, start: number, seconds: nu
   await fh.close();
   return { offset, segments: segments.length };
 }
+
+/** The segments covering the stretch, handed to `write` in order and never put on disk (Dec 31 2026: a stream with only
+ *  its source rung is 2.7 GB an hour, and five hours of it fetched side by side for their sound filled the server's 2 GB
+ *  temp folder in seconds; Render stopped the server). `begin` gets how far into the first segment the stretch starts, before
+ *  any bytes. At most `parallel` segments are held at once: the next is asked for only when `write` has taken one.
+ *  False when the playlist is not readable this way; throws as gatherStretch does, or when `signal` aborts. */
+export async function streamStretch(playlist: string, start: number, seconds: number, begin: (offset: number) => (bytes: Uint8Array) => Promise<void>, o: { fetch?: Fetch; parallel?: number; signal?: AbortSignal } = {}): Promise<boolean> {
+  const f = o.fetch ?? fetch;
+  const list = await mediaList(playlist, f);
+  if (!list) return false;
+  const { segments, offset } = segmentsFor(list, start, seconds);
+  if (!segments.length) throw new Error(`the stretch at ${Math.round(start)} s is past the end of the recording (${Math.round(list.seconds)} s)`);
+  const parallel = Math.max(1, o.parallel ?? 4);
+  const pending: Array<Promise<Uint8Array> | undefined> = [];
+  const ask = (k: number) => { if (k < segments.length && !pending[k]) { pending[k] = segmentBytes(f, segments[k], k); pending[k]!.catch(() => undefined); } };
+  o.signal?.throwIfAborted();
+  const init = list.init ? await segmentBytes(f, { url: list.init, start: 0, dur: 0 }, -1) : null;
+  const write = begin(offset);
+  if (init) await write(init);
+  for (let k = 0; k < Math.min(parallel, segments.length); k++) ask(k);
+  for (let k = 0; k < segments.length; k++) {
+    o.signal?.throwIfAborted();
+    const bytes = await pending[k]!;
+    pending[k] = undefined;
+    await write(bytes);
+    ask(k + parallel);
+  }
+  return true;
+}

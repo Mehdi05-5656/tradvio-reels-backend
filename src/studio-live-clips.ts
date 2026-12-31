@@ -29,7 +29,8 @@ import { recordEvent } from "./studio-events.js";
 import { handBack, shouldHandOver } from "./studio-leases.js";
 import { studioFail } from "./studio-fail.js";
 import { isStudioAdmin } from "./studio-admin-auth.js";
-import { gatherStretch } from "./hls-stretch.js";
+import { gatherStretch, streamStretch } from "./hls-stretch.js";
+import { niceFor } from "./studio-capacity.js";
 import { cutLines, qualityOf } from "./studio-quality.js";
 import { type ChatReadReport, hlsVariants, kickGames, kickBroadcastSource, kickBroadcasts, kickChannel, kickChatProbe, kickChatReplay, kickTopStreams, kickSiteLive, twitchGameId, TWITCH_GAME, LiveSourceError, nicheOf, NICHES, parseStreamLink, pickRungs, twitchBroadcastById, twitchBroadcasts, twitchChatReplay, twitchTopStreams, twitchUser, twitchVodPlaylists, twitchLiveNow, isRecordingOf, twitchSearch, twitchFollowers, type Broadcast, type ChatMsg, type LiveDeps, type LiveStream, type Platform, mutedRanges } from "./live-sources.js";
 
@@ -477,10 +478,48 @@ async function renew(sb: SupabaseClient, job: Job, progress: Record<string, any>
 }
 /** A stretch of an HLS recording to a local file: sound only (mono 16 kHz, for hearing) or a copy of the rung's
  *  picture and sound (for cutting; timestamps start at 0, so the caller keeps the offset). */
-export async function fetchSound(url: string, start: number, seconds: number, target: string): Promise<void> {
+export async function fetchSound(url: string, start: number, seconds: number, target: string, signal?: AbortSignal): Promise<void> {
   const sound = ["-t", String(seconds), "-vn", "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "32k", target];
-  if (await fromSegments(url, start, seconds, `${target}.src.ts`, (src, offset) => ffmpeg(["-v", "error", "-nostdin", "-y", "-ss", offset.toFixed(3), "-i", src, ...sound], { timeoutMs: 4 * 60_000 }))) return;
+  // (straight into ffmpeg, never on disk: a stream with only its source rung is 2.7 GB an hour. Dec 31 2026)
+  if (await soundFromSegments(url, start, seconds, sound, signal)) return;
+  signal?.throwIfAborted();
   await ffmpeg(["-v", "error", "-nostdin", "-y", "-rw_timeout", "30000000", "-ss", String(Math.max(0, start)), "-i", url, ...sound], { timeoutMs: 4 * 60_000 });
+}
+/** The recording's segments piped into ffmpeg, which keeps only the sound. False when the playlist is not readable this
+ *  way. A stall is ended by the segments' own timeouts; the whole by SOUND_PIPE_MS; the guard's stop by `signal`. */
+const SOUND_PIPE_MS = 20 * 60_000;
+export async function soundFromSegments(url: string, start: number, seconds: number, out: string[], signal?: AbortSignal, o: { fetch?: typeof fetch } = {}): Promise<boolean> {
+  if (!/^https?:\/\//.test(url)) return false;
+  let child: ReturnType<typeof spawn> | null = null, done: Promise<number | null> | null = null, ended = false, err = "", late = false;
+  let timer: NodeJS.Timeout | undefined;
+  const kill = () => { child?.kill("SIGKILL"); };
+  const enough = new Error("enough");
+  try {
+    const read = await streamStretch(url, start, seconds, (offset) => {
+      const args = ["-v", "error", "-y", "-ss", offset.toFixed(3), "-i", "pipe:0", ...out];
+      const c = process.platform === "linux" ? spawn("nice", ["-n", String(niceFor()), "ffmpeg", ...args], { stdio: ["pipe", "ignore", "pipe"] }) : spawn("ffmpeg", args, { stdio: ["pipe", "ignore", "pipe"] });
+      child = c;
+      c.stderr!.on("data", (b) => { err = (err + b.toString()).slice(-20_000); });
+      // (ffmpeg closes its input as soon as it has the seconds asked for: not an error)
+      c.stdin!.on("error", () => undefined);
+      done = new Promise((ok) => { c.on("error", (e) => { err += String(e); ended = true; ok(null); }); c.on("close", (code) => { ended = true; ok(code); }); });
+      timer = setTimeout(() => { late = true; kill(); }, SOUND_PIPE_MS);
+      signal?.addEventListener("abort", kill, { once: true });
+      return async (bytes) => {
+        if (ended || c.stdin!.destroyed) throw enough;
+        // (waits until ffmpeg has taken these bytes, or is gone, before the next segment is asked for)
+        await Promise.race([new Promise<void>((ok) => c.stdin!.write(bytes, () => ok())), done]);
+      };
+    }, { signal, fetch: o.fetch }).catch((e) => { if (e !== enough) throw e; return true; });
+    if (!read) return false;
+    child!.stdin!.end();
+    const code = await done!;
+    signal?.throwIfAborted();
+    if (late) throw new ClipsError("clip_media_timeout", "the video took too long to read", 502, true);
+    if (code !== 0) throw new ClipsError("clip_media_failed", err.replace(/\s+/g, " ").trim().slice(-300) || "ffmpeg failed", 502, true);
+    return true;
+  } catch (e) { kill(); throw e; }
+  finally { clearTimeout(timer); signal?.removeEventListener("abort", kill); }
 }
 /** A stretch read from the segments that cover it (hls-stretch.ts: a long stream's timestamps wrap at 26.5 hours and a
  *  playlist seek past that point never lands); `run` gets the local file and how far into it the stretch begins. False
@@ -577,12 +616,12 @@ export function hoursToRead(cands: Array<Pick<Candidate, "t_event" | "score">>, 
     .sort((a, b) => b[1] - a[1]).slice(0, max).map(([h]) => h).sort((a, b) => a - b);
 }
 /** One hour heard whole and read by Clips' picker: its words (seconds from the hour's start) and the moments (absolute). */
-async function readHour(deps: StreamDeps, b: Broadcast, audioUrl: string, hour: number, dir: string, u: string, length: ClipLength, stretch?: { start: number; seconds: number }): Promise<{ read: HourRead; moments: Moment[] } | null> {
+async function readHour(deps: StreamDeps, b: Broadcast, audioUrl: string, hour: number, dir: string, u: string, length: ClipLength, stretch?: { start: number; seconds: number }, signal?: AbortSignal): Promise<{ read: HourRead; moments: Moment[] } | null> {
   // a clock hour, or a stretch of up to an hour (a live stream's newest part)
   const start = stretch ? Math.max(0, Math.floor(stretch.start)) : hour * 3600, seconds = stretch ? Math.min(3600, stretch.seconds, b.seconds - start) : Math.min(3600, b.seconds - start), file = join(dir, `h${hour}.mp3`);
   const env = deps.env ?? process.env;
   try {
-    await (deps.fetchWindow ?? fetchSound)(audioUrl, start, seconds, file);
+    await (deps.fetchWindow ?? fetchSound)(audioUrl, start, seconds, file, signal);
     const got = deps.fetchWindow ? seconds : (await probeLocal(file).catch(() => ({ seconds: 0 }))).seconds || 0;
     if (got < HYBRID.min_heard_s) return null;
     const heard = await (deps.hearHour ?? (async (f: string, sec: number) => hearAudio({ env, fetch: deps.fetch }, { audio: await readFile(f), seconds: sec, use: "live_clips_hour", userId: u })))(file, got);
@@ -959,7 +998,9 @@ export async function runStreamClipsJob(sb: SupabaseClient, deps: StreamDeps, jo
       if (hours.length) {
         await renew(sb, job, { stage: "transcribing", message: stretches.length ? (part ? `Listening to the ${part.scope === "since" ? "new part" : part.scope === "range" ? "part you picked" : "latest part"} of the stream, every word` : "Listening to the whole stream, every word") : `Listening to the ${hours.length === 1 ? "hour" : `${hours.length} hours`} the chat reacted to most` });
         const tHours = Date.now();
-        const reads = (await Promise.all(hours.map((h, k) => readHour(deps, b, pl.audio, h, dir!, u, length, stretches[k])))).filter((r): r is NonNullable<typeof r> => !!r);
+        const reads = (await Promise.all(hours.map((h, k) => readHour(deps, b, pl.audio, h, dir!, u, length, stretches[k], job.signal)))).filter((r): r is NonNullable<typeof r> => !!r);
+        // (stopped while it listened: the job goes back to the queue, so nothing more is heard or paid for here)
+        if (job.signal?.aborted) throw new ClipsError("lease_lost", "lease lost");
         const picked = reads.flatMap((r) => r.moments).filter((m) => inPart(m.start)).sort((x, y) => y.score - x.score);
         hourReads.push(...reads.map((r) => r.read));
         for (const r of reads) voteLanguage(langVotes, r.read.language, r.read.words.length);
