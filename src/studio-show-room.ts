@@ -261,7 +261,8 @@ export async function addFile(sb: SupabaseClient, u: string, showId: string, raw
     const a = UUID.test(String(raw.asset_id)) ? (await sb.from("studio_assets").select("id,kind,status,name,bytes").eq("id", String(raw.asset_id)).eq("user_id", u).maybeSingle()).data as any : null;
     if (!a || a.kind !== "image" || a.status !== "ready") throw new ShortsError("file_picture", "That picture is not in your library, or is still uploading.", 400);
     const had = files.find((f) => f.asset_id === a.id); if (had) return { file: had };
-    return { file: await keep({ name: line(a.name, 200) || "Picture", kind: "image", bytes: Math.min(Number(a.bytes) || 0, DOC_LIMITS.bytes), asset_id: a.id, state: "waiting", pages: 1 }) };
+    // (the name it has on their computer, its folder too: "Characters/Mika.png" says who it is)
+    return { file: await keep({ name: line(raw.name, 200) || line(a.name, 200) || "Picture", kind: "image", bytes: Math.min(Number(a.bytes) || 0, DOC_LIMITS.bytes), asset_id: a.id, state: "waiting", pages: 1 }) };
   }
   const name = line(raw?.name, 200), bytes = Number(raw?.bytes), k = docKind(name); if ("why" in k) throw new ShortsError("file_kind", k.why, 400);
   if (!(bytes > 0)) throw new ShortsError("file_empty", "This file is empty.", 400);
@@ -289,7 +290,8 @@ export async function setFile(sb: SupabaseClient, f: Pick<FileRow, "id">, set: P
 }
 /** The text of one scene of a script they dropped, whole; in parts a film can hold when it is longer. */
 export async function sceneText(sb: SupabaseClient, u: string, showId: string, id: unknown, n: unknown, max = 4000): Promise<{ title: string; text: string; parts: string[] }> {
-  const f = await readFileRow(sb, u, showId, id), s = f.scenes.find((x) => x.n === Number(n)); if (!s) throw new ShortsError("scene_unknown", "That scene is not in this file any more.", 404);
+  // (0 is the whole file: a script of one episode in a file of its own)
+  const f = await readFileRow(sb, u, showId, id), s = Number(n) === 0 && f.kind !== "image" ? { title: f.name.replace(/^.*\//, "").replace(/\.[a-z0-9]+$/i, ""), from: 0, to: 1_000_000 } : f.scenes.find((x) => x.n === Number(n)); if (!s) throw new ShortsError("scene_unknown", "That scene is not in this file any more.", 404);
   const r = await sb.from("studio_show_passages").select("n,body").eq("file_id", f.id).eq("user_id", u).gte("n", s.from).lt("n", s.to).order("n", { ascending: true }).limit(1000); if (r.error) throw r.error;
   const rows = ((r.data ?? []) as any[]).map((p) => String(p.body)), body: string[] = [], parts: string[] = [];
   // a sentence that ran over a page break is one sentence again

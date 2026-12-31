@@ -266,6 +266,8 @@ export function passagesOf(d: Pick<DocRead, "pages" | "paged">, max = DOC_LIMITS
     const no = d.paged ? p.page : null;
     if (body && page !== no) flush(); // (a piece is on one page, so the receipt can say which pages were read)
     for (const raw of p.text.replace(/\r\n?/g, "\n").replace(/[\u00a0\t]+/g, " ").replace(/\u0000/g, "").split("\n")) {
+      // (what a picture shows is a piece of its own, so it is never taken for a decision of theirs)
+      if (/^\[Picture/.test(raw) && raw.length < max) { flush(); page = no; body = raw.trim(); flush(); continue; }
       if (isHeading(raw)) { flush(); heading = clean(raw); page = no; body = `${raw.trim()}\n`; continue; }
       // a line longer than a whole piece is cut at its sentences
       for (let line = raw.trimEnd(); ;) {
