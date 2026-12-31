@@ -3,7 +3,8 @@
 // quietly: every page is a row, a page that gives no text (a scan, a drawing) is named so it can be looked at, and
 // what cannot be read at all is said. No model and no network here. Run off the server's main thread
 // (show-doc-thread.ts): a 500-page PDF is seconds of work, and one held main thread is every customer waiting.
-import { inflateRawSync } from "node:zlib";
+import { createHash } from "node:crypto";
+import { deflateSync, inflateRawSync } from "node:zlib";
 
 export type DocKind = "pdf" | "docx" | "text";
 /** One page (or, in a file with no pages, one long stretch). `look`: it holds pictures or a scan, to be looked at too. */
@@ -194,6 +195,43 @@ export async function pdfCut(b: Buffer, groups: number[][]): Promise<Array<Buffe
     res.push(want.length ? Buffer.from(await out.save({ useObjectStreams: false })) : null);
   } catch { res.push(null); }
   return res;
+}
+
+/** A picture taken out of a PDF, as a PNG: at most `side` pixels on its long side. */
+export type PagePicture = { page: number; w: number; h: number; data: Buffer };
+export const PICTURE = { side: 2048, short: 200, area: 90_000, ratio: 4.2, most: 80, a_page: 6 };
+const CRC = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+const chunk = (type: string, data: Buffer): Buffer => { const b = Buffer.concat([Buffer.from(type, "latin1"), data]); let c = 0xffffffff; for (const x of b) c = CRC[(c ^ x) & 255] ^ (c >>> 8); const len = Buffer.alloc(4), crc = Buffer.alloc(4); len.writeUInt32BE(data.length); crc.writeUInt32BE((c ^ 0xffffffff) >>> 0); return Buffer.concat([len, b, crc]); };
+/** Pixels to a PNG, made smaller by whole steps when they are more than we keep; what is see-through is on white. */
+export function pngOf(px: Uint8Array | Uint8ClampedArray, w: number, h: number, ch: number, side = PICTURE.side): { data: Buffer; w: number; h: number } {
+  const k = Math.max(1, Math.ceil(Math.max(w, h) / side)), W = Math.floor(w / k), H = Math.floor(h / k), out = Buffer.alloc((W * 3 + 1) * H);
+  for (let y = 0; y < H; y++) for (let x = 0, o = y * (W * 3 + 1) + 1; x < W; x++) {
+    let r = 0, g = 0, b = 0;
+    for (let dy = 0; dy < k; dy++) for (let dx = 0; dx < k; dx++) { const i = ((y * k + dy) * w + x * k + dx) * ch, a = ch === 4 ? px[i + 3] / 255 : ch === 2 ? px[i + 1] / 255 : 1, on = (v: number) => v * a + 255 * (1 - a); r += on(px[i]); g += on(ch >= 3 ? px[i + 1] : px[i]); b += on(ch >= 3 ? px[i + 2] : px[i]); }
+    out[o++] = Math.round(r / (k * k)); out[o++] = Math.round(g / (k * k)); out[o++] = Math.round(b / (k * k));
+  }
+  const head = Buffer.alloc(13); head.writeUInt32BE(W, 0); head.writeUInt32BE(H, 4); head[8] = 8; head[9] = 2;
+  return { data: Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", head), chunk("IDAT", deflateSync(out, { level: 1 })), chunk("IEND", Buffer.alloc(0))]), w: W, h: H };
+}
+/** The pictures on some pages of a PDF (owner, Dec 30 2026: a show's own character sheets and places were in the PDF, and only
+ *  words about them were kept). Icons, rules and strips are left out, and so is what stands on many pages (a logo, a page
+ *  background). A page whose pictures cannot be taken out gives none; nothing here ever fails the reading. */
+export async function pdfPictures(b: Buffer, pages: number[]): Promise<PagePicture[]> {
+  const { extractImages, getDocumentProxy } = await import("unpdf"); let pdf: any; try { pdf = await getDocumentProxy(new Uint8Array(b), { verbosity: 0 } as any); } catch { return []; }
+  const got: Array<PagePicture & { mark: string }> = [], on = new Map<string, Set<number>>();
+  try {
+    for (const n of pages) {
+      if (got.length >= PICTURE.most * 2) break;
+      let list: any[] = []; try { list = await extractImages(pdf, n) as any[]; } catch { continue; }
+      const big = list.filter((x) => x?.data?.length && Math.min(x.width, x.height) >= PICTURE.short && x.width * x.height >= PICTURE.area && Math.max(x.width / x.height, x.height / x.width) <= PICTURE.ratio).sort((a, c) => c.width * c.height - a.width * a.height).slice(0, PICTURE.a_page);
+      for (const x of big) {
+        const ch = Math.round(x.data.length / (x.width * x.height)); if (![1, 2, 3, 4].includes(ch)) continue; // (the reader gives four values a pixel and does not always say so)
+        const mark = createHash("sha1").update(x.data).digest("hex"), at = on.get(mark); if (at) { at.add(n); continue; } on.set(mark, new Set([n]));
+        try { got.push({ page: n, ...pngOf(x.data, x.width, x.height, ch), mark }); } catch { /* one picture less */ }
+      }
+    }
+  } finally { await pdf.destroy?.().catch?.(() => undefined); }
+  return got.filter((x) => on.get(x.mark)!.size < 3).slice(0, PICTURE.most).map(({ mark: _m, ...x }) => x);
 }
 
 /** A document of any kind we take, read. Throws DocError with words for the person. */

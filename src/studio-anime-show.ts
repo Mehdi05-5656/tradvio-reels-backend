@@ -55,7 +55,8 @@ export type AnimeProposed = { name: string; /** the look, in words a picture mod
   /** whose voice it is, so a designed voice is right (live re-test Dec 16 2026: Iro was given a man's voice) */ voice_of?: "woman" | "man" | "neither" };
 /** What Anime keeps in the show bible beside Cartoon's fields. */
 export type AnimeSeries = { genre: AnimeGenre["id"]; idea: string; arc: string[]; places: AnimePlace[]; proposed: AnimeProposed[]; written_at?: string;
-  /** the look the show is made in (studio-anime-styles.ts; Dec 19 2026): kept through every rewrite of the series */ style?: ShowStyle };
+  /** the look the show is made in (studio-anime-styles.ts; Dec 19 2026): kept through every rewrite of the series */ style?: ShowStyle;
+  /** made from its maker's own files (Dec 30 2026; studio-show-prepare.ts) */ from?: "files"; /** its episodes as the files have them */ plan?: import("./studio-show-prepare.js").PlanEpisode[]; /** the person named it themself */ named?: boolean; framed?: string };
 export type AnimeBible = ShowBible & { anime?: AnimeSeries };
 export const seriesOf = (show: Pick<Show, "bible">): AnimeSeries | null => ((show.bible as AnimeBible | null | undefined)?.anime ?? null);
 
@@ -237,7 +238,7 @@ async function viewAnime(sb: SupabaseClient, show: Show) {
   const s = seriesOf(show);
   return { ...v, photo_picks, bible: show.bible ? { logline: show.bible.logline, world: show.bible.world, rules: show.bible.rules, tone: show.bible.tone } : null,
     style: s?.style ? { id: s.style.id, jp: s.style.jp, name: s.style.name, ...(s.style.id === "own" ? { learned: s.style.frame.replace(/^a frame in exactly this look: /, ""), refs: (s.style.refs ?? []).length } : {}) } : null,
-    series: s ? { genre: s.genre, idea: s.idea, arc: s.arc, places: s.places.map(({ set, ...p }: any) => ({ ...p, built: !!set })), proposed: s.proposed.map(({ part: _p, ...p }) => ({ ...p, drawn: show.cast.some((c) => c.name.toLowerCase() === p.name.toLowerCase()) })) } : null,
+    series: s ? { ...(s.from ? { from: s.from } : {}), ...(s.plan?.length ? { plan: s.plan } : {}), genre: s.genre, idea: s.idea, arc: s.arc, places: s.places.map(({ set, ...p }: any) => ({ ...p, built: !!set })), proposed: s.proposed.map(({ part: _p, ...p }) => ({ ...p, drawn: show.cast.some((c) => c.name.toLowerCase() === p.name.toLowerCase()) })) } : null,
     films };
 }
 
@@ -355,6 +356,8 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
   app.post("/api/studio/anime/shows", async (req: any, res: any) => {
     const u = await gate(req, res); if (!u) return;
     try {
+      // (from their own files, Dec 30 2026: the show is there at once, and its files say what it is)
+      if (req.body?.start === "files") { const sb = sbFn(); if (!(await roomFor(req, sb, env))) return res.status(503).json({ error: "tool_not_open", detail: "Advanced mode opens soon" }); return res.status(201).json({ show: await viewAnime(sb, await (await import("./studio-show-new.js")).showFromFiles(sb, u, req.body)) }); }
       const sb = sbFn(), idea = words(req.body?.idea, ANIME_LIMITS.idea_max);
       // the look first (Dec 19 2026): a preset, or the person's own pictures learned now; the genre is the look's
       // unless the person chose one
@@ -398,6 +401,8 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
     try {
       const sb = sbFn(), show = notOneoff(await readShow(sb, u, req.params.id, "anime")), name = showName(req.body?.name);
       const refused = screenAnimeText(name); if (refused) throw new ShortsError("anime_refused", refused, 422);
+      // (a show from files is named by its files until the person names it)
+      if (seriesOf(show)?.from) return res.json({ show: await viewAnime(sb, await (await import("./studio-show-prepare.js")).changeShow(sb, u, show.id, (s) => ({ name, bible: { ...s.bible, anime: { ...(s.bible as any).anime, named: true } } }))) });
       const up = await sb.from("studio_shows").update({ name, updated_at: new Date().toISOString() }).eq("id", show.id).eq("user_id", u); if (up.error) throw up.error;
       res.json({ show: await viewAnime(sb, { ...show, name }) });
     } catch (e) { fail(res, e, "rename"); }

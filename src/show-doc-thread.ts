@@ -6,7 +6,7 @@
 import { Worker } from "node:worker_threads";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { DocError, pdfCut, readDoc, type DocRead } from "./show-docs.js";
+import { DocError, pdfCut, pdfPictures, readDoc, type DocRead, type PagePicture } from "./show-docs.js";
 import type { DocCall } from "./show-doc-worker.js";
 
 type Env = Record<string, string | undefined>;
@@ -37,3 +37,6 @@ export const openDoc = (b: Buffer, name: string, o: { env?: Env; log?: (l: strin
   ask<DocRead>({ do: "read", name, data: new Uint8Array(b) }, () => readDoc(b, name), o).then((d) => ({ ...d, ...(d.pictures ? { pictures: d.pictures.map((p) => ({ ...p, data: plain(p.data) })) } : {}) }));
 export const cutDoc = (b: Buffer, groups: number[][], o: { env?: Env; log?: (l: string) => void } = {}): Promise<Array<Buffer | null>> =>
   ask<Array<Buffer | null>>({ do: "cut", data: new Uint8Array(b), groups }, () => pdfCut(b, groups), o).then((x) => x.map((y) => (y ? plain(y) : null)));
+/** The pictures standing on some pages of a PDF. */
+export const takePictures = (b: Buffer, pages: number[], o: { env?: Env; log?: (l: string) => void } = {}): Promise<PagePicture[]> =>
+  ask<PagePicture[]>({ do: "pictures", data: new Uint8Array(b), pages }, () => pdfPictures(b, pages), o).then((x) => x.map((p) => ({ ...p, data: plain(p.data) })));

@@ -6,8 +6,10 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { ShortsError, type ShortsDeps } from "./studio-shorts.js";
 import { readShow, type Show } from "./studio-cartoon.js";
 import { placesConfig, seePlace } from "./studio-show-place.js";
-import { addFile, addNote, bringOwn, changeNote, fileArrived, fileForPage, filesOf, noteForPage, placePicture, readNote, removeFile, removeNote, roomForPage, roomOpen, sceneText, talkForPage, type FileRow, type NoteRow } from "./studio-show-room.js";
-import { kickReader, readAgain } from "./studio-show-read.js";
+import { addFile, addNote, bringOwn, scopeOf, notesOf, signer, changeNote, fileArrived, fileForPage, filesOf, noteForPage, placePicture, readNote, removeFile, removeNote, roomForPage, roomOpen, sceneText, talkForPage, type FileRow, type NoteRow } from "./studio-show-room.js";
+import { kickReader, readAgain, readingRests } from "./studio-show-read.js";
+import { inTurn, loosePictures, placeLoose, prepareProject, preparing, unprepared } from "./studio-show-prepare.js";
+import { ownSeries } from "./studio-show-new.js";
 import { talkTo, undoTalk } from "./studio-show-talk.js";
 
 type Env = Record<string, string | undefined>;
@@ -31,7 +33,21 @@ export function registerRoom(app: Express, sbFn: () => SupabaseClient, o: RoomRo
   const file = async (sb: SupabaseClient, f: FileRow) => ({ file: await fileForPage(sb, f) });
 
   // `?files=1`: the files alone, for the page to ask often while one is being read (a big rulebook is only sent when it changed)
-  route("get", "/room", "room", async ({ sb, u, show, req }) => (req.query?.files ? { files: await Promise.all((await filesOf(sb, u, show.id)).map((f) => fileForPage(sb, f))) } : roomForPage(sb, u, show, placesConfig(await o.floor()))));
+  route("get", "/room", "room", async ({ sb, u, show, req }) => (req.query?.files ? { files: await Promise.all((await filesOf(sb, u, show.id)).map((f) => fileForPage(sb, f))), preparing: preparing(show.id) } : whole(sb, u, show)));
+  // the whole room, with what waits to be made: their pictures nobody could place, and how many entries nothing is prepared for
+  const whole = async (sb: SupabaseClient, u: string, show: Show) => {
+    const [room, notes, files, sign] = [await roomForPage(sb, u, show, placesConfig(await o.floor())), await notesOf(sb, u, show.id, "all"), await filesOf(sb, u, show.id), signer(sb)], loose = loosePictures(notes, files), ids = loose.map((p) => p.asset_id);
+    const at = ids.length ? await sb.from("studio_assets").select("id,object_key").eq("user_id", u).eq("status", "ready").in("id", ids) : { data: [], error: null }; if (at.error) throw at.error; const key = new Map(((at.data ?? []) as any[]).map((a) => [a.id, a.object_key]));
+    return { ...room, preparing: preparing(show.id), unprepared: unprepared(notes, show), loose: (await Promise.all(loose.map(async (p) => ({ asset_id: p.asset_id, is: p.is, shows: p.shows, page: p.page, file: p.file, ...(p.scope ? { scope: p.scope } : {}), url: await sign("studio-uploads", key.get(p.asset_id) ?? null) })))).filter((p) => p.url) };
+  };
+  // characters and places made ready to draw: asked by the page when some have nothing prepared; answers at once
+  route("post", "/room/prepare", "room prepare", async ({ sb, u, show, req, res }) => {
+    if (preparing(show.id)) return { preparing: true }; const rests = await readingRests(sb, u); if (rests) throw new ShortsError("room_rests", "I have read a great deal for you lately. I get your characters and places ready by myself as soon as I can again.", 429);
+    void inTurn(show.id, () => prepareProject(sb, { ...o.d(), env, log }, u, show.id, scopeOf(req.body?.scope))).catch((e) => log(`[anime] nothing was prepared when asked ${JSON.stringify({ show: show.id, error: String(e?.message ?? e).slice(0, 200) })}`)); res.status(202); return { preparing: true };
+  });
+  route("post", "/room/pictures", "room picture placed", async ({ sb, u, show, req }) => one(sb, u, show, await placeLoose(sb, { ...o.d(), env, log }, u, show, req.body ?? {})));
+  // files dropped on the one-offs (or on the wrong show) into a show of their own
+  route("post", "/room/split", "room split", async ({ sb, u, show, req, res }) => { const r = await ownSeries(sb, u, show, req.body ?? {}); kickReader(); res.status(201); return { show: { id: r.show.id, name: r.show.name }, files: r.files, left: r.left, moved: r.moved }; });
 
   route("post", "/room/start", "room start", async ({ sb, u, show, res }) => { res.status(201); return { notes: await page(sb, u, show, await bringOwn(sb, u, show)) }; });
   route("post", "/room/notes", "room note", async ({ sb, u, show, req, res }) => { res.status(201); return one(sb, u, show, await addNote(sb, u, show.id, req.body ?? {}, "you")); });
@@ -49,7 +65,7 @@ export function registerRoom(app: Express, sbFn: () => SupabaseClient, o: RoomRo
   route("get", "/room/files/:file/scenes/:n", "room scene", ({ sb, u, show, req }) => sceneText(sb, u, show.id, req.params.file, req.params.n));
   route("delete", "/room/files/:file", "room file out", async ({ sb, u, show, req }) => { const removed = await removeFile(sb, u, show.id, req.params.file, req.body?.notes === "drop" ? "drop" : "keep"); return { ok: true, removed }; });
 
-  route("post", "/room/talk", "room talk", async ({ sb, u, show, req }) => { const r = await talkTo(sb, o.d(), u, show, req.body?.text); return { talk: r.talk.map(talkForPage), notes: await page(sb, u, show, r.notes) }; });
+  route("post", "/room/talk", "room talk", async ({ sb, u, show, req }) => { const r = await talkTo(sb, o.d(), u, show, req.body?.text, { scope: req.body?.scope, title: req.body?.film }); return { talk: r.talk.map(talkForPage), notes: await page(sb, u, show, r.notes) }; });
   route("post", "/room/talk/:talk/undo", "room undo", async ({ sb, u, show, req }) => { const r = await undoTalk(sb, u, show.id, String(req.params.talk)); return { talk: talkForPage(r.talk), notes: await page(sb, u, show, r.notes), ...(r.left.length ? { left: r.left } : {}) }; });
 
   // the film's own editing room, and shots filmed again (studio-show-film.ts)

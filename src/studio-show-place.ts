@@ -17,13 +17,14 @@ import { recordCost } from "./studio-costs.js";
 import { RecastError } from "./studio-recast.js";
 import { falPoll, falSubmit, SEEDREAM_55_USD } from "./studio-fal.js";
 import { forPainter, settledIn, showLooks } from "./studio-show-use.js";
+import { wordsMark } from "./studio-show-prepare.js";
 import { line, readNote, roomOpen, ROOM_LIMITS, type NotePicture, type NoteRow } from "./studio-show-room.js";
 
 type Env = Record<string, string | undefined>;
 export type PlaceHow = "words" | "drawing" | "photo";
 export const PLACE = { count: 3, usd_each: SEEDREAM_55_USD["1.5k"], look_usd: 0.004, words: "bytedance/seedream/v5.5/text-to-image", edit: "bytedance/seedream/v5.5/edit", words_max: 1200 };
-export const placeUsd = () => Math.round((PLACE.count * (PLACE.usd_each + PLACE.look_usd)) * 1e4) / 1e4;
-export const placesConfig = (floor: number) => ({ credits: creditsForCost(placeUsd(), floor), count: PLACE.count });
+export const placeUsd = (count = PLACE.count) => Math.round((count * (PLACE.usd_each + PLACE.look_usd)) * 1e4) / 1e4;
+export const placesConfig = (floor: number) => ({ credits: creditsForCost(placeUsd(), floor), count: PLACE.count, /** one picture, as "Make all" makes them */ one: creditsForCost(placeUsd(1), floor) });
 
 /** Three ways to see one place. A design from words differs in its layout; a drawing's or a photo's layout is the
  *  person's, so only the light and the framing change. */
@@ -56,27 +57,29 @@ export async function seePlace(d: ShortsDeps & { small?: (b: Buffer) => Promise<
 /** (a real one read "A drab open-plan office, 45 to 80 words. Left: ...", and that went into a film's script: Dec 29 2026) */
 export const noCount = (t: string): string => t.replace(/\s*[,;:(-]?\s*\b(?:about |in |around )*\d+(?:\s*(?:to|-|\u2013)\s*\d+)?\s+words\b\)?/gi, "");
 
-/** `options.anime_place`: { show_id, note_id, how, words?, asset_id? } screened, then priced. */
+/** `options.anime_place`: { show_id, note_id, how, words?, asset_id?, count? } (count 1: one picture, used at once) screened, then priced. */
 export async function quoteAnimePlace(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env; deps?: ShortsDeps }) {
   const env = o.env ?? process.env; gateOpen(env, o.admin); if (!roomOpen(env, o.admin)) throw new ShortsError("tool_not_open", "Building your show's places opens soon.", 503);
   const show = await readShow(sb, u, raw?.show_id, "anime"), n = await readNote(sb, u, show.id, raw?.note_id); if (n.kind !== "place") throw new ShortsError("place_only", "Pictures are made for places.", 400);
   const how = (["words", "drawing", "photo"] as const).find((x) => x === raw?.how); if (!how) throw new ShortsError("place_how", "Start from words, a drawing or a photo.", 400);
-  const said = line(raw?.words, PLACE.words_max), refused = screenAnimeText(`${n.name}. ${n.body} ${said}`, { written: true }); if (refused) throw new ShortsError("anime_refused", refused, 422);
-  if (n.pictures.length + PLACE.count > ROOM_LIMITS.pictures_max) throw new ShortsError("pictures_full", `A place keeps up to ${ROOM_LIMITS.pictures_max} pictures. Remove some first.`, 409);
+  const count = Number(raw?.count) === 1 ? 1 : PLACE.count, ready = n.make?.on && n.make.look && !n.clash && (n.make.said || n.make.from === wordsMark(n)) ? n.make : null, name = ready?.name || n.name;
+  const said = line(raw?.words, PLACE.words_max), refused = screenAnimeText(`${n.name}. ${ready?.look ?? ""} ${n.body} ${said}`, { written: true }); if (refused) throw new ShortsError("anime_refused", refused, 422);
+  if (n.pictures.length + count > ROOM_LIMITS.pictures_max) throw new ShortsError("pictures_full", `A place keeps up to ${ROOM_LIMITS.pictures_max} pictures. Remove some first.`, 409);
   let key: string | null = null;
   if (how !== "words") {
     const a = /^[0-9a-f-]{36}$/i.test(String(raw?.asset_id ?? "")) ? (await sb.from("studio_assets").select("id,kind,status,object_key").eq("id", String(raw.asset_id)).eq("user_id", u).maybeSingle()).data as any : null;
     if (!a?.object_key || a.kind !== "image" || a.status !== "ready") throw new ShortsError("picture_unknown", how === "photo" ? "Add a photo of the place first." : "Add your drawing first.", 400); key = a.object_key;
   }
   const s = seriesOf(show), frame = s?.style?.frame || `a frame from a hand-drawn ${animeGenre(s?.genre)?.name ?? ""} TV anime: clean line work, cel shading, painted backgrounds, cinematic light`.replace(/\s+/g, " ");
-  const usd = placeUsd(), floor = creditValueFloor(plans);
+  const usd = placeUsd(count), floor = creditValueFloor(plans);
   // what is told in two ways stays out until they answer; who lives there acts in the films and is no part of the background
-  const told = settledIn(n).join("\n").slice(0, 1200), { looks, place } = await forPainter({ ...(o.deps ?? {}), env }, { looks: await showLooks(sb, env, u, show.id), place: told, what: `A place, with nobody in it${how === "words" ? "" : `, painted after the person's own ${how}`}: ${[n.name, told, said].filter(Boolean).join(". ")}` }, u), body = line(place, 1200);
+  // (prepared from their files: the look and the layout a painter needs, and nothing of the story)
+  const told = (ready ? [ready.look, ready.layout ?? ""].filter(Boolean) : settledIn(n)).join("\n").slice(0, 1200), { looks, place } = await forPainter({ ...(o.deps ?? {}), env }, { looks: await showLooks(sb, env, u, show.id, undefined, n.scope ?? null), place: told, what: `A place, with nobody in it${how === "words" ? "" : `, painted after the person's own ${how}`}: ${[n.name, told, said].filter(Boolean).join(". ")}` }, u), body = line(place, 1200);
   return { tool: "instrument" as const, credits: creditsForCost(usd, floor),
-    options: { endpoint: how === "words" ? PLACE.words : PLACE.edit, anime_place: { v: 1, show_id: show.id, note_id: n.id, name: n.name, how, ...(said ? { words: said } : {}), ...(key ? { key } : {}),
-      prompts: Array.from({ length: PLACE.count }, (_, way) => placePrompt({ how, way, name: n.name, body, words: said, frame, style: s?.style?.bible ? s.style.bible.slice(0, 900) : undefined, looks: looks ?? undefined })) },
-      look_title: `${n.name} · ${show.name}`, usd, cost_usd: usd, priced_by: "table" as const, units: PLACE.count, output: "image" as const, params: {}, inputs: {} },
-    summary: `${n.name}: ${PLACE.count} settings to pick from · about a minute · you pay only for the ones that come out`, floor };
+    options: { endpoint: how === "words" ? PLACE.words : PLACE.edit, anime_place: { v: 1, show_id: show.id, note_id: n.id, name, how, ...(count === 1 ? { use: true } : {}), ...(said ? { words: said } : {}), ...(key ? { key } : {}),
+      prompts: Array.from({ length: count }, (_, way) => placePrompt({ how, way, name, body, words: said, frame, style: s?.style?.bible ? s.style.bible.slice(0, 900) : undefined, looks: looks ?? undefined })) },
+      look_title: `${name} · ${show.name}`, usd, cost_usd: usd, priced_by: "table" as const, units: count, output: "image" as const, params: {}, inputs: {} },
+    summary: count === 1 ? `${name}, painted for ${show.name} · about a minute · not charged if it cannot be painted` : `${n.name}: ${PLACE.count} settings to pick from · about a minute · you pay only for the ones that come out`, floor };
 }
 
 type Hooks = { renew: (p: Record<string, any>) => Promise<void>; fail: (code: string, retry: boolean, detail?: unknown) => Promise<string> };
@@ -111,7 +114,7 @@ export async function runAnimePlaceJob(sb: SupabaseClient, deps: ShortsDeps & { 
     let kept = false;
     for (let n = 0; n < 5 && !kept; n++) {
       const r = await sb.from("studio_show_notes").select("*").eq("id", a.note_id).eq("user_id", job.user_id).eq("state", "live").maybeSingle(); if (r.error) throw r.error; const row = r.data as NoteRow | null; if (!row) break; // (the place was removed meanwhile: the pictures stay in the library)
-      const fresh = pics.filter((p) => !row.pictures.some((x) => x.id === p.id)), w = await sb.from("studio_show_notes").update({ pictures: [...row.pictures, ...fresh], updated_at: new Date().toISOString() }).eq("id", row.id).eq("updated_at", row.updated_at).select("id").maybeSingle();
+      const fresh = pics.filter((p) => !row.pictures.some((x) => x.id === p.id)), w = await sb.from("studio_show_notes").update({ pictures: [...row.pictures, ...fresh], ...(a.use && !row.chosen && fresh[0] ? { chosen: fresh[0].id } : {}), updated_at: new Date().toISOString() }).eq("id", row.id).eq("updated_at", row.updated_at).select("id").maybeSingle();
       if (w.error) throw w.error; kept = !!w.data; if (!kept) await sleep(200 * (n + 1));
     }
     const outputs = made.map((m, k) => ({ index: k + 1, key: m.key, poster_key: m.key, kind: "image", tool: "instrument", endpoint, title: `${a.name} · setting ${m.i + 1}`, show_id: a.show_id, note_id: a.note_id }));
