@@ -264,7 +264,17 @@ const VOICE_WRITER = [
 export const VOICE_SCHEMA = { type: "object", additionalProperties: false, required: ["voice"], properties: { voice: { type: "string" } } } as const;
 const voicesAsked = new Map<string, number[]>();
 export function forgetVoices() { voicesAsked.clear(); }
-export type VoiceDeps = ShortsDeps & { /** the voice writer's instructions (Anime Studio gives its genre's); default Cartoon's */ voiceWriter?: string; /** the voice service; tests give their own */ design?: (description: string) => Promise<Array<{ audio: Buffer; seconds: number }>>; trim?: (mp3: Buffer, seconds: number) => Promise<Buffer> };
+const HOUR = 3600_000;
+/** The times still counted in the hour before `now`, oldest first. */
+export const inTheHour = (times: number[] | undefined, now: number) => (times ?? []).filter((t) => now - t < HOUR);
+/** When an hour's limit is full: what the limit is and when there is room again, true to the minute (Dec 30 2026:
+ *  told only "try again later", a person who had used all 20 pressed 16 more times in five minutes). "Tries", because one
+ *  press makes up to three voices. Short: the page shows it for 6.5 seconds. */
+export function hourFull(times: number[], limit: number, now: number, more: string): string {
+  const min = Math.max(1, Math.ceil((times[times.length - limit] + HOUR - now) / 60_000));
+  return `You've used all ${limit} tries for this hour. You can ${more} in ${min} minute${min === 1 ? "" : "s"}.`;
+}
+export type VoiceDeps = ShortsDeps & { /** the voice writer's instructions (Anime Studio gives its genre's); default Cartoon's */ voiceWriter?: string; /** said after the hour's limit (Anime Studio: a film does not need a made voice; a Cartoon scene does) */ whenFull?: string; /** the voice service; tests give their own */ design?: (description: string) => Promise<Array<{ audio: Buffer; seconds: number }>>; trim?: (mp3: Buffer, seconds: number) => Promise<Buffer> };
 
 /** Distinct voices for when no description can be written or the written one is refused (live Dec 11 2026: the writer's
  *  answer was cut off and a plain template naming "fox cub" and "penguin chick" was refused, so both characters were
@@ -299,8 +309,8 @@ export async function trimMp3(mp3: Buffer, seconds: number): Promise<Buffer> {
 export async function makeVoice(sb: SupabaseClient, d: VoiceDeps, u: string, show: Show, memberId: string, raw: { sounds?: unknown } = {}, now = Date.now()): Promise<Show> {
   const m = show.cast.find((c) => c.id === memberId);
   if (!m) throw new ShortsError("member_unknown", "That character is no longer in your show", 404);
-  const asked = (voicesAsked.get(u) ?? []).filter((t) => now - t < 3600_000);
-  if (asked.length >= VOICE_LIMITS.per_hour) throw new ShortsError("voices_many", "That is a lot of voices for one hour. Keep one of these, or try again later.", 429);
+  const asked = inTheHour(voicesAsked.get(u), now);
+  if (asked.length >= VOICE_LIMITS.per_hour) throw new ShortsError("voices_many", [hourFull(asked, VOICE_LIMITS.per_hour, now, "make another"), d.whenFull].filter(Boolean).join(" "), 429);
   voicesAsked.set(u, [...asked, now]);
   const sounds = String(raw?.sounds ?? "").replace(/\s+/g, " ").trim().slice(0, VOICE_LIMITS.sounds_max);
   const env = d.env ?? process.env;

@@ -241,6 +241,18 @@ function routes(sb: any) {
   return async (key: string, o: { params?: any; body?: any } = {}) => { let status = 200, body: any = null; const res: any = { status: (s: number) => { status = s; return res; }, json: (b: any) => { body = b; return res; } };
     await h[key]({ auth: { user_id: "u1" }, params: o.params ?? {}, body: o.body ?? {} }, res); return { status, body }; };
 }
+test("SEKAI: the hour's limit on voices says when there is room, and that a film does not need one", async () => {
+  const { forgetVoices } = await import("../src/studio-cartoon.js"); forgetBibleColumn(); forgetVoices();
+  const { sb } = memDb({ shows: [mkShow()] }), h: Record<string, any> = {}, app: any = { use: () => undefined }; for (const m of ["get", "post", "patch", "delete"]) app[m] = (p: string, f: any) => { h[`${m.toUpperCase()} ${p}`] = f; };
+  registerAnime(app, () => sb, { env: ENV, log: () => undefined, planOf: async () => "creator" as any, fetch: async () => new Response("{}", { status: 500 }), design: async () => [] } as any);
+  const press = async () => { let status = 200, body: any = null; const res: any = { status: (n: number) => { status = n; return res; }, json: (b: any) => { body = b; return res; } }; await h["POST /api/studio/anime/shows/:id/cast/:member/voice"]({ auth: { user_id: "u1" }, params: { id: SHOW, member: mkShow().cast[0].id }, body: {} }, res); return { status, ...body }; };
+  // (a press that came back with nothing counts too)
+  for (let k = 0; k < 20; k++) assert.equal((await press()).error, "voice_failed");
+  const full = await press(); assert.deepEqual([full.status, full.error], [429, "voices_many"]);
+  assert.match(full.detail, /^You've used all 20 tries for this hour\. You can make another in (59|60) minutes\. Your film doesn't need it: characters still get a voice when they speak\.$/);
+  forgetVoices();
+});
+
 test("one-off films: one hidden show per person, made on first open, left out of the shows; GET returns it with its films and cast", async () => {
   forgetBibleColumn();
   const { sb, t } = memDb({ shows: [{ ...mkShow(), cast: [mkShow().cast[0]] }] });

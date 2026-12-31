@@ -192,6 +192,11 @@ test("a clip becomes a character's voice: the tick is needed, a named character 
   // a sample that cannot be made never loses the voice
   const w = (await add("m1", {}, { ...d, speak: async () => { throw new Error("down"); } })).cast[0].own_voice!; assert.equal(w.sample_key, null); assert.ok(x.removed.includes(v.key) && x.removed.includes(v.sample_key!), "the clip before it is deleted");
   assert.equal((await dropOwnVoice(x.sb, "u1", await readShow(x.sb, "u1", SHOW, "anime"), "m1")).cast[0].own_voice, undefined); assert.ok(x.removed.includes(w.key));
+  // the hour's limit says when there is room again
+  forgetOwnVoices(); const from = Date.UTC(2026, 11, 31, 9), clip = async (now: number) => addOwnVoice(x.sb, d, "u1", await readShow(x.sb, "u1", SHOW, "anime"), "m1", { audio: Buffer.from("snd"), permission: true }, now);
+  for (let k = 0; k < 12; k++) await clip(from + k * 60_000);
+  await assert.rejects(clip(from + 20 * 60_000), (e: any) => e.code === "voices_many" && e.status === 429 && e.message === "You've used all 12 tries for this hour. You can add another in 40 minutes.");
+  await clip(from + 3600_000); forgetOwnVoices();
 });
 
 test("a voice from one second of talking is said over until there is enough to copy; a longer one is left alone", async () => {

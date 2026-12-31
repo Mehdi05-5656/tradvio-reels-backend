@@ -272,7 +272,8 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
     res.status(500).json({ error: "internal_error", detail: "It stopped on our side, and we have been told. Nothing was charged. Try again in a few minutes." });
   };
   const d = (): ShortsDeps => ({ ...deps, env, log });
-  const voiceDeps = (show: Show) => ({ ...d(), voiceWriter: animeVoiceWriter(animeGenre(seriesOf(show)?.genre) ?? ANIME_GENRES[0]) });
+  // (true of every anime film: Kling or the dub gives a character without a made voice one when it speaks)
+  const voiceDeps = (show: Show) => ({ ...d(), whenFull: "Your film doesn't need it: characters still get a voice when they speak.", voiceWriter: animeVoiceWriter(animeGenre(seriesOf(show)?.genre) ?? ANIME_GENRES[0]) });
   // (the person's shows; their hidden one-off show is left out and does not count toward the limit)
   const live = async (sb: SupabaseClient, u: string) => {
     const r = await sb.from("studio_shows").select("id,user_id,name,look,cast,created_at,updated_at,bible,studio").eq("user_id", u).eq("state", "live").eq("studio", "anime").order("updated_at", { ascending: false }).limit(CARTOON_LIMITS.shows_max + 2);

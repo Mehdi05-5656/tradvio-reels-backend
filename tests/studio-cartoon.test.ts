@@ -516,7 +516,14 @@ test("characters that talk: a voice made for each from its description, three to
   assert.equal(s2.cast.find((m) => m.id === "m-pip")!.voice!.key, pip.voice_options![2].key);
   await assert.rejects(pickVoice(d.sb, U, s2, "m-pip", 7), (e: any) => e.code === "voice_unknown");
   for (let k = 0; k < 19; k++) await makeVoice(d.sb, deps, U, s2, "m-fox", {}, Date.UTC(2026, 11, 11, 1, 1));
-  await assert.rejects(makeVoice(d.sb, deps, U, s2, "m-fox", {}, Date.UTC(2026, 11, 11, 1, 2)), (e: any) => e.code === "voices_many");
+  // full: what the limit is and when there is room again (Dec 30 2026: told only "try again later", someone pressed 16 more times)
+  const at = (h: number, m: number, s = 0) => Date.UTC(2026, 11, 11, h, m, s), press = (now: number, more: any = {}) => makeVoice(d.sb, { ...deps, ...more }, U, s2, "m-fox", {}, now), full = (words: string) => (e: any) => { assert.deepEqual([e.code, e.status, e.message], ["voices_many", 429, words]); return true; };
+  await assert.rejects(press(at(1, 2)), full("You've used all 20 tries for this hour. You can make another in 58 minutes."));
+  await assert.rejects(press(at(1, 36), { whenFull: "Your film doesn't need it." }), full("You've used all 20 tries for this hour. You can make another in 24 minutes. Your film doesn't need it."));
+  await assert.rejects(press(at(1, 59, 1)), full("You've used all 20 tries for this hour. You can make another in 1 minute."));
+  await press(at(2, 0)); // the pressing in between made nobody wait longer: the time it said is the time
+  await assert.rejects(press(at(2, 0, 30)), full("You've used all 20 tries for this hour. You can make another in 1 minute."), "one was free, and it was used");
+  await press(at(2, 1));
 });
 
 test("characters that talk: the person's lines or the writer's, the voice way, each voice tied to its picture, the lines checked by ear", async () => {
