@@ -27,7 +27,7 @@ import { takePictures } from "./show-doc-thread.js";
 import { addNote, filesOf, line, lines, memberOf, notesOf, patchNote, readNote, sameName, type FilePicture, type FileRow, type Make, type NotePicture, type NoteRow } from "./studio-show-room.js";
 
 export type PrepareDeps = ShortsDeps & { small?: (b: Buffer) => Promise<Buffer>; jpeg?: (b: Buffer) => Promise<Buffer>; take?: typeof takePictures; learn?: typeof learnOwnStyle; see?: typeof seePlace; now?: () => number };
-export const PREPARE = { at_once: 3, group: 6, pages: 12, batch: 30, facts: 1100, pictures: 120, episodes: 200, attempt_ms: 150_000 };
+export const PREPARE = { at_once: 3, group: 6, pages: 12, batch: 30, facts: 1100, around: 9000, pictures: 120, episodes: 200, attempt_ms: 150_000 };
 const model = (d: PrepareDeps) => (d.env ?? process.env).STUDIO_SHOW_PREPARE_MODEL || "claude-sonnet-5-5";
 const S = { type: "string" } as const, I = { type: "integer" } as const, B = { type: "boolean" } as const, L = { type: "array", items: S } as const;
 const obj = <T extends Record<string, unknown>>(properties: T) => ({ type: "object", additionalProperties: false, required: Object.keys(properties), properties }) as const;
@@ -122,6 +122,7 @@ export const SCOUT = [
   "You prepare the places of a person's own anime show for painting, from what their documents say. You answer with the form only: one row for every numbered entry.",
   "`paint`: true for a setting where a scene or an episode happens and that one background picture can show: a roof, a room, a hall, a yard, a street, and a whole town seen from outside. A room or roof in a town is painted for itself, beside the town. false for a second name of another entry here or a spot inside one that its picture shows anyway (`part_of` = the number of that place, else 0), for something that is no place (a thing, a route, a group, a device), and for a place that is only mentioned. When in doubt between two entries for one spot, one is painted and the other is part of it.",
   "`name`: its name in its normal spelling, never a guide to saying it. `look`: how it looks, for a painter (a town: the town from outside, never one room of it): what it is, its light, its colours and materials, two or three things one always sees there, in the facts' own words, 20 to 40 words, no people. `layout`: what stands where: left, centre, right, near and far, where one enters; up to 50 words, only what is told or plainly follows.",
+  "THE REST OF WHAT THEY WROTE is there for one thing: when it is. A story that happens at night, in the rain or in winter has its places at night, in the rain or in winter, whichever entry says so: that is the light and the weather in `look`. Told at several times, take the one most of its scenes have; told at none, leave it out. Take nothing else from there.",
   "`given`: true when the facts say how it looks. When they do not, write a look that fits the story and the world around it and answer false: its maker is asked to check it. Never write that something is not stated.",
   "`picture`: the number of the picture that shows this place; 0 when none does.",
   SAID,
@@ -133,6 +134,13 @@ type Kept = FilePicture & { file: string };
 const pictureLines = (list: Kept[]) => list.map((p, i) => `${i + 1}. ${p.file}${p.page ? `, page ${p.page}` : ""} (${p.is}, ${p.figure})${p.of ? `, named ${p.of}` : ""}: ${p.shows.slice(0, 260)}`).join("\n") || "(none)";
 const factsOf = (n: NoteRow) => `${n.name}${n.aka.length ? ` (also ${n.aka.join(", ")})` : ""}: ${n.body.replace(/\n+/g, " ").slice(0, PREPARE.facts)}`;
 const keepMake = async (sb: SupabaseClient, n: NoteRow, make: Make, more: Partial<NoteRow> = {}): Promise<void> => { const r = await sb.from("studio_show_notes").update({ make, ...more }).eq("id", n.id).eq("user_id", n.user_id).eq("state", "live"); if (r.error) throw r.error; n.make = make; Object.assign(n, more); };
+/** What the other entries say, for the hour and the weather a place is seen in: what holds everywhere first, then the
+ *  entries that name one of these places, then the rest, as far as it fits. */
+export function aroundPlaces(known: NoteRow[], mine: NoteRow[], max = PREPARE.around): string {
+  const ids = new Set(mine.map((n) => n.id)), names = mine.flatMap((n) => [n.name, ...n.aka]).map((x) => x.toLowerCase()).filter((x) => x.length > 2), rank = (n: NoteRow) => (n.always ? 0 : names.some((x) => n.body.toLowerCase().includes(x)) ? 1 : n.kind === "event" ? 2 : 3), out: string[] = []; let left = max;
+  for (const n of known.filter((x) => x.live && !ids.has(x.id)).sort((a, b) => rank(a) - rank(b))) { const t = `- ${n.name}: ${n.body.replace(/\n+/g, " ").slice(0, 500)}`; if (t.length > left) continue; left -= t.length + 1; out.push(t); }
+  return out.length ? `\n\nTHE REST OF WHAT THEY WROTE\n${out.join("\n")}` : "";
+}
 /** Every person and place of the project that has nothing prepared yet, or whose words grew since. */
 export async function prepareNotes(sb: SupabaseClient, d: PrepareDeps, u: string, showId: string, scope: string | null, beat: () => Promise<void> = async () => undefined): Promise<{ people: number; places: number; failed: number }> {
   const log = d.log ?? (() => undefined), known = (await notesOf(sb, u, showId, scope)).filter((n) => n.live), notes = known.filter((n) => (n.scope ?? null) === scope), pics: Kept[] = (await filesOf(sb, u, showId)).filter((f) => (f.scope ?? null) === scope).flatMap((f) => (f.pictures ?? []).map((p) => ({ ...p, file: f.name })));
@@ -150,7 +158,7 @@ export async function prepareNotes(sb: SupabaseClient, d: PrepareDeps, u: string
       await keepMake(sb, n, { on, name, look, ...(x.given === false ? { ours: true as const } : {}), role: line(x.role, 40), personality: line(x.personality, 200), voice_of: x.voice_of, part: { want: line(x.want, 400), flaw: line(x.flaw, 400), fear: line(x.fear, 400), filter: line(x.filter, 400), voice: few(x.voice, 4), samples: few(x.samples, 3), poses: few(x.poses, 4), never: few(x.never, 4) }, ...(pic ? { pic } : {}), from: wordsMark(n) }); if (on) sum.people++; }
     await beat();
   }), ...parts(todo("place")).map((g) => async () => {
-    const list = near("place"); let out: any; try { out = await askModel(d, { model: model(d), max_tokens: 16_000, system: SCOUT, output_config: form(SCOUT_FORM), messages: [{ role: "user", content: `THE ENTRIES\n${g.map((n, i) => `${i + 1}. ${factsOf(n)}`).join("\n")}\n\nTHEIR PICTURES OF PLACES\n${pictureLines(list)}${other("place", g)}` }] }, "anime_room_prepare", u, { attempt_ms: PREPARE.attempt_ms }); } catch (e: any) { failed += g.length; log(`[anime] a show's places were not prepared ${JSON.stringify({ show: showId, n: g.length, error: String(e?.message ?? e).slice(0, 160) })}`); return; }
+    const list = near("place"); let out: any; try { out = await askModel(d, { model: model(d), max_tokens: 16_000, system: SCOUT, output_config: form(SCOUT_FORM), messages: [{ role: "user", content: `THE ENTRIES\n${g.map((n, i) => `${i + 1}. ${factsOf(n)}`).join("\n")}\n\nTHEIR PICTURES OF PLACES\n${pictureLines(list)}${other("place", g)}${aroundPlaces(known, g)}` }] }, "anime_room_prepare", u, { attempt_ms: PREPARE.attempt_ms }); } catch (e: any) { failed += g.length; log(`[anime] a show's places were not prepared ${JSON.stringify({ show: showId, n: g.length, error: String(e?.message ?? e).slice(0, 160) })}`); return; }
     const by = new Map(rowsOf(out?.places).map((x) => [Number(x?.n), x]));
     for (let i = 0; i < g.length; i++) { const n = g[i], x = by.get(i + 1); if (!x) { failed++; continue; }
       const name = line(x.name, 80) || n.name, look = line(x.look, 400), on = x.paint === true && !Number(x.part_of) && look.length >= 12 && !screenAnimeText(`${name} ${look}`, { written: true }), pic = n.make?.pic ?? (on ? pickOf(list, Number(x.picture)) : undefined);

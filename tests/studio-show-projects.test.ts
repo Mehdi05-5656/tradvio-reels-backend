@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { addFile, addNote, changeNote, filesOf, notesOf, roomForPage, sceneText } from "../src/studio-show-room.js";
 import { roomTick } from "../src/studio-show-read.js";
 import { nameFrom, ownSeries, showFromFiles } from "../src/studio-show-new.js";
-import { frameShow, loosePictures, placeLoose, prepareNotes, unprepared } from "../src/studio-show-prepare.js";
+import { aroundPlaces, frameShow, loosePictures, placeLoose, prepareNotes, unprepared } from "../src/studio-show-prepare.js";
 import { roomForFilm, showLooks } from "../src/studio-show-use.js";
 import { talkTo } from "../src/studio-show-talk.js";
 import { readShow } from "../src/studio-cartoon.js";
@@ -24,6 +24,15 @@ test("the migration can be run twice, and what was there before it stays as it w
   const { db, sb, id } = await start(), n = await addNote(sb, ANN, id, { kind: "rule", body: "Lanterns never burn blue." }, "you");
   await db.exec(await (await import("node:fs/promises")).readFile("migrations/20261231000000_studio_show_projects.sql", "utf8"));
   const [now] = await notesOf(sb, ANN, id); assert.deepEqual([now.id, now.body, now.scope ?? null, now.make ?? null], [n.id, n.body, null, null]);
+});
+test("a place is prepared knowing the hour and the weather told in other entries, and nothing of another film", async () => {
+  const { sb, id } = await start(), { calls, d } = model((_s, u) => (/THEIR PICTURES OF PLACES/.test(u) ? { places: [{ n: 1, paint: true, part_of: 0, name: "Rice field stop", look: "A bus stop in a dark rice field at night, lit by one vending machine.", given: true, layout: "", picture: 0 }] } : { people: [person(1, { name: "Ume" })] }));
+  await addNote(sb, ANN, id, { kind: "place", name: "Rice field stop", body: "A vending machine glows there.", scope: EP4 }, "file"); await addNote(sb, ANN, id, { kind: "person", name: "Ume", body: "She wakes at the Rice field stop on the last bus of the night.", scope: EP4 }, "file"); await addNote(sb, ANN, id, { kind: "rule", body: "Always snowing.", always: true, scope: EP5 }, "file");
+  await prepareNotes(sb, d, ANN, id, EP4); const asked = calls.map((c) => c.messages[0].content as string).find((x) => /THEIR PICTURES OF PLACES/.test(x))!;
+  assert.match(asked, /THE REST OF WHAT THEY WROTE\n[\s\S]*last bus of the night/); assert.doesNotMatch(asked, /snowing/); assert.match((await notesOf(sb, ANN, id, EP4)).find((n) => n.kind === "place")!.make!.look, /night/);
+  // what holds everywhere first, then who names the place, then the rest, and never more than fits
+  const n = (x: any) => ({ id: x.name, aka: [], kind: "person", always: false, live: true, ...x }) as any, all = [n({ name: "Oda", body: "Drives." }), n({ name: "Ume", body: "Sleeps at the Stop." }), n({ name: "Rain", kind: "rule", always: true, body: "It rains." }), n({ name: "Off", live: false, body: "Gone." }), n({ name: "Stop", kind: "place", body: "A stop." })];
+  assert.equal(aroundPlaces(all, [all[4]]), "\n\nTHE REST OF WHAT THEY WROTE\n- Rain: It rains.\n- Ume: Sleeps at the Stop.\n- Oda: Drives."); assert.equal(aroundPlaces(all, [all[4]], 40), "\n\nTHE REST OF WHAT THEY WROTE\n- Rain: It rains.\n- Oda: Drives."); assert.equal(aroundPlaces([all[4]], [all[4]]), "");
 });
 test("a rule of one film is that film's alone: not in another film, not in the project's own rules, not in the look", async () => {
   const { sb, id, show } = await start(), { d } = model(() => ({ picked: [], keep: [], numbers: [] }));
