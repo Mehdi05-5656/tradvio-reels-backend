@@ -52,7 +52,7 @@ export const CARTOON_ASPECTS: ShortsAspect[] = ["9:16", "16:9"];
 // show keeps its six
 export const CARTOON_LIMITS = { name_min: 2, name_max: 40, shows_max: 20, cast_max: 6, anime_cast_max: 50, oneoff_cast_max: 100, scene_cast_max: 3, member_name_max: 24, describe_min: 12, describe_max: 300 };
 
-export type CastMember = { id: string; name: string; /** the character alone, in words a video model can draw from */ describe: string; /** its picture in the person's library */ asset_id: string;
+export type CastMember = { id: string; name: string; /** the character alone, in words a video model can draw from */ describe: string; /** their own sheet: the same one from several sides in one picture, the front at the left (Dec 30 2026) */ views?: true; /** its picture in the person's library */ asset_id: string;
   /** drawn by us from the description (false: the person's own picture) */ drawn: boolean; /** the job that drew it */ job_id?: string | null; added_at: string;
   /** how it sounds: a voice designed from its description, kept so it is the same in every scene (owner, Dec 11 2026:
    *  "consistent voice with each character"); absent until it is made */ voice?: CastVoice | null;
@@ -622,7 +622,7 @@ export async function addOwnMember(sb: SupabaseClient, d: OwnDeps, u: string, sh
   // (a picture's own look, in full, when the person typed none: Dec 21 2026, "a muscular cartoon hero in white teal costume" was all the writer had)
   const describe = typed.length >= CARTOON_LIMITS.describe_min ? typed : words((ref as any).looks || ref.shows, CARTOON_LIMITS.describe_max);
   if (!describe) throw new ShortsError("cast_describe_short", "Describe your character: what they are, their colours, what they wear", 400);
-  return writeCast(sb, show, [...show.cast, { id: randomUUID(), name, describe, asset_id, drawn: false, job_id: null, added_at: new Date().toISOString(), ...(ref.character ? { fan: ref.character } : {}) }]);
+  return writeCast(sb, show, [...show.cast, { id: randomUUID(), name, describe, asset_id, drawn: false, job_id: null, added_at: new Date().toISOString(), ...(ref.character ? { fan: ref.character } : {}), ...(raw?.views === true ? { views: true as const } : {}) }]);
 }
 
 /** The price and the request of a drawn cast member: `{ show_id, name, describe }`. Screened before the price. */

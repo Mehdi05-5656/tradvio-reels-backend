@@ -225,12 +225,14 @@ async function changeOnce(sb: SupabaseClient, u: string, showId: string, id: unk
   if (raw?.always !== undefined) { if (raw.always === true && !n.always && !alwaysRoom((await notesOf(sb, u, showId, n.scope ?? null)).filter((x) => x.id !== n.id), (set.body ?? n.body).length)) throw new ShortsError("always_full", ALWAYS_FULL, 409); set.always = raw.always === true; }
   return Object.keys(set).length ? patchNote(sb, n, set) : n;
 }
-/** What the person changed on the page where things wait to be made: in or out, the name, the look, their own picture or not. */
+/** What the person changed on the page where things wait to be made: in or out, the name, the look, their own picture or not.
+ *  Whatever they touched is theirs from then on (`said`): a file read later never prepares it over. */
 export function changedMake(m: Make, raw: any): Make {
   const next: Make = { ...m }; if (raw?.on === true || raw?.on === false) { next.on = raw.on; next.said = raw.on ? "in" : "out"; }
   if (raw?.name !== undefined) next.name = line(raw.name, 24) || m.name;
   if (raw?.look !== undefined) { const look = line(raw.look, 300); if (look.length >= 12) { next.look = look; delete next.ours; } }
-  if (raw?.pic === null) delete next.pic; return next;
+  if (raw?.pic === null) delete next.pic;
+  if (next.name !== m.name || next.look !== m.look || (m.pic && !next.pic)) next.said = next.on ? "in" : "out"; return next;
 }
 export async function removeNote(sb: SupabaseClient, u: string, showId: string, id: unknown): Promise<NoteRow> { return patchNote(sb, await readNote(sb, u, showId, id), { state: "removed" }); }
 
