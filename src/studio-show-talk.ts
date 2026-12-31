@@ -5,7 +5,7 @@
 // a long entry cannot lose a fact in passing. Every answer keeps what was there before it: Undo puts it back.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { askModel, ShortsError, type ShortsDeps } from "./studio-shorts.js";
-import { addNote, alwaysRoom, clashIn, fromShow, heldWhy, line, lines, linesFor, NOTE_KINDS, notesOf, patchNote, ROOM_LIMITS, sameName, type NoteKind, type NoteRow, type TalkDid, type TalkRow } from "./studio-show-room.js";
+import { addNote, alwaysRoom, clashIn, fromShow, heldWhy, line, lines, linesFor, NOTE_KINDS, notesOf, patchNote, ROOM_LIMITS, sameName, scopeOf, type NoteKind, type NoteRow, type TalkDid, type TalkRow } from "./studio-show-room.js";
 import { spentOn } from "./studio-show-read.js";
 import { pagesAbout, speaksOf, termsOf } from "./studio-show-use.js";
 import type { Show } from "./studio-cartoon.js";
@@ -43,7 +43,7 @@ export type TalkDeps = ShortsDeps & { now?: () => number };
 /** What is left standing when only lines went: the other answer of the question they were part of. Never the whole entry. */
 const stands = (n: NoteRow, was: string[]): string => { const out = new Set(was.map(sameName)); return [...new Set((n.clash ? [n.clash, ...(n.clash.more ?? [])] : []).flatMap((c) => (out.has(sameName(c.a)) && !out.has(sameName(c.b)) ? [c.b] : out.has(sameName(c.b)) && !out.has(sameName(c.a)) ? [c.a] : [])))].join("\n"); };
 /** What the director's answer changes, done one by one; each kept with what was there before. What cannot be done is told. */
-export async function carryOut(sb: SupabaseClient, u: string, showId: string, notes: NoteRow[], order: NoteRow[], raw: any): Promise<{ did: TalkDid[]; notes: NoteRow[]; not: string[] }> {
+export async function carryOut(sb: SupabaseClient, u: string, showId: string, notes: NoteRow[], order: NoteRow[], raw: any, scope: string | null = null): Promise<{ did: TalkDid[]; notes: NoteRow[]; not: string[] }> {
   const did: TalkDid[] = [], not: string[] = [], now = new Map(notes.map((n) => [n.id, n])), touched = new Map<string, NoteRow>(), keep = (n: NoteRow) => { now.set(n.id, n); touched.set(n.id, n); };
   const before = (n: NoteRow): Partial<NoteRow> => ({ name: n.name, aka: n.aka, body: n.body, always: n.always, live: n.live, state: n.state, clash: n.clash, by_whom: n.by_whom });
   for (const c of ((Array.isArray(raw?.changes) ? raw.changes : []) as any[]).slice(0, TALK.changes)) {
@@ -54,7 +54,7 @@ export async function carryOut(sb: SupabaseClient, u: string, showId: string, no
         // (the same person or place is one entry: a second one is put into the first)
         const same = kind === "rule" || kind === "look" ? [...now.values()].find((x) => x.kind === kind && sameName(x.body) === sameName(add.join(" "))) : [...now.values()].find((x) => x.kind === kind && name && [x.name, ...x.aka].some((y) => sameName(y) === sameName(name)));
         if (same) { const have = new Set(split(same).map(sameName)), fresh = add.filter((x) => !have.has(sameName(x))); if (!fresh.length) continue; const b = before(same), next = await patchNote(sb, same, { body: lines([...split(same), ...fresh].join("\n"), ROOM_LIMITS.note_chars), by_whom: "chat" }); keep(next); did.push({ do: "changed", note_id: next.id, kind, name: next.name, body: fresh.join("\n"), before: b }); continue; }
-        const all = [...now.values()], always = (kind === "rule" || kind === "look") && c?.always !== false, x = await addNote(sb, u, showId, { kind, name, body: add.join("\n"), aka: c?.aka, ...(always ? {} : { always: false }) }, "chat", all);
+        const all = [...now.values()], always = (kind === "rule" || kind === "look") && c?.always !== false, x = await addNote(sb, u, showId, { kind, name, body: add.join("\n"), aka: c?.aka, ...(always ? {} : { always: false }), ...(scope ? { scope } : {}) }, "chat", all);
         if (always && !x.always) not.push(`"${x.name || line(x.body, 40)}" is kept, but the always list is full, so it comes up only when a film needs it.`);
         const held = heldWhy(x); if (held) not.push(held); keep(x); did.push({ do: "added", note_id: x.id, kind: x.kind, name: x.name, body: x.body, before: null }); continue;
       }
@@ -76,26 +76,30 @@ export async function carryOut(sb: SupabaseClient, u: string, showId: string, no
 }
 
 /** One message to the director, answered. */
-export async function talkTo(sb: SupabaseClient, d: TalkDeps, u: string, show: Show, raw: unknown): Promise<{ talk: TalkRow[]; notes: NoteRow[] }> {
+export async function talkTo(sb: SupabaseClient, d: TalkDeps, u: string, show: Show, raw: unknown, about_film: { scope?: unknown; title?: unknown } = {}): Promise<{ talk: TalkRow[]; notes: NoteRow[] }> {
+  // (said on one film's page: it holds for that film alone, and the rulebook of the whole show is only read; owner, Dec 30 2026)
+  const scope = scopeOf(about_film.scope), film = line(about_film.title, 120);
   const said = lines(raw, TALK.chars + 1), now = (d.now ?? Date.now)(), log = d.log ?? console.log; if (!said) throw new ShortsError("talk_empty", "Write something first.", 400);
   if (said.length > TALK.chars) throw new ShortsError("talk_long", `One message is up to ${TALK.chars.toLocaleString("en-US")} characters. Drop longer texts in as a file, so all of it is read.`, 400);
   const since = async (ms: number) => { const r = await sb.from("studio_show_talk").select("id", { count: "exact", head: true }).eq("user_id", u).eq("role", "you").gte("created_at", new Date(now - ms).toISOString()); if (r.error) throw r.error; return r.count ?? 0; };
-  const [hour, day, notes, before] = await Promise.all([since(3600_000), since(24 * 3600_000), notesOf(sb, u, show.id), sb.from("studio_show_talk").select("*").eq("show_id", show.id).eq("user_id", u).order("created_at", { ascending: false }).limit(TALK.past).then((r) => { if (r.error) throw r.error; return ((r.data ?? []) as TalkRow[]).reverse(); })]);
+  const [hour, day, seen, before] = await Promise.all([since(3600_000), since(24 * 3600_000), notesOf(sb, u, show.id, scope), sb.from("studio_show_talk").select("*").eq("show_id", show.id).eq("user_id", u).order("created_at", { ascending: false }).limit(TALK.past * 6).then((r) => { if (r.error) throw r.error; return ((r.data ?? []) as TalkRow[]).filter((t) => (t.scope ?? null) === scope).slice(0, TALK.past).reverse(); })]);
   if (hour >= TALK.hour || day >= TALK.day) throw new ShortsError("talk_many", `That is ${hour >= TALK.hour ? `${TALK.hour} messages in an hour` : `${TALK.day} messages in a day`}. You can still write entries yourself in the Rulebook; the chat is back ${hour >= TALK.hour ? "in a little while" : "tomorrow"}.`, 429);
   if ((await spentOn(sb, u, ["anime_room_talk"], 30, now)) >= TALK.usd_month) throw new ShortsError("talk_many", "You have talked with the director a great deal this month. The chat comes back by itself as the month moves on; until then you can write and change entries yourself in the Rulebook.", 429);
+  const notes = seen.filter((n) => (n.scope ?? null) === scope), wide = scope ? seen.filter((n) => !n.scope && n.live && (n.always || speaksOf(n, sameName(said)))).slice(0, 60) : [];
   const { full, index, room } = shelf(notes, `${said} ${before.slice(-2).map((t) => t.body).join(" ")}`, said), order = [...full, ...index];
-  const pages = await pagesAbout(sb, u, show.id, termsOf(said, notes.filter((n) => speaksOf(n, sameName(said))).map((n) => n.name)), 4).catch(() => []);
+  const pages = await pagesAbout(sb, u, show.id, termsOf(said, seen.filter((n) => speaksOf(n, sameName(said))).map((n) => n.name)), 4, scope).catch(() => []);
   const entry = (n: NoteRow, i: number, brief = false) => `#${i + 1} ${n.kind}${n.name ? `: ${n.name}` : ""}${n.aka.length ? ` (also ${n.aka.join(", ")})` : ""}${n.always ? " [always]" : ""}${n.live ? "" : " [off]"}${n.clash ? (brief ? " [told two ways]" : ` [told two ways: "${n.clash.a}" / "${n.clash.b}"]`) : ""}`;
-  const about = [show.bible?.logline, show.bible?.world, show.bible?.rules?.length && !notes.some(fromShow) ? `Its rules in the show's settings: ${show.bible.rules.join("; ")}` : ""].filter(Boolean).join(" ");
+  const about = [show.bible?.logline, show.bible?.world, show.bible?.rules?.length && !seen.some(fromShow) ? `Its rules in the show's settings: ${show.bible.rules.join("; ")}` : ""].filter(Boolean).join(" ");
   const out: any = await askModel(d, { model: (d.env ?? process.env).STUDIO_SHOW_DIRECTOR_MODEL || "claude-sonnet-5-5", max_tokens: 8000, system: DIRECTOR, output_config: { effort: "low", format: { type: "json_schema", schema: TALK_SCHEMA } },
     messages: [{ role: "user", content: [isOneoff(show) ? "THIS PERSON MAKES ONE-OFF FILMS, NOT A SHOW: separate films that keep to this one rulebook. Say \"your films\" and never \"the show\"." : `THE SHOW: ${show.name}. ${about}`.trim(), show.cast.length ? `ITS CAST (drawn characters): ${show.cast.slice(0, 60).map((c) => `${c.name}: ${line(c.describe, 160)}`).join(" | ")}` : "",
-      `THE RULEBOOK\n${full.length ? full.map((n, i) => { const L = linesFor(n.body, said, room(n)); return `${entry(n, i)}\n${L.lines.map((x) => `   ${x.n}) ${x.t}`).join("\n")}${L.more ? `\n   (${L.more} more lines, not shown)` : ""}`; }).join("\n") : "(empty)"}`, index.length ? `MORE ENTRIES, BY NAME ONLY (ask about one before changing its lines)\n${index.map((n, i) => `${entry(n, full.length + i, true)}${n.name ? "" : `: ${line(n.body, 90)}`}`).join("\n")}` : "",
+      scope ? `THIS CHAT IS ABOUT ONE ${isOneoff(show) ? "FILM" : "EPISODE"} ONLY${film ? `: ${film}` : ""}. What they say here is kept for this ${isOneoff(show) ? "film" : "episode"} alone, as entries of its own${isOneoff(show) ? "" : ` (call it "this episode", never "this film")`}. The rules of ${isOneoff(show) ? "all their films" : "the whole show"} stand below for you to read; you cannot change them here (a wish that differs from one becomes an entry of this ${isOneoff(show) ? "film" : "episode"}, and wins in it).\n${wide.map((n) => `- ${n.kind}${n.name ? `: ${n.name}` : ""}: ${line(n.body, 500)}`).join("\n") || "(none)"}` : "",
+      `${scope ? (isOneoff(show) ? "THIS FILM'S OWN ENTRIES" : "THIS EPISODE'S OWN ENTRIES") : "THE RULEBOOK"}\n${full.length ? full.map((n, i) => { const L = linesFor(n.body, said, room(n)); return `${entry(n, i)}\n${L.lines.map((x) => `   ${x.n}) ${x.t}`).join("\n")}${L.more ? `\n   (${L.more} more lines, not shown)` : ""}`; }).join("\n") : "(empty)"}`, index.length ? `MORE ENTRIES, BY NAME ONLY (ask about one before changing its lines)\n${index.map((n, i) => `${entry(n, full.length + i, true)}${n.name ? "" : `: ${line(n.body, 90)}`}`).join("\n")}` : "",
       pages.length ? `FROM THEIR FILES\n${pages.map((p) => `[${p.file}${p.page ? `, page ${p.page}` : ""}] ${line(p.body, 1200)}`).join("\n")}` : "", before.length ? `EARLIER IN THIS CHAT\n${before.map((t) => `${t.role === "you" ? "Person" : "You"}: ${line(t.body, 700)}${t.undone ? " (they undid this)" : ""}`).join("\n")}` : "", `THE PERSON'S NEWEST MESSAGE\n${said}`].filter(Boolean).join("\n\n") }] }, "anime_room_talk", u, { attempt_ms: 60_000 });
   // (an entry known by name only is never changed by line numbers nobody showed)
   for (const c of (out?.changes ?? []) as any[]) if (c?.do === "change" && Number(c.entry) > full.length) c.drop = [];
-  const res = await carryOut(sb, u, show.id, notes, order, out), reply = [lines(out?.reply, 3000) || (res.did.length ? "Kept." : "I did not catch that. Can you say it another way?"), ...new Set(res.not)].join(" ").slice(0, 5900);
-  const ask = await sb.from("studio_show_talk").insert({ user_id: u, show_id: show.id, role: "you", body: said, created_at: new Date(now).toISOString() }).select("*").maybeSingle(); if (ask.error) throw ask.error;
-  const ans = await sb.from("studio_show_talk").insert({ user_id: u, show_id: show.id, role: "director", body: reply, did: res.did, from_files: pages.filter((p) => speaksOfPage(p, reply)).map((p) => ({ file: p.file, page: p.page })) }).select("*").maybeSingle(); if (ans.error) throw ans.error;
+  const res = await carryOut(sb, u, show.id, notes, order, out, scope), reply = [lines(out?.reply, 3000) || (res.did.length ? "Kept." : "I did not catch that. Can you say it another way?"), ...new Set(res.not)].join(" ").slice(0, 5900);
+  const ask = await sb.from("studio_show_talk").insert({ user_id: u, show_id: show.id, role: "you", body: said, created_at: new Date(now).toISOString(), ...(scope ? { scope } : {}) }).select("*").maybeSingle(); if (ask.error) throw ask.error;
+  const ans = await sb.from("studio_show_talk").insert({ user_id: u, show_id: show.id, role: "director", body: reply, ...(scope ? { scope } : {}), did: res.did, from_files: pages.filter((p) => speaksOfPage(p, reply)).map((p) => ({ file: p.file, page: p.page })) }).select("*").maybeSingle(); if (ans.error) throw ans.error;
   log(`[anime] show chat ${JSON.stringify({ show: show.id, did: res.did.map((x) => x.do), entries: notes.length, not: res.not.length })}`);
   return { talk: [ask.data as TalkRow, ans.data as TalkRow], notes: res.notes };
 }

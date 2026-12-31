@@ -54,7 +54,7 @@ export type AnimeProp = { name: string; look: string };
 export type AnimePlot = { setup: string; development: string; turn: string; payoff: string };
 /** What a first-time viewer understood from the shots alone (the cold read), kept with the storyboard. */
 export type AnimeRead = { score: number; complete: boolean; /** something put on a face or body (the engine paints it there) */ on_face?: boolean; /** positions, states, direction that jump between shots */ continuity?: string[]; /** shots whose action breaks a story fact or moves someone out of a space they must stay in */ fact_breaks?: string[]; /** the ending is its own big shot, not a detail */ payoff_shown?: boolean; who_and_want: string; how_it_ends: string; unexplained: string[]; confusing: string[]; unfilmable: string[]; rewritten: boolean };
-export type AnimeOutline = { title: string; logline: string; previously: string; cliffhanger: string; hook?: string; plot?: AnimePlot; props?: AnimeProp[]; scenes: AnimeScene[]; seconds: number; motion_seconds: number; read?: AnimeRead; /** the person's words asked for more than the engine draws: what we did about it, for the page */ toned?: string;
+export type AnimeOutline = { /** what its own rules and files are kept under (studio_show_notes.scope); without one, its own id */ scope?: string; title: string; logline: string; previously: string; cliffhanger: string; hook?: string; plot?: AnimePlot; props?: AnimeProp[]; scenes: AnimeScene[]; seconds: number; motion_seconds: number; read?: AnimeRead; /** the person's words asked for more than the engine draws: what we did about it, for the page */ toned?: string;
   /** SEKAI v3 (studio-anime-screenplay.ts): the film as one timed screenplay; `scenes` is empty. Films written before v3
    *  have scenes and no screenplay, and are made as before. */ screenplay?: Screenplay;
   /** when its script was written again for other settings (studio-anime-again.ts) */ again_at?: string;
@@ -337,7 +337,7 @@ async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show
   // a length of one's own past 90 s is treated as an episode for the plan (Creator or Studio)
   if (kind === "short" && Number(seconds) > ANIME_CUSTOM.plan_over) { const ok = animeEpisodeAllowed(plan, mode, Math.ceil(Number(seconds) / 60)); if ("needs" in ok) throw new ShortsError("episode_plan", ok.why.replace("Starter makes shorts.", `Starter makes films up to ${ANIME_CUSTOM.plan_over} seconds.`), 403); }
   const oneoff = isOneoff(show), s = seriesOf(show);
-  if (!oneoff && (!s || s.places.length < 1)) throw new ShortsError("episode_series", "Write the series first.", 400);
+  if (!oneoff && (!s || (s.places.length < 1 && s.from !== "files"))) throw new ShortsError("episode_series", "Write the series first.", 400);
   const live = show.cast.filter((c) => !(c as any).gone);
   const pick = Array.isArray(raw.cast_ids) ? new Set(raw.cast_ids.map(String)) : null;
   if (pick && [...pick].some((id) => !live.some((c) => c.id === id))) throw new ShortsError("cast_unknown", "A character you picked is not in this show any more.", 400);
@@ -404,7 +404,9 @@ async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show
   const before = A && over ? A.againWords(over, { kind, seconds: total, shape, mode, language }, cast.map((c) => c.id)) : null;
   // the show's production room (advanced mode, Dec 29 2026; studio-show-use.ts): its rules, places and pages for this film.
   // Nothing in it (every show that never opened it): null, and the writer is asked exactly as before
-  const U = toon ? null : await import("./studio-show-use.js"), room = U ? await U.roomOrNot(sb, d, u, show, { ask: `${note}\n${script}`, seconds: total, cast: cast.map((c) => ({ id: c.id, name: c.name })), script: !!script }) : null;
+  // (a film's own rules and files, kept under an id from before it was written: owner, Dec 30 2026)
+  const scope: string | null = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(String((raw as any).scope ?? "")) ? String((raw as any).scope).toLowerCase() : over ? over.outline?.scope ?? over.id : null;
+  const U = toon ? null : await import("./studio-show-use.js"), room = U ? await U.roomOrNot(sb, d, u, show, { ask: `${note}\n${script}`, seconds: total, cast: cast.map((c) => ({ id: c.id, name: c.name })), script: !!script, scope }) : null;
   const user = screenplayAsk({ cast, series: seriesWords(!!room?.own), ...(room?.block ? { room: room.block } : {}), ...(toon ? { start: toon.words } : {}), note, script, seconds: total, only: !!pick && members.length > 0, ...(read && R ? { reference: [R.animeReferenceWords(read, follow ? use : "look", cast.length, total, casting, copy ?? undefined), talk].filter(Boolean).join("\n") } : s?.style?.id === "own" && s.style.bible ? { look: s.style.bible } : {}), past: oneoff ? [] : past.map((e) => `${e.number}. ${e.title}: ${e.logline}`), ...(before ? { before } : {}) });
   const houseArt = read && R ? screenplayArt(R.animeReferenceStyle(read), "action", true) : screenplayArt(showLook?.bible);
   // (the show's own rules of look are in the film's look too, asked while the script is written; a clip they added for this film leads)
@@ -448,8 +450,10 @@ async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show
   if (!script && !toon) { const said = sayOutside(sp); if (said.length) (d.log ?? console.log)(`[anime] shots said to be outside ${JSON.stringify(said)}`); }
   // its places are the show's own, and the shots are read once against its rules (a person's own script is only told about)
   if (U && room?.block) { U.settlePlaces(sp, room); const k = await U.keepRules(d, sp, room, { ask: `${note}\n${script}`, mend: !script, user: u }); if (k.mended) room.record.mended = k.mended; if (k.missed.length) room.record.missed = k.missed; if (k.asked) room.record.asked = k.asked; }
-  const outline: AnimeOutline = { title: got.title, logline: got.logline, previously: "", cliffhanger: "", hook: sp.beats[0]?.what ?? "", ...(got.plot ? { plot: got.plot } : {}), props: [], scenes: [], seconds: total, motion_seconds: total,
-    screenplay: sp, ...(gore ? { toned: GORE_TONED } : {}), ...(words(raw.note, EPISODE_LIMITS.note_max) ? { asked: words(raw.note, EPISODE_LIMITS.note_max) } : {}), ...(script ? { script } : {}), ...(refs.ids.length ? { ref_ids: refs.ids, ref_use: follow ? use : "look" as const } : {}), ...(photoLook ? { look_id: photoLook.id } : {}), ...(copy ? { copy } : {}), ...(toon ? { toon: toon.keep } : {}), ...(room ? { room: room.record } : {}), ...(over ? { again_at: new Date().toISOString() } : {}) };
+  // (an episode their own files tell of keeps the name it has there)
+  const theirs = scope ? words(((show.bible as any)?.anime?.plan ?? []).find((p: any) => p?.id === scope)?.title, 120) : "";
+  const outline: AnimeOutline = { title: theirs || got.title, logline: got.logline, previously: "", cliffhanger: "", hook: sp.beats[0]?.what ?? "", ...(got.plot ? { plot: got.plot } : {}), props: [], scenes: [], seconds: total, motion_seconds: total,
+    screenplay: sp, ...(gore ? { toned: GORE_TONED } : {}), ...(words(raw.note, EPISODE_LIMITS.note_max) ? { asked: words(raw.note, EPISODE_LIMITS.note_max) } : {}), ...(script ? { script } : {}), ...(refs.ids.length ? { ref_ids: refs.ids, ref_use: follow ? use : "look" as const } : {}), ...(photoLook ? { look_id: photoLook.id } : {}), ...(copy ? { copy } : {}), ...(toon ? { toon: toon.keep } : {}), ...(room ? { room: room.record } : {}), ...(scope && scope !== over?.id ? { scope } : {}), ...(over ? { again_at: new Date().toISOString() } : {}) };
   (d.log ?? console.log)(`[anime] screenplay ${JSON.stringify({ kind, shape, seconds: total, mode, language, beats: sp.beats.length, cast: sp.cast.length, script: !!script, oneoff, ...(read ? { reference: follow ? "follow" : "look", ref_shots: read.shots.length } : {}) })}`);
   const row = { user_id: u, show_id: show.id, number, title: outline.title, logline: outline.logline, mode, minutes, tier, outline, state: "outline", kind, seconds: total, aspect: shapeAspect(shape), language,
     credits_quoted: screenplayCredits(tier, total, floor, refs.ids.length > 0 || !!showLook) };

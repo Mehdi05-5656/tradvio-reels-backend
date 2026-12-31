@@ -17,13 +17,14 @@ import { recordCost } from "./studio-costs.js";
 import { RecastError } from "./studio-recast.js";
 import { falPoll, falSubmit, SEEDREAM_55_USD } from "./studio-fal.js";
 import { forPainter, settledIn, showLooks } from "./studio-show-use.js";
+import { wordsMark } from "./studio-show-prepare.js";
 import { line, readNote, roomOpen, ROOM_LIMITS, type NotePicture, type NoteRow } from "./studio-show-room.js";
 
 type Env = Record<string, string | undefined>;
 export type PlaceHow = "words" | "drawing" | "photo";
 export const PLACE = { count: 3, usd_each: SEEDREAM_55_USD["1.5k"], look_usd: 0.004, words: "bytedance/seedream/v5.5/text-to-image", edit: "bytedance/seedream/v5.5/edit", words_max: 1200 };
-export const placeUsd = () => Math.round((PLACE.count * (PLACE.usd_each + PLACE.look_usd)) * 1e4) / 1e4;
-export const placesConfig = (floor: number) => ({ credits: creditsForCost(placeUsd(), floor), count: PLACE.count });
+export const placeUsd = (count = PLACE.count) => Math.round((count * (PLACE.usd_each + PLACE.look_usd)) * 1e4) / 1e4;
+export const placesConfig = (floor: number) => ({ credits: creditsForCost(placeUsd(), floor), count: PLACE.count, /** one picture, as "Make all" makes them */ one: creditsForCost(placeUsd(1), floor) });
 
 /** Three ways to see one place. A design from words differs in its layout; a drawing's or a photo's layout is the
  *  person's, so only the light and the framing change. */
@@ -56,39 +57,57 @@ export async function seePlace(d: ShortsDeps & { small?: (b: Buffer) => Promise<
 /** (a real one read "A drab open-plan office, 45 to 80 words. Left: ...", and that went into a film's script: Dec 29 2026) */
 export const noCount = (t: string): string => t.replace(/\s*[,;:(-]?\s*\b(?:about |in |around )*\d+(?:\s*(?:to|-|\u2013)\s*\d+)?\s+words\b\)?/gi, "");
 
-/** `options.anime_place`: { show_id, note_id, how, words?, asset_id? } screened, then priced. */
+/** `options.anime_place`: { show_id, note_id, how, words?, asset_id?, count? } (count 1: one picture, used at once) screened, then priced. */
 export async function quoteAnimePlace(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env; deps?: ShortsDeps }) {
   const env = o.env ?? process.env; gateOpen(env, o.admin); if (!roomOpen(env, o.admin)) throw new ShortsError("tool_not_open", "Building your show's places opens soon.", 503);
   const show = await readShow(sb, u, raw?.show_id, "anime"), n = await readNote(sb, u, show.id, raw?.note_id); if (n.kind !== "place") throw new ShortsError("place_only", "Pictures are made for places.", 400);
   const how = (["words", "drawing", "photo"] as const).find((x) => x === raw?.how); if (!how) throw new ShortsError("place_how", "Start from words, a drawing or a photo.", 400);
-  const said = line(raw?.words, PLACE.words_max), refused = screenAnimeText(`${n.name}. ${n.body} ${said}`, { written: true }); if (refused) throw new ShortsError("anime_refused", refused, 422);
-  if (n.pictures.length + PLACE.count > ROOM_LIMITS.pictures_max) throw new ShortsError("pictures_full", `A place keeps up to ${ROOM_LIMITS.pictures_max} pictures. Remove some first.`, 409);
+  const count = Number(raw?.count) === 1 ? 1 : PLACE.count, ready = n.make?.on && n.make.look && !n.clash && (n.make.said || n.make.from === wordsMark(n)) ? n.make : null, name = ready?.name || n.name;
+  const said = line(raw?.words, PLACE.words_max), refused = screenAnimeText(`${n.name}. ${ready?.look ?? ""} ${n.body} ${said}`, { written: true }); if (refused) throw new ShortsError("anime_refused", refused, 422);
+  if (n.pictures.length + count > ROOM_LIMITS.pictures_max) throw new ShortsError("pictures_full", `A place keeps up to ${ROOM_LIMITS.pictures_max} pictures. Remove some first.`, 409);
   let key: string | null = null;
   if (how !== "words") {
     const a = /^[0-9a-f-]{36}$/i.test(String(raw?.asset_id ?? "")) ? (await sb.from("studio_assets").select("id,kind,status,object_key").eq("id", String(raw.asset_id)).eq("user_id", u).maybeSingle()).data as any : null;
     if (!a?.object_key || a.kind !== "image" || a.status !== "ready") throw new ShortsError("picture_unknown", how === "photo" ? "Add a photo of the place first." : "Add your drawing first.", 400); key = a.object_key;
   }
   const s = seriesOf(show), frame = s?.style?.frame || `a frame from a hand-drawn ${animeGenre(s?.genre)?.name ?? ""} TV anime: clean line work, cel shading, painted backgrounds, cinematic light`.replace(/\s+/g, " ");
-  const usd = placeUsd(), floor = creditValueFloor(plans);
+  const usd = placeUsd(count), floor = creditValueFloor(plans);
   // what is told in two ways stays out until they answer; who lives there acts in the films and is no part of the background
-  const told = settledIn(n).join("\n").slice(0, 1200), { looks, place } = await forPainter({ ...(o.deps ?? {}), env }, { looks: await showLooks(sb, env, u, show.id), place: told, what: `A place, with nobody in it${how === "words" ? "" : `, painted after the person's own ${how}`}: ${[n.name, told, said].filter(Boolean).join(". ")}` }, u), body = line(place, 1200);
+  // (prepared from their files: the look and the layout a painter needs, and nothing of the story)
+  const told = (ready ? [ready.look, ready.layout ?? ""].filter(Boolean) : settledIn(n)).join("\n").slice(0, 1200), looks = await showLooks(sb, env, u, show.id, undefined, n.scope ?? null);
+  // (which of their rules this picture needs is asked inside the job: asked here, twenty places kept the page waiting for a
+  // minute before the last one was started, Dec 30 2026. A prepared place holds no people, so only the rules are sorted)
+  const from: PlaceFrom = { body: told, frame, ...(s?.style?.bible ? { style: s.style.bible.slice(0, 900) } : {}), looks, clean: !ready };
   return { tool: "instrument" as const, credits: creditsForCost(usd, floor),
-    options: { endpoint: how === "words" ? PLACE.words : PLACE.edit, anime_place: { v: 1, show_id: show.id, note_id: n.id, name: n.name, how, ...(said ? { words: said } : {}), ...(key ? { key } : {}),
-      prompts: Array.from({ length: PLACE.count }, (_, way) => placePrompt({ how, way, name: n.name, body, words: said, frame, style: s?.style?.bible ? s.style.bible.slice(0, 900) : undefined, looks: looks ?? undefined })) },
-      look_title: `${n.name} · ${show.name}`, usd, cost_usd: usd, priced_by: "table" as const, units: PLACE.count, output: "image" as const, params: {}, inputs: {} },
-    summary: `${n.name}: ${PLACE.count} settings to pick from · about a minute · you pay only for the ones that come out`, floor };
+    options: { endpoint: how === "words" ? PLACE.words : PLACE.edit, anime_place: { v: 1, show_id: show.id, note_id: n.id, name, how, ...(count === 1 ? { use: true } : {}), ...(said ? { words: said } : {}), ...(key ? { key } : {}),
+      count, from },
+      look_title: `${name} · ${show.name}`, usd, cost_usd: usd, priced_by: "table" as const, units: count, output: "image" as const, params: {}, inputs: {} },
+    summary: count === 1 ? `${name}, painted for ${show.name} · about a minute · not charged if it cannot be painted` : `${n.name}: ${PLACE.count} settings to pick from · about a minute · you pay only for the ones that come out`, floor };
 }
 
-type Hooks = { renew: (p: Record<string, any>) => Promise<void>; fail: (code: string, retry: boolean, detail?: unknown) => Promise<string> };
+type PlaceFrom = { body: string; frame: string; style?: string; looks: string | null; /** as they wrote it: who lives there is taken out first */ clean: boolean };
+/** What each picture of a place is asked for: their rules this picture needs, and the place without who lives in it. */
+export async function placePrompts(d: ShortsDeps, a: any, user: string): Promise<string[]> {
+  if (Array.isArray(a?.prompts)) return a.prompts as string[]; const f = a?.from as PlaceFrom | undefined; if (!f?.frame) return [];
+  const { looks, place } = await forPainter(d, { looks: f.looks, ...(f.clean ? { place: f.body } : {}), what: `A place, with nobody in it${a.how === "words" ? "" : `, painted after the person's own ${a.how}`}: ${[a.name, f.body, a.words].filter(Boolean).join(". ")}`, ms: 25_000 }, user), body = line(f.clean ? place : f.body, 1200);
+  return Array.from({ length: Number(a.count) === 1 ? 1 : PLACE.count }, (_, way) => placePrompt({ how: a.how, way, name: a.name, body, words: a.words ?? "", frame: f.frame, style: f.style, looks: looks ?? undefined }));
+}
+
+/** The connection dropped on the way (Dec 31 2026: 1 of 15 places lost to one "fetch failed" after its picture was
+ *  ordered). The order is kept in the run, so another turn asks about the same one and pays for nothing twice. */
+export const dropped = (e: any): boolean => !(e instanceof ShortsError) && !(e instanceof RecastError) && /fetch failed|ECONNRESET|ETIMEDOUT|EPIPE|socket hang up|other side closed|terminated|network/i.test(`${e?.message ?? e} ${e?.cause?.code ?? ""}`);
+type Hooks = { renew: (p: Record<string, any>) => Promise<void>; fail: (code: string, retry: boolean, detail?: unknown) => Promise<string>; /** one of many in a run (studio-show-make.ts): handed over instead of closing the job */ complete?: (outputs: any[], charge: number) => Promise<void> };
 /** The job: three pictures at once, each looked at, put on the place's entry. The requests are kept in the job, so a
  *  restart never pays twice. Charged by the picture; none is not charged. */
 export async function runAnimePlaceJob(sb: SupabaseClient, deps: ShortsDeps & { now?: () => number; small?: (b: Buffer) => Promise<Buffer> }, job: any, h: Hooks): Promise<string> {
   const env = deps.env ?? process.env, log = deps.log ?? (() => undefined), sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))), now = deps.now ?? Date.now, fx = deps.fetch ?? fetch;
   try {
-    const a = job.options?.anime_place, prompts = (a?.prompts ?? []) as string[]; if (!a?.note_id || !prompts.length) throw new ShortsError("place_request_unknown", "This setting's request could not be read", 400);
-    await h.renew({ stage: "paint", note: `Painting ${prompts.length} settings`, done: 0, total: prompts.length });
+    const a = job.options?.anime_place, n = Array.isArray(a?.prompts) ? a.prompts.length : Number(a?.count) === 1 ? 1 : PLACE.count, painting = n === 1 ? "Painting it" : `Painting ${n} settings`;
+    if (!a?.note_id || !(a.prompts?.length || a.from?.frame)) throw new ShortsError("place_request_unknown", "This setting's request could not be read", 400);
+    await h.renew({ stage: "paint", note: painting, done: 0, total: n });
     const endpoint = a.how === "words" ? PLACE.words : PLACE.edit, had = (job.progress?.requests ?? {}) as Record<string, any>, reqs: Record<string, any> = { ...had };
     let url: string | null = null; if (a.key) { const s = await sb.storage.from("studio-uploads").createSignedUrl(a.key, 3600); url = s.data?.signedUrl ?? null; if (!url) throw new ShortsError("picture_unknown", "Your picture could not be opened. Add it again.", 400); }
+    const prompts = Array.from({ length: n }, (_, i) => i).every((i) => reqs[i]) ? new Array<string>(n).fill("") : await placePrompts({ ...deps, env }, a, job.user_id);
     for (let i = 0; i < prompts.length; i++) if (!reqs[i]) { reqs[i] = await falSubmit(fx, env, endpoint, { prompt: prompts[i], ...(url ? { image_urls: [url] } : {}), image_size: { width: 1920, height: 1080 }, num_images: 1, output_format: "jpeg", enable_safety_checker: true, sync_mode: false }); await h.renew({ requests: { ...reqs } }); }
     const t0 = now(); let done = 0; const errors: any[] = [];
     const made = (await Promise.all(prompts.map(async (_p, i) => {
@@ -101,7 +120,7 @@ export async function runAnimePlaceJob(sb: SupabaseClient, deps: ShortsDeps & { 
           const bytes = Buffer.from(await img.arrayBuffer()), key = `${job.user_id}/${job.id}/${job.lease_token}/${i + 1}.jpg`, up = await sb.storage.from("studio-outputs").upload(key, bytes, { contentType: "image/jpeg", upsert: true }); if (up.error) throw up.error;
           recordCost({ job_id: job.id, user_id: job.user_id ?? null, tool: "instrument", provider: "fal", product: endpoint, source: "anime_place", units: { images: 1 }, usd: PLACE.usd_each, basis: "list", ref: `fal:${reqs[i].request_id}`, note: "Anime Studio place" });
           const seen = await seePlace({ ...deps, env }, bytes, String(a.name ?? "the place"), job.user_id ?? null).catch(() => null);
-          await h.renew({ done: ++done, note: `Painting ${prompts.length} settings` }); return { i, key, seen };
+          await h.renew({ done: ++done, note: painting }); return { i, key, seen };
         }
       } catch (e) { errors.push(e); log(`[anime] a setting was not painted ${JSON.stringify({ job: job.id, n: i + 1, error: String((e as any)?.message ?? e).slice(0, 200) })}`); return null; }
     }))).filter((x): x is { i: number; key: string; seen: string | null } => !!x);
@@ -111,15 +130,15 @@ export async function runAnimePlaceJob(sb: SupabaseClient, deps: ShortsDeps & { 
     let kept = false;
     for (let n = 0; n < 5 && !kept; n++) {
       const r = await sb.from("studio_show_notes").select("*").eq("id", a.note_id).eq("user_id", job.user_id).eq("state", "live").maybeSingle(); if (r.error) throw r.error; const row = r.data as NoteRow | null; if (!row) break; // (the place was removed meanwhile: the pictures stay in the library)
-      const fresh = pics.filter((p) => !row.pictures.some((x) => x.id === p.id)), w = await sb.from("studio_show_notes").update({ pictures: [...row.pictures, ...fresh], updated_at: new Date().toISOString() }).eq("id", row.id).eq("updated_at", row.updated_at).select("id").maybeSingle();
+      const fresh = pics.filter((p) => !row.pictures.some((x) => x.id === p.id)), w = await sb.from("studio_show_notes").update({ pictures: [...row.pictures, ...fresh], ...(a.use && !row.chosen && fresh[0] ? { chosen: fresh[0].id } : {}), updated_at: new Date().toISOString() }).eq("id", row.id).eq("updated_at", row.updated_at).select("id").maybeSingle();
       if (w.error) throw w.error; kept = !!w.data; if (!kept) await sleep(200 * (n + 1));
     }
     const outputs = made.map((m, k) => ({ index: k + 1, key: m.key, poster_key: m.key, kind: "image", tool: "instrument", endpoint, title: `${a.name} · setting ${m.i + 1}`, show_id: a.show_id, note_id: a.note_id }));
     const charge = Math.min(Number(job.credits_reserved) || 0, Math.ceil(((Number(job.credits_reserved) || 0) * made.length) / prompts.length));
-    const end = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: charge }); if (end.error) return "completion_unconfirmed";
+    const end = h.complete ? { error: null, data: await h.complete(outputs, charge) } : await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: charge }); if (end.error) return "completion_unconfirmed";
     log(`[anime] a place painted ${JSON.stringify({ job: job.id, show: a.show_id, how: a.how, made: made.length, kept })}`); return "done";
   } catch (e: any) {
-    const code = e instanceof ShortsError || e instanceof RecastError ? e.code : "anime_place_failed", retry = e instanceof RecastError ? !!e.retry : e instanceof ShortsError ? !!e.retry : false;
+    const code = e instanceof ShortsError || e instanceof RecastError ? e.code : "anime_place_failed", retry = e instanceof RecastError ? !!e.retry : e instanceof ShortsError ? !!e.retry : dropped(e);
     log(`[anime] place failed ${JSON.stringify({ job: job.id, code, error: String(e?.message ?? e).slice(0, 300) })}`); return h.fail(code, retry, e);
   }
 }

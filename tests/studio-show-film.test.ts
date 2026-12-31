@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { registerRoom } from "../src/studio-show-routes.js";
 import { forgetRefilms, joinPieces, named, refilmUsd, shotsFrom, wholeShots } from "../src/studio-show-film.js";
-import { noCount, placesConfig, placeUsd, quoteAnimePlace, runAnimePlaceJob } from "../src/studio-show-place.js";
+import { noCount, placePrompts, placesConfig, placeUsd, quoteAnimePlace, runAnimePlaceJob } from "../src/studio-show-place.js";
 import { addNote, notesOf, placePicture } from "../src/studio-show-room.js";
 import { applyJobs } from "../src/studios-gen-run.js";
 import { mainTrack, mergeTakes, resolveTakes, takeMedia, wordsOnTimeline, type CompositionDoc, type VideoItem } from "../src/composition.js";
@@ -42,9 +42,10 @@ const claude = (say: (b: any) => any) => { const calls: any[] = []; return { cal
 /** The small model that says what a place is painted from. */
 const SMALL = (answer: any, seen: string[] = []) => ({ log: () => undefined, sleep: async () => undefined, fetch: (async (_u: string, i: any) => { seen.push(String(JSON.parse(i.body).messages[0].content)); return answer === undefined ? new Response("down", { status: 400 }) : new Response(JSON.stringify({ model: "m", content: [{ type: "text", text: JSON.stringify(answer) }], usage: {} })); }) as any });
 test("a place is painted from what is seen there: no rule about a thing that is not in it, nobody who lives in it, nothing told two ways; the look first", async () => {
-  const { sb, id } = await start(), look = (body: string) => addNote(sb, ANN, id, { kind: "look", body, always: true }, "you"); await look("Only black, white and one warm colour."); await look("Rain is drawn as short white strokes.");
+  const { sb, id } = await start(), look = (body: string) => addNote(sb, ANN, id, { kind: "look", body, always: true }, "you"); await look("Only black, white and one warm colour."); await new Promise((r) => setTimeout(r, 6)); await look("Rain is drawn as short white strokes.");
   const n = await addNote(sb, ANN, id, { kind: "place", name: "Boathouse", body: "A leaning shed on stilts.\nA dog called Ink sleeps there.\nThe door is red.\nThe door is green." }, "you"); await sb.from("studio_show_notes").update({ clash: { a: "The door is red.", b: "The door is green." } }).eq("id", n.id);
-  const ask = async (answer: any, seen: string[] = []) => ((await quoteAnimePlace(sb, ANN, { show_id: id, note_id: n.id, how: "words" }, PLANS, { admin: false, env: ENV, deps: SMALL(answer, seen) })) as any).options.anime_place.prompts as string[];
+  // (priced and started without asking anyone, so twenty can be started at a press; the job asks)
+  const ask = async (answer: any, seen: string[] = []) => { const d = SMALL(answer, seen), q = await quoteAnimePlace(sb, ANN, { show_id: id, note_id: n.id, how: "words" }, PLANS, { admin: false, env: ENV, deps: d }) as any; assert.equal(seen.length, 0); return placePrompts({ env: ENV, ...d } as any, q.options.anime_place, ANN); };
   const seen: string[] = [], rules = [{ rule: 1, kind: "every_picture", in_picture: true }, { rule: 2, kind: "sometimes", in_picture: false }], got = await ask({ rules, place: "A leaning shed on stilts." }, seen); assert.equal(got.length, 3); assert.equal(seen.length, 1, "asked once for the three settings"); assert.doesNotMatch(seen[0], /door/, "what is told two ways waits");
   for (const x of got) { assert.match(x, /^The look of this show[^\n]*Only black, white/); assert.match(x, /leaning shed/); assert.doesNotMatch(x, /[Rr]ain|dog|Ink|door/); }
   const own = await ask({ rules, place: "A bright palace of glass with a golden roof." }); assert.match(own[0], /leaning shed/, "only their own words are used"); assert.doesNotMatch(own[0], /palace/);
@@ -55,7 +56,7 @@ test("the room through its routes: closed until it opens, theirs only, an entry 
   const { sb, id } = await start(); assert.deepEqual([(await page(sb, { env: { STUDIO_ANIME_ROOM: undefined } })("get", "/room", { id })).status, (await page(sb, { env: { STUDIO_ANIME_ROOM: "off" } })("get", "/room", { id })).status], [503, 503]);
   const ask = page(sb), other = page(sb, {}, BOB); assert.ok((await other("get", "/room", { id })).status >= 400); const r = await ask("get", "/room", { id }); assert.equal(r.status, 200); assert.deepEqual([r.out.notes, r.out.files, r.out.talk], [[], [], []]); assert.deepEqual(r.out.places, placesConfig(FLOOR));
   const n = await ask("post", "/room/notes", { id }, { kind: "rule", body: "Lanterns never burn blue." }); assert.equal(n.status, 201); assert.equal((await ask("patch", "/room/notes/:note", { id, note: n.out.note.id }, { on: false })).out.note.on, false); assert.equal((await other("patch", "/room/notes/:note", { id, note: n.out.note.id }, { on: true })).status >= 400, true);
-  const f = await ask("post", "/room/files", { id }, { name: "world.pdf", bytes: 1000 }); assert.equal(f.status, 201); assert.deepEqual([f.out.upload.bucket, f.out.file.state], ["studio-show-files", "uploading"]); assert.equal((await ask("post", "/room/files/:file/complete", { id, file: f.out.file.id })).out.error, "file_missing"); assert.deepEqual(Object.keys((await ask("get", "/room", { id }, undefined, { files: "1" })).out), ["files"]);
+  const f = await ask("post", "/room/files", { id }, { name: "world.pdf", bytes: 1000 }); assert.equal(f.status, 201); assert.deepEqual([f.out.upload.bucket, f.out.file.state], ["studio-show-files", "uploading"]); assert.equal((await ask("post", "/room/files/:file/complete", { id, file: f.out.file.id })).out.error, "file_missing"); assert.deepEqual(Object.keys((await ask("get", "/room", { id }, undefined, { files: "1" })).out), ["files", "preparing"]);
   await ask("delete", "/room/notes/:note", { id, note: n.out.note.id }); assert.equal((await ask("get", "/room", { id })).out.notes.length, 0); assert.equal((await ask("delete", "/room/notes/:note", { id, note: "zzz" })).status, 404);
 });
 

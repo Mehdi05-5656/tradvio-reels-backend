@@ -45,3 +45,8 @@ test("a show whose maker wrote down how it is drawn: only the film's look change
   db ??= await studioDb(); const sb = pgSb(db), id = (await animeShow(sb)).id, raw = ASKS[0], off: any = (await film(sb, id, { STUDIO_ANIME_ROOM: "off" }, raw)).order; await addNote(sb, ANN, id, { kind: "look", name: "Look", body: "Only black, white and one warm colour.", always: true }, "you");
   const on: any = (await film(sb, id, {}, raw)).order, A = JSON.stringify(off), art = JSON.stringify(on).match(/"art":"(.*?)(?<!\\)"/)![1], was = A.match(/"art":"(.*?)(?<!\\)"/)![1]; assert.match(art, /^Only black, white and one warm colour\./); assert.ok(art.endsWith(was)); assert.equal(plain(JSON.parse(JSON.stringify(on).replace(art, was))), plain(off), "everything else the film worker gets is the same");
 });
+test("an episode their own files tell of keeps the name it has there; any other film keeps the writer's", async () => {
+  db ??= await studioDb(); const sb = pgSb(db), show: any = await animeShow(sb), id = show.id, EP = "0a0b0c0d-1111-4222-8333-444455556666", now: any = await readShow(sb, ANN, id, "anime");
+  await sb.from("studio_shows").update({ bible: { ...now.bible, anime: { ...now.bible.anime, plan: [{ id: EP, n: 2, title: "Bram Climbs", line: "", cast: [], places: [], seconds: null }] } } }).eq("id", id);
+  const told = await film(sb, id, {}, { ...ASKS[0], scope: EP }), other = await film(sb, id, {}, ASKS[0]); assert.equal(told.ep.title, "Bram Climbs"); assert.equal(told.ep.outline.title, "Bram Climbs"); assert.equal(told.ep.outline.scope, EP); assert.equal(other.ep.title, "The Tide Bell");
+});

@@ -128,7 +128,7 @@ export function featureOf(tool: string | null | undefined, o: any): string {
   if (tool !== "instrument") return String(tool ?? "?").replace(/_/g, " ");
   if (!o) return "a single picture or video";
   const names: Array<[string, string]> = [["studios", "Editing Studios"], ["shorts", "AI Shorts"], ["drama", "Cliffhanger"], ["drama_scene", "Cliffhanger"], ["drama_join", "Cliffhanger"], ["clip_hook", "AI hook"], ["clip_hook_pack", "AI hooks"],
-    ["cartoon_cast", "Cartoon Channel character"], ["anime_episode", "Anime film"], ["anime_take", "Anime take"], ["anime_paint", "Anime picture"], ["anime_place", "Anime place"], ["anime_refilm", "Anime new take"], ["anime_set", "Anime place"], ["brand_film", "Brand Studio film"], ["ad", "Full ad"],
+    ["cartoon_cast", "Cartoon Channel character"], ["anime_episode", "Anime film"], ["anime_take", "Anime take"], ["anime_paint", "Anime picture"], ["anime_place", "Anime place"], ["anime_make", "Anime characters and places"], ["anime_refilm", "Anime new take"], ["anime_set", "Anime place"], ["brand_film", "Brand Studio film"], ["ad", "Full ad"],
     ["shop", "TikTok Shop / Product Ads"], ["character", "Shop character"], ["look", "Product look"], ["hook", "Hook"], ["hook_still", "Hook"], ["preset", "Trending preset"]];
   return names.find(([k]) => o[k] != null)?.[1] ?? "Single picture or video (chat or a model's page)";
 }

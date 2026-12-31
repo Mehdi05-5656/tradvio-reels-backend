@@ -1445,6 +1445,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       if (body?.options?.anime_episode != null) return (await (await import("./studio-anime-order.js")).quoteAnimeEpisode(sb, u, body.options.anime_episode, PLANS, { admin: !!o.owner, env })) as any; // an Anime Studio film, made whole on the Kage Motion worker (studio-anime-order.ts)
       if (body?.options?.anime_paint != null) return (await (await import("./studio-anime-art.js")).quoteAnimePaint(sb, u, body.options.anime_paint, PLANS, { admin: !!o.owner, env })) as any; // an Anime Studio painting: a view, a keyframe or a manga page (studio-anime-art.ts)
       if (body?.options?.anime_place != null) return (await (await import("./studio-show-place.js")).quoteAnimePlace(sb, u, body.options.anime_place, PLANS, { admin: !!o.owner, env, deps: { log } })) as any; // a place of an Anime Studio show, three settings to pick from (studio-show-place.ts)
+      if (body?.options?.anime_make != null) return (await (await import("./studio-show-make.js")).quoteAnimeMake(sb, u, body.options.anime_make, PLANS, { admin: !!o.owner, env, deps: { log } })) as any; // the characters and places of an Anime Studio project, all in one run (studio-show-make.ts)
       if (body?.options?.brand_film != null) return (await (await import("./studio-adstudio-routes.js")).quoteBrandFilm(sb, u, body.options.brand_film, PLANS, { admin: !!o.owner, env })) as any; // a Brand Studio film, made whole on the Kage Motion worker
       if (body?.options?.shorts != null) return (await (await import("./studio-shorts-run.js")).quoteShorts(sb, u, body.options.shorts, PLANS, { admin: !!o.owner, env, deps: { log } })) as any; // a Short (studio-shorts-run.ts): screened, then priced; admins only until STUDIO_SHORTS_OPEN
       // a product look (studio-product-looks.ts) or a hook (studio-hooks.ts): the same path, the recipe joins at run time
@@ -1857,7 +1858,15 @@ export function customerProgress(p: any): Record<string, any> {
   const { spend_usd: _spend, pending_spend: _pending, spend_priced: _priced, ...rest } = p;
   return rest;
 }
-export function publicJob(j: any) {
+/** A run that makes a project's characters and places (studio-show-make.ts): who and where, and how far each is; what the
+ *  painters were told is long, and the page asks for this every few seconds. */
+export function pageMake(j: any): any {
+  const a = j.options?.anime_make; if (!a) return j; const p = j.progress ?? {}, { shared: _shared, ...rest } = a;
+  return { ...j, options: { ...j.options, anime_make: { ...rest, items: (a.items ?? []).map((x: any) => ({ n: x.n, kind: x.kind, note_id: x.note_id, name: x.name, credits: x.credits })) } },
+    progress: { ...p, items: Object.fromEntries(Object.entries(p.items ?? {}).map(([n, x]: [string, any]) => [n, { state: x?.state ?? "making", ...(x?.code ? { code: x.code } : {}) }])) } };
+}
+export function publicJob(raw: any) {
+  const j = pageMake(raw);
   return { id: j.id, tool: j.tool, status: j.status, asset_id: j.asset_id, options: j.options ?? {}, credits_reserved: j.credits_reserved, credits_charged: j.credits_charged,
     progress: customerProgress(j.progress), outputs: Array.isArray(j.outputs) ? j.outputs : [], error_code: j.error_code, created_at: j.created_at, started_at: j.started_at, finished_at: j.finished_at };
 }

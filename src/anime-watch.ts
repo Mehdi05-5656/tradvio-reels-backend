@@ -29,10 +29,10 @@ export function noteAnime(sbFn: () => SupabaseClient, f: { code: string; stage: 
 
 /** The same for a film or a drawing that could not be priced or started: those go through the jobs routes every tool uses. */
 export function noteAnimeOrder(sbFn: () => SupabaseClient, user_id: string, body: any, status: number, e: any, step: "price" | "start"): void {
-  const o = body?.options; if (!o?.anime_episode && !o?.anime_place && o?.cartoon_cast?.studio !== "anime") return;
+  const o = body?.options; if (!o?.anime_episode && !o?.anime_place && !o?.anime_make && o?.cartoon_cast?.studio !== "anime") return;
   // (a price is asked for again and again while someone chooses: only our own trouble counts there)
   if (step === "price" ? status < 500 : !stoppedSomeone({ code: String(e?.code ?? ""), status })) return;
-  noteAnime(sbFn, { code: "anime_not_started", stage: step, user_id, detail: `${o.anime_episode ? "a film" : o.anime_place ? "a place" : "a drawing"} could not be ${step === "price" ? "priced" : "started"}: ${one(e?.message ?? e, 600)}` });
+  noteAnime(sbFn, { code: "anime_not_started", stage: step, user_id, detail: `${o.anime_episode ? "a film" : o.anime_place ? "a place" : o.anime_make ? "a project's characters and places" : "a drawing"} could not be ${step === "price" ? "priced" : "started"}: ${one(e?.message ?? e, 600)}` });
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -82,7 +82,7 @@ export async function watchAnime(sb: SupabaseClient, o: { now: number; log: (l: 
 export async function animeJobIds(sb: SupabaseClient, rows: Pick<FailureRow, "job_id">[]): Promise<Set<string>> {
   const ids = [...new Set(rows.map((r) => r.job_id).filter(Boolean) as string[])]; if (!ids.length) return new Set();
   try { const r: any = await sb.from("studio_jobs").select("id,options").in("id", ids);
-    return new Set(((r?.data ?? []) as any[]).filter((j) => j.options?.anime_episode || j.options?.anime_refilm || j.options?.anime_place || j.options?.cartoon_cast?.studio === "anime").map((j) => String(j.id)));
+    return new Set(((r?.data ?? []) as any[]).filter((j) => j.options?.anime_episode || j.options?.anime_refilm || j.options?.anime_place || j.options?.anime_make || j.options?.cartoon_cast?.studio === "anime").map((j) => String(j.id)));
   } catch { return new Set(); }
 }
 export const isAnimeRow = (r: Pick<FailureRow, "job_id" | "tool" | "code" | "stage">, jobs: Set<string>) => (!!r.job_id && jobs.has(r.job_id)) || r.tool === "anime" || r.stage === "anime" || /^anime_/.test(r.code);
@@ -108,7 +108,7 @@ const money = (r: FailureRow) => (WATCHED_CODES.has(r.code) ? (r.job_id ? "credi
 export async function animeTitles(sb: SupabaseClient, rows: Pick<FailureRow, "job_id">[]): Promise<Map<string, string>> {
   const out = new Map<string, string>(), ids = [...new Set(rows.map((r) => r.job_id).filter(Boolean) as string[])]; if (!ids.length) return out;
   try { const r: any = await sb.from("studio_jobs").select("id,options").in("id", ids);
-    for (const j of (r?.data ?? []) as any[]) { const t = one(j.options?.anime_episode?.title ?? (j.options?.anime_refilm ? j.options.look_title : null) ?? j.options?.anime_place?.name ?? j.options?.cartoon_cast?.name, 80); if (t) out.set(String(j.id), t); }
+    for (const j of (r?.data ?? []) as any[]) { const t = one(j.options?.anime_episode?.title ?? (j.options?.anime_refilm || j.options?.anime_make ? j.options.look_title : null) ?? j.options?.anime_place?.name ?? j.options?.cartoon_cast?.name, 80); if (t) out.set(String(j.id), t); }
   } catch { /* the alert goes without names */ }
   return out;
 }

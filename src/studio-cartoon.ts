@@ -52,8 +52,8 @@ export const CARTOON_ASPECTS: ShortsAspect[] = ["9:16", "16:9"];
 // show keeps its six
 export const CARTOON_LIMITS = { name_min: 2, name_max: 40, shows_max: 20, cast_max: 6, anime_cast_max: 50, oneoff_cast_max: 100, scene_cast_max: 3, member_name_max: 24, describe_min: 12, describe_max: 300 };
 
-export type CastMember = { id: string; name: string; /** the character alone, in words a video model can draw from */ describe: string; /** its picture in the person's library */ asset_id: string;
-  /** drawn by us from the description (false: the person's own picture) */ drawn: boolean; /** the job that drew it */ job_id?: string | null; added_at: string;
+export type CastMember = { id: string; name: string; /** the character alone, in words a video model can draw from */ describe: string; /** their own sheet: the same one from several sides in one picture, the front at the left (Dec 30 2026) */ views?: true; /** its picture in the person's library */ asset_id: string;
+  /** drawn by us from the description (false: the person's own picture) */ drawn: boolean; /** the job that drew it */ job_id?: string | null; /** its number in a run that drew several (studio-show-make.ts) */ job_item?: number; added_at: string;
   /** how it sounds: a voice designed from its description, kept so it is the same in every scene (owner, Dec 11 2026:
    *  "consistent voice with each character"); absent until it is made */ voice?: CastVoice | null;
   /** the other voices made with it, to pick from instead */ voice_options?: CastVoice[];
@@ -622,7 +622,7 @@ export async function addOwnMember(sb: SupabaseClient, d: OwnDeps, u: string, sh
   // (a picture's own look, in full, when the person typed none: Dec 21 2026, "a muscular cartoon hero in white teal costume" was all the writer had)
   const describe = typed.length >= CARTOON_LIMITS.describe_min ? typed : words((ref as any).looks || ref.shows, CARTOON_LIMITS.describe_max);
   if (!describe) throw new ShortsError("cast_describe_short", "Describe your character: what they are, their colours, what they wear", 400);
-  return writeCast(sb, show, [...show.cast, { id: randomUUID(), name, describe, asset_id, drawn: false, job_id: null, added_at: new Date().toISOString(), ...(ref.character ? { fan: ref.character } : {}) }]);
+  return writeCast(sb, show, [...show.cast, { id: randomUUID(), name, describe, asset_id, drawn: false, job_id: null, added_at: new Date().toISOString(), ...(ref.character ? { fan: ref.character } : {}), ...(raw?.views === true ? { views: true as const } : {}) }]);
 }
 
 /** The price and the request of a drawn cast member: `{ show_id, name, describe }`. Screened before the price. */
@@ -653,7 +653,7 @@ export async function addDrawnMember(sb: SupabaseClient, u: string, show: Show, 
   if (!c || c.show_id !== show.id || job.status !== "done" || !out?.key) throw new ShortsError("cast_drawing_unknown", "That drawing could not be found", 404);
   // (a photo drawn in several looks waits for the person's tap; a second look of it may join too)
   if (photo && !d.look && ((job.outputs ?? []) as any[]).filter((o) => o?.photo_look).length > 1) throw new ShortsError("photo_pick", "Tap the drawing you want first.", 400);
-  if (show.cast.some((m) => m.job_id === job.id && (!photo || !d.look || (m.photo?.take ?? m.photo?.look) === d.look))) return show;
+  if (show.cast.some((m) => m.job_id === job.id && (m.job_item ?? null) === (job.item ?? null) && (!photo || !d.look || (m.photo?.take ?? m.photo?.look) === d.look))) return show;
   const fresh = !!c.copy?.fresh;
   // (a photo character put right with more photos takes its own place back: same id, so its films and tags keep it)
   const redo = photo?.redo?.id ? show.cast.find((m) => m.id === photo.redo.id) ?? null : null;
@@ -663,7 +663,8 @@ export async function addDrawnMember(sb: SupabaseClient, u: string, show: Show, 
     const { promoteOutput } = await import("./studio-assistant.js");
     asset_id = await promoteOutput(sb, { env: d.env ?? process.env, log: d.log ?? (() => undefined) } as any, u, { ...job, outputs: [out] }, `${c.name} (${show.name})`);
     const outs = ((job.outputs ?? []) as any[]).map((o) => (o?.key === out.key ? { ...o, asset_id } : o));
-    await sb.from("studio_jobs").update({ outputs: outs }).eq("id", job.id).eq("user_id", u);
+    // (one of many: the run is still going and keeps its outputs itself)
+    if (job.item != null) out.asset_id = asset_id; else await sb.from("studio_jobs").update({ outputs: outs }).eq("id", job.id).eq("user_id", u);
   }
   // the name may have been taken while it was being drawn: the drawing still joins, numbered
   let name = redo ? redo.name : String(c.name); for (let n = 2; show.cast.some((m) => m !== redo && m.name.toLowerCase() === name.toLowerCase()); n++) name = `${c.name} ${n}`.slice(0, CARTOON_LIMITS.member_name_max);
@@ -672,11 +673,11 @@ export async function addDrawnMember(sb: SupabaseClient, u: string, show: Show, 
   // film-only characters beyond the newest few are let go (their films keep what they made)
   const older = fresh ? show.cast.filter(filmOnly).sort((a, b) => String(b.added_at ?? "").localeCompare(String(a.added_at ?? ""))).slice(FILM_ONLY_KEEP - 1).map((m) => m.id) : [];
   const kept = older.length ? show.cast.filter((m) => !older.includes(m.id)) : show.cast;
-  const member: CastMember = { ...(redo ? { ...redo, pose_key: undefined } : {}), id: redo?.id ?? randomUUID(), name, describe: String(((photo || fresh) && out.character) || c.describe), asset_id, drawn: true, job_id: job.id, ...(photo ? { photo: { asset_id: String(photo.asset_id), look: out.photo_look?.id ? String(out.photo_look.id).split(":")[0] : null, ...(out.photo_look?.id ? { take: String(out.photo_look.id) } : {}), ...(out.design ? { design: out.design } : {}), ...(photo.more?.length ? { more: photo.more.map((x: any) => String(x.asset_id)) } : {}), ...(redo ? { redone: (redo.photo?.redone ?? 0) + 1 } : {}) } } : {}), added_at: new Date().toISOString(), ...(pose ? { pose_key: String(pose) } : {}), ...(c.copy?.asset_id ? { copied: { asset_id: String(c.copy.asset_id), index: Number(c.copy.index) || 0, role: String(c.copy.role ?? ""), ...(c.copy.alike ? { alike: true } : {}), ...(fresh ? { fresh: true } : {}) } } : {}), ...(c.fan ? { fan: String(c.fan) } : {}), ...(canon ? { canon } : {}) };
+  const member: CastMember = { ...(redo ? { ...redo, pose_key: undefined } : {}), id: redo?.id ?? randomUUID(), name, describe: String(((photo || fresh) && out.character) || c.describe), asset_id, drawn: true, job_id: job.id, ...(job.item != null ? { job_item: Number(job.item) } : {}), ...(photo ? { photo: { asset_id: String(photo.asset_id), look: out.photo_look?.id ? String(out.photo_look.id).split(":")[0] : null, ...(out.photo_look?.id ? { take: String(out.photo_look.id) } : {}), ...(out.design ? { design: out.design } : {}), ...(photo.more?.length ? { more: photo.more.map((x: any) => String(x.asset_id)) } : {}), ...(redo ? { redone: (redo.photo?.redone ?? 0) + 1 } : {}) } } : {}), added_at: new Date().toISOString(), ...(pose ? { pose_key: String(pose) } : {}), ...(c.copy?.asset_id ? { copied: { asset_id: String(c.copy.asset_id), index: Number(c.copy.index) || 0, role: String(c.copy.role ?? ""), ...(c.copy.alike ? { alike: true } : {}), ...(fresh ? { fresh: true } : {}) } } : {}), ...(c.fan ? { fan: String(c.fan) } : {}), ...(canon ? { canon } : {}) };
   return writeCast(sb, show, redo ? show.cast.map((m) => (m === redo ? member : m)) : [...kept, member]);
 }
 
-type Hooks = { renew: (p: Record<string, any>) => Promise<void>; fail: (code: string, retry: boolean, detail?: unknown) => Promise<string> };
+type Hooks = { renew: (p: Record<string, any>) => Promise<void>; fail: (code: string, retry: boolean, detail?: unknown) => Promise<string>; /** one of many in a run (studio-show-make.ts): handed over instead of closing the job */ complete?: (outputs: any[], charge: number) => Promise<void> };
 type CastDeps = ShortsDeps & { now?: () => number; join?: typeof addDrawnMember };
 /** The job that draws one cast member: one picture in the show's look, on a plain background, kept as the job's output
  *  and put into the show's cast. The request is kept in the job's progress, so a restart does not pay twice. */
@@ -745,7 +746,9 @@ export async function runCastJob(sb: SupabaseClient, deps: CastDeps, job: any, h
       await h.renew({ request: q }); }
     if (!q && !fanSheet) {
       // (a show whose maker wrote down how it is drawn: their rules, in the anime production room's bible)
-      const theirs = typeof c.own_look === "string" && c.own_look ? ` The show's own rules for how it is drawn come first wherever they fit one character on a plain background: ${c.own_look.slice(0, 700)} They say how a thing is drawn when it is there: nothing they name (weather, light, a thing) is added because of them.` : "";
+      const rules = typeof c.own_look !== "string" || !c.own_look ? null : c.own_look_sort !== true ? c.own_look
+        : (await (await import("./studio-show-use.js")).forPainter({ env, fetch: fx, log, sleep }, { looks: c.own_look, what: `One character, full body, standing on a plain grey background: ${String(c.name)}: ${String(c.describe)}`, ms: 25_000 }, job.user_id)).looks;
+      const theirs = rules ? ` The show's own rules for how it is drawn come first wherever they fit one character on a plain background: ${rules.slice(0, 700)} They say how a thing is drawn when it is there: nothing they name (weather, light, a thing) is added because of them.` : "";
       const sheet = typeof c.style_sheet === "string" && c.style_sheet ? `${c.style_sheet.slice(0, 400)}, plain light grey background. One character, full body, front view, standing: ${String(c.describe)}. An original character. No text, no labels, no logos.` : null;
       let refUrl: string | null = null;
       if (sheet && typeof c.style_ref_key === "string" && c.style_ref_key) { const s = await sb.storage.from("studio-uploads").createSignedUrl(c.style_ref_key, 3600); refUrl = s.data?.signedUrl ?? null; }
@@ -814,7 +817,7 @@ export async function runCastJob(sb: SupabaseClient, deps: CastDeps, job: any, h
     else if (canonOf && outputs[0]) {
       try { const card = await canonOf.canonCard({ env, fetch: fx, log, user: job.user_id ?? null } as any, String(c.fan), String(c.describe ?? "")); if (card) outputs[0] = { ...outputs[0], canon: card }; }
       catch (e: any) { log(`[cartoon] canon card not made ${JSON.stringify({ job: job.id, error: String(e?.message ?? e).slice(0, 160) })}`); } }
-    const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: job.credits_reserved });
+    const done = h.complete ? { error: null, data: await h.complete(outputs, job.credits_reserved) } : await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: job.credits_reserved });
     if (done.error) return "completion_unconfirmed";
     // into the cast. A miss here loses nothing: the page adds a finished drawing itself (POST .../cast { job_id })
     try { await (deps.join ?? addDrawnMember)(sb, job.user_id, await readShow(sb, job.user_id, c.show_id, c.studio === "anime" ? "anime" : "cartoon"), { ...job, status: "done", outputs }, { env, log }); }
