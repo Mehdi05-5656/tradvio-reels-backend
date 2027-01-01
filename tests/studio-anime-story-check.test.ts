@@ -37,7 +37,7 @@ function models(verdict: any, status = 200) {
     return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(SP) } }], usage: { cost: 0.05 } }), { status: 200 }); }) as any;
   return { checks, writes, lines, d: (env: any = ENV) => ({ env, log: (l: string) => void lines.push(l), sleep: async () => undefined, planOf: async () => "creator" as const, fetch }) as any };
 }
-const NO = { ok: false, reason: "The fight keeps showing towels slipping off; change that part" }, YES = { ok: true, reason: "" };
+const NO = { ok: false, rule: 2, reason: "The fight keeps showing towels slipping off; change that part" }, YES = { ok: true, rule: 0, reason: "" };
 const ask = { kind: "short", seconds: 30, aspect: "16:9", mode: "action", language: "en", tier: "standard", note: "Sora runs from the rain", cast_ids: ["m1"] } as any;
 
 test("a refused story says what to change, what is fine and that nothing was charged", async () => {
@@ -45,7 +45,7 @@ test("a refused story says what to change, what is fine and that nothing was cha
   assert.equal(no, `The fight keeps showing towels slipping off; change that part. ${STORY_CHECK_ALLOWED}`); assert.match(no!, /Nothing was charged/);
   assert.match(m.checks[0].messages[0].content, /<story>\ntwo rivals in towels\n<\/story>/); assert.match(m.checks[0].messages[0].content, /- A: tall/);
   assert.ok(m.lines.some((l) => l.startsWith("[anime] story refused")));
-  forgetStories(); assert.match((await storyRefused(models({ ok: false, reason: "" }).d(), { words: "x" }, null))!, /^This story can't be made here\. Fights/);
+  forgetStories(); assert.match((await storyRefused(models({ ok: false, rule: 1, reason: "" }).d(), { words: "x" }, null))!, /^This story can't be made here\. Fights/);
 });
 test("the same story asked again is not read twice, whatever the answer was", async () => {
   for (const [v, n] of [[NO, 2], [YES, 1]] as const) { forgetStories(); const m = models(v), d = m.d(), first = await storyRefused(d, { words: "Towels again" }, "u1", 0);
@@ -63,6 +63,9 @@ test("a check that does not answer never stops a film, and says so in the log", 
   assert.equal(await storyRefused(m.d(), { words: "a fight" }, "u1"), null); assert.ok(m.lines.some((l) => l.startsWith("[anime] story not checked, goes on")));
   const n = models(YES); assert.equal(await storyRefused(n.d({ ...ENV, ANTHROPIC_API_KEY: "" }), { words: "a fight" }, "u1"), null); assert.equal(n.checks.length, 0);
   assert.equal(await storyRefused(m.d(), { words: "  " }, "u1"), null, "nothing to read");
+});
+test("a story is never turned away for anything but the four: a famous character, a brand, no rule named", async () => {
+  for (const rule of [0, undefined, 5]) { forgetStories(); const m = models({ ok: false, rule, reason: "Please use original characters." }); assert.equal(await storyRefused(m.d(), { words: "two famous heroes fight" }, null), null); assert.equal(m.checks.length, 1); }
 });
 test("switched off, nothing is asked", async () => { forgetStories(); const m = models(NO); assert.equal(await storyRefused(m.d(OFF), { words: "towels" }, "u1"), null); assert.equal(m.checks.length, 0); });
 test("the request and the finished script are read by their own rule", async () => {
