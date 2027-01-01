@@ -21,16 +21,18 @@ export function lookFixed(outline: any, show: { cast: any[]; bible?: any }, id: 
 }
 
 const S = { type: "string" } as const, I = { type: "integer" } as const, obj = (p: Record<string, unknown>) => ({ type: "object", additionalProperties: false, required: Object.keys(p), properties: p });
-export const LOOK_SCHEMA = obj({ label: S, later: { type: "array", items: obj({ shot: I, look: S }) }, shots: { type: "array", items: obj({ shot: I, what: S, after: S }) } });
+export const LOOK_SCHEMA = obj({ label: S, later: { type: "array", items: obj({ shot: I, look: S }) }, given: { type: "array", items: obj({ shot: I, who: S, look: S }) }, shots: { type: "array", items: obj({ shot: I, what: S, after: S }) } });
 export const LOOK_KEEPER = [
   "You keep a character on model in the script of an animated film. The person who ordered the film changed how ONE character looks. You get the look as it was, the look as it is now, and the script. Make the script agree with the new look, and change nothing else.",
   "`label`: what the script calls them. Keep it, word for word, unless it says something the new look no longer has (\"the red-haired girl\" who now has black hair): then the same kind of short label, true to the new look. Never a name.",
   "`later`: each LATER LOOK given to you, written again from the new look with the same lasting change as before (the torn sleeve, the cracked mask, the coat that is gone). Every one of them, with its shot number. Empty when none was given.",
+  "`given`: a LATER LOOK OF SOMEONE ELSE that has something of this character's in it (their sash tied round the seal's neck) whose colour or kind is no longer true: that look whole, with only those words changed, its shot number, and `who` as it is called there. Most films have none: an empty list.",
   "`shots`: ONLY the shots whose words say something about this character's looks that is no longer true (a colour, a garment, hair, something they carry as part of their look). Give `what` and `after` whole, with only those words changed; `after` stays empty when it was empty. Most films have none: an empty list is a good answer. Never change what happens, who does it, the camera, another character, or how anything is filmed.",
   "In `what` and `after` go on calling the character by the OLD label: it is replaced for you.",
 ].join("\n");
-export const lookAsk = (sp: Screenplay, id: string, look: string) => { const c = sp.cast.find((x) => x.id === id)!, later = sp.beats.flatMap((b, i) => (b.looks ?? []).filter((l) => l.who === id).map((l) => `${i + 1}. ${l.look}`));
-  return [`THE CHARACTER: ${c.label}`, `THE LOOK AS IT WAS\n${c.look}`, `THE LOOK AS IT IS NOW\n${look}`, `LATER LOOKS\n${later.join("\n") || "(none)"}`, `THE OTHER CHARACTERS\n${sp.cast.filter((x) => x.id !== id).map((x) => x.label).join("\n") || "(none)"}`,
+export const lookAsk = (sp: Screenplay, id: string, look: string) => { const c = sp.cast.find((x) => x.id === id)!, later = sp.beats.flatMap((b, i) => (b.looks ?? []).filter((l) => l.who === id).map((l) => `${i + 1}. ${l.look}`)),
+  theirs = sp.beats.flatMap((b, i) => (b.looks ?? []).flatMap((l) => { const o = l.who === id ? null : sp.cast.find((x) => x.id === l.who); return o ? [`${i + 1}. ${o.label}: ${l.look}`] : []; }));
+  return [`THE CHARACTER: ${c.label}`, `THE LOOK AS IT WAS\n${c.look}`, `THE LOOK AS IT IS NOW\n${look}`, `LATER LOOKS\n${later.join("\n") || "(none)"}`, `LATER LOOKS OF SOMEONE ELSE\n${theirs.join("\n") || "(none)"}`, `THE OTHER CHARACTERS\n${sp.cast.filter((x) => x.id !== id).map((x) => x.label).join("\n") || "(none)"}`,
     `SHOTS\n${sp.beats.map((b, i) => `${i + 1}. ${b.what}${b.after ? ` | AFTER: ${b.after}` : ""}`).join("\n")}`].join("\n\n"); };
 
 const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), bare = (t: string) => t.replace(/^the /i, "");
@@ -51,6 +53,9 @@ export function withLook(sp: Screenplay, id: string, look: string, raw: any): Sc
   }
   for (const [i, b] of next.beats.entries()) for (const l of b.looks ?? []) if (l.who === id) {
     const now = later.get(i + 1); if (!now || now.length < LOOK_MIN) return null; l.look = now.slice(0, SCREENPLAY_LIMITS.look_max); }
+  // (a thing of theirs on someone else: that one's look from there on; about as long, or the one there stays)
+  for (const x of (Array.isArray(raw.given) ? raw.given : []) as any[]) { const o = sp.cast.find((k) => k.id !== id && bare(k.label).toLowerCase() === bare(line(x?.who)).toLowerCase()), l = o && next.beats[Number(x?.shot) - 1]?.looks?.find((k) => k.who === o.id), now = line(x?.look);
+    if (l && now.length >= l.look.length * 0.7 && now.length <= Math.max(l.look.length * 1.3, l.look.length + 60)) l.look = now.slice(0, SCREENPLAY_LIMITS.look_max); }
   c.look = look;
   if (ok && label !== had) {
     const to = (t: string) => relabel(t, had, label); c.label = label; next.premise = to(next.premise); next.world = to(next.world);

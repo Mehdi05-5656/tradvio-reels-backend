@@ -119,6 +119,13 @@ test("an answer that would change the story is not used", () => {
 });
 const deps = (o: any) => ({ env: ENV, fetch: async () => (o ? say(o) : new Response("no", { status: 400 })), sleep: async () => undefined, log: () => undefined }) as any;
 const show = (m: any = {}, bible: any = {}): any => ({ cast: [{ id: "m1", name: "Aya", describe: "long red hair", ...m }], bible });
+test("a thing of theirs that someone else wears from then on changes with it; any other look of someone else stays", () => {
+  const was: any = sp(), other = was.cast.find((c: any) => c.id !== "m1"); was.beats[1].looks = [...(was.beats[1].looks ?? []), { who: other.id, look: "A tall masked man in grey, her teal sash tied round his arm." }];
+  const n: any = withLook(was, "m1", NEW, { ...GOOD, given: [{ shot: 2, who: other.label, look: "A tall masked man in grey, her orange sash tied round his arm." }, { shot: 1, who: other.label, look: "not there" }, { shot: 2, who: "nobody", look: "x" }] });
+  assert.equal(n.beats[1].looks.find((l: any) => l.who === other.id).look, "A tall masked man in grey, her orange sash tied round his arm."); assert.match(was.beats[1].looks.at(-1).look, /teal/);
+  const short: any = withLook(was, "m1", NEW, { ...GOOD, given: [{ shot: 2, who: other.label, look: "A man." }] }); assert.match(short.beats[1].looks.find((l: any) => l.who === other.id).look, /teal/, "a look that lost most of itself is not used");
+  assert.ok(withLook(sp(), "m1", NEW, GOOD), "an answer without it still counts");
+});
 test("saved with its mark; refused words, names and a lost answer change nothing", async () => {
   const o = { title: "t", screenplay: sp() }, go = (look: string, s = show(), a: any = GOOD) => changeLook(deps(a), o, s, { id: "m1", look }, castOf(s), "u1");
   const n = await go(NEW); assert.deepEqual(n.looks_changed, ["m1"]); assert.equal(n.screenplay.cast[0].look, NEW); assert.deepEqual(o.screenplay, sp());
