@@ -50,9 +50,9 @@ export const CARTOON_ASPECTS: ShortsAspect[] = ["9:16", "16:9"];
 // the one-off films' characters (every copy and picture lands there, four at most in a film) hold far more
 // (owner, Dec 26 2026: "increase the limit of characters per show ... a hard rule 50") an anime show holds 50; a Cartoon
 // show keeps its six
-export const CARTOON_LIMITS = { name_min: 2, name_max: 40, shows_max: 20, cast_max: 6, anime_cast_max: 50, oneoff_cast_max: 100, scene_cast_max: 3, member_name_max: 24, describe_min: 12, describe_max: 300 };
+export const CARTOON_LIMITS = { name_min: 2, name_max: 40, shows_max: 20, cast_max: 6, anime_cast_max: 50, oneoff_cast_max: 100, scene_cast_max: 3, member_name_max: 24, describe_min: 12, describe_max: 300, /** SEKAI's own characters (300 until Dec 31 2026: one look in four was cut there without a word); a famous one keeps describe_max */ anime_describe_max: 2000 };
 
-export type CastMember = { id: string; name: string; /** the character alone, in words a video model can draw from */ describe: string; /** their own sheet: the same one from several sides in one picture, the front at the left (Dec 30 2026) */ views?: true; /** its picture in the person's library */ asset_id: string;
+export type CastMember = { id: string; name: string; /** the character alone, in words a video model can draw from */ describe: string; /** SEKAI: `describe` is the person's own words, then what their picture shows */ both?: true; /** their own sheet: the same one from several sides in one picture, the front at the left (Dec 30 2026) */ views?: true; /** its picture in the person's library */ asset_id: string;
   /** drawn by us from the description (false: the person's own picture) */ drawn: boolean; /** the job that drew it */ job_id?: string | null; /** its number in a run that drew several (studio-show-make.ts) */ job_item?: number; added_at: string;
   /** how it sounds: a voice designed from its description, kept so it is the same in every scene (owner, Dec 11 2026:
    *  "consistent voice with each character"); absent until it is made */ voice?: CastVoice | null;
@@ -116,8 +116,9 @@ export function memberName(raw: unknown, cast: CastMember[] = []): string {
   if (cast.some((c) => c.name.toLowerCase() === name.toLowerCase())) throw new ShortsError("cast_name_taken", `Your show already has a ${name}. Pick another name.`, 400);
   return name;
 }
-export function memberDescribe(raw: unknown): string {
-  const d = words(raw, CARTOON_LIMITS.describe_max);
+export function memberDescribe(raw: unknown, /** more room, and what does not fit is said instead of cut (SEKAI) */ room?: number): string {
+  if (room && words(raw, 100_000).length > room) throw new ShortsError("cast_describe_long", `How a character looks is up to ${room.toLocaleString("en-US")} characters. Shorten it a little.`, 400);
+  const d = words(raw, room ?? CARTOON_LIMITS.describe_max);
   if (d.length < CARTOON_LIMITS.describe_min) throw new ShortsError("cast_describe_short", "Describe your character: what they are, their colours, what they wear", 400);
   return d;
 }
@@ -620,7 +621,7 @@ export const sceneBible = (show: Show, ids: string[]): ShowBible | null => (show
 // ---------------------------------------------------------------------------------------------------
 /** The person's own picture joins the cast: looked at once by the same check own pictures get in AI Shorts (a real
  *  child, someone else's character and the like are refused with words), which also says what the picture shows. */
-export async function addOwnMember(sb: SupabaseClient, d: OwnDeps, u: string, show: Show, raw: any, o: { fan?: boolean } = {}): Promise<Show> {
+export async function addOwnMember(sb: SupabaseClient, d: OwnDeps, u: string, show: Show, raw: any, o: { fan?: boolean; /** SEKAI: the picture is always read, and the person's words are added to it */ both?: boolean } = {}): Promise<Show> {
   room(show);
   const name = memberName(raw?.name, show.cast), asset_id = String(raw?.asset_id ?? "");
   if (!UUID.test(asset_id)) throw new ShortsError("shorts_reference_unknown", "That picture could not be found. Pick it again.", 400);
@@ -628,11 +629,15 @@ export async function addOwnMember(sb: SupabaseClient, d: OwnDeps, u: string, sh
   const [ref] = await ownReferences(sb, d, u, [asset_id], Date.now(), { fan: o.fan, ...(o.fan ? { name } : {}) });
   // (SEKAI with named characters on: a picture of someone else's character gets the same heads-up a typed name gets)
   if (ref.character && raw?.fan_ok !== true) throw new ShortsError("fan_notice", ref.character, 409);
-  const typed = words(raw?.describe, CARTOON_LIMITS.describe_max);
+  const M = CARTOON_LIMITS.describe_max, own = o.both && !ref.character, looks = (ref as any).looks || ref.shows;
+  if (own && words(raw?.describe, 100_000).length > CARTOON_LIMITS.anime_describe_max) memberDescribe(raw?.describe, CARTOON_LIMITS.anime_describe_max);
+  const typed = words(raw?.describe, own ? CARTOON_LIMITS.anime_describe_max : M);
   // (a picture's own look, in full, when the person typed none: Dec 21 2026, "a muscular cartoon hero in white teal costume" was all the writer had)
-  const describe = typed.length >= CARTOON_LIMITS.describe_min ? typed : words((ref as any).looks || ref.shows, CARTOON_LIMITS.describe_max);
+  // (their words used to replace it: "the main hero, brave" was then all the writer knew of a whole drawn costume. In SEKAI
+  //  they are added to it, and win where the two differ; someone else's character is as it was: Dec 31 2026)
+  const both = !!own && !!typed && !!looks, describe = both ? `${typed}${/[.!?\u2026\u3002]$/.test(typed) ? "" : "."} In the picture: ${words(looks, 900)}` : typed.length >= CARTOON_LIMITS.describe_min ? typed : own ? words(looks, 900) : words(words(looks, M), M);
   if (!describe) throw new ShortsError("cast_describe_short", "Describe your character: what they are, their colours, what they wear", 400);
-  return writeCast(sb, show, [...show.cast, { id: randomUUID(), name, describe, asset_id, drawn: false, job_id: null, added_at: new Date().toISOString(), ...(ref.character ? { fan: ref.character } : {}), ...(raw?.views === true ? { views: true as const } : {}) }]);
+  return writeCast(sb, show, [...show.cast, { id: randomUUID(), name, describe, asset_id, drawn: false, job_id: null, added_at: new Date().toISOString(), ...(both ? { both: true as const } : {}), ...(ref.character ? { fan: ref.character } : {}), ...(raw?.views === true ? { views: true as const } : {}) }]);
 }
 
 /** The price and the request of a drawn cast member: `{ show_id, name, describe }`. Screened before the price. */

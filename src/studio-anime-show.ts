@@ -24,7 +24,7 @@ import { CAST_ENDPOINT, CARTOON_LIMITS, addDrawnMember, castMax, counted, addOwn
 import { ANIME_CUSTOM, SCREENPLAY_RATES, ANIME_FORMATS, ANIME_GENRES, ANIME_LANGUAGES, ANIME_MODES, ANIME_RATING, animeRating, animeEnabled, animeEpisodeAllowed, animeGenre, animeOpen, animeStyleRefs, screenplayCredits, shapeAspect, STYLE_REFS_MAX, screenAnimeText, type AnimeGenre, type AnimeMode, type AnimeShape, type AnimeTier } from "./studio-anime.js";
 import { copyIntoOneoff, ensureOneoff, isOneoff } from "./studio-anime-oneoff.js";
 import { SCREENPLAY_LIMITS } from "./studio-anime-screenplay.js";
-import { FILM_CAST_MAX } from "./studio-anime-episode.js";
+import { EPISODE_LIMITS, FILM_CAST_MAX } from "./studio-anime-episode.js";
 import { CHARACTER_USD, ShortsError, askModel, type BibleCharacter, type ShortsDeps, type ShowBible } from "./studio-shorts.js";
 import { creditValueFloor, creditsForCost, type PlanLike } from "./studio-pricing.js";
 import type { PlanId } from "./studio.js";
@@ -46,7 +46,7 @@ const words = (v: unknown, max: number) => String(v ?? "").replace(/\u0000/g, ""
 const phrase = (v: unknown, max: number) => words(v, max).replace(/[.\s]+$/, "");
 const list = (v: unknown, n: number, max = 160) => (Array.isArray(v) ? v : []).map((x) => phrase(x, max)).filter(Boolean).slice(0, n);
 
-export const ANIME_LIMITS = { idea_min: 12, idea_max: 600, note_max: 300, series_per_hour: 8, places_max: 6, arc_max: 8, cast_proposed_max: 6 };
+export const ANIME_LIMITS = { idea_min: 12, idea_max: 2000, note_max: 300, series_per_hour: 8, places_max: 6, arc_max: 8, cast_proposed_max: 6 };
 
 /** A place of the show. In phase B2 each gets its 3D set (a greybox the director lays out) and painted views. */
 export type AnimePlace = { id: string; name: string; /** how it looks, for the painter */ describe: string; /** the layout, for the set builder: what stands where */ layout: string };
@@ -156,11 +156,13 @@ export async function quoteAnimeCast(sb: SupabaseClient, u: string, raw: any, pl
   if (!animeEnabled(env) || (!animeOpen(env) && !o.admin)) throw new ShortsError("anime_unknown", "Anime Studio is not open yet", 404);
   const show = await readShow(sb, u, raw?.show_id, "anime");
   if (!o.filmOnly && counted(show.cast).length >= castMax(show)) throw new ShortsError("cast_full", `A show can have up to ${castMax(show)} characters. Take one out to add another.`, 400);
-  const name = memberName(raw?.name, o.filmOnly ? [] : show.cast), describe = memberDescribe(raw?.describe); // (a film-only one is numbered when it joins)
-  const refused = screenAnimeText(`${name} ${describe}`); if (refused) throw new ShortsError("anime_refused", refused, 422);
+  const name = memberName(raw?.name, o.filmOnly ? [] : show.cast), said = memberDescribe(raw?.describe, o.filmOnly ? undefined : CARTOON_LIMITS.anime_describe_max); // (a film-only one is numbered when it joins)
+  const refused = screenAnimeText(`${name} ${said}`); if (refused) throw new ShortsError("anime_refused", refused, 422);
   // someone else's character (owner, Dec 19 2026): with named characters allowed, a heads-up first (409 fan_notice, the
   // page shows it and asks again with fan_ok), then drawn on the engine that accepts a plain request for it
-  const fan = animeFanOn(env, o.admin) ? o.known || await knownCharacter(`${name}: ${describe}`, { ...(o.deps ?? {}), env, user: u }) : null;
+  const fan = animeFanOn(env, o.admin) ? o.known || await knownCharacter(`${name}: ${said}`, { ...(o.deps ?? {}), env, user: u }) : null;
+  // (someone else's character keeps the short look it always had: nothing longer was tried against the engines' refusals)
+  const describe = fan ? memberDescribe(said) : said;
   if (fan && raw?.fan_ok !== true) throw new ShortsError("fan_notice", fan, 409);
   // (a film-only one costs the same famous or not: no lobby pose, a better picture instead; studio-anime-copy.ts)
   const usd = fan && !o.filmOnly ? FAN_CHARACTER_USD : ANIME_CHARACTER_USD, floor = creditValueFloor(plans), credits = creditsForCost(usd, floor);
@@ -224,7 +226,7 @@ export function animeConfig(plan: PlanId | null, floor: number) {
     // screenplayCredits: credits = ceil(usd / ((1 - margin) x floor)), usd = seconds x (draft + upscale or finalize) + writing)
     custom: { ...ANIME_CUSTOM, rates: SCREENPLAY_RATES, floor, margin: 0.5 },
     episodes: animeEpisodeOptions(plan, floor), shorts: animeShortOptions(floor), languages: ANIME_LANGUAGES, default_language: "en" as const, plan, copy_character_credits: creditsForCost(ANIME_CHARACTER_USD - CHARACTER_USD + 0.15, floor), character_credits: creditsForCost(ANIME_CHARACTER_USD, floor), ...(animeFanOn() ? { fan_character_credits: creditsForCost(FAN_CHARACTER_USD, floor) } : {}),
-    limits: { idea_min: ANIME_LIMITS.idea_min, idea_max: ANIME_LIMITS.idea_max, cast_max: CARTOON_LIMITS.anime_cast_max, film_cast_max: FILM_CAST_MAX, oneoff_cast_max: CARTOON_LIMITS.oneoff_cast_max, shows_max: CARTOON_LIMITS.shows_max, note_max: 400, script_max: SCREENPLAY_LIMITS.script_max, refs_max: SCREENPLAY_LIMITS.refs_max }, styles: stylesForPage() };
+    limits: { idea_min: ANIME_LIMITS.idea_min, idea_max: ANIME_LIMITS.idea_max, cast_max: CARTOON_LIMITS.anime_cast_max, film_cast_max: FILM_CAST_MAX, oneoff_cast_max: CARTOON_LIMITS.oneoff_cast_max, shows_max: CARTOON_LIMITS.shows_max, note_max: EPISODE_LIMITS.note_max, script_max: SCREENPLAY_LIMITS.script_max, /** how a character looks */ look_max: CARTOON_LIMITS.anime_describe_max, /** a storyboard says how everyone will look, and it can be changed there */ film_looks: true, refs_max: SCREENPLAY_LIMITS.refs_max }, styles: stylesForPage() };
 }
 /** The person's own things, for whoever is asking: null when a thing is not open to them. */
 export function peopleConfig(floor: number, env: Env = process.env) {
@@ -427,9 +429,9 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
         if (j.error) throw j.error;
         return res.json({ show: await viewAnime(sb, await saveParts(sb, await addDrawnMember(sb, u, show, j.data, { env, log, ...(typeof req.body?.look === "string" && req.body.look ? { look: req.body.look } : {}) }))) });
       }
-      const refused = screenAnimeText(`${words(req.body?.name, 60)} ${words(req.body?.describe, 300)}`); if (refused) throw new ShortsError("anime_refused", refused, 422);
+      const refused = screenAnimeText(`${words(req.body?.name, 60)} ${words(req.body?.describe, CARTOON_LIMITS.anime_describe_max)}`); if (refused) throw new ShortsError("anime_refused", refused, 422);
       const fanOn = animeFanOn(env);
-      let next = await addOwnMember(sb, { ...d() } as any, u, show, req.body, { fan: fanOn });
+      let next = await addOwnMember(sb, { ...d() } as any, u, show, req.body, { fan: fanOn, both: true });
       // a named character from a picture gets its own moves from its article, as a drawn one does
       const added = next.cast.find((c) => !show.cast.some((x) => x.id === c.id));
       if (added?.fan && !added.canon) {
@@ -537,18 +539,20 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
   app.patch("/api/studio/anime/shows/:id/episodes/:episode", async (req: any, res: any) => {
     const u = await gate(req, res); if (!u) return;
     try {
-      const sb = sbFn(), show = await readShow(sb, u, req.params.id, "anime"), order = await import("./studio-anime-order.js"), A = await import("./studio-anime-again.js"), { editOutline } = await import("./studio-anime-episode.js");
+      const sb = sbFn(), show = await readShow(sb, u, req.params.id, "anime"), order = await import("./studio-anime-order.js"), A = await import("./studio-anime-again.js"), { castOf, editOutline } = await import("./studio-anime-episode.js");
       const made = () => new ShortsError("episode_made", "This film is made or being made; its storyboard can no longer change.", 409);
       // Read, changed and kept only when nothing else changed it meanwhile (a translation takes seconds, and a line may be
       // edited during it): else once more on what is there now, so neither change is lost.
       for (let n = 0; ; n++) {
         const ep = await order.readEpisode(sb, u, show, req.params.episode); if (!["outline", "failed"].includes(ep.state)) throw made();
         // (a moment is changed by its number: only in the script they were reading)
-        if (["beats", "remove_beats", "shots", "remove"].some((k) => req.body?.[k] != null)) A.sameBoard(ep, req.body.seen, "script");
+        if (["beats", "remove_beats", "shots", "remove", "look"].some((k) => req.body?.[k] != null)) A.sameBoard(ep, req.body.seen, "script");
         const set = A.switched(ep, req.body), tier = set.tier ?? ep.tier, language = set.language ?? ep.language;
         const title = req.body?.title != null ? words(req.body.title, 120) : ep.title;
         const refused = screenAnimeText(title); if (refused) throw new ShortsError("anime_refused", refused, 422);
         let outline = editOutline(ep.outline, req.body ?? {}, { mode: ep.mode, show });
+        // how one of them looks, put right before it is paid for (studio-anime-looks.ts)
+        if (req.body?.look != null) outline = await (await import("./studio-anime-looks.js")).changeLook(d(), outline, show, req.body.look, castOf(show), u);
         if (outline.screenplay && set.language) outline = { ...outline, screenplay: A.spokenIn(outline.screenplay, ep.mode, set.language) };
         // a Japanese film's lines in Japanese: when its voice is switched, and for a line the person changed (its Japanese went with it)
         if (outline.screenplay && language === "ja" && outline.screenplay.beats.some((b) => b.line && !b.line.text_ja)) {

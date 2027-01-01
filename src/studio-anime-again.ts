@@ -28,7 +28,8 @@ export function boardRev(ep: Row): string {
   // (the Japanese of a line is not in it: it comes with the voice, which is)
   const script = out.screenplay ? (out.screenplay.beats ?? []).map((b: any) => [b.from, b.to, b.what, b.line ? [b.line.who, b.line.text] : null])
     : (out.scenes ?? []).map((c: any) => (c.shots ?? []).map((x: any) => [x.id, x.action ?? null, x.narration ?? null, x.line?.text ?? null]));
-  return `${hash(script)}.${hash([s.kind, s.seconds, s.shape, s.mode, s.language, ep.tier])}`;
+  // (only when the person changed a look: every other storyboard keeps the letters it has)
+  return `${hash(out.looks_changed?.length ? [script, out.screenplay?.cast.map((c: any) => [c.id, c.look])] : script)}.${hash([s.kind, s.seconds, s.shape, s.mode, s.language, ep.tier])}`;
 }
 export function sameBoard(ep: Row, seen: unknown, part: "all" | "script" = "all"): void {
   if (typeof seen !== "string" || !seen) return;

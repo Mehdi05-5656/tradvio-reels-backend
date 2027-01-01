@@ -38,7 +38,7 @@ export const fanNotice = (character: string) => ({
 /** Who a name or description is, when it is someone else's character: our list first, then a short model check (a few
  *  hundredths of a cent) for names the list does not have. Null when it is the person's own. */
 export async function knownCharacter(text: string, d: ShortsDeps & { user?: string | null } = {}): Promise<string | null> {
-  const t = String(text ?? "").slice(0, 600);
+  const t = String(text ?? "").slice(0, /* a whole look (600 until Dec 31 2026) */ 2200);
   const hit = KNOWN_RE.exec(t); if (hit) return hit[2].replace(/\b\w/g, (c) => c.toUpperCase());
   if (!(d.env ?? process.env).ANTHROPIC_API_KEY) return null;
   try {

@@ -1,0 +1,79 @@
+// A character's look put right in the storyboard, before the film is paid for (the ratings study, Dec 31 2026: in 16 of the
+// 36 films people marked down, a character did not look as asked; nothing showed them the look until it was filmed).
+// The film engine draws a character from words, and the same look is written in more than one place: in the cast, in the
+// shots where it changes for good (a torn coat), and in a shot's own words ("her red hair whips round"). So a changed look
+// is read once against the script, and ONLY the words that say otherwise are written again. The story, the shots, their
+// times and every spoken line stay. When that read fails nothing is changed and the person is told.
+import { ShortsError, askModel, type ShortsDeps } from "./studio-shorts.js";
+import { screenAnimeText } from "./studio-anime.js";
+import { SCREENPLAY_LIMITS, screenplayNameFaults, screenplayNames, type Screenplay, type ScreenplayCastIn } from "./studio-anime-screenplay.js";
+
+const line = (t: unknown) => String(t ?? "").replace(/\u0000/g, "").replace(/\s+/g, " ").trim();
+const LOOK_MIN = 12, LABEL_MAX = 60, WAIT_MS = 60_000;
+
+/** Why this character's look is not changed here (null: it can be). The engine is shown a drawing of some: words that
+ *  disagree with it would only half work. Someone else's character keeps the look it is known by. */
+export function lookFixed(outline: any, show: { cast: any[]; bible?: any }, id: string): string | null {
+  const m = show.cast.find((c) => c.id === id);
+  if (m?.fan || m?.photo || m?.copied) return "This look comes from the character itself. To change it, draw your own version in the cast.";
+  if (outline?.copy || outline?.toon || outline?.ref_ids?.length || outline?.look_id || show.bible?.anime?.style) return "This film is drawn from their picture. To change how they look, change them in the cast and write the film again.";
+  return null;
+}
+
+const S = { type: "string" } as const, I = { type: "integer" } as const, obj = (p: Record<string, unknown>) => ({ type: "object", additionalProperties: false, required: Object.keys(p), properties: p });
+export const LOOK_SCHEMA = obj({ label: S, later: { type: "array", items: obj({ shot: I, look: S }) }, shots: { type: "array", items: obj({ shot: I, what: S, after: S }) } });
+export const LOOK_KEEPER = [
+  "You keep a character on model in the script of an animated film. The person who ordered the film changed how ONE character looks. You get the look as it was, the look as it is now, and the script. Make the script agree with the new look, and change nothing else.",
+  "`label`: what the script calls them. Keep it, word for word, unless it says something the new look no longer has (\"the red-haired girl\" who now has black hair): then the same kind of short label, true to the new look. Never a name.",
+  "`later`: each LATER LOOK given to you, written again from the new look with the same lasting change as before (the torn sleeve, the cracked mask, the coat that is gone). Every one of them, with its shot number. Empty when none was given.",
+  "`shots`: ONLY the shots whose words say something about this character's looks that is no longer true (a colour, a garment, hair, something they carry as part of their look). Give `what` and `after` whole, with only those words changed; `after` stays empty when it was empty. Most films have none: an empty list is a good answer. Never change what happens, who does it, the camera, another character, or how anything is filmed.",
+  "In `what` and `after` go on calling the character by the OLD label: it is replaced for you.",
+].join("\n");
+export const lookAsk = (sp: Screenplay, id: string, look: string) => { const c = sp.cast.find((x) => x.id === id)!, later = sp.beats.flatMap((b, i) => (b.looks ?? []).filter((l) => l.who === id).map((l) => `${i + 1}. ${l.look}`));
+  return [`THE CHARACTER: ${c.label}`, `THE LOOK AS IT WAS\n${c.look}`, `THE LOOK AS IT IS NOW\n${look}`, `LATER LOOKS\n${later.join("\n") || "(none)"}`, `THE OTHER CHARACTERS\n${sp.cast.filter((x) => x.id !== id).map((x) => x.label).join("\n") || "(none)"}`,
+    `SHOTS\n${sp.beats.map((b, i) => `${i + 1}. ${b.what}${b.after ? ` | AFTER: ${b.after}` : ""}`).join("\n")}`].join("\n\n"); };
+
+const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), bare = (t: string) => t.replace(/^the /i, "");
+/** One label for another wherever the script says it, as it stood ("The ..." at the start of a sentence). */
+const relabel = (t: string, from: string, to: string) => t.replace(new RegExp(`\\b(the )?${esc(bare(from))}(?![\\p{L}\\p{N}])`, "giu"), (_m, the?: string) => `${the ?? ""}${bare(to)}`);
+/** The script with the look put in; null when the answer cannot be used. Nothing of `sp` is touched. */
+export function withLook(sp: Screenplay, id: string, look: string, raw: any): Screenplay | null {
+  const next: Screenplay = structuredClone(sp), c = next.cast.find((x) => x.id === id); if (!c || !raw) return null;
+  const had = c.label, label = line(raw.label), later = new Map<number, string>((Array.isArray(raw.later) ? raw.later : []).map((x: any) => [Number(x?.shot), line(x?.look)]));
+  const ok = !!label && label.length <= LABEL_MAX && !next.cast.some((x) => x.id !== id && bare(x.label).toLowerCase() === bare(label).toLowerCase());
+  for (const x of (Array.isArray(raw.shots) ? raw.shots : []) as any[]) {
+    const b = next.beats[Number(x?.shot) - 1], what = line(x?.what), after = line(x?.after); if (!b) continue;
+    // (the same people in it, and about as long: anything else is another shot, and the one there stays)
+    const says = (t: string, l: string) => t.toLowerCase().includes(bare(l).toLowerCase());
+    if (what.length < 4 || what.length > Math.max(b.what.length * 1.4, b.what.length + 80) || what.length > SCREENPLAY_LIMITS.what_max || sp.cast.some((k) => says(b.what, k.label) !== says(what, k.label))) continue;
+    if (what !== b.what) { b.what = what; delete b.soft; }
+    if (b.after && after && after.length <= Math.max(b.after.length * 1.4, b.after.length + 60)) b.after = after;
+  }
+  for (const [i, b] of next.beats.entries()) for (const l of b.looks ?? []) if (l.who === id) {
+    const now = later.get(i + 1); if (!now || now.length < LOOK_MIN) return null; l.look = now.slice(0, SCREENPLAY_LIMITS.look_max); }
+  c.look = look;
+  if (ok && label !== had) {
+    const to = (t: string) => relabel(t, had, label); c.label = label; next.premise = to(next.premise); next.world = to(next.world);
+    for (const b of next.beats) { b.what = to(b.what); b.camera = to(b.camera); b.sound = to(b.sound); if (b.soft) b.soft = to(b.soft); if (b.after) b.after = to(b.after); }
+  }
+  return next;
+}
+
+/** One character of a storyboard, looking as the person says now. */
+export async function changeLook(d: ShortsDeps, outline: any, show: { cast: any[]; bible?: any }, raw: any, cast: ScreenplayCastIn[], user: string): Promise<any> {
+  const sp = outline?.screenplay as Screenplay | undefined, id = String(raw?.id ?? ""), c = sp?.cast.find((x) => x.id === id), look = line(raw?.look), max = SCREENPLAY_LIMITS.look_max;
+  if (!sp || !c) throw new ShortsError("look_unknown", "That character is not in this storyboard any more.", 400);
+  const fixed = lookFixed(outline, show, id); if (fixed) throw new ShortsError("look_fixed", fixed, 400);
+  if (look.length < LOOK_MIN) throw new ShortsError("look_short", "Say how they look: hair, face, clothes and colours.", 400);
+  if (look.length > max) throw new ShortsError("look_long", `A look is up to ${max.toLocaleString("en-US")} characters here. Shorten it a little.`, 400);
+  const refused = screenAnimeText(look); if (refused) throw new ShortsError("anime_refused", refused, 422);
+  if (screenplayNameFaults({ premise: "", world: "", cast: [{ ...c, look }], beats: [] }, screenplayNames(cast)).length) throw new ShortsError("look_named", "Describe them by how they look, without a name: the film engine only knows them by their looks.", 422);
+  if (look === c.look) return outline;
+  const env = d.env ?? process.env;
+  const out = await askModel(d, { model: env.STUDIO_ANIME_LOOKS_MODEL || "claude-opus-5-5", max_tokens: 12_000, system: LOOK_KEEPER, output_config: { effort: "low", format: { type: "json_schema", schema: LOOK_SCHEMA } }, messages: [{ role: "user", content: lookAsk(sp, id, look) }] }, "anime_look", user, { attempt_ms: WAIT_MS })
+    .catch((e: any) => { (d.log ?? console.log)(`[anime] a changed look was not read: ${String(e?.message ?? e).slice(0, 120)}`); return null; });
+  const next = withLook(sp, id, look, out);
+  if (!next || screenplayNameFaults(next, screenplayNames(cast)).length > screenplayNameFaults(sp, screenplayNames(cast)).length || screenAnimeText(next.beats.map((b) => b.what).join(" "), { written: true })) throw new ShortsError("look_not_saved", "That look could not be saved just now. Nothing was changed. Try again.", 503, true);
+  (d.log ?? console.log)(`[anime] a look changed in the storyboard ${JSON.stringify({ shots: next.beats.filter((b, i) => b.what !== sp.beats[i].what).length, later: next.beats.filter((b) => b.looks?.some((l) => l.who === id)).length, label: next.cast.find((x) => x.id === id)!.label !== c.label })}`);
+  return { ...outline, screenplay: next, looks_changed: [...new Set([...(outline.looks_changed ?? []), id])] };
+}

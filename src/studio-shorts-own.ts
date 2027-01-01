@@ -116,7 +116,7 @@ export async function ownReferences(sb: SupabaseClient, d: OwnDeps, u: string, i
       output_config: { format: { type: "json_schema", schema: o.fan ? PICTURES_FAN_SCHEMA : PICTURES_SCHEMA } }, messages: [{ role: "user", content }] }, "shorts_pictures", u);
     const reason = out?.ok === false ? plain(out?.reason, 240) || "One of your pictures cannot be used here. Take it out and try another." : null;
     const shows = rows.map((_, i) => plain((Array.isArray(out?.shows) ? out.shows : [])[i], 80).replace(/["“”]/g, ""));
-    const character = o.fan ? plain(out?.character, 60).replace(/["“”]/g, "") : "", looks = o.fan ? plain(out?.looks, 300) : "";
+    const character = o.fan ? plain(out?.character, 60).replace(/["“”]/g, "") : "", looks = o.fan ? plain(out?.looks, /* whole (300 until Dec 31 2026: the boots at the end of it were lost); who takes less says so */ 900) : "";
     answer = { at: now, reason, shows, ...(character ? { character } : {}), ...(looks ? { looks } : {}) };
     if (looked.size > 5000) looked.clear();
     looked.set(key, answer);

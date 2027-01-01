@@ -52,7 +52,7 @@ test("lengths by shape: tall 15/30/60 s, wide 30/60/90 s and 3/5 min; English fi
   assert.equal(c.default_language, "en");
   assert.deepEqual(c.modes, ["acted", "narrated", "action"]);
   assert.deepEqual(c.episode_minutes, [3, 5], "10 minutes is no longer offered");
-  assert.equal(c.limits.script_max, 4000);
+  assert.equal(c.limits.script_max, 12000);
 });
 
 test("screenplay prices: seconds x (draft + upscale or finalize) + $0.45, credits at the 50 % floor; every shape, length, mode and tier", () => {
@@ -150,7 +150,7 @@ test("the person's own script: kept as written and filled to the length; too lon
   const script = "The courier steals the cook's last lantern.\nThe cook chases him over the rooftops.\nCOOK: Give it back!\nHe trips; she catches the lantern.";
   const { sb, inserted } = writerDb();
   const { calls, d } = writer([SP(60, { cast: [{ id: "m1", label: "the white-haired courier", look: "white hair" }, { id: "m3", label: "the cook in glasses", look: "glasses, apron" }] })]);
-  await assert.rejects(writeEpisode(sb, d, "u1", mkShow(), "creator", { kind: "short", seconds: 60, script: "x".repeat(4001) }, FLOOR), /up to 4000 characters/);
+  await assert.rejects(writeEpisode(sb, d, "u1", mkShow(), "creator", { kind: "short", seconds: 60, script: "x".repeat(12_001) }, FLOOR), /up to 12,000 characters/);
   await assert.rejects(writeEpisode(sb, d, "u1", mkShow(), "creator", { kind: "short", seconds: 60, cast_ids: ["nobody"] }, FLOOR), /not in this show/);
   assert.equal(calls.length, 0);
   await writeEpisode(sb, d, "u1", mkShow(), "creator", { kind: "short", seconds: 60, mode: "acted", script, cast_ids: ["m1", "m3"] }, FLOOR);
