@@ -130,7 +130,7 @@ test("saved with its mark; refused words, names and a lost answer change nothing
   const o = { title: "t", screenplay: sp() }, go = (look: string, s = show(), a: any = GOOD) => changeLook(deps(a), o, s, { id: "m1", look }, castOf(s), "u1");
   const n = await go(NEW); assert.deepEqual(n.looks_changed, ["m1"]); assert.equal(n.screenplay.cast[0].look, NEW); assert.deepEqual(o.screenplay, sp());
   assert.equal(await go(sp().cast[0].look), o, "the same words: nothing is asked");
-  await assert.rejects(go("red"), (e: any) => e.code === "look_short"); await assert.rejects(go("x".repeat(1501)), (e: any) => e.code === "look_long");
+  await assert.rejects(go("red"), (e: any) => e.code === "look_short"); await assert.rejects(go("x".repeat(1201)), (e: any) => e.code === "look_long" && /1,200/.test(e.message));
   await assert.rejects(go("a nude woman with long hair"), (e: any) => e.code === "anime_refused"); await assert.rejects(go("Aya with short black hair and a coat"), (e: any) => e.code === "look_named");
   await assert.rejects(go(NEW, show(), null), (e: any) => e.code === "look_not_saved" && /Nothing was changed/.test(e.message));
 });
@@ -157,6 +157,8 @@ test("a strong or shaven-headed grown woman's face is described, early, once; no
   for (const yes of ["A strong, tall woman. Boots.", "A powerfully built woman. Boots.", "A woman with a strong athletic build. Boots.", "A bald woman in grey. Boots.", "A woman with red hair, one side shaved close. Boots."]) assert.ok(sureLook(yes).includes(HER_FACE), yes);
   for (const own of ["A broad-shouldered woman in furs. Axe.", "A muscular woman. Boots.", "A woman with wide shoulders. Boots."]) assert.equal(sureLook(own), own.replace(". ", `. ${HER_FACE} `), "her own build stays hers");
   assert.equal(sureLook(sureLook(LONG)), sureLook(LONG), "once only");
+  const full = `A tall woman of about thirty with a strong build. ${"A red sash. ".repeat(91)}White shoes.`; // (1,154 letters: what we add would take them past the 1,200 the film worker tells the engine)
+  assert.ok(full.length > 1100 && full.length <= 1200); assert.equal(sureLook(full), full, "her shoes are not pushed out by our words");
   // an ordinary woman goes out in her own words: she was right without ours in three of three, and made up with them in three of three
   for (const same of ["A woman of twenty-eight, of average height and ordinary build. Freckles.", "Slender swordswoman, pale skin, a grey cloak", "A thirty-year-old woman in a red coat. Boots.", "A stout woman of forty. Apron.", "A woman with an athletic build. Boots.", "A strong-willed young woman in blue. Boots.", "A woman with strong hands, slim build. Boots.", "A woman with a strong gaze, short hair. Boots."]) assert.equal(sureLook(same), same);
   for (const same of ["A lively seventeen-year-old girl with short hair. A red scarf.", "An old woman with a strong build. A shawl.", "A weathered fisherwoman, head shaved. Oilskins.", "A strong woman with thin lips. Boots.", "A muscular woman with a square jaw. Boots.", "A strong woman in a fox mask. A cloak.", "A boyish young woman, head shaved. Cap.", "A robot woman of white steel, bald. Blue lights.", "A strong girl with a shaved head. Boots.",

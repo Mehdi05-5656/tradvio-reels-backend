@@ -39,6 +39,7 @@ export function sureLook(look: string, said = look): string {
   const her = HER.exec(look.split(/\b(?:with|wearing|holding|carrying)\b/i)[0]);
   if (!RUGGED.test(said) || !her || HIM.test(her[0]) || OWN_FACE.test(look)) return look;
   const end = /[.!?](?=\s)/.exec(look), says = `${HER_FACE}${herBuild(look)}`;
+  if (look.length + says.length + 2 > SCREENPLAY_LIMITS.look_max) return look; // (they would push her shoes out)
   return end ? `${look.slice(0, end.index + 1)} ${says}${look.slice(end.index + 1)}` : `${look.replace(/[\s.,;]+$/, "")}. ${says}`;
 }
 /** The script as it is ordered: `sureLook` for the characters whose words are kept whole since step one (longer than the 300

@@ -65,7 +65,7 @@ export function cutsAsCuts(beats: ScreenplayBeat[]): number {
   return n;
 }
 
-export const SCREENPLAY_LIMITS = { script_max: 12000, beat_min: 0.5, beat_max: 6, snap: 0.3, premise_max: 400, look_max: 1500, fan_look_max: 200, label_max: 60, what_max: 600, camera_max: 100, sound_max: 160, line_max: 200, refs_max: 4 };
+export const SCREENPLAY_LIMITS = { script_max: 12000, beat_min: 0.5, beat_max: 6, snap: 0.3, premise_max: 400, /** as much of a look as a film of one take tells the engine (the film worker's LOOK_MAX): at 1500 the last of it, the shoes, was shown in the storyboard and never filmed */ look_max: 1200, fan_look_max: 200, label_max: 60, what_max: 600, camera_max: 100, sound_max: 160, line_max: 200, refs_max: 4 };
 
 /** ART AND MOTION: the craft words of the recipes that went viral, under the show's own look when it has one. */
 // (Dec 27 2026, a customer's 5-minute fight and the owner on it: "the anime look was really lacking ... it looks like AI slop".
