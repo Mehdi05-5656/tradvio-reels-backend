@@ -9,7 +9,7 @@ import { forgetBibleColumn } from "../src/studio-cartoon.js";
 import { PLANS } from "../src/studio.js";
 
 const SHOW = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", EP = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
-const ENV = { STUDIO_ANIME_ENABLED: "true", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a", FAL_KEY: "f" };
+const ENV = { STUDIO_ANIME_ENABLED: "true", STUDIO_ANIME_STORY_CHECK: "off", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a", FAL_KEY: "f" };
 const show: any = { id: SHOW, user_id: "u1", name: "Lantern Courier", look: "anime", studio: "anime", state: "live",
   cast: [{ id: "m1", name: "Sora Ito", describe: "white hair, one black lock, yellow jacket", asset_id: "a1", drawn: true, voice: { key: "v/sora.mp3", ref_key: "v/sora6.mp3", seconds: 9, describe: "a bright, determined young hero voice", made_at: "x" } },
     { id: "m2", name: "Mika Tan", describe: "short dark hair, glasses, apron", asset_id: "a2", drawn: true, anime_voices: { ja: "VJA2" } }],

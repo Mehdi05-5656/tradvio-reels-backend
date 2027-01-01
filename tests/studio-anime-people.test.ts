@@ -15,7 +15,7 @@ import { PLANS } from "../src/studio.js";
 import { creditValueFloor, creditsForCost } from "../src/studio-pricing.js";
 
 const SHOW = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", EP = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", JOB = "dddddddd-dddd-4ddd-8ddd-dddddddddddd", PIC = "11111111-1111-4111-8111-111111111111";
-const ENV = { STUDIO_ANIME_ENABLED: "true", STUDIO_ANIME_OPEN: "true", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a", FAL_KEY: "f" }, OPEN = { ...ENV, STUDIO_ANIME_PHOTO: "open", STUDIO_ANIME_OWN_VOICE: "open", STUDIO_ANIME_WATERMARK: "open", STUDIO_ANIME_PHOTO_FACE: "off" }, SEEN = { ...ENV, STUDIO_ANIME_PHOTO: "open" };
+const ENV = { STUDIO_ANIME_ENABLED: "true", STUDIO_ANIME_STORY_CHECK: "off", STUDIO_ANIME_OPEN: "true", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a", FAL_KEY: "f" }, OPEN = { ...ENV, STUDIO_ANIME_PHOTO: "open", STUDIO_ANIME_OWN_VOICE: "open", STUDIO_ANIME_WATERMARK: "open", STUDIO_ANIME_PHOTO_FACE: "off" }, SEEN = { ...ENV, STUDIO_ANIME_PHOTO: "open" };
 // (the tests written before Dec 28 2026 hold the way back: drawn from the words alone)
 process.env.STUDIO_ANIME_PHOTO_FACE = "off";
 const FLOOR = creditValueFloor(PLANS);

@@ -14,7 +14,7 @@ import { PLANS } from "../src/studio.js";
 import { creditValueFloor, creditsForCost } from "../src/studio-pricing.js";
 
 const CLIP = "11111111-1111-4111-8111-111111111111", SHOW = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", EP = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", PIC = "22222222-2222-4222-8222-222222222222", FLOOR = creditValueFloor(PLANS);
-const ENV: any = { STUDIO_ANIME_ENABLED: "true", STUDIO_ANIME_OPEN: "true", FAL_KEY: "f", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a", STUDIO_TOONSHIFT: "open" };
+const ENV: any = { STUDIO_ANIME_ENABLED: "true", STUDIO_ANIME_STORY_CHECK: "off", STUDIO_ANIME_OPEN: "true", FAL_KEY: "f", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a", STUDIO_TOONSHIFT: "open" };
 const get = (o: any, path: string) => path.split(/->>?/).reduce((a, k) => a?.[k], o);
 function db(t: Record<string, any[]>, link = (k: string) => k) {
   const files = new Map<string, Buffer>();

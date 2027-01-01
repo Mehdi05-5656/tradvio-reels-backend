@@ -15,7 +15,7 @@ import { creditValueFloor } from "../src/studio-pricing.js";
 const FLOOR = 0.01609;
 const SHOW = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", EP = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", ONE = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const R1 = "11111111-1111-4111-8111-111111111111", R2 = "22222222-2222-4222-8222-222222222222";
-const ENV = { STUDIO_ANIME_ENABLED: "true", STUDIO_ANIME_OPEN: "true", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a", FAL_KEY: "f" };
+const ENV = { STUDIO_ANIME_ENABLED: "true", STUDIO_ANIME_STORY_CHECK: "off", STUDIO_ANIME_OPEN: "true", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a", FAL_KEY: "f" };
 const NARUTO_CANON = { source: "Naruto Uzumaki + Naruto Uzumaki + List of techniques (naruto.fandom.com)", moves: [{ name: "Rasengan", looks: "a spinning blue sphere in his palm" }], forms: [{ name: "Sage Mode", looks: "orange eye shadow, toad eyes" }], style: "", personality: "", catchphrases: [] };
 const mkShow = (): any => ({ id: SHOW, user_id: "u1", name: "Lantern Courier", look: "anime", studio: "anime", state: "live", created_at: "2026-12-01", updated_at: "2026-12-02",
   cast: [{ id: "m1", name: "Sora Ito", describe: "lean, white hair with one black lock, yellow rain jacket, courier bag", asset_id: "a1", drawn: true, personality: "never stops running", voice: { key: "v/sora.mp3", ref_key: "v/s6.mp3", seconds: 9, describe: "a bright hero voice", made_at: "x" } },

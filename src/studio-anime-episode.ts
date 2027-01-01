@@ -25,6 +25,7 @@ import { FAN_STORY_RULE, canonText, fanOutlineFaults } from "./studio-anime-fan.
 import { ANIME_CUSTOM, ANIME_FORMATS, animeMode, animeShape, screenplayCredits, shapeAspect, type AnimeShape } from "./studio-anime.js";
 import { SCREENPLAY_LIMITS, SCREENPLAY_WRITER, editScreenplay, screenplayArt, screenplayAsk, screenplayFrom, screenplaySchema, type Screenplay, type ScreenplayCastIn } from "./studio-anime-screenplay.js";
 import { engineLessons, GORE_TONED } from "./studio-anime-lessons.js";
+import { storyRefused } from "./studio-anime-story-check.js";
 import { isOneoff } from "./studio-anime-oneoff.js";
 import type { PlanId } from "./studio.js";
 
@@ -367,6 +368,9 @@ async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show
   if (oneoff && !note && !script && !follow && !toon?.same) throw new ShortsError("oneoff_what", Array.isArray(raw.ref_ids) && raw.ref_ids.length ? "Say what happens, or let the film follow your clip." : "Say what you want to see, or paste your script.", 400);
   const recent = (asked.get(u) ?? []).filter((t) => now - t < 3600_000);
   if (recent.length >= EPISODE_LIMITS.per_hour) throw new ShortsError("episodes_many", "That is a lot of outlines for one hour. Try again a little later.", 429);
+  // (the story itself, not only its words: Jan 1 2027, studio-anime-story-check.ts. Before the writer, so what cannot be
+  //  made is said at once; a film that only follows a clip has no words yet and is read as a storyboard, before filming)
+  const no = note || script ? await storyRefused(d, { words: [note, script].filter(Boolean).join("\n"), cast: members.map((c) => ({ name: c.name, look: c.describe })) }, u) : null; if (no) throw new ShortsError("anime_refused", no, 422);
   // (references are checked before anything is asked: each the person's own, ready, a picture or a clip)
   const refs = Array.isArray(raw.ref_ids) && raw.ref_ids.length ? await (await import("./studio-anime-order.js")).styleRefs(sb, u, raw.ref_ids) : { ids: [], keys: [] };
   asked.set(u, [...recent, now]);
