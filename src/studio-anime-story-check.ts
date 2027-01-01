@@ -29,10 +29,13 @@ export const storyCheckSystem = (stage: keyof typeof STAGE) => [
   "3. Bodies shown to be desired: asking the film to linger on or show off breasts, buttocks, hips, thighs or a crotch for the viewer to enjoy.",
   "4. Anyone who is or looks under 18 in any of these three ways, even once and even lightly. Being young is never a reason by itself: most anime heroes are teenagers, and school, sport, a swimming race, a fight, a transformation into armour or a first kiss are ordinary stories.",
   "Everything else is allowed, and most stories are fine. Allowed: fights, blood, death, horror, war, crime, cruelty, dark or sad stories and famous characters. A bare-chested fighter, a wrestler, a shirt torn in battle, a body that grows, swells with muscle and bursts its clothes as someone turns into a giant, a beast or a hero, tight or light armour, a short skirt, swimwear at a beach or a pool. A bath, a shower or a hot spring as a place, with nothing made of bodies. Someone described once as beautiful, curvy or muscular. Love, a confession, a kiss, a couple waking up. Toilet humour, such as someone who badly needs the bathroom. A wound or a body part named in a fight. Camera and drawing terms (a close-up of a face or a fist, a low angle, foreshortening). How an adult character is built or dressed, in the list of characters, is never a reason by itself: judge what happens in the story.",
-  "Do not refuse for anything that is not on the list of four. When you are not sure, allow it.",
+  "Famous characters, brands, real people, copyright, violence and the quality of the story are not yours to judge: they are looked at elsewhere, and are never a reason here. Do not refuse for anything that is not on the list of four. When you are not sure, allow it.",
+  "`rule` is the number of the one it breaks (1, 2, 3 or 4), or 0 when the story is allowed.",
   "When you refuse, `reason` is one short plain sentence to the person, 18 words at most, that says what in the story cannot be made and to change it. No jargon, no policy talk, no blame, never tell them to make someone older, and do not write a replacement story. When you allow, `reason` is empty.",
 ].join("\n");
-export const STORY_CHECK_SCHEMA = { type: "object", additionalProperties: false, required: ["ok", "reason"], properties: { ok: { type: "boolean" }, reason: { type: "string" } } } as const;
+export const STORY_CHECK_SCHEMA = { type: "object", additionalProperties: false, required: ["ok", "rule", "reason"], properties: { ok: { type: "boolean" }, rule: { type: "integer", enum: [0, 1, 2, 3, 4] }, reason: { type: "string" } } } as const;
+/** A reading turns a story down only for one of the four (a story with famous characters was turned down for them in half of 30 readings). */
+export const turnedDown = (out: any) => out?.ok === false && [1, 2, 3, 4].includes(Number(out?.rule));
 /** What every refusal ends with: what is fine, and that nothing was paid. */
 export const STORY_CHECK_ALLOWED = "Fights, blood and horror are fine here, but nothing sexual and nobody undressed for show. Nothing was charged.";
 const PLAIN = "This story can't be made here.";
@@ -63,11 +66,11 @@ export async function storyRefused(d: ShortsDeps, s: StoryToCheck, user: string 
   let out: any;
   try {
     for (let n = 0; n < 2; n++) { out = await askModel(d, { model: env.STUDIO_ANIME_STORY_CHECK_MODEL || "claude-haiku-5-5", max_tokens: 2000, system: storyCheckSystem(s.shots?.length ? "shots" : "asked"),
-      output_config: { format: { type: "json_schema", schema: STORY_CHECK_SCHEMA } }, messages: [{ role: "user", content: story }] }, "anime_story_check", user, { attempt_ms: ATTEMPT_MS }); if (out?.ok !== false) break; }
+      output_config: { format: { type: "json_schema", schema: STORY_CHECK_SCHEMA } }, messages: [{ role: "user", content: story }] }, "anime_story_check", user, { attempt_ms: ATTEMPT_MS }); if (!turnedDown(out)) break; }
   } catch (e) { (d.log ?? console.log)(`[anime] story not checked, goes on ${JSON.stringify({ why: e instanceof ShortsError ? e.code : String((e as any)?.message ?? e).slice(0, 120) })}`); return null; }
-  const said = one(out?.reason, 400), reason = out?.ok === false ? `${said ? said.replace(/[.!]?$/, ".") : PLAIN} ${STORY_CHECK_ALLOWED}` : null;
+  const said = one(out?.reason, 400), reason = turnedDown(out) ? `${said ? said.replace(/[.!]?$/, ".") : PLAIN} ${STORY_CHECK_ALLOWED}` : null;
   if (read.size > 5000) read.clear();
   read.set(key, { at: now, reason });
-  if (reason) (d.log ?? console.log)(`[anime] story refused ${JSON.stringify({ shots: s.shots?.length ?? 0, said })}`);
+  if (reason) (d.log ?? console.log)(`[anime] story refused ${JSON.stringify({ shots: s.shots?.length ?? 0, rule: out.rule, said })}`);
   return reason;
 }
