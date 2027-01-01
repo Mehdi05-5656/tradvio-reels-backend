@@ -74,7 +74,7 @@ export type SceneShow = { id: string; name: string; /** the episode this scene b
   /** where it stands in its episode: scenes are read in this order, so one can be put before or between others (absent on the first scenes ever made: their number) */ at?: number };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const words = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+const words = (v: unknown, max: number) => String(v ?? "").replace(/\u0000/g, "").replace(/\s+/g, " ").trim().slice(0, max);
 const BASE_COLS = "id,user_id,name,look,cast,created_at,updated_at";
 // the bible column came with the full story pipeline (Dec 11 2026); until it exists a show is read without it, so this
 // code may go live before or after its migration

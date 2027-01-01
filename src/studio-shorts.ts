@@ -186,6 +186,9 @@ export const SCREEN_SCHEMA = { type: "object", additionalProperties: false, requ
 
 const PATIENCE = { attempt_ms: 40_000, tries: 2, pause_ms: 1_500 };
 export const SHORTS_BUSY = "This could not be checked just now. Try again in a moment.";
+/** A model's answer as JSON, without the one character the database refuses in saved text (U+0000; Dec 31 2026: a picture
+ *  could not join a show, twice). An answer without it is exactly what it was. */
+export const answerJson = (text: string): any => JSON.parse(text, text.includes("\\u0000") ? (_k, v) => (typeof v === "string" ? v.replace(/\u0000/g, "") : v) : undefined);
 /** One structured answer from a model, asked at most twice, with a person's patience (they are watching a spinner). */
 export async function askModel(d: ShortsDeps, body: Record<string, any>, feature: string, user: string | null, o: { attempt_ms?: number } = {}): Promise<any> {
   const env = d.env ?? process.env, key = env.ANTHROPIC_API_KEY, log = d.log ?? (() => undefined), pause = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -201,7 +204,7 @@ export async function askModel(d: ShortsDeps, body: Record<string, any>, feature
     if (out) {
       logClaudeCost(d.log, feature, String(out?.model ?? body.model), out?.usage, user);
       if (out?.stop_reason === "refusal") throw new ShortsError("shorts_refused", "That idea cannot be made here. Try another one.", 422);
-      try { return JSON.parse((out?.content ?? []).filter((b: any) => b?.type === "text").map((b: any) => b.text).join("")); } catch { status = -1; }
+      try { return answerJson((out?.content ?? []).filter((b: any) => b?.type === "text").map((b: any) => b.text).join("")); } catch { status = -1; }
       // cut off: the model's thinking counts in max_tokens, so asking again in the same room can end the same way (the
       // cast's picture check, Dec 20-23 2026). The second try gets four times the room (to 16,000); only what is used is paid.
       if (out?.stop_reason === "max_tokens") { cut = true; if (room) room = Math.max(room, Math.min(16_000, Math.max(room * 4, 2000))); }

@@ -5,7 +5,7 @@
 //   STUDIO_ANIME_DIRECTOR = "astra" (default) | "claude"
 //   STUDIO_ANIME_DIRECTOR_MODEL = the Claude fallback (default claude-sonnet-5-5)
 // Each Astra answer's cost is logged the way Claude's are ([cost] lines read by the cost ledger).
-import { ShortsError, askModel, type ShortsDeps } from "./studio-shorts.js";
+import { ShortsError, answerJson, askModel, type ShortsDeps } from "./studio-shorts.js";
 import { recordCost } from "./studio-costs.js";
 import { FETCH_GIVES_UP_MS, patientPost } from "./patient-fetch.js";
 
@@ -39,7 +39,7 @@ export function astraBody(a: DirectorAsk, model = ASTRA_MODEL) {
 export function astraAnswer(body: any): any | null {
   const text = body?.choices?.[0]?.message?.content;
   if (typeof text !== "string" || !text.trim()) return null;
-  try { return JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, "")); } catch { return null; }
+  try { return answerJson(text.replace(/^```(?:json)?\s*|\s*```$/g, "")); } catch { return null; }
 }
 
 /** How long to wait before asking again after a try the host itself refused at once. */

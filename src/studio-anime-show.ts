@@ -42,7 +42,7 @@ export const ANIME_CHARACTER_USD = CHARACTER_USD + POSE_USD + CUTOUT_USD;
 
 type Env = Record<string, string | undefined>;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const words = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+const words = (v: unknown, max: number) => String(v ?? "").replace(/\u0000/g, "").replace(/\s+/g, " ").trim().slice(0, max);
 const phrase = (v: unknown, max: number) => words(v, max).replace(/[.\s]+$/, "");
 const list = (v: unknown, n: number, max = 160) => (Array.isArray(v) ? v : []).map((x) => phrase(x, max)).filter(Boolean).slice(0, n);
 

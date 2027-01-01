@@ -28,7 +28,7 @@ import { engineLessons, GORE_TONED } from "./studio-anime-lessons.js";
 import { isOneoff } from "./studio-anime-oneoff.js";
 import type { PlanId } from "./studio.js";
 
-const words = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+const words = (v: unknown, max: number) => String(v ?? "").replace(/\u0000/g, "").replace(/\s+/g, " ").trim().slice(0, max);
 /** What a shot shows, up to the worker's 600 characters; a longer one is cut at its last whole sentence (re-test 8, Dec 16 2026:
  *  the payoff shot reached the engine cut mid-word at 400, "... lies flattened between the Left mai"). */
 export const ACTION_MAX = 600;
@@ -349,7 +349,7 @@ async function writeOne(sb: SupabaseClient, d: ShortsDeps, u: string, show: Show
   // Copy an animation: a new setting goes to the writer with the person's words (changes to the reference win over it)
   const copy = (await import("./studio-anime-copy.js")).copyChoiceOf(raw.copy);
   const setting = copy?.setting === "new" && copy.setting_text ? `THE SETTING (the person's own, instead of the clip's place and world): ${copy.setting_text}.` : "";
-  const note = words([setting, words(raw.note, EPISODE_LIMITS.note_max)].filter(Boolean).join(" "), EPISODE_LIMITS.note_max + 60), script = String(raw.script ?? "").replace(/\r\n?/g, "\n").replace(/[ \t]+/g, " ").trim();
+  const note = words([setting, words(raw.note, EPISODE_LIMITS.note_max)].filter(Boolean).join(" "), EPISODE_LIMITS.note_max + 60), script = String(raw.script ?? "").replace(/\u0000/g, "").replace(/\r\n?/g, "\n").replace(/[ \t]+/g, " ").trim();
   if (script.length > SCREENPLAY_LIMITS.script_max) throw new ShortsError("script_long", `A script is up to ${SCREENPLAY_LIMITS.script_max} characters. Shorten it, or keep the part you want filmed.`, 400);
   const refused = note || script ? screenAnimeText(`${note}\n${script}`, { written: true }) : null, gore = goreIn(`${note}\n${script}`); if (refused) throw new ShortsError("anime_refused", refused, 422);
   // a reference the film follows needs no words (owner, Dec 20 2026); "look" uses only its look, so it does
