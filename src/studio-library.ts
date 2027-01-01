@@ -470,7 +470,7 @@ async function importSocial(sb: SupabaseClient, deps: ImportDeps, u: string, url
   const a = await m.importLink(sb, { env: deps.env, fetch: deps.fetch, log: deps.log } as any, u, url, { maxSeconds: IMPORT_YT_MAX_SECONDS, collectionId });
   return { asset_id: a.asset_id, seconds: a.seconds ?? null };
 }
-async function importFile(sb: SupabaseClient, deps: ImportDeps, u: string, url: string, collectionId: string) {
+export async function importFile(sb: SupabaseClient, deps: ImportDeps, u: string, url: string, collectionId: string) {
   const dir = await mkdtemp(join(tmpdir(), "studio-import-"));
   try {
     const file = join(dir, "v.mp4"), still = join(dir, "v.jpg");

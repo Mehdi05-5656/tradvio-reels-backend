@@ -14,6 +14,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { viaApi } from "./api/internal.js";
 import { isStudioAdmin } from "./studio-admin-auth.js";
 import { claudeJson } from "./studio-clips.js";
 import { checkUpload } from "./studio-limits.js";
@@ -356,7 +357,7 @@ export function registerProducts(app: Express, sbFn: () => SupabaseClient, deps:
   // plans on "subscription_required" (src/lib/api.ts). Admins are never stopped.
   const paid = async (req: Request, res: Response): Promise<string | null> => {
     const u = await gate(req, res); if (!u) return null;
-    if (await isStudioAdmin(req, sbFn(), env)) return u;
+    if (viaApi(req) || (await isStudioAdmin(req, sbFn(), env))) return u; // the Clone8 API pays from the account's own dollar balance (src/api)
     const c = await sbFn().from("studio_customers").select("status").eq("user_id", u).maybeSingle();
     if (!c.error && c.data && ["active", "trialing"].includes(String(c.data.status))) return u;
     res.status(409).json({ error: "subscription_required", detail: "Bringing in a product comes with a Clone8 plan. Pick a plan to start." });
