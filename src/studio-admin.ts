@@ -9,6 +9,7 @@
 // computeAdmin() is pure (tests feed it rows); loadAdminData() reads the tables; registerStudioAdmin() serves it.
 // On the server the reading and the working-out happen in a thread of their own (admin-thread.ts, Dec 10 2026): on the
 // main thread they held every customer's request for two minutes each time the page asked.
+import { gate, type Gate } from "./read-all.js";
 import type { Express } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { PLANS, jobLabel, planById, toolsEnabled } from "./studio.js";
@@ -549,6 +550,7 @@ export function featureOf(j: any): string {
   if (j.tool === "kage_motion" && j.options?.story) return "Stories";
   if (j.tool === "kage_motion" && j.options?.motivation) return "Motivation";
   if (j.tool === "kage_motion" && j.options?.anime_episode?.toon) return "Toonshift";
+  if (j.options?.anime_refilm) return "SEKAI new take"; if (j.options?.anime_place) return "SEKAI place"; if (j.options?.anime_make) return "SEKAI characters and places";
   return TOOL_LABEL[j.tool] ?? String(j.tool);
 }
 /** A run Clone8 made on the person's behalf for free, to make up for one that failed or came out short (owner, Nov 28
@@ -624,17 +626,7 @@ export type AdminMetrics = ReturnType<typeof computeAdmin>;
 // ---------------------------------------------------------------------------------------------------
 // Reading the tables
 // ---------------------------------------------------------------------------------------------------
-type Gate = <T>(f: () => Promise<T>) => Promise<T>;
-/** At most `n` reads of the database in flight at once. One gate is shared by a whole read of the tables, so the read
- *  can go side by side without ever holding more of the database's attention than `n` requests (the server's other
- *  requests go through the same database). */
-export function gate(n: number): Gate {
-  let free = Math.max(1, n); const waiting: Array<() => void> = [];
-  return async (f) => {
-    if (free > 0) free--; else await new Promise<void>((r) => waiting.push(r));
-    try { return await f(); } finally { const next = waiting.shift(); if (next) next(); else free++; }
-  };
-}
+export { gate };
 /** Every row, in pages, up to `max`. A table that is not there yet reads as empty. `cut` is told when the read
  *  stopped at `max` with full pages still coming: the rows after it (the newest) are then missing.
  *  The first page is asked alone (most tables fit in it); after a full page the next `wide` pages are asked together,

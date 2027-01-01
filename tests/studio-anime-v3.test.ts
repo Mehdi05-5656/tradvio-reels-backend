@@ -38,7 +38,10 @@ function writerDb(assets: any[] = []) {
     insert: (v: any) => { inserted.push(v); return { select: () => ({ maybeSingle: async () => ({ data: { id: EP, ...v }, error: null }) }) }; } }; return q; } };
   return { sb, inserted };
 }
-const writer = (answers: any[]) => { const calls: any[] = []; const fetch = async (_u: string, init: any) => { calls.push(JSON.parse(init.body)); return reply(answers.length > 1 ? answers.shift() : answers[0]); }; return { calls, d: { env: ENV, fetch: fetch as any, log: () => undefined } }; };
+// (a kept script is read once more for shots nobody could stage: studio-anime-staging.ts, its own test)
+const isStaging = (b: any) => typeof b.system === "string" && /continuity supervisor of an animated film/.test(b.system);
+const noFixes = () => new Response(JSON.stringify({ model: "m", usage: {}, stop_reason: "end_turn", content: [{ type: "text", text: '{"fixes":[]}' }] }), { status: 200 });
+const writer = (answers: any[]) => { const calls: any[] = []; const fetch = async (_u: string, init: any) => { const b = JSON.parse(init.body); if (isStaging(b)) return noFixes(); calls.push(b); return reply(answers.length > 1 ? answers.shift() : answers[0]); }; return { calls, d: { env: ENV, fetch: fetch as any, log: () => undefined } }; };
 
 test("lengths by shape: tall 15/30/60 s, wide 30/60/90 s and 3/5 min; English first and by default, named in English", () => {
   assert.deepEqual(ANIME_FORMATS, { wide: { seconds: [30, 60, 90], minutes: [3, 5] }, tall: { seconds: [15, 30, 60] } });
@@ -238,6 +241,18 @@ function routes(sb: any) {
   return async (key: string, o: { params?: any; body?: any } = {}) => { let status = 200, body: any = null; const res: any = { status: (s: number) => { status = s; return res; }, json: (b: any) => { body = b; return res; } };
     await h[key]({ auth: { user_id: "u1" }, params: o.params ?? {}, body: o.body ?? {} }, res); return { status, body }; };
 }
+test("SEKAI: the hour's limit on voices says when there is room, and that a film does not need one", async () => {
+  const { forgetVoices } = await import("../src/studio-cartoon.js"); forgetBibleColumn(); forgetVoices();
+  const { sb } = memDb({ shows: [mkShow()] }), h: Record<string, any> = {}, app: any = { use: () => undefined }; for (const m of ["get", "post", "patch", "delete"]) app[m] = (p: string, f: any) => { h[`${m.toUpperCase()} ${p}`] = f; };
+  registerAnime(app, () => sb, { env: ENV, log: () => undefined, planOf: async () => "creator" as any, fetch: async () => new Response("{}", { status: 500 }), design: async () => [] } as any);
+  const press = async () => { let status = 200, body: any = null; const res: any = { status: (n: number) => { status = n; return res; }, json: (b: any) => { body = b; return res; } }; await h["POST /api/studio/anime/shows/:id/cast/:member/voice"]({ auth: { user_id: "u1" }, params: { id: SHOW, member: mkShow().cast[0].id }, body: {} }, res); return { status, ...body }; };
+  // (a press that came back with nothing counts too)
+  for (let k = 0; k < 20; k++) assert.equal((await press()).error, "voice_failed");
+  const full = await press(); assert.deepEqual([full.status, full.error], [429, "voices_many"]);
+  assert.match(full.detail, /^You've used all 20 tries for this hour\. You can make another in (59|60) minutes\. Your film doesn't need it: characters still get a voice when they speak\.$/);
+  forgetVoices();
+});
+
 test("one-off films: one hidden show per person, made on first open, left out of the shows; GET returns it with its films and cast", async () => {
   forgetBibleColumn();
   const { sb, t } = memDb({ shows: [{ ...mkShow(), cast: [mkShow().cast[0]] }] });
@@ -488,7 +503,7 @@ const numberedDb = (rows: any[]) => { const db = { rows, before: null as null | 
   order: async () => ({ data: rows.filter((r) => !hidden || r.state !== "removed").map((r) => ({ ...r })), error: null }), maybeSingle: async () => ({ data: null, error: null }), then: (ok: any) => ok({ data: [], error: null }),
   insert: (v: any) => ({ select: () => ({ maybeSingle: async () => { db.before?.(); db.before = null; if (rows.some((r) => r.show_id === v.show_id && r.number === v.number)) return { data: null, error: { code: "23505", message: 'duplicate key value violates unique constraint "studio_episodes_show_id_number_key"' } };
     const r = { id: `e${rows.length + 1}`, ...v }; rows.push(r); return { data: r, error: null }; } }) }) }; return q; } } as any }; return db; };
-const slowWriter = (sp: any) => { let calls = 0; const w = writer([sp, sp, sp, sp]); const d = { ...w.d, fetch: (async (...a: any[]) => { calls++; await new Promise((r) => setTimeout(r, 20)); return (w.d.fetch as any)(...a); }) as any }; return { d, get calls() { return calls; } }; };
+const slowWriter = (sp: any) => { let calls = 0; const w = writer([sp, sp, sp, sp]); const d = { ...w.d, fetch: (async (...a: any[]) => { if (!isStaging(JSON.parse(a[1].body))) calls++; await new Promise((r) => setTimeout(r, 20)); return (w.d.fetch as any)(...a); }) as any }; return { d, get calls() { return calls; } }; };
 
 test("two scripts written at once for one show are both kept, and the same one asked for twice is written once", async () => {
   forgetEpisodes(); const db = numberedDb([]), w = slowWriter(SP(30)), ask = { kind: "short", seconds: 30, mode: "action", note: "a rooftop fight" };
@@ -513,4 +528,31 @@ test("a colour a look says is not there is never asked for", async () => {
   const sp: any = { ...SP(30), cast: [{ id: "m1", label: "the acrobat", look: "Black hair, a blue stripe." }] }, off = (describe: string) => screenplayCraftFaults(sp, 30, [{ id: "m1", name: "N", describe, fan: "N" } as any]).filter((f) => /leaves out/.test(f));
   assert.deepEqual(off("short messy black hair with no grey, a blue stripe"), []); assert.deepEqual(off("black hair without any red or gold, not green, blue stripe"), []);
   assert.match(off("black hair with no grey, red gloves")[0], /leaves out red:/); assert.match(off("no mask, grey hair")[0], /leaves out grey/);
+});
+
+test("a film of its own: told as cut shots, drawn not lit, colour by place, no second stand-off; a film that follows a clip is told exactly what it was (Dec 27 2026)", async () => {
+  const { SCREENPLAY_WRITER, SCREENPLAY_CRAFT, screenplayArt } = await import("../src/studio-anime-screenplay.js");
+  const ask = (seconds: number, x: any = {}) => SCREENPLAY_WRITER({ seconds, shape: "wide" as any, mode: "action", language: "en", genre: "Shonen action", ...x });
+  const own = ask(180), clip = ask(180, { follow: true });
+  assert.match(own, /every beat you write is ONE SHOT/); assert.doesNotMatch(own, /pieces of about 10 seconds|CONTINUOUS camera/);
+  assert.match(own, /DRAWN, NOT LIT/); assert.match(own, /COLOUR TELLS WHO AND WHERE/); assert.match(own, /THE FIGHT IS AN IDEA/); assert.match(own, /In an action film nobody is shown talking/);
+  assert.match(own, /acts of about 45 seconds/); assert.match(own, /real action \(blows, a chase\) under way within the first 10/);
+  // the long shot after a burst is one big move, never two people squaring off (the owner on the castle fight: "they just do nothing")
+  assert.match(own, /BURSTS, THEN ONE BIG MOVE/); assert.match(own, /NO beat is about people facing each other/); assert.match(own, /two long ones never follow each other/); assert.doesNotMatch(clip, /ONE BIG MOVE|NO beat is about people/);
+  // (Dec 27 2026: "Seeing the broken blade, the vampire charges" put the swordsman's sword in the vampire's hand; and a
+  // Japanese line takes about 2 s to say, longer than a quick beat)
+  assert.match(own, /WHOSE WEAPON: [^\n]*never names the other one's weapon/); assert.doesNotMatch(clip, /WHOSE WEAPON|TALK HAS ITS OWN TIME/);
+  { const w = (mode: "action" | "acted" | "narrated", follow = false) => SCREENPLAY_WRITER({ seconds: 60, shape: "wide", mode, language: "ja", genre: "x", follow });
+    assert.match(w("acted"), /TALK HAS ITS OWN TIME: a beat with a line lasts as long as the line takes/); for (const m of ["action", "narrated"] as const) assert.doesNotMatch(w(m), /TALK HAS ITS OWN TIME/); assert.doesNotMatch(w("acted", true), /TALK HAS ITS OWN TIME|WHOSE WEAPON/); }
+  // a quiet film keeps its looks and its light
+  assert.match(own, /WHEN THE TONE IS DRAMA below replaces THE CRAFT, THE FIGHT IS AN IDEA, THE RHYTHM, DRAWN NOT LIT and INTENSITY/); assert.match(clip, /below replaces THE CRAFT, THE RHYTHM and INTENSITY/);
+  // the opening of a short film is the writer's (owner, Dec 21 2026)
+  assert.doesNotMatch(ask(45), /under way within|acts of about/); assert.match(ask(45), /The film may open on a stand-off/);
+  assert.doesNotMatch(ask(45, { mode: "acted" }), /In an action film nobody is shown talking/);
+  for (const t of [/DRAWN, NOT LIT/, /COLOUR TELLS/, /ONE SHOT, and/, /THE FIGHT IS AN IDEA/, /In an action film nobody is shown talking/]) assert.doesNotMatch(clip, t);
+  assert.match(clip, /prefer CONTINUOUS camera moves/); assert.match(clip, /in pieces of about 10 seconds, each piece continuing/);
+  // the house look says how things are drawn before MOTION:, whole within what a take is told (720 characters)
+  const look = SCREENPLAY_CRAFT.split(" MOTION:")[0];
+  assert.ok(look.length <= 720 && look.length < SCREENPLAY_CRAFT.length, String(look.length)); assert.match(look, /No glow, bloom, haze/); assert.doesNotMatch(SCREENPLAY_CRAFT, /edge light|rim light/);
+  assert.ok(!screenplayArt(null).startsWith("STYLE")); assert.ok(screenplayArt("STYLE: x. MOTION: y").includes("in the look described above"));
 });

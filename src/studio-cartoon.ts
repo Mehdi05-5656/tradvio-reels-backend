@@ -52,8 +52,8 @@ export const CARTOON_ASPECTS: ShortsAspect[] = ["9:16", "16:9"];
 // show keeps its six
 export const CARTOON_LIMITS = { name_min: 2, name_max: 40, shows_max: 20, cast_max: 6, anime_cast_max: 50, oneoff_cast_max: 100, scene_cast_max: 3, member_name_max: 24, describe_min: 12, describe_max: 300 };
 
-export type CastMember = { id: string; name: string; /** the character alone, in words a video model can draw from */ describe: string; /** its picture in the person's library */ asset_id: string;
-  /** drawn by us from the description (false: the person's own picture) */ drawn: boolean; /** the job that drew it */ job_id?: string | null; added_at: string;
+export type CastMember = { id: string; name: string; /** the character alone, in words a video model can draw from */ describe: string; /** their own sheet: the same one from several sides in one picture, the front at the left (Dec 30 2026) */ views?: true; /** its picture in the person's library */ asset_id: string;
+  /** drawn by us from the description (false: the person's own picture) */ drawn: boolean; /** the job that drew it */ job_id?: string | null; /** its number in a run that drew several (studio-show-make.ts) */ job_item?: number; added_at: string;
   /** how it sounds: a voice designed from its description, kept so it is the same in every scene (owner, Dec 11 2026:
    *  "consistent voice with each character"); absent until it is made */ voice?: CastVoice | null;
   /** the other voices made with it, to pick from instead */ voice_options?: CastVoice[];
@@ -264,7 +264,17 @@ const VOICE_WRITER = [
 export const VOICE_SCHEMA = { type: "object", additionalProperties: false, required: ["voice"], properties: { voice: { type: "string" } } } as const;
 const voicesAsked = new Map<string, number[]>();
 export function forgetVoices() { voicesAsked.clear(); }
-export type VoiceDeps = ShortsDeps & { /** the voice writer's instructions (Anime Studio gives its genre's); default Cartoon's */ voiceWriter?: string; /** the voice service; tests give their own */ design?: (description: string) => Promise<Array<{ audio: Buffer; seconds: number }>>; trim?: (mp3: Buffer, seconds: number) => Promise<Buffer> };
+const HOUR = 3600_000;
+/** The times still counted in the hour before `now`, oldest first. */
+export const inTheHour = (times: number[] | undefined, now: number) => (times ?? []).filter((t) => now - t < HOUR);
+/** When an hour's limit is full: what the limit is and when there is room again, true to the minute (Dec 30 2026:
+ *  told only "try again later", a person who had used all 20 pressed 16 more times in five minutes). "Tries", because one
+ *  press makes up to three voices. Short: the page shows it for 6.5 seconds. */
+export function hourFull(times: number[], limit: number, now: number, more: string): string {
+  const min = Math.max(1, Math.ceil((times[times.length - limit] + HOUR - now) / 60_000));
+  return `You've used all ${limit} tries for this hour. You can ${more} in ${min} minute${min === 1 ? "" : "s"}.`;
+}
+export type VoiceDeps = ShortsDeps & { /** the voice writer's instructions (Anime Studio gives its genre's); default Cartoon's */ voiceWriter?: string; /** said after the hour's limit (Anime Studio: a film does not need a made voice; a Cartoon scene does) */ whenFull?: string; /** the voice service; tests give their own */ design?: (description: string) => Promise<Array<{ audio: Buffer; seconds: number }>>; trim?: (mp3: Buffer, seconds: number) => Promise<Buffer> };
 
 /** Distinct voices for when no description can be written or the written one is refused (live Dec 11 2026: the writer's
  *  answer was cut off and a plain template naming "fox cub" and "penguin chick" was refused, so both characters were
@@ -288,7 +298,7 @@ async function designVoices(d: VoiceDeps, description: string): Promise<Array<{ 
   if (!previews.length) (d.log ?? (() => undefined))(`[cartoon] voice design refused ${JSON.stringify({ status: r.status, why: String(b?.detail?.status ?? b?.detail?.message ?? "").slice(0, 80) })}`);
   return previews.slice(0, 3).map((p: any) => ({ audio: Buffer.from(String(p.audio_base_64 ?? ""), "base64"), seconds: Number(p.duration_secs) || 0 })).filter((p: any) => p.audio.length > 1000);
 }
-async function trimMp3(mp3: Buffer, seconds: number): Promise<Buffer> {
+export async function trimMp3(mp3: Buffer, seconds: number): Promise<Buffer> {
   const { mkdtemp, writeFile, readFile, rm } = await import("node:fs/promises"), { tmpdir } = await import("node:os"), { join } = await import("node:path");
   const dir = await mkdtemp(join(tmpdir(), "cartoon-voice-"));
   try { await writeFile(join(dir, "a.mp3"), mp3); await command("ffmpeg", ["-v", "error", "-y", "-i", join(dir, "a.mp3"), "-t", String(seconds), "-c:a", "libmp3lame", "-b:a", "128k", join(dir, "b.mp3")], undefined, 60_000); return await readFile(join(dir, "b.mp3")); }
@@ -299,8 +309,8 @@ async function trimMp3(mp3: Buffer, seconds: number): Promise<Buffer> {
 export async function makeVoice(sb: SupabaseClient, d: VoiceDeps, u: string, show: Show, memberId: string, raw: { sounds?: unknown } = {}, now = Date.now()): Promise<Show> {
   const m = show.cast.find((c) => c.id === memberId);
   if (!m) throw new ShortsError("member_unknown", "That character is no longer in your show", 404);
-  const asked = (voicesAsked.get(u) ?? []).filter((t) => now - t < 3600_000);
-  if (asked.length >= VOICE_LIMITS.per_hour) throw new ShortsError("voices_many", "That is a lot of voices for one hour. Keep one of these, or try again later.", 429);
+  const asked = inTheHour(voicesAsked.get(u), now);
+  if (asked.length >= VOICE_LIMITS.per_hour) throw new ShortsError("voices_many", [hourFull(asked, VOICE_LIMITS.per_hour, now, "make another"), d.whenFull].filter(Boolean).join(" "), 429);
   voicesAsked.set(u, [...asked, now]);
   const sounds = String(raw?.sounds ?? "").replace(/\s+/g, " ").trim().slice(0, VOICE_LIMITS.sounds_max);
   const env = d.env ?? process.env;
@@ -591,7 +601,7 @@ async function writeBibleRow(sb: SupabaseClient, show: Show, bible: ShowBible): 
 export async function setBible(sb: SupabaseClient, show: Show, raw: any): Promise<Show> {
   if (!bibleColumn) throw new ShortsError("bible_off", "About this show cannot be changed just yet. Try again in a moment.", 503, true);
   const had = show.bible ?? null;
-  if (!had) throw new ShortsError("bible_none", "This show's bible is not written yet. Open the show again in a moment.", 409, true);
+  if (!had) throw new ShortsError("bible_none", "This show's rulebook is not written yet. Open the show again in a moment.", 409, true);
   const top = raw?.show && typeof raw.show === "object" ? bibleShow({ ...had, ...raw.show }, had) : bibleShow(had, had);
   const characters = had.characters.filter((b) => show.cast.some((c) => c.id === b.id)).map((b) => {
     const x = (Array.isArray(raw?.characters) ? raw.characters : []).find((y: any) => y?.id === b.id);
@@ -622,7 +632,7 @@ export async function addOwnMember(sb: SupabaseClient, d: OwnDeps, u: string, sh
   // (a picture's own look, in full, when the person typed none: Dec 21 2026, "a muscular cartoon hero in white teal costume" was all the writer had)
   const describe = typed.length >= CARTOON_LIMITS.describe_min ? typed : words((ref as any).looks || ref.shows, CARTOON_LIMITS.describe_max);
   if (!describe) throw new ShortsError("cast_describe_short", "Describe your character: what they are, their colours, what they wear", 400);
-  return writeCast(sb, show, [...show.cast, { id: randomUUID(), name, describe, asset_id, drawn: false, job_id: null, added_at: new Date().toISOString(), ...(ref.character ? { fan: ref.character } : {}) }]);
+  return writeCast(sb, show, [...show.cast, { id: randomUUID(), name, describe, asset_id, drawn: false, job_id: null, added_at: new Date().toISOString(), ...(ref.character ? { fan: ref.character } : {}), ...(raw?.views === true ? { views: true as const } : {}) }]);
 }
 
 /** The price and the request of a drawn cast member: `{ show_id, name, describe }`. Screened before the price. */
@@ -653,7 +663,7 @@ export async function addDrawnMember(sb: SupabaseClient, u: string, show: Show, 
   if (!c || c.show_id !== show.id || job.status !== "done" || !out?.key) throw new ShortsError("cast_drawing_unknown", "That drawing could not be found", 404);
   // (a photo drawn in several looks waits for the person's tap; a second look of it may join too)
   if (photo && !d.look && ((job.outputs ?? []) as any[]).filter((o) => o?.photo_look).length > 1) throw new ShortsError("photo_pick", "Tap the drawing you want first.", 400);
-  if (show.cast.some((m) => m.job_id === job.id && (!photo || !d.look || (m.photo?.take ?? m.photo?.look) === d.look))) return show;
+  if (show.cast.some((m) => m.job_id === job.id && (m.job_item ?? null) === (job.item ?? null) && (!photo || !d.look || (m.photo?.take ?? m.photo?.look) === d.look))) return show;
   const fresh = !!c.copy?.fresh;
   // (a photo character put right with more photos takes its own place back: same id, so its films and tags keep it)
   const redo = photo?.redo?.id ? show.cast.find((m) => m.id === photo.redo.id) ?? null : null;
@@ -663,7 +673,8 @@ export async function addDrawnMember(sb: SupabaseClient, u: string, show: Show, 
     const { promoteOutput } = await import("./studio-assistant.js");
     asset_id = await promoteOutput(sb, { env: d.env ?? process.env, log: d.log ?? (() => undefined) } as any, u, { ...job, outputs: [out] }, `${c.name} (${show.name})`);
     const outs = ((job.outputs ?? []) as any[]).map((o) => (o?.key === out.key ? { ...o, asset_id } : o));
-    await sb.from("studio_jobs").update({ outputs: outs }).eq("id", job.id).eq("user_id", u);
+    // (one of many: the run is still going and keeps its outputs itself)
+    if (job.item != null) out.asset_id = asset_id; else await sb.from("studio_jobs").update({ outputs: outs }).eq("id", job.id).eq("user_id", u);
   }
   // the name may have been taken while it was being drawn: the drawing still joins, numbered
   let name = redo ? redo.name : String(c.name); for (let n = 2; show.cast.some((m) => m !== redo && m.name.toLowerCase() === name.toLowerCase()); n++) name = `${c.name} ${n}`.slice(0, CARTOON_LIMITS.member_name_max);
@@ -672,11 +683,11 @@ export async function addDrawnMember(sb: SupabaseClient, u: string, show: Show, 
   // film-only characters beyond the newest few are let go (their films keep what they made)
   const older = fresh ? show.cast.filter(filmOnly).sort((a, b) => String(b.added_at ?? "").localeCompare(String(a.added_at ?? ""))).slice(FILM_ONLY_KEEP - 1).map((m) => m.id) : [];
   const kept = older.length ? show.cast.filter((m) => !older.includes(m.id)) : show.cast;
-  const member: CastMember = { ...(redo ? { ...redo, pose_key: undefined } : {}), id: redo?.id ?? randomUUID(), name, describe: String(((photo || fresh) && out.character) || c.describe), asset_id, drawn: true, job_id: job.id, ...(photo ? { photo: { asset_id: String(photo.asset_id), look: out.photo_look?.id ? String(out.photo_look.id).split(":")[0] : null, ...(out.photo_look?.id ? { take: String(out.photo_look.id) } : {}), ...(out.design ? { design: out.design } : {}), ...(photo.more?.length ? { more: photo.more.map((x: any) => String(x.asset_id)) } : {}), ...(redo ? { redone: (redo.photo?.redone ?? 0) + 1 } : {}) } } : {}), added_at: new Date().toISOString(), ...(pose ? { pose_key: String(pose) } : {}), ...(c.copy?.asset_id ? { copied: { asset_id: String(c.copy.asset_id), index: Number(c.copy.index) || 0, role: String(c.copy.role ?? ""), ...(c.copy.alike ? { alike: true } : {}), ...(fresh ? { fresh: true } : {}) } } : {}), ...(c.fan ? { fan: String(c.fan) } : {}), ...(canon ? { canon } : {}) };
+  const member: CastMember = { ...(redo ? { ...redo, pose_key: undefined } : {}), id: redo?.id ?? randomUUID(), name, describe: String(((photo || fresh) && out.character) || c.describe), asset_id, drawn: true, job_id: job.id, ...(job.item != null ? { job_item: Number(job.item) } : {}), ...(photo ? { photo: { asset_id: String(photo.asset_id), look: out.photo_look?.id ? String(out.photo_look.id).split(":")[0] : null, ...(out.photo_look?.id ? { take: String(out.photo_look.id) } : {}), ...(out.design ? { design: out.design } : {}), ...(photo.more?.length ? { more: photo.more.map((x: any) => String(x.asset_id)) } : {}), ...(redo ? { redone: (redo.photo?.redone ?? 0) + 1 } : {}) } } : {}), added_at: new Date().toISOString(), ...(pose ? { pose_key: String(pose) } : {}), ...(c.copy?.asset_id ? { copied: { asset_id: String(c.copy.asset_id), index: Number(c.copy.index) || 0, role: String(c.copy.role ?? ""), ...(c.copy.alike ? { alike: true } : {}), ...(fresh ? { fresh: true } : {}) } } : {}), ...(c.fan ? { fan: String(c.fan) } : {}), ...(canon ? { canon } : {}) };
   return writeCast(sb, show, redo ? show.cast.map((m) => (m === redo ? member : m)) : [...kept, member]);
 }
 
-type Hooks = { renew: (p: Record<string, any>) => Promise<void>; fail: (code: string, retry: boolean, detail?: unknown) => Promise<string> };
+type Hooks = { renew: (p: Record<string, any>) => Promise<void>; fail: (code: string, retry: boolean, detail?: unknown) => Promise<string>; /** one of many in a run (studio-show-make.ts): handed over instead of closing the job */ complete?: (outputs: any[], charge: number) => Promise<void> };
 type CastDeps = ShortsDeps & { now?: () => number; join?: typeof addDrawnMember };
 /** The job that draws one cast member: one picture in the show's look, on a plain background, kept as the job's output
  *  and put into the show's cast. The request is kept in the job's progress, so a restart does not pay twice. */
@@ -744,11 +755,15 @@ export async function runCastJob(sb: SupabaseClient, deps: CastDeps, job: any, h
       q = filmDraw ? await falSubmit(fx, env, styled.COPY_DRAW_ENDPOINT, { prompt, image_urls: frames, aspect_ratio: "3:4", num_images: 1 }) : await falSubmit(fx, env, CAST_STYLE_EDIT_ENDPOINT, { ...characterBody(prompt), image_urls: frames });
       await h.renew({ request: q }); }
     if (!q && !fanSheet) {
+      // (a show whose maker wrote down how it is drawn: their rules, in the anime production room's bible)
+      const rules = typeof c.own_look !== "string" || !c.own_look ? null : c.own_look_sort !== true ? c.own_look
+        : (await (await import("./studio-show-use.js")).forPainter({ env, fetch: fx, log, sleep }, { looks: c.own_look, what: `One character, full body, standing on a plain grey background: ${String(c.name)}: ${String(c.describe)}`, ms: 25_000 }, job.user_id)).looks;
+      const theirs = rules ? ` The show's own rules for how it is drawn come first wherever they fit one character on a plain background: ${rules.slice(0, 700)} They say how a thing is drawn when it is there: nothing they name (weather, light, a thing) is added because of them.` : "";
       const sheet = typeof c.style_sheet === "string" && c.style_sheet ? `${c.style_sheet.slice(0, 400)}, plain light grey background. One character, full body, front view, standing: ${String(c.describe)}. An original character. No text, no labels, no logos.` : null;
       let refUrl: string | null = null;
       if (sheet && typeof c.style_ref_key === "string" && c.style_ref_key) { const s = await sb.storage.from("studio-uploads").createSignedUrl(c.style_ref_key, 3600); refUrl = s.data?.signedUrl ?? null; }
-      q = refUrl ? await falSubmit(fx, env, CAST_STYLE_EDIT_ENDPOINT, { ...characterBody(`Draw a new original character in exactly the drawing style of this image: only its style (line, colour, shading), never its people, place or story. ${sheet}`), image_urls: [refUrl] })
-        : await falSubmit(fx, env, CHARACTER_ENDPOINT, characterBody(sheet ?? characterPrompt(f, c.describe)));
+      q = refUrl ? await falSubmit(fx, env, CAST_STYLE_EDIT_ENDPOINT, { ...characterBody(`Draw a new original character in exactly the drawing style of this image: only its style (line, colour, shading), never its people, place or story. ${sheet}${theirs}`), image_urls: [refUrl] })
+        : await falSubmit(fx, env, CHARACTER_ENDPOINT, characterBody((sheet ?? characterPrompt(f, c.describe)) + theirs));
       await h.renew({ request: q }); }
     let picture: Buffer; let copyAgain = false;
     if (fanSheet) picture = fanSheet;
@@ -812,7 +827,7 @@ export async function runCastJob(sb: SupabaseClient, deps: CastDeps, job: any, h
     else if (canonOf && outputs[0]) {
       try { const card = await canonOf.canonCard({ env, fetch: fx, log, user: job.user_id ?? null } as any, String(c.fan), String(c.describe ?? "")); if (card) outputs[0] = { ...outputs[0], canon: card }; }
       catch (e: any) { log(`[cartoon] canon card not made ${JSON.stringify({ job: job.id, error: String(e?.message ?? e).slice(0, 160) })}`); } }
-    const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: job.credits_reserved });
+    const done = h.complete ? { error: null, data: await h.complete(outputs, job.credits_reserved) } : await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: job.credits_reserved });
     if (done.error) return "completion_unconfirmed";
     // into the cast. A miss here loses nothing: the page adds a finished drawing itself (POST .../cast { job_id })
     try { await (deps.join ?? addDrawnMember)(sb, job.user_id, await readShow(sb, job.user_id, c.show_id, c.studio === "anime" ? "anime" : "cartoon"), { ...job, status: "done", outputs }, { env, log }); }
@@ -883,17 +898,18 @@ export function placed<T extends { tracks: any[] }>(comp: T, itemId: string, ind
 }
 
 /** A scene's film in the library (brought over once: its id is written on the job's output). */
-async function bring(sb: SupabaseClient, u: string, showName: string, job: any, d: RoomDeps): Promise<string | null> {
+async function bring(sb: SupabaseClient, u: string, showName: string, job: any, d: RoomDeps, title?: string): Promise<string | null> {
   const out = ((job?.outputs ?? []) as any[]).find((o) => o?.kind === "video" && o?.key);
   if (!out) return null;
   if (out.asset_id && UUID.test(String(out.asset_id))) return String(out.asset_id);
   const { promoteOutput } = await import("./studio-assistant.js");
-  const id = await promoteOutput(sb, { env: d.env ?? process.env, log: d.log ?? (() => undefined) } as any, u, { ...job, outputs: [out] }, `${showName} - ${out.title ?? "scene"}`);
+  const id = await promoteOutput(sb, { env: d.env ?? process.env, log: d.log ?? (() => undefined) } as any, u, { ...job, outputs: [out] }, `${showName} - ${title ?? out.title ?? "scene"}`);
   const outs = ((job.outputs ?? []) as any[]).map((o) => (o?.key === out.key ? { ...o, asset_id: id } : o));
   await sb.from("studio_jobs").update({ outputs: outs }).eq("id", job.id).eq("user_id", u);
   job.outputs = outs;
   return id;
 }
+export { bring as bringFilm };
 /** A show's scene that just finished: into the library, with its size written on the file, so the episode's editing
  *  room has nothing to fetch when it is opened. Called by the scene's own job, which knows the film's size. */
 export async function warmScene(sb: SupabaseClient, u: string, show: Pick<SceneShow, "name">, job: any, measured: { width?: number; height?: number; fps?: number | null }, d: RoomDeps = {}): Promise<string | null> {

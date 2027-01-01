@@ -38,6 +38,7 @@ import { runAdJob } from "./studio-ads.js";
 import { runDramaJob } from "./studio-drama-run.js";
 import { runShortsJob } from "./studio-shorts-run.js";
 import { runCastJob } from "./studio-cartoon.js";
+import { customerReason, engineReason, fitInputs, InputProblem, lengthProblem, lookAt, STILL_AS_VIDEO } from "./instrument-check.js";
 import { runDramaJoinJob, runDramaSceneJob } from "./studio-drama-studio.js";
 import { runClipHookJob } from "./studio-clip-hook.js";
 
@@ -324,7 +325,8 @@ export type InstrumentDeps = { fetch?: typeof fetch; env?: Record<string, string
   restoreVoice?: (sb: any, deps: any, job: any, file: string) => Promise<unknown>;
   holdTo?: (file: string, seconds: number, target: number) => Promise<void>;
   reframe?: (take: string, box: any, frame: string | null, seconds: number) => Promise<void>;
-  trimTo?: (file: string, seconds: number) => Promise<void> };
+  trimTo?: (file: string, seconds: number) => Promise<void>;
+  /** what a file really is (instrument-check.ts); tests replace it */ lookAt?: typeof lookAt };
 
 /** Cut a take to its first `seconds`, in place. */
 export async function trimTo(file: string, seconds: number): Promise<void> {
@@ -430,6 +432,14 @@ export async function quoteInstrument(deps: InstrumentDeps, plans: PlanLike[], r
       if (a.kind !== kind) throw new InstrumentError("input_kind", `${field} needs ${kind === "image" ? "a picture" : "a video"}`);
     }
   }
+  // a file the model is certain to refuse is said now, before anything is taken (instrument-check.ts, Dec 27 2026)
+  let trim: number | null = null;
+  for (const [field, kind] of Object.entries(inst.media_fields)) if (kind === "video") for (const id of ([] as string[]).concat(inputs[field] ?? [])) {
+    const a = assets.get(id)!;
+    if (a.seconds == null) { const m = await (deps.lookAt ?? lookAt)(a.url).catch(() => null); if (m?.still) throw new InstrumentError("input_kind", STILL_AS_VIDEO); if (m && m.seconds > 0) a.seconds = m.seconds; }
+    const p = lengthProblem(apiPath(inst), inst.title, a.seconds);
+    if (p?.keep && raw?.trim === true) { trim = p.keep; a.seconds = p.keep; } else if (p) throw new InstrumentError(p.code, p.message);
+  }
   if (inst.host === "fal") { try { falCheck(apiPath(inst), params, ([] as string[]).concat(inputs.image_urls ?? []).length > 0 || !!inst.media_fields.image_urls); } catch (e) { if (e instanceof FalSizeError) throw new InstrumentError("param_invalid", e.message); throw e; } }
   const body = buildBody(params, inputs, (id) => assets.get(id)?.url ?? "");
   const sourceSeconds = Math.max(0, ...ids.map((id) => assets.get(id)?.seconds ?? 0)) || null;
@@ -437,7 +447,8 @@ export async function quoteInstrument(deps: InstrumentDeps, plans: PlanLike[], r
   const videoInput = Object.entries(inst.media_fields).some(([field, kind]) => kind === "video" && ([] as string[]).concat(inputs[field] ?? []).length > 0);
   // audio instruments price from their own table; the video models ask the platform's estimate first
   // the second picture host has no estimate route: its published per-picture table is the price
-  let usd = inst.provider === "elevenlabs" || inst.host === "fal" ? null : await estimateUsd(deps, apiPath(inst), body), priced_by: "estimate" | "table" = "estimate";
+  // (a trimmed video is priced from the table: the estimate would read the whole file)
+  let usd = inst.provider === "elevenlabs" || inst.host === "fal" || (trim && tableUsd(inst, params, sourceSeconds, { videoInput }) != null) ? null : await estimateUsd(deps, apiPath(inst), body), priced_by: "estimate" | "table" = "estimate";
   if (usd == null) { usd = tableUsd(inst, params, sourceSeconds, { videoInput }); priced_by = "table"; }
   // what the job will really cost us (the platform's estimate for our account, else the table), kept for the admin panel
   const costUsd = usd;
@@ -447,7 +458,7 @@ export async function quoteInstrument(deps: InstrumentDeps, plans: PlanLike[], r
   // the premium tier is judged per second of generated video; per-minute audio tools (dubbing) keep the standard margin
   const credits = instrumentCredits(usd, plans, env, { inst, seconds: inst.output === "video" && !inst.pricing ? units : null });
   const summary = inst.pricing ? `${inst.pricing.per === "kchars" ? `${Math.round(units * 1000)} characters` : inst.pricing.per === "minute" ? `${units} min` : inst.pricing.per === "hour" ? `${Math.round(units * 60)} min` : "1 sound"} · ${credits}` : inst.output === "image" ? `${units} ${units === 1 ? "image" : "images"} · ${credits}` : `${units} s · ${credits}`;
-  return { tool: "instrument", credits, options: { endpoint: inst.id, params, inputs, usd: Math.round(usd * 1000) / 1000, cost_usd: costUsd != null ? Math.round(costUsd * 10000) / 10000 : null, priced_by, units, output: inst.output }, summary };
+  return { tool: "instrument", credits, options: { endpoint: inst.id, params, inputs, usd: Math.round(usd * 1000) / 1000, cost_usd: costUsd != null ? Math.round(costUsd * 10000) / 10000 : null, priced_by, units, output: inst.output, ...(trim ? { trim } : {}) }, summary };
 }
 
 /** The request body: validated parameters plus the signed URL of every named asset. */
@@ -550,6 +561,8 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
     if (o.cartoon_cast) return await runCastJob(sb, deps as any, job, { renew: (p) => renew(sb, job, p), fail }); // a drawn cast member (studio-cartoon.ts)
     if (o.anime_take) return await (await import("./studio-anime-take.js")).runAnimeTakeJob(sb, deps as any, job, { renew: (p) => renew(sb, job, p), fail, hf: (path, init) => hf(deps, path, init) }); // an Anime Studio take (studio-anime-take.ts)
     if (o.anime_paint) return await (await import("./studio-anime-art.js")).runAnimePaintJob(sb, deps as any, job, { renew: (p) => renew(sb, job, p), fail }); // an Anime Studio painting (studio-anime-art.ts)
+    if (o.anime_make) return await (await import("./studio-show-make.js")).runAnimeMakeJob(sb, deps as any, job, { renew: (p) => renew(sb, job, p), fail }); // a project's characters and places in one go (studio-show-make.ts)
+    if (o.anime_place) return await (await import("./studio-show-place.js")).runAnimePlaceJob(sb, deps as any, job, { renew: (p) => renew(sb, job, p), fail }); // a place of an Anime Studio show (studio-show-place.ts)
     if (o.shorts) return await runShortsJob(sb, deps as any, job, { renew: (p) => renew(sb, job, p), fail, hf: (path, init) => hf(deps, path, init) }); // a Short (studio-shorts-run.ts)
     const inst = allInstruments().find((m) => m.id === o.endpoint || apiPath(m) === o.endpoint) ?? null;
     if (!inst) throw new RecastError("instrument_unknown");
@@ -567,6 +580,10 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
         const c = await sb.storage.from("studio-uploads").createSignedUrl(String(o.shop.covered_key), 7200);
         if (vid && !c.error && c.data) urls.set(vid, c.data.signedUrl);
       }
+      // each file is looked at once more and fitted to the model: a very wide logo gets room around it, an agreed trim is
+      // made, and a file it is certain to refuse stops here (instrument-check.ts)
+      if (inst.host !== "fal") await fitInputs({ look: deps.lookAt, log, put: (b, type) => putFile(deps, b, type) }, { path: apiPath(inst), title: inst.title, job: job.id, fields: inst.media_fields, inputs, urls, trim: Number(o.trim) || null })
+        .catch(async (e) => { if (!(e instanceof InputProblem)) throw e; await renew(sb, job, { why: e.message }); throw new RecastError(e.code, `${inst.title}: ${e.message}`); });
       // a preset's recipe is ours and stays on the server: the job keeps only what the person chose, the recipe joins here
       const body = buildBody(o.shop ? ((plain ? o.shop.fallback_params : o.shop.params) ?? {}) : o.look ? withLookRecipe(o.look, o.params ?? {}) : o.hook ? withHookRecipe(o.hook, o.params ?? {}) : o.hook_still ? hookStillRecipe(o.hook_still, o.params?.setting ?? "") : withRecipe(o.preset, o.params ?? {}), inputs, (id) => urls.get(id) ?? "");
       // a two-take story: the picture of its room, made once, is the last reference of both takes (studio-product-ads.ts)
@@ -659,7 +676,10 @@ export async function runInstrumentJob(sb: SupabaseClient, deps: InstrumentDeps,
         log(`[instrument] ${status} ${JSON.stringify({ job: job.id, request: requestId, detail: JSON.stringify(st.body).slice(0, 300) })}`);
         if ((status === "failed" || status === "nsfw") && canPlain()) { await makePlain(status, String(st.body?.error ?? "")); continue; }
         if (o.shop && job.progress?.fallback) throw new RecastError("shop_refused");
-        throw new RecastError(status === "nsfw" ? "recast_nsfw" : status === "failed" ? "recast_failed" : "recast_canceled");
+        // the person reads why (progress.why); the row and the alert carry the engine's own words
+        const said = engineReason(st.body);
+        await renew(sb, job, { why: customerReason(inst.title, status, said) });
+        throw new RecastError(status === "nsfw" ? "recast_nsfw" : status === "failed" ? "recast_failed" : "recast_canceled", `${inst.title}: ${said || `${status}, no reason given`}`);
       }
       await renew(sb, job, { note: inst.output === "image" ? "Drawing" : "Rendering" });
       await sleep(POLL_MS);
@@ -785,6 +805,15 @@ export function withoutVideo(inputs: Record<string, any>): Record<string, any> {
 }
 
 /** Signed links for the person's assets used as inputs (all must be ready). */
+/** A file of ours handed to the engine's own storage; its address there. */
+async function putFile(deps: InstrumentDeps, bytes: Buffer, type: string): Promise<string> {
+  const up = await hf(deps, "/files/generate-upload-url", { method: "POST", body: JSON.stringify({ content_type: type }) });
+  if (up.status !== 200 || !up.body?.upload_url || !up.body?.public_url) throw new Error(`no upload address (${up.status})`);
+  const put = await (deps.fetch ?? fetch)(String(up.body.upload_url), { method: "PUT", headers: { "Content-Type": type, ...(up.body.upload_headers ?? {}) }, body: bytes as any, signal: AbortSignal.timeout(120_000) });
+  if (!put.ok) throw new Error(`upload ${put.status}`);
+  return String(up.body.public_url);
+}
+
 async function signInputs(sb: SupabaseClient, job: Job, ids: string[]): Promise<Map<string, string>> {
   const urls = new Map<string, string>();
   if (!ids.length) return urls;

@@ -29,10 +29,10 @@ export function noteAnime(sbFn: () => SupabaseClient, f: { code: string; stage: 
 
 /** The same for a film or a drawing that could not be priced or started: those go through the jobs routes every tool uses. */
 export function noteAnimeOrder(sbFn: () => SupabaseClient, user_id: string, body: any, status: number, e: any, step: "price" | "start"): void {
-  const o = body?.options; if (!o?.anime_episode && o?.cartoon_cast?.studio !== "anime") return;
+  const o = body?.options; if (!o?.anime_episode && !o?.anime_place && !o?.anime_make && o?.cartoon_cast?.studio !== "anime") return;
   // (a price is asked for again and again while someone chooses: only our own trouble counts there)
   if (step === "price" ? status < 500 : !stoppedSomeone({ code: String(e?.code ?? ""), status })) return;
-  noteAnime(sbFn, { code: "anime_not_started", stage: step, user_id, detail: `${o.anime_episode ? "a film" : "a drawing"} could not be ${step === "price" ? "priced" : "started"}: ${one(e?.message ?? e, 600)}` });
+  noteAnime(sbFn, { code: "anime_not_started", stage: step, user_id, detail: `${o.anime_episode ? "a film" : o.anime_place ? "a place" : o.anime_make ? "a project's characters and places" : "a drawing"} could not be ${step === "price" ? "priced" : "started"}: ${one(e?.message ?? e, 600)}` });
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -63,10 +63,11 @@ export async function watchAnime(sb: SupabaseClient, o: { now: number; log: (l: 
   } catch (e: any) { o.log(`[anime-watch] scripts not read: ${one(e?.message ?? e, 160)}`); }
   try {
     const q: any = await sb.from("studio_jobs").select("id,user_id,status,options,progress,started_at").eq("tool", "kage_motion").in("status", ["queued", "running"]).not("options->anime_episode", "is", null).limit(200);
-    for (const j of (q?.data ?? []) as any[]) {
+    const again: any = await sb.from("studio_jobs").select("id,user_id,status,options,progress,started_at").eq("tool", "kage_motion").eq("status", "running").not("options->anime_refilm", "is", null).limit(200);
+    for (const j of [...(q?.data ?? []), ...(again?.data ?? [])] as any[]) {
       const hold = j.status === "queued" && String(j.progress?.parked ?? "false") === "true" ? j.progress?.hold : null;
       if (hold) { await keep({ code: WATCHED.waiting, stage: "anime", job_id: j.id, user_id: j.user_id, detail: `Kling kept refusing ${(hold.who ?? []).map((w: any) => one(w?.name, 60)).filter(Boolean).map((x: string) => `"${x}"`).join(" and ") || "a character"}; ${hold.offer ? "we drew replacements to say yes to" : "we could not draw a replacement"}; the film is paused with ${Math.round(Number(hold.made_s) || 0)} of ${Math.round(Number(hold.total_s) || 0)} s filmed and waits for the person's choice (24 hours)` }, `question ${hold.n ?? 1}`); continue; }
-      const seconds = Number(j.options?.anime_episode?.seconds) || 60, /* from the person's answer when the film waited for one: started_at stays the first start (Dec 25 2026: a film stopped after a night's wait was told as "going for 881 minutes", 2 minutes into finishing it) */ since = Math.max(Date.parse(j.started_at), Date.parse(j.progress?.hold_answer?.at) || 0);
+      const seconds = (j.options?.anime_refilm ? Math.round(Number(j.options.anime_refilm.to) - Number(j.options.anime_refilm.from)) : Number(j.options?.anime_episode?.seconds)) || 60, /* from the person's answer when the film waited for one: started_at stays the first start (Dec 25 2026: a film stopped after a night's wait was told as "going for 881 minutes", 2 minutes into finishing it) */ since = Math.max(Date.parse(j.started_at), Date.parse(j.progress?.hold_answer?.at) || 0);
       if (j.status === "running" && Number.isFinite(since) && o.now - since > filmLimitMs(seconds))
         await keep({ code: WATCHED.slow, stage: "anime", job_id: j.id, user_id: j.user_id, detail: `a ${seconds} s film has been going for ${Math.round((o.now - since) / MIN)} minutes; it is at "${one(j.progress?.label ?? j.progress?.note, 80)}"` }, "slow");
     }
@@ -81,7 +82,7 @@ export async function watchAnime(sb: SupabaseClient, o: { now: number; log: (l: 
 export async function animeJobIds(sb: SupabaseClient, rows: Pick<FailureRow, "job_id">[]): Promise<Set<string>> {
   const ids = [...new Set(rows.map((r) => r.job_id).filter(Boolean) as string[])]; if (!ids.length) return new Set();
   try { const r: any = await sb.from("studio_jobs").select("id,options").in("id", ids);
-    return new Set(((r?.data ?? []) as any[]).filter((j) => j.options?.anime_episode || j.options?.cartoon_cast?.studio === "anime").map((j) => String(j.id)));
+    return new Set(((r?.data ?? []) as any[]).filter((j) => j.options?.anime_episode || j.options?.anime_refilm || j.options?.anime_place || j.options?.anime_make || j.options?.cartoon_cast?.studio === "anime").map((j) => String(j.id)));
   } catch { return new Set(); }
 }
 export const isAnimeRow = (r: Pick<FailureRow, "job_id" | "tool" | "code" | "stage">, jobs: Set<string>) => (!!r.job_id && jobs.has(r.job_id)) || r.tool === "anime" || r.stage === "anime" || /^anime_/.test(r.code);
@@ -107,7 +108,7 @@ const money = (r: FailureRow) => (WATCHED_CODES.has(r.code) ? (r.job_id ? "credi
 export async function animeTitles(sb: SupabaseClient, rows: Pick<FailureRow, "job_id">[]): Promise<Map<string, string>> {
   const out = new Map<string, string>(), ids = [...new Set(rows.map((r) => r.job_id).filter(Boolean) as string[])]; if (!ids.length) return out;
   try { const r: any = await sb.from("studio_jobs").select("id,options").in("id", ids);
-    for (const j of (r?.data ?? []) as any[]) { const t = one(j.options?.anime_episode?.title ?? j.options?.cartoon_cast?.name, 80); if (t) out.set(String(j.id), t); }
+    for (const j of (r?.data ?? []) as any[]) { const t = one(j.options?.anime_episode?.title ?? (j.options?.anime_refilm || j.options?.anime_make ? j.options.look_title : null) ?? j.options?.anime_place?.name ?? j.options?.cartoon_cast?.name, 80); if (t) out.set(String(j.id), t); }
   } catch { /* the alert goes without names */ }
   return out;
 }

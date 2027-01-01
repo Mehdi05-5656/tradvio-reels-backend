@@ -29,7 +29,8 @@ import { recordEvent } from "./studio-events.js";
 import { handBack, shouldHandOver } from "./studio-leases.js";
 import { studioFail } from "./studio-fail.js";
 import { isStudioAdmin } from "./studio-admin-auth.js";
-import { gatherStretch } from "./hls-stretch.js";
+import { gatherStretch, sectionBreaks, streamStretch } from "./hls-stretch.js";
+import { niceFor } from "./studio-capacity.js";
 import { cutLines, qualityOf } from "./studio-quality.js";
 import { type ChatReadReport, hlsVariants, kickGames, kickBroadcastSource, kickBroadcasts, kickChannel, kickChatProbe, kickChatReplay, kickTopStreams, kickSiteLive, twitchGameId, TWITCH_GAME, LiveSourceError, nicheOf, NICHES, parseStreamLink, pickRungs, twitchBroadcastById, twitchBroadcasts, twitchChatReplay, twitchTopStreams, twitchUser, twitchVodPlaylists, twitchLiveNow, isRecordingOf, twitchSearch, twitchFollowers, type Broadcast, type ChatMsg, type LiveDeps, type LiveStream, type Platform, mutedRanges } from "./live-sources.js";
 
@@ -261,7 +262,7 @@ export function chatSignals(msgs: ChatMsg[], seconds: number): ChatSignals {
   const s: ChatSignals = { bins, rate: z(), distinct: z(), laugh: z(), hype: z(), shock: z(), same: z(), caps: z(), emote: z(), asks: z(), reactors: z(), len: z(), alike: z(), topShare: z(), sameUsers: z(), perMinute: msgs.length / Math.max(1, seconds / 60) };
   for (let b = 0; b < bins; b++) {
     const w = by[b]; s.rate[b] = w.length; if (!w.length) continue;
-    const users = new Map<string, number>(); const same = new Map<string, Set<string>>(); const reactors = new Set<string>(); let chars = 0;
+    const users = new Map<string, number>(); const same = new Map<string, Set<string>>(), times = new Map<string, number>(); const reactors = new Set<string>(); let chars = 0;
     for (const m of w) {
       const t = m.c.trim(); let reacted = false;
       if (LAUGH.test(t)) { s.laugh[b]++; reacted = true; }
@@ -272,11 +273,11 @@ export function chatSignals(msgs: ChatMsg[], seconds: number): ChatSignals {
       if (ASK.test(t)) reacted = true;
       if (reacted) reactors.add(m.u);
       users.set(m.u, (users.get(m.u) ?? 0) + 1);
-      const k = t.toLowerCase(); if (!same.has(k)) same.set(k, new Set()); same.get(k)!.add(m.u);
+      const k = t.toLowerCase(); if (!same.has(k)) same.set(k, new Set()); same.get(k)!.add(m.u); times.set(k, (times.get(k) ?? 0) + 1);
       chars += Math.min(t.length, 200);
     }
     s.distinct[b] = users.size; s.reactors[b] = reactors.size; s.len[b] = chars / w.length;
-    let top = 0, topUsers = 0; for (const [k, u] of same) { const c = w.filter((m) => m.c.trim().toLowerCase() === k).length; if (c > top) { top = c; topUsers = u.size; } }
+    let top = 0, topUsers = 0; for (const [k, u] of same) { const c = times.get(k)!; if (c > top) { top = c; topUsers = u.size; } }
     s.same[b] = top; s.sameUsers[b] = topUsers; s.alike[b] = top / w.length;
     s.topShare[b] = Math.max(...users.values()) / w.length;
     s.asks[b] = new Set(w.filter((m) => ASK.test(m.c)).map((m) => m.u)).size;
@@ -477,10 +478,56 @@ async function renew(sb: SupabaseClient, job: Job, progress: Record<string, any>
 }
 /** A stretch of an HLS recording to a local file: sound only (mono 16 kHz, for hearing) or a copy of the rung's
  *  picture and sound (for cutting; timestamps start at 0, so the caller keeps the offset). */
-export async function fetchSound(url: string, start: number, seconds: number, target: string): Promise<void> {
+export async function fetchSound(url: string, start: number, seconds: number, target: string, signal?: AbortSignal): Promise<void> {
   const sound = ["-t", String(seconds), "-vn", "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "32k", target];
-  if (await fromSegments(url, start, seconds, `${target}.src.ts`, (src, offset) => ffmpeg(["-v", "error", "-nostdin", "-y", "-ss", offset.toFixed(3), "-i", src, ...sound], { timeoutMs: 4 * 60_000 }))) return;
+  // (straight into ffmpeg, never on disk: a stream with only its source rung is 2.7 GB an hour. Dec 31 2026)
+  if (await soundFromSegments(url, start, seconds, sound, signal)) return;
+  signal?.throwIfAborted();
   await ffmpeg(["-v", "error", "-nostdin", "-y", "-rw_timeout", "30000000", "-ss", String(Math.max(0, start)), "-i", url, ...sound], { timeoutMs: 4 * 60_000 });
+}
+/** The recording's segments piped into ffmpeg, which keeps only the sound. False when the playlist is not readable this
+ *  way. A stall is ended by the segments' own timeouts; the whole by SOUND_PIPE_MS; the guard's stop by `signal`. */
+const SOUND_PIPE_MS = 20 * 60_000;
+/** Windows that may fail in a row, with nothing heard yet, before the run ends. */
+const LOST_IN_ROW = 4;
+export async function soundFromSegments(url: string, start: number, seconds: number, out: string[], signal?: AbortSignal, o: { fetch?: typeof fetch } = {}): Promise<boolean> {
+  if (!/^https?:\/\//.test(url)) return false;
+  let child: ReturnType<typeof spawn> | null = null, done: Promise<number | null> | null = null, ended = false, err = "", late = false, joined = false;
+  let timer: NodeJS.Timeout | undefined;
+  const kill = () => { child?.kill("SIGKILL"); };
+  const enough = new Error("enough");
+  try {
+    const read = await streamStretch(url, start, seconds, (offset, sections) => {
+      // (where the broadcast dropped, its clock jumps ahead and the recording's does not: the sound is
+      // joined by its own length, or every word after the break is seconds off)
+      joined = sections > 1;
+      const from = joined ? ["-i", "pipe:0", "-af", `asetpts=N/SR/TB,atrim=start=${offset.toFixed(3)},asetpts=N/SR/TB`] : ["-ss", offset.toFixed(3), "-i", "pipe:0"];
+      const args = ["-v", "error", "-y", ...from, ...out];
+      const c = process.platform === "linux" ? spawn("nice", ["-n", String(niceFor()), "ffmpeg", ...args], { stdio: ["pipe", "ignore", "pipe"] }) : spawn("ffmpeg", args, { stdio: ["pipe", "ignore", "pipe"] });
+      child = c;
+      c.stderr!.on("data", (b) => { err = (err + b.toString()).slice(-20_000); });
+      // (ffmpeg closes its input as soon as it has the seconds asked for: not an error)
+      c.stdin!.on("error", () => undefined);
+      done = new Promise((ok) => { c.on("error", (e) => { err += String(e); ended = true; ok(null); }); c.on("close", (code) => { ended = true; ok(code); }); });
+      timer = setTimeout(() => { late = true; kill(); }, SOUND_PIPE_MS);
+      signal?.addEventListener("abort", kill, { once: true });
+      return async (bytes) => {
+        if (ended || c.stdin!.destroyed) throw enough;
+        // (waits until ffmpeg has taken these bytes, or is gone, before the next segment is asked for)
+        await Promise.race([new Promise<void>((ok) => c.stdin!.write(bytes, () => ok())), done]);
+      };
+    }, { signal, fetch: o.fetch }).catch((e) => { if (e !== enough) throw e; return true; });
+    if (!read) return false;
+    child!.stdin!.end();
+    const code = await done!;
+    signal?.throwIfAborted();
+    if (late) throw new ClipsError("clip_media_timeout", "the video took too long to read", 502, true);
+    if (code !== 0) throw new ClipsError("clip_media_failed", err.replace(/\s+/g, " ").trim().slice(-300) || "ffmpeg failed", 502, true);
+    // (a clock that starts again instead loses ffmpeg the seconds it has had before: words with wrong times are worse than none)
+    if (joined) { const got = (await probeLocal(out[out.length - 1])).seconds || 0; if (got < seconds - 2) throw new ClipsError("clip_media_failed", `the broadcast dropped here and ${Math.round(seconds - got)} s of its sound could not be placed`, 502, true); }
+    return true;
+  } catch (e) { kill(); throw e; }
+  finally { clearTimeout(timer); signal?.removeEventListener("abort", kill); }
 }
 /** A stretch read from the segments that cover it (hls-stretch.ts: a long stream's timestamps wrap at 26.5 hours and a
  *  playlist seek past that point never lands); `run` gets the local file and how far into it the stretch begins. False
@@ -577,12 +624,12 @@ export function hoursToRead(cands: Array<Pick<Candidate, "t_event" | "score">>, 
     .sort((a, b) => b[1] - a[1]).slice(0, max).map(([h]) => h).sort((a, b) => a - b);
 }
 /** One hour heard whole and read by Clips' picker: its words (seconds from the hour's start) and the moments (absolute). */
-async function readHour(deps: StreamDeps, b: Broadcast, audioUrl: string, hour: number, dir: string, u: string, length: ClipLength, stretch?: { start: number; seconds: number }): Promise<{ read: HourRead; moments: Moment[] } | null> {
+async function readHour(deps: StreamDeps, b: Broadcast, audioUrl: string, hour: number, dir: string, u: string, length: ClipLength, stretch?: { start: number; seconds: number }, signal?: AbortSignal): Promise<{ read: HourRead; moments: Moment[] } | null> {
   // a clock hour, or a stretch of up to an hour (a live stream's newest part)
   const start = stretch ? Math.max(0, Math.floor(stretch.start)) : hour * 3600, seconds = stretch ? Math.min(3600, stretch.seconds, b.seconds - start) : Math.min(3600, b.seconds - start), file = join(dir, `h${hour}.mp3`);
   const env = deps.env ?? process.env;
   try {
-    await (deps.fetchWindow ?? fetchSound)(audioUrl, start, seconds, file);
+    await (deps.fetchWindow ?? fetchSound)(audioUrl, start, seconds, file, signal);
     const got = deps.fetchWindow ? seconds : (await probeLocal(file).catch(() => ({ seconds: 0 }))).seconds || 0;
     if (got < HYBRID.min_heard_s) return null;
     const heard = await (deps.hearHour ?? (async (f: string, sec: number) => hearAudio({ env, fetch: deps.fetch }, { audio: await readFile(f), seconds: sec, use: "live_clips_hour", userId: u })))(file, got);
@@ -959,7 +1006,9 @@ export async function runStreamClipsJob(sb: SupabaseClient, deps: StreamDeps, jo
       if (hours.length) {
         await renew(sb, job, { stage: "transcribing", message: stretches.length ? (part ? `Listening to the ${part.scope === "since" ? "new part" : part.scope === "range" ? "part you picked" : "latest part"} of the stream, every word` : "Listening to the whole stream, every word") : `Listening to the ${hours.length === 1 ? "hour" : `${hours.length} hours`} the chat reacted to most` });
         const tHours = Date.now();
-        const reads = (await Promise.all(hours.map((h, k) => readHour(deps, b, pl.audio, h, dir!, u, length, stretches[k])))).filter((r): r is NonNullable<typeof r> => !!r);
+        const reads = (await Promise.all(hours.map((h, k) => readHour(deps, b, pl.audio, h, dir!, u, length, stretches[k], job.signal)))).filter((r): r is NonNullable<typeof r> => !!r);
+        // (stopped while it listened: the job goes back to the queue, so nothing more is heard or paid for here)
+        if (job.signal?.aborted) throw new ClipsError("lease_lost", "lease lost");
         const picked = reads.flatMap((r) => r.moments).filter((m) => inPart(m.start)).sort((x, y) => y.score - x.score);
         hourReads.push(...reads.map((r) => r.read));
         for (const r of reads) voteLanguage(langVotes, r.read.language, r.read.words.length);
@@ -993,10 +1042,11 @@ export async function runStreamClipsJob(sb: SupabaseClient, deps: StreamDeps, jo
     const hear = deps.hear ?? ((f, d, sec) => hearWindow(deps, f, d, u, sec));
     const verify = deps.verify ?? ((input) => verifyWithClaude(deps, input, u));
     const windowOf = deps.fetchWindow ?? fetchSound;
-    let skippedMuted = 0, unheard = 0, deferred = 0, extended = 0;
+    let skippedMuted = 0, unheard = 0, deferred = 0, extended = 0, lostInRow = 0;
     // the order is the detector's, except that an hour gone cold (COLD) waits behind everyone else
     const queue = [...cands]; const later: Candidate[] = []; let pass = 0;
     const verdicts = new Map<number, { n: number; kept: number }>();
+    const breaks = deps.fetchStretch ? [] : await sectionBreaks(pl.video).catch(() => [] as number[]);
     const hourOf = (c: Candidate) => Math.floor(c.t_event / COLD.bucket_s);
     let listenedBefore = 0;
     if (half?.at) {
@@ -1039,9 +1089,13 @@ export async function runStreamClipsJob(sb: SupabaseClient, deps: StreamDeps, jo
         // a window the platform silenced (or a fetch that came back short) has nothing to hear: it is not a verdict
         const got = deps.fetchWindow ? span : (await probeLocal(audio).catch(() => ({ seconds: 0 }))).seconds || 0;
         if (got < Math.min(30, span * 0.5)) { unheard++; log(`[live] window ${c.rank} of ${job.id} at ${Math.round(start)} s is ${Math.round(got)} s of ${Math.round(span)}: muted or empty, skipped`); continue; }
-        heard = await hear(audio, dir); heardOk++;
+        heard = await hear(audio, dir); heardOk++; lostInRow = 0;
         voteLanguage(langVotes, heard.language, heard.words.length);
-      } catch (err: any) { unheard++; log(`[live] window ${c.rank} of ${job.id} at ${Math.round(start)} s not heard: ${String(err?.message ?? err).slice(0, 160)}`); continue; }
+      } catch (err: any) { unheard++; log(`[live] window ${c.rank} of ${job.id} at ${Math.round(start)} s not heard: ${String(err?.message ?? err).slice(0, 160)}`);
+        // nothing heard at all and the first few windows failed in a row: the rest would fail the same way, up to 4 minutes
+        // each (Dec 31 2026: a run with 91 moments stood in its place for over 20 minutes without hearing one)
+        if (++lostInRow >= LOST_IN_ROW && !heardOk && !hourReads.length && !(err instanceof ClipsError && err.code === "lease_lost")) throw new ClipsError("clips_check_failed", "We could not listen to this stream this time; that was on our side. Nothing was charged, so you can run it again", 502);
+        continue; }
       finally { await rm(audio, { force: true }).catch(() => undefined); }
       checked++;
       const lines = heard.lines;
@@ -1127,6 +1181,8 @@ export async function runStreamClipsJob(sb: SupabaseClient, deps: StreamDeps, jo
       if (!keep) continue;
       const absStart = round2(start + a), absEnd = round2(start + z);
       if (kept.some((k) => Math.min(k.end, absEnd) - Math.max(k.start, absStart) > 0.25 * Math.min(k.end - k.start, absEnd - absStart))) continue;
+      // (a clip over the place where the broadcast dropped would jump, and its picture and words would part)
+      if (breaks.some((x) => x > absStart - 3 && x < absEnd + 3)) { log(`[live] moment ${c.rank} of ${job.id} runs over a break in the broadcast: left out`); continue; }
       const inside = heard.words.filter((w) => w.end > a && w.start < z);
       kept.push({ rank: kept.length + 1, start: absStart, end: absEnd, title: clean(v.title, 80) || `Moment ${kept.length + 1}`, hook: clean(v.hook, 140), hook_line: clean(v.hook_line ?? "", 60) || undefined, caption: clean(v.caption ?? "", 120) || undefined, grades: v.grades ?? undefined, why: clean(v.why, 120), score, tags: v.tags.map((x) => clean(x, 24).toLowerCase()).filter(Boolean).slice(0, 3), transcript: inside.map((w) => w.text).join(" ").slice(0, 2000),
         speech: inside.length ? speechOf(inside.map((w) => ({ ...w, start: w.start + start, end: w.end + start }))) : undefined,
@@ -1271,32 +1327,73 @@ function speechOf(words: Array<{ text: string; start: number; end: number; speak
 // Routes: the Streams page (top live streams by niche) and a link's channel or broadcast
 // ---------------------------------------------------------------------------------------------------
 const OFF_TOPIC = /slots|casino|gambl|poker|betting|crypto|trading/i;
-let discovery: { at: number; streams: Array<LiveStream & { niche: string; permission: Permission }> } | null = null;
-export async function discoverStreams(deps: LiveDeps, env: Record<string, string | undefined>): Promise<Array<LiveStream & { niche: string; permission: Permission }>> {
-  if (discovery && Date.now() - discovery.at < 120_000) return discovery.streams;
-  // English streams; the top 100 of each platform, and IRL, Just Chatting and GTA VI read on their own so each fills up
-  // (Nov 21 2026: the top 100 held 3 IRL and 7 Just Chatting; each category on its own has ~100); Twitch's top 300, so
-  // Games fills too, and Kick's games read one by one
-  const none = [] as LiveStream[];
+type Found = LiveStream & { niche: string; permission: Permission };
+/** How the live lists are kept. Dec 27 2026: every request that met an expired copy built the whole list itself, up to 36
+ *  calls each through Kick's single paced line (one call per 250 ms), so a few visitors at once kept each other waiting
+ *  3.5 to 11 minutes, Twitch's list included, even after a fresh list was in. Now each platform has its own copy and at
+ *  most one rebuild at a time; a copy up to `stale_ms` old is answered at once while its rebuild runs behind it; and
+ *  nobody waits past `wait_ms`: then the last copy (up to `keep_ms` old), or a plain "still loading". */
+export const LIVE_LIST = { fresh_ms: 120_000, stale_ms: 10 * 60_000, keep_ms: 30 * 60_000, wait_ms: 15_000, retry_ms: 30_000 };
+type LiveList = { at: number; streams: LiveStream[]; tried: number; building: Promise<void> | null };
+const emptyList = (): LiveList => ({ at: 0, streams: [], tried: 0, building: null });
+let lists: Record<Platform, LiveList> = { twitch: emptyList(), kick: emptyList() };
+const NONE = [] as LiveStream[];
+// English streams; the top 100 of each platform, and IRL, Just Chatting and GTA VI read on their own so each fills up
+// (Nov 21 2026: the top 100 held 3 IRL and 7 Just Chatting; each category on its own has ~100); Twitch's top 300, so
+// Games fills too, and Kick's games read one by one
+async function buildTwitch(deps: LiveDeps): Promise<LiveStream[]> {
   const gta = await twitchGameId(deps, "Grand Theft Auto VI").catch(() => null);
-  const [tw, twIrl, twChat, twGta, kkApi, kkSite, kkIrl, kkChat] = await Promise.all([
-    twitchTopStreams(deps, 100, { language: "en", pages: 3 }).catch(() => none), twitchTopStreams(deps, 100, { language: "en", gameId: TWITCH_GAME.irl }).catch(() => none),
-    twitchTopStreams(deps, 100, { language: "en", gameId: TWITCH_GAME.chatting }).catch(() => none), gta ? twitchTopStreams(deps, 100, { language: "en", gameId: gta }).catch(() => none) : Promise.resolve(none),
-    kickTopStreams(deps, 100).then((l) => l.filter((x) => !x.language || /^en/i.test(x.language))).catch(() => none),
-    kickSiteLive(deps, { pages: 6 }).catch(() => none), kickSiteLive(deps, { subcategory: "irl", pages: 5 }).catch(() => none), kickSiteLive(deps, { subcategory: "just-chatting", pages: 5 }).catch(() => none),
+  return (await Promise.all([
+    twitchTopStreams(deps, 100, { language: "en", pages: 3 }).catch(() => NONE), twitchTopStreams(deps, 100, { language: "en", gameId: TWITCH_GAME.irl }).catch(() => NONE),
+    twitchTopStreams(deps, 100, { language: "en", gameId: TWITCH_GAME.chatting }).catch(() => NONE), gta ? twitchTopStreams(deps, 100, { language: "en", gameId: gta }).catch(() => NONE) : Promise.resolve(NONE),
+  ])).flat();
+}
+// Kick: its official list (when the keys are set) and its site's, and GTA VI on its own; most of Kick is not in English,
+// so it takes more pages to fill
+async function buildKick(deps: LiveDeps): Promise<LiveStream[]> {
+  const first = await Promise.all([
+    kickTopStreams(deps, 100).then((l) => l.filter((x) => !x.language || /^en/i.test(x.language))).catch(() => NONE),
+    kickSiteLive(deps, { pages: 6 }).catch(() => NONE), kickSiteLive(deps, { subcategory: "irl", pages: 5 }).catch(() => NONE), kickSiteLive(deps, { subcategory: "just-chatting", pages: 5 }).catch(() => NONE),
   ]);
-  // Kick: its official list (when the keys are set) and its site's, and GTA VI on its own; most of Kick is not in English,
-  // so it takes more pages to fill
-  const [kkGta, kkGames] = await Promise.all([kickSiteLive(deps, { subcategory: "grand-theft-auto-vi", pages: 5 }).catch(() => none), kickGames(deps).catch(() => none)]);
-  const kk = [...kkApi, ...kkSite, ...kkIrl, ...kkChat, ...kkGta, ...kkGames];
+  const then = await Promise.all([kickSiteLive(deps, { subcategory: "grand-theft-auto-vi", pages: 5 }).catch(() => NONE), kickGames(deps).catch(() => NONE)]);
+  return [...first, ...then].flat();
+}
+/** One platform's list, rebuilt: the rebuild already running is shared. An empty answer (the platform is down or refuses
+ *  us) never replaces a list we have, and is not asked again for `retry_ms`. */
+function rebuild(deps: LiveDeps, platform: Platform): Promise<void> {
+  const l = lists[platform];
+  if (l.building) return l.building;
+  if (Date.now() - l.tried < LIVE_LIST.retry_ms) return Promise.resolve();
+  return (l.building = (platform === "twitch" ? buildTwitch(deps) : buildKick(deps)).catch(() => NONE).then((streams) => {
+    l.tried = Date.now(); l.building = null;
+    if (streams.length) { l.streams = streams; l.at = l.tried; }
+  }));
+}
+/** Who is live, on the platforms asked for: the streams, when the oldest of their lists was read, and the platforms whose
+ *  list is not in yet (they are never passed off as "nobody is live"). */
+export async function discoverStreams(deps: LiveDeps, env: Record<string, string | undefined>, only: Platform | null = null): Promise<{ streams: Found[]; at: number; missing: Platform[] }> {
+  const asked: Platform[] = only ? [only] : ["twitch", "kick"];
+  const age = (p: Platform) => Date.now() - lists[p].at;
+  const wait: Array<Promise<void>> = [];
+  for (const p of asked) {
+    if (age(p) < LIVE_LIST.fresh_ms) continue;
+    const building = rebuild(deps, p);
+    if (age(p) >= LIVE_LIST.stale_ms) wait.push(building);
+  }
+  if (wait.length) {
+    let t: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([Promise.all(wait), new Promise<void>((ok) => { t = setTimeout(ok, LIVE_LIST.wait_ms); })]);
+    clearTimeout(t);
+  }
+  // the other platform's list comes along when we hold it (the page's counts name both), but is never waited for
+  const have = (["twitch", "kick"] as Platform[]).filter((p) => age(p) < LIVE_LIST.keep_ms);
   const seen = new Set<string>();
-  const all = [...tw, ...twIrl, ...twChat, ...twGta, ...kk].filter((s) => { const k = `${s.platform}:${s.login}`; if (!s.login || seen.has(k)) return false; seen.add(k); return true; });
+  const all = have.flatMap((p) => lists[p].streams).filter((s) => { const k = `${s.platform}:${s.login}`; if (!s.login || seen.has(k)) return false; seen.add(k); return true; });
   // gambling and trading streams are not offered (Kick's front page has many; they would fill "Games")
   const streams = all.filter((s) => !OFF_TOPIC.test(s.category ?? "")).map((s) => ({ ...s, niche: nicheOf(s.category), permission: streamerPermission(s.platform, s.login, env) })).filter((s) => s.permission !== "blocked").sort((a, b) => b.viewers - a.viewers);
-  discovery = { at: Date.now(), streams };
-  return streams;
+  return { streams, at: Math.min(Date.now(), ...asked.filter((p) => have.includes(p)).map((p) => lists[p].at)), missing: asked.filter((p) => !have.includes(p)) };
 }
-export const resetDiscovery = () => { discovery = null; };
+export const resetDiscovery = () => { lists = { twitch: emptyList(), kick: emptyList() }; };
 export function registerLiveClips(app: Express, sbFn: () => SupabaseClient, deps: LiveDeps = {}) {
   const env = deps.env ?? process.env;
   const userId = (req: Request): string | null => (req.auth && "user_id" in req.auth ? (req.auth as any).user_id : null);
@@ -1318,10 +1415,12 @@ export function registerLiveClips(app: Express, sbFn: () => SupabaseClient, deps
   app.get("/api/studio/live/streams", async (req, res) => {
     if (!(await gate(req, res))) return;
     try {
-      const streams = await discoverStreams(deps, env);
       const niche = typeof req.query.niche === "string" && NICHES.some((n) => n.id === req.query.niche) ? req.query.niche : null;
       const platform = req.query.platform === "twitch" || req.query.platform === "kick" ? req.query.platform : null;
-      res.json({ niches: NICHES.map((n) => ({ id: n.id, label: n.label, live: streams.filter((s) => s.niche === n.id).length })), streams: streams.filter((s) => (!niche || s.niche === niche) && (!platform || s.platform === platform)).slice(0, 72), counts: Object.fromEntries((["twitch", "kick"] as const).map((p) => [p, Object.fromEntries(NICHES.map((n) => [n.id, streams.filter((s) => s.platform === p && s.niche === n.id).length]))])), fresh_at: new Date(discovery?.at ?? Date.now()).toISOString(), open: liveClipsOpen(env), live_mode: liveNowOpen(env) || (await isStudioAdmin(req, sbFn(), env).catch(() => false)) });
+      const { streams, at, missing } = await discoverStreams(deps, env, platform);
+      // nothing to show yet: said as it is, never as "nobody is live"
+      if (missing.length === (platform ? 1 : 2)) throw new LiveSourceError("live_list_loading", `${platform === "kick" ? "Kick's" : platform === "twitch" ? "Twitch's" : "The"} live list is taking longer than usual; try again in a moment`, 503, true);
+      res.json({ niches: NICHES.map((n) => ({ id: n.id, label: n.label, live: streams.filter((s) => s.niche === n.id).length })), streams: streams.filter((s) => (!niche || s.niche === niche) && (!platform || s.platform === platform)).slice(0, 72), counts: Object.fromEntries((["twitch", "kick"] as const).map((p) => [p, Object.fromEntries(NICHES.map((n) => [n.id, streams.filter((s) => s.platform === p && s.niche === n.id).length]))])), fresh_at: new Date(at).toISOString(), open: liveClipsOpen(env), live_mode: liveNowOpen(env) || (await isStudioAdmin(req, sbFn(), env).catch(() => false)) });
     } catch (err) { fail(res, err); }
   });
   // creators by name as someone types (Twitch's official search); blocked streamers are left out

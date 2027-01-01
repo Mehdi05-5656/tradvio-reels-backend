@@ -70,6 +70,22 @@ export function animeReferenceFrom(raw: any, kind: "video" | "image", seconds: n
 /** Whether a read stops well before its clip ends (Dec 24 2026: 60 shots were kept at most, and the owner's 166 s clip
  *  was known to 104 s only: its last minute, with the ending, never reached the writer). */
 export const refCutShort = (r: Pick<AnimeReference, "kind" | "seconds" | "shots" | "scenes">) => r.kind === "video" && !!r.seconds && Math.max(0, r.shots.at(-1)?.to ?? 0) < r.seconds - Math.max(4, r.seconds * 0.08);
+/** A clip often ends on a black screen. That is where it stops, not a shot: copied as one, the film ends on a second of nothing
+ *  (Dec 27 2026). Only an ending whose words say nothing else ("The screen cuts to solid black."); a picture that fades out stays. */
+const BLANK_END = /^(?:(?:the|a)\s+)?(?:(?:whole|entire|final|last)\s+)?(?:(?:screen|picture|frame|image|scene|clip|video|shot|view)\s+)?(?:(?:quickly|slowly|abruptly|suddenly|then|finally)\s+)?(?:is|goes|turns|stays|remains|cuts|fades|smash[- ]cuts|cut|fade|holds|becomes)?\s*(?:out\s+)?(?:to|on|into|in)?\s*(?:an?\s+)?(?:(?:solid|pure|plain|full|total|complete|completely|entirely|fully|empty|silent|blank)\s+)*(?:black(?:\s+(?:screen|frame|picture|background))?|blackness)[.!]?$/i;
+export function offBlankEnd(r: AnimeReference): AnimeReference {
+  if (r.kind !== "video") return r;
+  const shots = [...r.shots]; while (shots.length > 2 && BLANK_END.test(shots.at(-1)!.what.trim())) shots.pop();
+  if (shots.length === r.shots.length) return r;
+  const end = shots.at(-1)!.to, scenes = (r.scenes ?? []).filter((s) => !(s.from >= end - 0.05 && BLANK_END.test(s.what.trim())));
+  return { ...r, shots, ...(r.scenes ? { scenes } : {}), ...(r.seconds ? { seconds: Math.min(r.seconds, end) } : {}) };
+}
+/** The writer's own craft asks for ink impact frames on every hit; in a film copied from a clip that has none they are a white hole
+ *  in it (Dec 27 2026: "two stark ink impact frames" written into a painted storybook clip's grazed cheek). A clip that has them
+ *  keeps them; a still picture cannot say. */
+const INK_FLASH = /impact[- ]frame|(?:ink|white|black|negative|inverted|colou?r)[- ](?:flash|frame|splatter)|inverted|flash[- ]frame/i;
+export const refFlashes = (r: AnimeReference) => r.kind !== "video" || INK_FLASH.test([r.style, ...r.shots.flatMap((s) => [s.what, s.effects])].join(" "));
+const NO_FLASHES = "THE CLIP HAS NO IMPACT FRAMES, whatever the craft rules say: never write an ink, white, black, negative or inverted frame, or a flash that fills the picture. A hit is shown the way the clip shows one: the contact itself, dust, debris, what it does to them.";
 /** The clip's plot in order, without its shots or its camera. */
 export function refPlot(r: AnimeReference): string[] {
   return (r.scenes ?? []).map((s, i) => `${i + 1}. (${s.from}-${s.to} s${s.place ? `, ${s.place}` : ""}${s.who ? `; there: ${s.who}` : ""}${s.crowd ? `; in the background: ${s.crowd}` : ""}) ${s.what}`);
@@ -87,7 +103,8 @@ export function refPlot(r: AnimeReference): string[] {
 export type RefUse = "follow" | "look" | "inspire";
 /** What the person changed in a copy (UTSUSHI): a "new" part is theirs, the rest stays the clip's. */
 export type RefChoice = { setting?: "same" | "new"; story?: "same" | "new"; characters?: string };
-export function animeReferenceWords(r: AnimeReference, use: boolean | RefUse, cast: number, seconds: number, casting?: string, choice?: RefChoice): string {
+export function animeReferenceWords(clip: AnimeReference, use: boolean | RefUse, cast: number, seconds: number, casting?: string, choice?: RefChoice): string {
+  const r = offBlankEnd(clip), blank = r !== clip ? "The clip then stops on a black screen: that is not a shot. This film's last shot is its last picture, held to its last second, with no black screen after it." : "", flash = refFlashes(r) ? "" : NO_FLASHES;
   const how: RefUse = use === true ? "follow" : use === false ? "look" : use;
   // (owner, Dec 21 2026, a quiet old-woman-and-tiger clip with New place, New characters and New story came out as a
   //  rooftop sword duel: "its goal should have been something similar in a different context and setting". Whatever
@@ -103,7 +120,8 @@ export function animeReferenceWords(r: AnimeReference, use: boolean | RefUse, ca
         : "THE REFERENCE CLIP is the person's INSPIRATION, not a plan to copy. Make a film that clearly feels like ITS COUSIN but is its OWN: the same kind of story and the same arc in spirit (who meets or faces whom, the turn, how it ends), the same genre, feeling, energy and pace. Write YOUR OWN shots, camera moves, action, effects and timing: never copy its shots one by one or in the same order, never reproduce a framing, a gag or an effect from it beat for beat.",
       "THE CLIP'S KIND OF FILM WINS over any genre above: a fight or a chase stays a fight; a quiet, tender, funny, eerie or sad clip with no fight stays that, with NO fight, no weapons and no battle (choose tone \"drama\" for a feeling), whatever else the person changed.",
       `The idea in one line: ${r.story}`,
-      ...(plot.length ? [`ITS PLOT, SCENE BY SCENE${r.seconds ? ` (it runs ${r.seconds} s, this film ${seconds} s${r.seconds > seconds + 2 ? ": keep the order, the turns and the ending, and merge or drop the smallest scenes" : r.seconds < seconds - 2 ? ": give each scene more room, add no new story" : ""})` : ""}:`, ...plot] : []),
+      ...(plot.length ? [`ITS PLOT, SCENE BY SCENE${r.seconds ? ` (it runs ${r.seconds} s, this film ${seconds} s${r.seconds > seconds + 2 ? ": keep the order, the turns and the ending, and merge or drop the smallest scenes" : r.seconds < seconds - 2 ? ": give each scene more room, add no new story" : ""})` : ""}:`, ...plot, blank] : []),
+      flash,
       place ? `THE PLACE IS THE PERSON'S (given with their words below): move this same kind of story into it. Keep the clip's mood, weather and light where they fit the new place (the clip's own world, for reference only: ${r.world}).`
         : `Its overall world (the same kind of place, season, light and mood, seen from your own angles, not the same shots; keep its ground, its colours and the true colour of its light): ${r.world}`,
       story ? "THE STORY IS THE PERSON'S (their idea below says WHAT HAPPENS): tell it THE CLIP'S WAY: the same kind of film and feeling, the same roles and the same bond or rivalry between them, the same emotional shape. Where their words say something the clip does not, their words win; never drop the clip's spirit for a generic plot."
@@ -119,6 +137,7 @@ export function animeReferenceWords(r: AnimeReference, use: boolean | RefUse, ca
   if (how === "look") return [
     "THE REFERENCE (its LOOK only): the person gave a clip whose look this film copies. The style is already in the art line; use its world and light if the person's idea does not say otherwise. Follow the person's idea or script for what happens, never the clip's events.",
     `Its world: ${r.world}`,
+    ...(flash ? [flash] : []),
   ].join("\n");
   const len = r.seconds ? (r.seconds > seconds + 2 ? ` It runs ${r.seconds} s and this film is ${seconds} s: keep its shape and its biggest moments in the same order, tightened (merge or drop the smallest shots, never the key hits or the ending).` : r.seconds < seconds - 2 ? ` It runs ${r.seconds} s and this film is ${seconds} s: follow it beat for beat, then fill the extra time with DETAIL in its style (held moments, reactions, a bigger build to its peak), never a new story.` : " It is about the same length as this film: follow it beat for beat, at its timing.") : "";
   return [
@@ -136,6 +155,7 @@ export function animeReferenceWords(r: AnimeReference, use: boolean | RefUse, ca
     casting ? "" : "Never copy the clip's characters' looks or names.",
     `Its shots, timed:${len}`,
     ...r.shots.map((s) => `${s.from}-${s.to} s | camera: ${s.camera} | ${s.what}${s.effects ? ` | effects: ${s.effects}` : ""}${s.sound ? ` | sound: ${s.sound}` : ""}`),
+    ...(blank ? [blank] : []), ...(flash ? [flash] : []),
   ].join("\n");
 }
 

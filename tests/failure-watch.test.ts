@@ -75,3 +75,24 @@ test("studio_fail before the migration: the old call is made, so the job still f
   const other: any = { rpc: async () => ({ error: { message: "lease_lost" } }) };
   assert.equal((await studioFail(other, { p_job: "j", p_token: "t", p_reason: "x", p_retry: false, p_detail: "d" })).error.message, "lease_lost", "any other error is returned as is, with no second call");
 });
+
+// Dec 27 2026: "idk if its coming from what specific feature" (the owner, on a run of "recast_failed" emails)
+test("the alert names the part of the site, the model and the engine's reason; a tool refused again and again is one email", async () => {
+  resetAlertsForTests();
+  const { namedJob, repeatedRefusals } = await import("../src/failure-watch.js");
+  const endpoint = "kling-video/o3/video-edit", o = { endpoint, studios: { op: "brush" } }, n = namedJob("instrument", o, (e) => (e === endpoint ? "Kling O3" : null));
+  assert.equal(n.feature, "Editing Studios"); assert.ok(n.model === "Kling O3");
+  const m = failureEmail([{ r: row({ tool: "instrument", code: "recast_failed", detail: "Kling O3: The image dimensions are not supported" }), who: customer, h: { thisPerson: 0, everyone: 0, fixed: null }, n }]);
+  assert.match(m.subject, /Editing Studios: the model could not make it/); assert.match(m.text, /model: .*code: recast_failed/); assert.match(m.text, /dimensions are not supported/);
+  assert.equal(namedJob("instrument", { endpoint: "clone8/shorts", shorts: {} }).feature, "AI Shorts");
+  const sent: any[] = [], go = (jobs: any[]) => { const b: any = { select: () => b, eq: () => b, gte: () => b, order: () => b, limit: () => b, then: (f: any) => f({ data: jobs, error: null }) };
+    return repeatedRefusals({ from: () => b, auth: { admin: { getUserById: async (id: string) => ({ data: { user: { email: id === "me" ? "support@clone8.io" : "a@example.com" } } }) } } } as any, [jobs[0]],
+      { env: { RESEND_API_KEY: "k" }, log: () => undefined, fetch: (async (_u: string, i: any) => { sent.push(JSON.parse(i.body)); return new Response(JSON.stringify({ id: "m" }), { status: 200 }); }) as any }); };
+  const j = (id: string, status: string, error_code: string | null = null, extra: any = {}) => ({ id, user_id: "u1", tool: "instrument", status, error_code, options: o, progress: { why: "It was refused." }, ...extra });
+  const R = "recast_nsfw";
+  assert.equal(await go([j("a", "failed", R), j("b", "failed", R), j("c", "done"), j("d", "failed", R)]), 0, "one was made in between");
+  assert.equal(await go([j("a", "failed", R), j("b", "failed", R), j("m", "failed", R, { user_id: "me" })]), 0, "our own tests do not count");
+  assert.equal(await go([j("a", "failed", R), j("x", "done", null, { options: { endpoint } }), j("b", "failed", R), j("c", "failed", "recast_failed")]), 1, "another tool's success on the same model does not hide it");
+  assert.match(sent[0].subject, /Editing Studios \(brush\) keeps being refused \(3 in a row\)/); assert.match(sent[0].text, /It was refused\./);
+  assert.equal(await go([j("a", "failed", R), j("b", "failed", R), j("c", "failed", R)]), 0, "once a day");
+});

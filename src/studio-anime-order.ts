@@ -15,7 +15,7 @@ import { filmCredits, type AnimeOutline, type EpisodeRow } from "./studio-anime-
 import { canonText } from "./studio-anime-fan.js";
 import { ShortsError } from "./studio-shorts.js";
 import { animeStyleOf, lookRefUrls } from "./studio-anime-styles.js";
-import { peopleOpen, watermarkedCredits } from "./studio-anime-people.js";
+import { faceFromPhoto, peopleOpen, watermarkedCredits } from "./studio-anime-people.js";
 import { ownVoiceOf } from "./studio-anime-own-voice.js";
 import { creditsForCost, creditValueFloor, type PlanLike } from "./studio-pricing.js";
 import type { PlanId } from "./studio.js";
@@ -129,11 +129,16 @@ async function screenplayInput(sb: SupabaseClient, u: string, show: Show, ep: Ep
   const st: any = s?.style ?? animeStyleOf(outline.look_id), look = st ? { style_id: st.id, style_name: st.name, style_bible: st.bible, ...(st.id === "own" && st.refs?.length ? { style_ref_keys: st.refs.map((r: any) => r.key) } : {}), ...(st.id !== "own" && lookRefUrls(st.id).length ? { style_ref_urls: lookRefUrls(st.id) } : {}) } : {};
   const refs = outline.ref_ids?.length ? await styleRefs(sb, u, outline.ref_ids) : { ids: [], keys: [] };
   const kind = kindOf(ep), shape = (ep.aspect ?? (kind === "short" ? "9:16" : "16:9")) as "16:9" | "9:16";
-  return { ...look, ...(refs.keys.length ? { style_ref_keys: refs.keys, style_ref_ids: refs.ids } : {}),
+  // the pictures the person approved for its places (advanced mode, Dec 29 2026); a film with none is ordered exactly as before
+  const looks = outline.room?.places?.length ? await (await import("./studio-show-use.js")).placeLooks(sb, u, show.id, outline) : null;
+  return { ...look, ...(refs.keys.length ? { style_ref_keys: refs.keys, style_ref_ids: refs.ids } : {}), ...(looks ? { place_looks: looks } : {}),
     // a copy of the clip's own characters (Copy an animation, Dec 21 2026): the worker keeps them in the first frame
     ...((outline as any).copy && ["same", "mix"].includes(String((outline as any).copy.characters)) ? { copy: true } : {}),
     // what a copy keeps of its clip (Dec 24 2026): the worker shows the engine frames of the clip's own place, from the same moment
     ...((outline as any).copy && refs.keys.length ? { keeps: { place: (outline as any).copy.setting !== "new", story: (outline as any).copy.story !== "new" } } : {}),
+    // the same for a SEKAI film that follows its clip (Dec 27 2026: the writer was told to keep the clip's world and timing, the
+    // engine "take their look, not their place", from frames of any moment): its place unless the person's own words may move it
+    ...(!(outline as any).copy && !(outline as any).toon && outline.ref_use === "follow" && refs.keys.length ? { keeps: { place: !outline.asked && !outline.script, story: !outline.script } } : {}),
     v: 3 as const, show_id: show.id, episode_id: ep.id, number: ep.number, title: ep.title, genre: genre.name, genre_id: genre.id, oneoff: isOneoff(show),
     mode: ep.mode, tier: ep.tier, shape, language: ep.language === "ja" ? "ja" : "en", kind, seconds: Number(ep.seconds ?? outline.seconds),
     screenplay: voices.size ? { ...sp, cast: sp.cast.map((c) => (voices.has(c.id) ? { ...c, voice: voices.get(c.id)!.describe } : c)) } : sp, cast, places: [] as any[], scenes: [] as any[], narrator: null, props: [] as any[] };
@@ -181,6 +186,10 @@ export async function quoteAnimeEpisode(sb: SupabaseClient, u: string, raw: any,
   // Toonshift, "Real, then anime" (Dec 23 2026): the real part, its last frame drawn and the change between, over the film
   const T = ep.outline?.toon ? await import("./studio-toonshift.js") : null, drawn: any[] = ep.outline?.screenplay?.cast ?? [], toon = T ? await T.toonOrder(sb, u, ep.outline.toon, show.cast.filter((c) => drawn.some((x) => x.id === c.id)) as any[], drawn) : null, lead = (toon?.extra as any)?.lead ?? null;
   if (T && !T.toonshiftOpen(env, o.admin)) throw new ShortsError("toon_not_open", "Toonshift opens soon", 404);
+  // someone drawn from a photo is shown to the engine on their drawing (Dec 28 2026; the film server's anime-people-board.ts). Told in
+  // words alone they came out as the look's stock face. Not where the film has to start on a drawing of its own (a real clip
+  // that turns into it), and nothing is said about a film with nobody from a photo.
+  const board = sp && faceFromPhoto(env) && !lead && ((input as any).cast as any[]).some((c) => c.person === true);
   const full = (toon ? creditsForCost(toon.usd, floor) : 0) + (sp ? screenplayCredits(ep.tier, input.seconds, floor, look) : filmCredits(kind, ep.mode, ep.tier, ep.minutes, ep.seconds ?? null, floor, fans.length > 0)), credits = marked ? watermarkedCredits(full) : full;
   const usd = Math.round(((toon?.usd ?? 0) + (sp ? screenplayUsd(ep.tier, input.seconds, look) : animeMinuteUsd(ep.mode, ep.tier, undefined, fans.length ? ANIME_FAN_RATES : ANIME_RATES) * (input.seconds / 60))) * 100) / 100;
   // an episode's number counts episodes only (a show's shorts are numbered apart; studio_episodes.number spans both)
@@ -188,7 +197,7 @@ export async function quoteAnimeEpisode(sb: SupabaseClient, u: string, raw: any,
   const nth = rows.filter((r) => (r.kind ?? "episode") === kind && Number(r.number) <= ep.number).length || 1;
   const what = isOneoff(show) ? `a ${input.seconds} s ${input.shape === "16:9" ? "wide" : "tall"} film` : kind === "short" ? `a ${input.seconds} s ${input.shape === "16:9" ? "wide " : ""}short` : `episode ${nth}, ${ep.minutes} min`;
   return { tool: "kage_motion" as const, credits,
-    options: { anime_episode: { ...input, ...(sp ? { ask_first: true } : {}), ...(marked ? { watermark: true } : {}), ...(toon?.extra ?? {}) }, look_title: `${ep.title} · ${show.name}`, usd, cost_usd: usd, priced_by: "table" as const },
+    options: { anime_episode: { ...input, ...(sp ? { ask_first: true } : {}), ...(board ? { people_board: true } : {}), ...(marked ? { watermark: true } : {}), ...(toon?.extra ?? {}) }, look_title: `${ep.title} · ${show.name}`, usd, cost_usd: usd, priced_by: "table" as const },
     summary: `${lead ? `${Math.round(lead.seconds)} s of your real clip, then ` : ""}${isOneoff(show) ? "One-off" : show.name}: ${what} · ${ep.outline?.toon?.said?.length ? "your clip's own sound" : ep.mode === "action" ? "no words, sound only" : input.language === "ja" ? "Japanese, English subtitles" : sp ? "English" : "English dub"} · ${ep.tier === "best" ? "1080p best" : "standard"}${refs.keys.length ? ` · in the look of your ${refs.keys.length === 1 ? "reference" : `${refs.keys.length} references`}` : ""}${marked ? " · with the Clone8 watermark, 20% less" : ""} · not charged if it cannot be made` };
 }
 

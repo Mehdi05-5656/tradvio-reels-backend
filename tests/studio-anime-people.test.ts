@@ -15,7 +15,9 @@ import { PLANS } from "../src/studio.js";
 import { creditValueFloor, creditsForCost } from "../src/studio-pricing.js";
 
 const SHOW = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", EP = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", JOB = "dddddddd-dddd-4ddd-8ddd-dddddddddddd", PIC = "11111111-1111-4111-8111-111111111111";
-const ENV = { STUDIO_ANIME_ENABLED: "true", STUDIO_ANIME_OPEN: "true", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a", FAL_KEY: "f" }, OPEN = { ...ENV, STUDIO_ANIME_PHOTO: "open", STUDIO_ANIME_OWN_VOICE: "open", STUDIO_ANIME_WATERMARK: "open" };
+const ENV = { STUDIO_ANIME_ENABLED: "true", STUDIO_ANIME_OPEN: "true", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a", FAL_KEY: "f" }, OPEN = { ...ENV, STUDIO_ANIME_PHOTO: "open", STUDIO_ANIME_OWN_VOICE: "open", STUDIO_ANIME_WATERMARK: "open", STUDIO_ANIME_PHOTO_FACE: "off" }, SEEN = { ...ENV, STUDIO_ANIME_PHOTO: "open" };
+// (the tests written before Dec 28 2026 hold the way back: drawn from the words alone)
+process.env.STUDIO_ANIME_PHOTO_FACE = "off";
 const FLOOR = creditValueFloor(PLANS);
 const oneoff = (cast: any[] = []): any => ({ id: SHOW, user_id: "u1", name: "One-off films", look: "anime", studio: "anime", state: "live", created_at: "x", updated_at: "x", cast, bible: { oneoff: true, logline: "", world: "", rules: [], characters: [], anime: { genre: "shonen_action", idea: "", arc: [], places: [], proposed: [] } } });
 const series = (style: any): any => ({ ...oneoff(), name: "Rooftops", bible: { ...oneoff().bible, oneoff: undefined, anime: { ...oneoff().bible.anime, style } } });
@@ -84,10 +86,10 @@ test("a photo is read once: what will not work is said, never blocks; a child, n
 
 test("the price of a photo character: per look, at the 50% floor; the tick, a name and a look are needed; a show is drawn in its own look", async () => {
   forgetBibleColumn(); forgetPhotos();
-  assert.deepEqual(photoPrices(FLOOR), [1, 2, 3].map(() => creditsForCost(photoUsd(), FLOOR)), "one price, three drawings, whichever way"); assert.ok(photoPrices(FLOOR)[0] * FLOOR >= photoUsd() * 2 - 0.02);
+  assert.deepEqual(photoPrices(FLOOR), [1, 2].map(() => creditsForCost(photoUsd(2), FLOOR)), "one price, two drawings, whichever way"); assert.ok(photoPrices(FLOOR)[0] * FLOOR >= photoUsd() * 2 - 0.02);
   const { sb } = db({ studio_shows: [oneoff()], studio_assets: [asset()] }), e = engines([READ]), o = { admin: false, env: OPEN as any, deps: deps(e.fetch) as any };
   const raw = (x: any = {}) => ({ studio: "anime", show_id: SHOW, name: "Mark", photo: { asset_id: PIC, looks: ["sakuga", "hero"], consent: true, ...x } });
-  await assert.rejects(quoteCast(sb, "u1", raw({ consent: false }), PLANS, o), /Tick that this is you/); await assert.rejects(quoteCast(sb, "u1", raw({ looks: [] }), PLANS, o), /at least one look/); await assert.rejects(quoteCast(sb, "u1", raw({ looks: ["sakuga", "hero", "ronin", "dark"] }), PLANS, o), /up to 3 looks/); await assert.rejects(quoteCast(sb, "u1", raw({ looks: ["nope"] }), PLANS, o), /not one of ours/);
+  await assert.rejects(quoteCast(sb, "u1", raw({ consent: false }), PLANS, o), /Tick that this is you/); await assert.rejects(quoteCast(sb, "u1", raw({ looks: [] }), PLANS, o), /at least one look/); await assert.rejects(quoteCast(sb, "u1", raw({ looks: ["sakuga", "hero", "ronin", "dark"] }), PLANS, o), /up to 2 looks/); await assert.rejects(quoteCast(sb, "u1", raw({ looks: ["nope"] }), PLANS, o), /not one of ours/);
   assert.equal(e.asks.length, 0, "refused before anything is asked"); await assert.rejects(quoteCast(sb, "u1", raw(), PLANS, { ...o, env: ENV as any }), /opens soon/);
   const q: any = await quoteCast(sb, "u1", raw(), PLANS, o); assert.equal(q.credits, photoPrices(FLOOR)[1]); assert.deepEqual(q.options.cartoon_cast.photo.looks.map((l: any) => l.id), ["sakuga", "hero"]); assert.equal(q.options.cartoon_cast.photo.key, "u1/me.jpg"); assert.match(q.options.cartoon_cast.photo.consent_at, /^20/);
   forgetBibleColumn(); const own = db({ studio_shows: [series({ id: "own", jp: "", name: "Your own look", bible: "b", sheet: "Character sheet in soft pencil", frame: "f", refs: [{ id: "r", key: "u1/ref.png", kind: "image" }] })], studio_assets: [asset()] });
@@ -119,21 +121,22 @@ test("the job: a faulty look is drawn again with the fault named; the person tap
 test("the job: a look that never comes out dressed is left out and not charged; none at all fails with the credits back; a restart does not pay twice", async () => {
   const setup = async (looks: string[]) => { forgetBibleColumn(); forgetPhotos(); const x = db({ studio_shows: [oneoff()], studio_assets: [asset()], studio_jobs: [] }); const q: any = await quoteCast(x.sb, "u1", { studio: "anime", show_id: SHOW, name: "Mark", photo: { asset_id: PIC, looks, consent: true } }, PLANS, { admin: false, env: OPEN as any, deps: deps(engines([READ]).fetch) as any }); return { x, q }; };
   { const { x, q } = await setup(["sakuga", "hero"]), run = engines([GOOD], { nsfw: (p) => /Western superhero/.test(p) }), k = hooks(); assert.equal(await runCastJob(x.sb, deps(run.fetch) as any, job(q), k.h), "done"); const c = x.rpc.find(([n]) => n === "studio_complete")![1]; assert.deepEqual(c.p_outputs.map((y: any) => [y.photo_look?.id ?? null, y.pose === true]), [["sakuga", false], [null, true]], "the only one that came out joins at once, with its pose"); assert.equal(c.p_credits_charged, Math.ceil(q.credits * photoUsd(1) / photoUsd(2))); assert.ok(c.p_credits_charged < q.credits); }
-  { const { x, q } = await setup(["hero"]), run = engines([{ ...GOOD, dressed: false, fault: "bare chest" }], { designs: reads() }), k = hooks(); assert.equal(await runCastJob(x.sb, deps(run.fetch) as any, job(q), k.h), "failed:photo_not_drawn"); assert.deepEqual(k.fails, [["photo_not_drawn", false]]); assert.equal(run.draws.length, 6, "three readings, each drawn twice"); assert.equal(x.rpc.length, 0); }
+  { const { x, q } = await setup(["hero"]), run = engines([{ ...GOOD, dressed: false, fault: "bare chest" }], { designs: reads() }), k = hooks(); assert.equal(await runCastJob(x.sb, deps(run.fetch) as any, job(q), k.h), "failed:photo_not_drawn"); assert.deepEqual(k.fails, [["photo_not_drawn", false]]); assert.equal(run.draws.length, 4, "two readings, each drawn twice"); assert.equal(x.rpc.length, 0); }
+  { const { x, q } = await setup(["hero"]); let n = 0; const run = engines([GOOD], { designs: reads(), nsfw: () => n++ === 0 }), k = hooks(); assert.equal(await runCastJob(x.sb, deps(run.fetch) as any, job(q), k.h), "done"); assert.equal(x.rpc.find(([m]) => m === "studio_complete")![1].p_credits_charged, Math.ceil(q.credits * photoUsd(1) / photoUsd(2)), "one look, one of its two drawings: the other is not charged"); }
   { const { x, q } = await setup(["hero"]), run = engines([GOOD], { nsfw: () => true }), k = hooks(); assert.equal(await runCastJob(x.sb, deps(run.fetch) as any, job(q), k.h), "failed:photo_engine_refused"); }
   { const { x, q } = await setup(["sakuga", "hero"]), run = engines([GOOD]), k = hooks(), had = (l: string) => ({ draws: [{ key: `k-${l}`, wrong: [], fault: "" }] }); assert.equal(await runCastJob(x.sb, deps(run.fetch) as any, job(q, { progress: { designs: [MAN], photo: { sakuga: had("s"), hero: had("h") } } }), k.h), "done"); assert.equal(run.draws.length, 0); }
 });
 
-test("one look: three readings are drawn to pick from; none right: more photos and a note, once without a charge, and the old drawings go; a character in the cast is put right in its own place", async () => {
+test("one look: two readings are drawn to pick from; none right: more photos and a note, once without a charge, and the old drawings go; a character in the cast is put right in its own place", async () => {
   forgetBibleColumn(); forgetPhotos(); const PIC2 = "22222222-2222-4222-8222-222222222222", JOB2 = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
   const x = db({ studio_shows: [oneoff()], studio_assets: [asset(), asset({ id: PIC2, object_key: "u1/two.jpg" })], studio_jobs: [] }), o = { admin: false, env: OPEN as any, deps: deps(engines([READ]).fetch) as any };
   const ask = (photo: any) => quoteCast(x.sb, "u1", { studio: "anime", show_id: SHOW, name: "Mark", photo: { looks: ["hero"], consent: true, ...photo } }, PLANS, o) as Promise<any>;
-  const q = await ask({ asset_id: PIC }); assert.match(q.summary, /three ways to pick from/);
-  const run = engines([GOOD], { designs: reads() }); assert.equal(await runCastJob(x.sb, deps(run.fetch) as any, job(q), hooks().h), "done"); assert.equal(run.draws.length, 3); assert.equal(new Set(run.draws.map((d) => d.prompt)).size, 3);
-  const out = x.rpc.at(-1)![1].p_outputs; assert.deepEqual(out.map((y: any) => y.photo_look.id), ["hero", "hero:2", "hero:3"]); assert.equal(x.rpc.at(-1)![1].p_credits_charged, q.credits); assert.equal(x.t.studio_shows[0].cast.length, 0, "waits for the tap");
+  const q = await ask({ asset_id: PIC }); assert.match(q.summary, /two ways to pick from/);
+  const run = engines([GOOD], { designs: reads() }); assert.equal(await runCastJob(x.sb, deps(run.fetch) as any, job(q), hooks().h), "done"); assert.equal(run.draws.length, 2); assert.equal(new Set(run.draws.map((d) => d.prompt)).size, 2);
+  const out = x.rpc.at(-1)![1].p_outputs; assert.deepEqual(out.map((y: any) => y.photo_look.id), ["hero", "hero:2"]); assert.equal(x.rpc.at(-1)![1].p_credits_charged, q.credits); assert.equal(x.t.studio_shows[0].cast.length, 0, "waits for the tap");
   const with_ids = (list: any[]) => list.map((y) => ({ ...y, asset_id: "99999999-9999-4999-8999-99999999999" + y.index })); x.t.studio_jobs.push(structuredClone({ ...job(q), status: "done", outputs: with_ids(out) }));
-  const wait = await waitingPhotos(x.sb, "u1", await readShow(x.sb, "u1", SHOW, "anime")); assert.deepEqual([wait[0].looks.length, wait[0].photo_id, wait[0].free], [3, PIC, true]);
-  // none of the three
+  const wait = await waitingPhotos(x.sb, "u1", await readShow(x.sb, "u1", SHOW, "anime")); assert.deepEqual([wait[0].looks.length, wait[0].photo_id, wait[0].free], [2, PIC, true]);
+  // neither of the two
   await assert.rejects(ask({ redo: JOB }), /Add a photo, or say what is not right/); await assert.rejects(ask({ redo: "99999999-9999-4999-8999-000000000000", more: [PIC2] }), /Only a character drawn from a photo/);
   const r = await ask({ redo: JOB, more: [PIC2], note: "My face is rounder" }), p = r.options.cartoon_cast.photo; assert.deepEqual([p.key, p.more, p.note, p.redo.free, p.redo.job], ["u1/me.jpg", [{ asset_id: PIC2, key: "u1/two.jpg" }], "My face is rounder", true, JOB]); assert.match(r.summary, /no charge this time/);
   const again = engines([GOOD], { designs: reads() }); assert.equal(await runCastJob(x.sb, deps(again.fetch) as any, job(r, { id: JOB2 }), hooks().h), "done"); assert.equal(x.rpc.at(-1)![1].p_credits_charged, 0, "the credits held go back");
@@ -160,6 +163,10 @@ test("a one-off film with someone from a photo: made in the look they were drawn
   const free: any = await filmInput(x.sb, "u1", oneoff([{ ...m, photo: null, own_voice: null }]), { ...ep, outline: { ...ep.outline, look_id: undefined } }); assert.equal(free.style_id, undefined); assert.equal(free.cast[0].person, undefined); assert.equal(free.screenplay.cast[0].voice, undefined);
   // (Dec 24 2026: what a copy keeps of its clip goes to the film server, which shows the engine that place and that moment; no copy, nothing said)
   assert.equal(free.keeps, undefined); const keeps = async (copy: any) => { const y: any = await filmInput(x.sb, "u1", oneoff([m]), { ...ep, outline: { ...ep.outline, ref_ids: [PIC], copy } }); return [y.keeps, y.copy]; };
+  // (Dec 27 2026: a SEKAI film that follows its clip: the engine was told "their look, not their place", frames of any moment)
+  const follows = async (more: any) => ((await filmInput(x.sb, "u1", oneoff([m]), { ...ep, outline: { ...ep.outline, ref_ids: [PIC], ref_use: "follow", ...more } })) as any).keeps;
+  assert.deepEqual(await follows({ asked: undefined, script: undefined }), { place: true, story: true }); assert.deepEqual(await follows({ asked: "on the moon", script: undefined }), { place: false, story: true }, "their words may move it");
+  assert.deepEqual(await follows({ asked: undefined, script: "He runs." }), { place: false, story: false }); assert.equal(await follows({ ref_use: "look" }), undefined, "only its look: its place is the story's own"); assert.equal(await follows({ ref_ids: [] }), undefined);
   assert.deepEqual(await keeps({ characters: "same", setting: "same", story: "same" }), [{ place: true, story: true }, true]); assert.deepEqual(await keeps({ characters: "mine", setting: "new", story: "new" }), [{ place: false, story: false }, undefined]);
 });
 
@@ -185,6 +192,11 @@ test("a clip becomes a character's voice: the tick is needed, a named character 
   // a sample that cannot be made never loses the voice
   const w = (await add("m1", {}, { ...d, speak: async () => { throw new Error("down"); } })).cast[0].own_voice!; assert.equal(w.sample_key, null); assert.ok(x.removed.includes(v.key) && x.removed.includes(v.sample_key!), "the clip before it is deleted");
   assert.equal((await dropOwnVoice(x.sb, "u1", await readShow(x.sb, "u1", SHOW, "anime"), "m1")).cast[0].own_voice, undefined); assert.ok(x.removed.includes(w.key));
+  // the hour's limit says when there is room again
+  forgetOwnVoices(); const from = Date.UTC(2026, 11, 31, 9), clip = async (now: number) => addOwnVoice(x.sb, d, "u1", await readShow(x.sb, "u1", SHOW, "anime"), "m1", { audio: Buffer.from("snd"), permission: true }, now);
+  for (let k = 0; k < 12; k++) await clip(from + k * 60_000);
+  await assert.rejects(clip(from + 20 * 60_000), (e: any) => e.code === "voices_many" && e.status === 429 && e.message === "You've used all 12 tries for this hour. You can add another in 40 minutes.");
+  await clip(from + 3600_000); forgetOwnVoices();
 });
 
 test("a voice from one second of talking is said over until there is enough to copy; a longer one is left alone", async () => {
@@ -205,4 +217,38 @@ test("real people: their words are ours, only their clothes may change; each is 
   assert.doesNotMatch(screenplayCraftFaults(sp(late[0], late[3], late[1], late[2]), 8, two).join(), /leave out/);
   assert.doesNotMatch(screenplayCraftFaults(sp(...late), 8, two.map((x) => ({ ...x, person: false }))).join(), /leave out/, "drawn characters: as before");
   assert.equal(dressedAs(LOOKS, "WEARS: black steel armour, black boots."), "A grown anime man, about 24, big-framed: thick neck. Wears: black steel armour, black boots."); assert.equal(dressedAs(LOOKS, ""), LOOKS);
+});
+
+test("drawn from the photo: the face from the photo and the look's frames, then the show's hand; a restart pays for neither twice; a refused photo is not sent another way; an engine that is down falls back to the words", async () => {
+  const setup = async (photo: any = {}) => { forgetBibleColumn(); forgetPhotos(); const x = db({ studio_shows: [oneoff()], studio_assets: [asset(), asset({ id: "22222222-2222-4222-8222-222222222222", object_key: "u1/two.jpg" })], studio_jobs: [] }); const q: any = await quoteCast(x.sb, "u1", { studio: "anime", show_id: SHOW, name: "Mark", photo: { asset_id: PIC, looks: ["sakuga"], consent: true, ...photo } }, PLANS, { admin: false, env: SEEN as any, deps: deps(engines([READ]).fetch, SEEN) as any }); return { x, q }; };
+  const step = (d: any) => (/^Image 1 is a photo of a real person\. Image 2 is the approved design/.test(d.prompt) ? "hand" : /^Image 1 is a photo of a real person/.test(d.prompt) ? "face" : "words");
+  { const { x, q } = await setup(); assert.equal(q.options.cartoon_cast.photo.face, true); assert.equal(q.credits, creditsForCost(photoUsd(2, true), FLOOR)); assert.ok(q.credits * FLOOR >= photoUsd(2, true) * 2 - 0.03, "half is left");
+    const run = engines([GOOD], { designs: reads() }), k = hooks(); assert.equal(await runCastJob(x.sb, deps(run.fetch, SEEN) as any, job(q), k.h), "done", JSON.stringify(k.fails));
+    const face = run.draws.filter((d) => step(d) === "face"), hand = run.draws.filter((d) => step(d) === "hand"); assert.deepEqual([face.length, hand.length, run.draws.length], [2, 2, 4]);
+    assert.match(face[0].image_urls[0], /^data:image\/jpeg;base64,/); assert.deepEqual(face[0].image_urls.slice(1).map((u: string) => u.split("/").pop()), ["sakuga-close.jpg", "sakuga-day.jpg"]); assert.equal(hand[0].image_urls.length, 4); assert.match(hand[0].image_urls[1], /studio-outputs\/u1\/.*-face\.jpg$/);
+    for (const d of run.draws) { assert.doesNotMatch(d.prompt, /cross-hatched|\bfair\b/, "no skin word, no hatching"); assert.match(d.prompt, /dark skin stays as dark/); }
+    const out = x.rpc.at(-1)![1].p_outputs; assert.deepEqual(out.map((y: any) => y.photo_look.id), ["sakuga", "sakuga:2"]); assert.ok(out.every((y: any) => /photo\/sakuga(-\d)?-1\.jpg$/.test(y.key)), "never the first step's picture");
+    // begun again after the first step: only the second is drawn
+    const st = structuredClone(k.kept.at(-1)); for (const l of Object.values(st.photo) as any[]) { l.draws = []; delete l.request; } const rest = engines([GOOD]); await runCastJob(x.sb, deps(rest.fetch, SEEN) as any, job(q, { progress: st }), hooks().h); assert.deepEqual(rest.draws.map(step), ["hand", "hand"]); }
+  { const { x, q } = await setup({ more: ["22222222-2222-4222-8222-222222222222"], note: "My nose is wider" }), run = engines([{ ...GOOD, blank: false, fault: "a logo on the chest" }, GOOD]); await runCastJob(x.sb, deps(run.fetch, SEEN) as any, job(q), hooks().h);
+    const f = run.draws.filter((d) => step(d) === "face"); assert.equal(f[0].image_urls.length, 4); assert.match(f[0].prompt, /Image 4 is another photo of the same person/); assert.match(f[0].prompt, /My nose is wider/); assert.ok(f.some((d) => /THE LAST DRAWING WAS WRONG: a logo on the chest/.test(d.prompt))); }
+  { const { x, q } = await setup(), run = engines([GOOD], { nsfw: () => true }), k = hooks(); assert.equal(await runCastJob(x.sb, deps(run.fetch, SEEN) as any, job(q), k.h), "failed:photo_engine_refused"); assert.ok(run.draws.every((d) => step(d) === "face"), "turned down: not sent in other words"); }
+  { const { x, q } = await setup(), run = engines([GOOD], { nsfw: (p) => /approved design/.test(p) }), k = hooks(); assert.equal(await runCastJob(x.sb, deps(run.fetch, SEEN) as any, job(q), k.h), "done"); assert.ok(!run.draws.some((d) => step(d) === "words"), "the first drawing is used"); }
+  { const { x, q } = await setup(), run = engines([GOOD]), down: any = async (u: string, i: any) => (i?.method === "POST" && /nano-banana/.test(String(u)) ? new Response("{}", { status: 400 }) : run.fetch(u, i)), k = hooks(); assert.equal(await runCastJob(x.sb, deps(down, SEEN) as any, job(q), k.h), "done", JSON.stringify(k.fails)); assert.deepEqual([...new Set(run.draws.map(step))], ["words"]); }
+});
+
+test("the film server is told to show photo people on their drawing: only then, and not with the switch off", async () => {
+  const film = async (env: any, photo: boolean) => { forgetEpisodes(); forgetBibleColumn(); const m: any = { id: "m1", name: "Mark", describe: LOOKS, asset_id: PIC, drawn: true, added_at: "x", ...(photo ? { photo: { asset_id: PIC, look: "watercolor" } } : {}) }, x = db({ studio_shows: [oneoff([m])], studio_assets: [asset()], studio_episodes: [], studio_jobs: [] });
+    const sp = { title: "Roof", logline: "l", plot: { setup: "a", development: "b", turn: "c", payoff: "d" }, premise: "a young man on a roof", world: "a roof at dusk", cast: [{ id: "m1", label: "the man in the cap", look: "a man in a red coat" }], beats: Array.from({ length: 10 }, (_v, i) => ({ from: i * 3, to: i * 3 + 3, camera: "close-up", what: "the man in the cap looks up", sound: "wind", hit: false, line: null })) };
+    const fetch: any = async () => new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(sp) } }], usage: { cost: 0.05 } }), { status: 200 });
+    const ep: any = await writeEpisode(x.sb, { env, fetch, log: () => undefined } as any, "u1", oneoff([m]), "starter", { kind: "short", aspect: "16:9", seconds: 30, note: "he waits on a roof", cast_ids: ["m1"] }, FLOOR); if (!x.t.studio_episodes.some((e: any) => e.id === ep.id)) x.t.studio_episodes.push(ep);
+    return ((await quoteAnimeEpisode(x.sb, "u1", { show_id: SHOW, episode_id: ep.id }, PLANS, { admin: true, env } as any)) as any).options.anime_episode; };
+  assert.equal((await film(SEEN, true)).people_board, true); assert.equal("people_board" in (await film(SEEN, false)), false); assert.equal("people_board" in (await film(OPEN, true)), false);
+});
+
+test("photo people: the painter is told how deep the skin is, never a colour to paint", async () => {
+  const { skinDepth, facePrompt, handPrompt } = await import("../src/studio-anime-likeness.js");
+  assert.deepEqual(["fair with a warm pink tone", "light tan with a warm golden tone", "brown with a warm reddish undertone", "very dark, even", "very fair, freckled", ""].map(skinDepth), ["fair", "light tan", "brown", "very dark", "very fair", ""]);
+  const d: any = { who: "man", age: "about 35", build: "average", headwear: "", glasses: "", beard: "", skin: "fair with a warm pink tone" };
+  for (const make of [facePrompt, handPrompt]) { const p = make(d, "Character sheet in ink", { frames: 2 }); assert.match(p, /skin is FAIR: draw it light/); assert.doesNotMatch(p, /warm pink/); assert.match(make({ ...d, skin: "dark brown, even" }, "x", { frames: 1 }), /truly dark/); }
 });

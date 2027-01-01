@@ -4,6 +4,7 @@
 // screens left out. Each person's face is cut square from the full-size still where it is clearest, and the list lives
 // on the asset (probe.people, version PEOPLE_VERSION) so the chat card and the tool pages both ask "who changes?" and
 // pass the answer to the renderer as plain words. Nothing here is a real identity: labels are clothing and look only.
+import { storageToFile } from "./storage-file.js";
 import type { Express, Request, Response } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -119,11 +120,10 @@ export async function detectPeople(sb: SupabaseClient, deps: PeopleDeps, u: stri
   if (Number(a.data.probe?.duration) > 600 || a.data.probe?.long_source) throw new AssistantError("long_source", "That video is long: make clips from it first, then pick a clip", 400);
   let people: Person[] | null = opts.refresh ? null : cachedPeople(a.data.probe);
   if (!people) {
-    const dl = await sb.storage.from("studio-uploads").download(a.data.object_key);
-    if (dl.error || !dl.data) throw dl.error ?? new AssistantError("asset_not_ready", "The file could not be read", 404);
     const dir = await mkdtemp(join(tmpdir(), "studio-people-"));
     try {
-      const file = join(dir, "v.mp4"); await writeFile(file, Buffer.from(await dl.data.arrayBuffer()));
+      const file = join(dir, "v.mp4");
+      await storageToFile(sb, "studio-uploads", a.data.object_key, file).catch(() => { throw new AssistantError("asset_not_ready", "The file could not be read", 404); });
       const seconds = Number(a.data.probe?.duration) || (await (deps.probeSeconds ?? probeSeconds)(file).catch(() => 10));
       // the stretch the renderers take (Light: up to two minutes), seen at its longest shots
       const window = Math.max(0.5, Math.min(seconds, 120));

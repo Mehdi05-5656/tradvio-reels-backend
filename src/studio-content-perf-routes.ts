@@ -3,62 +3,34 @@
 // question after sign-up ("Which account did you see?") to any signed-in person. Gate: STUDIO_CONTENT_PERF_ENABLED.
 import type { Express, Request, Response } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { isInternalEmail, isStudioAdmin } from "./studio-admin-auth.js";
-import { attributeAsync, type Attribution } from "./studio-content-attribution.js";
-import { loadCreatorPay, loadFirstTools, loadSales, loadTools, sanitizeCreatorPay } from "./studio-content-sales.js";
+import { isStudioAdmin } from "./studio-admin-auth.js";
+import { contentThread, type ContentThread } from "./admin-thread.js";
+import { contentAnswerer, signAll, type ContentCall, type ContentDeps } from "./studio-content-answer.js";
+import { sanitizeCreatorPay } from "./studio-content-sales.js";
 import { isMonth, loadCreatorsPage, monthOf, sanitizeCreator } from "./studio-content-creators.js";
 import { isExcluded, scanSpikes, SPIKE } from "./studio-content-spikes.js";
 import { GROUPS, groupOf, labelPending, LABEL_VERSION } from "./studio-content-features.js";
-import { featureReport } from "./studio-content-feature-report.js";
-import { attributionInput, accountForSignup, loadContent, parseProfileLink, pullContent, pullMovers, rangeBetween, rangeFor, sanitizeAccountInput, summarize, thinSnapshots, FEATURE_IDS, FEATURES, DAY, type Deps, type Loaded, type SalesInput } from "./studio-content-perf.js";
+import { accountForSignup, parseProfileLink, pullContent, pullMovers, sanitizeAccountInput, thinSnapshots, FEATURE_IDS, DAY, type Deps } from "./studio-content-perf.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const PULL_GAP_MS = 10 * 60_000, SIGN_TTL_S = 3600, MAX_VIDEOS = 600;
+const PULL_GAP_MS = 10 * 60_000;
 
 export function contentPerfEnabled(env: Record<string, string | undefined> = process.env): boolean {
   return env.STUDIO_CONTENT_PERF_ENABLED === "true";
 }
 
-export function registerContentPerf(app: Express, sbFn: () => SupabaseClient, deps: Deps & { load?: typeof loadContent; pull?: typeof pullContent; sales?: (sb: SupabaseClient, data: Loaded) => Promise<SalesInput> } = {}): void {
+export function registerContentPerf(app: Express, sbFn: () => SupabaseClient, deps: ContentDeps & { pull?: typeof pullContent; thread?: ContentThread | null } = {}): void {
   const env = deps.env ?? process.env;
-  const load = deps.load ?? loadContent, pull = deps.pull ?? pullContent;
-  let cache: { at: number; data: Loaded } | null = null;
-  let loading: Promise<Loaded> | null = null;
+  const pull = deps.pull ?? pullContent;
+  // the numbers are worked out on a thread of their own (admin-thread.ts, contentThread), or here in a test that feeds its own
+  // rows, a local run without a build, or with STUDIO_CONTENT_THREAD=off
+  const here = contentAnswerer(sbFn, deps);
+  const thread = deps.thread !== undefined ? deps.thread : deps.load || deps.sales || deps.fetch || deps.now ? null : contentThread({ env });
+  const answer = async (c: ContentCall): Promise<{ status: number; body: string }> => (thread ? JSON.parse(await thread.ask(c)) : here(c));
+  /** What was read before is not shown again. A thread that is not running has kept nothing. */
+  const drop = (what: "data" | "sales") => { if (!thread) void here({ fn: "drop", what }); else thread.tell({ fn: "drop", what }); };
   let lastManualPull = 0;
   let pulling: Promise<any> | null = null;
-  // the sales: Stripe's charges (read at most every 5 minutes, one read at a time), the creator pay and buyers' tools
-  let salesCache: { at: number; data: SalesInput } | null = null;
-  let salesLoading: Promise<SalesInput> | null = null;
-  const SALES_TTL_MS = 5 * 60_000;
-  const readSales = deps.sales ?? (async (sb: SupabaseClient, data: Loaded): Promise<SalesInput> => {
-    const byCustomer = new Map(data.signups.filter((x) => x.stripe_customer_id).map((x) => [x.stripe_customer_id!, x.user_id]));
-    const [rows, creatorPay] = await Promise.all([
-      loadSales(deps, (c) => (c ? byCustomer.get(c) ?? null : null)).then((r) => ({ r, error: null as string | null })).catch((e) => ({ r: null, error: String(e?.message ?? e).slice(0, 120) })),
-      loadCreatorPay(sb).catch((e) => { console.log(`[content] creator pay: ${String(e?.message ?? e).slice(0, 120)}`); return { rows: [], ready: false }; }),
-    ]);
-    const buyerIds = rows.r ? rows.r.map((x) => x.user_id!).filter(Boolean) : [];
-    const [tools, firstTools] = await Promise.all([buyerIds.length ? loadTools(sb, buyerIds).catch(() => new Map()) : new Map(), buyerIds.length ? loadFirstTools(sb, buyerIds).catch(() => new Map()) : new Map()]);
-    if (rows.error) console.log(`[content] sales: ${rows.error}`);
-    return { rows: rows.r, error: rows.error, creatorPay, tools, firstTools };
-  });
-  // who was matched to which video: worked out again when the readings are 5 minutes old, or at once when a label, a spike
-  // verdict or a hidden video changes; in steps, so a page load never holds the server
-  let matched: { at: number; key: string; value: Attribution } | null = null, matching: Promise<Attribution> | null = null;
-  const matchKey = (d: Loaded) => [...(d.spike_flags ?? []).map((f) => `${f.id}${f.status}${f.level}`), ...d.videos.map((v) => `${v.id}${v.tags?.feature ?? ""}${v.hidden ? 1 : 0}`)].join();
-  const matchFor = async (data: Loaded, now: number, fresh: boolean): Promise<Attribution> => {
-    const key = matchKey(data);
-    if (matched && !fresh && matched.key === key && now - matched.at < SALES_TTL_MS) return matched.value;
-    matching ??= attributeAsync(attributionInput(data, now)).then((value) => { matched = { at: now, key, value }; return value; }).finally(() => { matching = null; });
-    return matching;
-  };
-  const salesFor = async (sb: SupabaseClient, data: Loaded, now: number, fresh: boolean): Promise<SalesInput> => {
-    if (!salesCache || fresh || now - salesCache.at >= SALES_TTL_MS) {
-      salesLoading ??= readSales(sb, data).then((d) => { salesCache = { at: now, data: d }; return d; }).finally(() => { salesLoading = null; });
-      const d = await salesLoading;
-      return { ...d, attribution: await matchFor(data, now, fresh) };
-    }
-    return { ...salesCache.data, attribution: await matchFor(data, now, fresh) };
-  };
   const userId = (req: Request): string | null => (req.auth && "user_id" in req.auth ? (req.auth as any).user_id : null);
   const fail = (res: Response, e: any, where: string) => {
     const msg = String(e?.message ?? e);
@@ -70,18 +42,16 @@ export function registerContentPerf(app: Express, sbFn: () => SupabaseClient, de
     if (!contentPerfEnabled(env) || !(await isStudioAdmin(req, sb, env))) { res.status(404).json({ error: "not_found" }); return false; }
     return true;
   };
-  const signAll = async (sb: SupabaseClient, keys: string[]): Promise<Map<string, string>> => {
-    const uniq = [...new Set(keys.filter(Boolean))];
-    if (!uniq.length) return new Map();
-    try {
-      const r = await sb.storage.from("studio-outputs").createSignedUrls(uniq, SIGN_TTL_S);
-      return new Map(((r.data ?? []) as any[]).filter((x) => x?.signedUrl && x?.path).map((x) => [x.path, x.signedUrl]));
-    } catch { return new Map(); }
-  };
   const runPull = (sb: SupabaseClient, opts: { force?: boolean; accountIds?: string[] }) => {
     if (pulling) return pulling;
-    pulling = pull(sb, deps, opts).finally(() => { pulling = null; cache = null; });
+    pulling = pull(sb, deps, opts).finally(() => { pulling = null; drop("data"); });
     return pulling;
+  };
+
+  const reply = async (res: Response, fn: "page" | "features", req: Request, days: number | null, tz: number, now: number) => {
+    const str = (v: unknown) => (typeof v === "string" ? v : null);
+    const r = await answer({ fn, days, tz, from: str(req.query.from), to: str(req.query.to), hide_pre: req.query.hide_pre === "1", internal: req.query.internal === "1", fresh: req.query.fresh === "1", pulling: !!pulling, now });
+    res.status(r.status).setHeader("Content-Type", "application/json; charset=utf-8").send(r.body);
   };
 
   /** GET /api/studio/admin/content?days=7|30|90|all&tz=-480&hide_pre=1&internal=1: the page's numbers.
@@ -95,35 +65,7 @@ export function registerContentPerf(app: Express, sbFn: () => SupabaseClient, de
       const days = raw === "all" ? null : Math.min(365, Math.max(1, Math.round(Number(raw)) || 7));
       const tz = Math.max(-840, Math.min(840, Math.round(Number(req.query.tz ?? 0)) || 0));
       const now = deps.now?.() ?? Date.now();
-      // one load at a time: reads that arrive together wait for the same one (Dec 10 2026: two or three of the page's
-      // reads each loaded every sign-up at once, 0.4 GB more memory, while the server was already held)
-      const t0 = Date.now();
-      if (!cache || now - cache.at > 60_000 || req.query.fresh === "1") {
-        loading ??= load(sb, { since: now - 400 * 86400_000, isInternal: (e) => isInternalEmail(e, env) }).then((data) => { cache = { at: now, data }; return data; }).finally(() => { loading = null; });
-        await loading;
-      }
-      const loadedMs = Date.now() - t0;
-      const tracking = cache.data.accounts.map((a) => a.tracking_since).filter(Boolean).sort()[0] ?? null;
-      // "all time" reaches back to the oldest post of an account that counts its history
-      const history = new Set(cache.data.accounts.filter((a) => a.count_history).map((a) => a.id));
-      const earliest = cache.data.videos.filter((v) => history.has(v.account_id) && v.posted_at).map((v) => v.posted_at!).sort()[0] ?? null;
-      const custom = typeof req.query.from === "string" && typeof req.query.to === "string" ? rangeBetween(req.query.from, req.query.to, tz, now) : null;
-      if (typeof req.query.from === "string" && !custom) return res.status(400).json({ error: "invalid_range", detail: "from and to are days (YYYY-MM-DD), from first, at most 400 days apart" });
-      const sales = await salesFor(sb, cache.data, now, req.query.fresh === "1");
-      const summary = summarize({ ...cache.data, range: custom ?? rangeFor(days, tz, now, tracking, earliest), hide_pre: req.query.hide_pre === "1", include_internal: req.query.internal === "1", sales });
-      // the page lists at most MAX_VIDEOS videos (the biggest gains first, every one that brought a sign-up kept): the
-      // stress test put 12,000 videos at 9 MB a response, which no page needs
-      const videos_total = summary.videos.length;
-      if (summary.videos.length > MAX_VIDEOS) {
-        const keep = new Set([...summary.videos.filter((v) => v.signups_stated + v.signups_link + v.paid > 0 || (v.likely_sales ?? 0) > 0).map((v) => v.id), ...(summary.sales?.videos ?? []).map((x) => x.id)]);
-        summary.videos = summary.videos.filter((v, i) => i < MAX_VIDEOS || keep.has(v.id));
-      }
-      const signed = await signAll(sb, [...summary.videos.map((v) => v.thumb_key!), ...summary.accounts.map((a) => a.avatar_key!)]);
-      for (const v of summary.videos) v.thumb_url = v.thumb_key ? signed.get(v.thumb_key) ?? null : null;
-      for (const v of summary.now) v.thumb_url = v.thumb_key ? signed.get(v.thumb_key) ?? null : null;
-      for (const a of summary.accounts) a.avatar_url = a.avatar_key ? signed.get(a.avatar_key) ?? null : null;
-      res.json({ ...summary, videos_total, features: FEATURES, pulling: !!pulling, generated_at: new Date(now).toISOString() });
-      (deps.log ?? console.log)(`[content] read ${((Date.now() - t0) / 1000).toFixed(1)} s (load ${(loadedMs / 1000).toFixed(1)} s)`);
+      await reply(res, "page", req, days, tz, now);
     } catch (e) { fail(res, e, "metrics"); }
   });
 
@@ -153,7 +95,7 @@ export function registerContentPerf(app: Express, sbFn: () => SupabaseClient, de
         // a new account is read right away so the page shows it within a minute
         void runPull(sb, { force: true, accountIds: [row.id] }).catch(() => undefined);
       }
-      cache = null;
+      drop("data");
       res.json({ account: row });
     } catch (e) { fail(res, e, "account"); }
   });
@@ -185,7 +127,7 @@ export function registerContentPerf(app: Express, sbFn: () => SupabaseClient, de
       const r = await sb.from("content_videos").update(patch).eq("id", id).select("id,tags,tag_source,hidden,pre_tracking,cost_usd").maybeSingle();
       if (r.error) throw r.error;
       if (!r.data) return res.status(404).json({ error: "video_not_found" });
-      cache = null;
+      drop("data");
       res.json({ video: r.data });
     } catch (e) { fail(res, e, "video"); }
   });
@@ -206,7 +148,7 @@ export function registerContentPerf(app: Express, sbFn: () => SupabaseClient, de
         const r = await sb.from("content_creator_pay").upsert({ ...row, updated_at: new Date(deps.now?.() ?? Date.now()).toISOString() }, { onConflict: "month" });
         if (r.error) throw r.error;
       }
-      salesCache = null;
+      drop("sales");
       res.json({ ok: true });
     } catch (e) { fail(res, e, "creator-pay"); }
   });
@@ -284,19 +226,7 @@ export function registerContentPerf(app: Express, sbFn: () => SupabaseClient, de
       const days = raw === "all" ? null : Math.min(365, Math.max(1, Math.round(Number(raw)) || 30));
       const tz = Math.max(-840, Math.min(840, Math.round(Number(req.query.tz ?? 0)) || 0));
       const now = deps.now?.() ?? Date.now();
-      if (!cache || now - cache.at > 60_000 || req.query.fresh === "1") {
-        loading ??= load(sb, { since: now - 400 * 86400_000, isInternal: (e) => isInternalEmail(e, env) }).then((data) => { cache = { at: now, data }; return data; }).finally(() => { loading = null; });
-        await loading;
-      }
-      const tracking = cache!.data.accounts.map((a) => a.tracking_since).filter(Boolean).sort()[0] ?? null;
-      const custom = typeof req.query.from === "string" && typeof req.query.to === "string" ? rangeBetween(req.query.from, req.query.to, tz, now) : null;
-      if (typeof req.query.from === "string" && !custom) return res.status(400).json({ error: "invalid_range" });
-      const sales = await salesFor(sb, cache!.data, now, req.query.fresh === "1");
-      const summary = summarize({ ...cache!.data, range: custom ?? rangeFor(days, tz, now, tracking, null), sales, full_sales: true });
-      const report = featureReport(summary);
-      const signed = await signAll(sb, report.groups.flatMap((g) => g.top.map((v) => v.thumb_key!)));
-      for (const g of report.groups) for (const v of g.top) v.thumb_url = v.thumb_key ? signed.get(v.thumb_key) ?? null : null;
-      res.json({ ...report, generated_at: new Date(now).toISOString() });
+      await reply(res, "features", req, days, tz, now);
     } catch (e: any) {
       if (/feature_meta/.test(String(e?.message ?? e)) && /does not exist|schema cache/i.test(String(e?.message ?? e))) return res.status(503).json({ error: "features_unavailable", detail: "The feature labels migration has not been applied" });
       fail(res, e, "features");
@@ -344,7 +274,7 @@ export function registerContentPerf(app: Express, sbFn: () => SupabaseClient, de
       const ids = Array.isArray(req.body?.ids) ? req.body.ids.filter((x: any) => typeof x === "string" && UUID_RE.test(x)).slice(0, 100) : undefined;
       labelling = labelPending(sb, { env, fetch: deps.fetch, log: deps.log, now: deps.now, signThumb: (k) => signThumb(sb, k) }, { limit: ids?.length ? ids.length : 40, ids });
       const out = await labelling.finally(() => { labelling = null; });
-      cache = null;
+      drop("data");
       res.json(out);
     } catch (e) { fail(res, e, "features-label"); }
   });
@@ -401,7 +331,7 @@ export function registerContentPerf(app: Express, sbFn: () => SupabaseClient, de
       if (ids) q = q.in("id", ids.length ? ids : ["00000000-0000-0000-0000-000000000000"]);
       const r = await q;
       if (r.error) throw r.error;
-      cache = null;
+      drop("data");
       res.json({ ok: true });
     } catch (e) { if (spikesMissing(e)) return res.status(503).json({ error: "spikes_unavailable" }); fail(res, e, "spikes-seen"); }
   });
@@ -421,7 +351,7 @@ export function registerContentPerf(app: Express, sbFn: () => SupabaseClient, de
       const r = await sb.from("content_spike_flags").update({ status, reviewed_at: status === "open" ? null : now, seen_at: now, updated_at: now, ...(note !== undefined ? { note } : {}) }).eq("id", id).select("*").maybeSingle();
       if (r.error) throw r.error;
       if (!r.data) return res.status(404).json({ error: "flag_not_found" });
-      cache = null;
+      drop("data");
       res.json({ flag: { ...r.data, excluded: isExcluded(r.data as any) } });
     } catch (e) { if (spikesMissing(e)) return res.status(503).json({ error: "spikes_unavailable" }); fail(res, e, "spike"); }
   });

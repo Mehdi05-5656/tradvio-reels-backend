@@ -18,17 +18,33 @@ import { Worker } from "node:worker_threads";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import type { AdminCall } from "./studio-admin.js";
+import type { ContentCall } from "./studio-content-answer.js";
 
 type Env = Record<string, string | undefined>;
 export const adminWorkerFile = (env: Env = process.env) => env.STUDIO_ADMIN_WORKER || resolve(process.cwd(), "dist/admin-worker.cjs");
 
-export type AdminThread = { /** the finished answer (JSON, or the spreadsheet's text) */ ask: (c: AdminCall) => Promise<string>; stop: () => void };
+export type WorkThread<C> = { /** the finished answer (JSON, or the spreadsheet's text) */ ask: (c: C) => Promise<string>;
+  /** a word to a running thread, no answer awaited; nothing when none runs (it would have kept nothing) */ tell: (c: C) => void; stop: () => void };
+export type AdminThread = Omit<WorkThread<AdminCall>, "tell">;
+export type ContentThread = WorkThread<ContentCall>;
+type Opts = { env?: Env; log?: (l: string) => void; idle_ms?: number; patience_ms?: number };
 
 /** The Admin thread, or null when it is off or not built (the caller then answers on its own thread). */
-export function adminThread(o: { env?: Env; log?: (l: string) => void; idle_ms?: number; patience_ms?: number } = {}): AdminThread | null {
-  const env = o.env ?? process.env, log = o.log ?? console.log, file = adminWorkerFile(env);
-  if (env.STUDIO_ADMIN_THREAD === "off" || !existsSync(file)) {
-    log(`[admin] the numbers are worked out on the main thread (${env.STUDIO_ADMIN_THREAD === "off" ? "STUDIO_ADMIN_THREAD=off" : `no ${file}`})`);
+export function adminThread(o: Opts = {}): AdminThread | null {
+  return workThread<AdminCall>({ ...o, tag: "admin", name: "Admin", off: "STUDIO_ADMIN_THREAD", file: adminWorkerFile(o.env) });
+}
+
+/** The Content page's numbers, the same way (dist/content-worker.cjs, Dec 28 2026: opening the page held customers'
+ *  requests up to 20 s). Off with STUDIO_CONTENT_THREAD=off. */
+export const contentWorkerFile = (env: Env = process.env) => env.STUDIO_CONTENT_WORKER || resolve(process.cwd(), "dist/content-worker.cjs");
+export function contentThread(o: Opts = {}): ContentThread | null {
+  return workThread<ContentCall>({ ...o, tag: "content", name: "Content", off: "STUDIO_CONTENT_THREAD", file: contentWorkerFile(o.env) });
+}
+
+function workThread<C>(o: Opts & { tag: string; name: string; off: string; file: string }): WorkThread<C> | null {
+  const env = o.env ?? process.env, log = o.log ?? console.log, { file, tag } = o;
+  if (env[o.off] === "off" || !existsSync(file)) {
+    log(`[${tag}] the numbers are worked out on the main thread (${env[o.off] === "off" ? `${o.off}=off` : `no ${file}`})`);
     return null;
   }
   const idleMs = o.idle_ms ?? 3 * 60_000, patienceMs = o.patience_ms ?? 5 * 60_000;
@@ -55,8 +71,8 @@ export function adminThread(o: { env?: Env; log?: (l: string) => void; idle_ms?:
       if (p) { if (m.ok) p.done(m.body ?? ""); else p.fail(new Error(m.error ?? "the numbers could not be worked out")); }
       rest();
     });
-    me.once("error", (e) => { if (w === me) { log(`[admin] thread: ${String(e?.message ?? e).slice(0, 200)}`); drop(String(e?.message ?? e)); } });
-    me.once("exit", (code) => { if (w === me) drop(`the Admin thread stopped (exit ${code})`); });
+    me.once("error", (e) => { if (w === me) { log(`[${tag}] thread: ${String(e?.message ?? e).slice(0, 200)}`); drop(String(e?.message ?? e)); } });
+    me.once("exit", (code) => { if (w === me) drop(`the ${o.name} thread stopped (exit ${code})`); });
     return me;
   };
   return {
@@ -66,11 +82,12 @@ export function adminThread(o: { env?: Env; log?: (l: string) => void; idle_ms?:
       w.ref();
       const id = ++seq;
       // a thread that never answers is let go, and the next ask starts a new one
-      const timer = setTimeout(() => { if (waiting.has(id)) { log(`[admin] thread: no answer in ${Math.round(patienceMs / 1000)} s, let go`); drop("the numbers took too long"); } }, patienceMs);
+      const timer = setTimeout(() => { if (waiting.has(id)) { log(`[${tag}] thread: no answer in ${Math.round(patienceMs / 1000)} s, let go`); drop("the numbers took too long"); } }, patienceMs);
       timer.unref();
       waiting.set(id, { done, fail, timer });
       w.postMessage({ id, call: c });
     }),
+    tell: (c) => { w?.postMessage({ id: 0, call: c }); },
     stop: () => drop("stopped"),
   };
 }

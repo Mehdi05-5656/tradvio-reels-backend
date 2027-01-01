@@ -17,6 +17,7 @@
 //  - Price: reading the video (by its length) plus a price per clip, reserved for the clips asked for. A run is charged
 //    for the clips it makes; what it does not make goes back. About 2-2.5x OpusClip per video (CLIP_RATES), with
 //    safety nets so a vendor price change can never sell a run at a loss.
+import { CLIP_MARK, clipMarkOpen, clipRunCredits, markAss } from "./clip-mark.js";
 import { claudeBody } from "./claude-body.js";
 import { withCostRun } from "./studio-costs.js";
 import { cutLines, qualityOf } from "./studio-quality.js";
@@ -89,6 +90,8 @@ async function hasPicture(file: string, deps: ClipsDeps): Promise<boolean | null
   try { return (deps.lines ? await deps.lines(file) : (await probeLocal(file)).h) > 0; } catch { return null; }
 }
 /** Waits before each retry of a stretch (each on a fresh proxy session). STUDIO_CLIPS_STRETCH_RETRY_MS="3000,8000,20000,45000". */
+/** What the person reads when their video disappears from YouTube while we work on it. */
+export const VIDEO_GONE = "The channel made this video private or took it down while we were making your clips";
 /** The pause before the one more try a failed stretch gets when a second one fails (lean rescue, Nov 29 2026). */
 export const stretchRescueMs = (env: Record<string, string | undefined>) => { const n = Number(env.STUDIO_CLIPS_STRETCH_RESCUE_MS); return Number.isFinite(n) && n >= 0 ? Math.min(n, 120_000) : 30_000; };
 export const stretchRetryMs = (env: Record<string, string | undefined>) => { const v = String(env.STUDIO_CLIPS_STRETCH_RETRY_MS ?? "").split(",").filter((s) => s.trim() !== "").map(Number).filter((x) => Number.isFinite(x) && x >= 0); return v.length ? v.slice(0, 6) : [3000, 8000, 20000, 45000]; };
@@ -1087,6 +1090,7 @@ export function buildClipFilter(p: { w: number; h: number; format: ClipFormat; s
 export type CutCtx = { sb: SupabaseClient; deps: ClipsDeps; u: string; dir: string; src: SourceInput; format: ClipFormat; collectionId: string; sourceTitle: string | null; jobId: string; length?: ClipLength;
   /** captions burned in, in this style (the Clips page's "Captions" switch) */ captions?: any | null;
   /** an ffmpeg filter appended after the captions (Live Clips burns the streamer's name in: studio-live-clips.ts attributionFilter) */ overlay?: string | null;
+  /** the Clone8 watermark, for 20 % fewer credits (clip-mark.ts) */ mark?: boolean;
   /** the whole filter graph ([0:v] to [v]) in place of the usual crop or fit (Live Clips' stacked facecam-over-game framing); it may name its own frame size, which the captions are laid out for */ layout?: ((info: { w: number; h: number; fps: number | null }) => string | { graph: string; w: number; h: number } | null) | null;
   /** only these stretches of the clip are kept (seconds from the clip's start, ascending): pauses cut out before the layout, the words re-timed (Live Clips' format step) */ trim?: Array<[number, number]> | null;
   /** 1080x1920 out instead of 720x1280 (Live Clips: the platforms' native size; a portrait IRL source keeps every line) */ tall?: boolean;
@@ -1276,8 +1280,11 @@ export async function cutClip(ctx: CutCtx, m: Moment): Promise<CutResult> {
     const cv = await import("./studio-caption-video.js");
     if (ctx.captions.keywords) keys = await cv.markKeywords(ctx.deps, rel, u).catch(() => []);
     const fr = frame;
-    const assPath = join(dir, `c${m.rank}.ass`);
     ass = cv.captionAss(rel.map((w, i) => ({ ...w, key: keys.includes(i) })), ctx.captions, fr, ctx.deps.env ?? process.env);
+  }
+  if (ctx.mark) ass = markAss(frame, outDur, ass);
+  if (ass) {
+    const cv = await import("./studio-caption-video.js"), assPath = join(dir, `c${m.rank}.ass`);
     if (!far) await writeFile(assPath, ass);
     graph = graph.replace(/\[v\]$/, `,${far ? `ass=${ASS_TOKEN}:fontsdir=${FONTS_TOKEN}` : cv.assFilter(assPath, ctx.deps.env ?? process.env)}[v]`);
   }
@@ -1337,7 +1344,7 @@ const youtubeUrl = (v: unknown): string | null => {
 };
 const LENGTH_WORDS: Record<ClipLength, string> = { short: "short", standard: "30-second", long: "long", minute: "one-minute" };
 /** Prices a run before it starts: reading the video, plus each clip asked for. The run is charged for the clips it makes. */
-export async function quoteClips(deps: ClipsDeps, plans: PlanLike[], asset: { id: string; kind: string; name?: string | null; bytes?: number | null; probe?: any } | null, options: any): Promise<ClipsQuote> {
+export async function quoteClips(deps: ClipsDeps & { /** a Studio admin */ admin?: boolean }, plans: PlanLike[], asset: { id: string; kind: string; name?: string | null; bytes?: number | null; probe?: any } | null, options: any): Promise<ClipsQuote> {
   let env = leanEnv(deps.env ?? process.env, deps.userId);
   const o = options && typeof options === "object" ? options : {};
   const length = lengthOf(o.length), format = formatOf(o.format);
@@ -1389,7 +1396,9 @@ export async function quoteClips(deps: ClipsDeps, plans: PlanLike[], asset: { id
   // captions burned into every clip: the words are already heard, so a small add-on per clip
   const captions = o.captions && typeof o.captions === "object" ? o.captions : null;
   if (captions) price.per_clip += captionsPerClip(env);
-  const credits = youtube_direct ? clipsCharge(price, count) : price.lite;
+  // the Clone8 watermark for 20 % off the run (clip-mark.ts); not when only the moments are chosen: no clip is cut then
+  const offer = youtube_direct && clipMarkOpen(env, deps.admin), marked = offer && o.watermark === true;
+  const full = youtube_direct ? clipsCharge(price, count) : price.lite, credits = clipRunCredits(full, marked);
   const what = LENGTH_WORDS[length];
   const warning = Number.isFinite(asked) && asked > cap
     ? `A ${minutes}-minute video fits at most ${cap} ${what} clips, so we'll aim for ${cap}. You're only charged for the clips we make.`
@@ -1402,7 +1411,7 @@ export async function quoteClips(deps: ClipsDeps, plans: PlanLike[], asset: { id
   if (longRun && language !== "original") throw new ClipsError("clip_language_long", "A dubbed voice track can be used for videos up to 3 hours; over that, clips keep the video's own voice");
   // lean (the sound, then each clip's stretch) runs about twice as fast as the whole download: the estimate needs to know
   const lean = platform === "youtube" && youtube_direct && leanOn(env);
-  return { tool: "clips", credits, options: { platform, url, format, length, count, likely, cap, max_clips: count, seconds: Math.round(seconds), minutes, source, youtube_direct, quality: platform === "youtube" ? qualityOf(o.quality) : "720", ...(lean ? { lean: true } : {}), ...(longRun ? { long: true } : {}), price, warning, language, captions: captions ? (await import("./studio-caption-video.js")).cleanSettings(captions) : null },
+  return { tool: "clips", credits, options: { platform, url, format, length, count, likely, cap, max_clips: count, seconds: Math.round(seconds), minutes, source, youtube_direct, quality: platform === "youtube" ? qualityOf(o.quality) : "720", ...(lean ? { lean: true } : {}), ...(longRun ? { long: true } : {}), ...(offer ? { mark_offer: { ...CLIP_MARK, full } } : {}), ...(marked ? { watermark: true } : {}), price, warning, language, captions: captions ? (await import("./studio-caption-video.js")).cleanSettings(captions) : null },
     summary: `${minutes} min · up to ${count} ${count === 1 ? "clip" : "clips"}` };
 }
 /** The re-run that cuts moments already chosen, from an uploaded copy of the same video: each clip, no reading. */
@@ -1900,7 +1909,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     await renew(sb, job, { collection_id: collectionId, stage: "cutting", done: made.length, total: p.moments.length, message: `Cutting clip ${Math.min(made.length + 1, p.moments.length)} of ${p.moments.length}`, made, clip_s_total: sLeft, clip_s_left: sLeft, stage_at: new Date().toISOString() }); // a fresh clock for this attempt's cutting
     // C. Cut: each clip through the server's cutter (cutGate), which several runs share clip by clip, first come first
     //    served. Two renders at once on one CPU are no faster, and ran it out of memory (Oct 31 2026).
-    const ctx: CutCtx = { sb, deps, u, dir, src, format, collectionId, sourceTitle: p.title, jobId: job.id, length, ...(hd ? { tall: true } : {}), captions: o.captions ? (await import("./studio-caption-video.js")).cleanSettings(o.captions) : null };
+    const ctx: CutCtx = { sb, deps, u, dir, src, format, collectionId, sourceTitle: p.title, jobId: job.id, length, ...(hd ? { tall: true } : {}), ...(o.watermark === true ? { mark: true } : {}), captions: o.captions ? (await import("./studio-caption-video.js")).cleanSettings(o.captions) : null };
     let full: ClipsError | null = null;
     const cutOne = async (m: Moment, from: SourceInput) => {
       for (let attempt = 0; ; attempt++) {
@@ -1951,11 +1960,19 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     //  runs: framing timed out on two clips. HD and sharp stretches keep today's track.)
     const av1 = !leanOff && !sharp && clipsAv1On(env, u) && await (deps.dav1d ?? dav1dReady)().catch(() => false);
     const stretches = new Map<number, Promise<{ file: string; t0: number } | null>>();
+    // The video went private or was taken down while the run was going (Dec 27 2026, run 461848c9: the sound came at 2:37,
+    // YouTube answered "Private video" from 2:40, and the person was told at 2:56, after every spare, a ten-minute wait
+    // for room for the whole video and a second attempt). Said twice, the second time on a fresh session, it is true for
+    // the whole run: what is already fetched is still cut, nothing more is asked for, and the run is not started again.
+    let gone = false;
+    const isGone = (e: any) => e instanceof LinkError && e.gone;
     const stretchOf = (m: Moment) => {
       let pr = stretches.get(m.rank);
       if (!pr) {
         pr = (async () => {
+          if (gone) return null;
           const began = Date.now();
+          let saidGone = 0;
           // (YouTube refuses a request now and then and lets the same one through seconds later: through the real proxy
           // on Nov 15 2026, 4 of ~30 calls were refused once and every retry went through; two more tries, 3 s and 8 s apart)
           const once = (fresh = false) => (deps.stretch ?? ((x, a, b, t, so) => youtubeStretch(x, a, b, t, { env, fetch: deps.fetch, ...so, probe: (f) => probeStretch(f).catch(() => null) })))(
@@ -1965,7 +1982,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
             //  failed; Nov 23 2026 run ff37f63e: the proxy was refusing for a few minutes, four stretches got through on a
             //  fresh session and one ran out of its three tries in 11 s, sending the run to a 194 MB whole download.
             //  Now two more tries, 20 s and 45 s later, before a stretch counts as failed)
-            const again = (ms: number) => async (e: any) => { if (e?.code === "link_stopped" || job.signal?.aborted) throw e; await new Promise((ok) => setTimeout(ok, ms)); return once(true); };
+            const again = (ms: number) => async (e: any) => { if (e?.code === "link_stopped" || job.signal?.aborted) throw e; if (isGone(e) && (gone || ++saidGone >= 2)) { gone = true; throw e; } await new Promise((ok) => setTimeout(ok, ms)); return once(true); };
             let tries = once();
             for (const ms of stretchRetryMs(env)) tries = tries.catch(again(ms));
             const r = await tries;
@@ -1974,7 +1991,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
           } catch (e: any) {
             if (e?.code === "link_stopped" || job.signal?.aborted) throw e;
             log(`[clips] lean stretch ${m.rank} of ${job.id} failed every try: ${String(e?.message ?? e).slice(0, 200)}`);
-            noteProblem("stretch_failed", String(e?.message ?? e), { rank: m.rank });
+            if (!gone) noteProblem("stretch_failed", String(e?.message ?? e), { rank: m.rank });
             return null;
           }
         })();
@@ -2021,6 +2038,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
         const st = await stretchOf(m);
         leanStat.wait_s += (Date.now() - began) / 1000;
         if (st) return withSound(m, st);
+        if (gone) throw new ClipsError("clip_video_gone", VIDEO_GONE, 410);
         stretchFails++;
         if (!leanOff && stretchFails < 2 && p.moments.length > 1) throw new ClipsError("clip_stretch_failed", "this clip's part of the video could not be fetched", 502, true);
         // The lean rescue (Nov 29 2026): a second failed stretch is not proof the proxy is down. Run 81b563c4 (Nov 28, 29 min
@@ -2035,6 +2053,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
           log(`[clips] lean rescue for ${job.id}: ${failed.length} failed stretch(es) tried once more in ${Math.round(stretchRescueMs(env) / 1000)} s`);
           await new Promise((ok) => setTimeout(ok, stretchRescueMs(env)));
           const back = await Promise.all(failed.map((x) => rescue(x)));
+          if (gone && !back[0]) throw new ClipsError("clip_video_gone", VIDEO_GONE, 410);
           if (back.some(Boolean)) {
             stretchFails = back.filter((x) => !x).length;
             // the clips set aside whose stretch came through go back in line; one that failed again stays set aside (a spare
@@ -2054,7 +2073,11 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
         leanOff = true; leanStat.fallback = true;
         queue.push(...setAside.splice(0)); // the clips set aside come from the whole video too
       }
-      if (!ytFile) { whole ??= fetchYouTube(p.seconds); await whole; }
+      if (!ytFile) {
+        if (gone) throw new ClipsError("clip_video_gone", VIDEO_GONE, 410);
+        whole ??= fetchYouTube(p.seconds);
+        try { await whole; } catch (e: any) { if (!isGone(e)) throw e; gone = true; throw new ClipsError("clip_video_gone", VIDEO_GONE, 410); }
+      }
       return { video: ytFile!, audio: null, proxy: null, width: 0, height: 0, fps: null };
     };
     if (!leanOff) for (const m of queue.slice(0, LEAN.ahead + 1)) void stretchOf(m);
@@ -2062,7 +2085,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     const replaced: Array<[number, number]> = [];
     const refetched = new Set<number>();
     // a clip that cannot be made: the next spare takes its place (its stretch fetched like any other)
-    const replace = (m: Moment) => { const s = spares.shift(); if (!s) return; replaced.push([m.rank, s.rank]); noteProblem("clip_replaced", `clip ${m.rank} replaced by spare ${s.rank}`, { rank: m.rank, spare: s.rank }); queue.push(s); if (!leanOff) void stretchOf(s); log(`[clips] clip ${m.rank} of ${job.id} replaced by spare ${s.rank} (${Math.round(s.start)} s, score ${s.score})`); };
+    const replace = (m: Moment) => { if (gone) return; const s = spares.shift(); if (!s) return; replaced.push([m.rank, s.rank]); noteProblem("clip_replaced", `clip ${m.rank} replaced by spare ${s.rank}`, { rank: m.rank, spare: s.rank }); queue.push(s); if (!leanOff) void stretchOf(s); log(`[clips] clip ${m.rank} of ${job.id} replaced by spare ${s.rank} (${Math.round(s.start)} s, score ${s.score})`); };
     const madeNow: number[] = [];
     const clipTimes: Array<[number, number]> = [];
     let stopped = false;
@@ -2123,11 +2146,13 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     await crew();
     // a single failed stretch: its clip is not made (the whole video for one clip would cost more than the run earns);
     // a spare takes its place, and a second failed stretch sends the rest to the whole video as before
-    while (setAside.length && spares.length && !full && made.length < target) {
+    while (setAside.length && spares.length && !full && !gone && made.length < target) {
       for (const m of setAside.splice(0)) { skipped.push(m.rank); sLeft = Math.max(0, sLeft - Math.round(m.end - m.start)); log(`[clips] clip ${m.rank} of ${job.id} skipped: its stretch failed every try`); replace(m); }
       await crew();
     }
     for (const m of setAside.splice(0)) { skipped.push(m.rank); sLeft = Math.max(0, sLeft - Math.round(m.end - m.start)); log(`[clips] clip ${m.rank} of ${job.id} skipped: its stretch failed every try`); }
+    if (gone) noteProblem("video_gone", `the video went private or was taken down; ${made.length} of ${p.moments.length} clips made`);
+    if (!made.length && gone && !full) throw new ClipsError("link_no_media", VIDEO_GONE, 410);
     if (!made.length) throw new ClipsError(full ? (full as ClipsError).code : "clips_cut_failed", full ? (full as ClipsError).message : "None of the clips could be cut.", full ? 409 : 502, !full);
     // D. Settle on what was made: reading once (at the video's real size), and each clip made. What was reserved for
     //    clips not made, or for a bigger video than this one, goes back.
@@ -2136,10 +2161,11 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     // (the stretches are priced in each clip, so the reading settles on the sound, plus the whole video if a fallback
     //  fetched it: never more than was reserved, so a fallback costs us, not the person)
     const settled = youtube && (ytFile || lean) && plans.length ? { ...price, analysis: settledAnalysis(plans, price, { seconds: p.seconds, length, env, videoBytes: lean ? leanStat.sound_bytes + wholeBytes : wholeBytes }) } : price;
-    const charged = Math.min(job.credits_reserved, clipsCharge(settled, made.length, { analysis: !o.plan_from }));
+    const charged = Math.min(job.credits_reserved, clipRunCredits(clipsCharge(settled, made.length, { analysis: !o.plan_from }), o.watermark));
     const asked = Number(o.count ?? o.max_clips) || p.moments.length;
     const word = (n: number) => `${n} ${n === 1 ? "clip" : "clips"}`;
     const note = full ? `${made.length} of ${p.moments.length} clips made: ${(full as ClipsError).message}. You were charged for the ${word(made.length)} made; the rest went back.`
+      : gone && made.length < target ? `${word(made.length)} made before the channel took the video down or made it private. You were charged for the ${word(made.length)} made; the rest went back.`
       : made.length < target && skipped.length ? `${word(made.length)} made; ${target - made.length} could not be cut. You were charged for the ${word(made.length)} made; the rest went back.`
       : made.length < asked && !o.plan_from ? `This video had ${word(made.length)} strong enough to post, of the ${asked} you asked for. You were charged for ${word(made.length)}; the rest went back.`
       : null;
@@ -2197,7 +2223,7 @@ export async function runClipsJob(sb: SupabaseClient, deps: ClipsDeps, job: Job)
     if (last) await setCollection({ status: made.length ? "ready" : "failed", note: made.length ? `${made.length} clips made before it stopped: ${said.slice(0, 160)}. You were charged for those; the rest went back.` : `${said.slice(0, 240)}.` });
     // Some clips already in the library on a final failure: charge for those, refund the rest; otherwise fail (refund all).
     if (last && made.length) {
-      const charged = Math.min(job.credits_reserved, clipsCharge(priceOf(o, plans, env, plan?.seconds ?? Number(o.seconds) ?? 0), made.length, { analysis: !o.plan_from }));
+      const charged = Math.min(job.credits_reserved, clipRunCredits(clipsCharge(priceOf(o, plans, env, plan?.seconds ?? Number(o.seconds) ?? 0), made.length, { analysis: !o.plan_from }), o.watermark));
       await renew(sb, job, { stage: "done", outcome: "partial", made_count: made.length, charged }).catch(() => undefined);
       const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: [], p_credits_charged: charged });
       if (done.error) log(`[clips] could not settle ${job.id}: ${done.error.message}`);

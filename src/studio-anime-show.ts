@@ -35,6 +35,7 @@ import { FAN_CHARACTER_USD, FAN_STORY_RULE, animeFanOn, canonCard, inspiredVersi
 import { animeScope } from "./studio-anime-scope.js";
 import { peopleOpen, WATERMARK_OFF } from "./studio-anime-people.js";
 import { dismissPhoto, photoLooks, photoNotes, photoPrices, PHOTO_LIMITS, readPhoto, waitingPhotos } from "./studio-anime-photo.js";
+import { registerRoom, roomFor } from "./studio-show-routes.js";
 import { addOwnVoice, dropOwnVoice, forgetClip, OWN_VOICE_ASKS, OWN_VOICE_LIMITS, ownVoiceOf } from "./studio-anime-own-voice.js";
 /** A SEKAI character: its sheet and its lobby pose (owner, Dec 19 2026: "8 credits, pose included"). */
 export const ANIME_CHARACTER_USD = CHARACTER_USD + POSE_USD + CUTOUT_USD;
@@ -54,7 +55,8 @@ export type AnimeProposed = { name: string; /** the look, in words a picture mod
   /** whose voice it is, so a designed voice is right (live re-test Dec 16 2026: Iro was given a man's voice) */ voice_of?: "woman" | "man" | "neither" };
 /** What Anime keeps in the show bible beside Cartoon's fields. */
 export type AnimeSeries = { genre: AnimeGenre["id"]; idea: string; arc: string[]; places: AnimePlace[]; proposed: AnimeProposed[]; written_at?: string;
-  /** the look the show is made in (studio-anime-styles.ts; Dec 19 2026): kept through every rewrite of the series */ style?: ShowStyle };
+  /** the look the show is made in (studio-anime-styles.ts; Dec 19 2026): kept through every rewrite of the series */ style?: ShowStyle;
+  /** made from its maker's own files (Dec 30 2026; studio-show-prepare.ts) */ from?: "files"; /** its episodes as the files have them */ plan?: import("./studio-show-prepare.js").PlanEpisode[]; /** the person named it themself */ named?: boolean; framed?: string };
 export type AnimeBible = ShowBible & { anime?: AnimeSeries };
 export const seriesOf = (show: Pick<Show, "bible">): AnimeSeries | null => ((show.bible as AnimeBible | null | undefined)?.anime ?? null);
 
@@ -162,9 +164,9 @@ export async function quoteAnimeCast(sb: SupabaseClient, u: string, raw: any, pl
   if (fan && raw?.fan_ok !== true) throw new ShortsError("fan_notice", fan, 409);
   // (a film-only one costs the same famous or not: no lobby pose, a better picture instead; studio-anime-copy.ts)
   const usd = fan && !o.filmOnly ? FAN_CHARACTER_USD : ANIME_CHARACTER_USD, floor = creditValueFloor(plans), credits = creditsForCost(usd, floor);
-  const st = (show.bible as AnimeBible | null)?.anime?.style;
+  const st = (show.bible as AnimeBible | null)?.anime?.style, looks = o.filmOnly || fan ? null : await (await import("./studio-show-use.js")).showLooks(sb, env, u, show.id);
   return { tool: "instrument" as const, credits,
-    options: { endpoint: CAST_ENDPOINT, cartoon_cast: { studio: "anime", show_id: show.id, look: "anime", name, describe, ...styleForCast(show), pose_n: show.cast.length, ...(st ? { style_frame: st.frame } : {}), ...(fan ? { fan } : {}) }, look_title: `${name} · ${show.name}`, usd, cost_usd: usd, priced_by: "table" as const, units: 1, output: "image" as const, params: {}, inputs: {} },
+    options: { endpoint: CAST_ENDPOINT, cartoon_cast: { studio: "anime", show_id: show.id, look: "anime", name, describe, ...styleForCast(show), pose_n: show.cast.length, ...(st ? { style_frame: st.frame } : {}), ...(looks ? { own_look: looks, /** (which of these rules this drawing needs is asked in the job) */ own_look_sort: true } : {}), ...(fan ? { fan } : {}) }, look_title: `${name} · ${show.name}`, usd, cost_usd: usd, priced_by: "table" as const, units: 1, output: "image" as const, params: {}, inputs: {} },
     summary: `${name}, drawn for ${show.name} · about a minute · not charged if it cannot be drawn`, floor };
 }
 
@@ -226,7 +228,7 @@ export function animeConfig(plan: PlanId | null, floor: number) {
 }
 /** The person's own things, for whoever is asking: null when a thing is not open to them. */
 export function peopleConfig(floor: number, env: Env = process.env) {
-  return { photo: peopleOpen("photo", env) ? { looks: photoLooks(), looks_max: PHOTO_LIMITS.looks_max, credits: photoPrices(floor) } : null,
+  return { photo: peopleOpen("photo", env) ? { looks: photoLooks(), looks_max: PHOTO_LIMITS.looks_max, credits: photoPrices(floor, env) } : null,
     own_voice: peopleOpen("own_voice", env) ? { asks: OWN_VOICE_ASKS, send_s: OWN_VOICE_LIMITS.send_s, good_min_s: OWN_VOICE_LIMITS.good_min_s, good_max_s: OWN_VOICE_LIMITS.good_max_s } : null,
     watermark: peopleOpen("watermark", env) ? { off: WATERMARK_OFF, every_s: 10 } : null };
 }
@@ -236,7 +238,7 @@ async function viewAnime(sb: SupabaseClient, show: Show) {
   const s = seriesOf(show);
   return { ...v, photo_picks, bible: show.bible ? { logline: show.bible.logline, world: show.bible.world, rules: show.bible.rules, tone: show.bible.tone } : null,
     style: s?.style ? { id: s.style.id, jp: s.style.jp, name: s.style.name, ...(s.style.id === "own" ? { learned: s.style.frame.replace(/^a frame in exactly this look: /, ""), refs: (s.style.refs ?? []).length } : {}) } : null,
-    series: s ? { genre: s.genre, idea: s.idea, arc: s.arc, places: s.places.map(({ set, ...p }: any) => ({ ...p, built: !!set })), proposed: s.proposed.map(({ part: _p, ...p }) => ({ ...p, drawn: show.cast.some((c) => c.name.toLowerCase() === p.name.toLowerCase()) })) } : null,
+    series: s ? { ...(s.from ? { from: s.from } : {}), ...(s.plan?.length ? { plan: s.plan } : {}), genre: s.genre, idea: s.idea, arc: s.arc, places: s.places.map(({ set, ...p }: any) => ({ ...p, built: !!set })), proposed: s.proposed.map(({ part: _p, ...p }) => ({ ...p, drawn: show.cast.some((c) => c.name.toLowerCase() === p.name.toLowerCase()) })) } : null,
     films };
 }
 
@@ -270,7 +272,8 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
     res.status(500).json({ error: "internal_error", detail: "It stopped on our side, and we have been told. Nothing was charged. Try again in a few minutes." });
   };
   const d = (): ShortsDeps => ({ ...deps, env, log });
-  const voiceDeps = (show: Show) => ({ ...d(), voiceWriter: animeVoiceWriter(animeGenre(seriesOf(show)?.genre) ?? ANIME_GENRES[0]) });
+  // (true of every anime film: Kling or the dub gives a character without a made voice one when it speaks)
+  const voiceDeps = (show: Show) => ({ ...d(), whenFull: "Your film doesn't need it: characters still get a voice when they speak.", voiceWriter: animeVoiceWriter(animeGenre(seriesOf(show)?.genre) ?? ANIME_GENRES[0]) });
   // (the person's shows; their hidden one-off show is left out and does not count toward the limit)
   const live = async (sb: SupabaseClient, u: string) => {
     const r = await sb.from("studio_shows").select("id,user_id,name,look,cast,created_at,updated_at,bible,studio").eq("user_id", u).eq("state", "live").eq("studio", "anime").order("updated_at", { ascending: false }).limit(CARTOON_LIMITS.shows_max + 2);
@@ -312,6 +315,8 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
       const sb = sbFn(), read = await T.readToonClip(sb, d(), u, req.body ?? {}); res.json({ ...(await T.toonForPage(sb, read)), prices: T.toonPrices(read, await floor()) });
     } catch (e) { fail(res, e, "toonshift read"); }
   });
+  // advanced mode: the show's production room, its files, chat, places and the film editor (studio-show-routes.ts; Dec 29 2026)
+  registerRoom(app, sbFn, { env, log, gate, fail, d, floor });
   app.get("/api/studio/anime", async (req: any, res: any) => {
     const u = await gate(req, res); if (!u) return;
     try {
@@ -319,7 +324,7 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
       // the one-off films (SEKAI v3): made the first time the page is opened; a failure here never hides the shows
       const oneoff = await ensureOneoff(sb, u).then((s) => viewAnime(sb, s), (e: any) => { log(`[anime] one-off not read ${JSON.stringify({ error: String(e?.message ?? e).slice(0, 200) })}`); return null; });
       const fl = await floor();
-      res.json({ ...animeConfig(await planOf(sb, u), fl), people: peopleConfig(fl, env), toonshift: await toonOpen(req), open: animeOpen(env), style_refs: animeStyleRefs(env) ? { max: STYLE_REFS_MAX } : null, shows: await Promise.all(shows.map((s) => viewAnime(sb, fillParts(s)))), oneoff });
+      res.json({ ...animeConfig(await planOf(sb, u), fl), people: peopleConfig(fl, env), toonshift: await toonOpen(req), room: await roomFor(req, sb, env), open: animeOpen(env), style_refs: animeStyleRefs(env) ? { max: STYLE_REFS_MAX } : null, shows: await Promise.all(shows.map((s) => viewAnime(sb, fillParts(s)))), oneoff });
     } catch (e) { fail(res, e, "list"); }
   });
 
@@ -352,6 +357,8 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
   app.post("/api/studio/anime/shows", async (req: any, res: any) => {
     const u = await gate(req, res); if (!u) return;
     try {
+      // (from their own files, Dec 30 2026: the show is there at once, and its files say what it is)
+      if (req.body?.start === "files") { const sb = sbFn(); if (!(await roomFor(req, sb, env))) return res.status(503).json({ error: "tool_not_open", detail: "Advanced mode opens soon" }); return res.status(201).json({ show: await viewAnime(sb, await (await import("./studio-show-new.js")).showFromFiles(sb, u, req.body)) }); }
       const sb = sbFn(), idea = words(req.body?.idea, ANIME_LIMITS.idea_max);
       // the look first (Dec 19 2026): a preset, or the person's own pictures learned now; the genre is the look's
       // unless the person chose one
@@ -395,6 +402,8 @@ export function registerAnime(app: Express, sbFn: () => SupabaseClient, deps: Sh
     try {
       const sb = sbFn(), show = notOneoff(await readShow(sb, u, req.params.id, "anime")), name = showName(req.body?.name);
       const refused = screenAnimeText(name); if (refused) throw new ShortsError("anime_refused", refused, 422);
+      // (a show from files is named by its files until the person names it)
+      if (seriesOf(show)?.from) return res.json({ show: await viewAnime(sb, await (await import("./studio-show-prepare.js")).changeShow(sb, u, show.id, (s) => ({ name, bible: { ...s.bible, anime: { ...(s.bible as any).anime, named: true } } }))) });
       const up = await sb.from("studio_shows").update({ name, updated_at: new Date().toISOString() }).eq("id", show.id).eq("user_id", u); if (up.error) throw up.error;
       res.json({ show: await viewAnime(sb, { ...show, name }) });
     } catch (e) { fail(res, e, "rename"); }

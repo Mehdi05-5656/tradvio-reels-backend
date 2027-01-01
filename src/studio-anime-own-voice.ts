@@ -15,7 +15,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { readShow, writeCast, type CastMember, type Show } from "./studio-cartoon.js";
+import { hourFull, inTheHour, readShow, writeCast, type CastMember, type Show } from "./studio-cartoon.js";
 import { ShortsError, type ShortsDeps } from "./studio-shorts.js";
 import { falPoll, falSubmit } from "./studio-fal.js";
 import { recordCost } from "./studio-costs.js";
@@ -119,8 +119,8 @@ export async function addOwnVoice(sb: SupabaseClient, d: VoiceCopyDeps, u: strin
   if (!raw.permission) throw new ShortsError("own_voice_permission", "Tick that this is your voice, or that you have permission to use it.", 400);
   if (!raw.audio?.length) throw new ShortsError("own_voice_empty", "No sound arrived. Pick the clip again.", 400);
   if (raw.audio.length > OWN_VOICE_LIMITS.bytes_max) throw new ShortsError("own_voice_big", "That clip is too big. Use one under a minute.", 400);
-  const recent = (asked.get(u) ?? []).filter((t) => now - t < 3600_000);
-  if (recent.length >= OWN_VOICE_LIMITS.per_hour) throw new ShortsError("voices_many", "That is a lot of voices for one hour. Keep this one, or try again later.", 429);
+  const recent = inTheHour(asked.get(u), now);
+  if (recent.length >= OWN_VOICE_LIMITS.per_hour) throw new ShortsError("voices_many", hourFull(recent, OWN_VOICE_LIMITS.per_hour, now, "add another"), 429);
   asked.set(u, [...recent, now]);
   let pcm: Float32Array; try { pcm = await (d.decode ?? decode)(raw.audio); } catch { throw new ShortsError("own_voice_unreadable", "That file has no sound we can read. Use an MP3, M4A, WAV or a video with talking.", 422); }
   const h = measureVoice(pcm);

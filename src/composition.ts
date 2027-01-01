@@ -13,7 +13,7 @@ export type TrackKind = 'video' | 'overlay' | 'text' | 'captions' | 'audio';
 export type Keyframe = { t: number; x: number; y: number; scale: number; rotate: number };
 export type Ease = 'linear' | 'in' | 'out' | 'inout';
 
-export type GenOp = 'brush' | 'swap' | 'location' | 'relight' | 'camera' | 'angle' | 'restyle' | 'extend' | 'remove';
+export type GenOp = 'brush' | 'swap' | 'location' | 'relight' | 'camera' | 'angle' | 'restyle' | 'extend' | 'remove' | 'refilm' /* an anime film's shots filmed again: studio-show-film.ts; never offered in Editing Studios */;
 export type GenVersion = {
   id: string; op: GenOp; params: Record<string, unknown>; range: { in: number; out: number };
   quality: 'try' | 'final'; job_id: string | null; key: string | null;
@@ -49,7 +49,7 @@ export type Track =
   | { id: string; kind: 'captions'; source: 'main' | 'all'; on: boolean; style: Record<string, any> | null; keys: number[]; fixes: Array<{ i: number; text: string }>; censor: boolean; items: [] }
   | { id: string; kind: 'audio'; items: AudioItem[] };
 
-export type Media = { key: string | null; bucket?: string; seconds: number; width: number; height: number; fps: number | null; has_audio: boolean; words_key?: string | null; scenes?: number[] };
+export type Media = { key: string | null; bucket?: string; seconds: number; width: number; height: number; fps: number | null; has_audio: boolean; words_key?: string | null; scenes?: number[]; /** a take that is heard as well as seen (an anime film's shots filmed again); every other take plays the recording's sound */ own_sound?: true };
 
 export type CompositionDoc = {
   v: 2; kind: 'composition'; engine: string;
@@ -531,8 +531,10 @@ export function resolveTakes(doc: CompositionDoc): CompositionDoc {
       const m = v ? doc.media[takeMedia(v.id)] : null;
       if (!v || !m) return it;
       changed = true;
-      const len = Math.min(it.out - it.in, m.seconds || it.out - it.in);
-      return { ...it, media: takeMedia(v.id), in: 0, out: len, clip: it.clip ? clipFrom(it.clip, it.in, 0) : undefined };
+      // (a refilmed cut stays the cut it was: trimmed or split later, its new take is cut at the same moment)
+      const skip = v.op === 'refilm' && v.range ? Math.min(Math.max(0, it.in - v.range.in), Math.max(0, (m.seconds || Infinity) - MIN_ITEM)) : 0;
+      const len = Math.min(it.out - it.in, (m.seconds || it.out - it.in + skip) - skip);
+      return { ...it, media: takeMedia(v.id), in: skip, out: skip + len, clip: it.clip ? clipFrom(it.clip, it.in, 0) : undefined };
     });
     return { ...tr, items } as Track;
   });
@@ -595,12 +597,24 @@ export function mergeTakes(local: CompositionDoc, server: CompositionDoc): Compo
 // ---- words ------------------------------------------------------------------------------------------------------------
 
 export type Word = { text: string; start: number; end: number; speaker?: string | null; key?: boolean };
+/** The words of a piece whose shots were filmed again, in the film's own seconds: the lines its new take was filmed
+ *  with, spread over the shot that says them (the old recording's words are not said there any more). Null: no such take. */
+export function refilmWords(it: VideoItem): Word[] | null {
+  const v = it.gen?.take ? it.gen.versions.find((x) => x.id === it.gen!.take && x.state === 'done' && x.op === 'refilm') : null;
+  if (!v) return null;
+  const out: Word[] = [];
+  for (const c of ((v.params as any)?.cuts ?? []) as Array<{ from: number; to: number; line?: { text?: string; text_ja?: string } | null }>) {
+    const said = (c.line?.text_ja || c.line?.text || '').split(/\s+/).filter(Boolean), all = said.reduce((n, w) => n + w.length + 1, 0), a = c.from + 0.15, len = Math.max(0.2, c.to - 0.15 - a);
+    let at = a; for (const w of said) { const s = (len * (w.length + 1)) / all; out.push({ text: w, start: r3(at), end: r3(at + s) }); at += s; }
+  }
+  return out;
+}
 /** Words heard in each media file (its own seconds), placed on the timeline through the main track's pieces: a word
  *  cut by an edit is dropped (by its middle), a word in a faster piece is squeezed with it. */
 export function wordsOnTimeline(doc: CompositionDoc, byMedia: Record<string, Word[]>): Word[] {
   const out: Word[] = [];
   for (const it of mainTrack(doc)?.items ?? []) {
-    for (const w of byMedia[it.media] ?? []) {
+    for (const w of (it.type === 'video' ? refilmWords(it) : null) ?? byMedia[it.media] ?? []) {
       const mid = (w.start + w.end) / 2;
       if (mid < it.in || mid >= it.out) continue;
       const a = Math.max(w.start, it.in), b = Math.min(w.end, it.out);

@@ -1075,3 +1075,33 @@ test("a run the temp guard stopped ends there, no spare in its place; a video to
   assert.equal((await mk(1800, refused)).whole, 1, "half an hour fits: fetched whole, as before");
   const big = await mk(2.5 * 3600, refused); assert.equal(big.whole, 0); assert.equal(big.out, "clips_cut_failed", "tried again, never the whole video");
 });
+
+// Dec 27 2026, run 461848c9: the channel hid the video three minutes into the run; the person waited 20 minutes to hear it.
+test("a video that goes private mid-run ends the run at once: no spares, no whole video, no second attempt", async () => {
+  const { writeFile } = await import("node:fs/promises"); const { classifyYtDlpError } = await import("../src/studio-youtube.js");
+  const PRIVATE = "ERROR: [youtube] abc: Private video. If the owner of this video has granted you access, please sign in.";
+  assert.equal(classifyYtDlpError(PRIVATE).gone, true); assert.equal(classifyYtDlpError("ERROR: This video has been removed by the uploader").gone, true);
+  assert.equal(classifyYtDlpError("ERROR: Video unavailable").gone, false, "that can be this address or this country: tried again as before");
+  const go = async (stretch: any) => {
+    const sb = fakeSb(); sb.t.studio_collections.push({ id: "col1", user_id: U, status: "processing" }); let whole = 0; const calls: Record<string, number> = {}, logs: string[] = [];
+    const deps: any = { env: { ...ENV, STUDIO_CLIPS_LEAN: "on", STUDIO_CLIPS_STRETCH_RESCUE_MS: "1" }, plans: PLANS, log: (l: string) => logs.push(l), meta: META,
+      download: async (_u: string, t: string) => { whole++; await writeFile(t, "mp4"); }, sound: async (_u: string, t: string) => { await writeFile(`${t}.webm`, "opus"); return `${t}.webm`; },
+      stretch: async (_u: string, a: number, _b: number, t: string) => { const k = t.split("/").pop()!; calls[k] = (calls[k] ?? 0) + 1; await stretch(k, calls[k]); await writeFile(`${t}.webm`, "vp9"); return { file: `${t}.webm`, t0: a - 0.5 }; },
+      extractAudio: writeStub, loudness: async () => [], words: async () => ({ words: WORDS, events: [] }), choose,
+      cut: async (_c: any, m: any) => ({ asset_id: `clip${m.rank}`, bytes: 1e6, seconds: m.end - m.start }) };
+    const out = await runClipsJob(sb, deps, JOB({ platform: "youtube", url: "https://www.youtube.com/watch?v=L_Guz73e6fw", seconds: 1800 }) as any);
+    return { out, sb, whole, calls, logs };
+  };
+  const all = await go(() => { throw classifyYtDlpError(PRIVATE); });
+  assert.equal(all.out, "link_no_media"); assert.equal(all.whole, 0, "the whole video is not asked for");
+  assert.ok(Object.values(all.calls).every((n) => n <= 2), `two tries at most, not six: ${JSON.stringify(all.calls)}`);
+  const f = all.sb.calls?.find?.((c: any) => c[0] === "studio_fail")?.[1] ?? null;
+  if (f) assert.equal(f.p_retry, false, "not started again");
+  const c = all.sb.t.studio_collections[0]; assert.equal(c.status, "failed"); assert.match(c.note, /made this video private or took it down/);
+  // one stretch came before the channel hid it: that clip is made and kept
+  const some = await go((k: string) => { if (k !== "lean-1") throw classifyYtDlpError(PRIVATE); });
+  assert.equal(some.out, "done"); assert.equal(some.whole, 0); assert.match(some.sb.t.studio_collections[0].note, /1 clip made before the channel took the video down/);
+  // said once and never again (a bad session): the run goes on as if nothing had happened
+  const once = await go((_k: string, n: number) => { if (n === 1) throw classifyYtDlpError(PRIVATE); });
+  assert.equal(once.out, "done"); assert.ok(!/took the video down/.test(String(once.sb.t.studio_collections[0].note)));
+});

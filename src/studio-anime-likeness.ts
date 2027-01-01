@@ -6,7 +6,7 @@
 //   1. their photos are read twice, apart, and looked at again where the two differ, for what is measured (face, neck, shoulders, build, hair, beard, skin, clothes);
 //   2. a portrait is drawn from those WORDS ONLY (studio-anime-photo.ts): what the page shows is what the film will be
 //      told, so a drawing that looks right means a film that does;
-//   3. three readings are drawn and the person taps the one that looks most like them, before anything is
+//   3. two readings are drawn and the person taps the one that looks most like them, before anything is
 //      ordered; none of them right: they add photos or say what is wrong.
 // Rules: adults only; nobody is ever named or recognised; build is said plainly and never as a judgement.
 import { askModel, ShortsError, type ShortsDeps } from "./studio-shorts.js";
@@ -64,6 +64,42 @@ export const portraitPrompt = (words: string, look: string) => [
   `THE CHARACTER, exactly: ${words}`,
   "A plain soft grey background. Hand-drawn 2D anime, never a photo or a 3D render. One person only. No text, logo or badge anywhere."].join("\n");
 
+/** DRAWN FROM THE PHOTO (owner, Dec 28 2026: "a terrible job at making anime versions of real people"). Drawn from words
+ *  alone the painter never saw the person, and never saw the look either: in a blind line-up (the photo beside two people of the
+ *  same age, hair and clothes) that drawing was matched to the right person 46 % of the time, chance being 33 %. Two steps, both
+ *  shown the photo and two frames of the look: the first settles the face (75 %), the second changes only the hand to the show's
+ *  (67 %, and closer to the look than today's drawing). anime-rnd/likeness, 8 invented people.
+ *  Never name a skin colour here: "warm golden-brown" came out yellow, "rosy" pink. */
+export const FACE_ENDPOINT = "fal-ai/nano-banana-pro/edit", FACE_USD = 0.15;
+export const HAND_ENDPOINT = "openai/gpt-image-2.6/sunburst/edit", HAND_USD = 0.1;
+const factsOf = (d: Design) => `a ${d.who}, ${d.age}; build: ${d.build}; ${d.headwear ? `on the head: ${d.headwear}` : "nothing on the head"}; ${d.glasses ? `glasses: ${d.glasses}` : "no glasses"}; ${d.beard ? `facial hair: ${d.beard}` : "no facial hair"}`;
+/** How deep the skin is, never its colour: without it a look whose hero is tanned made fair people tan, or brown people pale. */
+export const skinDepth = (skin: string): string => (/\b(very fair|fair|pale|porcelain|light tan|light brown|light olive|light|medium brown|medium|olive|tan|deep brown|dark brown|very dark|deep|dark|brown)\b/i.exec(skin)?.[1] ?? "").toLowerCase();
+const deep = (d: Design) => { const x = skinDepth(d.skin); return x ? ` In daylight this person's skin is ${x.toUpperCase()}: draw it ${/fair|pale|porcelain|^light$/.test(x) ? "light, clearly lighter than a tanned person's" : /deep|dark/.test(x) ? "truly dark" : /^(medium )?brown$/.test(x) ? "a deep, rich brown, clearly darker than a tanned person's" : `${x}, neither lighter nor darker`}.` : ""; };
+const lookLine = (sheet: string) => sheet.replace(/^Character sheet in/i, "The look:").replace(/ with cross-hatched shadows/, "").replace(/[.]+$/, "");
+export type FaceAsk = { /** how many frames of the look follow */ frames: number; /** how many more photos of the person come last */ more?: number; /** which of several people in the photo */ who?: string; /** what the person said is wrong */ note?: string; /** what was wrong with the last drawing */ fault?: string };
+const span = (from: number, n: number) => (n > 1 ? `images ${from}${n > 2 ? " to " : " and "}${from + n - 1}` : `image ${from}`), cap1 = (x: string) => x[0].toUpperCase() + x.slice(1);
+const extras = (o: FaceAsk, at: number) => [
+  o.who ? `The person of image 1 is: ${o.who}. Nobody else in it is drawn.` : "",
+  o.more ? `${cap1(span(at, o.more))} ${o.more > 1 ? "are more photos" : "is another photo"} of the same person: look there for what image 1 does not show of the face.` : "",
+  o.note ? `What the person says must be right, about the drawing only: "${o.note}"` : "",
+  o.fault ? `THE LAST DRAWING WAS WRONG: ${o.fault}. Get exactly that right this time.` : ""].filter(Boolean);
+/** Images: the photo, the look's frames, more photos. */
+export const facePrompt = (d: Design, sheet: string, o: FaceAsk) => { const F = span(2, o.frames), are = o.frames > 1 ? "are frames" : "is a frame"; return [
+  `Image 1 is a photo of a real person. ${cap1(F)} ${are} of an anime show. Draw the person of image 1 as a new main character of that show: the show's own character designer met them and drew them.`,
+  `WHO. ${factsOf(d)}. A friend must know them at once among people of the same age, hair and clothes. Keep what makes this face theirs: how long it is against its width, the weight of the cheeks, the jaw and chin, the size, tilt and spacing of the eyes and how the lids sit, the thickness and arch of the brows, the length and width of the nose, the width and fullness of the mouth, the ears, the hairline, how the hair falls. Push the two or three that are most theirs a little further. Never prettier, younger, slimmer or more average than they are; never a stock anime face. Same hair, facial hair, marks and clothes.`,
+  `STYLE. ${lookLine(sheet)}. Everything about the HAND comes from ${F}: the thin tapered line, how few lines a face gets, how an eye, a nose, a mouth and hair are drawn, two flat tones of shadow with a clean edge, the finish of a film frame. A few well-placed lines carry the likeness: no hatching or wrinkle lines on the face, no thick even outline, nothing of a Western comic, cartoon avatar or traced photo. The people in ${F} are OTHER characters: never their face, sex, age, hair, hat or clothes.`,
+  `COLOUR. Plain white daylight, as on a design sheet. Skin, hair and clothes have the colours they would have in daylight, read from image 1 with its room light taken away: a natural human skin tone, never yellow, orange, pink or red, and exactly as deep as theirs: dark skin stays as dark, brown as brown, pale as pale, never lightened or tanned to suit the show.${deep(d)} Do not take the light or colour cast of ${F}.`,
+  "PICTURE. One portrait, chest up, turned slightly, both eyes clearly seen, calm, mouth closed, whole head and both shoulders inside the picture, plain light grey background to every edge. One person. No text, logo, microphone or wire.",
+  ...extras(o, 2 + o.frames)].join("\n"); };
+/** Images: the photo, the drawing facePrompt made, the look's frames, more photos. */
+export const handPrompt = (d: Design, sheet: string, o: FaceAsk) => { const F = span(3, o.frames), are = o.frames > 1 ? "are frames" : "is a frame"; return [
+  `Image 1 is a photo of a real person. Image 2 is the approved design of them as an anime character. ${cap1(F)} ${are} of the show. Redraw image 2 as the show's own finished drawing.`,
+  `THE FACE IS SETTLED. ${factsOf(d)}. Same pose, same turn of the head and same size in the picture as image 2. Every proportion of image 2 stays where it is: the outline and length of the face, the weight of the cheeks, jaw and chin, the size, height, tilt and spacing of the eyes and the droop of the lids, the brows, the full length and width of the nose, the width and fullness of the lips, the ears, the hairline, the shape and length of the hair. Where the two differ, image 1 is right. Do not sharpen the chin, slim the face, narrow or enlarge the eyes, shrink the nose or thin the lips; do not make them angry, younger or prettier. Same clothes and colours.`,
+  `ONLY THE HAND CHANGES, to that of ${F}. ${lookLine(sheet)}: thin tapered lines, few of them on the face, two flat tones of shadow with a clean edge, eyes and hair finished as in the show. No thick even outline, no hatching. The people in ${F} are OTHER characters: never their face, sex, age, hair or clothes.`,
+  `COLOUR. Plain white daylight: natural human skin exactly as deep as in image 1 (where image 2 made it lighter or darker, image 1 is right: dark skin stays as dark, brown as brown, pale as pale).${deep(d)} No orange or yellow cast, no dark side of the face. Plain light grey background to every edge. One person, chest up, whole head in the picture. No text.`,
+  ...extras(o, 3 + o.frames)].join("\n"); };
+
 /** Where two reads of the same photos say different things: the second look (Dec 23 2026: one read is right about most of
  *  a person and wrong about one or two things, a different one each time: a goatee read as a chin strap, a cropped front as
  *  a fringe, a thick neck as an average one. Correcting from the finished drawing swung to the opposite instead). */
@@ -81,7 +117,7 @@ const img = (b: Buffer) => ({ type: "image", source: { type: "base64", media_typ
 const MODEL = (env: Record<string, string | undefined>) => env.STUDIO_LIKENESS_MODEL || "claude-sonnet-5-5";
 /** One real person, from photos of them (best first), as designs: the one looked at twice first, then the two single reads it
  *  came from. Each read is right about most of a face and wrong about something else, and nobody judges that better than
- *  who knows them: the page shows all three drawn and they tap the one. `note`: what the person said was wrong. Throws the words
+ *  who knows them: the page shows the first two drawn and they tap the one. `note`: what the person said was wrong. Throws the words
  *  for the person when the photos cannot be used. */
 export async function readDesign(d: ShortsDeps, u: string | null, o: { photos: Buffer[]; /** which one of several people */ who?: string; note?: string; before?: Design | null }): Promise<Design[]> {
   const photos = o.photos.slice(0, LIKENESS_LIMITS.photos).map(img), model = MODEL(d.env ?? process.env), note = plain(o.note, LIKENESS_LIMITS.note_max);

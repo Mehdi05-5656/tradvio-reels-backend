@@ -1026,38 +1026,35 @@ export type Loaded = { accounts: AccountRow[]; videos: VideoRow[]; snapshots: Sn
   spike_flags?: SpikeFlagRow[] | null };
 
 export { readAll } from "./read-all.js";
-import { readAll } from "./read-all.js";
+import { gate, inPages, readAll, readAllWide } from "./read-all.js";
 
 /** Everything the summary needs. Snapshots are loaded whole (small for months: only changed readings are written). */
 export async function loadContent(sb: SupabaseClient, opts: { since: number; isInternal: (email: string | null | undefined) => boolean }): Promise<Loaded> {
-  const [acc, vids, asnaps] = await Promise.all([
-    sb.from("content_accounts").select("*").order("created_at"),
+  // Dec 28 2026: read side by side, at most six questions to the database at once (as the Admin numbers are). One after the
+  // other, the same rows took 52 s on the server.
+  const go = gate(6), all = <T,>(page: (a: number, b: number) => PromiseLike<{ data: any; error: any }>, cap?: number) => readAllWide<T>(go, page, cap);
+  const since = new Date(opts.since - 60 * DAY).toISOString(), admin: any = (sb as any).auth?.admin;
+  const [acc, vids, asnaps, snaps, custRows, users, ev, steps, ev2, fl] = await Promise.all([
+    go(async () => { const r = await sb.from("content_accounts").select("*").order("created_at"); if (r.error) throw r.error; return r; }),
     // every column but the transcript (up to 20 KB a video since the feature labels, Dec 20 2026; the page never shows it)
-    readAll<VideoRow>((a, b) => sb.from("content_videos").select(VIDEO_COLUMNS).order("posted_at", { ascending: false }).order("id").range(a, b), 20_000),
-    readAll<AccountSnapshotRow>((a, b) => sb.from("content_account_snapshots").select("account_id,day,followers").order("day").order("account_id").range(a, b)),
+    all<VideoRow>((a, b) => sb.from("content_videos").select(VIDEO_COLUMNS).order("posted_at", { ascending: false }).order("id").range(a, b), 20_000),
+    all<AccountSnapshotRow>((a, b) => sb.from("content_account_snapshots").select("account_id,day,followers").order("day").order("account_id").range(a, b)),
+    all<SnapshotRow>((a, b) => sb.from("content_snapshots").select("video_id,captured_at,views,likes,comments,shares,saves").order("captured_at", { ascending: true }).range(a, b), 200_000),
+    // sign-ups: the answers at sign-up, the plan, the first paid invoice and the net cash in (Stripe fee removed)
+    all<any>((a, b) => sb.from("studio_customers").select("user_id,created_at,onboarding,plan_id,status,stripe_customer_id,billing_source,owner_pass,country,affiliate_code").gte("created_at", since).order("created_at", { ascending: false }).order("user_id").range(a, b)),
+    // a page that fails ends the list, as before
+    admin?.listUsers ? inPages<any>((n) => go(async () => ((await admin.listUsers({ page: n + 1, perPage: 1000 }).catch(() => null))?.data?.users ?? []) as any[]), 20) : [],
+    all<any>((a, b) => sb.from("studio_stripe_events").select("type,received_at,payload").eq("type", "invoice.paid").gte("received_at", since).order("received_at").order("id").range(a, b), 50_000),
+    go(() => firstSteps(sb, opts.since - 60 * DAY)),
+    // what this page's readings cost (every ScrapeCreators call made for it is booked in studio_events with use=content)
+    all<any>((a, b) => sb.from("studio_events").select("created_at,usd").eq("kind", "vendor").in("name", ["scrapecreators", "monid"]).eq("props->>use", "content").gte("created_at", new Date(opts.since).toISOString()).order("created_at", { ascending: false }).order("id").range(a, b), 100_000),
+    // the suspicious spike flags (null while the table is missing: the page still works)
+    go(async () => sb.from("content_spike_flags").select("id,video_id,account_id,level,status,start_at,end_at,views,likes,comments,excess_views,seen_at").order("start_at").limit(5000)),
   ]);
-  if (acc.error) throw acc.error;
-  const snaps: SnapshotRow[] = [];
-  for (let from = 0; from < 200_000; from += 1000) {
-    const r = await sb.from("content_snapshots").select("video_id,captured_at,views,likes,comments,shares,saves").order("captured_at", { ascending: true }).range(from, from + 999);
-    if (r.error) throw r.error;
-    snaps.push(...((r.data ?? []) as SnapshotRow[]));
-    if ((r.data ?? []).length < 1000) break;
-  }
-  // sign-ups: the answers at sign-up, the plan, the first paid invoice and the net cash in (Stripe fee removed)
-  const custRows = await readAll<any>((a, b) => sb.from("studio_customers").select("user_id,created_at,onboarding,plan_id,status,stripe_customer_id,billing_source,owner_pass,country,affiliate_code").gte("created_at", new Date(opts.since - 60 * DAY).toISOString()).order("created_at", { ascending: false }).order("user_id").range(a, b));
-  const emails = new Map<string, string | null>();
-  const admin: any = (sb as any).auth?.admin;
-  if (admin?.listUsers) for (let page = 1; page <= 20; page++) {
-    const r = await admin.listUsers({ page, perPage: 1000 }).catch(() => null);
-    const users = r?.data?.users ?? [];
-    for (const u of users) emails.set(u.id, u.email ?? null);
-    if (users.length < 1000) break;
-  }
+  const emails = new Map<string, string | null>(users.map((u) => [u.id, u.email ?? null]));
   const ids = custRows.map((c) => c.stripe_customer_id).filter(Boolean);
   const paidAt = new Map<string, string>(), net = new Map<string, number>();
   if (ids.length) {
-    const ev = await readAll<any>((a, b) => sb.from("studio_stripe_events").select("type,received_at,payload").eq("type", "invoice.paid").gte("received_at", new Date(opts.since - 60 * DAY).toISOString()).order("received_at").order("id").range(a, b), 50_000);
     for (const e of ev) {
       const o = e.payload?.data?.object ?? {}, c = o.customer;
       if (!c || o.livemode === false) continue;
@@ -1067,7 +1064,6 @@ export async function loadContent(sb: SupabaseClient, opts: { since: number; isI
       net.set(c, (net.get(c) ?? 0) + paid * (1 - 0.029) - 0.3);
     }
   }
-  const steps = await firstSteps(sb, opts.since - 60 * DAY);
   const signups: SignupRow[] = custRows.map((c) => {
     const ob = c.onboarding ?? {}, email = emails.get(c.user_id) ?? null;
     const real = !!c.stripe_customer_id && paidAt.has(c.stripe_customer_id) || (c.billing_source === "apple" && ["active", "trialing", "past_due"].includes(String(c.status)));
@@ -1077,11 +1073,7 @@ export async function loadContent(sb: SupabaseClient, opts: { since: number; isI
       goals: list(ob.goals), wants: list(ob.wants), role: typeof ob.role === "string" ? ob.role : null, came_for: typeof ob.came_for === "string" ? ob.came_for.slice(0, 40) : null, plan: c.plan_id ?? null, stripe_customer_id: c.stripe_customer_id ?? null, billing_source: c.billing_source ?? null,
       first_at: Number.isFinite(Date.parse(ob.attribution?.at)) ? new Date(ob.attribution.at).toISOString() : null, ...stepsOfPerson(ob.attribution?.pressed, steps.get(c.user_id)) };
   });
-  // what this page's readings cost (every ScrapeCreators call made for it is booked in studio_events with use=content)
-  const ev2 = await readAll<any>((a, b) => sb.from("studio_events").select("created_at,usd").eq("kind", "vendor").in("name", ["scrapecreators", "monid"]).eq("props->>use", "content").gte("created_at", new Date(opts.since).toISOString()).order("created_at", { ascending: false }).order("id").range(a, b), 100_000);
   const pulls = ev2.map((e) => ({ at: e.created_at, usd: Number(e.usd) || 0 }));
-  // the suspicious spike flags (null while the table is missing: the page still works)
-  const fl = await sb.from("content_spike_flags").select("id,video_id,account_id,level,status,start_at,end_at,views,likes,comments,excess_views,seen_at").order("start_at").limit(5000);
   const spike_flags = fl.error ? null : ((fl.data ?? []) as SpikeFlagRow[]);
   if (fl.error && !/does not exist|schema cache/i.test(fl.error.message)) console.log(`[content] spike flags: ${fl.error.message.slice(0, 160)}`);
   return { accounts: (acc.data ?? []) as AccountRow[], videos: vids, snapshots: snaps, account_snapshots: asnaps, signups, pulls, spike_flags };
