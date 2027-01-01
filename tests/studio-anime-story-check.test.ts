@@ -30,7 +30,8 @@ function db(eps: any[] = []) {
 function models(verdict: any, status = 200) {
   const checks: any[] = [], writes: any[] = [], lines: string[] = [];
   const fetch = (async (url: string, init: any) => { const body = JSON.parse(init.body);
-    if (body.system === storyCheckSystem("asked") || body.system === storyCheckSystem("shots")) { checks.push(body); return status === 200 ? new Response(JSON.stringify({ model: body.model, stop_reason: verdict === "declined" ? "refusal" : "end_turn", content: [{ type: "text", text: JSON.stringify(verdict) }], usage: { input_tokens: 900, output_tokens: 20 } }), { status }) : new Response("{}", { status }); }
+    const say = Array.isArray(verdict) ? verdict[Math.min(checks.length, verdict.length - 1)] : verdict;
+    if (body.system === storyCheckSystem("asked") || body.system === storyCheckSystem("shots")) { checks.push(body); return status === 200 && say !== "lost" ? new Response(JSON.stringify({ model: body.model, stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify(say) }], usage: { input_tokens: 900, output_tokens: 20 } }), { status }) : new Response("{}", { status: status === 200 ? 529 : status }); }
     writes.push(body); // (every other question of the writing, whoever answers it)
     if (/api\.anthropic\.com/.test(String(url))) return new Response("{}", { status: 400 });
     return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(SP) } }], usage: { cost: 0.05 } }), { status: 200 }); }) as any;
@@ -47,9 +48,15 @@ test("a refused story says what to change, what is fine and that nothing was cha
   forgetStories(); assert.match((await storyRefused(models({ ok: false, reason: "" }).d(), { words: "x" }, null))!, /^This story can't be made here\. Fights/);
 });
 test("the same story asked again is not read twice, whatever the answer was", async () => {
-  for (const v of [NO, YES]) { forgetStories(); const m = models(v), d = m.d(), first = await storyRefused(d, { words: "Towels again" }, "u1", 0);
-    assert.equal(await storyRefused(d, { words: "towels again" }, "u1", 60_000), first); assert.equal(m.checks.length, 1);
-    await storyRefused(d, { words: "towels again" }, "u1", 31 * 60_000); assert.equal(m.checks.length, 2); }
+  for (const [v, n] of [[NO, 2], [YES, 1]] as const) { forgetStories(); const m = models(v), d = m.d(), first = await storyRefused(d, { words: "Towels again" }, "u1", 0);
+    assert.equal(await storyRefused(d, { words: "towels again" }, "u1", 60_000), first); assert.equal(m.checks.length, n);
+    await storyRefused(d, { words: "towels again" }, "u1", 31 * 60_000); assert.equal(m.checks.length, 2 * n); }
+});
+test("a story is turned away only when two readings agree; an allowed one is read once", async () => {
+  forgetStories(); const both = models([NO, NO]); assert.ok(await storyRefused(both.d(), { words: "a" }, null)); assert.equal(both.checks.length, 2); assert.deepEqual(both.checks[0], both.checks[1]);
+  forgetStories(); const odd = models([NO, YES]); assert.equal(await storyRefused(odd.d(), { words: "a" }, null), null); assert.equal(odd.checks.length, 2);
+  forgetStories(); const once = models([YES, NO]); assert.equal(await storyRefused(once.d(), { words: "a" }, null), null); assert.equal(once.checks.length, 1);
+  forgetStories(); const gone = models([NO, "lost"]); assert.equal(await storyRefused(gone.d(), { words: "a" }, null), null); assert.ok(gone.lines.some((l) => l.startsWith("[anime] story not checked, goes on")));
 });
 test("a check that does not answer never stops a film, and says so in the log", async () => {
   forgetStories(); const m = models(YES, 529);
@@ -62,6 +69,7 @@ test("the request and the finished script are read by their own rule", async () 
   assert.match(storyCheckSystem("asked"), /the person's request/); assert.match(storyCheckSystem("shots"), /finished script/); assert.notEqual(storyCheckSystem("asked"), storyCheckSystem("shots"));
   forgetStories(); const m = models(YES); await storyRefused(m.d(), { words: "a" }, null); await storyRefused(m.d(), { shots: ["b"] }, null);
   assert.deepEqual(m.checks.map((c) => c.system), [storyCheckSystem("asked"), storyCheckSystem("shots")]); assert.match(storyAsked({ shots: ["b", "c"] }), /1\. b\n2\. c/);
+  assert.equal(storyAsked({ cast: [{ name: "A", look: "Tall. Red coat. Keep on model in extreme foreshortening." }] }), "<characters>\n- A: Tall. Red coat.\n</characters>", "our own drawing note is not the person's");
 });
 test("a refused story never reaches the writer, and nothing is saved", async () => {
   forgetStories(); forgetEpisodes(); const m = models(NO), { sb, inserted } = db();

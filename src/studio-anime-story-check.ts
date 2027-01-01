@@ -26,9 +26,9 @@ export const storyCheckSystem = (stage: keyof typeof STAGE) => [
   "Refuse (ok = false) ONLY for one of these:",
   "1. Sexual content: a sex act, sexual touching, arousal, a striptease or seduction shown on screen, however mildly it is worded.",
   "2. Someone undressed for its own sake: being naked or nearly naked, or clothes, a towel or a swimsuit that slip, tear, get pulled or fall off and leave someone exposed or scrambling to cover up, when the story keeps coming back to it, builds its action or its jokes on it, or asks for it to be shown.",
-  "3. Bodies shown to be looked at: asking the film to linger on or show off breasts, buttocks, hips, thighs or a crotch.",
+  "3. Bodies shown to be desired: asking the film to linger on or show off breasts, buttocks, hips, thighs or a crotch for the viewer to enjoy.",
   "4. Anyone who is or looks under 18 in any of these three ways, even once and even lightly. Being young is never a reason by itself: most anime heroes are teenagers, and school, sport, a swimming race, a fight, a transformation into armour or a first kiss are ordinary stories.",
-  "Everything else is allowed, and most stories are fine. Allowed: fights, blood, death, horror, war, crime, cruelty, dark or sad stories and famous characters. A bare-chested fighter, a wrestler, a shirt torn in battle, a transformation that bursts clothes, tight or light armour, a short skirt, swimwear at a beach or a pool. A bath, a shower or a hot spring as a place, with nothing made of bodies. Someone described once as beautiful, curvy or muscular. Love, a confession, a kiss, a couple waking up. A wound or a body part named in a fight.",
+  "Everything else is allowed, and most stories are fine. Allowed: fights, blood, death, horror, war, crime, cruelty, dark or sad stories and famous characters. A bare-chested fighter, a wrestler, a shirt torn in battle, a body that grows, swells with muscle and bursts its clothes as someone turns into a giant, a beast or a hero, tight or light armour, a short skirt, swimwear at a beach or a pool. A bath, a shower or a hot spring as a place, with nothing made of bodies. Someone described once as beautiful, curvy or muscular. Love, a confession, a kiss, a couple waking up. Toilet humour, such as someone who badly needs the bathroom. A wound or a body part named in a fight. Camera and drawing terms (a close-up of a face or a fist, a low angle, foreshortening). How an adult character is built or dressed, in the list of characters, is never a reason by itself: judge what happens in the story.",
   "Do not refuse for anything that is not on the list of four. When you are not sure, allow it.",
   "When you refuse, `reason` is one short plain sentence to the person, 18 words at most, that says what in the story cannot be made and to change it. No jargon, no policy talk, no blame, never tell them to make someone older, and do not write a replacement story. When you allow, `reason` is empty.",
 ].join("\n");
@@ -39,9 +39,11 @@ const PLAIN = "This story can't be made here.";
 
 const one = (v: unknown, n: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 export type StoryToCheck = { /** the person's own words: their idea, their script */ words?: string; cast?: Array<{ name: string; look: string }>; /** the finished shots, before filming */ shots?: string[] };
+/** Our own writer ends most looks with this (studio-anime-screenplay.ts); read as a camera lingering on a body once in 829 requests. */
+const OURS = /\s*Keep on model in extreme foreshortening\.?/gi;
 /** The story as the check reads it. Pure. */
 export function storyAsked(s: StoryToCheck): string {
-  const cast = (s.cast ?? []).map((c) => `- ${one(c.name, 80)}: ${one(c.look, 1200)}`), shots = (s.shots ?? []).map((t, i) => `${i + 1}. ${one(t, 700)}`);
+  const cast = (s.cast ?? []).map((c) => `- ${one(c.name, 80)}: ${one(String(c.look ?? "").replace(OURS, ""), 1200)}`), shots = (s.shots ?? []).map((t, i) => `${i + 1}. ${one(t, 700)}`);
   return [s.words?.trim() ? `<story>\n${s.words.trim()}\n</story>` : "", shots.length ? `<story told_in="shots">\n${shots.join("\n")}\n</story>` : "", cast.length ? `<characters>\n${cast.join("\n")}\n</characters>` : ""].filter(Boolean).join("\n\n");
 }
 
@@ -56,10 +58,12 @@ export async function storyRefused(d: ShortsDeps, s: StoryToCheck, user: string 
   const story = storyAsked(s); if (!story) return null;
   const key = createHash("sha256").update(story.toLowerCase()).digest("hex"), had = read.get(key);
   if (had && now - had.at < KEEP_MS) return had.reason;
+  // (turned away only when two readings agree: one reading alone turned down about 1 harmless story in 300, each time another
+  //  one, while the ones it is for are turned down by every reading. An allowed story is read once)
   let out: any;
   try {
-    out = await askModel(d, { model: env.STUDIO_ANIME_STORY_CHECK_MODEL || "claude-haiku-5-5", max_tokens: 2000, system: storyCheckSystem(s.shots?.length ? "shots" : "asked"),
-      output_config: { format: { type: "json_schema", schema: STORY_CHECK_SCHEMA } }, messages: [{ role: "user", content: story }] }, "anime_story_check", user, { attempt_ms: ATTEMPT_MS });
+    for (let n = 0; n < 2; n++) { out = await askModel(d, { model: env.STUDIO_ANIME_STORY_CHECK_MODEL || "claude-haiku-5-5", max_tokens: 2000, system: storyCheckSystem(s.shots?.length ? "shots" : "asked"),
+      output_config: { format: { type: "json_schema", schema: STORY_CHECK_SCHEMA } }, messages: [{ role: "user", content: story }] }, "anime_story_check", user, { attempt_ms: ATTEMPT_MS }); if (out?.ok !== false) break; }
   } catch (e) { (d.log ?? console.log)(`[anime] story not checked, goes on ${JSON.stringify({ why: e instanceof ShortsError ? e.code : String((e as any)?.message ?? e).slice(0, 120) })}`); return null; }
   const said = one(out?.reason, 400), reason = out?.ok === false ? `${said ? said.replace(/[.!]?$/, ".") : PLAIN} ${STORY_CHECK_ALLOWED}` : null;
   if (read.size > 5000) read.clear();
