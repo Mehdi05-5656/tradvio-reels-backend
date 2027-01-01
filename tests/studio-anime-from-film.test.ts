@@ -11,7 +11,7 @@ import { bookPose, makePose } from "../src/studio-anime-pose.js";
 import { oneoffBible } from "../src/studio-anime-oneoff.js";
 
 const ONE = "cccccccc-cccc-4ccc-8ccc-cccccccccccc", EP = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", CLIP = "11111111-1111-4111-8111-111111111111", NEW = "dddddddd-dddd-4ddd-8ddd-dddddddddddd", BIG = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-const ENV = { STUDIO_ANIME_ENABLED: "true", STUDIO_ANIME_OPEN: "true", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a", FAL_KEY: "f", RESEND_API_KEY: "r", STUDIO_ALERT_EMAIL: "owner@clone8.test" };
+const ENV = { STUDIO_ANIME_ENABLED: "true", STUDIO_ANIME_STORY_CHECK: "off", STUDIO_ANIME_OPEN: "true", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a", FAL_KEY: "f", RESEND_API_KEY: "r", STUDIO_ALERT_EMAIL: "owner@clone8.test" };
 const part = { want: "w", flaw: "f", fear: "x", filter: "y", voice: ["quick"], samples: ["Go."], poses: ["arms up"], never: ["quits"] };
 const SERIES = { title: "Frozen Lake", logline: "Two rivals guard a frozen lake that wakes at night.", world: "A valley of ice.", rules: ["Ice remembers"], tone: "Cold and bold.", relationships: "They argue.", banned: ["gore"], arc: ["The lake cracks", "It wakes"],
   places: [{ name: "The lake", describe: "blue ice under a low sun", layout: "a flat 80 m disc of ice" }, { name: "The hut", describe: "a red hut in snow", layout: "a 4 m hut by the shore" }],

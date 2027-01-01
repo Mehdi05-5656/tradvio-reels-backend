@@ -7,7 +7,7 @@ import { exportTimeoutMs } from "../src/studios-export.js";
 import { fromUpload, applyAll } from "../src/composition.js";
 
 const SHOW = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-const ENV = { STUDIO_ANIME_ENABLED: "true", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a" };
+const ENV = { STUDIO_ANIME_ENABLED: "true", STUDIO_ANIME_STORY_CHECK: "off", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a" };
 const show: any = { id: SHOW, user_id: "u1", name: "Lantern Courier", look: "anime", cast: [{ id: "m1", name: "Sora Ito", describe: "courier", asset_id: "x" }, { id: "m2", name: "Mika Tan", describe: "cook", asset_id: "y" }],
   bible: { logline: "A courier fights lantern spirits.", world: "A harbour city.", rules: ["Spirits fear running water"], tone: "", relationships: "", places: [], running_gags: [], banned: [], characters: [],
     anime: { genre: "shonen_action", idea: "i", arc: ["He loses a package", "He wins it back"], places: [{ id: "p1", name: "Mika's ramen street", describe: "wet street", layout: "x" }, { id: "p2", name: "The harbour gate", describe: "stone arch", layout: "y" }], proposed: [] } } };

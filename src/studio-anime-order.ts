@@ -13,7 +13,7 @@ import { isOneoff } from "./studio-anime-oneoff.js";
 import { fillParts, seriesOf } from "./studio-anime-show.js";
 import { filmCredits, type AnimeOutline, type EpisodeRow } from "./studio-anime-episode.js";
 import { canonText } from "./studio-anime-fan.js";
-import { ShortsError } from "./studio-shorts.js";
+import { ShortsError, type ShortsDeps } from "./studio-shorts.js";
 import { animeStyleOf, lookRefUrls } from "./studio-anime-styles.js";
 import { faceFromPhoto, peopleOpen, watermarkedCredits } from "./studio-anime-people.js";
 import { ownVoiceOf } from "./studio-anime-own-voice.js";
@@ -21,6 +21,7 @@ import { creditsForCost, creditValueFloor, type PlanLike } from "./studio-pricin
 import type { PlanId } from "./studio.js";
 import { holdOf, holdView } from "./studio-anime-hold.js";
 import { boardRev, sameBoard } from "./studio-anime-again.js";
+import { storyRefused } from "./studio-anime-story-check.js";
 
 type Env = Record<string, string | undefined>;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -160,9 +161,13 @@ export async function styleRefs(sb: SupabaseClient, u: string, raw: unknown): Pr
   return { ids, keys };
 }
 
+/** A storyboard as the check reads it: its shots and how its people look. */
+const storyOf = (o: AnimeOutline) => ({ shots: o?.screenplay ? o.screenplay.beats.map((b) => [b.what, b.line?.text].filter(Boolean).join(" | ")) : (o?.scenes ?? []).flatMap((s) => s.shots.map((x) => [x.action, x.narration, x.line?.text].filter(Boolean).join(" | "))),
+  cast: (o?.screenplay?.cast ?? []).map((c) => ({ name: c.label, look: c.look })) });
+
 /** The price and request of making a film: `{ show_id, episode_id }`. Refused before any charge when the plan does not
  *  make it, the film is already being made or made, or its pictures are missing. */
-export async function quoteAnimeEpisode(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env; plan?: PlanId | null }) {
+export async function quoteAnimeEpisode(sb: SupabaseClient, u: string, raw: any, plans: PlanLike[], o: { admin: boolean; env?: Env; plan?: PlanId | null; deps?: ShortsDeps }) {
   const env = o.env ?? process.env;
   if (!animeEnabled(env) || (!animeOpen(env) && !o.admin)) throw new ShortsError("anime_unknown", "Anime Studio is not open yet", 404);
   const show = fillParts(await readShow(sb, u, raw?.show_id, "anime")), ep = await readEpisode(sb, u, show, raw?.episode_id);
@@ -177,6 +182,9 @@ export async function quoteAnimeEpisode(sb: SupabaseClient, u: string, raw: any,
   const input = { ...(await filmInput(sb, u, show, ep, jobs)), ...(refs.keys.length ? { style_ref_keys: refs.keys, style_ref_ids: refs.ids } : {}) };
   const fans = input.cast.map((c: any) => show.cast.find((m) => m.id === c.id)?.fan).filter(Boolean) as string[];
   if (fans.length && raw?.fan_ok !== true) throw new ShortsError("fan_notice", fans.join(", "), 409);
+  // the storyboard as it stands, read once for the rating before anything is charged: shots changed by hand, films that
+  // follow a clip and storyboards from before the check come this way too (Jan 1 2027, studio-anime-story-check.ts)
+  const no = await storyRefused({ ...o.deps, env }, storyOf(ep.outline), u); if (no) throw new ShortsError("anime_refused", no, 422);
   // a film with named characters is made on their engines (worker/anime-fan.ts) and priced on the dearest of them
   // (a SEKAI v3 screenplay film is priced on its own method: Kling drafts from words, then the 1080p step)
   // (a film with a look: its frames go with it, and its first frame is painted in them: priced in)

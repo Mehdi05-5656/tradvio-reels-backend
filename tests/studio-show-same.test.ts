@@ -9,7 +9,7 @@ import { readShow } from "../src/studio-cartoon.js";
 import { addNote, changeNote, removeNote, notesOf } from "../src/studio-show-room.js";
 import { ANN, animeShow, pgSb, studioDb } from "./helpers/pg-sb.js";
 
-const ENV: any = { STUDIO_ANIME_ENABLED: "true", STUDIO_ANIME_OPEN: "true", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a", FAL_KEY: "f" };
+const ENV: any = { STUDIO_ANIME_ENABLED: "true", STUDIO_ANIME_STORY_CHECK: "off", STUDIO_ANIME_OPEN: "true", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a", FAL_KEY: "f" };
 let db: any; test.after(() => db?.close());
 const plain = (v: unknown) => JSON.stringify(v).replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "<id>").replace(/\d{4}-\d\d-\d\d[T ][\d:.]+(Z|\+00(:00)?)?/g, "<time>");
 const script = (place: string) => ({ title: "The Tide Bell", logline: "A girl rings a bell.", plot: { setup: "a", development: "b", turn: "c", payoff: "d" }, premise: "a black-haired girl climbs a tower", world: "salt flats at dusk",

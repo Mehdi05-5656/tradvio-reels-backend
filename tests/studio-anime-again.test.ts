@@ -11,7 +11,7 @@ import { PLANS } from "../src/studio.js";
 import { creditValueFloor } from "../src/studio-pricing.js";
 
 const FLOOR = 0.01609, SHOW = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", EP = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", OTHER = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
-const ENV = { STUDIO_ANIME_ENABLED: "true", STUDIO_ANIME_OPEN: "true", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a", FAL_KEY: "f" };
+const ENV = { STUDIO_ANIME_ENABLED: "true", STUDIO_ANIME_STORY_CHECK: "off", STUDIO_ANIME_OPEN: "true", HIGGSFIELD_API_KEY: "h", ANTHROPIC_API_KEY: "a", FAL_KEY: "f" };
 const cast = [{ id: "m1", name: "Sora Ito", describe: "lean, white hair, yellow rain jacket", asset_id: "a1", drawn: true }, { id: "m3", name: "Mika Tan", describe: "short dark hair, glasses, white apron", asset_id: "a3", drawn: true }];
 const show = (): any => ({ id: SHOW, user_id: "u1", name: "Lantern Courier", look: "anime", studio: "anime", state: "live", created_at: "2026-12-01", updated_at: "2026-12-02", cast,
   bible: { logline: "A courier fights lantern spirits.", world: "A harbour city.", rules: [], tone: "", relationships: "", places: [], running_gags: [], banned: [], characters: [],
