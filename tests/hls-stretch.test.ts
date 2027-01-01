@@ -22,10 +22,9 @@ test("a media playlist: absolute segment URLs and start times summed from EXTINF
   assert.deepEqual(abs.segments.map((s) => s.url), ["https://other.example/a/1.ts?sig=x", "https://cdn.example/b/2.ts"]);
 });
 
-test("not readable piece by piece: a master list, encryption, byte ranges or several init segments read the old way", () => {
+test("not readable piece by piece: a master list, encryption or byte ranges read the old way", () => {
   assert.equal(parseMediaPlaylist("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nlow.m3u8", BASE), null);
   assert.equal(parseMediaPlaylist("#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\",BYTERANGE=\"720@0\"\n#EXTINF:4,\n1.m4s", BASE), null);
-  assert.equal(parseMediaPlaylist("#EXTM3U\n#EXT-X-MAP:URI=\"a.mp4\"\n#EXTINF:4,\n1.m4s\n#EXT-X-MAP:URI=\"b.mp4\"\n#EXTINF:4,\n2.m4s", BASE), null);
   assert.equal(parseMediaPlaylist("#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n#EXTINF:4,\n1.ts", BASE), null);
   assert.equal(parseMediaPlaylist("#EXTM3U\n#EXT-X-BYTERANGE:100@0\n#EXTINF:4,\n1.ts", BASE), null);
   assert.equal(parseMediaPlaylist("not a playlist", BASE), null);
@@ -107,11 +106,11 @@ test("a fragmented-MP4 playlist: its init segment kept, the fragments timed like
   const text = ["#EXTM3U", "#EXT-X-VERSION:6", "#EXT-X-TARGETDURATION:10", "#EXT-X-PLAYLIST-TYPE:EVENT", "#EXT-X-TWITCH-TOTAL-SECS:30.000", '#EXT-X-MAP:URI="init-0.mp4"',
     "#EXTINF:10.000,", "0.mp4", "#EXTINF:10.000,", "1.mp4", "#EXTINF:10.000,", "2.mp4", "#EXT-X-ENDLIST"].join("\n");
   const l = parseMediaPlaylist(text, "https://cdn.example/vod/160p30/index-muted-X.m3u8")!;
-  assert.equal(l.init, "https://cdn.example/vod/160p30/init-0.mp4");
+  assert.deepEqual([...new Set(l.segments.map((x) => x.init))], ["https://cdn.example/vod/160p30/init-0.mp4"]);
   assert.equal(l.segments.length, 3);
   assert.equal(l.segments[2].start, 20);
   assert.equal(l.seconds, 30);
-  assert.equal(parseMediaPlaylist(list47(), BASE)!.init, undefined);
+  assert.ok(parseMediaPlaylist(list47(), BASE)!.segments.every((x) => x.init === undefined));
 });
 
 test("gathering a fragmented-MP4 stretch writes the init segment first, then the covering fragments in order", async () => {

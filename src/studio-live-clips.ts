@@ -29,7 +29,7 @@ import { recordEvent } from "./studio-events.js";
 import { handBack, shouldHandOver } from "./studio-leases.js";
 import { studioFail } from "./studio-fail.js";
 import { isStudioAdmin } from "./studio-admin-auth.js";
-import { gatherStretch, streamStretch } from "./hls-stretch.js";
+import { gatherStretch, sectionBreaks, streamStretch } from "./hls-stretch.js";
 import { niceFor } from "./studio-capacity.js";
 import { cutLines, qualityOf } from "./studio-quality.js";
 import { type ChatReadReport, hlsVariants, kickGames, kickBroadcastSource, kickBroadcasts, kickChannel, kickChatProbe, kickChatReplay, kickTopStreams, kickSiteLive, twitchGameId, TWITCH_GAME, LiveSourceError, nicheOf, NICHES, parseStreamLink, pickRungs, twitchBroadcastById, twitchBroadcasts, twitchChatReplay, twitchTopStreams, twitchUser, twitchVodPlaylists, twitchLiveNow, isRecordingOf, twitchSearch, twitchFollowers, type Broadcast, type ChatMsg, type LiveDeps, type LiveStream, type Platform, mutedRanges } from "./live-sources.js";
@@ -488,15 +488,21 @@ export async function fetchSound(url: string, start: number, seconds: number, ta
 /** The recording's segments piped into ffmpeg, which keeps only the sound. False when the playlist is not readable this
  *  way. A stall is ended by the segments' own timeouts; the whole by SOUND_PIPE_MS; the guard's stop by `signal`. */
 const SOUND_PIPE_MS = 20 * 60_000;
+/** Windows that may fail in a row, with nothing heard yet, before the run ends. */
+const LOST_IN_ROW = 4;
 export async function soundFromSegments(url: string, start: number, seconds: number, out: string[], signal?: AbortSignal, o: { fetch?: typeof fetch } = {}): Promise<boolean> {
   if (!/^https?:\/\//.test(url)) return false;
-  let child: ReturnType<typeof spawn> | null = null, done: Promise<number | null> | null = null, ended = false, err = "", late = false;
+  let child: ReturnType<typeof spawn> | null = null, done: Promise<number | null> | null = null, ended = false, err = "", late = false, joined = false;
   let timer: NodeJS.Timeout | undefined;
   const kill = () => { child?.kill("SIGKILL"); };
   const enough = new Error("enough");
   try {
-    const read = await streamStretch(url, start, seconds, (offset) => {
-      const args = ["-v", "error", "-y", "-ss", offset.toFixed(3), "-i", "pipe:0", ...out];
+    const read = await streamStretch(url, start, seconds, (offset, sections) => {
+      // (where the broadcast dropped, its clock jumps ahead and the recording's does not: the sound is
+      // joined by its own length, or every word after the break is seconds off)
+      joined = sections > 1;
+      const from = joined ? ["-i", "pipe:0", "-af", `asetpts=N/SR/TB,atrim=start=${offset.toFixed(3)},asetpts=N/SR/TB`] : ["-ss", offset.toFixed(3), "-i", "pipe:0"];
+      const args = ["-v", "error", "-y", ...from, ...out];
       const c = process.platform === "linux" ? spawn("nice", ["-n", String(niceFor()), "ffmpeg", ...args], { stdio: ["pipe", "ignore", "pipe"] }) : spawn("ffmpeg", args, { stdio: ["pipe", "ignore", "pipe"] });
       child = c;
       c.stderr!.on("data", (b) => { err = (err + b.toString()).slice(-20_000); });
@@ -517,6 +523,8 @@ export async function soundFromSegments(url: string, start: number, seconds: num
     signal?.throwIfAborted();
     if (late) throw new ClipsError("clip_media_timeout", "the video took too long to read", 502, true);
     if (code !== 0) throw new ClipsError("clip_media_failed", err.replace(/\s+/g, " ").trim().slice(-300) || "ffmpeg failed", 502, true);
+    // (a clock that starts again instead loses ffmpeg the seconds it has had before: words with wrong times are worse than none)
+    if (joined) { const got = (await probeLocal(out[out.length - 1])).seconds || 0; if (got < seconds - 2) throw new ClipsError("clip_media_failed", `the broadcast dropped here and ${Math.round(seconds - got)} s of its sound could not be placed`, 502, true); }
     return true;
   } catch (e) { kill(); throw e; }
   finally { clearTimeout(timer); signal?.removeEventListener("abort", kill); }
@@ -1034,10 +1042,11 @@ export async function runStreamClipsJob(sb: SupabaseClient, deps: StreamDeps, jo
     const hear = deps.hear ?? ((f, d, sec) => hearWindow(deps, f, d, u, sec));
     const verify = deps.verify ?? ((input) => verifyWithClaude(deps, input, u));
     const windowOf = deps.fetchWindow ?? fetchSound;
-    let skippedMuted = 0, unheard = 0, deferred = 0, extended = 0;
+    let skippedMuted = 0, unheard = 0, deferred = 0, extended = 0, lostInRow = 0;
     // the order is the detector's, except that an hour gone cold (COLD) waits behind everyone else
     const queue = [...cands]; const later: Candidate[] = []; let pass = 0;
     const verdicts = new Map<number, { n: number; kept: number }>();
+    const breaks = deps.fetchStretch ? [] : await sectionBreaks(pl.video).catch(() => [] as number[]);
     const hourOf = (c: Candidate) => Math.floor(c.t_event / COLD.bucket_s);
     let listenedBefore = 0;
     if (half?.at) {
@@ -1080,9 +1089,13 @@ export async function runStreamClipsJob(sb: SupabaseClient, deps: StreamDeps, jo
         // a window the platform silenced (or a fetch that came back short) has nothing to hear: it is not a verdict
         const got = deps.fetchWindow ? span : (await probeLocal(audio).catch(() => ({ seconds: 0 }))).seconds || 0;
         if (got < Math.min(30, span * 0.5)) { unheard++; log(`[live] window ${c.rank} of ${job.id} at ${Math.round(start)} s is ${Math.round(got)} s of ${Math.round(span)}: muted or empty, skipped`); continue; }
-        heard = await hear(audio, dir); heardOk++;
+        heard = await hear(audio, dir); heardOk++; lostInRow = 0;
         voteLanguage(langVotes, heard.language, heard.words.length);
-      } catch (err: any) { unheard++; log(`[live] window ${c.rank} of ${job.id} at ${Math.round(start)} s not heard: ${String(err?.message ?? err).slice(0, 160)}`); continue; }
+      } catch (err: any) { unheard++; log(`[live] window ${c.rank} of ${job.id} at ${Math.round(start)} s not heard: ${String(err?.message ?? err).slice(0, 160)}`);
+        // nothing heard at all and the first few windows failed in a row: the rest would fail the same way, up to 4 minutes
+        // each (Dec 31 2026: a run with 91 moments stood in its place for over 20 minutes without hearing one)
+        if (++lostInRow >= LOST_IN_ROW && !heardOk && !hourReads.length && !(err instanceof ClipsError && err.code === "lease_lost")) throw new ClipsError("clips_check_failed", "We could not listen to this stream this time; that was on our side. Nothing was charged, so you can run it again", 502);
+        continue; }
       finally { await rm(audio, { force: true }).catch(() => undefined); }
       checked++;
       const lines = heard.lines;
@@ -1168,6 +1181,8 @@ export async function runStreamClipsJob(sb: SupabaseClient, deps: StreamDeps, jo
       if (!keep) continue;
       const absStart = round2(start + a), absEnd = round2(start + z);
       if (kept.some((k) => Math.min(k.end, absEnd) - Math.max(k.start, absStart) > 0.25 * Math.min(k.end - k.start, absEnd - absStart))) continue;
+      // (a clip over the place where the broadcast dropped would jump, and its picture and words would part)
+      if (breaks.some((x) => x > absStart - 3 && x < absEnd + 3)) { log(`[live] moment ${c.rank} of ${job.id} runs over a break in the broadcast: left out`); continue; }
       const inside = heard.words.filter((w) => w.end > a && w.start < z);
       kept.push({ rank: kept.length + 1, start: absStart, end: absEnd, title: clean(v.title, 80) || `Moment ${kept.length + 1}`, hook: clean(v.hook, 140), hook_line: clean(v.hook_line ?? "", 60) || undefined, caption: clean(v.caption ?? "", 120) || undefined, grades: v.grades ?? undefined, why: clean(v.why, 120), score, tags: v.tags.map((x) => clean(x, 24).toLowerCase()).filter(Boolean).slice(0, 3), transcript: inside.map((w) => w.text).join(" ").slice(0, 2000),
         speech: inside.length ? speechOf(inside.map((w) => ({ ...w, start: w.start + start, end: w.end + start }))) : undefined,
