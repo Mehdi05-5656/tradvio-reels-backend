@@ -23,7 +23,10 @@ export function lookFixed(outline: any, show: { cast: any[]; bible?: any }, id: 
 /** A WOMAN'S FACE, SAID IN WORDS THAT CAN BE DRAWN (Dec 31 2026). Our test woman ("a strong build", half her head shaved, a scar)
  *  was drawn as a man in six of six films told her whole look. Saying so did not help: "Unmistakably a woman in every shot" failed in
  *  three of three, "a feminine face, never a man" in two of two; the face itself, described, was a woman's in two of two. Grown women
- *  only. Never where the person's own words speak of that face, or of one these words would contradict: theirs win. */
+ *  only. Never where the person's own words speak of that face, or of one these words would contradict: theirs win.
+ *  ONLY a woman said to have a strong build or a shaved head (RUGGED): an ordinary one was right without these words in three of
+ *  three, and came out made up with them (pink lips, heavy lashes) in three of three. */
+const RUGGED = /\b(strong|powerful|muscular|muscled)(?![- ]?(?:willed|minded))(?:ly)?[\s,-]+(?:[\p{L}-]+\s+){0,2}?(build|built|frame|body|physique|shoulders|woman)\b|\b(muscular|brawny|burly|broad-shouldered|wide-shouldered)\b|\b(broad|wide) shoulders\b|\b(shaved|shaven|undercut|buzz-?cut|buzz cut|bald)\b/iu;
 const HER = /^[^.]{0,80}?\b[\p{L}-]*?woman\b/iu, HIM = /\b(man|boy|male|guy|gentleman|girl)\b/i;
 const OWN_FACE = /\b(jaw\w*|lips?|lash\w*|eyelash\w*|mask\w*|helmet\w*|visor\w*|veil\w*|hooded|elder\w*|aged|aging|middle-aged|weathered|wrinkl\w*|gaunt|skull\w*|robot\w*|android|cyborg|fur|furred|scales|scaled|muzzle|snout|beak|androgynous|masculine|manly|boyish|tomboy\w*|butch)\b|(?<!years?[- ])\bold\b/i;
 export const HER_FACE = "Her face is a woman's: soft jaw, full lips, long lashes.";
@@ -31,9 +34,10 @@ export const HER_FACE = "Her face is a woman's: soft jaw, full lips, long lashes
  *  Left out when her own words give her another build. */
 const OWN_BUILD = /\b(stout|stocky|burly|bulky|brawny|muscular|muscled|heavy-?set|heavily built|thickset|broad|broad-shouldered|wide-shouldered|fat|overweight|plump|chubby|curvy|pregnant|giantess)\b|\b(heavy|large|big|thick|wide|huge|massive) (build|frame|body|shoulders)\b/i;
 export const herBuild = (look: string) => (OWN_BUILD.test(look) ? "" : ` Her build is a ${/\b(strong|athletic|powerful)\b/i.test(look.split(".")[0]) ? "strong " : ""}woman's: slim neck, narrow shoulders, a clear waist.`);
-export function sureLook(look: string): string {
+/** `said`: the look she is known by in this film. A later look (a torn coat) goes by it too, so her face stays one face. */
+export function sureLook(look: string, said = look): string {
   const her = HER.exec(look.split(/\b(?:with|wearing|holding|carrying)\b/i)[0]);
-  if (!her || HIM.test(her[0]) || OWN_FACE.test(look)) return look;
+  if (!RUGGED.test(said) || !her || HIM.test(her[0]) || OWN_FACE.test(look)) return look;
   const end = /[.!?](?=\s)/.exec(look), says = `${HER_FACE}${herBuild(look)}`;
   return end ? `${look.slice(0, end.index + 1)} ${says}${look.slice(end.index + 1)}` : `${look.replace(/[\s.,;]+$/, "")}. ${says}`;
 }
@@ -42,8 +46,8 @@ export function sureLook(look: string): string {
 export function surePeople(sp: Screenplay, cast: any[]): Screenplay {
   const ids = new Set(cast.filter((c) => !c.fan && !c.photo && !c.copied && (c.both || String(c.describe ?? "").length > 300)).map((c) => c.id));
   if (!sp.cast.some((c) => ids.has(c.id) && sureLook(c.look) !== c.look)) return sp;
-  const who = (x: string) => ids.has(x) || sp.cast.some((c) => c.label === x && ids.has(c.id));
-  return { ...sp, cast: sp.cast.map((c) => (ids.has(c.id) ? { ...c, look: sureLook(c.look) } : c)), beats: sp.beats.map((b) => (b.looks?.some((l) => who(l.who)) ? { ...b, looks: b.looks.map((l) => (who(l.who) ? { ...l, look: sureLook(l.look) } : l)) } : b)) };
+  const who = (x: string) => sp.cast.find((c) => (c.id === x || c.label === x) && ids.has(c.id));
+  return { ...sp, cast: sp.cast.map((c) => (ids.has(c.id) ? { ...c, look: sureLook(c.look) } : c)), beats: sp.beats.map((b) => (b.looks?.some((l) => who(l.who)) ? { ...b, looks: b.looks.map((l) => (who(l.who) ? { ...l, look: sureLook(l.look, who(l.who)!.look) } : l)) } : b)) };
 }
 
 const S = { type: "string" } as const, I = { type: "integer" } as const, obj = (p: Record<string, unknown>) => ({ type: "object", additionalProperties: false, required: Object.keys(p), properties: p });

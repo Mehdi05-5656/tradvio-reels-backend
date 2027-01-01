@@ -150,14 +150,17 @@ const STRONG = `${HER_FACE} Her build is a strong woman's: slim neck, narrow sho
 const LONG = `A tall woman of about thirty with a strong build. Copper-red hair in one braid. A plum coat worn open over a cream shirt. ${"Brass buttons. ".repeat(20)}`.trim();
 const worn = (look: string, later?: string): any => ({ premise: "p", world: "w", art: "", sound: "", places: [], cast: [{ id: "m1", label: "the plum-coat woman", look }, { id: "x1", label: "the stone crab", look: "A crab of grey stone." }],
   beats: [{ from: 0, to: 3, camera: "c", what: "she runs", sound: "s", ...(later ? { looks: [{ who: "m1", look: later }, { who: "x1", look: "The crab, cracked." }] } : {}) }] });
-test("a grown woman's face is described, early, once; nobody else's look is touched, and the person's own words about a face win", () => {
+test("a strong or shaven-headed grown woman's face is described, early, once; nobody else's look is touched, and the person's own words about a face win", () => {
   assert.equal(sureLook("A tall woman of about thirty with a strong build. Red hair."), `A tall woman of about thirty with a strong build. ${STRONG} Red hair.`);
-  assert.equal(sureLook("Slender swordswoman, pale skin, a grey cloak"), `Slender swordswoman, pale skin, a grey cloak. ${PLAIN}`, "no sentence ends: at the end");
-  assert.equal(sureLook("A thirty-year-old woman in a red coat. Boots."), `A thirty-year-old woman in a red coat. ${PLAIN} Boots.`, "an age is not 'old'");
-  for (const own of ["A stout woman of forty. Apron.", "A broad-shouldered woman in furs. Axe.", "A woman with a heavy build. Boots."]) assert.equal(sureLook(own), own.replace(". ", `. ${HER_FACE} `), "her own build stays hers");
+  assert.equal(sureLook("Slender swordswoman, shaved head, a grey cloak"), `Slender swordswoman, shaved head, a grey cloak. ${PLAIN}`, "no sentence ends: at the end");
+  assert.equal(sureLook("A thirty-year-old woman in a red coat. An undercut."), `A thirty-year-old woman in a red coat. ${PLAIN} An undercut.`, "an age is not 'old'");
+  for (const yes of ["A strong, tall woman. Boots.", "A powerfully built woman. Boots.", "A woman with a strong athletic build. Boots.", "A bald woman in grey. Boots.", "A woman with red hair, one side shaved close. Boots."]) assert.ok(sureLook(yes).includes(HER_FACE), yes);
+  for (const own of ["A broad-shouldered woman in furs. Axe.", "A muscular woman. Boots.", "A woman with wide shoulders. Boots."]) assert.equal(sureLook(own), own.replace(". ", `. ${HER_FACE} `), "her own build stays hers");
   assert.equal(sureLook(sureLook(LONG)), sureLook(LONG), "once only");
-  for (const same of ["A lively seventeen-year-old girl with short hair. A red scarf.", "An old woman with a stick. A shawl.", "A weathered fisherwoman. Oilskins.", "A tall woman with thin lips. Boots.", "A woman with a square jaw. Boots.", "A woman in a fox mask. A cloak.", "A boyish young woman in overalls. Cap.", "A robot woman of white steel. Blue lights.",
-    "A lean man with long hair. A red coat.", "A knight with a tattoo of a woman on his arm. Steel boots.", "A tall human boy, no woman in sight. Boots.", "A huge wolf of black smoke.", "", "A man who carries a woman. Boots."]) assert.equal(sureLook(same), same);
+  // an ordinary woman goes out in her own words: she was right without ours in three of three, and made up with them in three of three
+  for (const same of ["A woman of twenty-eight, of average height and ordinary build. Freckles.", "Slender swordswoman, pale skin, a grey cloak", "A thirty-year-old woman in a red coat. Boots.", "A stout woman of forty. Apron.", "A woman with an athletic build. Boots.", "A strong-willed young woman in blue. Boots.", "A woman with strong hands, slim build. Boots.", "A woman with a strong gaze, short hair. Boots."]) assert.equal(sureLook(same), same);
+  for (const same of ["A lively seventeen-year-old girl with short hair. A red scarf.", "An old woman with a strong build. A shawl.", "A weathered fisherwoman, head shaved. Oilskins.", "A strong woman with thin lips. Boots.", "A muscular woman with a square jaw. Boots.", "A strong woman in a fox mask. A cloak.", "A boyish young woman, head shaved. Cap.", "A robot woman of white steel, bald. Blue lights.", "A strong girl with a shaved head. Boots.",
+    "A strong man with a shaved head. A red coat.", "A strong knight with a tattoo of a woman on his arm. Steel boots.", "A tall human boy, no woman in sight. Boots.", "A huge wolf of black smoke.", "", "A man who carries a woman. Boots."]) assert.equal(sureLook(same), same);
 });
 test("only a character whose words are kept whole since step one; every other order is the same object, letter for letter", () => {
   const sp = worn(LONG, "The tall woman, her coat torn. Bare hands."), copy = structuredClone(sp);
@@ -166,5 +169,6 @@ test("only a character whose words are kept whole since step one; every other or
     assert.ok(n.cast[0].look.startsWith(`A tall woman of about thirty with a strong build. ${STRONG} Copper`)); assert.equal(n.cast[1], sp.cast[1]);
     assert.equal(n.beats[0].looks![0].look, `The tall woman, her coat torn. ${PLAIN} Bare hands.`); assert.equal(n.beats[0].looks![1].look, "The crab, cracked."); assert.equal(n.beats[0].what, "she runs"); }
   assert.deepEqual(sp, copy, "the storyboard itself is never written on");
+  const ordinary = worn(LONG.replace("a strong build", "an ordinary build"), "The tall woman, her coat torn. Bare hands."); assert.equal(surePeople(ordinary, [{ id: "m1", describe: LONG }]), ordinary, "the very same order");
   const man = worn("A short man with a beard. Sandals."); assert.equal(surePeople(man, [{ id: "m1", describe: LONG }]), man);
 });
