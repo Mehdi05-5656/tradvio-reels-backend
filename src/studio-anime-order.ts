@@ -21,6 +21,7 @@ import { creditsForCost, creditValueFloor, type PlanLike } from "./studio-pricin
 import type { PlanId } from "./studio.js";
 import { holdOf, holdView } from "./studio-anime-hold.js";
 import { boardRev, sameBoard } from "./studio-anime-again.js";
+import { surePeople } from "./studio-anime-looks.js";
 
 type Env = Record<string, string | undefined>;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -141,7 +142,7 @@ async function screenplayInput(sb: SupabaseClient, u: string, show: Show, ep: Ep
     ...(!(outline as any).copy && !(outline as any).toon && outline.ref_use === "follow" && refs.keys.length ? { keeps: { place: !outline.asked && !outline.script, story: !outline.script } } : {}),
     v: 3 as const, show_id: show.id, episode_id: ep.id, number: ep.number, title: ep.title, genre: genre.name, genre_id: genre.id, oneoff: isOneoff(show),
     mode: ep.mode, tier: ep.tier, shape, language: ep.language === "ja" ? "ja" : "en", kind, seconds: Number(ep.seconds ?? outline.seconds),
-    screenplay: voices.size ? { ...sp, cast: sp.cast.map((c) => (voices.has(c.id) ? { ...c, voice: voices.get(c.id)!.describe } : c)) } : sp, cast, places: [] as any[], scenes: [] as any[], narrator: null, props: [] as any[] };
+    screenplay: surePeople(voices.size ? { ...sp, cast: sp.cast.map((c) => (voices.has(c.id) ? { ...c, voice: voices.get(c.id)!.describe } : c)) } : sp, members), cast, places: [] as any[], scenes: [] as any[], narrator: null, props: [] as any[] };
 }
 
 /** The person's own style reference for a film (`style_refs`: up to four of their uploads, pictures or clips, in

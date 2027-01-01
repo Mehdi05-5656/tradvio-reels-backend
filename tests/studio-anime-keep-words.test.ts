@@ -9,7 +9,7 @@ import { addOwnMember, memberDescribe } from "../src/studio-cartoon.js";
 import { forgetLooks } from "../src/studio-shorts-own.js";
 import { knownCharacter } from "../src/studio-anime-fan.js";
 import { boardRev } from "../src/studio-anime-again.js";
-import { changeLook, lookFixed, withLook } from "../src/studio-anime-looks.js";
+import { HER_FACE, changeLook, lookFixed, sureLook, surePeople, withLook } from "../src/studio-anime-looks.js";
 import { PLANS } from "../src/studio.js";
 
 const SHOW = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", PIC = "11111111-1111-4111-8111-111111111111", FLOOR = 0.01609;
@@ -143,4 +143,28 @@ test("characters the engine is shown a drawing of, and famous ones, are changed 
 test("an open page knows when a look was changed elsewhere; every other storyboard keeps its letters", () => {
   const row = (outline: any): any => ({ mode: "action", tier: "standard", kind: "short", seconds: 9, aspect: "9:16", language: "en", outline }), a = boardRev(row({ screenplay: sp() })), other = sp(); other.cast[0].look = NEW;
   assert.equal(boardRev(row({ screenplay: other })), a); assert.notEqual(boardRev(row({ screenplay: other, looks_changed: ["m1"] })), a);
+});
+
+// ---- who someone is, under all they wear (Dec 31 2026: our test woman was drawn as a man in six of six whole-look takes)
+const STRONG = `${HER_FACE} Her build is a strong woman's: slim neck, narrow shoulders, a clear waist.`, PLAIN = `${HER_FACE} Her build is a woman's: slim neck, narrow shoulders, a clear waist.`;
+const LONG = `A tall woman of about thirty with a strong build. Copper-red hair in one braid. A plum coat worn open over a cream shirt. ${"Brass buttons. ".repeat(20)}`.trim();
+const worn = (look: string, later?: string): any => ({ premise: "p", world: "w", art: "", sound: "", places: [], cast: [{ id: "m1", label: "the plum-coat woman", look }, { id: "x1", label: "the stone crab", look: "A crab of grey stone." }],
+  beats: [{ from: 0, to: 3, camera: "c", what: "she runs", sound: "s", ...(later ? { looks: [{ who: "m1", look: later }, { who: "x1", look: "The crab, cracked." }] } : {}) }] });
+test("a grown woman's face is described, early, once; nobody else's look is touched, and the person's own words about a face win", () => {
+  assert.equal(sureLook("A tall woman of about thirty with a strong build. Red hair."), `A tall woman of about thirty with a strong build. ${STRONG} Red hair.`);
+  assert.equal(sureLook("Slender swordswoman, pale skin, a grey cloak"), `Slender swordswoman, pale skin, a grey cloak. ${PLAIN}`, "no sentence ends: at the end");
+  assert.equal(sureLook("A thirty-year-old woman in a red coat. Boots."), `A thirty-year-old woman in a red coat. ${PLAIN} Boots.`, "an age is not 'old'");
+  for (const own of ["A stout woman of forty. Apron.", "A broad-shouldered woman in furs. Axe.", "A woman with a heavy build. Boots."]) assert.equal(sureLook(own), own.replace(". ", `. ${HER_FACE} `), "her own build stays hers");
+  assert.equal(sureLook(sureLook(LONG)), sureLook(LONG), "once only");
+  for (const same of ["A lively seventeen-year-old girl with short hair. A red scarf.", "An old woman with a stick. A shawl.", "A weathered fisherwoman. Oilskins.", "A tall woman with thin lips. Boots.", "A woman with a square jaw. Boots.", "A woman in a fox mask. A cloak.", "A boyish young woman in overalls. Cap.", "A robot woman of white steel. Blue lights.",
+    "A lean man with long hair. A red coat.", "A knight with a tattoo of a woman on his arm. Steel boots.", "A tall human boy, no woman in sight. Boots.", "A huge wolf of black smoke.", "", "A man who carries a woman. Boots."]) assert.equal(sureLook(same), same);
+});
+test("only a character whose words are kept whole since step one; every other order is the same object, letter for letter", () => {
+  const sp = worn(LONG, "The tall woman, her coat torn. Bare hands."), copy = structuredClone(sp);
+  for (const c of [{ id: "m1", describe: "a tall woman in a plum coat" }, { id: "m1", describe: "x".repeat(300) }, { id: "m1", describe: LONG, fan: "Someone" }, { id: "m1", describe: LONG, photo: { look: "l" } }, { id: "m1", describe: LONG, copied: {} }, { id: "m9", describe: LONG }]) assert.equal(surePeople(sp, [c]), sp);
+  for (const c of [{ id: "m1", describe: LONG }, { id: "m1", describe: "brave", both: true }]) { const n = surePeople(sp, [c]);
+    assert.ok(n.cast[0].look.startsWith(`A tall woman of about thirty with a strong build. ${STRONG} Copper`)); assert.equal(n.cast[1], sp.cast[1]);
+    assert.equal(n.beats[0].looks![0].look, `The tall woman, her coat torn. ${PLAIN} Bare hands.`); assert.equal(n.beats[0].looks![1].look, "The crab, cracked."); assert.equal(n.beats[0].what, "she runs"); }
+  assert.deepEqual(sp, copy, "the storyboard itself is never written on");
+  const man = worn("A short man with a beard. Sandals."); assert.equal(surePeople(man, [{ id: "m1", describe: LONG }]), man);
 });

@@ -20,6 +20,32 @@ export function lookFixed(outline: any, show: { cast: any[]; bible?: any }, id: 
   return null;
 }
 
+/** A WOMAN'S FACE, SAID IN WORDS THAT CAN BE DRAWN (Dec 31 2026). Our test woman ("a strong build", half her head shaved, a scar)
+ *  was drawn as a man in six of six films told her whole look. Saying so did not help: "Unmistakably a woman in every shot" failed in
+ *  three of three, "a feminine face, never a man" in two of two; the face itself, described, was a woman's in two of two. Grown women
+ *  only. Never where the person's own words speak of that face, or of one these words would contradict: theirs win. */
+const HER = /^[^.]{0,80}?\b[\p{L}-]*?woman\b/iu, HIM = /\b(man|boy|male|guy|gentleman|girl)\b/i;
+const OWN_FACE = /\b(jaw\w*|lips?|lash\w*|eyelash\w*|mask\w*|helmet\w*|visor\w*|veil\w*|hooded|elder\w*|aged|aging|middle-aged|weathered|wrinkl\w*|gaunt|skull\w*|robot\w*|android|cyborg|fur|furred|scales|scaled|muzzle|snout|beak|androgynous|masculine|manly|boyish|tomboy\w*|butch)\b|(?<!years?[- ])\bold\b/i;
+export const HER_FACE = "Her face is a woman's: soft jaw, full lips, long lashes.";
+/** Her build beside it: with the face alone the close-ups were right (3 of 3) and the wide shots were still a man's (0 of 3).
+ *  Left out when her own words give her another build. */
+const OWN_BUILD = /\b(stout|stocky|burly|bulky|brawny|muscular|muscled|heavy-?set|heavily built|thickset|broad|broad-shouldered|wide-shouldered|fat|overweight|plump|chubby|curvy|pregnant|giantess)\b|\b(heavy|large|big|thick|wide|huge|massive) (build|frame|body|shoulders)\b/i;
+export const herBuild = (look: string) => (OWN_BUILD.test(look) ? "" : ` Her build is a ${/\b(strong|athletic|powerful)\b/i.test(look.split(".")[0]) ? "strong " : ""}woman's: slim neck, narrow shoulders, a clear waist.`);
+export function sureLook(look: string): string {
+  const her = HER.exec(look.split(/\b(?:with|wearing|holding|carrying)\b/i)[0]);
+  if (!her || HIM.test(her[0]) || OWN_FACE.test(look)) return look;
+  const end = /[.!?](?=\s)/.exec(look), says = `${HER_FACE}${herBuild(look)}`;
+  return end ? `${look.slice(0, end.index + 1)} ${says}${look.slice(end.index + 1)}` : `${look.replace(/[\s.,;]+$/, "")}. ${says}`;
+}
+/** The script as it is ordered: `sureLook` for the characters whose words are kept whole since step one (longer than the 300
+ *  letters kept before, or typed beside a picture). Anyone else, and any film without one, goes out letter for letter as it was. */
+export function surePeople(sp: Screenplay, cast: any[]): Screenplay {
+  const ids = new Set(cast.filter((c) => !c.fan && !c.photo && !c.copied && (c.both || String(c.describe ?? "").length > 300)).map((c) => c.id));
+  if (!sp.cast.some((c) => ids.has(c.id) && sureLook(c.look) !== c.look)) return sp;
+  const who = (x: string) => ids.has(x) || sp.cast.some((c) => c.label === x && ids.has(c.id));
+  return { ...sp, cast: sp.cast.map((c) => (ids.has(c.id) ? { ...c, look: sureLook(c.look) } : c)), beats: sp.beats.map((b) => (b.looks?.some((l) => who(l.who)) ? { ...b, looks: b.looks.map((l) => (who(l.who) ? { ...l, look: sureLook(l.look) } : l)) } : b)) };
+}
+
 const S = { type: "string" } as const, I = { type: "integer" } as const, obj = (p: Record<string, unknown>) => ({ type: "object", additionalProperties: false, required: Object.keys(p), properties: p });
 export const LOOK_SCHEMA = obj({ label: S, later: { type: "array", items: obj({ shot: I, look: S }) }, given: { type: "array", items: obj({ shot: I, who: S, look: S }) }, shots: { type: "array", items: obj({ shot: I, what: S, after: S }) } });
 export const LOOK_KEEPER = [
