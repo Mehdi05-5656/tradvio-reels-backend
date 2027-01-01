@@ -272,6 +272,18 @@ test("stacked framing: the facecam box on top at its own shape, the game under i
   assert.deepEqual(cleanFacecam({ present: true, x: 0.02, y: 0.7, w: 0.25, h: 0.28 }), { x: 0.02, y: 0.7, w: 0.25, h: 0.28 });
 });
 
+test("a stream nothing can be heard of ends after four windows, and says it was on our side", async () => {
+  let asked = 0;
+  const base: any = { env: { ...ENV, STUDIO_LIVE_HYBRID: "off" }, log: () => undefined, plans: PLANS, drawtext: true, playlists: async () => ({ audio: "a.m3u8", video: "v.m3u8" }), fetchWindow: async () => { asked++; throw new Error("the video took too long to read"); }, fetchStretch: async () => undefined, stills: async () => [],
+    chat: async () => Array.from({ length: 12 }, (_, k) => chatWith(600 + k * 1500, 20_000)).flat().sort((a: any, b: any) => a.t - b.t), hear: async () => { throw new Error("never heard"); }, verify: async () => { throw new Error("never asked"); } };
+  const job: any = { id: "job-u", user_id: U, lease_token: "t", asset_id: null, credits_reserved: 200, attempts: 1, progress: {},
+    options: { platform: "twitch", url: "https://www.twitch.tv/videos/1", stream: { platform: "twitch", vod_id: "1", login: "x", channel_id: "1", started_at: "2026-11-18T03:01:21Z", strictness: "balanced" }, source: { title: "T", channel: "x" }, seconds: 20_000, count: 10, length: "standard", format: "vertical", price: { analysis: 30, per_clip: 10, lite: 0 }, collection_id: "col-1" } };
+  const { sb } = fakeSb(); const said: string[] = []; base.log = (m: string) => said.push(m);
+  assert.notEqual(await runStreamClipsJob(sb, base, job).catch(() => "threw"), "done");
+  assert.ok(said.some((m) => /clips_check_failed.*on our side/.test(m)), said.join("\n"));
+  assert.equal(asked, 4);
+});
+
 test("the edge: a cut that ends where the window ends hears 30 s more and closes on the next thought; a cold hour waits behind the rest", async () => {
   const words = (startRel: number, n = 40) => { const w = []; let t = startRel; for (let i = 0; i < n; i++) { w.push({ text: i % 8 === 7 ? "yeah." : "so", start: t, end: t + 0.3, speaker: "S1" }); t += i % 8 === 7 ? 1 : 0.5; } return w; };
   const base: any = { env: ENV, log: () => undefined, plans: PLANS, drawtext: true, playlists: async () => ({ audio: "a.m3u8", video: "v.m3u8" }), fetchWindow: async () => undefined, fetchStretch: async () => undefined, stills: async () => [] };
