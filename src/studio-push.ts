@@ -13,7 +13,7 @@ export const TOPIC = "io.clone8.app";
 const HOSTS = { production: "https://api.push.apple.com", sandbox: "https://api.sandbox.push.apple.com" } as const;
 const TOOL_NAME: Record<string, string> = {
   story: "Story", stories: "Story", story_explainer: "Story", motivation: "Motivation", longform: "Film", clips: "Clips",
-  captions: "Captions", blueprint: "Blueprint", swap: "Swap", stunts: "Stunt", kage: "Motion", kage_motion: "Motion",
+  captions: "Captions", blueprint: "Blueprint", swap: "Swap", stunts: "Stunt", visual_hook: "Hook", kage: "Motion", kage_motion: "Motion",
 };
 
 export const pushReady = (env: Record<string, string | undefined>) => !!(env.APNS_KEY && env.APNS_KEY_ID && env.APNS_TEAM_ID);
