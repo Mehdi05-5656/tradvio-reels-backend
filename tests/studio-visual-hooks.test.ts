@@ -309,3 +309,12 @@ test("the migration adds 'visual_hook' and keeps every job type of the one befor
   const list = (f: string) => [...readFileSync(join(process.cwd(), "migrations", f), "utf8").replace(/^--.*$/gm, "").matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
   assert.deepEqual(list("20270102000000_studio_visual_hook.sql"), [...list("20261218000000_studio_ugc_video.sql"), "visual_hook"]);
 });
+
+test("a mouth a little more hidden: one look is let be, two in a row are made again once, most of the run always counts", () => {
+  const at = [0, 16, 32, 48, 64, 79, 95, 111, 124, 127], run = (more: number[], extra: Partial<Look> = {}) => at.map((_, i) => ({ ...good, ...(more.includes(i) ? { cover: "more" as const, ...extra } : {}) }));
+  assert.deepEqual(badStretches(run([0]), at, 128), [], "hands that were on the face in the first frame");
+  assert.deepEqual(badStretches(run([0, 5]), at, 128), [], "two looks far apart");
+  assert.equal(badStretches(run([0, 1]), at, 128).length, 1); assert.deepEqual(badStretches(run([0, 1]), at, 128, true), [], "making it again did not change it: it is how it was filmed");
+  assert.ok(badStretches(run([0, 1, 2, 3]), at, 128, true).length >= 1, "a face behind a foot for a third of the run is never let through");
+  for (const extra of [{ hand: "clear" }, { face: "changed" }, { effect: "no" }, { others: "changed" }] as Array<Partial<Look>>) assert.equal(badStretches(run([0], extra), at, 128, true).length, 1, "every other flaw counts from one look, as before");
+});

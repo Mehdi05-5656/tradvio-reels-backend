@@ -386,7 +386,7 @@ export async function prepareHook(url: string, at: number, frames: number, dir: 
   const c = await colours(url), full = join(dir, "full.mp4"), piece = join(dir, "piece.mp4"), send = join(dir, "send.mp4"), fps = outFps(c.fps);
   const size = (n: number) => `scale='if(lt(iw,ih),min(${n},iw),-2)':'if(lt(iw,ih),-2,min(${n},ih))':force_divisible_by=2`;
   let look = `${size(1080)}:out_range=tv${/smpte170m|bt470bg/.test(c.space) ? ":out_color_matrix=bt709" : ""}`;
-  if (c.hdr) { const cube = join(dir, "hdr.cube"); await writeFile(cube, hdrCube(c.hdr)); look = `${size(1080)}:in_color_matrix=bt2020:in_range=tv,format=gbrp16le,lut3d=file='${cube}',scale=out_color_matrix=bt709:out_range=tv`; }
+  if (c.hdr) { const cube = join(dir, "hdr.cube"); await writeFile(cube, hdrCube(c.hdr)); look = `${size(1080)}:in_color_matrix=bt2020:in_range=tv,format=gbrp16le,lut3d=file='${cube}',scale=out_color_matrix=bt709:out_range=tv,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709`; } // said on the frames too: a newer ffmpeg (9) keeps the file's own HDR label over -color_trc
   await ffmpeg(["-v", "error", "-nostdin", "-y", "-threads", "2", ...NET(url), "-i", url, "-filter_complex",
     `[0:v]${frames > 96 && c.fps > 31 ? `fps=${fps},` : ""}${look},setsar=1,format=yuv420p,split[a][b];[a]fps=${fps}[full];[b]trim=start=${Math.max(0, at - 0.002).toFixed(3)}:end=${(at + frames / 24 + 0.2).toFixed(3)},setpts=PTS-STARTPTS,fps=24,tpad=stop_mode=clone:stop=${frames > 96 ? 48 : 4},trim=end_frame=${frames}[piece]`,
     "-map", "[full]", "-map", "0:a:0?", ...X264(17), "-g", "15", "-c:a", "aac", "-b:a", "160k", "-ar", "44100", "-movflags", "+faststart", full, "-map", "[piece]", ...X264(frames > 96 ? 14 : 10), piece], { timeoutMs: 15 * 60_000 });
@@ -619,9 +619,13 @@ export async function secondLook(looks: Look[], at: number[], frames: number, as
 }
 /** How many stretches may be made again by themselves; with more wrong than that the whole is made again. */
 export const mendsFor = (frames: number) => Math.min(4, 1 + Math.floor(frames / 24 / 8));
-/** What in a long run has to be made again, as stretches of 97 frames (four seconds). Hints alone do not count. */
-export function badStretches(looks: Look[], at: number[], frames: number): number[] {
-  const bad = at.filter((_, i) => looks[i].others === "changed" || looks[i].hand === "clear" || looks[i].effect === "no" || looks[i].face === "changed" || looks[i].cover === "more"), out: number[] = [];
+/** What in a long run has to be made again, as stretches of 97 frames (four seconds). Hints alone do not count. A mouth
+ *  a little more hidden counts when two looks in a row show it, as it takes two in a short moment: where the hands already
+ *  lay on the face a foot is wider than a hand, and making it again changes nothing (Jan 2 2027: one such look at the
+ *  first frame had a good hook made again three times). Once made again it counts only where a third of the looks show it. */
+export function badStretches(looks: Look[], at: number[], frames: number, again = false): number[] {
+  const more = (i: number) => looks[i]?.cover === "more", many = looks.filter((l) => l.cover === "more").length * 3 >= looks.length, hidden = (i: number) => more(i) && (more(i - 1) || more(i + 1)) && (!again || many);
+  const bad = at.filter((_, i) => looks[i].others === "changed" || looks[i].hand === "clear" || looks[i].effect === "no" || looks[i].face === "changed" || hidden(i)), out: number[] = [];
   for (let i = 0; i < bad.length;) { let j = i; while (j + 1 < bad.length && bad[j + 1] - bad[i] <= 60) j++; out.push(Math.max(0, Math.min(frames - HOOK_LIMITS.frames, Math.round((bad[i] + bad[j]) / 2) - 48))); i = j + 1; }
   return out;
 }
@@ -726,7 +730,7 @@ export async function runVisualHookJob(sb: SupabaseClient, deps: HookDeps, job: 
         let bad: string | null;
         if (!long) bad = wrongWith(await check({ before: pre.piece, after: out, frames, hook: h, user: u, scene }));
         else {
-          const look = async (file: string, round: number): Promise<{ bad: number[]; missing: boolean; why: string | null }> => { const key = `look:${t}:${round}`, had = sent.get(key); if (had) return had; /* a restart must not find other faults and pay for other parts */ const ask = (some?: number[]) => check({ before: pre.piece, after: file, frames, hook: h, user: u, scene, ...(some ? { at: some } : {}) }), spread = pairFrames(frames, pairsFor(frames)), looks = await secondLook(await ask(), spread, frames, ask), v = { bad: frames >= HOOK_LIMITS.frames ? badStretches(looks, spread, frames) : [], missing: !looks.some((l) => l.effect === "yes"), why: wrongWith(looks) }; await sent.keep(key, v); return v; };
+          const look = async (file: string, round: number): Promise<{ bad: number[]; missing: boolean; why: string | null }> => { const key = `look:${t}:${round}`, had = sent.get(key); if (had) return had; /* a restart must not find other faults and pay for other parts */ const ask = (some?: number[]) => check({ before: pre.piece, after: file, frames, hook: h, user: u, scene, ...(some ? { at: some } : {}) }), spread = pairFrames(frames, pairsFor(frames)), looks = await secondLook(await ask(), spread, frames, ask), v = { bad: frames >= HOOK_LIMITS.frames ? badStretches(looks, spread, frames, round > 0) : [], missing: !looks.some((l) => l.effect === "yes"), why: wrongWith(looks) }; await sent.keep(key, v); return v; };
           let l = await look(out, 0);
           // a stretch that is wrong is made again by itself, guided by the stills and by the good pictures on either side of it
           for (let round = 1; round <= 2 && l.bad.length && !l.missing && l.bad.length <= mendsFor(frames); round++) {
