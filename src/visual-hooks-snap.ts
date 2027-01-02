@@ -1,16 +1,17 @@
 // The snap between what was filmed and what was made (owner, Jan 1 2027: "make it like whoop back to normal ... I don't want a
-// weird animation or an iMovie transition"). A hook used to end in a hard cut. Now, over its last tenth of a second, the foot
-// is pulled towards the shape of the hand, and the hand that takes its place comes out of the shape of the foot. Every frame is
-// one picture or the other, never half of each (that is a see-through foot over a hand), so there is no fade and no flash,
+// weird animation or an iMovie transition"). A hook used to end in a hard cut. Now, over a sixth of a second, the foot is pulled
+// towards the shape of the hand, and the hand that takes its place comes out of the shape of the foot. Every frame is one
+// picture or the other, never half of each (that is a see-through foot over a hand), so there is no fade and no flash,
 // nothing else in the picture moves, and it lands on the frame that was asked for.
+// Tried and dropped (Jan 2 2027): shrinking and springing the hands' patch as well. A face beside the hands bends with it.
 //
 // Why not the engine: asked to turn the feet back at a given second it did so in one run of four, and its own change was a
 // five-frame ghosted fade (ugc-lab/footify/api/back-*, Jan 1 2027).
 //
 // Plain arithmetic in small steps: the server's other work goes on between the rows.
 export type Plane = { w: number; h: number; d: Float32Array };
-/** How far along the change is in each of its frames: a tenth of a second of them, slow to leave and quick to land. */
-export const snapSteps = (fps: number) => { const n = Math.max(3, Math.ceil(fps / 10 - 0.01)); return Array.from({ length: n }, (_, i) => Math.round(((i + 1) / (n + 1)) ** 1.3 * 1000) / 1000); };
+/** How far along the change is in each of its frames: a sixth of a second of them. */
+export const snapSteps = (fps: number) => { const n = Math.max(4, Math.round(fps / 6)); return Array.from({ length: n }, (_, i) => Math.round(((i + 1) / (n + 1)) * 1000) / 1000); };
 const breathe = () => new Promise<void>((r) => setImmediate(r));
 
 /** A plane made smaller by averaging, to `w` wide. */

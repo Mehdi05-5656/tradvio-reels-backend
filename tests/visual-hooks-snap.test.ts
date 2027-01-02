@@ -11,8 +11,8 @@ import { joinHook } from "../src/studio-visual-hooks.js";
 // a dark picture with one bright block in it, colour in the other planes
 const W = 216, H = 384, block = (x: number, y: number, w: number, h: number, v = 210) => { const b = Buffer.alloc(W * H * 3, 128); b.fill(40, 0, W * H); for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) b[j * W + i] = v; return b; };
 const middle = (b: Buffer) => { let s = 0, sx = 0, sy = 0; for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) { const v = b[j * W + i] - 40; if (v > 60) { s += v; sx += v * i; sy += v * j; } } return [sx / s, sy / s]; };
-test("a tenth of a second at any frame rate, and no step falls on the change itself", () => {
-  assert.equal(snapSteps(30).length, 3); assert.equal(snapSteps(24).length, 3); assert.equal(snapSteps(60).length, 6); assert.equal(snapSteps(50).length, 5);
+test("a sixth of a second at any frame rate, and no step falls on the change itself", () => {
+  assert.equal(snapSteps(30).length, 5); assert.equal(snapSteps(24).length, 4); assert.equal(snapSteps(60).length, 10); assert.equal(snapSteps(50).length, 8);
   for (const f of [24, 25, 30, 50, 60]) { const t = snapSteps(f); assert.ok(t.every((x, i) => x > 0 && x < 1 && (!i || x > t[i - 1]))); assert.ok(t[0] < 0.5 && t.at(-1)! > 0.5); }
 });
 test("the shape moves, and no frame is half of each: what is left behind is the plain room", async () => {
