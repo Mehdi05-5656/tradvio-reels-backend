@@ -19,6 +19,7 @@ test("on real files: a .mov is measured, a file that is no video is nothing and 
     execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "color=gray:s=90x160:r=30:d=3", "-pix_fmt", "yuv420p", mov]); writeFileSync(bad, "not a video");
     assert.deepEqual(await measureVideo(mov), { duration: 3, width: 90, height: 160 });
     assert.deepEqual(await measureVideo(bad, (l) => said.push(l)), {}); assert.match(said[0], /could not be read/);
+    writeFileSync(bad, `#EXTM3U\n#EXT-X-TARGETDURATION:3\n#EXTINF:3,\n${mov}\n#EXT-X-ENDLIST\n`); assert.deepEqual(await measureVideo(bad), {}, "a playlist is not followed");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

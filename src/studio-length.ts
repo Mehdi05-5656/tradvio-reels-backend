@@ -17,10 +17,11 @@ export function measured(json: string): Measured {
   for (const k of Object.keys(out) as Array<keyof Measured>) if (out[k] == null) delete out[k];
   return out;
 }
-/** Reads the head of the file only; nothing when it cannot be read (the upload is kept either way). */
+/** Reads the head of the file only, and only as the MP4 or MOV it was taken for (a playlist in disguise would make the
+ *  server fetch other addresses); nothing when it cannot be read (the upload is kept either way). */
 export async function measureVideo(url: string, log: (l: string) => void = () => undefined): Promise<Measured> {
   try {
-    const r = await promisify(execFile)("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,duration:stream_tags=rotate:stream_side_data=rotation:format=duration", "-of", "json", url], { timeout: 15_000 });
+    const r = await promisify(execFile)("ffprobe", ["-v", "error", "-f", "mov", "-select_streams", "v:0", "-show_entries", "stream=width,height,duration:stream_tags=rotate:stream_side_data=rotation:format=duration", "-of", "json", url], { timeout: 15_000 });
     return measured(r.stdout);
   } catch (e: any) { log(`[upload] no length: ${e?.killed ? "took over 15 s" : "the file could not be read"}`); return {}; }
 }
