@@ -1,12 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import express from "express";
 import { registerStudio } from "../src/studio.js";
-import { measured, measureVideo } from "../src/studio-length.js";
+import { measured, measureVideo, piecesLength } from "../src/studio-length.js";
 
 test("what ffprobe says, as a browser would: a phone's sideways file is turned, rubbish is nothing", () => {
   assert.deepEqual(measured(JSON.stringify({ streams: [{ width: 1920, height: 1080, side_data_list: [{ rotation: -90 }] }], format: { duration: "18.905" } })), { duration: 18.905, width: 1080, height: 1920 });
@@ -20,6 +20,15 @@ test("on real files: a .mov is measured, a file that is no video is nothing and 
     assert.deepEqual(await measureVideo(mov), { duration: 3, width: 90, height: 160 });
     assert.deepEqual(await measureVideo(bad, (l) => said.push(l)), {}); assert.match(said[0], /could not be read/);
     writeFileSync(bad, `#EXTM3U\n#EXT-X-TARGETDURATION:3\n#EXTINF:3,\n${mov}\n#EXT-X-ENDLIST\n`); assert.deepEqual(await measureVideo(bad), {}, "a playlist is not followed");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a video saved in small pieces is measured from its head and tail; any other file is left to ffprobe", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "len-")), f = join(dir, "a.mp4");
+  const at = async (...x: string[]) => { execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=160x284:r=30:d=7", "-f", "lavfi", "-i", "sine=440:d=7", "-pix_fmt", "yuv420p", "-g", "30", "-c:a", "aac", ...x, f]); const b = readFileSync(f); return piecesLength(b.length, async (o, n) => new Uint8Array(b.subarray(o, o + n))); };
+  try {
+    for (const flags of ["frag_keyframe+empty_moov", "frag_keyframe+empty_moov+default_base_moof", "frag_keyframe+empty_moov+separate_moof", "cmaf"]) assert.deepEqual(await at("-movflags", flags), { duration: 7, width: 160, height: 284 }, flags);
+    assert.deepEqual(await at(), {}); assert.deepEqual(await piecesLength(9, async () => new Uint8Array(9)), {});
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

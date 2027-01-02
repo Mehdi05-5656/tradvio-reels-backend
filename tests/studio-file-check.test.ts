@@ -30,13 +30,19 @@ test("pictures, a zip, a web page and an empty file are told apart", async () =>
   assert.equal((await look(new Uint8Array())).problem, "file_empty"); assert.equal(kindOf(b("\x1a\x45\xdf\xa3")), "webm");
   for (const w of Object.values(FILE_WORDS)) assert.ok(w.length < 130 && !w.includes("\u2014"));
 });
+test("sound with no picture is told apart, a silent video is fine", async () => {
+  const f = join(dir, "s.mp4"); execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "sine=440:d=3", "-c:a", "aac", f]);
+  assert.equal((await look(new Uint8Array(readFileSync(f)))).problem, "file_no_picture"); assert.equal((await look(mp4)).problem, undefined);
+  const both = join(dir, "both.mp4"); execFileSync("ffmpeg", ["-v", "error", "-y", "-i", f, "-i", join(dir, "a.mp4"), "-map", "0:a", "-map", "1:v", "-c", "copy", both]);
+  assert.equal((await look(new Uint8Array(readFileSync(both)))).problem, undefined, "the sound listed first");
+});
 test("a part we do not know gives no verdict", async () => {
   const b = new Uint8Array(Buffer.concat([Buffer.from(mp4.subarray(0, 32)), Buffer.from("\0\0\0\x10abcd", "latin1"), Buffer.alloc(200)])); assert.equal((await look(b)).problem, undefined);
 });
 test("over a link: parts only, and no verdict when storage does not answer", async (t) => {
   let sent = 0; const s = createServer((q, r) => { if (q.url === "/no") { r.writeHead(500); return r.end(); } const [a, z] = q.headers.range!.slice(6).split("-").map(Number), p = front.subarray(a, z + 1); sent += p.length; r.writeHead(206); r.end(p); }).listen(0); t.after(() => s.close()); await new Promise((r) => s.once("listening", r));
   const at = `http://127.0.0.1:${(s.address() as any).port}`;
-  assert.deepEqual(await lookAtLink(at, front.length), { kind: "mp4" }); assert.ok(sent < 4200); assert.equal(await lookAtLink(at + "/no", front.length), null);
+  assert.deepEqual(await lookAtLink(at, front.length), { kind: "mp4" }); assert.ok(sent < 12_000 && sent < front.length); assert.equal(await lookAtLink(at + "/no", front.length), null);
 });
 
 const U = "11111111-1111-4111-8111-111111111111", A = "22222222-2222-4222-8222-222222222222";

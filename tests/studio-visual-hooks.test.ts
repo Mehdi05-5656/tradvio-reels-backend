@@ -10,7 +10,7 @@ import { resetCutGate } from "../src/studio-capacity.js";
 import { resetCostsForTests } from "../src/studio-costs.js";
 import { creditValueFloor } from "../src/studio-pricing.js";
 import { cleanCast } from "../src/visual-hooks-cast.js";
-import { castFor, choose, fitResult, cleanMoment, cleanReading, cutsIn, editBody, hookCostUsd, hookCredits, inspectMoment, joinHook, joinHookGraph, outFps, pairFrames, prepareHook, quoteVisualHook, runVisualHookJob, stillPrompt, videoUsd, visualHook, visualHooksEnabled, visualHooksOpen, wrongWith, type HookDeps, type Look } from "../src/studio-visual-hooks.js";
+import { badStretches, castFor, choose, joinPieces, layOver, PIECE_MAX, pairsFor, piecesOf, posesFor, secondLook, sendFrames, sendOf, splitAt, wholeMoment, fitResult, cleanMoment, cleanReading, cutsIn, editBody, hookCostUsd, hookCredits, inspectMoment, joinHook, joinHookGraph, outFps, pairFrames, prepareHook, quoteVisualHook, runVisualHookJob, stillPrompt, videoUsd, visualHook, visualHooksEnabled, visualHooksOpen, wrongWith, type HookDeps, type Look } from "../src/studio-visual-hooks.js";
 
 const U = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", A = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", J = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const ON = { STUDIO_VISUAL_HOOKS_ENABLED: "true", HIGGSFIELD_API_KEY: "k", ANTHROPIC_API_KEY: "k", FAL_KEY: "k" }, OPEN = { ...ON, STUDIO_VISUAL_HOOKS_OPEN: "true" };
@@ -215,6 +215,80 @@ test("real pictures: 97 frames are sent, the result fits the moment, and the joi
 test("the join: no empty pieces at either end, and the frame rate of film stays", () => {
   assert.doesNotMatch(joinHookGraph({ at: 0, frames: 96, fps: 30, total: 120 }).graph, /\[0:v\]/); assert.deepEqual(joinHookGraph({ at: 1, frames: 48, fps: 30, total: 300 }).inFrames, [30, 60]);
   assert.deepEqual([23.98, 25, 29.97, 60, 0].map(outFps), [24, 25, 30, 30, 30]);
+});
+test("the entire video: all of it, priced by its started seconds, never under half margin", () => {
+  assert.deepEqual([wholeMoment(18.833), wholeMoment(9.6), wholeMoment(60.02), wholeMoment(2)], [{ at: 0, frames: 452 }, { at: 0, frames: 231 }, { at: 0, frames: 1440 }, { at: 0, frames: 48 }]); assert.throws(() => wholeMoment(1), /at least 2 seconds/);
+  const h = visualHook("feet")!; let last = hookCredits(h, PLANS);
+  for (let sec = 5; sec <= 60; sec++) {
+    const f = sec * 24, c = hookCredits(h, PLANS, f), paid = videoUsd({} as any, f) + posesFor(f) * 0.03; assert.ok(c > last, `${sec} s costs more than ${sec - 1} s`); last = c;
+    assert.ok(c * creditValueFloor(PLANS) >= 2 * (paid * 1.5) - 1e-9, `${sec} s keeps the margin`);
+  }
+  assert.equal(hookCredits(h, PLANS, 96), hookCredits(h, PLANS), "a whole video no longer than a moment costs what a moment costs");
+});
+test("the entire video over 45 seconds is made in two, split at a cut near the middle or where the least moves", () => {
+  assert.deepEqual(piecesOf(452), [[0, 452]]); assert.deepEqual(piecesOf(PIECE_MAX), [[0, 1072]]); assert.equal(splitAt(452, [], [5]), null);
+  for (const n of [1073, 1200, 1440]) for (const at of [undefined, null, 0, 1, 500, 99999]) { const p = piecesOf(n, at as any); assert.equal(p.length, 2); assert.equal(p[0][1] + p[1][1], n); assert.equal(p[1][0], p[0][1]); for (const [, f] of p) assert.ok(f > 0 && f <= PIECE_MAX && sendFrames(f) <= 45 * 24, `${n} ${at}`); }
+  assert.equal(splitAt(1440, [], [3, 22, 31, 58]), 744, "the cut nearest the middle that leaves both parts short enough");
+  const still = Array.from({ length: 1440 }, (_, i) => (i > 800 && i < 820 ? 0.1 : 9)); const at = splitAt(1440, still, [])!; assert.ok(at > 800 && at < 820);
+});
+test("the entire video: the quote takes cuts, keeps one look for the page and the price, and says what it is", async () => {
+  const a = look({ cuts: [3.2, 6.4] }), sb = fakeSb().sb, ask = (o: any, d = a) => quoteVisualHook(d === a ? sb : fakeSb().sb, d.deps, U, PLANS, asset(), { hook: "feet", rights: true, ...o });
+  const q = await ask({ whole: true }); assert.equal(a.n.looks, 1); assert.equal(q.credits, hookCredits(visualHook("feet")!, PLANS, 480)); assert.match(q.summary, /entire video, 20\.0 s/);
+  assert.deepEqual([q.options.whole, q.options.at, q.options.frames, q.options.seconds], [true, 0, 480, 20]); await ask({ whole: true }); assert.deepEqual(a.n, { looks: 1, reads: 0 }, "the quote looks once; the hands are read by the page's check, or by the run");
+  assert.equal(await fails(ask({ at: 1, seconds: 4 })), "hook_cut_inside", "a moment still does not cross a cut");
+  const short = look({ real: 440 }); assert.equal((await ask({ whole: true }, short)).options.frames, 440, "a picture that ends before the sound");
+});
+test("the closer look: one smeared frame clears, a flaw in half of the frames around it stays", async () => {
+  const at = [0, 48, 96], around = (bad: number) => async (f: number[]) => { assert.ok(f.every((x) => x >= 0 && x < 200)); return f.map((_, i) => (i < bad ? { ...good, hand: "clear" as const } : good)); };
+  const looks = [good, { ...good, hand: "clear" as const }, good];
+  assert.equal((await secondLook(looks, at, 200, around(1)))[1].hand, "none"); assert.equal((await secondLook(looks, at, 200, around(2)))[1].hand, "clear"); assert.equal(looks[1].hand, "clear", "the first looks are left as they were");
+  assert.deepEqual(await secondLook([good, good], [0, 9], 20, async () => { throw new Error("not asked when nothing is odd"); }), [good, good]);
+  const b = (f: number[]) => f.map((x) => ({ ...good, ...(x ? { others: "changed" as const } : {}) }));
+  assert.deepEqual(badStretches(b([0, 0, 0]), at, 452), []); assert.deepEqual(badStretches(b([1, 0, 0]), [0, 200, 440], 452), [0]); assert.deepEqual(badStretches(b([0, 0, 1]), [0, 200, 440], 452), [355]); assert.deepEqual(badStretches(b([0, 1, 1]), [0, 200, 232], 452), [168]); assert.equal(badStretches(b([1, 0, 1]), [0, 200, 440], 452).length, 2);
+});
+const wholeJob = (frames: number, o: any = {}) => job({ whole: true, at: 0, frames, ...o });
+test("a run of the entire video: one bad stretch is made again by itself, and only it; a restart asks for nothing twice", async () => {
+  resetCostsForTests(); resetCutGate();
+  const { sb, rpc } = fakeSb(), e = engines([]), laid: any[] = []; let fixed = false, n = 0;
+  e.deps.check = async (c: any) => { n++; const at: number[] = c.at ?? pairFrames(c.frames, pairsFor(c.frames)); return at.map((f) => (!fixed && f > 190 && f < 230 ? { ...good, hand: "clear" as const } : good)); };
+  e.deps.send = async () => undefined; e.deps.over = async (c) => { laid.push(c); fixed = true; return { from: c.from, to: c.from + c.frames }; };
+  assert.equal(await runVisualHookJob(sb, e.deps, wholeJob(452)), "done");
+  const videos = e.asked.filter((k) => /video|mend/.test(k)).map((k) => k.slice(J.length + 1)); assert.equal(videos.length, 2); assert.equal(videos[0], "video:1"); assert.match(videos[1], /^mend:1:1:\d+$/);
+  assert.equal(laid.length, 1); assert.ok(laid[0].from <= 191 && laid[0].from + 97 >= 226, String(laid[0].from)); assert.equal(laid[0].total, 452); assert.match(e.joined[0].made, /whole-1-1-0\.mp4$/); assert.equal(n, 3, "a look, a closer look, and a look at the mended one");
+  assert.equal(rpc.find((r) => r.name === "studio_complete").args.p_outputs[0].whole, true);
+});
+test("a run of the entire video: two pieces over 45 s are joined; an effect that never shows is made again whole, then given back", async () => {
+  resetCostsForTests(); resetCutGate();
+  const e = engines([]), joinedPieces: any[] = [], got: any[] = []; e.deps.check = async (c: any) => (c.at ?? pairFrames(c.frames, pairsFor(c.frames))).map(() => good); e.deps.pieces = async (f) => { joinedPieces.push(f); };
+  e.deps.prepare = async (_u, _a, _f, _d, had) => { got.push(had); return { full: "full", piece: "piece", send: "send", sends: ["send", "send-1"], pieces: [[0, 744], [744, 696]], w: 720, h: 1280, fps: 30 }; };
+  assert.equal(await runVisualHookJob(fakeSb().sb, e.deps, wholeJob(1440)), "done"); assert.ok(!got[0], "the first run splits it"); assert.deepEqual(e.asked.filter((k) => /video/.test(k)).map((k) => k.slice(J.length + 1)).sort(), ["video:1", "video:1:1"]); assert.equal(joinedPieces[0].length, 2);
+  const b = fakeSb(), x = engines([]); x.deps.check = async (c: any) => (c.at ?? pairFrames(c.frames, pairsFor(c.frames))).map(() => ({ ...good, effect: "no" as const }));
+  assert.equal(await runVisualHookJob(b.sb, x.deps, wholeJob(452)), "hook_failed"); assert.match(b.rpc.find((r) => r.name === "studio_fail").args.p_detail, /effect_missing/); assert.ok(!x.asked.some((k) => /mend/.test(k))); assert.equal(x.joined.length, 0);
+  assert.equal(await runVisualHookJob(fakeSb().sb, engines([]).deps, job({ frames: 452 })) === "done", false, "a moment cannot be that long");
+});
+test("real pictures, the entire video: every frame is sent and comes back, two pieces join without a gap, a mended stretch keeps the count", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "vh-")), src = join(dir, "s.mp4");
+  try {
+    execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=180x320:r=30:d=9.63", "-f", "lavfi", "-i", "sine=440:d=9.63", "-pix_fmt", "yuv420p", "-c:a", "aac", src]);
+    const m = wholeMoment(9.63), p = await prepareHook(src, m.at, m.frames, dir, [[0, 120], [120, m.frames - 120]]);
+    assert.equal(frames(p.piece), m.frames); assert.equal(p.sends!.length, 2); assert.deepEqual(p.sends!.map(frames), [sendFrames(120), sendFrames(m.frames - 120)]);
+    const fits = p.sends!.map((_, i) => join(dir, `f${i}.mp4`)); await fitResult({ result: p.sends![0], out: fits[0], frames: 120, w: p.w, h: p.h }); await fitResult({ result: p.sends![1], out: fits[1], frames: m.frames - 120, w: p.w, h: p.h });
+    const made = join(dir, "made.mp4"); await joinPieces(fits, made); assert.equal(frames(made), m.frames);
+    for (const from of [0, 60, m.frames - 97]) { const mend = join(dir, "m.mp4"), sent = join(dir, "ms.mp4"), out = join(dir, "w.mp4"); await sendOf(p.piece, from, 97, sent); assert.equal(frames(sent), 97); await fitResult({ result: sent, out: mend, frames: 97, w: p.w, h: p.h }); const l = await layOver({ made, mend, from, frames: 97, total: m.frames, dir, target: out }); assert.equal(frames(out), m.frames, `from ${from}`); assert.ok(l.from >= from && l.to <= from + 97); }
+    const out = join(dir, "o.mp4"), sec = await joinHook({ full: p.full, made, at: 0, frames: m.frames, fps: 30, target: out }); assert.ok(Math.abs(sec - 9.63) < 0.1, String(sec)); assert.ok(Math.abs(frames(out) - 289) <= 1, String(frames(out)));
+    // the same picture at the same time after all of it: nothing slid
+    const psnr = execFileSync("sh", ["-c", `ffmpeg -nostdin -i "${out}" -i "${p.full}" -lavfi "[0:v]scale=180:320[a];[1:v]scale=180:320[b];[a][b]psnr" -f null - 2>&1 | grep -o "average:[0-9.]*"`]).toString(); assert.ok(Number(psnr.split(":")[1]) > 20, psnr);
+    // looked at by jumping: stills over all of it, no cut refused, and a picture that ends before the sound is measured by its picture
+    const w = await inspectMoment(src, 0, m.frames, dir); assert.equal(w.stills.length, 12); assert.deepEqual(w.found.cuts, []); assert.equal(w.found.real, undefined); assert.ok(w.stills.at(-1)!.frame > m.frames - 15);
+    const late = join(dir, "late.mp4"); execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=90x160:r=30:d=6", "-f", "lavfi", "-i", "sine=440:d=9", "-pix_fmt", "yuv420p", "-c:a", "aac", late]); assert.equal((await inspectMoment(late, 0, 216, dir)).found.real, 144);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+test("real pictures, a minute long: made in two, split at the cut", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "vh-")), src = join(dir, "s.mp4");
+  try {
+    execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=red:s=90x160:r=24:d=26", "-f", "lavfi", "-i", "color=blue:s=90x160:r=24:d=34", "-filter_complex", "[0:v][1:v]concat=n=2", "-preset", "ultrafast", "-pix_fmt", "yuv420p", src]);
+    const p = await prepareHook(src, 0, 1440, dir); assert.deepEqual(p.pieces, [[0, 624], [624, 816]]); assert.deepEqual(p.sends!.map(frames), [sendFrames(624), sendFrames(816)]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 test("the migration adds 'visual_hook' and keeps every job type of the one before it", () => {
   const list = (f: string) => [...readFileSync(join(process.cwd(), "migrations", f), "utf8").replace(/^--.*$/gm, "").matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);

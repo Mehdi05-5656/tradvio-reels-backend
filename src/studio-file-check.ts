@@ -5,11 +5,12 @@
 // cannot be read in time is kept, as before.
 export type FileKind = "mp4" | "webm" | "picture" | "other" | "unknown";
 export type FileLook = { kind: FileKind; /** bytes the file says it has and does not */ missing?: number; problem?: FileProblem };
-export type FileProblem = "file_is_picture" | "file_not_video" | "file_incomplete" | "file_empty";
+export type FileProblem = "file_is_picture" | "file_not_video" | "file_incomplete" | "file_empty" | "file_no_picture";
 export const FILE_WORDS: Record<FileProblem, string> = {
   file_is_picture: "This is a picture, not a video. Pick a video, or save the picture as JPG or PNG and upload that.",
   file_not_video: "This file is not a video we can open. Upload an MP4 or MOV.",
   file_incomplete: "Part of this video is missing, so it cannot be opened. Download or export it again, then upload the new file.",
+  file_no_picture: "This file has sound but no picture. Pick the video itself, as an MP4 or MOV.",
   file_empty: "This file is empty. Download or export it again, then upload the new file.",
 };
 type Get = (offset: number, length: number) => Promise<Uint8Array>;
@@ -25,6 +26,12 @@ export function kindOf(b: Uint8Array): FileKind {
   if (u32(b, 0) === 0x1a45dfa3) return "webm";
   if ((four === "RIFF" && brand === "WEBP") || (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) || u32(b, 0) === 0x89504e47 || four === "GIF8" || four === "II*\0" || four === "MM\0*") return "picture";
   return "other";
+}
+/** Sound and no picture, by the file's own list of tracks; anything not understood is no. */
+export function soundOnly(b: Uint8Array): boolean {
+  const inside = (from: number, to: number, want: string) => { const out: Array<[number, number]> = []; for (let o = from; o + 8 <= to;) { const n = u32(b, o); if (n < 8 || o + n > to) break; if (text(b, o + 4, o + 8) === want) out.push([o + 8, o + n]); o += n; } return out; };
+  const kinds = inside(0, b.length, "moov").flatMap(([a, z]) => inside(a, z, "trak")).map(([a, z]) => { const m = inside(a, z, "mdia")[0], h = m && inside(m[0], m[1], "hdlr")[0]; return h ? text(b, h[0] + 8, h[0] + 12) : "?"; });
+  return kinds.includes("soun") && !kinds.some((k) => k === "vide" || k === "?");
 }
 /** An MP4 or MOV is a row of parts, each with its length: a part that runs past the end was cut off on its way here. */
 export async function lookAtFile(size: number, get: Get): Promise<FileLook> {
@@ -46,18 +53,22 @@ export async function lookAtFile(size: number, get: Get): Promise<FileLook> {
     const missing = at + n - size;
     // a few bytes short still plays; more than 1 % gone, or an index that is not all there, does not
     if (missing > 0) return { kind, missing, ...(missing > (at + n) * 0.01 || name === "moov" || !index ? { problem: "file_incomplete" as const } : {}) };
+    if (name === "moov" && n <= 1_500_000 && missing <= 0 && soundOnly(await get(at, n))) return { kind, problem: "file_no_picture" };
     at += n; if (i === 39) whole = false;
   }
   return { kind, ...(whole && !index ? { problem: "file_incomplete" as const } : {}) };
 }
+/** Parts of a file behind a signed link, `ms` at most for all of them together. */
+export function linkReader(url: string, ms: number, fetchFn: typeof fetch = fetch): Get {
+  const stop = AbortSignal.timeout(ms);
+  return async (o, n) => {
+    const r = await fetchFn(url, { headers: { range: `bytes=${o}-${o + n - 1}` }, signal: stop });
+    if (r.status !== 206 && !(r.status === 200 && o === 0)) { await r.body?.cancel().catch(() => undefined); throw new Error(`storage answered ${r.status}`); }
+    if (Number(r.headers.get("content-length")) > n) { await r.body?.cancel().catch(() => undefined); throw new Error("storage sent the whole file"); }
+    return new Uint8Array(await r.arrayBuffer());
+  };
+}
 /** The same over a signed link, 8 seconds at most; null when it could not be read. */
 export async function lookAtLink(url: string, size: number, fetchFn: typeof fetch = fetch): Promise<FileLook | null> {
-  const stop = AbortSignal.timeout(8_000);
-  try {
-    return await lookAtFile(size, async (o, n) => {
-      const r = await fetchFn(url, { headers: { range: `bytes=${o}-${o + n - 1}` }, signal: stop });
-      if (r.status !== 206 && !(r.status === 200 && o === 0 && size <= n)) { await r.body?.cancel().catch(() => undefined); throw new Error(`storage answered ${r.status}`); }
-      return new Uint8Array(await r.arrayBuffer());
-    });
-  } catch { return null; }
+  try { return await lookAtFile(size, linkReader(url, 8_000, fetchFn)); } catch { return null; }
 }

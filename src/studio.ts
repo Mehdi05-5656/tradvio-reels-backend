@@ -1352,7 +1352,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       // the browser could not measure it: read it here, or every tool says "still being checked" for good (studio-length.ts)
       if (a.data.kind === "video" && !(Number(probe.duration) > 0)) {
         const s = await sb.storage.from("studio-uploads").createSignedUrl(a.data.object_key, 300);
-        if (s.data?.signedUrl) { const m = await (deps.measure ?? measureVideo)(s.data.signedUrl, log, look?.kind === "webm" ? "matroska" : "mov"); Object.assign(probe, m); if (m.duration) log(`[upload] length read here: ${m.duration} s`); }
+        if (s.data?.signedUrl) { const m = await (deps.measure ?? measureVideo)(s.data.signedUrl, log, look?.kind === "webm" ? "matroska" : "mov", bytes); Object.assign(probe, m); if (m.duration) log(`[upload] length read here: ${m.duration} s`); }
       }
       // a long video is for Clips only: flagged so every other tool and picker treats it as a source to cut, not to use
       if (bytes > LONG_SOURCE.bytes || Number(probe.duration) > LONG_SOURCE.seconds) probe.long_source = true;
