@@ -5,6 +5,7 @@
 // job is created and settled by the worker that runs it. Every route here is for the signed-in person
 // themselves; nothing is operator-only except what the access gate already enforces elsewhere.
 import { measureVideo } from "./studio-length.js";
+import { FILE_WORDS, lookAtLink, type FileLook } from "./studio-file-check.js";
 import { labEnabled, labSpent, labTotalCap, LAB_CALL_CAP_USD } from "./studio-lab.js";
 import { readAllResult } from "./read-all.js";
 import { hdAllowed } from "./studio-quality.js";
@@ -750,7 +751,7 @@ export async function fetchStyles(env: Record<string, string | undefined> = proc
   return list.filter((p) => UUID_RE.test(String(p?.id ?? ""))).map((p) => ({ id: String(p.id), name: String(p.name ?? "Style").slice(0, 80), preview_url: typeof p.preview_url === "string" ? p.preview_url : null }));
 }
 
-export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: { measure?: typeof measureVideo; stripe?: StripeLike | null; env?: Record<string, string | undefined>; log?: (s: string) => void; styles?: (env: Record<string, string | undefined>) => Promise<StudioStyle[]> } = {}): void {
+export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: { measure?: typeof measureVideo; look?: typeof lookAtLink; stripe?: StripeLike | null; env?: Record<string, string | undefined>; log?: (s: string) => void; styles?: (env: Record<string, string | undefined>) => Promise<StudioStyle[]> } = {}): void {
   const env = deps.env ?? process.env;
   const costs = studioCosts(env, PLANS);
   const log = deps.log ?? ((s: string) => console.log(s));
@@ -1331,13 +1332,27 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       const obj = (listed.data ?? []).find((o: any) => o.name === file);
       if (!obj) return res.status(409).json({ error: "upload_missing" });
       const bytes = Number(obj.metadata?.size ?? a.data.bytes) || a.data.bytes;
+      // a file that is certainly no video, or only part of one, is turned away here with the reason (studio-file-check.ts)
+      let look: FileLook | null = null;
+      if (a.data.kind === "video" && a.data.status === "uploading") {
+        const s = await sb.storage.from("studio-uploads").createSignedUrl(a.data.object_key, 300);
+        look = s.data?.signedUrl ? await (deps.look ?? lookAtLink)(s.data.signedUrl, bytes) : null;
+        if (look?.problem) {
+          log(`[upload] turned away: ${look.problem}${look.missing ? ` (${look.missing} of ${bytes + look.missing} bytes missing)` : ""}`);
+          const gone = await sb.from("studio_assets").update({ status: "deleted", bytes, updated_at: new Date().toISOString() }).eq("id", a.data.id);
+          if (gone.error) throw gone.error;
+          const rm = await sb.storage.from("studio-uploads").remove([a.data.object_key]);
+          if (rm.error) log(`[upload] the file turned away is still stored: ${rm.error.message}`);
+          throw new StudioError(look.problem, FILE_WORDS[look.problem], 422);
+        }
+      }
       // What the browser measured (duration, size) and whether it stored a poster. A worker's ffprobe later
       // replaces the numbers; the poster is kept unless the worker writes its own.
       const probe: Record<string, any> = { ...(a.data.probe ?? {}), ...clientProbe(req.body?.probe) };
       // the browser could not measure it: read it here, or every tool says "still being checked" for good (studio-length.ts)
       if (a.data.kind === "video" && !(Number(probe.duration) > 0)) {
         const s = await sb.storage.from("studio-uploads").createSignedUrl(a.data.object_key, 300);
-        if (s.data?.signedUrl) { const m = await (deps.measure ?? measureVideo)(s.data.signedUrl, log); Object.assign(probe, m); if (m.duration) log(`[upload] length read here: ${m.duration} s`); }
+        if (s.data?.signedUrl) { const m = await (deps.measure ?? measureVideo)(s.data.signedUrl, log, look?.kind === "webm" ? "matroska" : "mov"); Object.assign(probe, m); if (m.duration) log(`[upload] length read here: ${m.duration} s`); }
       }
       // a long video is for Clips only: flagged so every other tool and picker treats it as a source to cut, not to use
       if (bytes > LONG_SOURCE.bytes || Number(probe.duration) > LONG_SOURCE.seconds) probe.long_source = true;
