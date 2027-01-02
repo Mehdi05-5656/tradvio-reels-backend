@@ -4,6 +4,7 @@
 // grants credits (studio_apply_subscription, studio_grant). Tools cost credits that are reserved when a
 // job is created and settled by the worker that runs it. Every route here is for the signed-in person
 // themselves; nothing is operator-only except what the access gate already enforces elsewhere.
+import { measureVideo } from "./studio-length.js";
 import { labEnabled, labSpent, labTotalCap, LAB_CALL_CAP_USD } from "./studio-lab.js";
 import { readAllResult } from "./read-all.js";
 import { hdAllowed } from "./studio-quality.js";
@@ -749,7 +750,7 @@ export async function fetchStyles(env: Record<string, string | undefined> = proc
   return list.filter((p) => UUID_RE.test(String(p?.id ?? ""))).map((p) => ({ id: String(p.id), name: String(p.name ?? "Style").slice(0, 80), preview_url: typeof p.preview_url === "string" ? p.preview_url : null }));
 }
 
-export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: { stripe?: StripeLike | null; env?: Record<string, string | undefined>; log?: (s: string) => void; styles?: (env: Record<string, string | undefined>) => Promise<StudioStyle[]> } = {}): void {
+export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: { measure?: typeof measureVideo; stripe?: StripeLike | null; env?: Record<string, string | undefined>; log?: (s: string) => void; styles?: (env: Record<string, string | undefined>) => Promise<StudioStyle[]> } = {}): void {
   const env = deps.env ?? process.env;
   const costs = studioCosts(env, PLANS);
   const log = deps.log ?? ((s: string) => console.log(s));
@@ -1285,7 +1286,8 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       // copy kept stays where it is.
       if (!collectionId || req.body?.reuse === true) {
         const same = await sb.from("studio_assets").select("id,kind,name,bytes,status,probe,created_at,collection_id").eq("user_id", u).eq("kind", k.kind).eq("name", name).eq("bytes", size).eq("status", "ready").order("created_at", { ascending: false }).limit(1);
-        if (!same.error && same.data?.length) return res.json({ asset_id: same.data[0].id, existing: (await withPosterUrls(sb, same.data))[0] });
+        // a video kept without its length is not handed back: sent again, it is measured
+        if (!same.error && same.data?.length && (k.kind !== "video" || Number(same.data[0].probe?.duration) > 0)) return res.json({ asset_id: same.data[0].id, existing: (await withPosterUrls(sb, same.data))[0] });
       }
       // Per-plan library limits (studio-limits.ts): files kept and bytes stored. Credits do not bound uploads, these do.
       const limit = await checkUpload(sb, u, size);
@@ -1320,7 +1322,7 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
     if (!UUID_RE.test(req.params.id)) return res.status(404).json({ error: "asset_not_found" });
     try {
       const sb = sbFn();
-      const a = await sb.from("studio_assets").select("id,object_key,bytes,status,probe").eq("id", req.params.id).eq("user_id", u).maybeSingle();
+      const a = await sb.from("studio_assets").select("id,kind,object_key,bytes,status,probe").eq("id", req.params.id).eq("user_id", u).maybeSingle();
       if (a.error) throw a.error;
       if (!a.data) return res.status(404).json({ error: "asset_not_found" });
       const dir = a.data.object_key.split("/")[0], file = a.data.object_key.split("/")[1];
@@ -1332,6 +1334,11 @@ export function registerStudio(app: Express, sbFn: () => SupabaseClient, deps: {
       // What the browser measured (duration, size) and whether it stored a poster. A worker's ffprobe later
       // replaces the numbers; the poster is kept unless the worker writes its own.
       const probe: Record<string, any> = { ...(a.data.probe ?? {}), ...clientProbe(req.body?.probe) };
+      // the browser could not measure it: read it here, or every tool says "still being checked" for good (studio-length.ts)
+      if (a.data.kind === "video" && !(Number(probe.duration) > 0)) {
+        const s = await sb.storage.from("studio-uploads").createSignedUrl(a.data.object_key, 300);
+        if (s.data?.signedUrl) { const m = await (deps.measure ?? measureVideo)(s.data.signedUrl, log); Object.assign(probe, m); if (m.duration) log(`[upload] length read here: ${m.duration} s`); }
+      }
       // a long video is for Clips only: flagged so every other tool and picker treats it as a source to cut, not to use
       if (bytes > LONG_SOURCE.bytes || Number(probe.duration) > LONG_SOURCE.seconds) probe.long_source = true;
       if (req.body?.poster === true) {
