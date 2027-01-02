@@ -94,6 +94,8 @@ export const posesFor = (frames: number) => (frames <= 96 ? HOOK_LIMITS.poses : 
 const stillUsd = () => SEEDREAM_55_USD["1k"];
 /** Happy Wan at 720p: $0.10 a second of what goes in plus what comes out (docs.higgsfield.ai, Jan 1 2027); whole seconds to be safe. */
 export const HAPPY_WAN_RATES = { "720p": 0.1, "1080p": 0.2 } as const;
+/** A hook starts and ends in a plain cut (owner, Jan 2 2027). STUDIO_VISUAL_HOOKS_SNAP=on brings the snap of visual-hooks-snap.ts back, to work on it. */
+export const hookSnap = (env: Env = process.env) => env.STUDIO_VISUAL_HOOKS_SNAP === "on";
 /** STUDIO_VISUAL_HOOKS_RESOLUTION=1080p makes them sharper at twice the cost; the price follows it. */
 export const hookResolution = (env: Env = process.env): keyof typeof HAPPY_WAN_RATES => (env.STUDIO_VISUAL_HOOKS_RESOLUTION === "1080p" ? "1080p" : "720p");
 export const videoUsd = (env: Env = process.env, frames: number = HOOK_LIMITS.frames) => 2 * Math.ceil(frames / HOOK_LIMITS.fps - 1e-6) * HAPPY_WAN_RATES[hookResolution(env)];
@@ -466,11 +468,11 @@ async function snapFrames(c: { full: string; made: string; at: number; frames: n
     return { file, w, h, n, start, end };
   } catch (e: any) { console.warn(`[visual-hooks] no snap, a plain cut instead: ${String(e?.message ?? e).slice(0, 200)}`); await rm(file, { force: true }).catch(() => {}); return null; }
 }
-export async function joinHook(c: { full: string; made: string; at: number; frames: number; fps: number; target: string }): Promise<number> {
+export async function joinHook(c: { full: string; made: string; at: number; frames: number; fps: number; target: string; snap?: boolean }): Promise<number> {
   const r = await promisify(execFile)("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=nb_frames", "-of", "csv=p=0", c.full], { timeout: 30_000 });
   const total = parseInt(r.stdout, 10);
   if (!(total > 0)) throw new VisualHookError("hook_failed", "the working copy has no frames", 502, true);
-  const snap = await snapFrames(c, total), { graph } = joinHookGraph({ ...c, total, ...(snap ? { snap } : {}) });
+  const snap = c.snap ?? hookSnap() ? await snapFrames(c, total) : null, { graph } = joinHookGraph({ at: c.at, frames: c.frames, fps: c.fps, total, ...(snap ? { snap } : {}) });
   await ffmpeg(["-v", "error", "-nostdin", "-y", "-i", c.full, "-i", c.made, ...(snap ? ["-f", "rawvideo", "-pix_fmt", "yuv444p", "-s", `${snap.w}x${snap.h}`, "-r", String(c.fps), "-i", snap.file] : []), "-filter_complex", graph, "-map", "[v]", "-map", "0:a:0?", ...X264(18), "-c:a", "copy", "-movflags", "+faststart", c.target], { timeoutMs: 15 * 60_000 });
   if (snap) await rm(snap.file, { force: true }).catch(() => {});
   return total / c.fps;

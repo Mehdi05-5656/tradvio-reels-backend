@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import "../src/studio.js";
 import { between, snapSteps } from "../src/visual-hooks-snap.js";
-import { joinHook } from "../src/studio-visual-hooks.js";
+import { hookSnap, joinHook } from "../src/studio-visual-hooks.js";
 
 // a dark picture with one bright block in it, colour in the other planes
 const W = 216, H = 384, block = (x: number, y: number, w: number, h: number, v = 210) => { const b = Buffer.alloc(W * H * 3, 128); b.fill(40, 0, W * H); for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) b[j * W + i] = v; return b; };
@@ -30,11 +30,21 @@ test("the joined video keeps its length and its own frames on both sides of the 
       const full = join(dir, `f${fps}.mp4`), made = join(dir, "m.mp4"), out = join(dir, "o.mp4");
       sh("-f", "lavfi", "-i", `color=c=0x303030:s=180x320:r=${fps}:d=6`, "-pix_fmt", "yuv420p", full); sh("-f", "lavfi", "-i", "color=c=0xC0C0C0:s=180x320:r=24:d=2.1", "-pix_fmt", "yuv420p", made);
       for (const at of [0, 1, 4]) {
-        assert.equal(await joinHook({ full, made, at, frames: 48, fps, target: out }), 6); const n = Number(execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-count_frames", "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", out]).toString().trim()); assert.equal(n, fps * 6, `${fps} ${at}`);
+        assert.equal(await joinHook({ full, made, at, frames: 48, fps, target: out, snap: true }), 6); const n = Number(execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-count_frames", "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", out]).toString().trim()); assert.equal(n, fps * 6, `${fps} ${at}`);
         const k = snapSteps(fps).length, a = at * fps, b = a + 2 * fps;
         if (at > 0) { assert.ok(grey(out, a - 1) < 80); assert.ok(grey(out, a) < 80, "the first frame of the snap is still the person's own"); } else assert.ok(grey(out, 0) > 160, "a hook from the first frame has nothing to snap from");
         assert.ok(grey(out, a + k) > 160); assert.ok(grey(out, b - k - 1) > 160); if (at < 4) { assert.ok(grey(out, b - 1) < 80, "landed"); assert.ok(grey(out, b) < 80); } else assert.ok(grey(out, b - 1) > 160, "nothing follows: nothing to go back to");
       }
     }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+test("without the switch a hook starts and ends in a plain cut, on the exact frames", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cut-")), sh = (...a: string[]) => execFileSync("ffmpeg", ["-v", "error", "-nostdin", "-y", ...a]);
+  const grey = (f: string, n: number) => execFileSync("ffmpeg", ["-v", "error", "-nostdin", "-i", f, "-vf", `select='eq(n\\,${n})',scale=1:1:flags=area,format=gray`, "-frames:v", "1", "-f", "rawvideo", "-"])[0];
+  try {
+    const full = join(dir, "f.mp4"), made = join(dir, "m.mp4"), out = join(dir, "o.mp4");
+    sh("-f", "lavfi", "-i", "color=c=0x303030:s=180x320:r=30:d=6", "-pix_fmt", "yuv420p", full); sh("-f", "lavfi", "-i", "color=c=0xC0C0C0:s=180x320:r=24:d=2.1", "-pix_fmt", "yuv420p", made);
+    assert.equal(hookSnap({}), false); assert.equal(await joinHook({ full, made, at: 1, frames: 48, fps: 30, target: out }), 6);
+    assert.ok(grey(out, 29) < 80 && grey(out, 30) > 160 && grey(out, 89) > 160 && grey(out, 90) < 80);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
