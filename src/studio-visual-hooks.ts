@@ -1,12 +1,12 @@
 // Visual hooks: one short moment of a person's own clip gets an impossible effect while they keep talking as if nothing
 // happened (their hands are feet; gravity is off in the room behind them), and the video carries on around it.
 //
-// The recipe is the one the R&D settled on Jan 1 2027 (ugc-lab/footify, 4 of 4 clean on 3 clips):
-//   the moment, normal colours, exactly 97 frames at 24 a second (a shorter one plays forward, then back)
+// The recipe (R&D Jan 1 2027, ugc-lab/footify; the owner turned down Seedance with the person's pixels pasted back over it):
+//   who gets it: the joke decides (visual-hooks-cast.ts), and the person can change it
+//   -> the moment, normal colours, exactly 97 frames at 24 a second (a shorter one plays forward, then back)
 //   -> feet only: up to four stills covering every main hand position, each re-drawn with the feet in place (Seedream 5.5 edit)
-//   -> Seedance 2.5 video edit at 480p, guided by those stills
-//   -> the person's own pixels back wherever nothing changed (visual-hooks-keep.ts) -> a look at it, frame beside frame
-//   -> once more if it is not right; still not right means a failure with nothing charged
+//   -> Happy Wan video edit, guided by those stills: the whole picture in one piece, nothing glued on
+//   -> a look at it, frame beside frame -> once more if it is not right; still not right means a failure with nothing charged
 //   -> back into the full video, whose own sound is never touched.
 // (studio-hooks.ts is something else: written and generated opening hooks.)
 import type { Express } from "express";
@@ -26,9 +26,10 @@ import { falBody, falPoll, falSubmit, SEEDREAM_55_USD } from "./studio-fal.js";
 import { hf, outputUrls } from "./studio-instruments.js";
 import { claimJob } from "./studio-leases.js";
 import type { LibraryHelpers } from "./studio-library.js";
-import { creditsForCost, creditValueFloor, MARGIN_TARGET, SEEDANCE_EDIT_RATES, type PlanLike } from "./studio-pricing.js";
+import { creditsForCost, creditValueFloor, MARGIN_TARGET, type PlanLike } from "./studio-pricing.js";
 import { billedUsdOf, makePoster, RecastError } from "./studio-recast.js";
-import { keepOriginal, type KeepResult } from "./visual-hooks-keep.js";
+import { wordsFor } from "./studio-caption-video.js";
+import { castStills, place, readCast, type Cast, type CastStill, type Person, type Word } from "./visual-hooks-cast.js";
 
 export class VisualHookError extends ClipsError {}
 type Env = Record<string, string | undefined>;
@@ -42,29 +43,35 @@ export const visualHooksEnabled = (env: Env = process.env) => env.STUDIO_VISUAL_
 export const visualHooksOpen = (env: Env = process.env) => visualHooksEnabled(env) && env.STUDIO_VISUAL_HOOKS_OPEN === "true";
 
 export const HOOK_LIMITS = { min_seconds: 2, max_seconds: 4, video_max: 60, tries: 2, checks_per_day: 40, fps: 24, frames: 97, pairs: 10, stills: 8, poses: 4 } as const;
-export const EDIT_ENDPOINT = "bytedance/seedance-2.5/video-edit", STILL_ENDPOINT = "bytedance/seedream/v5.5/edit";
+export const EDIT_ENDPOINT = "alibaba/happy-wan/video-edit", STILL_ENDPOINT = "bytedance/seedream/v5.5/edit";
 
 export type VisualHook = { id: string; title: string; line: string; ready: boolean; /** needs a hand in the picture, and stills drawn from it */ hands: boolean;
-  /** what the look at the result asks for */ effect: string; video: (hands: number, stills: number) => string };
+  /** what the look at the result asks for */ effect: string; video: (r: Scene, stills: number) => string };
+/** Who is in the moment: the people who get it, as one points at them in the picture, and whether anyone else is there. */
+export type Scene = { hands: number; targets: string[]; others: boolean };
+const several = (s: Scene) => s.targets.length > 1 || s.others;
+const named = (t: string[]) => t.map((x) => `the person ${x}`).join(t.length > 2 ? "; " : " and ");
+const KEEP_OTHERS = "Nobody else changes: every other person keeps their own ordinary human hands, exactly as in the source.";
 
-const feetVideo = (hands: number, stills: number): string => {
-  const two = hands > 1, refs = stills > 1 ? "reference images" : "reference image";
-  return `Replace ${two ? "both hands" : "the hand"} of the person in the video with the real adult bare ${two ? "feet" : "foot"} shown in the ${refs}, in every frame from first to last where a hand is visible. The hands are fully gone: no palm, no finger, no thumb anywhere. This is a large, obvious change to the hands and nothing else changes. `
-    + "ANATOMY: out of the sleeve cuff the forearm narrows into a slim ankle with an ankle bone, then heel, arch and five short toes pointing where the fingertips point. One unbroken limb, no seam. "
-    + "TURNING: each foot turns in true 3D exactly as that hand turns: edge of the hand = the foot in profile with arch and ankle bone; back of the hand = the top of the foot with toenails; open palm = the sole with heel, arch and ball; palms pressed together = soles pressed together. When fingers point, count or close, the foot only tilts the same way and curls its short toes: toes never become fingers. "
-    + "MOVEMENT: each foot has the same place, tilt, path and speed as the hand it replaces, and is cut off by the picture edge where the hand is; natural motion blur. "
-    + `SIZE: as long as the hand, as in the ${refs}. SKIN: the person's own skin tone, soles only slightly pinker, same light as the room. `
-    + `The ${refs} ${stills > 1 ? "are" : "is"} this same person with the ${two ? "feet" : "foot"} already in place: copy the look of the ${two ? "feet" : "foot"}, and take all movement from the video. `
-    + "Keep face, lips, eyes, hair, clothes, sleeves, microphone, background, camera, colours and timing exactly as in the video.";
+const feetVideo = (s: Scene, stills: number): string => {
+  const two = s.hands > 1 || s.targets.length > 1, refs = stills > 1 ? "reference images" : "reference image";
+  const whose = several(s) ? `${two ? "every hand" : "the hand"} of ${named(s.targets)}` : `${two ? "both hands" : "the hand"} of the person in the video`;
+  return `Replace ${whose} with the real adult bare ${two ? "feet" : "foot"} shown in the ${refs}, in every frame from first to last, also hands that hang down, hold something or come into view later. `
+    + (s.others ? `${KEEP_OTHERS} No palm, finger or thumb remains on the replaced hands. ` : "No palm, finger or thumb remains anywhere. ")
+    + "Out of each sleeve or bare forearm comes a slim bare ankle, then heel, arch and five short toes pointing where the fingertips pointed, one unbroken limb. "
+    + "Each foot moves exactly as the hand it replaces moves in that frame: same place, tilt, path, speed and motion blur, and is as long as that hand. "
+    + "The feet turn as the hands turn: open palm to the camera = sole to the camera, edge of the hand = side of the foot, back of the hand = top of the foot, palms together = soles together. Anything held is held between the toes. "
+    + "Natural skin, the person's own skin tone, same light. Keep everything else exactly as in the video: every face, lips, eyes, hair, clothes and lettering, sleeves, microphones, the real feet, socks and shoes on the floor, objects, room, camera, colours and timing.";
 };
 // the words that worked on the test clip, with its own plant, lamp and curly hair said in general (the general wording has not been run yet)
 const gravityVideo = () => "Invisible, photoreal visual effect on this phone video. While the person talks completely normally, as if nothing is happening, gravity is switched off in the room behind them: the plants, lamps and small everyday objects that are really there slowly lift off and float and turn in the air behind the person, and the person's hair gently floats upward as if underwater. Everything that floats is real and solid, lit by the same light as the room, slightly out of focus with the background, with soft natural movement. Nothing passes in front of the face or the hands. Keep everything else exactly as in the source: the same face, lips, eyes, hands, gestures, clothes and lettering, microphone, walls, ceiling, camera, colours and timing.";
-const clawVideo = () => "Replace both hands of the person in the video with the real red lobster claws shown in the reference images, in every frame from first to last where a hand is visible. Keep everything else exactly as in the video.";
+const clawVideo = (_s: Scene) => "Replace both hands of the person in the video with the real red lobster claws shown in the reference images, in every frame from first to last where a hand is visible. Keep everything else exactly as in the video.";
 
 /** Add a hook here; `ready: false` keeps it out of the page and refuses it. */
 export const VISUAL_HOOKS: VisualHook[] = [
   { id: "feet", title: "Hands become feet", line: "You keep talking. Your hands are feet.", ready: true, hands: true, effect: "every hand of the person is replaced by a real bare foot", video: feetVideo },
-  { id: "gravity", title: "Zero gravity", line: "You keep talking. The room behind you floats away.", ready: true, hands: false, effect: "objects behind the person float in the air (and their hair may float upward); the hands stay normal hands", video: gravityVideo },
+  // proven on Seedance only; not run on Happy Wan yet
+  { id: "gravity", title: "Zero gravity", line: "You keep talking. The room behind you floats away.", ready: false, hands: false, effect: "objects behind the person float in the air (and their hair may float upward); the hands stay normal hands", video: gravityVideo },
   // claws came out too big without stills and grew on the sleeves with them (R&D, Jan 1 2027)
   { id: "lobster", title: "Lobster claws", line: "You keep talking. Your hands are claws.", ready: false, hands: true, effect: "every hand of the person is replaced by a red lobster claw", video: clawVideo },
 ];
@@ -72,10 +79,11 @@ export const visualHook = (id: unknown) => VISUAL_HOOKS.find((h) => h.id === id)
 
 // read when asked, not at load: studio-fal and the routes import each other in a ring
 const stillUsd = () => SEEDREAM_55_USD["1k"];
-/** The video edit bills the source's seconds rounded up to whole ones (studio-pricing.ts): 97 frames are 4.04 s, so 5. */
-export const videoUsd = () => Math.max(4, Math.ceil(HOOK_LIMITS.frames / HOOK_LIMITS.fps - 1e-6)) * SEEDANCE_EDIT_RATES["480p"];
+/** Happy Wan at 720p: $0.10 a second of what goes in plus what comes out (docs.higgsfield.ai, Jan 1 2027); whole seconds to be safe. */
+export const HAPPY_WAN_RATES = { "720p": 0.1, "1080p": 0.2 } as const;
+export const videoUsd = () => 2 * Math.ceil(HOOK_LIMITS.frames / HOOK_LIMITS.fps - 1e-6) * HAPPY_WAN_RATES["720p"];
 /** Our cost of one hook: a try, half of another (the share that is made twice, and the ones that fail uncharged), and the readings. */
-export const hookCostUsd = (h: VisualHook) => Math.round(((videoUsd() + (h.hands ? HOOK_LIMITS.poses * stillUsd() : 0)) * 1.5 + 0.03) * 10000) / 10000;
+export const hookCostUsd = (h: VisualHook) => Math.round(((videoUsd() + (h.hands ? HOOK_LIMITS.poses * stillUsd() : 0)) * 1.5 + 0.1) * 10000) / 10000;
 export const hookCredits = (h: VisualHook, plans: PlanLike[]) => creditsForCost(hookCostUsd(h), creditValueFloor(plans), MARGIN_TARGET);
 
 const text = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
@@ -95,11 +103,14 @@ export function cleanMoment(o: any, seconds: number): { at: number; frames: numb
 // ---------------------------------------------------------------------------------------------------
 // Looking at the moment before anything is charged: a cut inside it, its colours, the hands in it
 // ---------------------------------------------------------------------------------------------------
-export type Hand = { side: "left" | "right" | "middle"; view: "palm" | "back" | "edge" | "closed" };
+export type Hand = { who: string; side: "left" | "right" | "middle"; view: "palm" | "back" | "edge" | "closed" };
 export type Pose = { frame: number; hands: Hand[]; cuff: string };
 export type Inspect = { cuts: number[]; hdr: "hlg" | "pq" | null; fps: number };
-export type Reading = { hands: number; poses: Pose[]; over_mouth: boolean };
-type Kept = Inspect & { v: 1; reading?: Reading };
+export type Reading = Scene & { poses: Pose[]; over_mouth: boolean };
+/** one reading for each choice of people */
+type Kept = Inspect & { v: 2; readings: Record<string, Reading> };
+export type Chosen = { get: Person[]; rest: Person[] };
+const whoKey = (c: Chosen) => c.get.map((p) => p.id).sort().join("+");
 
 /** Camera cuts in a run of small pictures (average difference from the one before). Real cuts measured 25 to 33 against
  *  a normal 4 to 5; fast hands with no cut reached 15.8. A lower jump counts only when it stands alone. Seconds from the start. */
@@ -129,31 +140,39 @@ export async function inspectMoment(url: string, at: number, frames: number, dir
 }
 
 const img = (b: Buffer) => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: b.toString("base64") } });
-const MODEL = (env: Env) => env.STUDIO_VISUAL_HOOKS_MODEL || "claude-haiku-5-5";
-const READ_SYSTEM = `You look at numbered stills, in order, from a few seconds of a phone video of a person talking. Their hands will be replaced by a visual effect, so you report the hands.
+const MODEL = (env: Env) => env.STUDIO_VISUAL_HOOKS_MODEL || "claude-sonnet-5-6";
+const READ_SYSTEM = `You look at numbered stills, in order, from a few seconds of a phone video. The hands of the people named as CHOSEN will be replaced by a visual effect; everyone else keeps their hands. You report the hands of the chosen people only.
 
-- hands: the most hands of the person clearly visible in any one still (0, 1 or 2).
+- targets: each chosen person who is in these stills: id, and place = how to point at them in these stills without doubt, as words that follow "the person", such as "on the right in the grey T-shirt". Leave out a chosen person who is not in these stills.
+- others: true when anyone who is not chosen is visible in these stills, hands or not.
+- hands: the most hands of the chosen people clearly visible in any one still, 0 when there are none.
 - over_mouth: true when a hand covers the mouth in two stills or more.
 - poses: up to four stills, in order, that together cover every main position the hands take in this moment: pressed or touching together, open to the camera, seen from the edge, held high, held low, wide apart. The effect copies these poses, and a position with no still makes it fail, so never leave one out; but do not give two stills with nearly the same pose. Prefer stills where the hands are sharp, whole inside the picture, and where as many hands as possible are visible. One pose only if the hands never change; none if no hand is visible.
-  For each pose: still (its number), hands (each visible hand: side = where it is in the PICTURE, left, right or middle; view = what the camera sees of it: palm, back, edge, or closed for a fist or pointing and counting fingers), and cuff = what the forearm comes out of, in two to five words with its colour, such as "grey hoodie cuff" or "bare forearm".`;
-const READ_SCHEMA = { type: "object", additionalProperties: false, required: ["hands", "over_mouth", "poses"], properties: { hands: { type: "integer" }, over_mouth: { type: "boolean" }, poses: { type: "array", items: { type: "object", additionalProperties: false, required: ["still", "hands", "cuff"],
-  properties: { still: { type: "integer" }, cuff: { type: "string" }, hands: { type: "array", items: { type: "object", additionalProperties: false, required: ["side", "view"], properties: { side: { type: "string", enum: ["left", "right", "middle"] }, view: { type: "string", enum: ["palm", "back", "edge", "closed"] } } } } } } } } };
+  For each pose: still (its number), hands (each visible hand of a chosen person: who = their id; side = which of that person's two hands it is as seen in the PICTURE, left, right, or middle when only one shows or they touch; view = what the camera sees of it: palm, back, edge, or closed for a fist or pointing and counting fingers), and cuff = what the forearm comes out of, in two to five words with its colour, such as "grey hoodie cuff" or "bare forearm".`;
+const READ_SCHEMA = { type: "object", additionalProperties: false, required: ["targets", "others", "hands", "over_mouth", "poses"], properties: { targets: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "place"], properties: { id: { type: "string" }, place: { type: "string" } } } }, others: { type: "boolean" }, hands: { type: "integer" }, over_mouth: { type: "boolean" }, poses: { type: "array", items: { type: "object", additionalProperties: false, required: ["still", "hands", "cuff"],
+  properties: { still: { type: "integer" }, cuff: { type: "string" }, hands: { type: "array", items: { type: "object", additionalProperties: false, required: ["who", "side", "view"], properties: { who: { type: "string" }, side: { type: "string", enum: ["left", "right", "middle"] }, view: { type: "string", enum: ["palm", "back", "edge", "closed"] } } } } } } } } };
 /** Claude's reading made safe: known words only, stills that exist, four different ones at most, in the order of the video. */
-export function cleanReading(raw: any, frames: number[]): Reading {
-  const poses: Pose[] = [];
+export function cleanReading(raw: any, frames: number[], c: Chosen): Reading {
+  const poses: Pose[] = [], ids = c.get.map((p) => p.id), max = Math.min(8, ids.length * 2);
   for (const p of Array.isArray(raw?.poses) ? raw.poses : []) {
-    const frame = frames[Number(p?.still) - 1];
-    const hands: Hand[] = (Array.isArray(p?.hands) ? p.hands : []).filter((h: any) => ["left", "right", "middle"].includes(h?.side) && ["palm", "back", "edge", "closed"].includes(h?.view)).slice(0, 2).map((h: any) => ({ side: h.side, view: h.view }));
+    const frame = frames[Number(p?.still) - 1], hands: Hand[] = [];
+    for (const h of Array.isArray(p?.hands) ? p.hands : []) {
+      const who = ids.length === 1 ? ids[0] : String(h?.who);
+      if (ids.includes(who) && ["left", "right", "middle"].includes(h?.side) && ["palm", "back", "edge", "closed"].includes(h?.view) && hands.filter((x) => x.who === who).length < 2) hands.push({ who, side: h.side, view: h.view });
+    }
     if (frame == null || !hands.length || poses.some((q) => q.frame === frame)) continue;
     poses.push({ frame, hands, cuff: text(String(p?.cuff ?? "").replace(/[^\p{L}\p{N} ,'-]/gu, ""), 40) || "sleeve" });
   }
-  const seen = Math.max(0, ...poses.map((p) => p.hands.length));
-  return { hands: poses.length ? Math.max(seen, Math.min(2, Math.max(1, Math.round(Number(raw?.hands)) || 1))) : 0, poses: poses.slice(0, HOOK_LIMITS.poses).sort((a, b) => a.frame - b.frame), over_mouth: raw?.over_mouth === true };
+  poses.splice(HOOK_LIMITS.poses); poses.sort((a, b) => a.frame - b.frame);
+  const seen = Math.max(0, ...poses.map((p) => p.hands.length)), there = c.get.filter((p) => poses.some((q) => q.hands.some((h) => h.who === p.id)));
+  const where = (p: Person) => place((Array.isArray(raw?.targets) ? raw.targets : []).find((t: any) => t?.id === p.id)?.place).replace(/^the person /i, "") || p.where;
+  return { hands: poses.length ? Math.max(seen, Math.min(max, Math.max(1, Math.round(Number(raw?.hands)) || 1))) : 0, poses, over_mouth: raw?.over_mouth === true,
+    targets: there.map(where), others: raw?.others === true || there.length < ids.length };
 }
-async function readHands(deps: HookDeps, stills: Array<{ frame: number; jpeg: Buffer }>, user: string): Promise<Reading> {
-  const content = stills.flatMap((s, i) => [{ type: "text", text: `Still ${i + 1}` }, img(s.jpeg)] as any[]);
-  const out = await claudeJson(deps, { model: MODEL(deps.env ?? process.env), max_tokens: 1500, system: READ_SYSTEM, output_config: { format: { type: "json_schema", schema: READ_SCHEMA } }, messages: [{ role: "user", content }] }, "visual_hooks_read", user);
-  return cleanReading(out, stills.map((s) => s.frame));
+async function readHands(deps: HookDeps, stills: Array<{ frame: number; jpeg: Buffer }>, user: string, c: Chosen): Promise<Reading> {
+  const line = (p: Person) => `${p.id}: ${p.where}`, content: any[] = [{ type: "text", text: `CHOSEN:\n${c.get.map(line).join("\n")}\n${c.rest.length ? `NOT CHOSEN:\n${c.rest.map(line).join("\n")}` : "Nobody else is in the video."}` }, ...stills.flatMap((s, i) => [{ type: "text", text: `Still ${i + 1}` }, img(s.jpeg)] as any[])];
+  const out = await claudeJson(deps, { model: MODEL(deps.env ?? process.env), max_tokens: 6000, system: READ_SYSTEM, output_config: { format: { type: "json_schema", schema: READ_SCHEMA } }, messages: [{ role: "user", content }] }, "visual_hooks_read", user);
+  return cleanReading(out, stills.map((s) => s.frame), c);
 }
 
 const VIEW: Record<Hand["view"], string> = {
@@ -162,14 +181,16 @@ const VIEW: Record<Hand["view"], string> = {
   back: "shows its back, so that foot is seen from the top, toenails visible",
   closed: "is closed or pointing, so that foot is seen from the side and slightly from the top, tilted the same way, toenails visible, and no finger remains",
 };
-/** The words for one still: the R&D's winning prompt with this pose's hands filled in. */
-export function stillPrompt(p: Pose): string {
-  const two = p.hands.length > 1, feet = two ? "feet" : "foot", cuff = p.cuff.toLowerCase();
-  const each = p.hands.map((h) => `The hand ${h.side === "middle" ? "in the middle" : `on the ${h.side}`} of the picture ${VIEW[h.view]}.`).join(" ");
-  return `Edit this photo. Replace ${two ? "both hands with real adult bare feet" : "the visible hand with one real adult bare foot"}, as if this person was born that way, and change nothing else. Remove ${two ? "both hands" : "the hand"} and every finger completely. `
+/** The words for one still: the R&D's winning prompt with this pose's hands filled in; with more people in the picture, whose they are. */
+export function stillPrompt(p: Pose, s: Scene, place: (id: string) => string): string {
+  const n = p.hands.length, two = n > 1, feet = two ? "feet" : "foot", cuff = p.cuff.toLowerCase(), many = several(s);
+  const ids = [...new Set(p.hands.map((h) => h.who))], whose = named(ids.map(place));
+  const each = p.hands.map((h) => `The ${many ? `${h.side === "middle" ? "" : `${h.side} `}hand of the person ${place(h.who)}` : `hand ${h.side === "middle" ? "in the middle" : `on the ${h.side}`} of the picture`} ${VIEW[h.view]}.`).join(" ");
+  const what = many ? `${two ? "every visible hand" : "the visible hand"} of ${whose} with ${two ? "real adult bare feet" : "one real adult bare foot"}` : two ? "both hands with real adult bare feet" : "the visible hand with one real adult bare foot";
+  return `Edit this photo. Replace ${what}, as if ${ids.length > 1 ? "these people were" : "this person was"} born that way, and change nothing else. ${s.others ? `${KEEP_OTHERS} ` : ""}Remove ${two ? "the replaced hands" : "that hand"} and every finger of ${two ? "them" : "it"} completely. `
     + `Out of ${two ? "each" : "the"} ${cuff} the forearm continues as a slim ankle with an ankle bone, then heel, arch and five short toes pointing where the fingertips pointed. ${each} `
-    + `${two ? "Each foot is the same size as the hand it replaces, in the same place, and covers" : "The foot is the same size as the hand it replaces, in the same place, and covers"} no more of the face than the hand did. Exactly ${two ? "two feet and no hands" : "one foot in the picture and no hand or fingers"}. `
-    + `Same skin tone as the face, same light as the room, slight motion blur, real phone video look. Keep face, hair, clothes and lettering, sleeves, every object, background, framing and colours identical; only the ${feet} ${two ? "are" : "is"} new.`;
+    + `${two ? "Each foot is the same size as the hand it replaces, in the same place, and covers" : "The foot is the same size as the hand it replaces, in the same place, and covers"} no more of the face than the hand did. ${many ? `Exactly ${n} ${n > 1 ? "hands become feet" : "hand becomes a foot"}; anything it holds stays, held between the toes` : `Exactly ${two ? "two feet and no hands" : "one foot in the picture and no hand or fingers"}`}. `
+    + `Same skin tone as the face, same light as the room, slight motion blur, real phone video look. Keep every face, hair, clothes and lettering, sleeves, the real feet, socks and shoes on the floor, every object, background, framing and colours identical; only the ${feet} ${two ? "are" : "is"} new.`;
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -184,28 +205,55 @@ async function signed(sb: SupabaseClient, u: string, assetId: string) {
   if (s.error || !s.data?.signedUrl) throw new VisualHookError("source_missing", "The video could not be read", 502, true);
   return { url: s.data.signedUrl as string, asset: a.data as { id: string; name: string; kind: string; probe: any } };
 }
+const keep = async (sb: SupabaseClient, deps: HookDeps, key: string, v: unknown) => {
+  // plain text: the bucket refuses JSON (see Stunts)
+  const put = await sb.storage.from("studio-outputs").upload(key, Buffer.from(JSON.stringify(v)), { contentType: "text/plain", upsert: true }).then((r: any) => r?.error, (e: any) => e);
+  if (put) deps.log?.(`[visual-hooks] not kept ${key}: ${text(put?.message ?? put, 120)}`);
+};
+const kept = async (sb: SupabaseClient, key: string): Promise<any> => { const k = await sb.storage.from("studio-outputs").download(key).catch(() => null as any); if (!k?.data || k.error) return null; try { return JSON.parse(await k.data.text()); } catch { return null; } };
+const castKey = (u: string, assetId: string) => `${u}/visual-hooks/${assetId}-cast.json`;
+export const keptCast = async (sb: SupabaseClient, u: string, assetId: string): Promise<Cast | null> => { const c = await kept(sb, castKey(u, assetId)); return c?.v === 1 && Array.isArray(c.people) && Array.isArray(c.who) ? c : null; };
+/** Who is in the video and who the joke gives the hook to: kept, or read now. Without the words (they could not be heard) it is never sure, and not kept. */
+export async function castFor(sb: SupabaseClient, deps: HookDeps, u: string, assetId: string): Promise<Cast> {
+  const had = await keptCast(sb, u, assetId); if (had) return had;
+  const dir = await mkdtemp(join(tmpdir(), "studio-visual-cast-"));
+  try {
+    const { url, asset } = await signed(sb, u, assetId), seconds = Number(asset.probe?.duration) || 0;
+    let heard = true;
+    const [stills, words] = await Promise.all([(deps.castStills ?? castStills)(url, seconds, dir, NET(url)),
+      (deps.words ?? (async () => (await wordsFor(sb, deps, u, assetId)).words.map(([t, start]) => ({ text: t, start }))))(u, assetId).catch((e: any) => { heard = false; deps.log?.(`[visual-hooks] no words for ${assetId}: ${text(e?.message ?? e, 120)}`); return [] as Word[]; })]);
+    const c = await (deps.cast ?? ((s: CastStill[], w: Word[]) => readCast(deps, s, w, u)))(stills, words);
+    if (!heard && c.people.length > 1) c.sure = false;
+    if (heard) await keep(sb, deps, castKey(u, assetId), c);
+    return c;
+  } finally { await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
+}
+/** The people a hook is made for: the person's own choice, or the joke's. */
+export function choose(c: Cast, who?: unknown): Chosen {
+  const asked = Array.isArray(who) ? [...new Set(who.map(String))] : [], ids = asked.length ? asked : c.who;
+  if (asked.some((id) => !c.people.some((p) => p.id === id))) throw new VisualHookError("hook_person", "Pick who gets it from the people in the video", 422);
+  const get = c.people.filter((p) => ids.includes(p.id)).slice(0, 6);
+  if (!get.length) throw new VisualHookError("hook_no_hands", "No person is clearly visible in this video", 422);
+  return { get, rest: c.people.filter((p) => !get.includes(p)) };
+}
 /** What is known about a moment: kept from before, or looked at now. `read` also has Claude look at the hands (about a cent). */
-export async function lookAt(sb: SupabaseClient, deps: HookDeps, u: string, assetId: string, m: { at: number; frames: number }, o: { read?: boolean } = {}): Promise<Kept> {
-  const key = keptKey(u, assetId, m), store = sb.storage.from("studio-outputs");
-  let kept: Kept | null = null;
-  const k = await store.download(key).catch(() => null as any);
-  if (k?.data && !k.error) { try { const d = JSON.parse(await k.data.text()); if (d?.v === 1 && Array.isArray(d.cuts)) kept = d; } catch { /* looked at again */ } }
-  if (kept && (!o.read || kept.reading || kept.cuts.length)) return kept;
+export async function lookAt(sb: SupabaseClient, deps: HookDeps, u: string, assetId: string, m: { at: number; frames: number }, o: { read?: Chosen } = {}): Promise<Kept> {
+  const key = keptKey(u, assetId, m), d = await kept(sb, key);
+  let k: Kept | null = d?.v === 2 && Array.isArray(d.cuts) && d.readings ? d : null;
+  if (k && (!o.read || k.readings[whoKey(o.read)] || k.cuts.length)) return k;
   const dir = await mkdtemp(join(tmpdir(), "studio-visual-look-"));
   try {
     const { url } = await signed(sb, u, assetId);
     const got = await (deps.inspect ?? inspectMoment)(url, m.at, m.frames, dir);
-    kept = { v: 1, ...got.found };
-    if (o.read && !kept.cuts.length) kept.reading = await (deps.read ? deps.read(got.stills, u) : readHands(deps, got.stills, u));
-    // plain text: the bucket refuses JSON (see Stunts)
-    const put = await store.upload(key, Buffer.from(JSON.stringify(kept)), { contentType: "text/plain", upsert: true }).then((r: any) => r?.error, (e: any) => e);
-    if (put) deps.log?.(`[visual-hooks] look not kept for ${assetId}: ${text(put?.message ?? put, 120)}`);
-    return kept;
+    k = { v: 2, ...got.found, readings: k?.readings ?? {} };
+    if (o.read && !k.cuts.length) k.readings[whoKey(o.read)] = await (deps.read ? deps.read(got.stills, u, o.read) : readHands(deps, got.stills, u, o.read));
+    await keep(sb, deps, key, k);
+    return k;
   } finally { await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
 }
-function refuse(h: VisualHook, k: Kept, at: number) {
+function refuse(h: VisualHook, k: Kept, at: number, r?: Reading | null, c?: Chosen) {
   if (k.cuts.length) throw new VisualHookError("hook_cut_inside", `The camera cuts at ${(at + k.cuts[0]).toFixed(1)} s, inside this moment. Pick a stretch with no cut in it`, 422);
-  if (h.hands && k.reading && !k.reading.poses.length) throw new VisualHookError("hook_no_hands", "No hand is clearly visible in this moment. Pick one where your hands are in the picture", 422);
+  if (h.hands && r && !r.poses.length) throw new VisualHookError("hook_no_hands", c?.rest.length ? `No hand of the person who gets it (${c.get.map((p) => p.where).join("; ")}) is clearly visible in this moment. Pick another moment or another person` : "No hand is clearly visible in this moment. Pick one where your hands are in the picture", 422);
 }
 export type HookQuote = { tool: "visual_hook"; credits: number; options: Record<string, any>; summary: string };
 export async function quoteVisualHook(sb: SupabaseClient, deps: HookDeps, u: string, plans: PlanLike[], asset: { id: string; kind: string; probe: any; name: string } | null, raw: any, who: { owner?: boolean } = {}): Promise<HookQuote> {
@@ -219,9 +267,11 @@ export async function quoteVisualHook(sb: SupabaseClient, deps: HookDeps, u: str
   if (!(seconds > 0)) throw new VisualHookError("asset_not_inspected", "The video is still being checked", 409);
   if (seconds > HOOK_LIMITS.video_max) throw new VisualHookError("hook_video_too_long", `Hooks take videos up to ${HOOK_LIMITS.video_max} seconds; trim this one or make a clip from it first`);
   if (o.rights !== true) throw new VisualHookError("hook_rights", "Confirm that this is you, or people who agreed to be in it");
-  const m = cleanMoment(o, seconds), k = await lookAt(sb, deps, u, asset.id, m);
-  refuse(h, k, m.at);
-  return { tool: TOOL, credits: hookCredits(h, plans), options: { hook: h.id, hook_title: h.title, at: m.at, frames: m.frames, seconds: round3(m.frames / 24), video_seconds: round3(seconds), rights: true, name: text(asset.name, 120), hdr: k.hdr, ...(h.hands && k.reading ? { reading: k.reading } : {}), cost_usd: hookCostUsd(h) },
+  const m = cleanMoment(o, seconds), k = await lookAt(sb, deps, u, asset.id, m), cast = h.hands ? await keptCast(sb, u, asset.id) : null;
+  // the pick is shown by the check; a quote without one leaves it to the run
+  const c = cast ? choose(cast, o.who) : null, reading = c ? k.readings[whoKey(c)] ?? null : null;
+  refuse(h, k, m.at, reading, c ?? undefined);
+  return { tool: TOOL, credits: hookCredits(h, plans), options: { hook: h.id, hook_title: h.title, at: m.at, frames: m.frames, seconds: round3(m.frames / 24), video_seconds: round3(seconds), rights: true, name: text(asset.name, 120), hdr: k.hdr, ...(c ? { who: c.get.map((p) => p.id) } : {}), ...(reading ? { reading } : {}), cost_usd: hookCostUsd(h) },
     summary: `${h.title} · ${round3(m.frames / 24).toFixed(1)} s` };
 }
 
@@ -251,7 +301,7 @@ const X264 = (crf: number) => ["-c:v", "libx264", "-preset", "veryfast", "-crf",
 export const outFps = (fps: number) => (fps > 0 && fps <= 24.5 ? 24 : fps > 24.5 && fps <= 25.5 ? 25 : 30);
 export type Prepared = { full: string; piece: string; send: string; w: number; h: number; fps: number };
 /** One reading of the person's file: the whole video in normal colours (1080 on the short side at most), the moment at 24
- *  frames a second, and what the engine is sent: 97 frames, 720 on the short side, forward then back when it is shorter. */
+ *  frames a second, and what the engine is sent: 97 frames, 1080 on the short side, forward then back when it is shorter. */
 export async function prepareHook(url: string, at: number, frames: number, dir: string): Promise<Prepared> {
   const c = await colours(url), full = join(dir, "full.mp4"), piece = join(dir, "piece.mp4"), send = join(dir, "send.mp4"), fps = outFps(c.fps);
   const size = (n: number, up = false) => `scale='if(lt(iw,ih),${up ? n : `min(${n},iw)`},-2)':'if(lt(iw,ih),-2,${up ? n : `min(${n},ih)`})':force_divisible_by=2`;
@@ -264,7 +314,7 @@ export async function prepareHook(url: string, at: number, frames: number, dir: 
   const back = HOOK_LIMITS.frames - frames, turn = Math.min(back, frames - 2), rest = back - turn;
   const parts = [`[p1]trim=start_frame=${frames - 1 - turn}:end_frame=${frames - 1},setpts=PTS-STARTPTS,reverse,setpts=PTS-STARTPTS[x1]`, ...(rest > 0 ? [`[p2]trim=end_frame=${rest},setpts=PTS-STARTPTS[x2]`] : [])], n = parts.length + 1;
   await ffmpeg(["-v", "error", "-nostdin", "-y", "-threads", "2", "-i", piece, "-filter_complex",
-    `[0:v]${size(720, true)}:flags=lanczos,setsar=1,split=${n}${Array.from({ length: n }, (_, i) => `[p${i}]`).join("")};${parts.join(";")};[p0]${parts.map((_, i) => `[x${i + 1}]`).join("")}concat=n=${n}:v=1:a=0,fps=24[o]`,
+    `[0:v]${size(1080, true)}:flags=lanczos,setsar=1,split=${n}${Array.from({ length: n }, (_, i) => `[p${i}]`).join("")};${parts.join(";")};[p0]${parts.map((_, i) => `[x${i + 1}]`).join("")}concat=n=${n}:v=1:a=0,fps=24[o]`,
     "-map", "[o]", "-frames:v", String(HOOK_LIMITS.frames), ...X264(12), "-movflags", "+faststart", send], { timeoutMs: 3 * 60_000 });
   const d = await colours(piece);
   return { full, piece, send, w: d.w, h: d.h, fps };
@@ -299,12 +349,13 @@ export async function joinHook(c: { full: string; made: string; at: number; fram
 type Sent = { /** requests and addresses kept in the job's progress: a restart waits for what was sent, never pays twice */ get: (k: string) => any; keep: (k: string, v: any) => Promise<void> };
 type Call = { job: string; user: string; key: string; sent: Sent; dir: string };
 export type HookDeps = ClipsDeps & {
-  inspect?: typeof inspectMoment; read?: (stills: Array<{ frame: number; jpeg: Buffer }>, user: string) => Promise<Reading>; prepare?: typeof prepareHook;
+  inspect?: typeof inspectMoment; read?: (stills: Array<{ frame: number; jpeg: Buffer }>, user: string, c: Chosen) => Promise<Reading>; castStills?: typeof castStills; words?: (u: string, assetId: string) => Promise<Word[]>; cast?: (stills: CastStill[], words: Word[]) => Promise<Cast>; prepare?: typeof prepareHook;
   still?: (c: Call & { video: string; pose: Pose; prompt: string }) => Promise<string>;
   generate?: (c: Call & { video: string; images: string[]; prompt: string }) => Promise<string>;
-  keep?: typeof keepOriginal; check?: (c: { before: string; after: string; frames: number; hook: VisualHook; user: string }) => Promise<Look[]>; join?: typeof joinHook;
+  fit?: typeof fitResult; check?: (c: Checked) => Promise<Look[]>; join?: typeof joinHook;
   sleep?: (ms: number) => Promise<void>;
 };
+type Checked = { before: string; after: string; frames: number; hook: VisualHook; user: string; scene: Scene };
 const POLL_MS = 6000, MAX_WAIT_MS = 15 * 60_000;
 const OURS = ["recast_auth", "recast_balance", "recast_not_configured"];
 const waiter = (deps: HookDeps) => deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -341,9 +392,9 @@ async function defaultStill(deps: HookDeps, c: Call & { video: string; pose: Pos
     return publicUrl(deps, c, `${c.key}:url`, () => download(deps, url), "image/jpeg");
   }
 }
-/** The request for the video edit, field by field as the catalog has it (data/higgsfield-catalog.json): the clip in
+/** The request for the video edit, field by field as Higgsfield's page has it (docs/models/happy-wan/video-edit): the clip in
  *  `video_url`, the stills in `image_urls`, no duration (it follows the source), no new sound. */
-export const editBody = (prompt: string, video: string, images: string[]) => ({ prompt, video_url: video, ...(images.length ? { image_urls: images } : {}), resolution: "480p", generate_audio: false });
+export const editBody = (prompt: string, video: string, images: string[]) => ({ prompt, video_url: video, ...(images.length ? { image_urls: images } : {}), resolution: "720p", generate_audio: false });
 async function defaultGenerate(deps: HookDeps, c: Call & { video: string; images: string[]; prompt: string }): Promise<string> {
   let id = c.sent.get(c.key) as string | null;
   if (!id) {
@@ -359,7 +410,7 @@ async function defaultGenerate(deps: HookDeps, c: Call & { video: string; images
     const s = String(st.body?.status ?? "").toLowerCase();
     if (s === "completed") {
       const billed = billedUsdOf(st.body);
-      recordCost({ job_id: c.job, user_id: c.user, tool: TOOL, provider: "higgsfield", product: EDIT_ENDPOINT, source: "visual_hooks_video", units: { seconds: Math.ceil(HOOK_LIMITS.frames / 24) }, usd: billed ?? videoUsd(), basis: billed != null ? "metered" : "list", ref: `higgsfield:${id}` });
+      recordCost({ job_id: c.job, user_id: c.user, tool: TOOL, provider: "higgsfield", product: EDIT_ENDPOINT, source: "visual_hooks_video", units: { seconds: 2 * Math.ceil(HOOK_LIMITS.frames / 24) }, usd: billed ?? videoUsd(), basis: billed != null ? "metered" : "list", ref: `higgsfield:${id}` });
       const url = outputUrls(st.body).videos[0]; if (!url) throw new RecastError("recast_bad_output", "completed without a video");
       const file = join(c.dir, `made-${randomUUID().slice(0, 8)}.mp4`); await writeFile(file, await download(deps, url)); return file;
     }
@@ -372,33 +423,39 @@ async function defaultGenerate(deps: HookDeps, c: Call & { video: string; images
 // The look at the result
 // ---------------------------------------------------------------------------------------------------
 /** One moment of the result beside the original. hand: a hand or finger that should be gone; effect: is it there. */
-export type Look = { hand: "none" | "hint" | "clear"; effect: "yes" | "no" | "not_needed"; face: "same" | "changed"; cover: "same" | "more" };
-const CHECK_SYSTEM = (h: VisualHook) => `You check a visual effect on a phone video before the person gets it. You see numbered pairs in time order: on the left the original frame, on the right the same frame with the effect. The effect asked for: ${h.effect}. Everything else should look the same. Soft motion blur is normal.
+/** The engine's picture at the size of the moment, its first frames only (the rest is the way back). A short one is refused. */
+export async function fitResult(c: { result: string; out: string; frames: number; w: number; h: number }): Promise<void> {
+  await ffmpeg(["-v", "error", "-nostdin", "-y", "-threads", "2", "-i", c.result, "-an", "-vf", `fps=24,scale=${c.w}:${c.h}:flags=lanczos:out_range=tv,setsar=1,trim=end_frame=${c.frames}`, ...X264(12), c.out], { timeoutMs: 3 * 60_000 });
+  const r = await promisify(execFile)("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=nb_frames", "-of", "csv=p=0", c.out], { timeout: 30_000 });
+  if (parseInt(r.stdout, 10) < c.frames) throw new RecastError("recast_bad_output", `short video: ${parseInt(r.stdout, 10)} of ${c.frames} frames`);
+}
+export type Look = { others: "same" | "changed"; hand: "none" | "hint" | "clear"; effect: "yes" | "no" | "not_needed"; face: "same" | "changed"; cover: "same" | "more" };
+const CHECK_SYSTEM = (h: VisualHook, s: Scene) => `You check a visual effect on a phone video before the person gets it. You see numbered pairs in time order: on the left the original frame, on the right the same frame with the effect. The effect asked for: ${several(s) && h.hands ? `${h.effect}, but ONLY for ${named(s.targets)}. Below, "the person" means them${s.others ? "; everyone else must keep ordinary human hands" : ""}` : h.effect}. Everything else should look the same. Soft motion blur is normal.
 
 For every pair, look at the right picture closely and answer:
+- others: "changed" when someone who should not get the effect got it, or when real feet, socks or shoes on the floor turned into something else; otherwise "same".
 - hand: ${h.hands ? `is a human hand, palm, thumb or finger of the person still there? "clear" when one can plainly be seen, "hint" when something may be one, "none" otherwise. Toes on a foot are not fingers.` : `did a hand turn into something else, lose or gain fingers, or double? "clear", "hint" or "none".`}
 - effect: "yes" when the effect is there; "no" when it should be and is not; "not_needed" when ${h.hands ? "no hand is visible in the original frame" : "the background in this frame has nothing that could float"}.
-- face: "changed" only when the person on the right is clearly someone else or the face is deformed; otherwise "same".
+- face: "changed" only when anyone in the right picture is clearly someone else or the face is deformed; otherwise "same".
 - cover: "more" when clearly more of the eyes or mouth is hidden on the right than on the left; otherwise "same".
 Answer for every pair, in order.`;
-const CHECK_SCHEMA = { type: "object", additionalProperties: false, required: ["pairs"], properties: { pairs: { type: "array", items: { type: "object", additionalProperties: false, required: ["hand", "effect", "face", "cover"], properties: {
+const CHECK_SCHEMA = { type: "object", additionalProperties: false, required: ["pairs"], properties: { pairs: { type: "array", items: { type: "object", additionalProperties: false, required: ["others", "hand", "effect", "face", "cover"], properties: { others: { type: "string", enum: ["same", "changed"] },
   hand: { type: "string", enum: ["none", "hint", "clear"] }, effect: { type: "string", enum: ["yes", "no", "not_needed"] }, face: { type: "string", enum: ["same", "changed"] }, cover: { type: "string", enum: ["same", "more"] } } } } } };
 /** The frames looked at: spread over the moment, the last ones always (a finger came back only at the end in the R&D). */
 export const pairFrames = (frames: number, n: number = HOOK_LIMITS.pairs): number[] => [...new Set([...Array.from({ length: n - 1 }, (_, i) => Math.round((i * (frames - 1)) / (n - 2))), frames - 4])].sort((a, b) => a - b);
-async function defaultCheck(deps: HookDeps, c: { before: string; after: string; frames: number; hook: VisualHook; user: string }, dir: string): Promise<Look[]> {
-  const at = pairFrames(c.frames), id = randomUUID().slice(0, 8), side = "scale=400:-2,setsar=1,format=yuvj420p";
+async function defaultCheck(deps: HookDeps, c: Checked, dir: string): Promise<Look[]> {
+  const at = pairFrames(c.frames), id = randomUUID().slice(0, 8), side = `scale=${several(c.scene) ? 640 : 400}:-2,setsar=1,format=yuvj420p`;
   await ffmpeg(["-v", "error", "-nostdin", "-y", "-i", c.before, "-i", c.after, "-filter_complex", `[0:v]${side}[a];[1:v]${side}[b];[a][b]hstack,select='${at.map((n) => `eq(n\\,${n})`).join("+")}'[o]`, "-map", "[o]", "-fps_mode", "passthrough", "-q:v", "4", join(dir, `pair${id}-%02d.jpg`)], { timeoutMs: 90_000 });
   const content: any[] = [];
   for (let i = 0; i < at.length; i++) content.push({ type: "text", text: `Pair ${i + 1}` }, img(await readFile(join(dir, `pair${id}-${String(i + 1).padStart(2, "0")}.jpg`))));
-  const out = await claudeJson(deps, { model: MODEL(deps.env ?? process.env), max_tokens: 2000, system: CHECK_SYSTEM(c.hook), output_config: { format: { type: "json_schema", schema: CHECK_SCHEMA } }, messages: [{ role: "user", content }] }, "visual_hooks_check", c.user);
+  const out = await claudeJson(deps, { model: MODEL(deps.env ?? process.env), max_tokens: 6000, system: CHECK_SYSTEM(c.hook, c.scene), output_config: { format: { type: "json_schema", schema: CHECK_SCHEMA } }, messages: [{ role: "user", content }] }, "visual_hooks_check", c.user);
   if (!Array.isArray(out?.pairs) || out.pairs.length < at.length) throw new VisualHookError("hook_check_failed", "the look at the result came back short", 502, true);
   return out.pairs;
 }
 /** What is wrong with a result, or null. Strict on purpose: a person should never pay for a hook with a finger in it. */
-export function wrongWith(looks: Look[], k: Pick<KeepResult, "average">): string | null {
+export function wrongWith(looks: Look[]): string | null {
   const n = (f: (l: Look) => boolean) => looks.filter(f).length;
-  if (k.average < 0.01) return "nothing_changed";
-  if (k.average > 0.85) return "all_changed";
+  if (n((l) => l.others === "changed") >= 1) return "wrong_person";
   if (n((l) => l.hand === "clear") >= 1 || n((l) => l.hand === "hint") >= 3) return "hand_left";
   if (n((l) => l.effect === "no") >= 2 || !n((l) => l.effect === "yes")) return "effect_missing";
   if (n((l) => l.face === "changed") >= 1) return "face_changed";
@@ -430,30 +487,31 @@ export async function runVisualHookJob(sb: SupabaseClient, deps: HookDeps, job: 
     await say("reading", "Reading your video");
     // the hands are read before anything is made: no hand in the moment ends here, with nothing charged
     let reading: Reading | null = o.reading ?? null;
-    if (h.hands && !reading) { const k = await lookAt(sb, deps, u, job.asset_id, { at, frames }, { read: true }); refuse(h, k, at); reading = k.reading ?? null; }
+    const chosen = h.hands ? choose(await castFor(sb, deps, u, job.asset_id), o.who) : null;
+    if (chosen && !reading) { const k = await lookAt(sb, deps, u, job.asset_id, { at, frames }, { read: chosen }); reading = k.readings[whoKey(chosen)] ?? null; refuse(h, k, at, reading, chosen); }
+    const scene: Scene = reading ?? { hands: 0, targets: [], others: false }, seen = chosen ? chosen.get.filter((p) => reading?.poses.some((q) => q.hands.some((x) => x.who === p.id))) : [];
+    const at_ = (id: string) => scene.targets[seen.findIndex((p) => p.id === id)] ?? chosen?.get.find((p) => p.id === id)?.where ?? "in the picture";
     const poses = h.hands ? reading?.poses ?? [] : [];
     if (h.hands && !poses.length) throw new VisualHookError("hook_no_hands", "No hand is clearly visible in this moment", 422);
     const { url } = await signed(sb, u, job.asset_id);
     const pre = await gate(() => (deps.prepare ?? prepareHook)(url, at, frames, d));
 
-    let made: string | null = null, why = "", tries = 0, refused = false, share = 0;
+    let made: string | null = null, why = "", tries = 0, refused = false;
     for (let t = 1; t <= HOOK_LIMITS.tries && !made && !refused; t++) {
       tries = t;
       const call = (key: string): Call => ({ job: job.id, user: u, key: `${job.id}:${key}`, sent, dir: d });
       try {
         await say("making", t === 1 ? "Making the hook" : "Making it once more, the first one was not right");
         // new stills on the second try: a finger left in a still comes back in the video
-        const images = await Promise.all(poses.map((pose, i) => { const c = { ...call(`still:${i}:${t}`), video: pre.send, pose, prompt: stillPrompt(pose) }; return deps.still ? deps.still(c) : defaultStill(deps, c); }));
-        const g = { ...call(`video:${t}`), video: pre.send, images, prompt: h.video(Math.max(1, ...poses.map((p) => p.hands.length)), images.length) };
+        const images = await Promise.all(poses.map((pose, i) => { const c = { ...call(`still:${i}:${t}`), video: pre.send, pose, prompt: stillPrompt(pose, scene, at_) }; return deps.still ? deps.still(c) : defaultStill(deps, c); }));
+        const g = { ...call(`video:${t}`), video: pre.send, images, prompt: h.video(scene, images.length) };
         const raw = await (deps.generate ? deps.generate(g) : defaultGenerate(deps, g));
         await say("checking", "Checking every part of it");
-        const out = join(d, `kept-${t}.mp4`);
-        const k = await gate(() => (deps.keep ?? keepOriginal)({ source: pre.piece, result: raw, out, frames, w: pre.w, h: pre.h, nice: process.platform === "linux" ? niceFor() : null })).catch((e: any) => { throw /short video/.test(String(e?.message)) ? new RecastError("recast_bad_output", String(e.message)) : e; });
-        // a result with no change, or nothing but change, needs no second opinion
-        let bad = k.average < 0.01 || k.average > 0.85 ? wrongWith([], k) : null;
-        if (!bad) { const c = { before: pre.piece, after: out, frames, hook: h, user: u }; bad = wrongWith(await (deps.check ? deps.check(c) : defaultCheck(deps, c, d)), k); }
-        log(`[visual-hooks] ${h.id} try ${t} of ${job.id}: ${bad ?? "good"} ${JSON.stringify({ share: round3(k.average), max: round3(k.max) })}`);
-        if (bad) why = bad; else { made = out; share = k.average; }
+        const out = join(d, `fit-${t}.mp4`);
+        await gate(() => (deps.fit ?? fitResult)({ result: raw, out, frames, w: pre.w, h: pre.h }));
+        const c: Checked = { before: pre.piece, after: out, frames, hook: h, user: u, scene }, bad = wrongWith(await (deps.check ? deps.check(c) : defaultCheck(deps, c, d)));
+        log(`[visual-hooks] ${h.id} try ${t} of ${job.id}: ${bad ?? "good"} ${JSON.stringify({ for: scene.targets.length, others: scene.others })}`);
+        if (bad) why = bad; else made = out;
       } catch (e: any) {
         if (!(e instanceof RecastError) || OURS.includes(e.code)) throw e; // ours to fix, or a check that could not run: the run is taken up again from what was sent
         why = e.code; refused = e.code === "recast_nsfw";
@@ -473,7 +531,7 @@ export async function runVisualHookJob(sb: SupabaseClient, deps: HookDeps, job: 
     await renew({ stage: "done", outcome: "done", charged: job.credits_reserved }).catch(() => undefined);
     const done = await sb.rpc("studio_complete", { p_job: job.id, p_token: job.lease_token, p_outputs: outputs, p_credits_charged: job.credits_reserved });
     if (done.error) throw done.error;
-    recordEvent({ user_id: u, kind: "feature", name: "visual_hook_done", props: { job: job.id, hook: h.id, tries, share: round3(share), credits: job.credits_reserved } });
+    recordEvent({ user_id: u, kind: "feature", name: "visual_hook_done", props: { job: job.id, hook: h.id, tries, people: scene.targets.length, others: scene.others, credits: job.credits_reserved } });
     return "done";
   } catch (e: any) {
     const known = e instanceof ClipsError || e instanceof RecastError, code = known ? e.code : "hook_failed";
@@ -540,12 +598,16 @@ export function registerVisualHooks(app: Express, h: Pick<LibraryHelpers, "sbFn"
       const { asset } = await signed(sb, u, assetId), seconds = Number(asset.probe?.duration) || 0;
       if (!(seconds > 0)) throw new VisualHookError("asset_not_inspected", "The video is still being checked", 409);
       if (seconds > HOOK_LIMITS.video_max) throw new VisualHookError("hook_video_too_long", `Hooks take videos up to ${HOOK_LIMITS.video_max} seconds; trim this one or make a clip from it first`);
-      const m = cleanMoment(req.body, seconds), k = await lookAt(sb, { ...deps, env: h.env, log: h.log }, u, assetId, m, { read: hook.hands });
-      recordEvent({ user_id: u, kind: "feature", name: "visual_hook_check", props: { asset: assetId, hook: hook.id, cuts: k.cuts.length, hands: k.reading?.hands ?? null } });
+      const m = cleanMoment(req.body, seconds), d = { ...deps, env: h.env, log: h.log };
+      const cast = hook.hands ? await castFor(sb, d, u, assetId) : null, chosen = cast ? choose(cast, req.body?.who) : null;
+      const k = await lookAt(sb, d, u, assetId, m, chosen ? { read: chosen } : {}), reading = chosen ? k.readings[whoKey(chosen)] ?? null : null;
+      recordEvent({ user_id: u, kind: "feature", name: "visual_hook_check", props: { asset: assetId, hook: hook.id, cuts: k.cuts.length, hands: reading?.hands ?? null, people: cast?.people.length ?? null, sure: cast?.sure ?? null, changed: Array.isArray(req.body?.who) && !!cast && [...req.body.who].map(String).sort().join() !== [...cast.who].sort().join() } });
       let problem: { code: string; message: string } | null = null;
-      try { refuse(hook, k, m.at); } catch (e: any) { problem = { code: e.code, message: e.message }; }
-      res.json({ ok: !problem, problem, at: m.at, seconds: round3(m.frames / 24), hands: hook.hands ? k.reading?.hands ?? null : null,
-        note: !problem && hook.hands && k.reading?.over_mouth ? "A hand covers your mouth here, so the lips may look a little off. A moment with a clear mouth works best." : null, credits: hookCredits(hook, h.plans) });
+      try { refuse(hook, k, m.at, reading, chosen ?? undefined); } catch (e: any) { problem = { code: e.code, message: e.message }; }
+      res.json({ ok: !problem, problem, at: m.at, seconds: round3(m.frames / 24), hands: reading?.hands ?? null,
+        // who gets it and why; the page shows it beside the choice, and asks when it is not sure
+        people: cast && cast.people.length > 1 ? cast.people.map((p) => ({ id: p.id, where: p.where, role: p.role })) : null, who: chosen?.get.map((p) => p.id) ?? null, why: cast?.reason || null, sure: cast?.sure ?? null,
+        note: !problem && reading?.over_mouth ? "A hand covers the mouth here, so the lips may look a little off. A moment with a clear mouth works best." : null, credits: hookCredits(hook, h.plans) });
     } catch (e) { h.fail(res, e); }
   });
 }
