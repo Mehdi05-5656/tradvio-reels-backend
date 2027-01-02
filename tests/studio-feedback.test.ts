@@ -81,5 +81,12 @@ test("every order the anime studio sends to a worker is ratable", () => {
   const files = readdirSync("src").filter((f) => /^studio-(anime|toonshift)/.test(f)); assert.ok(files.length > 10);
   const orders = new Set(files.flatMap((f) => [...readFileSync(`src/${f}`, "utf8").matchAll(/options(?:\?)?\.(anime_[a-z_]+)/g)].map((m) => m[1])));
   assert.ok(orders.has("anime_episode")); for (const o of orders) assert.ok(ratedFeature({ [o]: {} }), o);
-  assert.equal(Object.keys(FEATURE_NAMES).length, 5); assert.deepEqual(madeOf({}), {});
+  assert.equal(Object.keys(FEATURE_NAMES).length, 6); assert.deepEqual(madeOf({}), {});
+});
+
+test("a visual hook can be rated, and the list says which video and which part of it", () => {
+  const o = { hook: "feet", hook_title: "Hands become feet", name: "three ways.mov", at: 1.2, seconds: 5.3, who: ["p3"] };
+  assert.equal(ratedFeature(o, "visual_hook"), "visual_hook"); assert.equal(ratedFeature(o, "stunts"), null); assert.equal(FEATURE_NAMES.visual_hook, "Visual Hooks");
+  const m = madeOf({ tool: "visual_hook", options: o, credits_charged: 275, outputs: [{ kind: "video", key: "u/h.mp4", duration: 9.6 }] });
+  assert.equal(m.title, "three ways.mov"); assert.equal(m.kind, "Hands become feet, 1.2 to 6.5 s"); assert.equal(m.credits, 275);
 });

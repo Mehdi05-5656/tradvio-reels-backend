@@ -11,12 +11,14 @@ import { isInternalEmail, isStudioAdmin } from "./studio-admin-auth.js";
 type Env = Record<string, string | undefined>;
 export const REASON_MAX = 1000, FEEDBACK_IDS_MAX = 60;
 export type Vote = "up" | "down";
-export type RatedFeature = "sekai" | "utsushi" | "toonshift" | "character" | "anime";
-export const FEATURE_NAMES: Record<RatedFeature, string> = { sekai: "SEKAI", utsushi: "UTSUSHI", toonshift: "Toonshift", character: "Character", anime: "Anime (other)" };
+export type RatedFeature = "sekai" | "utsushi" | "toonshift" | "character" | "anime" | "visual_hook";
+export const FEATURE_NAMES: Record<RatedFeature, string> = { sekai: "SEKAI", utsushi: "UTSUSHI", toonshift: "Toonshift", character: "Character", anime: "Anime (other)", visual_hook: "Visual Hooks" };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** Which anime feature a job belongs to; null when it is not an anime generation. */
-export function ratedFeature(options: any): RatedFeature | null {
+/** Which rated feature a job belongs to: Visual Hooks by its tool (owner, Jan 1 2027: "make it like how we have for anime"), anime by
+ *  its order; null when it is neither. */
+export function ratedFeature(options: any, tool?: string | null): RatedFeature | null {
+  if (tool === "visual_hook") return "visual_hook";
   const e = options?.anime_episode;
   if (e && typeof e === "object") return e.toon ? "toonshift" : e.copy ? "utsushi" : "sekai";
   if (options?.cartoon_cast?.studio === "anime") return "character";
@@ -27,11 +29,11 @@ const line = (v: unknown, n: number) => { const s = typeof v === "string" ? v.re
 /** What was asked for and what came out, short enough to read in a list. The job itself keeps the rest. */
 export function madeOf(job: any, episode?: any): Record<string, unknown> {
   const o = job?.options ?? {}, e = o.anime_episode, c = o.cartoon_cast, outs: any[] = Array.isArray(job?.outputs) ? job.outputs : [];
-  const main = outs.find((x) => x?.kind === "video") ?? outs[0], outline = episode?.outline ?? {};
+  const hook = job?.tool === "visual_hook"; const main = outs.find((x) => x?.kind === "video") ?? outs[0], outline = episode?.outline ?? {};
   const cast: any[] = Array.isArray(e?.cast) ? e.cast : [];
   const made: Record<string, unknown> = {
-    title: line(e?.title ?? episode?.title ?? c?.name, 160), asked: line(outline.asked ?? outline.script ?? c?.asked ?? c?.describe, 800), story: line(episode?.logline ?? outline.logline, 400),
-    kind: line(typeof e?.toon === "string" ? e.toon : e?.kind, 40), seconds: Number(main?.duration ?? e?.seconds) || undefined, shape: line(e?.shape, 10), mode: line(e?.mode, 20), tier: line(e?.tier, 20), language: line(e?.language, 10),
+    title: line(e?.title ?? episode?.title ?? c?.name ?? (hook ? o.name : undefined), 160), asked: line(outline.asked ?? outline.script ?? c?.asked ?? c?.describe, 800), story: line(episode?.logline ?? outline.logline, 400),
+    kind: line(hook ? `${o.hook_title ?? o.hook ?? "Hook"}, ${o.whole === true ? "entire video" : `${Number(o.at) || 0} to ${Math.round(((Number(o.at) || 0) + (Number(o.seconds) || 0)) * 10) / 10} s`}` : typeof e?.toon === "string" ? e.toon : e?.kind, 60), seconds: Number(main?.duration ?? e?.seconds) || undefined, shape: line(e?.shape, 10), mode: line(e?.mode, 20), tier: line(e?.tier, 20), language: line(e?.language, 10),
     style: line(e?.style_name, 80), cast: cast.map((m) => line(m?.name, 60)).filter(Boolean).slice(0, 8), fan: line(c?.fan, 80), credits: Number(job?.credits_charged ?? 0) || undefined,
     // what we already told them was different, so a complaint about it is recognised
     changed: Array.isArray(main?.changed) && main.changed.length ? main.changed.map((x: unknown) => line(String(x), 220)).slice(0, 4) : undefined,
@@ -52,9 +54,9 @@ export async function saveFeedback(sb: SupabaseClient, u: string, raw: any, now 
   const said = raw?.reason == null ? null : String(raw.reason).trim();
   if (said != null && said.length < 3) throw new FeedbackError("reason_short", 400, "Tell us a little more.");
   if (said != null && said.length > REASON_MAX) throw new FeedbackError("reason_long", 400, `Keep it under ${REASON_MAX} characters.`);
-  const j = await sb.from("studio_jobs").select("id,user_id,status,options,outputs,credits_charged,finished_at").eq("id", id).eq("user_id", u).maybeSingle();
+  const j = await sb.from("studio_jobs").select("id,tool,user_id,status,options,outputs,credits_charged,finished_at").eq("id", id).eq("user_id", u).maybeSingle();
   if (j.error) throw j.error;
-  const job: any = j.data, feature = ratedFeature(job?.options);
+  const job: any = j.data, feature = ratedFeature(job?.options, job?.tool);
   if (!job || !feature) throw new FeedbackError("job_not_found", 404, "That generation is not there any more.");
   if (job.status !== "done") throw new FeedbackError("job_not_done", 409, "You can rate it when it is finished.");
   // the story and the words they typed live on the episode; without them the vote is still kept

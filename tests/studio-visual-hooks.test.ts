@@ -48,11 +48,20 @@ test("price: what goes in and what comes out are both billed, half a second try 
   for (const id of ["feet", "gravity"]) { const h = visualHook(id)!; assert.ok(hookCredits(h, PLANS) * creditValueFloor(PLANS) >= 2 * hookCostUsd(h) - 1e-9); }
 });
 
-test("the moment: whole frames at 24 and at 30, two to four seconds, inside the video", () => {
+test("the moment: whole frames at 24 and at 30, any length from two seconds, inside the video", () => {
   assert.deepEqual(cleanMoment({ at: 3.1, seconds: 4 }, 20), { at: 3.1, frames: 96 }); assert.deepEqual(cleanMoment({ at: 0, seconds: 2 }, 2), { at: 0, frames: 48 });
   assert.equal(cleanMoment({ at: 1, seconds: 3.1 }, 20).frames % 4, 0);
   const code = (o: any, s = 20) => { try { cleanMoment(o, s); return "ok"; } catch (e: any) { return e.code; } };
-  assert.deepEqual([code({ at: 1, seconds: 1.5 }), code({ at: 1, seconds: 5 }), code({ at: 17, seconds: 4 }), code({ seconds: 3 }), code({ at: 1 })], ["hook_too_short", "hook_too_long", "hook_bad_moment", "hook_bad_moment", "hook_too_short"]);
+  assert.deepEqual([code({ at: 1, seconds: 1.5 }), code({ at: 1, seconds: 5 }), code({ at: 17, seconds: 4 }), code({ seconds: 3 }), code({ at: 1 })], ["hook_too_short", "ok", "hook_bad_moment", "hook_bad_moment", "hook_too_short"]);
+  assert.deepEqual(cleanMoment({ at: 1, seconds: 5.3 }, 20), { at: 1, frames: 128 }, "a length of their own");
+  assert.deepEqual(cleanMoment({ at: 1, seconds: 8.6 }, 9.6), { at: 1, frames: 207 }, "to the end means to the last frame"); assert.deepEqual(cleanMoment({ at: 5.5, seconds: 4 }, 9.6), { at: 5.6, frames: 96 }, "a short one is moved up to the end, at the same price");
+  for (const v of [2, 2.37, 4.04, 9.63, 18.9, 59.99]) for (let at = 0; at < v - 2; at += 0.7) for (let s = 2; at + s <= v; s += 0.3) { const m = cleanMoment({ at, seconds: s }, v), end = m.at + m.frames / 24; assert.ok(m.at >= 0 && end <= v + 0.05, `${v} ${at} ${s} ${JSON.stringify(m)}`); assert.ok(v - end < 0.04 || v - end >= 0.15, `a flash of hands at the end: ${v} ${at} ${s} ${JSON.stringify(m)}`); }
+});
+
+test("a length of their own over four seconds: priced by its started seconds, a cut inside is fine, and it is made and checked like a whole video", async () => {
+  const ask = { hook: "feet", at: 2, seconds: 6, rights: true }, a = fakeSb(), cut = look({ cuts: [2.17] });
+  const q = await quoteVisualHook(a.sb, cut.deps, U, PLANS, asset(), ask); assert.equal(q.options.frames, 144); assert.equal(q.options.whole, undefined);
+  assert.equal(q.credits, hookCredits(visualHook("feet")!, PLANS, 144)); assert.ok(q.credits > hookCredits(visualHook("feet")!, PLANS));
 });
 
 test("refused before anything is charged: a cut inside, no hand, a hook that is not ready, no rights; a moment is looked at once", async () => {

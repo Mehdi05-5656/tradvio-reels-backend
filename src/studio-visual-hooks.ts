@@ -9,6 +9,7 @@
 //   -> a look at it, frame beside frame -> once more if it is not right; still not right means a failure with nothing charged
 //   -> back into the full video, whose own sound is never touched.
 // (studio-hooks.ts is something else: written and generated opening hooks.)
+import { between, snapSteps } from "./visual-hooks-snap.js";
 import type { Express } from "express";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { execFile } from "node:child_process";
@@ -86,6 +87,8 @@ export const visualHook = (id: unknown) => VISUAL_HOOKS.find((h) => h.id === id)
 /** What grows with the length of a run. Up to four seconds everything is as it was proven; the engine takes 45 seconds in
  *  one piece (docs.higgsfield.ai, Jan 2 2027), and counts frames in eights plus one. */
 export const sendFrames = (frames: number) => Math.max(HOOK_LIMITS.frames, Math.ceil((frames - 1) / 8) * 8 + 1);
+/** Longer than one four-second hook: looked at in jumps, checked closely, mended in parts, cuts inside are fine, priced by its started seconds. */
+export const isLong = (frames: number) => frames > 96;
 export const stillsFor = (frames: number) => (frames <= 96 ? HOOK_LIMITS.stills : Math.min(24, Math.max(HOOK_LIMITS.stills, Math.round(frames / 24 * 1.25))));
 export const posesFor = (frames: number) => (frames <= 96 ? HOOK_LIMITS.poses : Math.min(10, Math.max(HOOK_LIMITS.poses, Math.ceil(frames / 48))));
 const stillUsd = () => SEEDREAM_55_USD["1k"];
@@ -100,6 +103,8 @@ export const hookCredits = (h: VisualHook, plans: PlanLike[], frames: number = H
 
 /** A whole video is priced by its started seconds, so the page can show the price before anything is looked at. */
 const billed = (frames: number) => Math.ceil(frames / 24) * 24;
+/** What a run is priced by: one price up to four seconds, then every started second. */
+const pricedBy = (frames: number, whole = false) => (whole || isLong(frames) ? billed(frames) : undefined);
 
 const text = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
@@ -128,14 +133,21 @@ export function splitAt(frames: number, diffs: number[], cuts: number[]): number
 }
 /** What was asked for: a moment, or the whole video. */
 export const momentOf = (o: any, seconds: number) => (o?.whole === true ? wholeMoment(seconds) : cleanMoment(o, seconds));
-/** The moment in whole frames: starts on a thirtieth, lasts a multiple of four frames at 24 (so it is whole at 30 too). */
+/** The moment in whole frames: starts on a thirtieth, lasts a multiple of four frames at 24 (so it is whole at 30 too), from two
+ *  seconds to all of the video (owner, Jan 1 2027: "drag it to exactly where they want to start and end"). One that ends within
+ *  a fifth of a second of the video's end runs to the end, or the hands would flash back for its last few frames. */
 export function cleanMoment(o: any, seconds: number): { at: number; frames: number } {
-  const at = Math.round(Number(o?.at) * 30) / 30, want = Number(o?.seconds);
+  const at = Math.round(Number(o?.at) * 30) / 30, want = Number(o?.seconds), short = want <= HOOK_LIMITS.max_seconds + 0.05;
   if (!Number.isFinite(at) || at < 0) throw new VisualHookError("hook_bad_moment", "Pick where the hook starts");
   if (!(want >= HOOK_LIMITS.min_seconds - 0.05)) throw new VisualHookError("hook_too_short", `The moment needs to be at least ${HOOK_LIMITS.min_seconds} seconds`);
-  if (want > HOOK_LIMITS.max_seconds + 0.05) throw new VisualHookError("hook_too_long", `The moment can be up to ${HOOK_LIMITS.max_seconds} seconds`);
-  const frames = Math.max(48, Math.min(96, Math.round((want * 24) / 4) * 4));
-  if (at + frames / 24 > seconds + 0.02) throw new VisualHookError("hook_bad_moment", "The moment runs past the end of the video");
+  if (at + want > seconds + 0.1) throw new VisualHookError("hook_bad_moment", "The moment runs past the end of the video");
+  let frames = Math.max(48, Math.round((want * 24) / 4) * 4); if (short) frames = Math.min(96, frames);
+  if (at + frames / 24 > seconds - 0.2) {
+    if (!short) return { at: round3(at), frames: Math.max(97, Math.min(HOOK_LIMITS.video_max * 24, Math.ceil((seconds - at) * 24 - 0.01))) };
+    const from = Math.floor((seconds - frames / 24) * 30 + 1e-6) / 30;
+    if (from < 0) { if (from < -0.05) throw new VisualHookError("hook_too_short", `The video needs to be at least ${HOOK_LIMITS.min_seconds} seconds`); return { at: 0, frames }; }
+    return { at: round3(from), frames };
+  }
   return { at: round3(at), frames };
 }
 
@@ -167,14 +179,14 @@ async function colours(url: string): Promise<{ hdr: Inspect["hdr"]; fps: number;
   const v = JSON.parse(r.stdout).streams?.[0] ?? {}, [a, b] = String(v.avg_frame_rate ?? "30/1").split("/").map(Number);
   return { hdr: v.color_transfer === "arib-std-b67" ? "hlg" : v.color_transfer === "smpte2084" ? "pq" : null, fps: b ? a / b : 30, w: Number(v.width) || 0, h: Number(v.height) || 0, space: String(v.color_space ?? ""), seconds: Number(v.duration) || 0 };
 }
-/** A whole video is looked at by jumping to its stills: reading every frame of a minute of 4K would keep somebody waiting. */
-async function inspectWhole(url: string, frames: number, dir: string): Promise<{ found: Inspect; stills: Array<{ frame: number; jpeg: Buffer }> }> {
-  const c = await colours(url), id = randomUUID().slice(0, 8), real = c.seconds > 2 && c.seconds * 24 < frames - 2 ? Math.max(48, Math.ceil(c.seconds * 24 - 0.01)) : frames, count = stillsFor(real), step = Math.floor((real - 3) / (count - 1)), got: Array<{ frame: number; jpeg: Buffer }> = [];
+/** A whole video, or a long part of it, is looked at by jumping to its stills: reading every frame of a minute of 4K would keep somebody waiting. */
+async function inspectLong(url: string, at: number, frames: number, dir: string): Promise<{ found: Inspect; stills: Array<{ frame: number; jpeg: Buffer }> }> {
+  const c = await colours(url), id = randomUUID().slice(0, 8), left = c.seconds - at, real = c.seconds > 2 && left * 24 < frames - 2 ? Math.max(48, Math.ceil(left * 24 - 0.01)) : frames, count = stillsFor(real), step = Math.floor((real - 3) / (count - 1)), got: Array<{ frame: number; jpeg: Buffer }> = [];
   let next = 0;
   await Promise.all(Array.from({ length: 4 }, async () => {
     while (next < count) {
       const i = next++, f = join(dir, `${id}-${i}.jpg`);
-      try { await ffmpeg(["-v", "error", "-nostdin", "-y", "-threads", "1", ...NET(url), "-ss", ((i * step) / 24 + 0.01).toFixed(3), "-i", url, "-an", "-frames:v", "1", "-vf", "scale=384:-2,format=yuvj420p", "-q:v", "5", f], { timeoutMs: 45_000 }); got.push({ frame: i * step, jpeg: await readFile(f) }); } catch { /* one still less */ }
+      try { await ffmpeg(["-v", "error", "-nostdin", "-y", "-threads", "1", ...NET(url), "-ss", (at + (i * step) / 24 + 0.01).toFixed(3), "-i", url, "-an", "-frames:v", "1", "-vf", "scale=384:-2,format=yuvj420p", "-q:v", "5", f], { timeoutMs: 45_000 }); got.push({ frame: i * step, jpeg: await readFile(f) }); } catch { /* one still less */ }
     }
   }));
   if (got.length < Math.max(4, count / 2)) throw new VisualHookError("source_missing", "The video could not be read", 502, true);
@@ -190,7 +202,7 @@ async function diffsOf(file: string, dir: string): Promise<number[]> {
 }
 /** Reads only the moment from the file: its colours, its cuts, and a few stills of it. */
 export async function inspectMoment(url: string, at: number, frames: number, dir: string): Promise<{ found: Inspect; stills: Array<{ frame: number; jpeg: Buffer }> }> {
-  if (at === 0 && frames > 96) return inspectWhole(url, frames, dir);
+  if (isLong(frames)) return inspectLong(url, at, frames, dir);
   const c = await colours(url), id = randomUUID().slice(0, 8), raw = join(dir, `${id}.raw`), count = stillsFor(frames), step = Math.floor((frames - 1) / (count - 1)), W = 72, H = 64, size = W * H * 3;
   await ffmpeg(["-v", "error", "-nostdin", "-y", "-threads", "2", ...NET(url), "-ss", at.toFixed(3), "-i", url, "-an", "-filter_complex",
     `[0:v]fps=24,trim=end_frame=${frames},split[a][b];[a]scale=${W}:${H}:flags=area,format=rgb24[c];[b]select='not(mod(n\\,${step}))',scale=384:-2,format=yuvj420p[j]`,
@@ -279,8 +291,8 @@ const kept = async (sb: SupabaseClient, key: string): Promise<any> => { const k 
 const castKey = (u: string, assetId: string) => `${u}/visual-hooks/${assetId}-cast.json`;
 export const keptCast = async (sb: SupabaseClient, u: string, assetId: string): Promise<Cast | null> => { const c = await kept(sb, castKey(u, assetId)); return c?.v === 1 && Array.isArray(c.people) && Array.isArray(c.who) ? c : null; };
 /** Who is in the video and who the joke gives the hook to: kept, or read now. Without the words (they could not be heard) it is never sure, and not kept. */
-export async function castFor(sb: SupabaseClient, deps: HookDeps, u: string, assetId: string): Promise<Cast> {
-  const had = await keptCast(sb, u, assetId); if (had) return had;
+export async function castFor(sb: SupabaseClient, deps: HookDeps, u: string, assetId: string, o: { /** the page shows their pictures: a reading from before those were kept is made again */ faces?: boolean } = {}): Promise<Cast> {
+  const had = await keptCast(sb, u, assetId); if (had && !(o.faces && had.people.length > 1 && !had.people.some((p) => p.face || p.name))) return had;
   const dir = await mkdtemp(join(tmpdir(), "studio-visual-cast-"));
   try {
     const { url, asset } = await signed(sb, u, assetId), seconds = Number(asset.probe?.duration) || 0;
@@ -303,22 +315,22 @@ export function choose(c: Cast, who?: unknown): Chosen {
 }
 /** What is known about a moment: kept from before, or looked at now. `read` also has Claude look at the hands (about a cent). */
 export async function lookAt(sb: SupabaseClient, deps: HookDeps, u: string, assetId: string, m: { at: number; frames: number }, o: { read?: Chosen; whole?: boolean; /** before a look that is paid for; may refuse it */ fresh?: () => void } = {}): Promise<Kept> {
-  const key = keptKey(u, assetId, m), d = await kept(sb, key);
+  const key = keptKey(u, assetId, m), long = o.whole || isLong(m.frames), d = await kept(sb, key);
   let k: Kept | null = d?.v === 2 && Array.isArray(d.cuts) && d.readings ? d : null;
-  if (k && (!o.read || k.readings[whoKey(o.read)] || (k.cuts.length && !o.whole))) return k;
+  if (k && (!o.read || k.readings[whoKey(o.read)] || (k.cuts.length && !long))) return k;
   o.fresh?.();
   const dir = await mkdtemp(join(tmpdir(), "studio-visual-look-"));
   try {
     const { url } = await signed(sb, u, assetId);
     const got = await (deps.inspect ?? inspectMoment)(url, m.at, m.frames, dir);
     k = { v: 2, ...got.found, readings: k?.readings ?? {} };
-    if (o.read && (!k.cuts.length || o.whole)) k.readings[whoKey(o.read)] = await (deps.read ? deps.read(got.stills, u, o.read) : readHands(deps, got.stills, u, o.read, posesFor(m.frames)));
+    if (o.read && (!k.cuts.length || long)) k.readings[whoKey(o.read)] = await (deps.read ? deps.read(got.stills, u, o.read) : readHands(deps, got.stills, u, o.read, posesFor(m.frames)));
     await keep(sb, deps, key, k);
     return k;
   } finally { await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
 }
-function refuse(h: VisualHook, k: Kept, at: number, r?: Reading | null, c?: Chosen, whole = false) {
-  if (k.cuts.length && !whole) throw new VisualHookError("hook_cut_inside", `The camera cuts at ${(at + k.cuts[0]).toFixed(1)} s, inside this moment. Pick a stretch with no cut in it`, 422);
+function refuse(h: VisualHook, k: Kept, at: number, r?: Reading | null, c?: Chosen, whole = false, long = whole) {
+  if (k.cuts.length && !long) throw new VisualHookError("hook_cut_inside", `The camera cuts at ${(at + k.cuts[0]).toFixed(1)} s, inside this moment. Pick a stretch with no cut in it`, 422);
   if (h.hands && r && !r.poses.length) throw new VisualHookError("hook_no_hands", c?.rest.length ? `No hand of the person who gets it (${c.get.map((p) => p.where).join("; ")}) is clearly visible in this ${whole ? "video. Pick another person" : "moment. Pick another moment or another person"}` : whole ? "No hand is clearly visible in this video. Use one where your hands are in the picture" : "No hand is clearly visible in this moment. Pick one where your hands are in the picture", 422);
 }
 export type HookQuote = { tool: "visual_hook"; credits: number; options: Record<string, any>; summary: string };
@@ -336,8 +348,8 @@ export async function quoteVisualHook(sb: SupabaseClient, deps: HookDeps, u: str
   const whole = o.whole === true, asked = momentOf(o, seconds), k = await lookAt(sb, deps, u, asset.id, asked, { whole }), m = { at: asked.at, frames: k.real ?? asked.frames }, cast = h.hands ? await keptCast(sb, u, asset.id) : null;
   // the pick is shown by the check; a quote without one leaves it to the run
   const c = cast ? choose(cast, o.who) : null, reading = c ? k.readings[whoKey(c)] ?? null : null;
-  refuse(h, k, m.at, reading, c ?? undefined, whole);
-  return { tool: TOOL, credits: hookCredits(h, plans, whole ? billed(m.frames) : undefined), options: { hook: h.id, hook_title: h.title, at: m.at, frames: m.frames, seconds: round3(m.frames / 24), video_seconds: round3(seconds), rights: true, name: text(asset.name, 120), hdr: k.hdr, ...(c ? { who: c.get.map((p) => p.id) } : {}), ...(reading ? { reading } : {}), ...(whole ? { whole: true } : {}), cost_usd: hookCostUsd(h, whole ? billed(m.frames) : undefined) },
+  refuse(h, k, m.at, reading, c ?? undefined, whole, whole || isLong(m.frames));
+  return { tool: TOOL, credits: hookCredits(h, plans, pricedBy(m.frames, whole)), options: { hook: h.id, hook_title: h.title, at: m.at, frames: m.frames, seconds: round3(m.frames / 24), video_seconds: round3(seconds), rights: true, name: text(asset.name, 120), hdr: k.hdr, ...(c ? { who: c.get.map((p) => p.id) } : {}), ...(reading ? { reading } : {}), ...(whole ? { whole: true } : {}), cost_usd: hookCostUsd(h, pricedBy(m.frames, whole)) },
     summary: `${h.title} · ${whole ? "entire video, " : ""}${round3(m.frames / 24).toFixed(1)} s` };
 }
 
@@ -416,22 +428,51 @@ async function frameOf(video: string, n: number, target: string) {
   await ffmpeg(["-v", "error", "-nostdin", "-y", "-i", video, "-vf", `select='eq(n\\,${n})'`, "-frames:v", "1", "-q:v", "2", target], { timeoutMs: 60_000 });
 }
 /** The made moment put back in its place; the pictures before and after it are the person's, and so is all of the sound. */
-export function joinHookGraph(o: { at: number; frames: number; fps: number; total: number }): { graph: string; inFrames: [number, number] } {
+export function joinHookGraph(o: { at: number; frames: number; fps: number; total: number; /** the snap's own frames, when they were made: how many, and whether there are some at the start and at the end */ snap?: { n: number; start: boolean; end: boolean } }): { graph: string; inFrames: [number, number] } {
   const head = Math.round(o.at * o.fps), mid = Math.round((o.frames / 24) * o.fps), tail = o.total > head + mid + 1;
   const same = `setpts=PTS-STARTPTS,setsar=1,format=yuv420p`, n = (head > 0 ? 1 : 0) + 1 + (tail ? 1 : 0), parts: string[] = [], order: string[] = [];
   if (head > 0 && tail) parts.push("[0:v]split[s0][s1]");
   if (head > 0) { parts.push(`${tail ? "[s0]" : "[0:v]"}trim=end_frame=${head},${same}[a]`); order.push("[a]"); }
-  parts.push(`[1:v]trim=end_frame=${o.frames},setpts=PTS-STARTPTS,fps=${o.fps},tpad=stop_mode=clone:stop=4,trim=end_frame=${mid},${same}[m]`); order.push("[m]");
+  parts.push(`[1:v]trim=end_frame=${o.frames},setpts=PTS-STARTPTS,fps=${o.fps},tpad=stop_mode=clone:stop=4,trim=end_frame=${mid},${same}[m0]`);
+  if (o.snap && (o.snap.start || o.snap.end)) {
+    // the first and last frames of the moment give way to the snap's (visual-hooks-snap.ts); input 2 holds them, start first
+    const { n: k, start, end } = o.snap, both = start && end, seg: string[] = [];
+    parts.push(`[m0]trim=start_frame=${start ? k : 0}:end_frame=${mid - (end ? k : 0)},${same}[mm]`); if (both) parts.push("[2:v]split[p0][p1]");
+    if (start) { parts.push(`${both ? "[p0]" : "[2:v]"}trim=end_frame=${k},${same}[ps]`); seg.push("[ps]"); }
+    seg.push("[mm]");
+    if (end) { parts.push(`${both ? "[p1]" : "[2:v]"}trim=start_frame=${start ? k : 0},${same}[pe]`); seg.push("[pe]"); }
+    parts.push(`${seg.join("")}concat=n=${seg.length}:v=1:a=0[m]`);
+  } else parts[parts.length - 1] = parts[parts.length - 1].replace(/\[m0\]$/, "[m]");
+  order.push("[m]");
   if (tail) { parts.push(`${head > 0 ? "[s1]" : "[0:v]"}trim=start_frame=${head + mid},${same}[b]`); order.push("[b]"); }
   parts.push(`${order.join("")}concat=n=${n}:v=1:a=0,fps=${o.fps},trim=end_frame=${o.total}[v]`);
   return { graph: parts.join(";"), inFrames: [head, mid] };
+}
+/** The frames in which the filmed hand and the made foot change places; null when they could not be made: the hook then ends in a plain cut. */
+async function snapFrames(c: { full: string; made: string; at: number; frames: number; fps: number; target: string }, total: number): Promise<{ file: string; w: number; h: number; n: number; start: boolean; end: boolean } | null> {
+  const head = Math.round(c.at * c.fps), mid = Math.round((c.frames / 24) * c.fps), steps = snapSteps(c.fps), n = steps.length, start = head > 0, end = total > head + mid + 1;
+  if ((!start && !end) || mid < n * 4) return null;
+  const file = `${c.target}.snap.yuv`;
+  try {
+    const p = (await promisify(execFile)("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", c.full], { timeout: 30_000 })).stdout.trim().split(",").map(Number), [w, h] = p, size = w * h * 3;
+    if (!(w > 0 && h > 0)) return null;
+    const grab = async (input: string, filter: string) => { const r = await promisify(execFile)("ffmpeg", ["-v", "error", "-nostdin", "-i", input, "-vf", `${filter},format=yuv444p`, "-frames:v", String(n), "-f", "rawvideo", "-"], { encoding: "buffer", maxBuffer: size * (n + 1), timeout: 5 * 60_000 }); if (r.stdout.length !== size * n) throw new Error(`asked for ${n} frames, got ${r.stdout.length / size}`); return r.stdout; };
+    const filmed = (from: number) => grab(c.full, `trim=start_frame=${head + from}:end_frame=${head + from + n},setpts=PTS-STARTPTS`);
+    const made = (from: number) => grab(c.made, `trim=end_frame=${c.frames},setpts=PTS-STARTPTS,fps=${c.fps},tpad=stop_mode=clone:stop=4,trim=start_frame=${from}:end_frame=${from + n},setpts=PTS-STARTPTS`);
+    const out: Buffer[] = [], one = (b: Buffer, i: number) => b.subarray(i * size, (i + 1) * size);
+    if (start) { const f = await filmed(0), m = await made(0); for (let i = 0; i < n; i++) out.push(await between(one(f, i), one(m, i), w, h, steps[i])); }
+    if (end) { const f = await filmed(mid - n), m = await made(mid - n); for (let i = 0; i < n; i++) out.push(await between(one(m, i), one(f, i), w, h, steps[i])); }
+    await writeFile(file, Buffer.concat(out));
+    return { file, w, h, n, start, end };
+  } catch (e: any) { console.warn(`[visual-hooks] no snap, a plain cut instead: ${String(e?.message ?? e).slice(0, 200)}`); await rm(file, { force: true }).catch(() => {}); return null; }
 }
 export async function joinHook(c: { full: string; made: string; at: number; frames: number; fps: number; target: string }): Promise<number> {
   const r = await promisify(execFile)("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=nb_frames", "-of", "csv=p=0", c.full], { timeout: 30_000 });
   const total = parseInt(r.stdout, 10);
   if (!(total > 0)) throw new VisualHookError("hook_failed", "the working copy has no frames", 502, true);
-  const { graph } = joinHookGraph({ ...c, total });
-  await ffmpeg(["-v", "error", "-nostdin", "-y", "-i", c.full, "-i", c.made, "-filter_complex", graph, "-map", "[v]", "-map", "0:a:0?", ...X264(18), "-c:a", "copy", "-movflags", "+faststart", c.target], { timeoutMs: 15 * 60_000 });
+  const snap = await snapFrames(c, total), { graph } = joinHookGraph({ ...c, total, ...(snap ? { snap } : {}) });
+  await ffmpeg(["-v", "error", "-nostdin", "-y", "-i", c.full, "-i", c.made, ...(snap ? ["-f", "rawvideo", "-pix_fmt", "yuv444p", "-s", `${snap.w}x${snap.h}`, "-r", String(c.fps), "-i", snap.file] : []), "-filter_complex", graph, "-map", "[v]", "-map", "0:a:0?", ...X264(18), "-c:a", "copy", "-movflags", "+faststart", c.target], { timeoutMs: 15 * 60_000 });
+  if (snap) await rm(snap.file, { force: true }).catch(() => {});
   return total / c.fps;
 }
 
@@ -619,7 +660,7 @@ export function wrongWith(looks: Look[]): string | null {
 // ---------------------------------------------------------------------------------------------------
 type Job = { id: string; user_id: string; lease_token: string; asset_id: string | null; options: any; credits_reserved: number; progress: any; attempts: number; created_at?: string };
 export async function runVisualHookJob(sb: SupabaseClient, deps: HookDeps, job: Job): Promise<string> {
-  const env = deps.env ?? process.env, log = deps.log ?? ((l: string) => console.log(l)), o = job.options ?? {}, u = job.user_id, whole = o.whole === true;
+  const env = deps.env ?? process.env, log = deps.log ?? ((l: string) => console.log(l)), o = job.options ?? {}, u = job.user_id, whole = o.whole === true, long = whole || isLong(Number(o.frames));
   const renew = async (p: Record<string, any>) => {
     const r = await sb.rpc("studio_renew", { p_job: job.id, p_token: job.lease_token, p_progress: { ...(job.progress ?? {}), ...p } });
     if (r.error) throw r.error;
@@ -633,13 +674,13 @@ export async function runVisualHookJob(sb: SupabaseClient, deps: HookDeps, job: 
   let dir: string | null = null;
   try {
     const h = visualHook(o.hook), at = Number(o.at), frames = Number(o.frames);
-    if (!h || !job.asset_id || !(frames >= 48 && frames <= (whole ? HOOK_LIMITS.video_max * 24 : 96)) || !(at >= 0)) throw new VisualHookError("hook_unknown", "nothing to make");
+    if (!h || !job.asset_id || !(frames >= 48 && frames <= HOOK_LIMITS.video_max * 24) || !(at >= 0)) throw new VisualHookError("hook_unknown", "nothing to make");
     const d = (dir = await mkdtemp(join(tmpdir(), "studio-visual-")));
     await say("reading", "Reading your video");
     // the hands are read before anything is made: no hand in the moment ends here, with nothing charged
     let reading: Reading | null = o.reading ?? null;
     const chosen = h.hands ? choose(await castFor(sb, deps, u, job.asset_id), o.who) : null;
-    if (chosen && !reading) { const k = await lookAt(sb, deps, u, job.asset_id, { at, frames }, { read: chosen, whole }); reading = k.readings[whoKey(chosen)] ?? null; refuse(h, k, at, reading, chosen, whole); }
+    if (chosen && !reading) { const k = await lookAt(sb, deps, u, job.asset_id, { at, frames }, { read: chosen, whole }); reading = k.readings[whoKey(chosen)] ?? null; refuse(h, k, at, reading, chosen, whole, long); }
     const scene: Scene = reading ?? { hands: 0, targets: [], others: false }, seen = chosen ? chosen.get.filter((p) => reading?.poses.some((q) => q.hands.some((x) => x.who === p.id))) : [];
     const at_ = (id: string) => scene.targets[seen.findIndex((p) => p.id === id)] ?? chosen?.get.find((p) => p.id === id)?.where ?? "in the picture";
     const poses = h.hands ? reading?.poses ?? [] : [];
@@ -681,7 +722,7 @@ export async function runVisualHookJob(sb: SupabaseClient, deps: HookDeps, job: 
         else { const files = raws.map((_, i) => join(d, `fit-${t}-${i}.mp4`)); for (let i = 0; i < raws.length; i++) await fit(raws[i], files[i], pieces[i][1]); await gate(() => (deps.pieces ?? joinPieces)(files, out)); }
         const check = (c: Checked) => (deps.check ? deps.check(c) : defaultCheck(deps, c, d));
         let bad: string | null;
-        if (!whole) bad = wrongWith(await check({ before: pre.piece, after: out, frames, hook: h, user: u, scene }));
+        if (!long) bad = wrongWith(await check({ before: pre.piece, after: out, frames, hook: h, user: u, scene }));
         else {
           const look = async (file: string, round: number): Promise<{ bad: number[]; missing: boolean; why: string | null }> => { const key = `look:${t}:${round}`, had = sent.get(key); if (had) return had; /* a restart must not find other faults and pay for other parts */ const ask = (some?: number[]) => check({ before: pre.piece, after: file, frames, hook: h, user: u, scene, ...(some ? { at: some } : {}) }), spread = pairFrames(frames, pairsFor(frames)), looks = await secondLook(await ask(), spread, frames, ask), v = { bad: frames >= HOOK_LIMITS.frames ? badStretches(looks, spread, frames) : [], missing: !looks.some((l) => l.effect === "yes"), why: wrongWith(looks) }; await sent.keep(key, v); return v; };
           let l = await look(out, 0);
@@ -702,7 +743,7 @@ export async function runVisualHookJob(sb: SupabaseClient, deps: HookDeps, job: 
           }
           bad = l.missing ? "effect_missing" : frames >= HOOK_LIMITS.frames ? (l.bad.length ? `wrong_at_${l.bad.map((f) => (f / 24).toFixed(0)).join("_")}` : null) : l.why;
         }
-        log(`[visual-hooks] ${h.id} try ${t} of ${job.id}: ${bad ?? "good"} ${JSON.stringify({ for: scene.targets.length, others: scene.others, ...(whole ? { whole: frames } : {}) })}`);
+        log(`[visual-hooks] ${h.id} try ${t} of ${job.id}: ${bad ?? "good"} ${JSON.stringify({ for: scene.targets.length, others: scene.others, ...(long ? { long: frames } : {}) })}`);
         if (bad) why = bad; else made = out;
       } catch (e: any) {
         if (!(e instanceof RecastError) || OURS.includes(e.code)) throw e; // ours to fix, or a check that could not run: the run is taken up again from what was sent
@@ -774,7 +815,7 @@ export function registerVisualHooks(app: Express, h: Pick<LibraryHelpers, "sbFn"
     const u = h.requireUser(req, res); if (!u) return;
     try {
       await allowed(req, h.sbFn());
-      res.json({ hooks: VISUAL_HOOKS.filter((x) => x.ready).map((x) => ({ id: x.id, title: x.title, line: x.line, needs_hands: x.hands, credits: hookCredits(x, h.plans), /** the whole video, by its length in seconds */ whole_credits: Array.from({ length: HOOK_LIMITS.video_max + 1 }, (_, s) => hookCredits(x, h.plans, s * 24)) })), limits: { min_seconds: HOOK_LIMITS.min_seconds, max_seconds: HOOK_LIMITS.max_seconds, video_max: HOOK_LIMITS.video_max } });
+      res.json({ hooks: VISUAL_HOOKS.filter((x) => x.ready).map((x) => ({ id: x.id, title: x.title, line: x.line, needs_hands: x.hands, credits: hookCredits(x, h.plans), /** the whole video, or any length over four seconds, by its started seconds */ whole_credits: Array.from({ length: HOOK_LIMITS.video_max + 1 }, (_, s) => hookCredits(x, h.plans, s * 24)) })), limits: { min_seconds: HOOK_LIMITS.min_seconds, max_seconds: HOOK_LIMITS.max_seconds, video_max: HOOK_LIMITS.video_max, /** any length from min_seconds up, not only 2, 3 and 4 */ free: true } });
     } catch (e) { h.fail(res, e); }
   });
   // Is this moment good for this hook? Said before anything is charged; kept, so the price and the run do not look again.
@@ -793,15 +834,15 @@ export function registerVisualHooks(app: Express, h: Pick<LibraryHelpers, "sbFn"
       if (!(seconds > 0)) throw new VisualHookError("asset_not_inspected", "The video is still being checked", 409);
       if (seconds > HOOK_LIMITS.video_max) throw new VisualHookError("hook_video_too_long", `Hooks take videos up to ${HOOK_LIMITS.video_max} seconds; trim this one or make a clip from it first`);
       const whole = req.body?.whole === true, asked = momentOf(req.body, seconds), d = { ...deps, env: h.env, log: h.log };
-      const cast = hook.hands ? await castFor(sb, d, u, assetId) : null, chosen = cast ? choose(cast, req.body?.who) : null;
+      const cast = hook.hands ? await castFor(sb, d, u, assetId, { faces: true }) : null, chosen = cast ? choose(cast, req.body?.who) : null;
       const k = await lookAt(sb, d, u, assetId, asked, chosen ? { read: chosen, whole, fresh } : { whole, fresh }), m = { at: asked.at, frames: k.real ?? asked.frames }, reading = chosen ? k.readings[whoKey(chosen)] ?? null : null;
-      recordEvent({ user_id: u, kind: "feature", name: "visual_hook_check", props: { asset: assetId, hook: hook.id, fresh: isNew, ...(whole ? { whole: m.frames } : {}), cuts: k.cuts.length, hands: reading?.hands ?? null, people: cast?.people.length ?? null, sure: cast?.sure ?? null, changed: Array.isArray(req.body?.who) && !!cast && [...req.body.who].map(String).sort().join() !== [...cast.who].sort().join() } });
+      recordEvent({ user_id: u, kind: "feature", name: "visual_hook_check", props: { asset: assetId, hook: hook.id, fresh: isNew, ...(whole ? { whole: m.frames } : isLong(m.frames) ? { long: m.frames } : {}), cuts: k.cuts.length, hands: reading?.hands ?? null, people: cast?.people.length ?? null, sure: cast?.sure ?? null, changed: Array.isArray(req.body?.who) && !!cast && [...req.body.who].map(String).sort().join() !== [...cast.who].sort().join() } });
       let problem: { code: string; message: string } | null = null;
-      try { refuse(hook, k, m.at, reading, chosen ?? undefined, whole); } catch (e: any) { problem = { code: e.code, message: e.message }; }
+      try { refuse(hook, k, m.at, reading, chosen ?? undefined, whole, whole || isLong(m.frames)); } catch (e: any) { problem = { code: e.code, message: e.message }; }
       res.json({ ok: !problem, problem, at: m.at, seconds: round3(m.frames / 24), hands: reading?.hands ?? null,
         // who gets it and why; the page shows it beside the choice, and asks when it is not sure
-        people: cast && cast.people.length > 1 ? cast.people.map((p) => ({ id: p.id, where: p.where, role: p.role })) : null, who: chosen?.get.map((p) => p.id) ?? null, why: cast?.reason || null, sure: cast?.sure ?? null,
-        note: problem ? null : reading?.over_mouth ? "A hand covers the mouth here, so the lips may look a little off. A moment with a clear mouth works best." : !whole && k.maybe?.length ? `There may be a quick cut at ${(m.at + k.maybe[0]).toFixed(1)} s. A stretch with no cut works best.` : null, credits: hookCredits(hook, h.plans, whole ? billed(m.frames) : undefined) });
+        people: cast && cast.people.length > 1 ? cast.people.map((p) => ({ id: p.id, where: p.where, role: p.role, ...(p.name ? { name: p.name } : {}), ...(p.face ? { face: p.face } : {}) })) : null, who: chosen?.get.map((p) => p.id) ?? null, why: cast?.reason || null, sure: cast?.sure ?? null,
+        note: problem ? null : reading?.over_mouth ? "A hand covers the mouth here, so the lips may look a little off. A moment with a clear mouth works best." : !whole && k.maybe?.length ? `There may be a quick cut at ${(m.at + k.maybe[0]).toFixed(1)} s. A stretch with no cut works best.` : null, credits: hookCredits(hook, h.plans, pricedBy(m.frames, whole)) });
     } catch (e) { h.fail(res, e); }
   });
 }
