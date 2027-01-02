@@ -56,6 +56,8 @@ const KEEP_OTHERS = "Nobody else changes: every other person keeps their own ord
 
 // socks and shoes are named only when they are seen: with "socks and shoes on the floor" among the things to keep, a shoe
 // appeared in the room; with nothing said, a white sock became a bare foot (Jan 1 2027)
+// a hand in front of a plain hoodie hides cloth; the picture engine filled the gap with words that were never there (Jan 1 2027)
+const BEHIND = "Where a hand covered clothes, the same cloth simply goes on: no letters, words, logos or prints that cannot be seen in the original.";
 const feetVideo = (s: Scene, stills: number): string => {
   const two = s.hands > 1 || s.targets.length > 1, refs = stills > 1 ? "reference images" : "reference image";
   const whose = several(s) ? `${two ? "every hand" : "the hand"} of ${named(s.targets)}` : `${two ? "both hands" : "the hand"} of the person in the video`;
@@ -64,7 +66,7 @@ const feetVideo = (s: Scene, stills: number): string => {
     + "Out of each sleeve or bare forearm comes a slim bare ankle, then heel, arch and five short toes pointing where the fingertips pointed, one unbroken limb. "
     + "Each foot moves exactly as the hand it replaces moves in that frame: same place, tilt, path, speed and motion blur, and is as long as that hand. "
     + "The feet turn as the hands turn: open palm to the camera = sole to the camera, edge of the hand = side of the foot, back of the hand = top of the foot, palms together = soles together. Anything held is held between the toes. "
-    + `Natural skin, the person's own skin tone, same light. Keep everything else exactly as in the video: every face, lips, eyes, hair, clothes and lettering, sleeves, microphones, legs, ${keepWorn(s)}every object, the empty floor, room, camera, colours and timing. Nothing new appears in the room.`;
+    + `Natural skin, the person's own skin tone, same light. Keep everything else exactly as in the video: every face, lips, eyes, hair, clothes and lettering, sleeves, microphones, legs, ${keepWorn(s)}every object, the empty floor, room, camera, colours and timing. ${BEHIND} Nothing new appears in the room.`;
 };
 // the words that worked on the test clip, with its own plant, lamp and curly hair said in general (the general wording has not been run yet)
 const gravityVideo = () => "Invisible, photoreal visual effect on this phone video. While the person talks completely normally, as if nothing is happening, gravity is switched off in the room behind them: the plants, lamps and small everyday objects that are really there slowly lift off and float and turn in the air behind the person, and the person's hair gently floats upward as if underwater. Everything that floats is real and solid, lit by the same light as the room, slightly out of focus with the background, with soft natural movement. Nothing passes in front of the face or the hands. Keep everything else exactly as in the source: the same face, lips, eyes, hands, gestures, clothes and lettering, microphone, walls, ceiling, camera, colours and timing.";
@@ -88,7 +90,7 @@ export const HAPPY_WAN_RATES = { "720p": 0.1, "1080p": 0.2 } as const;
 export const hookResolution = (env: Env = process.env): keyof typeof HAPPY_WAN_RATES => (env.STUDIO_VISUAL_HOOKS_RESOLUTION === "1080p" ? "1080p" : "720p");
 export const videoUsd = (env: Env = process.env) => 2 * Math.ceil(HOOK_LIMITS.frames / HOOK_LIMITS.fps - 1e-6) * HAPPY_WAN_RATES[hookResolution(env)];
 /** Our cost of one hook: a try, half of another (the share that is made twice, and the ones that fail uncharged), and the readings. */
-export const hookCostUsd = (h: VisualHook) => Math.round(((videoUsd() + (h.hands ? HOOK_LIMITS.poses * stillUsd() : 0)) * 1.5 + 0.1) * 10000) / 10000;
+export const hookCostUsd = (h: VisualHook) => Math.round(((videoUsd() + (h.hands ? HOOK_LIMITS.poses * stillUsd() : 0)) * 1.5 + 0.2) * 10000) / 10000;
 export const hookCredits = (h: VisualHook, plans: PlanLike[]) => creditsForCost(hookCostUsd(h), creditValueFloor(plans), MARGIN_TARGET);
 
 const text = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
@@ -198,8 +200,8 @@ export function stillPrompt(p: Pose, s: Scene, place: (id: string) => string): s
   const what = many ? `${two ? "every visible hand" : "the visible hand"} of ${whose} with ${two ? "real adult bare feet" : "one real adult bare foot"}` : two ? "both hands with real adult bare feet" : "the visible hand with one real adult bare foot";
   return `Edit this photo. Replace ${what}, as if ${ids.length > 1 ? "these people were" : "this person was"} born that way, and change nothing else. ${s.others ? `${KEEP_OTHERS} ` : ""}Remove ${two ? "the replaced hands" : "that hand"} and every finger of ${two ? "them" : "it"} completely. `
     + `Out of ${two ? "each" : "the"} ${cuff} the forearm continues as a slim ankle with an ankle bone, then heel, arch and five short toes pointing where the fingertips pointed. ${each} `
-    + `${two ? "Each foot is the same size as the hand it replaces, in the same place, and covers" : "The foot is the same size as the hand it replaces, in the same place, and covers"} no more of the face than the hand did. ${many ? `Exactly ${n} ${n > 1 ? "hands become feet" : "hand becomes a foot"}; anything it holds stays, held between the toes` : `Exactly ${two ? "two feet and no hands" : "one foot in the picture and no hand or fingers"}`}. `
-    + `Same skin tone as the face, same light as the room, slight motion blur, real phone video look. Keep every face, hair, clothes and lettering, sleeves, legs, ${keepWorn(s)}every object, the floor, background, framing and colours identical; only the ${feet} in place of the ${two ? "hands" : "hand"} ${two ? "are" : "is"} new, and nothing else is added to the picture.`;
+    + `${two ? "Each foot is the same size as the hand it replaces, in the same place, and covers" : "The foot is the same size as the hand it replaces, in the same place, and covers"} no more of the face than the hand did: the toes end no higher than the fingertips did. ${many ? `Exactly ${n} ${n > 1 ? "hands become feet" : "hand becomes a foot"}; anything it holds stays, held between the toes` : `Exactly ${two ? "two feet and no hands" : "one foot in the picture and no hand or fingers"}`}. `
+    + `Same skin tone as the face, same light as the room, slight motion blur, real phone video look. Keep every face, hair, clothes and lettering, sleeves, legs, ${keepWorn(s)}every object, the floor, background, framing and colours identical; only the ${feet} in place of the ${two ? "hands" : "hand"} ${two ? "are" : "is"} new, and nothing else is added to the picture. ${BEHIND}`;
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -360,6 +362,7 @@ type Call = { job: string; user: string; key: string; sent: Sent; dir: string };
 export type HookDeps = ClipsDeps & {
   inspect?: typeof inspectMoment; read?: (stills: Array<{ frame: number; jpeg: Buffer }>, user: string, c: Chosen) => Promise<Reading>; castStills?: typeof castStills; words?: (u: string, assetId: string) => Promise<Word[]>; cast?: (stills: CastStill[], words: Word[]) => Promise<Cast>; prepare?: typeof prepareHook;
   still?: (c: Call & { video: string; pose: Pose; prompt: string }) => Promise<string>;
+  stillCheck?: (c: { frames: Buffer[]; stills: string[]; scene: Scene; user: string }) => Promise<StillLook[]>;
   generate?: (c: Call & { video: string; images: string[]; prompt: string }) => Promise<string>;
   fit?: typeof fitResult; check?: (c: Checked) => Promise<Look[]>; join?: typeof joinHook;
   sleep?: (ms: number) => Promise<void>;
@@ -461,6 +464,27 @@ async function defaultCheck(deps: HookDeps, c: Checked, dir: string): Promise<Lo
   if (!Array.isArray(out?.pairs) || out.pairs.length < at.length) throw new VisualHookError("hook_check_failed", "the look at the result came back short", 502, true);
   return out.pairs;
 }
+/** One still beside the frame it was made from. A still that is wrong comes back in every frame of the video, and costs a
+ *  thirtieth of it to make again. */
+export type StillLook = { hand: boolean; added: boolean; face: boolean };
+export const stillWrong = (l: StillLook | undefined) => !!l && (l.hand || l.added || l.face);
+const STILL_SYSTEM = (s: Scene) => `You check edited photos before they are used. You see numbered pairs: on the left the original photo, on the right the same photo after ${several(s) ? `every hand of ${named(s.targets)}` : "every hand of the person"} was replaced by a real bare foot. That replacement is wanted, also when it looks strange. For every pair, look at the right picture closely and answer:
+- hand: true when a human hand, palm, thumb or finger of ${several(s) ? "them" : "the person"} can still be seen. Toes are not fingers.
+- added: true when something is there that the original does not have: letters, words, a logo or a print on clothes (also where the hand used to be), an object, a shoe, a third foot.
+- face: true when a foot hides clearly more of the eyes, nose or mouth than the hand did, or the face is someone else's.
+Answer for every pair, in order.`;
+const STILL_SCHEMA = { type: "object", additionalProperties: false, required: ["pairs"], properties: { pairs: { type: "array", items: { type: "object", additionalProperties: false, required: ["hand", "added", "face"], properties: { hand: { type: "boolean" }, added: { type: "boolean" }, face: { type: "boolean" } } } } } };
+async function defaultStillCheck(deps: HookDeps, c: { frames: Buffer[]; stills: string[]; scene: Scene; user: string }, dir: string): Promise<StillLook[]> {
+  const id = randomUUID().slice(0, 8), content: any[] = [];
+  for (let i = 0; i < c.stills.length; i++) {
+    const a = join(dir, `sa${id}-${i}.jpg`), b = join(dir, `sb${id}-${i}.jpg`), o = join(dir, `sp${id}-${i}.jpg`);
+    await writeFile(a, c.frames[i]); await writeFile(b, await download(deps, c.stills[i]));
+    await ffmpeg(["-v", "error", "-nostdin", "-y", "-i", a, "-i", b, "-filter_complex", "[0:v]scale=-2:720,setsar=1,format=yuvj420p[a];[1:v]scale=-2:720,setsar=1,format=yuvj420p[b];[a][b]hstack[o]", "-map", "[o]", "-frames:v", "1", "-q:v", "4", o], { timeoutMs: 30_000 });
+    content.push({ type: "text", text: `Pair ${i + 1}` }, img(await readFile(o)));
+  }
+  const out = await claudeJson(deps, { model: MODEL(deps.env ?? process.env), max_tokens: 3000, system: STILL_SYSTEM(c.scene), output_config: { format: { type: "json_schema", schema: STILL_SCHEMA } }, messages: [{ role: "user", content }] }, "visual_hooks_stills", c.user);
+  return Array.isArray(out?.pairs) ? out.pairs : [];
+}
 /** What is wrong with a result, or null. Strict on purpose: a person should never pay for a hook with a finger in it. */
 export function wrongWith(looks: Look[]): string | null {
   const n = (f: (l: Look) => boolean) => looks.filter(f).length;
@@ -512,7 +536,23 @@ export async function runVisualHookJob(sb: SupabaseClient, deps: HookDeps, job: 
       try {
         await say("making", t === 1 ? "Making the hook" : "Making it once more, the first one was not right");
         // new stills on the second try: a finger left in a still comes back in the video
-        const images = await Promise.all(poses.map((pose, i) => { const c = { ...call(`still:${i}:${t}`), video: pre.send, pose, prompt: stillPrompt(pose, scene, at_) }; return deps.still ? deps.still(c) : defaultStill(deps, c); }));
+        const draw = (pose: Pose, i: number, again = "") => { const c = { ...call(`still:${i}:${t}${again}`), video: pre.send, pose, prompt: stillPrompt(pose, scene, at_) }; return deps.still ? deps.still(c) : defaultStill(deps, c); };
+        let images = await Promise.all(poses.map((pose, i) => draw(pose, i)));
+        // a wrong still is drawn once more, and left out when it is wrong again; a look that could not run never stops the hook
+        const look = async (which: number[]): Promise<number[]> => {
+          if (!which.length || (deps.still && !deps.stillCheck)) return [];
+          try {
+            const c = { frames: await Promise.all(which.map(async (i) => { const p = join(d, `look-${i}.jpg`); await frameOf(pre.send, poses[i].frame, p); return readFile(p); })), stills: which.map((i) => images[i]), scene, user: u };
+            const l = await (deps.stillCheck ? deps.stillCheck(c) : defaultStillCheck(deps, c, d)); return which.filter((_, k) => stillWrong(l[k]));
+          } catch (e: any) { log(`[visual-hooks] stills of ${job.id} not looked at: ${text(e?.message ?? e, 120)}`); return []; }
+        };
+        const wrong = await look(poses.map((_, i) => i));
+        if (wrong.length) {
+          const again = await Promise.all(wrong.map((i) => draw(poses[i], i, ":b"))); images = images.map((x, i) => (wrong.includes(i) ? again[wrong.indexOf(i)] : x));
+          const still = await look(wrong), keep = images.filter((_, i) => !still.includes(i));
+          log(`[visual-hooks] stills of ${job.id}: ${wrong.length} of ${images.length} drawn again, ${still.length} still wrong`);
+          if (keep.length) images = keep;
+        }
         const g = { ...call(`video:${t}`), video: pre.send, images, prompt: h.video(scene, images.length) };
         const raw = await (deps.generate ? deps.generate(g) : defaultGenerate(deps, g));
         await say("checking", "Checking every part of it");

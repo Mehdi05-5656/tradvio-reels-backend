@@ -147,6 +147,17 @@ test("a run: two stills guide the video, a finger means one more try with new st
   assert.match(e.joined[0].made, /fit-2\.mp4$/); assert.deepEqual([e.joined[0].at, e.joined[0].frames, e.joined[0].fps], [2, 96, 30]);
   const done = rpc.find((r) => r.name === "studio_complete").args; assert.equal(done.p_credits_charged, 40); assert.deepEqual([done.p_outputs[0].tool, done.p_outputs[0].hook, done.p_outputs[0].tries, done.p_outputs[0].duration], ["visual_hook", "feet", 2, 20]); assert.ok(uploads.some((u) => u.endsWith("/1.mp4")));
 });
+test("a run: a still with made-up lettering is drawn again before the video, left out when it is wrong again, and a look that cannot run stops nothing", async () => {
+  resetCostsForTests(); resetCutGate();
+  const ok = { hand: false, added: false, face: false }, bad = { ...ok, added: true }, dir = mkdtempSync(join(tmpdir(), "vh-still-")), clip = join(dir, "c.mp4");
+  execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "color=gray:s=90x160:r=24:d=4.1", "-pix_fmt", "yuv420p", clip]);
+  try {
+    const run = async (looks: any[]) => { const { sb } = fakeSb(), e = engines([[good]]); const p = e.deps.prepare!; e.deps.prepare = async (...x) => ({ ...(await p(...x)), send: clip }); e.deps.stillCheck = async () => { const l = looks.shift(); if (!l) throw new Error("down"); return l; }; assert.equal(await runVisualHookJob(sb, e.deps, job()), "done"); return { asked: e.asked.map((k) => k.slice(J.length + 1)), n: e.prompts[0].split("|")[0] }; };
+    assert.deepEqual(await run([[ok, bad], [ok]]), { asked: ["still:0:1", "still:1:1", "still:1:1:b", "video:1"], n: "2" });
+    assert.deepEqual(await run([[bad, ok], [bad]]), { asked: ["still:0:1", "still:1:1", "still:0:1:b", "video:1"], n: "1" });
+    assert.deepEqual(await run([]), { asked: ["still:0:1", "still:1:1", "video:1"], n: "2" });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 test("a run: wrong twice is a failure with nothing charged; zero gravity sends no stills; a check that cannot run is taken up again", async () => {
   resetCostsForTests(); resetCutGate();
   const a = fakeSb(), e = engines([[{ ...good, face: "changed" }], [{ ...good, hand: "clear" }]]);
