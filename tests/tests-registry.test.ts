@@ -40,3 +40,8 @@ test("a running test's groups land in the tracker, and its result is read back w
   assert.deepEqual(res.focus!.groups, { control: { signups: 1, checkout: 0, paid: 0 }, "walk-through": { signups: 2, checkout: 0, paid: 2 } });
   assert.equal(res.focus!.ahead, "walk-through"); assert.equal(res.per_side_now, 2); assert.equal(res.progress, 0); assert.match(res.verdict, /walk-through is ahead, not beyond chance yet/);
 });
+test("the exact test answers in milliseconds for tens of thousands of people, with the same numbers as before", () => {
+  const slow = (a: number, n1: number, b: number, n2: number) => { const K = a + b, N = n1 + n2, lf = (n: number) => { let s = 0; for (let i = 2; i <= n; i++) s += Math.log(i); return s; }, lc = (n: number, k: number) => lf(n) - lf(k) - lf(n - k), lp = (x: number) => lc(n1, x) + lc(n2, K - x) - lc(N, K), p0 = lp(a); let p = 0; for (let x = Math.max(0, K - n2); x <= Math.min(K, n1); x++) if (lp(x) <= p0 + 1e-9) p += Math.exp(lp(x)); return Math.min(1, Math.round(p * 1e4) / 1e4); };
+  for (const [a, n1, b, n2] of [[0, 1, 0, 1], [3, 50, 9, 48], [0, 40, 5, 40], [33, 1000, 51, 1020], [70, 1500, 70, 1500], [12, 12, 0, 9]]) assert.equal(fisher(a, n1, b, n2), slow(a, n1, b, n2), `${a}/${n1} ${b}/${n2}`);
+  const t = Date.now(); assert.ok(fisher(900, 30_000, 980, 30_100)! > 0.01); assert.ok(Date.now() - t < 200, `${Date.now() - t} ms`);
+});
