@@ -29,7 +29,10 @@ export function groupOf(test: Pick<TestRow, "split" | "started_at" | "ended_at" 
 export function fisher(a: number, n1: number, b: number, n2: number): number | null {
   if (!(n1 > 0 && n2 > 0) || a > n1 || b > n2) return null;
   const K = a + b, N = n1 + n2;
-  const lf = (n: number) => { let s = 0; for (let i = 2; i <= n; i++) s += Math.log(i); return s; };
+  // every log-factorial once, in one pass: summing each from scratch cost people x buyers, and by Jan 2027 held the whole
+  // server for 5 to 8 seconds each night and after every start
+  const logs = new Float64Array(N + 1); for (let i = 2; i <= N; i++) logs[i] = logs[i - 1] + Math.log(i);
+  const lf = (n: number) => logs[n];
   const lc = (n: number, k: number) => lf(n) - lf(k) - lf(n - k);
   const lp = (x: number) => lc(n1, x) + lc(n2, K - x) - lc(N, K);
   const p0 = lp(a); let p = 0;
