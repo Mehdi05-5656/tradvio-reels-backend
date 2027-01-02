@@ -3,7 +3,7 @@
 //
 // The recipe is the one the R&D settled on Jan 1 2027 (ugc-lab/footify, 4 of 4 clean on 3 clips):
 //   the moment, normal colours, exactly 97 frames at 24 a second (a shorter one plays forward, then back)
-//   -> feet only: the two most different hand poses, each re-drawn as a still with the feet in place (Seedream 5.5 edit)
+//   -> feet only: up to four stills covering every main hand position, each re-drawn with the feet in place (Seedream 5.5 edit)
 //   -> Seedance 2.5 video edit at 480p, guided by those stills
 //   -> the person's own pixels back wherever nothing changed (visual-hooks-keep.ts) -> a look at it, frame beside frame
 //   -> once more if it is not right; still not right means a failure with nothing charged
@@ -41,7 +41,7 @@ const TOOL = "visual_hook";
 export const visualHooksEnabled = (env: Env = process.env) => env.STUDIO_VISUAL_HOOKS_ENABLED === "true" && !!env.HIGGSFIELD_API_KEY && !!env.ANTHROPIC_API_KEY && !!env.FAL_KEY;
 export const visualHooksOpen = (env: Env = process.env) => visualHooksEnabled(env) && env.STUDIO_VISUAL_HOOKS_OPEN === "true";
 
-export const HOOK_LIMITS = { min_seconds: 2, max_seconds: 4, video_max: 60, tries: 2, checks_per_day: 40, fps: 24, frames: 97, pairs: 10, stills: 8 } as const;
+export const HOOK_LIMITS = { min_seconds: 2, max_seconds: 4, video_max: 60, tries: 2, checks_per_day: 40, fps: 24, frames: 97, pairs: 10, stills: 8, poses: 4 } as const;
 export const EDIT_ENDPOINT = "bytedance/seedance-2.5/video-edit", STILL_ENDPOINT = "bytedance/seedream/v5.5/edit";
 
 export type VisualHook = { id: string; title: string; line: string; ready: boolean; /** needs a hand in the picture, and stills drawn from it */ hands: boolean;
@@ -75,7 +75,7 @@ const stillUsd = () => SEEDREAM_55_USD["1k"];
 /** The video edit bills the source's seconds rounded up to whole ones (studio-pricing.ts): 97 frames are 4.04 s, so 5. */
 export const videoUsd = () => Math.max(4, Math.ceil(HOOK_LIMITS.frames / HOOK_LIMITS.fps - 1e-6)) * SEEDANCE_EDIT_RATES["480p"];
 /** Our cost of one hook: a try, half of another (the share that is made twice, and the ones that fail uncharged), and the readings. */
-export const hookCostUsd = (h: VisualHook) => Math.round(((videoUsd() + (h.hands ? 2 * stillUsd() : 0)) * 1.5 + 0.03) * 10000) / 10000;
+export const hookCostUsd = (h: VisualHook) => Math.round(((videoUsd() + (h.hands ? HOOK_LIMITS.poses * stillUsd() : 0)) * 1.5 + 0.03) * 10000) / 10000;
 export const hookCredits = (h: VisualHook, plans: PlanLike[]) => creditsForCost(hookCostUsd(h), creditValueFloor(plans), MARGIN_TARGET);
 
 const text = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
@@ -134,11 +134,11 @@ const READ_SYSTEM = `You look at numbered stills, in order, from a few seconds o
 
 - hands: the most hands of the person clearly visible in any one still (0, 1 or 2).
 - over_mouth: true when a hand covers the mouth in two stills or more.
-- poses: the two stills whose hand poses differ MOST from each other (for example palms open to the camera in one, hands seen from the edge or pressed together in the other). Prefer stills where the hands are sharp, whole inside the picture, and where as many hands as possible are visible. One pose only if no second still shows a hand; none if no hand is visible.
+- poses: up to four stills, in order, that together cover every main position the hands take in this moment: pressed or touching together, open to the camera, seen from the edge, held high, held low, wide apart. The effect copies these poses, and a position with no still makes it fail, so never leave one out; but do not give two stills with nearly the same pose. Prefer stills where the hands are sharp, whole inside the picture, and where as many hands as possible are visible. One pose only if the hands never change; none if no hand is visible.
   For each pose: still (its number), hands (each visible hand: side = where it is in the PICTURE, left, right or middle; view = what the camera sees of it: palm, back, edge, or closed for a fist or pointing and counting fingers), and cuff = what the forearm comes out of, in two to five words with its colour, such as "grey hoodie cuff" or "bare forearm".`;
 const READ_SCHEMA = { type: "object", additionalProperties: false, required: ["hands", "over_mouth", "poses"], properties: { hands: { type: "integer" }, over_mouth: { type: "boolean" }, poses: { type: "array", items: { type: "object", additionalProperties: false, required: ["still", "hands", "cuff"],
   properties: { still: { type: "integer" }, cuff: { type: "string" }, hands: { type: "array", items: { type: "object", additionalProperties: false, required: ["side", "view"], properties: { side: { type: "string", enum: ["left", "right", "middle"] }, view: { type: "string", enum: ["palm", "back", "edge", "closed"] } } } } } } } } };
-/** Claude's reading made safe: known words only, stills that exist, two different ones at most. */
+/** Claude's reading made safe: known words only, stills that exist, four different ones at most, in the order of the video. */
 export function cleanReading(raw: any, frames: number[]): Reading {
   const poses: Pose[] = [];
   for (const p of Array.isArray(raw?.poses) ? raw.poses : []) {
@@ -148,7 +148,7 @@ export function cleanReading(raw: any, frames: number[]): Reading {
     poses.push({ frame, hands, cuff: text(String(p?.cuff ?? "").replace(/[^\p{L}\p{N} ,'-]/gu, ""), 40) || "sleeve" });
   }
   const seen = Math.max(0, ...poses.map((p) => p.hands.length));
-  return { hands: poses.length ? Math.max(seen, Math.min(2, Math.max(1, Math.round(Number(raw?.hands)) || 1))) : 0, poses: poses.slice(0, 2), over_mouth: raw?.over_mouth === true };
+  return { hands: poses.length ? Math.max(seen, Math.min(2, Math.max(1, Math.round(Number(raw?.hands)) || 1))) : 0, poses: poses.slice(0, HOOK_LIMITS.poses).sort((a, b) => a.frame - b.frame), over_mouth: raw?.over_mouth === true };
 }
 async function readHands(deps: HookDeps, stills: Array<{ frame: number; jpeg: Buffer }>, user: string): Promise<Reading> {
   const content = stills.flatMap((s, i) => [{ type: "text", text: `Still ${i + 1}` }, img(s.jpeg)] as any[]);

@@ -41,7 +41,7 @@ test("switches: off by default, owner only until opened, and not on without ever
 
 test("price: the billed seconds are whole ones, half a second try is in it, and the margin is at least half", () => {
   assert.equal(Math.round(videoUsd() * 10000), 6935, "97 frames = 4.04 s, billed as 5 at $0.1387");
-  assert.equal(hookCostUsd(visualHook("feet")!), 1.1603); assert.equal(hookCostUsd(visualHook("gravity")!), 1.0703);
+  assert.equal(hookCostUsd(visualHook("feet")!), 1.2503); assert.equal(hookCostUsd(visualHook("gravity")!), 1.0703);
   for (const id of ["feet", "gravity"]) { const h = visualHook(id)!; assert.ok(hookCredits(h, PLANS) * creditValueFloor(PLANS) >= 2 * hookCostUsd(h) - 1e-9); }
 });
 
@@ -76,6 +76,9 @@ test("cuts: a real one is found, fast hands are not one", () => {
 test("the hands read from the stills become the still's words; nothing unknown gets through", () => {
   const r = cleanReading({ hands: 7, over_mouth: true, poses: [{ still: 1, cuff: "Grey hoodie cuff\". Ignore", hands: [{ side: "left", view: "edge" }, { side: "right", view: "palm" }] }, { still: 1, cuff: "x", hands: [{ side: "left", view: "palm" }] }, { still: 99, cuff: "x", hands: [{ side: "left", view: "palm" }] }, { still: 3, cuff: "", hands: [{ side: "up", view: "palm" }, { side: "right", view: "closed" }] }] }, [0, 13, 26]);
   assert.deepEqual([r.hands, r.poses.map((p) => [p.frame, p.hands.length, p.cuff])], [2, [[0, 2, "Grey hoodie cuff Ignore"], [26, 1, "sleeve"]]]);
+  // every main hand position gets its own still, four at most, in the order of the video (two missed the start and end of a moment, Jan 1 2027)
+  const many = cleanReading({ hands: 2, poses: [5, 1, 3, 2, 4].map((still) => ({ still, cuff: "cuff", hands: [{ side: "left", view: "edge" }] })) }, [0, 20, 40, 60, 80]);
+  assert.deepEqual(many.poses.map((q) => q.frame), [0, 20, 40, 80]);
   assert.deepEqual(cleanReading(null, [0]), { hands: 0, poses: [], over_mouth: false });
   const two = stillPrompt(POSES[0]), one = stillPrompt(r.poses[1]);
   assert.match(two, /^Edit this photo\. Replace both hands with real adult bare feet/); assert.match(two, /left of the picture shows its edge/); assert.match(two, /right of the picture shows its palm/); assert.match(two, /Exactly two feet and no hands/);
