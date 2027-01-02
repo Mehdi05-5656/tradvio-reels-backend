@@ -77,6 +77,7 @@ test("cuts: a real one is found, fast hands are not one", () => {
   assert.deepEqual(cutsIn(at(51, 25.2)), { cuts: [2.167], maybe: [] }); assert.deepEqual(cutsIn(at(51, 15.8, 11)), { cuts: [], maybe: [] }); assert.deepEqual(cutsIn(at(51, 15, 4)), { cuts: [], maybe: [2.167] }, "a lone jump is mentioned, not refused");
   assert.deepEqual(cutsIn(at(7, 20, 7)), { cuts: [], maybe: [0.333] }, "the owner's clapping hands"); assert.deepEqual(cutsIn([]), { cuts: [], maybe: [] });
   const swing = [...calm]; [22, 25, 28, 23, 21].forEach((d, i) => { swing[40 + i] = d; }); assert.deepEqual(cutsIn(swing), { cuts: [], maybe: [] }, "hands swinging past the camera"); assert.equal(cutsIn(at(51, 106, 30)).cuts.length, 1);
+  assert.deepEqual(cutsIn([...calm, 26]), { cuts: [], maybe: [4] }, "the moment ends as the hands swing down");
 });
 
 test("the hands read from the stills become the still's words; nothing unknown gets through", () => {

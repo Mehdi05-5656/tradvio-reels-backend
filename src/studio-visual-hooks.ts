@@ -120,10 +120,11 @@ const whoKey = (c: Chosen) => c.get.map((p) => p.id).sort().join("+");
 /** Camera cuts in a run of small pictures (average difference from the one before). Real cuts to another picture measured
  *  25 to 106 against a normal 1 to 8. A lone lower jump may be a jump cut (10 to 18 in the reference clip) or just fast
  *  hands (20 on the owner's hoodie clip, wrongly refused on Jan 1 2027): that one is only mentioned. A cut is one jump;
- *  hands swinging past the camera are several in a row (22, 25, 28, 23, 21 on the same clip). Seconds from the start. */
+ *  hands swinging past the camera are several in a row (22, 25, 28, 23, 21 on the same clip),
+ *  which at the very edge of the moment cannot be told from a cut. Seconds from the start. */
 export function cutsIn(diffs: number[], fps: number = HOOK_LIMITS.fps): { cuts: number[]; maybe: number[] } {
   const mid = [...diffs].sort((a, b) => a - b)[diffs.length >> 1] ?? 0, cuts: number[] = [], maybe: number[] = [];
-  diffs.forEach((d, i) => { const beside = Math.max(diffs[i - 1] ?? 0, diffs[i + 1] ?? 0); if (d > 45 || (d > 24 && d > 2 * beside)) cuts.push(round3((i + 1) / fps)); else if (d > 10 && d > 3 * mid && d > 2.5 * beside) maybe.push(round3((i + 1) / fps)); });
+  diffs.forEach((d, i) => { const beside = Math.max(diffs[i - 1] ?? 0, diffs[i + 1] ?? 0); if (d > 45 || (d > 24 && d > 2 * beside && i > 0 && i < diffs.length - 1)) cuts.push(round3((i + 1) / fps)); else if (d > 10 && d > 3 * mid && d > 2.5 * beside) maybe.push(round3((i + 1) / fps)); });
   return { cuts, maybe };
 }
 const NET = (u: string) => (/^https?:/.test(u) ? ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5", "-rw_timeout", "30000000"] : []);
