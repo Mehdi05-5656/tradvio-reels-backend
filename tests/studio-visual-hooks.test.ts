@@ -74,7 +74,9 @@ test("refused before anything is charged: a cut inside, no hand, a hook that is 
 test("cuts: a real one is found, fast hands are not one", () => {
   const calm = Array.from({ length: 95 }, () => 4.5);
   const at = (i: number, v: number, beside = 4.5) => { const d = [...calm]; d[i] = v; d[i - 1] = d[i + 1] = beside; return d; };
-  assert.deepEqual(cutsIn(at(51, 25.2)), [2.167]); assert.deepEqual(cutsIn(at(51, 15.8, 11)), []); assert.deepEqual(cutsIn(at(51, 15, 4)), [2.167], "a low-contrast cut stands alone"); assert.deepEqual(cutsIn([]), []);
+  assert.deepEqual(cutsIn(at(51, 25.2)), { cuts: [2.167], maybe: [] }); assert.deepEqual(cutsIn(at(51, 15.8, 11)), { cuts: [], maybe: [] }); assert.deepEqual(cutsIn(at(51, 15, 4)), { cuts: [], maybe: [2.167] }, "a lone jump is mentioned, not refused");
+  assert.deepEqual(cutsIn(at(7, 20, 7)), { cuts: [], maybe: [0.333] }, "the owner's clapping hands"); assert.deepEqual(cutsIn([]), { cuts: [], maybe: [] });
+  const swing = [...calm]; [22, 25, 28, 23, 21].forEach((d, i) => { swing[40 + i] = d; }); assert.deepEqual(cutsIn(swing), { cuts: [], maybe: [] }, "hands swinging past the camera"); assert.equal(cutsIn(at(51, 106, 30)).cuts.length, 1);
 });
 
 test("the hands read from the stills become the still's words; nothing unknown gets through", () => {
@@ -93,7 +95,7 @@ test("the hands read from the stills become the still's words; nothing unknown g
   // three people, one of them gets it: another's hand is never counted, and both prompts say whose hands stay
   const t = cleanReading({ hands: 2, others: true, over_mouth: false, targets: [{ id: "p3", place: "the person on the right by the glass wall" }], poses: [{ still: 1, cuff: "bare forearm", hands: [{ who: "p2", side: "left", view: "palm" }, { who: "p3", side: "left", view: "palm" }, { who: "p3", side: "right", view: "edge" }] }] }, [0], C3);
   assert.deepEqual([t.targets, t.others, t.poses[0].hands.map((h) => h.who)], [["on the right by the glass wall"], true, ["p3", "p3"]]);
-  for (const words of [v(t, 2), stillPrompt(t.poses[0], t, () => t.targets[0])]) { assert.match(words, /every (visible )?hand of the person on the right by the glass wall/); assert.match(words, /every other person keeps their own ordinary human hands/); assert.doesNotMatch(words, /remains anywhere|no hands/); }
+  for (const words of [v(t, 2), stillPrompt(t.poses[0], t, () => t.targets[0])]) { assert.match(words, /every (visible )?hand of the person on the right by the glass wall/); assert.match(words, /every other person keeps their own ordinary human hands/); assert.doesNotMatch(words, /remains anywhere|no hands/); assert.doesNotMatch(words, /sock|shoe/i, "naming them put a shoe in the room"); }
 });
 
 test("the video edit's request holds only the fields Happy Wan's page has (docs.higgsfield.ai, Jan 1 2027)", () => {

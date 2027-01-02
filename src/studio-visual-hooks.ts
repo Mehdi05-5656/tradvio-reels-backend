@@ -53,6 +53,7 @@ const several = (s: Scene) => s.targets.length > 1 || s.others;
 const named = (t: string[]) => t.map((x) => `the person ${x}`).join(t.length > 2 ? "; " : " and ");
 const KEEP_OTHERS = "Nobody else changes: every other person keeps their own ordinary human hands, exactly as in the source.";
 
+// never name socks or shoes here: with "socks and shoes on the floor" among the things to keep, one appeared (Jan 1 2027)
 const feetVideo = (s: Scene, stills: number): string => {
   const two = s.hands > 1 || s.targets.length > 1, refs = stills > 1 ? "reference images" : "reference image";
   const whose = several(s) ? `${two ? "every hand" : "the hand"} of ${named(s.targets)}` : `${two ? "both hands" : "the hand"} of the person in the video`;
@@ -61,7 +62,7 @@ const feetVideo = (s: Scene, stills: number): string => {
     + "Out of each sleeve or bare forearm comes a slim bare ankle, then heel, arch and five short toes pointing where the fingertips pointed, one unbroken limb. "
     + "Each foot moves exactly as the hand it replaces moves in that frame: same place, tilt, path, speed and motion blur, and is as long as that hand. "
     + "The feet turn as the hands turn: open palm to the camera = sole to the camera, edge of the hand = side of the foot, back of the hand = top of the foot, palms together = soles together. Anything held is held between the toes. "
-    + "Natural skin, the person's own skin tone, same light. Keep everything else exactly as in the video: every face, lips, eyes, hair, clothes and lettering, sleeves, microphones, the real feet, socks and shoes on the floor, objects, room, camera, colours and timing.";
+    + "Natural skin, the person's own skin tone, same light. Keep everything else exactly as in the video: every face, lips, eyes, hair, clothes and lettering, sleeves, microphones, legs, every object, the empty floor, room, camera, colours and timing. Nothing new appears in the room.";
 };
 // the words that worked on the test clip, with its own plant, lamp and curly hair said in general (the general wording has not been run yet)
 const gravityVideo = () => "Invisible, photoreal visual effect on this phone video. While the person talks completely normally, as if nothing is happening, gravity is switched off in the room behind them: the plants, lamps and small everyday objects that are really there slowly lift off and float and turn in the air behind the person, and the person's hair gently floats upward as if underwater. Everything that floats is real and solid, lit by the same light as the room, slightly out of focus with the background, with soft natural movement. Nothing passes in front of the face or the hands. Keep everything else exactly as in the source: the same face, lips, eyes, hands, gestures, clothes and lettering, microphone, walls, ceiling, camera, colours and timing.";
@@ -81,7 +82,9 @@ export const visualHook = (id: unknown) => VISUAL_HOOKS.find((h) => h.id === id)
 const stillUsd = () => SEEDREAM_55_USD["1k"];
 /** Happy Wan at 720p: $0.10 a second of what goes in plus what comes out (docs.higgsfield.ai, Jan 1 2027); whole seconds to be safe. */
 export const HAPPY_WAN_RATES = { "720p": 0.1, "1080p": 0.2 } as const;
-export const videoUsd = () => 2 * Math.ceil(HOOK_LIMITS.frames / HOOK_LIMITS.fps - 1e-6) * HAPPY_WAN_RATES["720p"];
+/** STUDIO_VISUAL_HOOKS_RESOLUTION=1080p makes them sharper at twice the cost; the price follows it. */
+export const hookResolution = (env: Env = process.env): keyof typeof HAPPY_WAN_RATES => (env.STUDIO_VISUAL_HOOKS_RESOLUTION === "1080p" ? "1080p" : "720p");
+export const videoUsd = (env: Env = process.env) => 2 * Math.ceil(HOOK_LIMITS.frames / HOOK_LIMITS.fps - 1e-6) * HAPPY_WAN_RATES[hookResolution(env)];
 /** Our cost of one hook: a try, half of another (the share that is made twice, and the ones that fail uncharged), and the readings. */
 export const hookCostUsd = (h: VisualHook) => Math.round(((videoUsd() + (h.hands ? HOOK_LIMITS.poses * stillUsd() : 0)) * 1.5 + 0.1) * 10000) / 10000;
 export const hookCredits = (h: VisualHook, plans: PlanLike[]) => creditsForCost(hookCostUsd(h), creditValueFloor(plans), MARGIN_TARGET);
@@ -105,19 +108,21 @@ export function cleanMoment(o: any, seconds: number): { at: number; frames: numb
 // ---------------------------------------------------------------------------------------------------
 export type Hand = { who: string; side: "left" | "right" | "middle"; view: "palm" | "back" | "edge" | "closed" };
 export type Pose = { frame: number; hands: Hand[]; cuff: string };
-export type Inspect = { cuts: number[]; hdr: "hlg" | "pq" | null; fps: number };
+export type Inspect = { cuts: number[]; /** a jump that may be a cut */ maybe?: number[]; hdr: "hlg" | "pq" | null; fps: number };
 export type Reading = Scene & { poses: Pose[]; over_mouth: boolean };
 /** one reading for each choice of people */
 type Kept = Inspect & { v: 2; readings: Record<string, Reading> };
 export type Chosen = { get: Person[]; rest: Person[] };
 const whoKey = (c: Chosen) => c.get.map((p) => p.id).sort().join("+");
 
-/** Camera cuts in a run of small pictures (average difference from the one before). Real cuts measured 25 to 33 against
- *  a normal 4 to 5; fast hands with no cut reached 15.8. A lower jump counts only when it stands alone. Seconds from the start. */
-export function cutsIn(diffs: number[], fps: number = HOOK_LIMITS.fps): number[] {
-  const mid = [...diffs].sort((a, b) => a - b)[diffs.length >> 1] ?? 0, out: number[] = [];
-  diffs.forEach((d, i) => { const beside = Math.max(diffs[i - 1] ?? 0, diffs[i + 1] ?? 0); if (d > 20 || (d > 10 && d > 3 * mid && d > 2.5 * beside)) out.push(round3((i + 1) / fps)); });
-  return out;
+/** Camera cuts in a run of small pictures (average difference from the one before). Real cuts to another picture measured
+ *  25 to 106 against a normal 1 to 8. A lone lower jump may be a jump cut (10 to 18 in the reference clip) or just fast
+ *  hands (20 on the owner's hoodie clip, wrongly refused on Jan 1 2027): that one is only mentioned. A cut is one jump;
+ *  hands swinging past the camera are several in a row (22, 25, 28, 23, 21 on the same clip). Seconds from the start. */
+export function cutsIn(diffs: number[], fps: number = HOOK_LIMITS.fps): { cuts: number[]; maybe: number[] } {
+  const mid = [...diffs].sort((a, b) => a - b)[diffs.length >> 1] ?? 0, cuts: number[] = [], maybe: number[] = [];
+  diffs.forEach((d, i) => { const beside = Math.max(diffs[i - 1] ?? 0, diffs[i + 1] ?? 0); if (d > 45 || (d > 24 && d > 2 * beside)) cuts.push(round3((i + 1) / fps)); else if (d > 10 && d > 3 * mid && d > 2.5 * beside) maybe.push(round3((i + 1) / fps)); });
+  return { cuts, maybe };
 }
 const NET = (u: string) => (/^https?:/.test(u) ? ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5", "-rw_timeout", "30000000"] : []);
 async function colours(url: string): Promise<{ hdr: Inspect["hdr"]; fps: number; w: number; h: number; space: string }> {
@@ -136,7 +141,7 @@ export async function inspectMoment(url: string, at: number, frames: number, dir
   for (let f = 1; f < n; f++) { let s = 0; for (let i = 0, p = f * size; i < size; i++, p++) s += Math.abs(b[p] - b[p - size]); diffs.push(s / size); }
   const stills: Array<{ frame: number; jpeg: Buffer }> = [];
   for (let i = 0; i < HOOK_LIMITS.stills; i++) { try { stills.push({ frame: i * step, jpeg: await readFile(join(dir, `${id}-${String(i + 1).padStart(2, "0")}.jpg`)) }); } catch { break; } }
-  return { found: { cuts: cutsIn(diffs), hdr: c.hdr, fps: Math.round(c.fps * 100) / 100 }, stills };
+  return { found: { ...cutsIn(diffs), hdr: c.hdr, fps: Math.round(c.fps * 100) / 100 }, stills };
 }
 
 const img = (b: Buffer) => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: b.toString("base64") } });
@@ -190,7 +195,7 @@ export function stillPrompt(p: Pose, s: Scene, place: (id: string) => string): s
   return `Edit this photo. Replace ${what}, as if ${ids.length > 1 ? "these people were" : "this person was"} born that way, and change nothing else. ${s.others ? `${KEEP_OTHERS} ` : ""}Remove ${two ? "the replaced hands" : "that hand"} and every finger of ${two ? "them" : "it"} completely. `
     + `Out of ${two ? "each" : "the"} ${cuff} the forearm continues as a slim ankle with an ankle bone, then heel, arch and five short toes pointing where the fingertips pointed. ${each} `
     + `${two ? "Each foot is the same size as the hand it replaces, in the same place, and covers" : "The foot is the same size as the hand it replaces, in the same place, and covers"} no more of the face than the hand did. ${many ? `Exactly ${n} ${n > 1 ? "hands become feet" : "hand becomes a foot"}; anything it holds stays, held between the toes` : `Exactly ${two ? "two feet and no hands" : "one foot in the picture and no hand or fingers"}`}. `
-    + `Same skin tone as the face, same light as the room, slight motion blur, real phone video look. Keep every face, hair, clothes and lettering, sleeves, the real feet, socks and shoes on the floor, every object, background, framing and colours identical; only the ${feet} ${two ? "are" : "is"} new.`;
+    + `Same skin tone as the face, same light as the room, slight motion blur, real phone video look. Keep every face, hair, clothes and lettering, sleeves, legs, every object, the floor, background, framing and colours identical; only the ${feet} in place of the ${two ? "hands" : "hand"} ${two ? "are" : "is"} new, and nothing else is added to the picture.`;
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -394,12 +399,12 @@ async function defaultStill(deps: HookDeps, c: Call & { video: string; pose: Pos
 }
 /** The request for the video edit, field by field as Higgsfield's page has it (docs/models/happy-wan/video-edit): the clip in
  *  `video_url`, the stills in `image_urls`, no duration (it follows the source), no new sound. */
-export const editBody = (prompt: string, video: string, images: string[]) => ({ prompt, video_url: video, ...(images.length ? { image_urls: images } : {}), resolution: "720p", generate_audio: false });
+export const editBody = (prompt: string, video: string, images: string[], resolution: keyof typeof HAPPY_WAN_RATES = "720p") => ({ prompt, video_url: video, ...(images.length ? { image_urls: images } : {}), resolution, generate_audio: false });
 async function defaultGenerate(deps: HookDeps, c: Call & { video: string; images: string[]; prompt: string }): Promise<string> {
   let id = c.sent.get(c.key) as string | null;
   if (!id) {
     const video = await publicUrl(deps, c, "clip", () => readFile(c.video), "video/mp4");
-    const r = await hf(deps, `/${EDIT_ENDPOINT}`, { method: "POST", body: JSON.stringify(editBody(c.prompt, video, c.images)), idempotency: c.key });
+    const r = await hf(deps, `/${EDIT_ENDPOINT}`, { method: "POST", body: JSON.stringify(editBody(c.prompt, video, c.images, hookResolution(deps.env))), idempotency: c.key });
     if (![200, 201, 202].includes(r.status) || !r.body?.request_id) throw new RecastError("recast_rejected", `Higgsfield ${r.status}: ${JSON.stringify(r.body).slice(0, 200)}`);
     id = String(r.body.request_id); await c.sent.keep(c.key, id);
   }
@@ -410,7 +415,7 @@ async function defaultGenerate(deps: HookDeps, c: Call & { video: string; images
     const s = String(st.body?.status ?? "").toLowerCase();
     if (s === "completed") {
       const billed = billedUsdOf(st.body);
-      recordCost({ job_id: c.job, user_id: c.user, tool: TOOL, provider: "higgsfield", product: EDIT_ENDPOINT, source: "visual_hooks_video", units: { seconds: 2 * Math.ceil(HOOK_LIMITS.frames / 24) }, usd: billed ?? videoUsd(), basis: billed != null ? "metered" : "list", ref: `higgsfield:${id}` });
+      recordCost({ job_id: c.job, user_id: c.user, tool: TOOL, provider: "higgsfield", product: EDIT_ENDPOINT, source: "visual_hooks_video", units: { seconds: 2 * Math.ceil(HOOK_LIMITS.frames / 24) }, usd: billed ?? videoUsd(deps.env), basis: billed != null ? "metered" : "list", ref: `higgsfield:${id}` });
       const url = outputUrls(st.body).videos[0]; if (!url) throw new RecastError("recast_bad_output", "completed without a video");
       const file = join(c.dir, `made-${randomUUID().slice(0, 8)}.mp4`); await writeFile(file, await download(deps, url)); return file;
     }
@@ -433,7 +438,7 @@ export type Look = { others: "same" | "changed"; hand: "none" | "hint" | "clear"
 const CHECK_SYSTEM = (h: VisualHook, s: Scene) => `You check a visual effect on a phone video before the person gets it. You see numbered pairs in time order: on the left the original frame, on the right the same frame with the effect. The effect asked for: ${several(s) && h.hands ? `${h.effect}, but ONLY for ${named(s.targets)}. Below, "the person" means them${s.others ? "; everyone else must keep ordinary human hands" : ""}` : h.effect}. Everything else should look the same. Soft motion blur is normal.
 
 For every pair, look at the right picture closely and answer:
-- others: "changed" when someone who should not get the effect got it, or when real feet, socks or shoes on the floor turned into something else; otherwise "same".
+- others: "changed" when someone who should not get the effect got it, when socks or shoes someone wears turned into something else, or when an object that is not in the left picture appeared; otherwise "same".
 - hand: ${h.hands ? `is a human hand, palm, thumb or finger of the person still there? "clear" when one can plainly be seen, "hint" when something may be one, "none" otherwise. Toes on a foot are not fingers.` : `did a hand turn into something else, lose or gain fingers, or double? "clear", "hint" or "none".`}
 - effect: "yes" when the effect is there; "no" when it should be and is not; "not_needed" when ${h.hands ? "no hand is visible in the original frame" : "the background in this frame has nothing that could float"}.
 - face: "changed" only when anyone in the right picture is clearly someone else or the face is deformed; otherwise "same".
@@ -607,7 +612,7 @@ export function registerVisualHooks(app: Express, h: Pick<LibraryHelpers, "sbFn"
       res.json({ ok: !problem, problem, at: m.at, seconds: round3(m.frames / 24), hands: reading?.hands ?? null,
         // who gets it and why; the page shows it beside the choice, and asks when it is not sure
         people: cast && cast.people.length > 1 ? cast.people.map((p) => ({ id: p.id, where: p.where, role: p.role })) : null, who: chosen?.get.map((p) => p.id) ?? null, why: cast?.reason || null, sure: cast?.sure ?? null,
-        note: !problem && reading?.over_mouth ? "A hand covers the mouth here, so the lips may look a little off. A moment with a clear mouth works best." : null, credits: hookCredits(hook, h.plans) });
+        note: problem ? null : reading?.over_mouth ? "A hand covers the mouth here, so the lips may look a little off. A moment with a clear mouth works best." : k.maybe?.length ? `There may be a quick cut at ${(m.at + k.maybe[0]).toFixed(1)} s. A stretch with no cut works best.` : null, credits: hookCredits(hook, h.plans) });
     } catch (e) { h.fail(res, e); }
   });
 }
