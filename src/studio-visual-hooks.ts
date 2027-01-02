@@ -42,7 +42,7 @@ const TOOL = "visual_hook";
 export const visualHooksEnabled = (env: Env = process.env) => env.STUDIO_VISUAL_HOOKS_ENABLED === "true" && !!env.HIGGSFIELD_API_KEY && !!env.ANTHROPIC_API_KEY && !!env.FAL_KEY;
 export const visualHooksOpen = (env: Env = process.env) => visualHooksEnabled(env) && env.STUDIO_VISUAL_HOOKS_OPEN === "true";
 
-export const HOOK_LIMITS = { min_seconds: 2, max_seconds: 4, video_max: 60, tries: 2, checks_per_day: 40, fps: 24, frames: 97, pairs: 10, stills: 8, poses: 4 } as const;
+export const HOOK_LIMITS = { min_seconds: 2, max_seconds: 4, video_max: 60, tries: 2, checks_per_day: 60, fps: 24, frames: 97, pairs: 10, stills: 8, poses: 4 } as const;
 export const EDIT_ENDPOINT = "alibaba/happy-wan/video-edit", STILL_ENDPOINT = "bytedance/seedream/v5.5/edit";
 
 export type VisualHook = { id: string; title: string; line: string; ready: boolean; /** needs a hand in the picture, and stills drawn from it */ hands: boolean;
@@ -302,10 +302,11 @@ export function choose(c: Cast, who?: unknown): Chosen {
   return { get, rest: c.people.filter((p) => !get.includes(p)) };
 }
 /** What is known about a moment: kept from before, or looked at now. `read` also has Claude look at the hands (about a cent). */
-export async function lookAt(sb: SupabaseClient, deps: HookDeps, u: string, assetId: string, m: { at: number; frames: number }, o: { read?: Chosen; whole?: boolean } = {}): Promise<Kept> {
+export async function lookAt(sb: SupabaseClient, deps: HookDeps, u: string, assetId: string, m: { at: number; frames: number }, o: { read?: Chosen; whole?: boolean; /** before a look that is paid for; may refuse it */ fresh?: () => void } = {}): Promise<Kept> {
   const key = keptKey(u, assetId, m), d = await kept(sb, key);
   let k: Kept | null = d?.v === 2 && Array.isArray(d.cuts) && d.readings ? d : null;
   if (k && (!o.read || k.readings[whoKey(o.read)] || (k.cuts.length && !o.whole))) return k;
+  o.fresh?.();
   const dir = await mkdtemp(join(tmpdir(), "studio-visual-look-"));
   try {
     const { url } = await signed(sb, u, assetId);
@@ -785,15 +786,16 @@ export function registerVisualHooks(app: Express, h: Pick<LibraryHelpers, "sbFn"
       if (!/^[0-9a-f-]{36}$/i.test(assetId)) throw new VisualHookError("video_not_found", "Pick a video", 404);
       const c = await sb.from("studio_customers").select("status,owner_pass").eq("user_id", u).maybeSingle();
       if (!(owner || (c.data && (["active", "trialing"].includes(c.data.status) || c.data.owner_pass)))) throw new VisualHookError("subscription_required", "Hooks come with a plan", 409);
-      const n = await sb.from("studio_events").select("id", { count: "exact", head: true }).eq("user_id", u).eq("name", "visual_hook_check").gte("created_at", new Date(Date.now() - 86400_000).toISOString());
-      if ((n.count ?? 0) >= HOOK_LIMITS.checks_per_day) throw new VisualHookError("hooks_rate_limited", "That is a lot of moments for one day; try again tomorrow", 429);
+      const n = await sb.from("studio_events").select("id", { count: "exact", head: true }).eq("user_id", u).eq("name", "visual_hook_check").eq("props->>fresh", "true").gte("created_at", new Date(Date.now() - 86400_000).toISOString());
+      // only a new look costs anything: a moment already looked at always answers, and admins are not counted
+      let isNew = false; const fresh = () => { if (!owner && (n.count ?? 0) >= HOOK_LIMITS.checks_per_day) throw new VisualHookError("hooks_rate_limited", "That is a lot of new moments for one day. The ones you already looked at still work, and new ones open again tomorrow", 429); isNew = true; };
       const { asset } = await signed(sb, u, assetId), seconds = Number(asset.probe?.duration) || 0;
       if (!(seconds > 0)) throw new VisualHookError("asset_not_inspected", "The video is still being checked", 409);
       if (seconds > HOOK_LIMITS.video_max) throw new VisualHookError("hook_video_too_long", `Hooks take videos up to ${HOOK_LIMITS.video_max} seconds; trim this one or make a clip from it first`);
       const whole = req.body?.whole === true, asked = momentOf(req.body, seconds), d = { ...deps, env: h.env, log: h.log };
       const cast = hook.hands ? await castFor(sb, d, u, assetId) : null, chosen = cast ? choose(cast, req.body?.who) : null;
-      const k = await lookAt(sb, d, u, assetId, asked, chosen ? { read: chosen, whole } : { whole }), m = { at: asked.at, frames: k.real ?? asked.frames }, reading = chosen ? k.readings[whoKey(chosen)] ?? null : null;
-      recordEvent({ user_id: u, kind: "feature", name: "visual_hook_check", props: { asset: assetId, hook: hook.id, ...(whole ? { whole: m.frames } : {}), cuts: k.cuts.length, hands: reading?.hands ?? null, people: cast?.people.length ?? null, sure: cast?.sure ?? null, changed: Array.isArray(req.body?.who) && !!cast && [...req.body.who].map(String).sort().join() !== [...cast.who].sort().join() } });
+      const k = await lookAt(sb, d, u, assetId, asked, chosen ? { read: chosen, whole, fresh } : { whole, fresh }), m = { at: asked.at, frames: k.real ?? asked.frames }, reading = chosen ? k.readings[whoKey(chosen)] ?? null : null;
+      recordEvent({ user_id: u, kind: "feature", name: "visual_hook_check", props: { asset: assetId, hook: hook.id, fresh: isNew, ...(whole ? { whole: m.frames } : {}), cuts: k.cuts.length, hands: reading?.hands ?? null, people: cast?.people.length ?? null, sure: cast?.sure ?? null, changed: Array.isArray(req.body?.who) && !!cast && [...req.body.who].map(String).sort().join() !== [...cast.who].sort().join() } });
       let problem: { code: string; message: string } | null = null;
       try { refuse(hook, k, m.at, reading, chosen ?? undefined, whole); } catch (e: any) { problem = { code: e.code, message: e.message }; }
       res.json({ ok: !problem, problem, at: m.at, seconds: round3(m.frames / 24), hands: reading?.hands ?? null,

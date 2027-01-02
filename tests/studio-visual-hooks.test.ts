@@ -238,6 +238,12 @@ test("the entire video: the quote takes cuts, keeps one look for the page and th
   assert.equal(await fails(ask({ at: 1, seconds: 4 })), "hook_cut_inside", "a moment still does not cross a cut");
   const short = look({ real: 440 }); assert.equal((await ask({ whole: true }, short)).options.frames, 440, "a picture that ends before the sound");
 });
+test("a moment already looked at is never counted or refused; only a new look is", async () => {
+  const { lookAt } = await import("../src/studio-visual-hooks.js"), a = look(), sb = fakeSb().sb, read = choose(SOLO, undefined)!; let paid = 0;
+  const go = (at: number, fresh = () => { paid++; }) => lookAt(sb, a.deps, U, A, { at, frames: 96 }, { read, fresh });
+  await go(2); await go(2); await go(2); assert.equal(paid, 1); await go(3); assert.equal(paid, 2);
+  const shut = () => { throw new Error("limit"); }; await go(2, shut); await assert.rejects(go(5, shut), /limit/); assert.equal(a.n.looks, 2, "nothing is read once the day is used up");
+});
 test("the closer look: one smeared frame clears, a flaw in half of the frames around it stays", async () => {
   const at = [0, 48, 96], around = (bad: number) => async (f: number[]) => { assert.ok(f.every((x) => x >= 0 && x < 200)); return f.map((_, i) => (i < bad ? { ...good, hand: "clear" as const } : good)); };
   const looks = [good, { ...good, hand: "clear" as const }, good];
