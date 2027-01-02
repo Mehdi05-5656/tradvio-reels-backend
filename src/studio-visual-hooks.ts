@@ -48,12 +48,14 @@ export const EDIT_ENDPOINT = "alibaba/happy-wan/video-edit", STILL_ENDPOINT = "b
 export type VisualHook = { id: string; title: string; line: string; ready: boolean; /** needs a hand in the picture, and stills drawn from it */ hands: boolean;
   /** what the look at the result asks for */ effect: string; video: (r: Scene, stills: number) => string };
 /** Who is in the moment: the people who get it, as one points at them in the picture, and whether anyone else is there. */
-export type Scene = { hands: number; targets: string[]; others: boolean };
+export type Scene = { hands: number; targets: string[]; others: boolean; /** what is seen on people's real feet, such as "white socks"; empty when none are in the picture */ worn?: string };
+const keepWorn = (s: Scene) => (s.worn ? `the ${s.worn} on the floor exactly as worn in every frame, ` : "");
 const several = (s: Scene) => s.targets.length > 1 || s.others;
 const named = (t: string[]) => t.map((x) => `the person ${x}`).join(t.length > 2 ? "; " : " and ");
 const KEEP_OTHERS = "Nobody else changes: every other person keeps their own ordinary human hands, exactly as in the source.";
 
-// never name socks or shoes here: with "socks and shoes on the floor" among the things to keep, one appeared (Jan 1 2027)
+// socks and shoes are named only when they are seen: with "socks and shoes on the floor" among the things to keep, a shoe
+// appeared in the room; with nothing said, a white sock became a bare foot (Jan 1 2027)
 const feetVideo = (s: Scene, stills: number): string => {
   const two = s.hands > 1 || s.targets.length > 1, refs = stills > 1 ? "reference images" : "reference image";
   const whose = several(s) ? `${two ? "every hand" : "the hand"} of ${named(s.targets)}` : `${two ? "both hands" : "the hand"} of the person in the video`;
@@ -62,7 +64,7 @@ const feetVideo = (s: Scene, stills: number): string => {
     + "Out of each sleeve or bare forearm comes a slim bare ankle, then heel, arch and five short toes pointing where the fingertips pointed, one unbroken limb. "
     + "Each foot moves exactly as the hand it replaces moves in that frame: same place, tilt, path, speed and motion blur, and is as long as that hand. "
     + "The feet turn as the hands turn: open palm to the camera = sole to the camera, edge of the hand = side of the foot, back of the hand = top of the foot, palms together = soles together. Anything held is held between the toes. "
-    + "Natural skin, the person's own skin tone, same light. Keep everything else exactly as in the video: every face, lips, eyes, hair, clothes and lettering, sleeves, microphones, legs, every object, the empty floor, room, camera, colours and timing. Nothing new appears in the room.";
+    + `Natural skin, the person's own skin tone, same light. Keep everything else exactly as in the video: every face, lips, eyes, hair, clothes and lettering, sleeves, microphones, legs, ${keepWorn(s)}every object, the empty floor, room, camera, colours and timing. Nothing new appears in the room.`;
 };
 // the words that worked on the test clip, with its own plant, lamp and curly hair said in general (the general wording has not been run yet)
 const gravityVideo = () => "Invisible, photoreal visual effect on this phone video. While the person talks completely normally, as if nothing is happening, gravity is switched off in the room behind them: the plants, lamps and small everyday objects that are really there slowly lift off and float and turn in the air behind the person, and the person's hair gently floats upward as if underwater. Everything that floats is real and solid, lit by the same light as the room, slightly out of focus with the background, with soft natural movement. Nothing passes in front of the face or the hands. Keep everything else exactly as in the source: the same face, lips, eyes, hands, gestures, clothes and lettering, microphone, walls, ceiling, camera, colours and timing.";
@@ -149,12 +151,13 @@ const MODEL = (env: Env) => env.STUDIO_VISUAL_HOOKS_MODEL || "claude-sonnet-5-6"
 const READ_SYSTEM = `You look at numbered stills, in order, from a few seconds of a phone video. The hands of the people named as CHOSEN will be replaced by a visual effect; everyone else keeps their hands. You report the hands of the chosen people only.
 
 - targets: each chosen person who is in these stills: id, and place = how to point at them in these stills without doubt, as words that follow "the person", such as "on the right in the grey T-shirt". Leave out a chosen person who is not in these stills.
+- worn: what the people in these stills wear on their feet, in two to five words with its colour, such as "white socks" or "black trainers", when it can be seen in any still, also for a moment at the edge; "bare feet" when they are bare; empty when no feet are in the picture.
 - others: true when anyone who is not chosen is visible in these stills, hands or not.
 - hands: the most hands of the chosen people clearly visible in any one still, 0 when there are none.
 - over_mouth: true when a hand covers the mouth in two stills or more.
 - poses: up to four stills, in order, that together cover every main position the hands take in this moment: pressed or touching together, open to the camera, seen from the edge, held high, held low, wide apart. The effect copies these poses, and a position with no still makes it fail, so never leave one out; but do not give two stills with nearly the same pose. Prefer stills where the hands are sharp, whole inside the picture, and where as many hands as possible are visible. One pose only if the hands never change; none if no hand is visible.
   For each pose: still (its number), hands (each visible hand of a chosen person: who = their id; side = which of that person's two hands it is as seen in the PICTURE, left, right, or middle when only one shows or they touch; view = what the camera sees of it: palm, back, edge, or closed for a fist or pointing and counting fingers), and cuff = what the forearm comes out of, in two to five words with its colour, such as "grey hoodie cuff" or "bare forearm".`;
-const READ_SCHEMA = { type: "object", additionalProperties: false, required: ["targets", "others", "hands", "over_mouth", "poses"], properties: { targets: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "place"], properties: { id: { type: "string" }, place: { type: "string" } } } }, others: { type: "boolean" }, hands: { type: "integer" }, over_mouth: { type: "boolean" }, poses: { type: "array", items: { type: "object", additionalProperties: false, required: ["still", "hands", "cuff"],
+const READ_SCHEMA = { type: "object", additionalProperties: false, required: ["targets", "worn", "others", "hands", "over_mouth", "poses"], properties: { targets: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "place"], properties: { id: { type: "string" }, place: { type: "string" } } } }, worn: { type: "string" }, others: { type: "boolean" }, hands: { type: "integer" }, over_mouth: { type: "boolean" }, poses: { type: "array", items: { type: "object", additionalProperties: false, required: ["still", "hands", "cuff"],
   properties: { still: { type: "integer" }, cuff: { type: "string" }, hands: { type: "array", items: { type: "object", additionalProperties: false, required: ["who", "side", "view"], properties: { who: { type: "string" }, side: { type: "string", enum: ["left", "right", "middle"] }, view: { type: "string", enum: ["palm", "back", "edge", "closed"] } } } } } } } } };
 /** Claude's reading made safe: known words only, stills that exist, four different ones at most, in the order of the video. */
 export function cleanReading(raw: any, frames: number[], c: Chosen): Reading {
@@ -172,7 +175,7 @@ export function cleanReading(raw: any, frames: number[], c: Chosen): Reading {
   const seen = Math.max(0, ...poses.map((p) => p.hands.length)), there = c.get.filter((p) => poses.some((q) => q.hands.some((h) => h.who === p.id)));
   const where = (p: Person) => place((Array.isArray(raw?.targets) ? raw.targets : []).find((t: any) => t?.id === p.id)?.place).replace(/^the person /i, "") || p.where;
   return { hands: poses.length ? Math.max(seen, Math.min(max, Math.max(1, Math.round(Number(raw?.hands)) || 1))) : 0, poses, over_mouth: raw?.over_mouth === true,
-    targets: there.map(where), others: raw?.others === true || there.length < ids.length };
+    targets: there.map(where), others: raw?.others === true || there.length < ids.length, worn: text(String(raw?.worn ?? "").replace(/[^\p{L}\p{N} ,'-]/gu, ""), 40).toLowerCase() };
 }
 async function readHands(deps: HookDeps, stills: Array<{ frame: number; jpeg: Buffer }>, user: string, c: Chosen): Promise<Reading> {
   const line = (p: Person) => `${p.id}: ${p.where}`, content: any[] = [{ type: "text", text: `CHOSEN:\n${c.get.map(line).join("\n")}\n${c.rest.length ? `NOT CHOSEN:\n${c.rest.map(line).join("\n")}` : "Nobody else is in the video."}` }, ...stills.flatMap((s, i) => [{ type: "text", text: `Still ${i + 1}` }, img(s.jpeg)] as any[])];
@@ -195,7 +198,7 @@ export function stillPrompt(p: Pose, s: Scene, place: (id: string) => string): s
   return `Edit this photo. Replace ${what}, as if ${ids.length > 1 ? "these people were" : "this person was"} born that way, and change nothing else. ${s.others ? `${KEEP_OTHERS} ` : ""}Remove ${two ? "the replaced hands" : "that hand"} and every finger of ${two ? "them" : "it"} completely. `
     + `Out of ${two ? "each" : "the"} ${cuff} the forearm continues as a slim ankle with an ankle bone, then heel, arch and five short toes pointing where the fingertips pointed. ${each} `
     + `${two ? "Each foot is the same size as the hand it replaces, in the same place, and covers" : "The foot is the same size as the hand it replaces, in the same place, and covers"} no more of the face than the hand did. ${many ? `Exactly ${n} ${n > 1 ? "hands become feet" : "hand becomes a foot"}; anything it holds stays, held between the toes` : `Exactly ${two ? "two feet and no hands" : "one foot in the picture and no hand or fingers"}`}. `
-    + `Same skin tone as the face, same light as the room, slight motion blur, real phone video look. Keep every face, hair, clothes and lettering, sleeves, legs, every object, the floor, background, framing and colours identical; only the ${feet} in place of the ${two ? "hands" : "hand"} ${two ? "are" : "is"} new, and nothing else is added to the picture.`;
+    + `Same skin tone as the face, same light as the room, slight motion blur, real phone video look. Keep every face, hair, clothes and lettering, sleeves, legs, ${keepWorn(s)}every object, the floor, background, framing and colours identical; only the ${feet} in place of the ${two ? "hands" : "hand"} ${two ? "are" : "is"} new, and nothing else is added to the picture.`;
 }
 
 // ---------------------------------------------------------------------------------------------------

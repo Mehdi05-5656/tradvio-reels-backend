@@ -86,7 +86,7 @@ test("the hands read from the stills become the still's words; nothing unknown g
   // every main hand position gets its own still, four at most, in the order of the video (two missed the start and end of a moment, Jan 1 2027)
   const many = cleanReading({ hands: 2, poses: [5, 1, 3, 2, 4].map((still) => ({ still, cuff: "cuff", hands: [{ side: "left", view: "edge" }] })) }, [0, 20, 40, 60, 80], C1);
   assert.deepEqual(many.poses.map((q) => q.frame), [0, 20, 40, 80]);
-  assert.deepEqual(cleanReading(null, [0], C1), { hands: 0, poses: [], over_mouth: false, targets: [], others: true });
+  assert.deepEqual(cleanReading(null, [0], C1), { hands: 0, poses: [], over_mouth: false, targets: [], others: true, worn: "" });
   const two = stillPrompt(POSES[0], solo, at1), one = stillPrompt(r.poses[1], solo, at1);
   assert.match(two, /^Edit this photo\. Replace both hands with real adult bare feet/); assert.match(two, /left of the picture shows its edge/); assert.match(two, /right of the picture shows its palm/); assert.match(two, /Exactly two feet and no hands/);
   assert.match(one, /one real adult bare foot/); assert.match(one, /Exactly one foot in the picture and no hand or fingers/);
@@ -96,6 +96,7 @@ test("the hands read from the stills become the still's words; nothing unknown g
   const t = cleanReading({ hands: 2, others: true, over_mouth: false, targets: [{ id: "p3", place: "the person on the right by the glass wall" }], poses: [{ still: 1, cuff: "bare forearm", hands: [{ who: "p2", side: "left", view: "palm" }, { who: "p3", side: "left", view: "palm" }, { who: "p3", side: "right", view: "edge" }] }] }, [0], C3);
   assert.deepEqual([t.targets, t.others, t.poses[0].hands.map((h) => h.who)], [["on the right by the glass wall"], true, ["p3", "p3"]]);
   for (const words of [v(t, 2), stillPrompt(t.poses[0], t, () => t.targets[0])]) { assert.match(words, /every (visible )?hand of the person on the right by the glass wall/); assert.match(words, /every other person keeps their own ordinary human hands/); assert.doesNotMatch(words, /remains anywhere|no hands/); assert.doesNotMatch(words, /sock|shoe/i, "naming them put a shoe in the room"); }
+  for (const words of [v({ ...t, worn: "white socks" }, 2), stillPrompt(t.poses[0], { ...t, worn: "white socks" }, () => t.targets[0])]) assert.match(words, /the white socks on the floor exactly as worn/);
 });
 
 test("the video edit's request holds only the fields Happy Wan's page has (docs.higgsfield.ai, Jan 1 2027)", () => {
